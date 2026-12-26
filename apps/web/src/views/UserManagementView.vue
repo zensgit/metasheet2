@@ -309,7 +309,7 @@
                         ref="inviteOrg"
                         data-create-user-org-select
                       >
-                        <option value="">不指定组织（不写入组织归属）</option>
+                        <option value="">不单独指定组织</option>
                         <option v-if="unverifiedInviteMembership" :value="createForm.attendanceOrgId" disabled>
                           {{ orgOptionLabel(createForm.attendanceOrgId) }}
                         </option>
@@ -2465,11 +2465,15 @@ const attendanceOrgHint = computed(() => {
     if (attendanceOrgOptionsLoading.value) return '正在核对已选所属组织。'
     return '暂时无法确认已选所属组织，请重新选择或清除组织后再创建。'
   }
-  if (attendanceOrgOptionsFailed.value) return '组织列表暂不可用；不指定组织时不会写入组织归属。'
-  if (!attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0) {
-    return '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
-  }
-  return ''
+  const { attendanceOrgId: chosen, attendanceGroupId, defaultShiftId } = createForm.value
+  // An attendance group or shift brings its organisation, whether or not this page can name it.
+  if (!chosen && (attendanceGroupId || defaultShiftId)) return '所属组织：没有单独选择时，按考勤组或默认班次所属的组织。'
+  const hint = attendanceOrgOptionsFailed.value
+    ? '组织列表暂不可用；不指定组织时不会写入组织归属。'
+    : !attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0
+      ? '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
+      : '所属组织：选择后新用户会加入该组织；不指定则不写入组织归属。'
+  return !chosen && inviteGrantRoleId.value.startsWith('stock-prep_') ? `${hint}备料人员没有所属组织，就打不开任何备料项目。` : hint
 })
 // W1-6 (owner ruling 2026-10-10, "顺带显示考勤组所属组织"): when an attendance group or default shift is
 // picked, the create route's existing group/shift branch (unchanged) writes the new user's org

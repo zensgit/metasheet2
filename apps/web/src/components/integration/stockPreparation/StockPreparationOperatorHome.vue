@@ -97,7 +97,7 @@
     </p>
 
     <EmptyState
-      v-if="emptyState && (emptyState !== 'nothing_today' || !projectTargets)"
+      v-if="emptyState && (emptyState !== 'nothing_today' || !(projectTargets || fillUnread))"
       class="sp-home__empty"
       :data-testid="'stock-prep-operator-home-empty'"
       :data-empty-state="emptyState"
@@ -152,7 +152,7 @@
 
     <StockPreparationProjectSummary
       v-if="selection" ref="summaryEl" :scope="scope" :project-no="selection"
-      :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
+      :listed="!!selectedCard" :can-pull="canPull" :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
       @close="closeSummary"
       @open-board="emit('open-project', selection)"
       @open-queue="emit('navigate-stage', 'confirmation-queue', selection)"
@@ -191,6 +191,9 @@
           data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
         >{{ bi('清除筛选', 'Clear filters') }}</button>
       </div>
+      <p v-if="fillUnread" class="sp-home__hidden-banner" data-testid="stock-prep-operator-home-counts-unread">
+        {{ bi('各项目填完了没有，现在还没有读到。过一会儿请刷新页面；一直这样请联系管理员。', 'Whether the projects are filled in has not been read yet. Refresh the page shortly; if it stays like this, contact an administrator.') }}
+      </p>
       <div
         class="sp-home__cards" data-testid="stock-prep-operator-home-cards"
       >
@@ -198,7 +201,7 @@
           <span>{{ bi('项目', 'Project') }}</span>
           <span>{{ bi('当前状态', 'Status') }}</span>
           <span>{{ bi('有效明细', 'Active rows') }}</span>
-          <span>{{ bi('最近更新', 'Last update') }}</span>
+          <span>{{ projectTargets ? bi('最近拉取', 'Last pull') : bi('最近更新', 'Last update') }}</span>
           <span>{{ bi('操作', 'Actions') }}</span>
         </div>
         <!-- Nothing is said about matches until the list has been read: a link can start the page filtered. -->
@@ -210,6 +213,8 @@
         >
           {{ !directoryAvailable
             ? bi('完整的项目清单这次没有读到，列表里只有这台电脑记得的项目，其中没有符合条件的。清除筛选后可以查看这些项目。', 'The full project list could not be read. This list only has projects this computer remembers, and none of them match. Clear filters to see them.')
+            : groupUnread
+            ? bi('这一类有哪些项目，现在还没有读到。选择「全部」查看项目。', 'Which projects are in this group has not been read yet. Select All to see the projects.')
             : searchTerm && !searchMatches.length && archivedCards.length
             ? bi(`未归档的项目里没有匹配的，下面「已归档」里有 ${archivedCards.length} 个。清除筛选后可以查看全部项目。`, `No match among projects that are not archived. ${archivedCards.length} under Archived below. Clear filters to see all projects.`)
             : searchTerm && !searchMatches.length && canPull
@@ -248,7 +253,7 @@
             >{{ pullLabel(card) }}</button>
             <button
               v-if="hasStatusAction(card)" type="button" class="sp-home__card-open sp-home__status-action"
-              data-testid="stock-prep-operator-home-card-action" :disabled="exportingProjectNo === card.projectNo"
+              data-testid="stock-prep-operator-home-card-action" :disabled="!directorySettled || exportingProjectNo === card.projectNo"
               @click="onCardAction(card)"
             >{{ cardActionLabel(card) }}</button>
             <p v-if="card.postureFromMemory" class="sp-home__card-note">
@@ -256,6 +261,9 @@
             </p>
             <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
               {{ bi('进度可在项目页上方核对', 'Check progress at the top of the project page') }}
+            </p>
+            <p v-if="pullGapNote(card)" class="sp-home__card-note" data-testid="stock-prep-operator-home-pull-gap">
+              {{ pullGapNote(card) }}
             </p>
             <p
               v-if="workNote(card)" class="sp-home__card-note"
@@ -272,7 +280,10 @@
             <span v-else-if="rowCounts.get(card.projectNo)" data-testid="stock-prep-operator-home-card-rows">{{ rowCounts.get(card.projectNo) }}</span>
             <span v-else class="sp-home__unavailable" :aria-label="bi('明细数未知', 'Count unknown')">—</span>
           </div>
-          <div class="sp-home__updated" :title="bi('最近一次 PLM 变更', 'Last change from PLM')">{{ updatedAt(card.projectNo) || '—' }}</div>
+          <div
+            class="sp-home__updated" data-testid="stock-prep-operator-home-card-updated"
+            :title="projectTargets ? bi('最近一次拉取的时间，不管有没有写入表格', 'Time of the last pull, whether or not it changed the sheet') : bi('最近一次 PLM 变更', 'Last change from PLM')"
+          >{{ updatedAt(card.projectNo) || '—' }}</div>
           <div class="sp-home__card-actions">
             <button
               type="button" class="sp-home__card-action" data-testid="stock-prep-home-open-sheet"
@@ -328,7 +339,7 @@
                   {{ bi('从列表移除', 'Remove from list') }}
                 </button>
                 <small>{{ isRemoved(card)
-                  ? bi('已从列表移除，点上方「全部恢复」可重新显示。', 'Removed from this list. Restore all, above, shows it again.')
+                  ? bi('已标记为从列表移除，点上方「全部恢复」可取消标记。', 'Marked as removed. Select “Restore all” above to undo this.')
                   : canRemoveCard(card)
                   ? bi('只隐藏本机入口，项目数据会保留。', 'Only hides this shortcut on this device.')
                   : bi('还有待办，暂时不能移除。', 'Finish pending work before removal.') }}</small>
@@ -444,7 +455,7 @@
     </details>
 
     <footer class="sp-home__footer" data-testid="stock-prep-home-footer">
-      <div v-if="cards.length" class="sp-home__total" role="status" aria-atomic="true">
+      <div v-if="cards.length && !groupUnread" class="sp-home__total" role="status" aria-atomic="true">
         <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
         <span v-if="isFiltered">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
@@ -610,6 +621,7 @@ import StockPreparationProjectSummary from './StockPreparationProjectSummary.vue
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
 import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
+import { stockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
 import { readDeferredSummary } from '../../../services/integration/stockPreparation/deferredSummary'
 import { canOpenStockPrepRefreshQueue } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { exportStockPreparationPrepLines } from '../../../services/integration/stockPreparation/confirmationQueue'
@@ -629,9 +641,12 @@ import {
   stockPrepHomeStatusLabel,
   type StockPrepHomeCard,
 } from '../../../services/integration/stockPreparation/operatorHomeCards'
+import { stockPrepPullGapStep } from '../../../services/integration/stockPreparation/operatorNextStep'
+import { stockPrepPullGap } from '../../../services/integration/stockPreparation/projectPosture'
 import {
   resolveStockPrepPullBanner,
   STOCK_PREP_SOURCE_MVP_LABEL,
+  stockPrepAccountRefusalPlain,
   stockPrepErrorPlain,
   stockPrepExportRefreshGatePlain,
   stockPrepExportTenantWallPlain,
@@ -678,6 +693,8 @@ const props = withDefaults(
     /** False only while the parent's very first directory read is still in flight. True once it has
      *  settled either way — the two are different facts and this page says different things for them. */
     directoryLoaded?: boolean
+    /** Why that read failed, when the server said so. */
+    directoryErrorCode?: string | null
     /** This browser's memory of projects it opened before, read ONCE by the parent (D1=A's local half). */
     memory?: readonly StockPrepRecentProjectEntry[]
     /**
@@ -700,6 +717,8 @@ const props = withDefaults(
      * says exactly what it said before S2.
      */
     projectTargets?: StockPrepProjectTargetList | null
+    /** The registry list was not read (yet). Then no project with its own sheet is said to be ready: rows may be open. */
+    countsUnread?: boolean
     /**
      * S3 (R-37): whether THIS viewer holds `projectOverview.refresh` — the parent resolves it from the
      * workbench manifest mirror (`grantedStockPrepCapabilities`), the same way it resolves the
@@ -720,6 +739,7 @@ const props = withDefaults(
     scope: () => ({}),
     directory: null,
     directoryLoaded: false,
+    directoryErrorCode: null,
     memory: () => [],
     canPull: true,
     pullingProjectNo: '',
@@ -728,6 +748,7 @@ const props = withDefaults(
     pullNotice: '',
     canOpenRefreshQueue: false,
     projectTargets: null,
+    countsUnread: false,
     canRefreshOverview: false,
     canEnsureOverview: false,
     targetApi: null,
@@ -827,8 +848,33 @@ const hiddenCount = computed(() => effectiveHidden.value.size)
  */
 const partitionedCards = computed(() => partitionOperatorHomeCards(allCards.value
   .filter(card => includeRemoved.value || !isRemoved(card))))
+// Use the newest complete directory and registry snapshot. Never issue one request per project.
+const targetRows = computed(() => {
+  const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
+  for (const row of props.projectTargets?.items ?? []) {
+    indexed.set(row.projectNo, indexed.has(row.projectNo) ? null : row)
+  }
+  return indexed
+})
+/**
+ * The directory, with the row counts of the registry list: the directory can be read while edited sheets are still being
+ * counted again, the list is read after that.
+ */
+const countedProjects = computed(() => directoryProjects.value.map((project) => {
+  const rowCount = typeof project.archived === 'boolean' ? targetRows.value.get(project.projectNo ?? '')?.rowCount : null
+  return typeof rowCount === 'number' ? { ...project, pulledRowCount: rowCount } : project
+}))
+const registeredNos = computed(() => new Set(directoryProjects.value.filter(({ archived }) => typeof archived === 'boolean').map(({ projectNo }) => projectNo)))
+/** Without sheets of their own no project is counted there, and a missing registry list says nothing. */
+const fillUnread = computed(() => props.countsUnread === true && registeredNos.value.size > 0)
 /** Every project this page knows, including the ones this computer removed from the list. */
-const allCards = computed(() => sortOperatorHomeCards(buildOperatorHomeCards(directoryProjects.value, props.memory ?? [])))
+const allCards = computed(() => {
+  const built = buildOperatorHomeCards(countedProjects.value, props.memory ?? [])
+  if (!fillUnread.value) return sortOperatorHomeCards(built)
+  // Neither the directory nor what this computer remembers says whether rows of a project sheet are still open.
+  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && registeredNos.value.has(card.projectNo)
+    ? { ...card, posture: stockPrepPosture({ progressUnknown: true }), postureFromMemory: false } : card))
+})
 const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)
 function isRemoved(card: StockPrepHomeCard): boolean {
   // The same exception the card builder makes: a project with live pending work is never hidden.
@@ -883,6 +929,9 @@ const emptyStateText = computed(() => {
   const state = emptyState.value
   const entry = state ? EMPTY_STATE_TEXT[state] : null
   if (!entry) return { title: '', hint: '' }
+  // The account is refused everywhere, so 「可以用项目号直接打开」 would be untrue.
+  const refused = state === 'directory_unavailable' ? stockPrepAccountRefusalPlain(props.directoryErrorCode) : null
+  if (refused) return { title: bi(refused.zh, refused.en), hint: bi(refused.zhNext ?? '', refused.enNext ?? '') }
   // R-33: a viewer who cannot pull is told who does, not 「可以自己拉」.
   if (state === 'no_projects' && !props.canPull) {
     return {
@@ -1163,14 +1212,6 @@ const removedMatchCount = computed(() => !searchTerm.value || includeRemoved.val
 const matchingPulls = computed(() => sourceMatches.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
 const matchingPullCount = computed(() => matchingPulls.value.length)
 const filteredProjects = computed(() => pullOnly.value ? matchingPulls.value : sourceMatches.value)
-// Use the newest complete directory and registry snapshot. Never issue one request per project.
-const targetRows = computed(() => {
-  const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
-  for (const row of props.projectTargets?.items ?? []) {
-    indexed.set(row.projectNo, indexed.has(row.projectNo) ? null : row)
-  }
-  return indexed
-})
 const directoryRows = computed(() => new Map(directoryProjects.value.map(row => [row.projectNo, row])))
 
 function activeCount(no: string) {
@@ -1181,9 +1222,12 @@ function activeCount(no: string) {
 }
 
 function updatedAt(no: string) {
+  // With one sheet per project nobody scans the sheets for their last PLM change; the registry knows the last pull.
   const row = directoryRows.value.get(no)
-  if (!row?.lastChangedFromPlmAt || row.lastChangedFromPlmBounded === true) return ''
-  const date = new Date(row.lastChangedFromPlmAt)
+  const at = props.projectTargets ? targetRows.value.get(no)?.lastPullAt
+    : row?.lastChangedFromPlmBounded === true ? null : row?.lastChangedFromPlmAt
+  if (!at) return ''
+  const date = new Date(at)
   if (Number.isNaN(date.getTime())) return ''
   return new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
 }
@@ -1191,8 +1235,8 @@ function updatedAt(no: string) {
 function needsFill(card: StockPrepHomeCard): boolean {
   if (card.postureFromMemory || card.posture.key !== 'ready' || pendingWork.value.has(card.projectNo)) return false
   const row = targetRows.value.get(card.projectNo)
-  return !!row?.sheetId && (activeCount(card.projectNo) ?? 0) > 0 &&
-    ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
+  // Only active rows count as open. A count that stopped at its limit is a floor: what it found open is open.
+  return row?.status === 'active' && !!row.sheetId && ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
 }
 
 function listStatus(card: StockPrepHomeCard) {
@@ -1202,6 +1246,7 @@ function listStatus(card: StockPrepHomeCard) {
   return card.posture.key
 }
 const activeFilter = ref<StockPrepListStatusKey>(props.listQuery?.status ?? 'all')
+const groupUnread = computed(() => fillUnread.value && (activeFilter.value === 'fill' || activeFilter.value === 'ready'))
 const filters = computed(() => {
   const counts = new Map<string, number>()
   for (const card of filteredProjects.value) {
@@ -1212,7 +1257,8 @@ const filters = computed(() => {
   return order.map(key => ({
     key,
     label: key === 'fill' ? bi('待填写', 'To fill') : bi(...stockPrepHomeStatusLabel(key)),
-    count: key === 'all' ? filteredProjects.value.length : counts.get(key) ?? 0,
+    // Not 0 while the counts are unread: every ready project then shows 「看不到进度」.
+    count: key === 'all' ? filteredProjects.value.length : fillUnread.value && (key === 'fill' || key === 'ready') ? '—' : counts.get(key) ?? 0,
   })).filter(({ key, count }) => (key !== 'not_pulled' && key !== 'blocked') || count || activeFilter.value === key)
 })
 
@@ -1482,6 +1528,15 @@ function workNote(card: StockPrepHomeCard): string {
     : bi(`有${work.holds ? ' ' + work.holds + ' 项' : ''}物料变更等着确认，请联系拉取人员。`, 'Ask a pull operator to confirm the material changes.')
 }
 
+function pullGapNote(card: StockPrepHomeCard): string {
+  if (card.posture.key !== 'pull_incomplete' || card.postureFromMemory) return ''
+  const row = directoryRows.value.get(card.projectNo)
+  const gap = stockPrepPullGap(row ?? {})
+  if (!gap) return ''
+  const step = stockPrepPullGapStep(gap, props.canPull, row?.pulledRowCount ?? null)
+  return bi(step.zh, step.en)
+}
+
 function openPull(card: StockPrepHomeCard): void {
   if (offersPull(card)) emit('open-project-in-refresh', card.projectNo)
 }
@@ -1607,6 +1662,10 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
       `The hidden list is full (limit ${HIDDEN_MAX_ENTRIES}) — project ${notice.projectNo} was not removed this time.`,
     ]
   }
+  if (includeRemoved.value) return [
+    '已标记为从列表移除；因为勾选了一起显示，它仍在下面。',
+    'Marked as removed. It still appears below because you chose to show removed projects.',
+  ]
   return [
     `已从这台电脑的列表里移除项目 ${notice.projectNo}。数据没有删除。点击「全部恢复」可重新显示。`,
     `Removed project ${notice.projectNo} from this computer's list. No data was deleted. Select Restore all to show it again.`,

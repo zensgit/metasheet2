@@ -348,11 +348,12 @@
           class="meta-toolbar__view-action mt-workbench__batch-push"
         >
           <MetaBatchPush
+            :project-no-field-id="bomRelationsBlock?.projectNoFieldId"
             :link-revision="workflowLinkRevision"
             :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="workbench.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
           >
-            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" :fields="twoLayerVisibleFields" :rows="grid.rows.value" />
+            <MetaLinkedWorkflowStart :project-no-field-id="bomRelationsBlock?.projectNoFieldId" :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" :fields="twoLayerVisibleFields" :rows="grid.rows.value" />
           </MetaBatchPush>
         </div>
       </template>
