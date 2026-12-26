@@ -1355,6 +1355,13 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '点上面的「刷新列表」再试一次;如果一直这样,把下面的报错代码给管理员。',
     enNext: 'Press 刷新列表 above to try again; if it keeps happening, give an administrator the code below.',
   }),
+  // The decision was saved, only the list read right after it failed: 「没有保存成功」 would make people save again.
+  STOCK_PREPARATION_DECISION_SAVED_LIST_UNREAD: Object.freeze({
+    zh: '这一条已经保存好了,只是最新的列表没有读回来。',
+    en: 'This one is saved; only the updated list did not come back.',
+    zhNext: '不用再保存一次。点「刷新列表」看现在的情况。',
+    enNext: 'There is no need to save it again. Press Refresh the list to see how things stand now.',
+  }),
   FORBIDDEN: Object.freeze({
     zh: '当前账号没有做这件事的权限。',
     en: 'This account is not allowed to do that.',
@@ -1380,6 +1387,26 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     en: 'Someone else handled this row while you had it open.',
     zhNext: '点一下「刷新」,按最新的再决定一次。',
     enNext: 'Press refresh and decide again against what it says now.',
+  }),
+  // Three answers to saving a decision on a row that changed after it was read. Not pending covers both a row
+  // that somebody decided and one a sync closed; the row itself shows which.
+  CONFIRMATION_DECISION_NOT_PENDING: Object.freeze({
+    zh: '这一行已经定过了,或者因为数据变了已经作废。您这次选的没有保存,原来的结果没有变。',
+    en: 'This row has already been decided, or was closed because the data changed. Your choice was not saved, and the earlier result is unchanged.',
+    zhNext: '不用再点保存。看列表里这一行的「进展」就知道结果;如果还显示在等确认,点「刷新列表」。',
+    enNext: 'There is no need to save again. "Where it stands" on this row shows the result; if it still says waiting, press Refresh the list.',
+  }),
+  CONFIRMATION_DECISION_REVISION_MISMATCH: Object.freeze({
+    zh: '这一行的数据在您打开之后变了,您这次选的没有保存。',
+    en: 'The data behind this row changed after you opened it, so your choice was not saved.',
+    zhNext: '点「刷新列表」,按最新的情况重新定一次。',
+    enNext: 'Press Refresh the list and decide again from what it shows now.',
+  }),
+  CONFIRMATION_DECISION_NOT_FOUND: Object.freeze({
+    zh: '系统里找不到这一行了。如果您刚才点的是保存,没有存进去。',
+    en: 'This row can no longer be found in the system. If you were saving it, it was not saved.',
+    zhNext: '点「刷新列表」看现在还有哪些行;如果这一行还在、还是这样,把这条报错代码给管理员。',
+    enNext: 'Press Refresh the list to see which rows are left; if this one is still there and this happens again, give an administrator this error code.',
   }),
   // The client-side code the export helper raises when the request itself did not come back. It is a
   // READ that produces a file: the important half is that no prep data moved.
