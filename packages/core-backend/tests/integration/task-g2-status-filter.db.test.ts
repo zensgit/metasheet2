@@ -207,10 +207,12 @@ describe('G2-core status filter on GET /api/tasks', () => {
     expect(res.status).toBe(200)
     expect(idsOf(res.body)).toEqual(want)
     expect(res.body.total).toBe(want.length)
-    for (const { id, label, status, createdBy } of rows.filter((row) => want.includes(row.id))) {
+    for (const { id, label, status, createdBy, assigneeIds } of rows.filter((row) => want.includes(row.id))) {
+      const done = label === 'self-completed' ? 1 : status === 'done' ? assigneeIds.length : 0
       expect(res.body.items, label).toContainEqual({
         id, title: `g2 ${label}`, status, created_by: createdBy, completion_mode: 'all',
         due_at: null, due_date: null, due_time: null, time_zone: null, subtask_progress: { done: 0, total: 0 },
+        assignee_progress: { done, total: assigneeIds.length },
         viewerCompleted: label === 'self-completed' || label === 'assignee-done', viewerAssigned: assigned.includes(id),
       })
     }

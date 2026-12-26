@@ -96,6 +96,7 @@ export const TASKS_ZH = {
   statusWaitingForOthers: '我的部分已完成，等待其他人',
   rowOverdue: '已逾期',
   complete: '完成',
+  completeWhole: '完成整项',
   reopen: '重启',
   // the detail page's complete / reopen buttons when the click would change nothing ("all" mode)
   completeNoopNotAssignee: '你不是此任务的负责人：「全部负责人完成」模式下由各负责人完成自己的部分',
@@ -144,6 +145,7 @@ export const TASKS_ZH = {
   addAssigneePlaceholder: '添加负责人（用户ID）',
   addAssignee: '添加负责人',
   switchModeLabel: '切换完成模式：',
+  createModeLabel: '完成方式',
   membershipCompletes: '这会把整个任务标记为完成。',
   membershipReopens: '这会重新打开已完成的任务。',
   membershipCompleted: '整个任务已标记为完成。本次操作前后任务状态有变化，请核对。',
@@ -593,6 +595,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   statusWaitingForOthers: 'My part is complete. Waiting for others.',
   rowOverdue: 'Overdue',
   complete: 'Complete',
+  completeWhole: 'Complete for everyone',
   reopen: 'Reopen',
   completeNoopNotAssignee: 'You are not an assignee: in "All assignees complete" mode each assignee completes their own part',
   completeNoopOwnPartDone: 'Your part is done; waiting for the other assignees',
@@ -633,6 +636,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   addAssigneePlaceholder: 'Add assignee (user ID)',
   addAssignee: 'Add assignee',
   switchModeLabel: 'Completion mode:',
+  createModeLabel: 'Completion mode',
   membershipCompletes: 'This will mark the entire task as complete.',
   membershipReopens: 'This will reopen the completed task.',
   membershipCompleted: 'The entire task has been marked as complete. Its status differs from what you saw before this action. Please check it.',
@@ -960,6 +964,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 export const TASKS_FMT_ZH = {
   replaceCreateDraft: (title: string): string => `用「${title}」替换当前内容`,
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
+  assigneeProgress: (done: number, total: number): string => `负责人 ${done}/${total}`,
+  assigneeProgressLabel: (done: number, total: number): string => `${total} 位负责人中 ${done} 位已完成`,
   childToggleNamed: (title: string, done: boolean, position?: number): string =>
     `${done ? '重启' : '完成'}子任务「${title}」${position === undefined ? '' : `（第 ${position} 项）`}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
@@ -1036,6 +1042,8 @@ function membersOnList(count: number): string {
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   replaceCreateDraft: (title) => `Replace current draft with "${title}"`,
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
+  assigneeProgress: (done, total) => `Assignees ${done}/${total}`,
+  assigneeProgressLabel: (done, total) => `${done} of ${total} assignees have completed their part`,
   childToggleNamed: (title, done, position) =>
     `${done ? 'Reopen' : 'Complete'} subtask "${title}"${position === undefined ? '' : ` (item ${position})`}`,
   completedAt: (when) => `Completed at ${when}`,

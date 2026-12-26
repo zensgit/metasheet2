@@ -138,6 +138,34 @@ describe('listTasks', () => {
     })
   })
 
+  it('assignee_progress | preserves counts in both modes alongside older rows and subtask counts', async () => {
+    const old = { id: 'old', title: 'Task', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+    const items = [
+      old,
+      { ...old, id: 'all', assignee_progress: { done: 2, total: 3 }, subtask_progress: { done: 1, total: 4 } },
+      { ...old, id: 'any', completion_mode: 'any', assignee_progress: { done: 0, total: 2 } },
+      { ...old, id: 'none', assignee_progress: { done: 0, total: 0 } },
+    ]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: 7, nextCursor: 'next' }))
+    await expect(listTasks('created')).resolves.toStrictEqual({ kind: 'ok', items, total: 7, nextCursor: 'next' })
+  })
+
+  it('assignee_progress | drops only malformed counts and keeps the page', async () => {
+    const row = { id: 'valid', title: 'Task', status: 'open', completion_mode: 'any', created_by: 'u1', due_at: null }
+    const valid = { ...row, assignee_progress: { done: 0, total: 2 } }
+    const invalid = [
+      null, [], '0/2', { total: 3 }, { done: 1 }, { done: -1, total: 2 }, { done: 3, total: 2 },
+      { done: 1.5, total: 2 }, { done: 1, total: 2.5 }, { done: '1', total: 2 }, { done: 1, total: '2' },
+      { done: 0, total: Number.MAX_SAFE_INTEGER + 1 }, { done: 0, total: 2, userId: 'u1' },
+    ]
+    const rows = invalid.map((assignee_progress, index) => ({ ...row, id: String(index), assignee_progress }))
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [valid, ...rows], total: rows.length + 1, nextCursor: null }))
+    await expect(listTasks('assigned')).resolves.toStrictEqual({
+      kind: 'ok', total: rows.length + 1, nextCursor: null,
+      items: [valid, ...rows.map(({ id }) => ({ ...row, id }))],
+    })
+  })
+
   it('resolves ok with an empty items array on a genuinely empty 200 (empty is not an error)', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [] }))
     await expect(listTasks('following')).resolves.toEqual({ kind: 'ok', items: [] })

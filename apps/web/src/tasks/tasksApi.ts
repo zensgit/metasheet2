@@ -29,6 +29,11 @@ export interface SubtaskProgress {
   total: number
 }
 
+export interface AssigneeProgress {
+  readonly done: number
+  readonly total: number
+}
+
 export interface TaskListItem {
   id: string
   title: string
@@ -44,6 +49,7 @@ export interface TaskListItem {
   due_time?: string | null
   time_zone?: string | null
   subtask_progress?: SubtaskProgress
+  readonly assignee_progress?: AssigneeProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -368,11 +374,10 @@ export async function listTasks(
   }
 
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
-  const items = record.items.map((item) =>
-    item.viewerCompleted === undefined || typeof item.viewerCompleted === 'boolean'
-      ? item
-      : { ...item, viewerCompleted: false },
-  )
+  const items = record.items.map(({ assignee_progress, ...item }) => {
+    if (item.viewerCompleted !== undefined && typeof item.viewerCompleted !== 'boolean') item.viewerCompleted = false
+    return isAssigneeProgress(assignee_progress) ? { ...item, assignee_progress } : item
+  })
   const applied = record.applied as (Partial<TaskListQuery> & { searchIn?: unknown }) | null | undefined
   // Older replies omit the search scope. A declared scope must match the title search.
   if ((query !== undefined || q) && applied?.searchIn !== undefined && applied.searchIn !== 'title') return { kind: 'unsupported' }
@@ -1833,11 +1838,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-function validSubtaskProgress(value: unknown): boolean {
-  if (value === undefined) return true
+function isProgress(value: unknown): value is SubtaskProgress {
   if (!value || typeof value !== 'object') return false
   const { done, total } = value as Record<string, unknown>
   return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+export function isAssigneeProgress(value: unknown): value is AssigneeProgress {
+  return isProgress(value) && Object.keys(value).length === 2
 }
 
 /** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
@@ -1850,7 +1858,7 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (record.subtask_progress !== undefined && !isProgress(record.subtask_progress)) return false
   if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
   return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }

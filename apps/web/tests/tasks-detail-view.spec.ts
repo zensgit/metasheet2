@@ -472,6 +472,87 @@ describe('tasksDateDisplay — viewer-local formatting for a fixed instant under
   })
 })
 
+describe('TasksView detail — completing for everyone', () => {
+  const assignees = ['u1', 'u2'].map((userId) => ({ userId, completedAt: null }))
+  const shared = taskDetail({ completionMode: 'any', version: 7, assignees })
+
+  beforeEach(() => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: shared })
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+  })
+
+  it('asks before completing for everyone and returns focus on cancel', async () => {
+    const el = await mountAt('/tasks/t1')
+    const open = shown(el, 'tasks-detail-complete-button')!
+    expect(open.textContent).toBe('完成整项')
+    open.focus()
+    open.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flush()
+    const yes = shown(el, 'tasks-detail-complete-confirm-yes')!
+    expect(document.activeElement).toBe(yes)
+    expect(yes.textContent).toBe('确认完成')
+    expect(yes.getAttribute('aria-describedby')).toBe('tasks-detail-complete-prompt')
+    expect(document.getElementById('tasks-detail-complete-prompt')?.textContent).toBe('这会完成所有负责人的部分。确认完成吗？')
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    yes.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+    const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    yes.dispatchEvent(held)
+    expect(held.defaultPrevented).toBe(true)
+    await flush()
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    shown(el, 'tasks-detail-complete-confirm-cancel')!.click()
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(shown(el, 'tasks-detail-complete-button'))
+    expect(h_.completeTask).not.toHaveBeenCalled()
+  })
+
+  it('confirms once with the displayed version and mode and keeps the 409 warning', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.completeTask.mockResolvedValueOnce({ kind: 'error', status: 409 })
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...shared, version: 8 } })
+    shown(el, 'tasks-detail-complete-button')!.click()
+    await flush()
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    const yes = shown(el, 'tasks-detail-complete-confirm-yes')!
+    yes.click()
+    yes.click()
+    await flush()
+    expect(h_.completeTask.mock.calls).toEqual([['t1', {
+      pending: { version: 7, completionMode: 'any' }, assertSession: expect.any(Function),
+    }]])
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, 'tasks-action-error')?.textContent?.trim()).toBe('任务刚刚有变化，这次没有执行完成操作。请核对最新内容')
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-detail-complete-button')?.textContent).toBe('完成整项')
+  })
+
+  it('drops the confirmation when navigating to another shared task', async () => {
+    const el = await mountAt('/tasks/t1')
+    shown(el, 'tasks-detail-complete-button')!.click()
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeTruthy()
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...shared, id: 't2' } })
+    await router!.push('/tasks/t2')
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-detail-complete-button')?.textContent).toBe('完成整项')
+    expect(h_.completeTask).not.toHaveBeenCalled()
+  })
+
+  it.each([['any', 0], ['any', 1], ['all', 2]] as const)('completes directly for %s with %i assignees', async (completionMode, count) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ completionMode, assignees: assignees.slice(0, count) }) })
+    const el = await mountAt('/tasks/t1')
+    const open = shown(el, 'tasks-detail-complete-button')!
+    expect(open.textContent).toBe('完成')
+    open.click()
+    await flush()
+    expect(h_.completeTask.mock.calls).toEqual([['t1']])
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+  })
+})
+
 describe('TasksView detail — complete/reopen actions', () => {
   it('a successful complete reloads the detail (getTask called again) and notifies the badge bus', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'open', canComplete: true }) })

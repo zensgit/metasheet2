@@ -82,7 +82,10 @@ const PERSONAL_TASK_ROW_COLUMNS = `${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSq
          WHERE a.task_id = tasks.id AND a.user_id = $1 AND a.completed_at IS NOT NULL
        ) AS "viewerCompleted", EXISTS (
          SELECT 1 FROM task_assignees a WHERE a.task_id = tasks.id AND a.user_id = $1
-       ) AS "viewerAssigned"`
+       ) AS "viewerAssigned", (
+         SELECT json_build_object('done', count(a.completed_at), 'total', count(*))
+         FROM task_assignees a WHERE a.task_id = tasks.id
+       ) AS assignee_progress`
 
 export interface Db {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }>

@@ -2,7 +2,7 @@ import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { completeTask, createTask, listTasksPage, reopenTask } from '../../src/services/task-records'
+import { completeTask, createTask, listTaskQueryPage, listTasksPage, reopenTask } from '../../src/services/task-records'
 import { orgMemberSeeds } from '../helpers/task-m4-fixtures'
 
 if (process.env.EXPECT_DB !== '1') {
@@ -135,6 +135,28 @@ describe('gate 3 surviving completion cells', () => {
     await assertAnyOpenInvariant(created.id)
   })
 
+  it('assignee_progress keeps mixed modes separate on default and sorted pages', async () => {
+    const stamp = randomUUID()
+    const orgId = `${ORG_PREFIX}mixed_${stamp}`
+    const creatorId = `usrC_${stamp}`
+    const assignees = [`usrA_${stamp}`, `usrB_${stamp}`]
+    await orgMembers.seed(orgId, assignees)
+    const all = await createTask({ orgId, creatorId, title: 'All', assignees, completionMode: 'all' })
+    const any = await createTask({ orgId, creatorId, title: 'Any', assignees, completionMode: 'any' })
+    for (const { id } of [all, any]) await completeTask({ orgId, actorId: assignees[0], taskId: id })
+
+    const query = { orgId, actorId: assignees[1], view: 'assigned' } as const
+    const plain = await listTasksPage(query)
+    const sorted = await listTaskQueryPage({ ...query, sort: 'created_desc', due: 'any', viewerTz: null, page: {} })
+    for (const { items, total } of [plain, sorted]) {
+      expect(total).toBe(2)
+      expect(Object.fromEntries(items.map((row) => [row.id, row.assignee_progress]))).toEqual({
+        [all.id]: { done: 1, total: 2 },
+        [any.id]: { done: 2, total: 2 },
+      })
+    }
+  })
+
   it('all x n: one of two assignees does not finish the task', async () => {
     const stamp = randomUUID()
     const orgId = `${ORG_PREFIX}alln_${stamp}`
@@ -148,9 +170,12 @@ describe('gate 3 surviving completion cells', () => {
     expect(await assigneeCount(created.id)).toBe('2')
     await completeTask({ orgId, actorId: a, taskId: created.id })
     expect(await statusOf(created.id)).toBe('open')
+    expect((await assigned(orgId, b))[0]?.assignee_progress).toEqual({ done: 1, total: 2 })
     await completeTask({ orgId, actorId: b, taskId: created.id })
     expect(await statusOf(created.id)).toBe('done')
-    expect(await assigned(orgId, a)).toMatchObject([{ id: created.id, status: 'done', viewerCompleted: true }])
+    expect(await assigned(orgId, a)).toMatchObject([{
+      id: created.id, status: 'done', viewerCompleted: true, assignee_progress: { done: 2, total: 2 },
+    }])
     await reopenTask({ orgId, actorId: a, taskId: created.id, scope: 'self' })
     expect(await assigned(orgId, a)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: false }])
     expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: true }])
@@ -168,11 +193,15 @@ describe('gate 3 surviving completion cells', () => {
     })
     expect(await assigneeCount(created.id)).toBe('2')
     await assertAnyOpenInvariant(created.id)
-    expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: false }])
+    expect(await assigned(orgId, b)).toMatchObject([{
+      id: created.id, status: 'open', viewerCompleted: false, assignee_progress: { done: 0, total: 2 },
+    }])
     await completeTask({ orgId, actorId: a, taskId: created.id })
     expect(await statusOf(created.id)).toBe('done')
     await assertAnyInvariant(created.id)
-    expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'done', viewerCompleted: true }])
+    expect(await assigned(orgId, b)).toMatchObject([{
+      id: created.id, status: 'done', viewerCompleted: true, assignee_progress: { done: 2, total: 2 },
+    }])
     await reopenTask({ orgId, actorId: a, taskId: created.id, scope: 'self' })
     expect(await statusOf(created.id)).toBe('open')
     await assertAnyOpenInvariant(created.id)
