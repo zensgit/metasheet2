@@ -524,6 +524,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   rowReopenNamed: ['Task One'],
   listsRemoveFrom: ['List One'],
   listRemoveTaskNamed: ['Task One'],
+  listItemsHiddenByFilter: [2],
   membersRoleFor: ['u2'],
   membersRemoveNamed: ['u2'],
   membersTransferNamed: ['u2'],
@@ -2231,6 +2232,42 @@ describe('ZH locale — the list page renders CJK (positive control)', () => {
 })
 
 describe('locale flip after mount — the list page', () => {
+  it('translates the list filters, loaded scope, hidden count and empty result', async () => {
+    h_.listTaskListItems.mockResolvedValue({
+      kind: 'ok', items: [listItem(), listItem({ id: 't2', title: 'Task Two', status: 'done' })], total: 3,
+    })
+    const el = await mountListPage()
+    const search = must(el, 'tasks-list-detail-search') as HTMLInputElement
+    const status = must(el, 'tasks-list-detail-status') as HTMLSelectElement
+    status.value = 'done'
+    status.dispatchEvent(new Event('change'))
+    typeInto(el, 'tasks-list-detail-search', 'One')
+    for (const [locale, t, hidden] of [
+      ['zh-CN', TASKS_ZH, '另有 2 项不在当前筛选结果中'],
+      ['en', TASKS_EN, '2 tasks are hidden by the current filters.'],
+    ] as const) {
+      setLocale(locale)
+      await flush()
+      expect(search.labels?.[0]?.textContent?.trim()).toBe(t.searchLabel)
+      expect(status.labels?.[0]?.textContent?.trim()).toBe(t.statusFilterLabel)
+      expect(Array.from(status.options, option => [option.value, option.text])).toEqual([
+        ['open', t.statusFilterOpen], ['done', t.statusFilterDone], ['all', t.statusFilterAll],
+      ])
+      expect(must(el, 'tasks-list-detail-filter-scope').textContent?.trim()).toBe(t.listFilterLoadedOnly)
+      expect(must(el, 'tasks-groups-hidden-by-filter').textContent?.trim()).toBe(hidden)
+      expect(must(el, 'tasks-list-detail-items-filtered-empty').textContent?.trim()).toBe(t.listItemsFilteredEmpty)
+      expect(must(el, 'tasks-list-detail-clear-filters').textContent?.trim()).toBe(t.listClearFilters)
+    }
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    typeInto(el, 'tasks-list-detail-search', 'Two')
+    await flush()
+    expect(must(el, 'tasks-groups-hidden-by-filter').textContent?.trim()).toBe('1 task is hidden by the current filters.')
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(search.value).toBe('')
+    expect(status.value).toBe('all')
+    expect(shown(el, 'tasks-groups-hidden-by-filter')).toBeNull()
+  })
+
   it('the role, the controls, the items copy, the banner and an event word re-render', async () => {
     h_.listTaskListItems.mockResolvedValue({ kind: 'ok', items: [listItem()], total: 1 })
     h_.listTaskListEvents.mockResolvedValue({ kind: 'ok', items: FE5_EVENTS.slice(0, 1), total: 1 })
