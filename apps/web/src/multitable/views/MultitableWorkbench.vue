@@ -714,7 +714,7 @@
         :comment-reply-to-id="selectedReplyCommentId"
         :comment-editing-id="selectedEditingCommentId"
         :comment-unread-count="commentInboxState.unreadCount.value"
-        :comment-submitting="commentsState.submitting.value"
+        :comment-submitting="commentsState.submitting.value || savingCommentEdit"
         :comment-composer-disabled="commentComposerClosed"
         :comments-error="commentsState.error.value"
         :comment-resolving-ids="commentsState.resolvingIds.value"
@@ -3036,6 +3036,9 @@ const selectedCommentField = computed<MetaField | null>(() => {
   return grid.fields.value.find((field) => field.id === fieldId) ?? null
 })
 const commentsScopeLabel = computed(() => selectedCommentField.value?.name ?? null)
+const savingCommentEdit = computed(() => (
+  selectedEditingCommentId.value !== null && commentsState.updatingIds.value.includes(selectedEditingCommentId.value)
+))
 const activeEditingComment = computed(() => (
   selectedEditingCommentId.value
     ? commentsState.comments.value.find((comment) => comment.id === selectedEditingCommentId.value) ?? null
@@ -5433,12 +5436,16 @@ async function onFormSubmit(data: Record<string, unknown>) {
 
 async function onSubmitComment(payload: { content: string; mentions: string[] }) {
   const scope = selectedRecordCommentsScope.value
-  if (!scope) return
+  if (!scope || savingCommentEdit.value) return
   const denial = recordDenials.get(scope.targetId)
   const current = () => workbenchAlive && denial === recordDenials.get(scope.targetId)
     && selectedRecordCommentsScope.value?.containerId === scope.containerId
     && selectedRecordCommentsScope.value.targetId === scope.targetId
   const editing = selectedEditingCommentId.value
+  const replying = selectedReplyCommentId.value
+  const fieldId = activeCommentFieldId.value
+  // The composer trims and serializes mentions, so compare the draft as displayed.
+  const draft = commentDraft.value
   try {
     if (editing) {
       await commentsState.updateComment(editing, {
@@ -5450,12 +5457,14 @@ async function onSubmitComment(payload: { content: string; mentions: string[] })
         ...scope,
         content: payload.content,
         mentions: payload.mentions,
-        targetFieldId: activeCommentFieldId.value ?? undefined,
-        parentId: selectedReplyCommentId.value ?? undefined,
+        targetFieldId: fieldId ?? undefined,
+        parentId: replying ?? undefined,
       })
     }
     if (!current()) return
     showSuccess(wb(editing ? 'toast.commentUpdated' : 'toast.commentAdded', isZh.value))
+    if (selectedEditingCommentId.value !== editing || selectedReplyCommentId.value !== replying
+      || activeCommentFieldId.value !== fieldId || commentDraft.value !== draft) return
     commentDraft.value = ''
     selectedReplyCommentId.value = null
     selectedEditingCommentId.value = null
