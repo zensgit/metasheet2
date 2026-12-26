@@ -1,0 +1,92 @@
+name: R92 Windows rehearsal (temporary)
+on:
+  push:
+    branches: ['ci/r92-windows-rehearsal-final-20261226']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: r92-windows-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: tests of the upgrade script
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Keep files as they are in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Run in both shells
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          foreach ($s in 'powershell.exe', 'pwsh.exe') { "==== $s"; & $s -NoProfile -NonInteractive -Command "[void][ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path 'scripts/ops/r92-rehearsal.ps1')))"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & $s -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Upgrade-Offline.tests.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & $s -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Register-YidaOwner.tests.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+  rehearse:
+    name: ${{ matrix.from }} to R92
+    runs-on: windows-2022
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [r89, r891, r891-off, r891-task, r91, r91-task, fresh]
+    env:
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: '51933028259'
+      COMMIT: 2ca057ffd2ec33555ca8971bcc0b123911137e88
+      R88_V15: b4e7855108d9dbdb431c9992d7c4c944d2da9d92
+      OUTER: MetaSheet-R92-Windows-Offline-2ca057ffd2
+    steps:
+      - name: Keep files as they are in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Install PM2
+        run: npm install -g pm2@7.1.2
+      - name: Download and verify PostgreSQL 17.12
+        run: node scripts/ops/authorization-windows-pg17.mjs download
+      - name: Put the offline kit together and compare every file with the one prepared for delivery
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAR=/c/Windows/System32/tar.exe; K=/c/k; mkdir -p $K /c/new /c/app /c/old /c/outer /c/R92 /c/dl
+          gh run download "$BUILD_RUN" -D 'C:\new'
+          gh release download onprem-r89.1-20261221-786ad0f144 -p '*.zip' -D 'C:\dl\r891'
+          P=$(dirname "$(find /c/new -name '*-r92*-*.zip')")
+          cp "$P"/*-r92*-*.zip "$P"/*-r92*-*.zip.sha256 "$P"/*-deploy-bootstrap.* $K/
+          $TAR -xf "$(cygpath -w "$(ls $K/*-r92*-*.zip)")" -C 'C:\app'
+          for f in START-HERE.txt ACCEPTANCE.txt R92-migrations.json R92-migrations.json.sha256 SHA256SUMS; do cp r92/$f $K/; done
+          git fetch -q --depth=1 origin "$COMMIT" "$R88_V15"
+          git worktree add -q --detach /c/freeze "$COMMIT"
+          (cd /c/freeze && node scripts/ops/r89-windows-yida-build.mjs "$(cygpath -w "$(ls -d /c/app/*)")" 'C:\k\R92-YiDa')
+          cp /c/freeze/scripts/ops/Prepare-Offline.ps1 $K/
+          cp r92/Upgrade-Offline.ps1 r92/Register-YidaOwner.ps1 r92/Restore-Backup.ps1 r92/R89-Windows.zh-CN.md $K/
+          $TAR -xf "$(cygpath -w "$(ls /c/dl/r891/*.zip)")" -C 'C:\k' 'Offline/*'
+          (cd $K && sha256sum --quiet -c "$GITHUB_WORKSPACE/r92/files.sha256")
+          echo "OK $(wc -l < r92/files.sha256) files are the ones prepared for delivery; files here: $(find $K -type f | wc -l)"
+          [ "$(find $K -type f | wc -l)" -eq "$(wc -l < r92/files.sha256)" ]
+          $TAR -a -cf "C:\\outer\\$OUTER.zip" -C 'C:\k' .
+          (cd /c/outer && sha256sum --text "$OUTER.zip" > "$OUTER.zip.sha256")
+          $TAR -xf "C:\\outer\\$OUTER.zip" -C 'C:\R92'
+          if [ '${{ matrix.from }}' = r89 ]; then gh release download onprem-r89-20261219-a933175fdd -p 'MetaSheet-R89-Windows-*.zip' -D 'C:\dl\old'; O=$(ls /c/dl/old/*.zip); elif [[ '${{ matrix.from }}' == r91* ]]; then gh release download onprem-r91-20261225-eb3d202668 -p 'MetaSheet-R91-Windows-*.zip' -D 'C:\dl\old'; O=$(ls /c/dl/old/*.zip); else O=$(ls /c/dl/r891/*.zip); fi
+          $TAR -xf "$(cygpath -w "$O")" -C 'C:\old'
+          ls /c/old /c/R92
+      - name: Install and upgrade
+        shell: powershell
+        run: |
+          & .\scripts\ops\r92-rehearsal.ps1 -From '${{ matrix.from }}' -Commit $env:COMMIT
+      - name: Show the end of the logs after a failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem C:\pgdata\server.log, C:\ms89\output\logs\* -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 5 | ForEach-Object { "---- $($_.Name)"; Get-Content $_.FullName -Tail 40 }
+          pm2 logs metasheet-backend --lines 40 --nostream
