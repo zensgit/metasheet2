@@ -226,11 +226,9 @@ const commentsForPanel = computed(() => comments.comments.value.map((c) => ({
 const mentionSuggestionsForPanel = computed<MetaCommentMentionSuggestion[]>(() => memberIdentity.value.suggestions)
 
 // -----------------------------------------------------------------------------------------------
-// mention token extraction for edit prefill (draft already carries `@[Label](id)` tokens
-// byte-identical to the composer's own serialization grammar — no separate resolver needed to
-// reconstruct the label, it round-trips from the stored content itself).
+// Token labels must match the draft so the composer can detect text removal.
 // -----------------------------------------------------------------------------------------------
-function extractMentionTokens(content: string): MetaCommentMentionSuggestion[] {
+function editingMentions(content: string, mentions: string[]): MetaCommentMentionSuggestion[] {
   const re = /@\[([^\]]+)\]\(([^)]+)\)/g
   const seen = new Set<string>()
   const out: MetaCommentMentionSuggestion[] = []
@@ -241,6 +239,13 @@ function extractMentionTokens(content: string): MetaCommentMentionSuggestion[] {
     if (!id || seen.has(id)) continue
     seen.add(id)
     out.push({ id, label })
+  }
+  for (const id of mentions) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const label = getResolvedUserName(id)?.trim()
+      || mentionCandidates.value.find((candidate) => candidate.id === id)?.name.trim()
+    out.push(label ? { id, label } : { id, label: '', unresolved: true })
   }
   return out
 }
@@ -258,7 +263,7 @@ function handleEditStart(commentId: string): void {
   replyToCommentId.value = null
   editingCommentId.value = commentId
   draft.value = target.content
-  composerInitialMentions.value = extractMentionTokens(target.content)
+  composerInitialMentions.value = editingMentions(target.content, target.mentions)
 }
 
 function handleCancel(): void {
