@@ -1,0 +1,57 @@
+name: 探针目标
+on:
+  push:
+    branches:
+      - probe/7408-fence-no-mark
+permissions:
+  contents: read
+jobs:
+  target:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+
+      - name: Create test database
+        run: |
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test
+
+      - name: Run target test
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: "1"
+        run: |
+          # beforeAll is allowed 600s. The shared integration config stops hooks at 15s.
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/strict-session.db.test.ts --reporter=dot --hookTimeout 300000 --testTimeout 120000
