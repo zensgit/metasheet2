@@ -829,6 +829,7 @@ export const TASKS_FMT_ZH = {
     `所选人员中 ${count} 人已在清单中，添加「${name}」失败，${remaining} 人未处理`,
   membersAddUnknown: (count: number, name: string, remaining: number): string =>
     `所选人员中 ${count} 人已在清单中，「${name}」的添加结果未知，${remaining} 人未处理`,
+  membersRoleKept: (count: number): string => `；${count} 人保留原有角色`,
   /** The grouping board (design §6): a group's row count, the accessible names of a row's move
    *  controls, the live-region sentences after a move and the group controls' names and prompt. */
   groupsItemCount: (count: number): string => `${count} 项`,
@@ -887,6 +888,7 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
     `${membersOnList(count)}, "${name}" could not be added, and ${remaining} ${remaining === 1 ? 'was' : 'were'} not processed.`,
   membersAddUnknown: (count, name, remaining) =>
     `${membersOnList(count)}, the result for "${name}" is unknown, and ${remaining} ${remaining === 1 ? 'was' : 'were'} not processed.`,
+  membersRoleKept: (count) => ` ${count} kept the role they already had.`,
   groupsItemCount: (count) => (count === 1 ? '1 task' : `${count} tasks`),
   groupsMoveUpNamed: (title) => `Move "${title}" up one place`,
   groupsMoveDownNamed: (title) => `Move "${title}" down one place`,

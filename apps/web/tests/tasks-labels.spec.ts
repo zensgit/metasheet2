@@ -507,6 +507,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   completedAt: ['2026-10-01 17:30'],
+  membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
   followerRemoveNamed: ['u2'],
   commentEditNamed: ['u2'],

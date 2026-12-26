@@ -353,7 +353,7 @@ const addError = ref<string | null>(null)
 const leaveError = ref<string | null>(null)
 
 type PendingPerson = { id: string; name: string }
-type AddResult = { count: number; remaining: number; failed?: string; unknown?: boolean }
+type AddResult = { count: number; remaining: number; keptRole: number; failed?: PendingPerson & { shared: boolean }; unknown?: boolean }
 
 const pickButton = ref<HTMLButtonElement | null>(null)
 const pickerOpen = ref(false)
@@ -509,11 +509,14 @@ function pendingLabel(person: PendingPerson): string {
 const addResultMessage = computed(() => {
   const result = addResult.value
   if (!result) return null
-  const { count, failed, remaining } = result
-  if (!failed) return fmt.value.membersAddResult(count, remaining)
-  return result.unknown
-    ? fmt.value.membersAddUnknown(count, failed, remaining)
-    : fmt.value.membersAddFailed(count, failed, remaining)
+  const { count, failed, remaining, keptRole } = result
+  const kept = keptRole > 0 ? fmt.value.membersRoleKept(keptRole) : ''
+  if (!failed) return fmt.value.membersAddResult(count, remaining) + kept
+  // A namesake added in the same batch may get their name on the roster only later.
+  const label = failed.name && failed.shared ? `${failed.name} · ${failed.id}` : pendingLabel(failed)
+  return (result.unknown
+    ? fmt.value.membersAddUnknown(count, label, remaining)
+    : fmt.value.membersAddFailed(count, label, remaining)) + kept
 })
 
 const bannerMessage = computed<string | null>(() => {
@@ -646,7 +649,7 @@ async function applyFailure(result: WriteFailure, token: number, onCode: (code: 
       banner.value = 'not_found'
       await props.reloadList()
       if (token !== writeToken || !writeAccountHolds() || isCurrent?.() === false) return
-      await loadMembers({ quiet: true, reloadListOnNotFound: false, isCurrent })
+      await loadMembers({ quiet: true, reloadListOnNotFound: false, keepOnError: isCurrent !== undefined, isCurrent })
       return
     default:
       banner.value = 'error'
@@ -682,6 +685,11 @@ function resetAdd(): void {
 
 watch(canAddMembers, (manage) => {
   if (!manage) resetAdd()
+})
+
+// The roster on screen can still hold the narrower role the viewer had when it was read.
+watch(() => props.list.myRole, (role, before) => {
+  if (before === 'read' && role !== 'read' && !writing) void loadMembers({ quiet: true, keepOnError: true })
 })
 
 watch(() => props.listId, () => {
@@ -759,22 +767,26 @@ async function onAdd(): Promise<void> {
   const listId = props.listId
   const role = newMemberRole.value
   const generation = addGeneration
+  const people = pendingPeople.value
   const token = beginWrite()
   if (token === null) return
   const isCurrent = () => token === writeToken && writeAccountHolds() && props.listId === listId
     && canAddMembers.value && generation === addGeneration
   try {
-    let failed: string | undefined
+    let failed: AddResult['failed']
     let unknown = false
+    // Only an answer from this batch says who is on the list now. The roster on screen may be older.
+    let answered: ReadonlySet<string> = new Set()
     for (const id of batch) {
       if (!isCurrent()) return
+      if (answered.has(id)) continue
       const before = memberIds.value
-      if (before.has(id)) continue
       if (atMemberCap.value) break
       const result = await addTaskListMember(listId, id, role)
       if (!isCurrent()) return
       if (result.kind === 'ok') {
         replaceRoster(result.members)
+        answered = memberIds.value
         if (!canAddMembers.value) return
         removeConfirmedPeople()
         const added = result.members.filter((row) => !before.has(row.userId)).map((row) => row.userId)
@@ -790,15 +802,19 @@ async function onAdd(): Promise<void> {
         if (!isCurrent()) return
       }
       if (!memberIds.value.has(id)) {
-        const person = pendingPeople.value.find((row) => row.id === id)
-        failed = person ? pendingLabel(person) : id
+        const name = people.find((row) => row.id === id)?.name ?? ''
+        failed = { id, name, shared: people.some((row) => row.id !== id && row.name === name) }
+      } else if (unknown) {
+        banner.value = null
       }
       break
     }
     if (!isCurrent()) return
     removeConfirmedPeople()
-    const count = [...batch].filter((id) => memberIds.value.has(id)).length
-    addResult.value = { count, remaining: pendingIds.value.size - (failed ? 1 : 0), failed, unknown }
+    const roster = readState.value.kind === 'ok' ? readState.value.members : []
+    const listed = roster.filter((row) => batch.has(row.userId))
+    const keptRole = listed.filter((row) => row.role !== role).length
+    addResult.value = { count: listed.length, keptRole, remaining: pendingIds.value.size - (failed ? 1 : 0), failed, unknown }
   } finally {
     endWrite(token)
   }
