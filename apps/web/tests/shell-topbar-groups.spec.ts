@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
 import AssistantLauncher from '../src/components/AssistantLauncher.vue'
 import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
@@ -232,12 +232,12 @@ async function mountShell(routeView: Component = { render: () => h('div') }): Pr
   document.body.appendChild(container)
   app = createApp(App as Component)
   app.component('RouterView', routeView)
-  app.component('RouterLink', {
+  app.component('RouterLink', defineComponent({
     props: { to: { type: [String, Object], default: '' } },
     render() {
       return h('a', { href: this.$props.to }, this.$slots.default ? this.$slots.default() : [])
     },
-  })
+  }))
   app.mount(container)
   await flush()
   return container
@@ -706,6 +706,55 @@ describe('top bar: a navigation closes an open menu', () => {
     expect(isExpanded(root, menuId)).toBe(false)
   })
 
+  it.each(['organization', 'more', 'account'])('closes the hidden %s menu when entering mobile layout', async (id) => {
+    const viewport = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(max-width: 768px)' ? viewport : Object.assign(new EventTarget(), { matches: false }),
+    )
+    try {
+      applyFullAdministrator()
+      const root = await mountShell()
+      const button = trigger(root, id)!
+      button.focus()
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      await flush()
+      expect(isExpanded(root, id)).toBe(true)
+      expect(menu(root, id)?.querySelector('[data-shell-nav-menu-panel]')?.contains(document.activeElement)).toBe(true)
+
+      viewport.matches = true
+      viewport.dispatchEvent(Object.assign(new Event('change'), { matches: true }))
+      await flush()
+      expect(isExpanded(root, id)).toBe(false)
+      expect(root.querySelector('.nav-burger')?.getAttribute('aria-expanded')).toBe('false')
+      expect(root.querySelector('.app-nav--collapsed')).toBeTruthy()
+      expect(document.activeElement === root.querySelector('.nav-burger')).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(['stock', 'brand', 'work center'])('keeps focus on the visible %s control when entering mobile layout', async (id) => {
+    const viewport = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(max-width: 768px)' ? viewport : Object.assign(new EventTarget(), { matches: false }),
+    )
+    try {
+      applyFullAdministrator()
+      const root = await mountShell()
+      const link = id === 'work center' ? trigger(root, 'work-center')!
+        : root.querySelector<HTMLElement>(id === 'stock' ? '.nav-links > a[href="/stock-prep"]' : '[data-testid="nav-brand-link"]')!
+      link.focus()
+      expect(document.activeElement).toBe(link)
+      viewport.matches = true
+      viewport.dispatchEvent(new Event('change'))
+      await flush()
+      expect(document.activeElement).toBe(link)
+      expect(root.querySelector('.nav-burger')?.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('has at most one menu open: opening another closes the first', async () => {
     applyFullAdministrator()
     const root = await mountShell()
@@ -977,6 +1026,17 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     const end = lines.findIndex((line, index) => index > start && line === '}')
     return lines.slice(start + 1, end < 0 ? undefined : end).join('\n')
   }
+
+  it('keeps direct links visible when the mobile menu is closed', async () => {
+    const style = await shellStyle()
+    const hidden = [...style.matchAll(/([^{}]+)\{[^{}]*display:\s*none\s*;[^{}]*\}/g)]
+      .flatMap(([, selectors]) => selectors.split(',').map((selector) => selector.trim()))
+      .filter((selector) => selector.startsWith('.app-nav'))
+    expect(hidden).toEqual([
+      '.app-nav--collapsed > .nav-links > .shell-nav-menu',
+      '.app-nav--collapsed > .nav-actions',
+    ])
+  })
 
   it('reserves the account trigger at a 14ch name and lets it take the free space first', async () => {
     const style = await shellStyle()

@@ -951,6 +951,12 @@ describe('opt-in row context actions', () => {
     ]) {
       await openRowMenu(target)
       expect(menuText()).toEqual(['Open record', 'Copy row'])
+      if (target instanceof HTMLInputElement) {
+        const event = new MouseEvent('auxclick', { button: 2, bubbles: true, cancelable: true })
+        target.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(true)
+        expect(target.checked).toBe(false)
+      }
     }
     expect(onExpandRecord).not.toHaveBeenCalled()
     expect(onSelectionChange).not.toHaveBeenCalled()

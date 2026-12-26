@@ -1,13 +1,31 @@
 <template>
   <div id="app">
-    <nav class="app-nav" v-if="showNav">
+    <nav v-if="showNav" class="app-nav" :class="{ 'app-nav--open': mobileNavOpen, 'app-nav--collapsed': mobileNavCollapsed }" @keydown.esc="closeMobileNav">
       <div class="nav-brand">
         <!-- The brand: a small mark and the wordmark, one link. The mark is decoration — hidden
              from assistive technology, and its letter is drawn by the stylesheet, so the link's
              text (and its accessible name) is exactly the wordmark. -->
         <router-link :to="brandHomePath" class="brand-text brand-link" data-testid="nav-brand-link"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">{{ brandText }}</span></router-link>
+        <div class="nav-current">
+          <strong>{{ mobilePageLabel }}</strong>
+          <bdi v-if="mobileOrgLabel">{{ mobileOrgLabel }}</bdi>
+        </div>
+        <button
+          ref="mobileNavToggle"
+          type="button"
+          class="nav-burger"
+          :aria-expanded="mobileNavOpen"
+          aria-controls="nav-links nav-actions"
+          :aria-label="mobileNavToggleLabel"
+          @click="toggleMobileNav"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path :d="mobileNavOpen ? 'M6 6l12 12M6 18L18 6' : 'M4 6h16M4 12h16M4 18h16'" />
+          </svg>
+        </button>
       </div>
-      <div class="nav-links">
+      <div v-show="mobileNavCollapsed && orgSwitchError" ref="mobileOrgAlert" class="nav-org-alert"></div>
+      <div id="nav-links" class="nav-links">
         <template v-if="attendanceFocused">
           <!-- Attendance sections (2026-12-05). The attendance page used to draw its own row of
                section buttons under this bar (总览 / 报表 / 管理中心 / 导入 / 流程设计), always
@@ -79,7 +97,7 @@
               data-testid="nav-attendance"
               :label="navLabels.attendance"
               :active="currentAttendanceSection !== null"
-              :close-key="route.fullPath"
+              :close-key="navMenuCloseKey"
             >
               <router-link
                 v-for="section in attendanceSections"
@@ -132,7 +150,7 @@
               data-testid="nav-org-permissions"
               :label="navLabels.organizationPermissions"
               :active="organizationMenuActive"
-              :close-key="route.fullPath"
+              :close-key="navMenuCloseKey"
             >
               <template #trigger>{{ navLabels.organizationMenu }}</template>
               <router-link v-if="canManageUsers" to="/admin/users" class="nav-link" role="menuitem">{{ navLabels.membersAuthorization }}</router-link>
@@ -147,7 +165,7 @@
               data-testid="nav-more"
               :label="navLabels.more"
               :active="moreMenuActive"
-              :close-key="route.fullPath"
+              :close-key="navMenuCloseKey"
             >
               <!-- Each group carries a small heading instead of a bare divider. The heading is for
                    the eye only (`aria-hidden`); the group's accessible name is its `aria-label`,
@@ -202,7 +220,7 @@
         </template>
       </div>
 
-      <div class="nav-actions">
+      <div id="nav-actions" class="nav-actions">
         <span v-if="showRecentMenu" ref="assistantLauncherTarget" class="nav-assistant-slot" />
         <!-- 最近 / Recent (2026-12-05): what this person opened recently — apps, multitable bases
              and the plugin pages of 更多. Platform bar only: the two
@@ -211,13 +229,16 @@
         <ShellRecentMenu
           v-if="showRecentMenu"
           :is-zh="isZh"
-          :close-key="route.fullPath"
+          :close-key="navMenuCloseKey"
           :pages="recentPageSources"
           :is-app-visible="isRecentAppVisible"
         />
         <ShellOrgChip
           v-if="showOrgChip && orgItems.length"
           :items="orgItems"
+          :mobile-menu-revision="mobileMenuRevision"
+          :mobile-nav-focus-target="mobileNavFocusTarget"
+          :mobile-error-target="mobileNavCollapsed ? mobileOrgAlert : null"
           :current-org-id="currentOrgId"
           :is-platform-admin="canManageUsers"
           :switching="switchingOrg"
@@ -238,7 +259,7 @@
           align="end"
           :label="navLabels.account"
           :active="accountMenuActive"
-          :close-key="route.fullPath"
+          :close-key="navMenuCloseKey"
         >
           <template #trigger>
             <!-- `.nav-user` is the identity text and nothing else (the caret is the menu's own):
@@ -325,8 +346,10 @@ import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchT
 import WorkCenterNav from './todo/WorkCenterNav.vue'
 import { onTodoSessionChange } from './todo/session'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
+import { useDirectorySearchViewport } from './composables/useDirectorySearchViewport'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
+import { hasOrgChipName, orgChipDisplayName, resolveShellOrgChipState } from './components/layout/shellOrgChipState'
 import ShellOrgChip from './components/layout/ShellOrgChip.vue'
 import { assistantLauncherTargetKey } from './components/AssistantLauncher.vue'
 import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
@@ -368,11 +391,66 @@ const showNav = computed(() => {
   return route.meta?.hideNavbar !== true
 })
 
+useDirectorySearchViewport()
+
+const mobileNavOpen = ref(false)
+const mobileNavToggle = ref<HTMLButtonElement | null>(null)
+const mobileNavToggleLabel = computed(() => {
+  if (isZh.value) return mobileNavOpen.value ? '收起导航菜单' : '打开导航菜单'
+  return mobileNavOpen.value ? 'Close navigation menu' : 'Open navigation menu'
+})
+
+function toggleMobileNav() {
+  mobileNavOpen.value = !mobileNavOpen.value
+  // Safari can leave focus on the page after a tap, outside this navigation's Escape handler.
+  mobileNavToggle.value?.focus()
+}
+
+function closeMobileNav() {
+  if (mobileNavOpen.value) toggleMobileNav()
+}
+
+function resetMobileNav() {
+  mobileNavOpen.value = false
+}
+
+watch([() => route.fullPath, showNav], resetMobileNav)
+const mobileMenuRevision = ref(0)
+const navMenuCloseKey = computed(() => route.fullPath + ':' + mobileMenuRevision.value)
+const mobileViewport = window.matchMedia?.('(max-width: 768px)')
+const isMobileViewport = ref(mobileViewport?.matches ?? false)
+const mobileNavCollapsed = computed(() => isMobileViewport.value && !mobileNavOpen.value)
+const mobileOrgAlert = ref<HTMLElement | null>(null)
+function mobileNavFocusTarget(): HTMLButtonElement | null {
+  return mobileNavCollapsed.value ? mobileNavToggle.value : null
+}
+function onMobileViewportChange() {
+  isMobileViewport.value = mobileViewport?.matches ?? false
+  resetMobileNav()
+  if (isMobileViewport.value) {
+    // Let Vue hide the menus after focus moves. CSS alone can blur them before this event.
+    const toggle = mobileNavToggle.value
+    const folding = document.activeElement?.closest('.nav-links > .shell-nav-menu, .app-nav > .nav-actions')
+    if (folding && toggle?.closest('.app-nav')?.contains(folding) && !document.querySelector('dialog[open]')) {
+      toggle.focus({ preventScroll: true })
+    }
+    mobileMenuRevision.value += 1
+  }
+}
+mobileViewport?.addEventListener('change', onMobileViewportChange)
+onScopeDispose(() => mobileViewport?.removeEventListener('change', onMobileViewportChange))
+
 const isPublicRoute = computed(() => {
   return route.path === '/login'
     || route.meta?.requiresAuth === false
     || route.meta?.requiresGuest === true
     || route.meta?.skipShellBootstrap === true
+})
+const mobilePageLabel = computed(() => documentTitle.value.replace(/ - MetaSheet$/, ''))
+const mobileOrgLabel = computed(() => {
+  if (!showOrgChip.value) return ''
+  const { currentOrg } = resolveShellOrgChipState(orgItems.value, currentOrgId.value)
+  return currentOrg && hasOrgChipName(currentOrg) ? orgChipDisplayName(currentOrg) : ''
 })
 const attendanceFocused = computed(() => isAttendanceFocused())
 const showOrgChip = computed(() => showNav.value && !isPublicRoute.value)
@@ -1275,18 +1353,93 @@ html, body {
   overflow: auto;
 }
 
-/* Narrow screens: the brand and the account trigger share the first line, and the entries wrap
-   underneath across the full width, each line 44px tall (see the row entries above). */
+.nav-current,
+.nav-burger {
+  display: none;
+}
+
 @media (max-width: 768px) {
+  .nav-org-alert {
+    order: 2;
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
   .app-nav {
     flex-wrap: wrap;
-    padding: 0 16px;
-    gap: 0 12px;
+    flex-shrink: 0;
+    min-height: 56px;
+    padding: 0 12px;
+    gap: 0;
   }
 
   .nav-brand {
     order: 1;
+    flex: 1 0 100%;
+    min-width: 0;
     min-height: 56px;
+  }
+
+  .nav-brand .brand-link {
+    justify-content: center;
+    width: 44px;
+    min-height: 44px;
+    margin-left: -6px;
+  }
+
+  .nav-brand .brand-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .nav-current {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    font-size: 16px;
+    color: var(--ms-text-1);
+  }
+
+  .nav-current > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nav-current bdi {
+    font-size: 12px;
+    color: var(--ms-text-2);
+  }
+
+  .nav-burger {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--ms-text-1);
+    cursor: pointer;
+  }
+
+  .nav-burger[aria-expanded='true'] {
+    background: var(--el-color-primary-light-9);
+    color: var(--ms-color-primary);
+  }
+
+  .app-nav--collapsed > .nav-links > .shell-nav-menu,
+  .app-nav--collapsed > .nav-actions {
+    display: none;
+  }
+
+  .app-nav--open .nav-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
 
   .nav-actions {

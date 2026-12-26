@@ -138,7 +138,7 @@
           @membership-adjusted="onMembershipAdjusted"
         />
 
-        <footer class="admin-page__footer">
+        <footer ref="roleFooter" class="admin-page__footer">
           <button class="admin-page__button" type="button" :disabled="controlsLocked || !canSave" @click="void saveRole()">
             {{ busy ? '保存中...' : isEditing ? '保存角色' : '创建角色' }}
           </button>
@@ -161,7 +161,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave, routeLocationKey } from 'vue-router'
 import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch } from '../utils/api'
@@ -403,8 +403,30 @@ function replaceMemberCount(roleId: string, memberCount: number): void {
   roles.value = roles.value.map((role) => (role.id === roleId ? { ...role, memberCount } : role))
 }
 
+const roleFooter = ref<HTMLElement | null>(null)
+
 function onRosterTotal(payload: { roleId: string; total: number }): void {
   replaceMemberCount(payload.roleId, payload.total)
+  const width = window.innerWidth
+  const button = document.activeElement
+  if (width > 768 || !(button instanceof HTMLButtonElement) || !roleFooter.value?.contains(button)) return
+
+  // Don't pull a user back to a button they already scrolled past.
+  const top = window.visualViewport?.offsetTop ?? 0
+  const height = window.visualViewport?.height ?? window.innerHeight
+  const box = button.getBoundingClientRect()
+  // Nearest scrolling rounds to a CSS pixel, but the button can end on a fractional pixel.
+  const bottomLimit = top + height + 1
+  if (!box.height || box.top < top || box.bottom > bottomLimit) return
+
+  void nextTick(() => {
+    if (document.activeElement !== button || !button.isConnected || window.innerWidth !== width) return
+    if ((window.visualViewport?.offsetTop ?? 0) !== top) return
+    if ((window.visualViewport?.height ?? window.innerHeight) !== height) return
+    if (button.getBoundingClientRect().bottom > bottomLimit) {
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  })
 }
 
 function onMembershipAdjusted(payload: { roleId: string; delta: number }): void {
@@ -1099,6 +1121,25 @@ if (matchedRoute?.value) {
   .admin-page__actions .admin-page__button {
     width: 100%;
     box-sizing: border-box;
+  }
+}
+
+@media (max-width: 768px) {
+  .admin-page__footer .admin-page__button {
+    min-height: 44px;
+  }
+
+  .admin-page__leave-actions .admin-page__button:focus,
+  .admin-page__footer .admin-page__button:focus {
+    outline: 2px solid currentColor;
+    outline-offset: -4px;
+  }
+}
+
+@media (max-width: 480px) {
+  .admin-page__footer {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 </style>

@@ -7,6 +7,9 @@
       </div>
 
       <div class="user-admin__actions">
+        <button class="user-admin__mobile-links" type="button" :aria-expanded="showMobileLinks" @click="showMobileLinks = !showMobileLinks">
+          管理入口
+        </button>
         <router-link class="user-admin__link" to="/admin/roles">角色</router-link>
         <router-link class="user-admin__link" :to="managementScopeLocation">管理范围</router-link>
         <router-link class="user-admin__link" data-testid="permission-source-link" :to="permissionSourceLocation">权限来源与例外</router-link>
@@ -548,7 +551,16 @@
             {{ option.label }}
           </button>
         </div>
-        <div class="user-admin__summary">
+        <button
+          class="user-admin__mobile-counts"
+          type="button"
+          :aria-expanded="showMobileCounts"
+          aria-controls="member-counts"
+          @click="showMobileCounts = !showMobileCounts"
+        >
+          成员统计 · 共 {{ governanceSummary.total }} 人
+        </button>
+        <div id="member-counts" class="user-admin__summary">
           <span class="user-admin__metric">
             <strong>{{ governanceSummary.total }}</strong>
             <small>总用户</small>
@@ -1838,6 +1850,8 @@ const { hasAdminAccess } = auth
 
 const adminAllowed = hasAdminAccess()
 const loading = ref(false)
+const showMobileLinks = ref(false)
+const showMobileCounts = ref(false)
 const loadingInvites = ref(false)
 const loadingSessions = ref(false)
 const loadingDingTalk = ref(false)

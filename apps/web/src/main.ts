@@ -19,6 +19,7 @@ import './styles/calendar-source-palette.css'
 // `style="width: …"` / `style="margin-…"` attributes purged from the
 // approval/workflow surface set so the no-static-style= gate has a home.
 import './styles/form-layout-utilities.css'
+import './styles/employee-mobile.css'
 import App from './App.vue'
 import { probeDeleteTransport } from './utils/delete-fallback'
 import { installPermissionSnapshotRefresh, useAuth } from './composables/useAuth'
