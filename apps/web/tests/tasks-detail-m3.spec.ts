@@ -889,7 +889,7 @@ describe('TasksView detail — comments', () => {
     expect(rendered?.classList.contains('tasks-view__comment-body')).toBe(true)
     expect(rendered?.textContent).toBe(body)
     const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
-    expect(source).toMatch(/\.tasks-view__comment-body\s*\{\s*white-space:\s*pre-wrap;/)
+    expect(source).toMatch(/\.tasks-view__comment-body\s*\{[^}]*white-space:\s*pre-wrap;/)
   })
 
   it('shows the creation time on live and deleted comments', async () => {
