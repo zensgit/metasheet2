@@ -422,7 +422,7 @@
                 data-testid="tasks-detail-comments-truncated"
               >{{ t.commentsTruncated }}</p>
               <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
-                <li v-for="comment in commentsResult.items" :key="comment.id" :data-comment-id="comment.id" data-testid="tasks-detail-comment">
+                <li v-for="comment in commentsResult.items" :key="comment.id" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
                     <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input" :aria-label="t.commentEditLabel"></textarea>
                     <button
@@ -457,6 +457,7 @@
                           data-testid="tasks-detail-comment-delete-confirm-yes"
                           aria-describedby="tasks-detail-comment-delete-prompt"
                           :disabled="detailActionPending"
+                          @keydown.enter="ignoreHeldKey"
                           @click="onDeleteComment(comment.id)"
                         >{{ t.deleteConfirm }}</button>
                         <button
@@ -2413,6 +2414,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
+  let settled = false
   try {
     const result = await deleteComment(id, commentId)
     if (!detailActionHolds(token)) {
@@ -2429,20 +2431,46 @@ async function onDeleteComment(commentId: string): Promise<void> {
         }
       }
       notifyTasksChanged()
+      settled = true
       return
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
+    settled = true
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    if (settled) void restoreCommentDeleteFocus(commentId)
   }
 }
 
+/** A disabled or removed button drops focus to the page body. Put it back on Confirm after a
+ *  refusal, or on the row that now says the comment is deleted, unless the viewer moved it. */
+async function restoreCommentDeleteFocus(commentId: string): Promise<void> {
+  await nextTick()
+  if (document.activeElement !== null && document.activeElement !== document.body) return
+  const rows = commentsListRef.value?.querySelectorAll<HTMLElement>('[data-comment-id]') ?? []
+  const row = Array.from(rows).find((element) => element.dataset.commentId === commentId)
+  const confirm = row?.querySelector<HTMLElement>('[data-testid="tasks-detail-comment-delete-confirm-yes"]')
+  ;(confirm ?? row)?.focus()
+}
+
+/** Opening the confirmation moves focus to Confirm, so a held Enter would go on to press it. */
+function ignoreHeldKey(event: KeyboardEvent): void {
+  if (event.repeat) event.preventDefault()
+}
+
+// A confirmation must not come back by itself when a lost permission returns.
+watch(canCommentTask, (allowed) => {
+  if (!allowed) confirmingCommentDeleteId.value = null
+})
+
 function openCommentDeleteConfirm(commentId: string): void {
+  commentError.value = null
   confirmingCommentDeleteId.value = commentId
   void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete-confirm-yes', { attr: 'data-comment-id', value: commentId })
 }
 
 function cancelCommentDeleteConfirm(commentId: string): void {
+  commentError.value = null
   confirmingCommentDeleteId.value = null
   void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete', { attr: 'data-comment-id', value: commentId })
 }

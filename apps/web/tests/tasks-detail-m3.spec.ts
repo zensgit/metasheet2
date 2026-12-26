@@ -1178,6 +1178,100 @@ describe('TasksView detail — comments', () => {
     expect((shown(el, 'tasks-detail-comment-delete-confirm-cancel') as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('a held Enter does not press Confirm; a fresh one is left alone', async () => {
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    const confirm = shown(el, 'tasks-detail-comment-delete-confirm-yes')!
+    const press = (repeat: boolean) => {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      confirm.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    expect(press(true)).toBe(true)
+    expect(press(false)).toBe(false)
+  })
+
+  it.each([
+    { outcome: 'success', result: { kind: 'ok', comment: comment({ id: 'c2', deleted: true, body: null }) } },
+    { outcome: 'refusal', result: { kind: 'validation', code: 'UNKNOWN' } },
+  ])('focus dropped by the disabled Confirm returns to the comment after $outcome', async ({ outcome, result }) => {
+    const pending = deferred<unknown>()
+    h_.deleteComment.mockReturnValue(pending.promise)
+    const el = await mountOwnComments('c1', 'c2')
+    const second = shownAll(el, 'tasks-detail-comment')[1]
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(second, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    // A browser drops focus when the button is disabled; jsdom does not.
+    ;(document.activeElement as HTMLElement).blur()
+    pending.resolve(result)
+    await flush()
+
+    expect(document.activeElement).toBe(outcome === 'success' ? second : shown(second, 'tasks-detail-comment-delete-confirm-yes'))
+  })
+
+  it('a comment delete leaves focus where the viewer moved it meanwhile', async () => {
+    const pending = deferred<unknown>()
+    h_.deleteComment.mockReturnValue(pending.promise)
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    const input = shown(el, 'tasks-detail-comment-input')!
+    input.focus()
+    pending.resolve({ kind: 'ok', comment: comment({ id: 'c1', deleted: true, body: null }) })
+    await flush()
+
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('an earlier refusal is cleared by Cancel and by asking about another comment', async () => {
+    h_.deleteComment.mockResolvedValue({ kind: 'validation', code: 'UNKNOWN' })
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    const refuseFirst = async () => {
+      clickOn(first, 'tasks-detail-comment-delete')
+      await flush()
+      clickOn(first, 'tasks-detail-comment-delete-confirm-yes')
+      await flush()
+      expect(shown(el, 'tasks-detail-comment-error')).toBeTruthy()
+    }
+    await refuseFirst()
+    clickOn(first, 'tasks-detail-comment-delete-confirm-cancel')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    await refuseFirst()
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+  })
+
+  it('losing the permission closes the confirmation, and regaining it does not reopen it', async () => {
+    h_.addAssignee.mockResolvedValue({ kind: 'ok', task: { id: 't1', status: 'open', completionMode: 'all', assignees: [] } })
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    const reload = async (canComment: boolean) => {
+      h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ canComment }) })
+      const input = shown(el, 'tasks-detail-add-assignee-input') as HTMLInputElement
+      input.value = 'u9'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      input.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    await reload(false)
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeNull()
+    await reload(true)
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeTruthy()
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+  })
+
   it('editing another comment closes the delete confirmation', async () => {
     const el = await mountOwnComments('c1', 'c2')
     const [first, second] = shownAll(el, 'tasks-detail-comment')
