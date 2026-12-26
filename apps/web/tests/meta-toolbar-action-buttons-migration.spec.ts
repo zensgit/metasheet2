@@ -51,6 +51,19 @@ function byTitle(root: HTMLElement, title: string): HTMLButtonElement {
 }
 
 describe('MetaToolbar action buttons — MtButton/MtIconButton migration (UI-P2-1c)', () => {
+  it('scrolls the focused action into view when the toolbar overflows', () => {
+    const root = mountToolbar()
+    const bar = root.querySelector('.meta-toolbar')!
+    const undo = byTitle(root, 'Undo (Ctrl+Z)')
+    undo.scrollIntoView = vi.fn()
+    Object.defineProperty(bar, 'scrollWidth', { value: 860 })
+    Object.defineProperty(bar, 'clientWidth', { value: 530 })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    undo.focus()
+    expect(undo.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(undo.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+  })
+
   it('undo: is a native <button>, emits undo() when enabled, is disabled (and inert) when canUndo=false', () => {
     const onUndo = vi.fn()
     const root = mountToolbar({ canUndo: true, onUndo })

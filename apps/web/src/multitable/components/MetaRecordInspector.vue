@@ -132,7 +132,7 @@
            delete) now lives inside the kebab menu below, so this row can never overflow by
            construction (the design's own framing: "Header can no longer overflow"). -->
       <div class="meta-record-drawer__toolbar">
-        <div class="meta-record-drawer__nav" v-if="recordIds.length > 1">
+        <div class="meta-record-drawer__nav" v-if="recordIds.length > 1 && currentRecordIndex >= 0">
           <MtIconButton size="sm" :disabled="currentRecordIndex <= 0" :aria-label="l('record.previous')" :title="l('record.previous')" @click="navigatePrev">&lsaquo;</MtIconButton>
           <span class="meta-record-drawer__nav-pos">{{ recordPositionText }}</span>
           <MtIconButton size="sm" :disabled="currentRecordIndex >= recordIds.length - 1" :aria-label="l('record.next')" :title="l('record.next')" @click="navigateNext">&rsaquo;</MtIconButton>
@@ -281,7 +281,12 @@
             data-testid="record-inspector-delete-blocked-reason"
           >{{ deleteBlockedReason }}</span></MtMenuItem>
         </MtMenu>
-        <button class="meta-record-drawer__close" :aria-label="l('record.close')" @click="emit('close')">&times;</button>
+        <button
+          class="meta-record-drawer__close"
+          :aria-label="l('record.close')"
+          @mousedown="preserveFocusOnClose && $event.preventDefault()"
+          @click="emit('close')"
+        >&times;</button>
       </div>
       <!-- Row B: title block. Eyebrow renders the SAME `record.title` key the pre-PR-A `<h3>` used
            (keeps `meta-record-drawer-i18n.spec.ts`'s text pins honest with no visually-hidden trick,
@@ -720,6 +725,8 @@ import {
 
 const props = withDefaults(defineProps<{
   visible: boolean
+  /** The host captures the current editor and blurs it explicitly before asking whether to discard. */
+  preserveFocusOnClose?: boolean
   record?: MetaRecord | null
   fields: MetaField[]
   canEdit: boolean
@@ -2236,4 +2243,14 @@ function formatCommentTimestamp(iso: string): string {
 }
 .meta-record-drawer__watch-error { margin: -4px 0 12px; color: #b91c1c; font-size: 12px; }
 .meta-record-drawer__empty { padding: 32px; text-align: center; color: #999; }
+/* Leave room for the comment editor below the sticky tabs on short screens. */
+@media screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .meta-record-drawer__header { padding-block: 4px; gap: 4px; }
+  .meta-record-drawer__close { min-width: 32px; min-height: 32px; }
+  .meta-record-drawer__tabs-bar { padding-block: 4px; }
+  .meta-record-drawer__body { scroll-padding-bottom: 4px; }
+}
+@media screen and (max-width: 480px) {
+  .meta-record-drawer__close { min-height: 32px; min-width: 32px; }
+}
 </style>

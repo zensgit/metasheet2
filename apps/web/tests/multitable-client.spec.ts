@@ -1210,6 +1210,57 @@ describe('MultitableApiClient', () => {
     expect(init.method).toBe('POST')
   })
 
+  function notificationReceipt(method: 'list' | 'count' | 'mark' | 'markAll', response: Response) {
+    const fetchFn = vi.fn(async () => response)
+    const client = new MultitableApiClient({ fetchFn, isZh: false })
+    if (method === 'list') return client.listRecordSubscriptionNotifications()
+    if (method === 'count') return client.getRecordSubscriptionUnreadCount()
+    if (method === 'mark') return client.markRecordSubscriptionNotificationsRead(['id-1'])
+    return client.markAllRecordSubscriptionNotificationsRead()
+  }
+
+  it.each(['list', 'count', 'mark', 'markAll'] as const)('notification receipt for %s validates both response shapes', async (method) => {
+    const field = method === 'list' ? 'items' : method === 'count' ? 'count' : 'updated'
+    const expected = field === 'items' ? [] : 0
+    const valid = { [field]: expected }
+    const read = (body: unknown) => notificationReceipt(method, new Response(JSON.stringify(body)))
+    await expect(read(valid)).resolves.toEqual(expected)
+    await expect(read({ ok: true, data: valid })).resolves.toEqual(expected)
+    await expect(read({ data: valid })).resolves.toEqual(expected)
+    const invalid = field === 'items' ? [{}, null, '[]', 0] : [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '2', true, null]
+    const bad = new Error('Invalid notification response')
+    for (const value of invalid) {
+      await expect(read({ [field]: value })).rejects.toEqual(bad)
+      await expect(read({ ok: true, data: { [field]: value } })).rejects.toEqual(bad)
+    }
+    for (const body of [
+      {}, { data: {}, ...valid }, { ok: false, data: valid, message: 'RAW_NOTIFICATION_LEAK' },
+      { ok: 'true', ...valid }, { ok: true, data: null, ...valid }, { data: [], ...valid },
+    ]) {
+      await expect(read(body)).rejects.toEqual(bad)
+    }
+    await expect(notificationReceipt(method, new Response(null, { status: 204 }))).rejects.toEqual(bad)
+    await expect(notificationReceipt(method, new Response('{'))).rejects.toEqual(bad)
+  })
+
+  it('notification receipt uses localized copy for a malformed response', async () => {
+    const client = new MultitableApiClient({ fetchFn: async () => new Response('{}'), isZh: true })
+    await expect(client.getRecordSubscriptionUnreadCount()).rejects.toEqual(new Error('通知响应无效'))
+  })
+
+  it('notification receipt preserves 403 status', async () => {
+    for (const method of ['list', 'count', 'mark', 'markAll'] as const) {
+      const response = new Response(JSON.stringify({
+        ok: true,
+        error: 'forbidden',
+        data: { count: 9, updated: 9, items: [] },
+      }), { status: 403 })
+      const error = await notificationReceipt(method, response).then(() => null, (reason: unknown) => reason)
+      expect(error).toMatchObject({ status: 403 })
+      if (error instanceof Error) expect(error.message).not.toBe('Invalid notification response')
+    }
+  })
+
   it('parses Retry-After seconds and http-date values', () => {
     expect(parseRetryAfterMs('2')).toBe(2000)
     expect(parseRetryAfterMs('Wed, 25 Mar 2026 12:00:05 GMT')).toBe(5000)

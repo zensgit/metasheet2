@@ -270,6 +270,7 @@ async function openFromToolbarEntry(): Promise<void> {
 // W-11: the REAL toolbar / grid, mounted beside the workbench with the props and listeners the stubs captured.
 const realApps: VueApp<Element>[] = []
 const REAL = {
+  MetaNotificationBell: () => vi.importActual<{ default: Component }>('../src/multitable/components/MetaNotificationBell.vue'),
   MetaToolbar: () => vi.importActual<{ default: Component }>('../src/multitable/components/MetaToolbar.vue'),
   MetaGridTable: () => vi.importActual<{ default: Component }>('../src/multitable/components/MetaGridTable.vue'),
 }
@@ -283,6 +284,14 @@ async function mountReal(name: keyof typeof REAL): Promise<HTMLElement> {
   realApps.push(realApp)
   await flushUi()
   return el
+}
+
+async function openBellItem(): Promise<void> {
+  const root = await mountReal('MetaNotificationBell')
+  root.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+  await flushUi()
+  root.querySelector<HTMLButtonElement>('[data-test="notification-item"]')!.click()
+  await flushUi()
 }
 
 beforeEach(() => {
@@ -793,6 +802,43 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['add', 'saving'], ['add', 'opening'], ['copy', 'saving'], ['copy', 'opening'],
+  ] as const)('keeps a later notification pending while %s is %s', async (action, phase) => {
+    await mount('grid', { ...WRITER_CAPS })
+    let finishRow!: () => void
+    const wait = new Promise<void>(resolve => { finishRow = resolve })
+    const write = action === 'add' ? gridMock.createRecord : gridMock.duplicateRecord
+    write.mockReturnValueOnce(phase === 'saving' ? wait.then(() => clone.id) : Promise.resolve(clone.id))
+    const client = workbenchMock.client
+    client.getRecord.mockResolvedValue({ record: clone })
+    if (phase === 'opening') client.getRecord.mockReturnValueOnce(wait.then(() => ({ record: clone })))
+    const running = action === 'add'
+      ? (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+      : (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    await flushUi()
+    expect(write).toHaveBeenCalledOnce()
+    expect(client.getRecord).toHaveBeenCalledTimes(phase === 'opening' ? 1 : 0)
+
+    let finishBell!: () => void
+    client.getRecord.mockReturnValueOnce(new Promise(resolve => {
+      finishBell = () => resolve({ record: { ...clone, id: 'rec_bell' } })
+    }))
+    const open = (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: 'rec_bell' })
+    await flushUi()
+    expect(client.getRecord).toHaveBeenLastCalledWith('rec_bell', { sheetId: 'sheet_wb', viewId: 'view_wb' })
+    finishRow()
+    await running
+    await flushUi()
+    expect(shownId()).toBeNull()
+    finishBell()
+    await open
+    await flushUi()
+    expect(shownId()).toBe('rec_bell')
+    expect(client.getRecord).toHaveBeenCalledTimes(phase === 'opening' ? 2 : 1)
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
   it('a record of another sheet than the one shown is not opened', async () => {
     await mount('grid', { ...WRITER_CAPS })
     workbenchMock.client.getRecord.mockResolvedValueOnce({ sheet: { id: 'sheet_other' }, record: clone })
@@ -918,6 +964,50 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     await flushUi(10)
     expect(workbenchMock.client.getRecord.mock.calls).toEqual([[clone.id, expect.objectContaining({ sheetId: 'sheet_wb' })]])
     expect(shownId()).toBe(clone.id)
+  })
+
+  it.each(['success', 'failure'])('keeps the newer notification after a late route %s', async (answer) => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    const client = workbenchMock.client
+    let settle!: () => void
+    client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => answer === 'failure' ? reject(new Error('stale')) : resolve({ record: clone })
+    }))
+    routeProps.value = { ...routeProps.value, recordId: clone.id }
+    await flushUi()
+    expect(client.getRecord).toHaveBeenCalledOnce()
+    client.getRecord.mockResolvedValueOnce({ record: { ...clone, id: 'rec_bell' } })
+    await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: 'rec_bell' })
+    await flushUi()
+    expect(shownId()).toBe('rec_bell')
+    settle()
+    await flushUi()
+    expect(shownId()).toBe('rec_bell')
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps the notification opened while the route is finishing its sheet change', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    let land!: () => void
+    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise(resolve => {
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      workbenchMock.activeViewId.value = 'view_other'
+      land = () => resolve(true)
+    }))
+    routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other', recordId: clone.id }
+    await flushUi()
+    const client = workbenchMock.client
+    expect(client.getRecord).not.toHaveBeenCalled()
+    client.getRecord.mockResolvedValueOnce({ record: { ...clone, id: 'rec_bell' } }).mockResolvedValueOnce({ record: clone })
+    await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_other', recordId: 'rec_bell' })
+    await flushUi()
+    expect(shownId()).toBe('rec_bell')
+    land()
+    await flushUi()
+    expect(shownId()).toBe('rec_bell')
+    expect(client.getRecord).toHaveBeenCalledOnce()
   })
 
   it('a route record answered after the route named another one does not replace it', async () => {
@@ -1235,6 +1325,57 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
   }
 
+  it.each([
+    ['copy', 'reload'], ['copy', 'opening'],
+    ['submit', 'reload'], ['submit', 'opening'],
+    ['prefill', 'reload'], ['prefill', 'opening'],
+  ] as const)('keeps the notification chosen during manual %s %s', async (action, phase) => {
+    const client = workbenchMock.client
+    const saved = { record: { id: 'rec_saved', version: 1, data: {} } }
+    let finish!: () => void
+    const hold = new Promise<void>(resolve => { finish = resolve })
+    if (phase === 'reload') gridMock.loadViewData.mockReturnValueOnce(hold.then(() => true))
+    client.getRecord.mockResolvedValue(saved)
+    if (phase === 'opening') client.getRecord.mockReturnValueOnce(hold.then(() => saved))
+    if (action === 'copy') {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      client.copyAsManualRow.mockResolvedValueOnce(saved)
+      void (captured.MetaGridTable!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_wb_plm')
+    } else if (action === 'prefill') {
+      await submitPrefilledRow(Promise.resolve(saved))
+    } else {
+      client.createManualRow.mockResolvedValueOnce(saved)
+      await openFromToolbarEntry()
+      for (const [field, value] of [[F.name, 'Synthetic'], [F.total, '4']] as const) {
+        input(field)!.value = value
+        input(field)!.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      await flushUi()
+      submit()!.click()
+    }
+    await flushUi()
+    expect(action === 'copy' ? client.copyAsManualRow : client.createManualRow).toHaveBeenCalledOnce()
+    expect(dialog()).toBeNull()
+    expect(client.getRecord).toHaveBeenCalledTimes(phase === 'opening' ? 1 : 0)
+
+    let finishNotification!: () => void
+    client.getRecord.mockReturnValueOnce(new Promise(resolve => {
+      finishNotification = () => resolve({ record: { ...saved.record, id: 'rec_notification' } })
+    }))
+    const open = (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: 'rec_notification' })
+    await flushUi()
+    expect(client.getRecord).toHaveBeenLastCalledWith('rec_notification', { sheetId: 'sheet_wb', viewId: 'view_wb' })
+    finish()
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_wb_plm' })
+    finishNotification()
+    await open
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_notification' })
+    expect(client.getRecord).toHaveBeenCalledTimes(phase === 'opening' ? 2 : 1)
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
   const nextContext = { baseId: 'base_wb', sheetId: 'other-sheet', viewId: 'other-view' }
 
   it('keeps the saving sheet through the POST and confirms success before replaying host navigation', async () => {
@@ -1334,6 +1475,57 @@ describe('bringing selected values into a manual supplementary row form', () => 
     expect(workbenchMock.syncExternalContext).toHaveBeenCalledOnce()
     expect(workbenchMock.syncExternalContext).toHaveBeenCalledWith(nextContext)
     expect(workbenchMock.client.createManualRow).toHaveBeenCalledOnce()
+  })
+
+  it.each(['success', 'failure', 'before bell response'])('keeps the newer bell selection after late deferred route %s', async (outcome) => {
+    let finishCreate!: () => void
+    await submitPrefilledRow(new Promise(resolve => { finishCreate = () => resolve({ record: null }) }))
+    workbenchMock.syncExternalContext.mockImplementationOnce(async () => {
+      workbenchMock.activeSheetId.value = nextContext.sheetId
+      workbenchMock.activeViewId.value = nextContext.viewId
+      return true
+    })
+    const client = workbenchMock.client
+    const result = (id: string) => ({ record: { id, version: 1, data: {} } })
+    let finishRoute!: () => void
+    let finishBell!: () => void
+    client.getRecord.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finishRoute = () => outcome === 'failure' ? reject(new Error('stale')) : resolve(result('rec_route'))
+    })).mockReturnValueOnce(new Promise(resolve => {
+      finishBell = () => resolve(result('rec_bell'))
+    }))
+    routeProps.value = { ...nextContext, recordId: 'rec_route' }
+    await flushUi()
+    expect(workbenchRef.value!.getEmbedHostState().pendingContext).toMatchObject(nextContext)
+    expect(client.getRecord).not.toHaveBeenCalled()
+    finishCreate()
+    await flushUi()
+    const destination = { sheetId: nextContext.sheetId, viewId: nextContext.viewId }
+    expect(client.getRecord.mock.calls).toEqual([['rec_route', destination]])
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'notification', sheetId: nextContext.sheetId, recordId: 'rec_bell', userId: 'synthetic',
+      eventType: 'notification.sent', actorId: null, revisionId: null, commentId: null, message: 'Reminder',
+      createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    }])
+    await openBellItem()
+    expect(client.getRecord.mock.calls).toEqual([['rec_route', destination], ['rec_bell', destination]])
+    const previousRecord = captured.MetaRecordInspector?.record
+    showErrorSpy.mockClear()
+    if (outcome === 'before bell response') {
+      finishRoute()
+      await flushUi()
+      expect(captured.MetaRecordInspector?.record).toEqual(previousRecord)
+      finishBell()
+    } else {
+      finishBell()
+      await flushUi()
+      expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_bell' })
+      finishRoute()
+    }
+    await flushUi()
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_bell' })
+    expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
   it.each(['updated anchor', 'repeated request'] as const)('resolves the route record only in the deferred destination after %s', async (change) => {
@@ -3236,6 +3428,48 @@ describe('row clipboard: 复制此行 / 粘贴为新行', () => {
     expect(workbenchMock.client.copyAsManualRow.mock.calls).toEqual([['rec_wb_plm', { sheetId: 'sheet_wb', expectedVersion: 5 }, guard]])
     expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_new' })
     expect(pasteCount()).toBe(1)
+  })
+
+  it.each(['saving', 'opening', 'notification pending'])('keeps the newer notification when pasting a row (%s)', async (phase) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await mount('grid', withBlock())
+    await copyRows(['rec_wb_plm'])
+    const client = workbenchMock.client
+    const row = (id: string) => ({ record: { id, version: 1, data: {} }, rowActions: MANUAL_ACTIONS })
+    let finishPaste!: () => void
+    const deferred = new Promise(resolve => { finishPaste = () => resolve(row('rec_new')) })
+    client.copyAsManualRow.mockReturnValueOnce(phase === 'opening' ? Promise.resolve(row('rec_new')) : deferred)
+    client.getRecord.mockResolvedValue(row('rec_new'))
+    if (phase === 'opening') client.getRecord.mockReturnValueOnce(deferred)
+    const running = pasteRows('keyboard')
+    await flushUi()
+    expect(client.copyAsManualRow).toHaveBeenCalledOnce()
+    expect(client.getRecord).toHaveBeenCalledTimes(phase === 'opening' ? 1 : 0)
+
+    let finishBell!: () => void
+    client.getRecord.mockReturnValueOnce(new Promise(resolve => { finishBell = () => resolve(row('rec_bell')) }))
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'notification', sheetId: 'sheet_wb', recordId: 'rec_bell', userId: 'synthetic',
+      eventType: 'notification.sent', actorId: null, revisionId: null, commentId: null, message: 'Reminder',
+      createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    }])
+    await openBellItem()
+    expect(client.getRecord).toHaveBeenLastCalledWith('rec_bell', { sheetId: 'sheet_wb', viewId: 'view_wb' })
+    if (phase !== 'notification pending') {
+      finishBell()
+      await flushUi()
+      expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_bell' })
+    }
+    finishPaste()
+    await running
+    if (phase === 'notification pending') {
+      finishBell()
+      await flushUi()
+    }
+    expect(client.getRecord).toHaveBeenCalledTimes(phase === 'opening' ? 2 : 1)
+    expect(captured.MetaRecordInspector!.record).toMatchObject({ id: 'rec_bell' })
+    expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual(['已新增 1 行'])
   })
 
   it('an ordinary sheet uses the duplicate route', async () => {

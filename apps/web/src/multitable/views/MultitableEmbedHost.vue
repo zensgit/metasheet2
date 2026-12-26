@@ -16,6 +16,7 @@
     </main>
     <MultitableWorkbench
       v-else
+      :key="ownerRevision"
       ref="workbenchRef"
       :base-id="effectiveBaseId"
       :sheet-id="effectiveSheetId"
@@ -35,10 +36,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, onBeforeMount, onMounted, onBeforeUnmount, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../composables/useLocale'
 import type { MultitableRole } from '../composables/useMultitableCapabilities'
+import { readGridWriteIdentity, sameGridWriteIdentity } from '../composables/useMultitableGrid'
+import { multitableClient } from '../api/client'
+import { onAuthPrincipalChange } from '../../composables/authPrincipal'
 import MultitableWorkbench from './MultitableWorkbench.vue'
 import { AppRouteNames } from '../../router/types'
 
@@ -131,6 +135,44 @@ const overrideSheetId = ref<string | undefined>(undefined)
 const overrideViewId = ref<string | undefined>(undefined)
 const pendingNavigationEcho = ref<PendingNavigationEcho | null>(null)
 let autoNavigationRequestId = 0
+
+// A new owner must not inherit a notification drawer or rows cached under matching record IDs.
+// Keep the current workbench (including drafts) across ordinary same-owner token refreshes.
+const ownerRevision = ref(0)
+let owner = readGridWriteIdentity()
+let deferredRequestId: string | number | undefined
+function syncOwner() {
+  const next = readGridWriteIdentity()
+  if (owner === next || sameGridWriteIdentity(owner, next)) return
+  owner = next
+  // Ignore a final synchronous replay before Vue unmounts the outgoing workbench.
+  workbenchRef.value = null
+  pendingNavigationEcho.value = null
+  // The drawer mirrors its expanded record in the hash. A remount must not replay that
+  // selection for the new owner. Leave explicit route props and unrelated anchors intact.
+  const hash = window.location.hash.slice(1)
+  const rest = hash.split('&').filter(part => !part.startsWith('recordId=')).join('&')
+  if (hash !== rest) {
+    try {
+      const path = window.location.pathname + window.location.search
+      window.history.replaceState(window.history.state, '', rest ? path + '#' + rest : path)
+    } catch { /* History restrictions must not prevent invalidating the old owner. */ }
+  }
+  multitableClient.invalidateBasesCache()
+  multitableClient.invalidateTemplatesCache()
+  ownerRevision.value += 1
+  if (deferredRequestId !== undefined) {
+    emitNavigationResult({ status: 'superseded', requestId: deferredRequestId, reason: 'superseded' })
+    deferredRequestId = undefined
+  }
+}
+
+// The same-tab signal precedes the storage write. Compare against the latest observed owner,
+// including changes seen in another tab since the previous same-tab signal.
+let disposed = false
+const stopOwner = onAuthPrincipalChange(() => {
+  queueMicrotask(() => { if (!disposed) syncOwner() })
+})
 
 const effectiveBaseId = computed(() => overrideBaseId.value ?? props.baseId)
 const effectiveSheetId = computed(() => overrideSheetId.value ?? props.sheetId)
@@ -397,7 +439,13 @@ async function handleNavigateMessage(data: Record<string, unknown>) {
   const nextSheetId = typeof data.sheetId === 'string' ? data.sheetId : effectiveSheetId.value
   const nextViewId = typeof data.viewId === 'string' ? data.viewId : effectiveViewId.value
   const requestId = resolveNavigationRequestId(data)
-  const result = await workbenchRef.value?.requestExternalContextSync?.(
+  syncOwner()
+  const target = workbenchRef.value
+  if (!target || !owner) {
+    emitNavigationResult({ status: 'superseded', requestId, reason: 'superseded' })
+    return
+  }
+  const result = await target.requestExternalContextSync?.(
     {
       baseId: nextBaseId,
       sheetId: nextSheetId,
@@ -412,6 +460,13 @@ async function handleNavigateMessage(data: Record<string, unknown>) {
       viewId: nextViewId ?? '',
     },
   }
+  if (disposed) return
+  syncOwner()
+  if (target !== workbenchRef.value) {
+    emitNavigationResult({ status: 'superseded', requestId, reason: 'superseded' })
+    return
+  }
+  if (result.status === 'deferred') deferredRequestId = requestId
   const resolvedContext = normalizeContextSnapshot(result.context)
   emitNavigationResult({
     status: result.status,
@@ -445,6 +500,9 @@ function onWorkbenchExternalContextResult(payload: {
   requestId?: string | number
 }) {
   if (payload.requestId == null) return
+  syncOwner()
+  if (!workbenchRef.value || !owner) return
+  if (deferredRequestId === payload.requestId) deferredRequestId = undefined
   const resolvedContext = normalizeContextSnapshot(payload.context)
   emitNavigationResult({
     status: payload.status,
@@ -473,14 +531,27 @@ function onWorkbenchReady(payload: { baseId: string; sheetId: string; viewId: st
 function onBatchRowsEnd() {
   if (route.name !== AppRouteNames.MULTITABLE || route.query.batchRows === undefined) return
   const { batchRows: _ended, ...query } = route.query
-  void router.replace({ query, hash: route.hash })
+  // syncOwner clears the drawer in browser history before remounting. The router may still
+  // have the previous owner's hash, or miss a record opened by the new owner.
+  const hash = ownerRevision.value ? router.resolve(window.location.hash).hash : route.hash
+  void router.replace({ query, hash })
 }
+
+// Register before the child's storage listener so an outgoing instance cannot start a refresh.
+onBeforeMount(() => {
+  window.addEventListener('storage', syncOwner)
+  window.addEventListener('focus', syncOwner)
+})
 
 onMounted(() => {
   window.addEventListener('message', onMessage)
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  stopOwner()
+  window.removeEventListener('storage', syncOwner)
+  window.removeEventListener('focus', syncOwner)
   window.removeEventListener('message', onMessage)
 })
 

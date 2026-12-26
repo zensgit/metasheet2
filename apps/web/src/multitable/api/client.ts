@@ -1477,14 +1477,32 @@ function normalizeRecordSubscriptionNotification(
   }
 }
 
-function normalizeRecordSubscriptionNotifications(
-  payload: { items?: Array<Partial<MetaRecordSubscriptionNotification>> } | null | undefined,
-): MetaRecordSubscriptionNotification[] {
-  return Array.isArray(payload?.items)
-    ? payload.items
-      .map((item) => normalizeRecordSubscriptionNotification(item))
+function readNotificationField(res: Response, isZh: boolean, field: 'items'): Promise<MetaRecordSubscriptionNotification[]>
+function readNotificationField(res: Response, isZh: boolean, field: 'count' | 'updated'): Promise<number>
+async function readNotificationField(
+  res: Response,
+  isZh: boolean,
+  field: 'items' | 'count' | 'updated',
+): Promise<MetaRecordSubscriptionNotification[] | number> {
+  if (!res.ok) return parseJson<never>(res, isZh)
+  function fail(): never {
+    throw new Error(isZh ? '通知响应无效' : 'Invalid notification response')
+  }
+  const parsed = safeParseJson(await res.text())
+  if (!isPlainObject(parsed)) fail()
+  if ('ok' in parsed && parsed.ok !== true) fail()
+  const source = 'data' in parsed ? parsed.data : parsed
+  if (!isPlainObject(source)) fail()
+  if (field === 'items') {
+    const items = source.items
+    if (!Array.isArray(items)) fail()
+    return items
+      .map(normalizeRecordSubscriptionNotification)
       .filter((item): item is MetaRecordSubscriptionNotification => !!item)
-    : []
+  }
+  const value = source[field]
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) fail()
+  return value
 }
 
 function normalizeCommentsParams(params: { containerId: string; targetId: string; targetFieldId?: string | null } | MetaCommentsScope) {
@@ -4125,15 +4143,13 @@ export class MultitableApiClient implements CommentsApiClient {
 
   async listRecordSubscriptionNotifications(params?: { sheetId?: string; recordId?: string; limit?: number; offset?: number }): Promise<MetaRecordSubscriptionNotification[]> {
     const res = await this.fetch(`/api/multitable/record-subscription-notifications${qs(params ?? {})}`)
-    const data = await this.parseJson<{ items?: Array<Partial<MetaRecordSubscriptionNotification>> }>(res)
-    return normalizeRecordSubscriptionNotifications(data)
+    return readNotificationField(res, this.resolveIsZh(), 'items')
   }
 
   // Notification Center S1 — self-scoped read-state (the bell binds to these).
   async getRecordSubscriptionUnreadCount(): Promise<number> {
     const res = await this.fetch('/api/multitable/record-subscription-notifications/unread-count')
-    const data = await this.parseJson<{ count?: number }>(res)
-    return typeof data?.count === 'number' ? data.count : 0
+    return readNotificationField(res, this.resolveIsZh(), 'count')
   }
 
   async markRecordSubscriptionNotificationsRead(ids: string[]): Promise<number> {
@@ -4142,8 +4158,7 @@ export class MultitableApiClient implements CommentsApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids }),
     })
-    const data = await this.parseJson<{ updated?: number }>(res)
-    return typeof data?.updated === 'number' ? data.updated : 0
+    return readNotificationField(res, this.resolveIsZh(), 'updated')
   }
 
   async markAllRecordSubscriptionNotificationsRead(): Promise<number> {
@@ -4151,8 +4166,7 @@ export class MultitableApiClient implements CommentsApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     })
-    const data = await this.parseJson<{ updated?: number }>(res)
-    return typeof data?.updated === 'number' ? data.updated : 0
+    return readNotificationField(res, this.resolveIsZh(), 'updated')
   }
 
   async createRecord(input: CreateRecordInput, opts?: { signal?: AbortSignal }): Promise<{ record: MetaRecord }> {

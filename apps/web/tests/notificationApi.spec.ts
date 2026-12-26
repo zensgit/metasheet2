@@ -160,6 +160,43 @@ describe('notification endpoint writes', () => {
     expect(result).toEqual({ kind: 'ok', endpoint: endpoint() })
   })
 
+  it.each([200, 201])('enable receipt identity accepts status %s', async (status) => {
+    const item = status === 200 ? endpoint({ status: 'stale', usable: false, unusableReason: 'endpoint_stale' }) : endpoint()
+    transport.apiFetch.mockResolvedValue(response(status, { endpoint: item }))
+    expect(await establishNotificationEndpoint({ connectionId: CONNECTION, proofKind: 'directory_link' })).toEqual({ kind: 'ok', endpoint: item })
+  })
+
+  it.each([
+    [200, 'directory_link', 'external_identity'],
+    [201, 'external_identity', 'directory_link'],
+  ] as const)('enable receipt identity rejects a different proof kind on %s', async (status, requestedProof, receivedProof) => {
+    transport.apiFetch.mockResolvedValue(response(status, { endpoint: endpoint({ proofKind: receivedProof }) }))
+    expect(await establishNotificationEndpoint({ connectionId: CONNECTION, proofKind: requestedProof })).toEqual({ kind: 'error', status })
+  })
+
+  it.each([200, 201])('enable receipt identity rejects a different valid connection on %s', async (status) => {
+    transport.apiFetch.mockResolvedValue(response(status, { endpoint: endpoint({ connection: { id: OTHER_CONNECTION, provider: 'dingtalk', label: 'Primary' } }) }))
+    expect(await establishNotificationEndpoint({ connectionId: CONNECTION, proofKind: 'directory_link' })).toEqual({ kind: 'error', status })
+  })
+
+  it.each([
+    [200, 'a1b2c3d4-e5f6-4789-a012-b3c4d5e6f789', 'A1B2C3D4-E5F6-4789-A012-B3C4D5E6F789'],
+    [201, 'A1B2C3D4-E5F6-4789-A012-B3C4D5E6F789', 'a1b2c3d4-e5f6-4789-a012-b3c4d5e6f789'],
+  ] as const)('enable receipt identity accepts a case-equivalent connection on %s', async (status, connectionId, receivedConnectionId) => {
+    transport.apiFetch.mockResolvedValue(response(status, { endpoint: endpoint({ connection: { id: receivedConnectionId, provider: 'dingtalk', label: 'Primary' } }) }))
+    expect(await establishNotificationEndpoint({ connectionId, proofKind: 'directory_link' })).toEqual({ kind: 'ok', endpoint: endpoint({ connection: { id: receivedConnectionId, provider: 'dingtalk', label: 'Primary' } }) })
+  })
+
+  it('enable receipt identity keeps the snapshot when input changes before await', async () => {
+    transport.apiFetch.mockResolvedValue(response(201, { endpoint: endpoint() }))
+    const input: Parameters<typeof establishNotificationEndpoint>[0] = { connectionId: CONNECTION, proofKind: 'directory_link' }
+    const pending = establishNotificationEndpoint(input)
+    input.connectionId = OTHER_CONNECTION
+    input.proofKind = 'external_identity'
+    expect(await pending).toEqual({ kind: 'ok', endpoint: endpoint() })
+    expect(transport.apiFetch.mock.calls[0][1].body).toBe(JSON.stringify({ connectionId: CONNECTION, proofKind: 'directory_link' }))
+  })
+
   it('rejects an extra key in an establish response', async () => {
     transport.apiFetch.mockResolvedValue(response(201, { endpoint: endpoint(), extra: true }))
     expect(await establishNotificationEndpoint({ connectionId: CONNECTION, proofKind: 'directory_link' })).toEqual({ kind: 'error', status: 201 })
@@ -171,6 +208,24 @@ describe('notification endpoint writes', () => {
     expect(transport.apiFetch).toHaveBeenCalledWith(`/api/me/notification-endpoints/${ENDPOINT}`, { method: 'DELETE' })
     expect(transport.apiFetch.mock.calls[0][1].body).toBeUndefined()
     expect(result).toEqual({ kind: 'ok', endpoint: { id: ENDPOINT, status: 'revoked', revision: 2 } })
+  })
+
+  it('rejects a different UUID in a revoke receipt identity', async () => {
+    transport.apiFetch.mockResolvedValue(ok({ endpoint: { id: OTHER_ENDPOINT, status: 'revoked', revision: 2 } }))
+    expect(await revokeNotificationEndpoint(ENDPOINT)).toEqual({ kind: 'error', status: 200 })
+  })
+
+  it.each([true, false])('accepts case variation in a revoke receipt identity (upper request %s)', async (upper) => {
+    const id = 'abcdefab-cdef-4abc-8abc-abcdefabcdef'
+    const requested = upper ? id.toUpperCase() : id
+    const returned = upper ? id : id.toUpperCase()
+    transport.apiFetch.mockResolvedValue(ok({ endpoint: { id: returned, status: 'revoked', revision: 2 } }))
+    expect(await revokeNotificationEndpoint(requested)).toEqual({ kind: 'ok', endpoint: { id: returned, status: 'revoked', revision: 2 } })
+  })
+
+  it('rejects an invalid id type in a revoke receipt identity', async () => {
+    transport.apiFetch.mockResolvedValue(ok({ endpoint: { id: 7, status: 'revoked', revision: 2 } }))
+    expect(await revokeNotificationEndpoint(ENDPOINT)).toEqual({ kind: 'error', status: 200 })
   })
 
   it('rejects an extra key in a revoke response', async () => {
@@ -217,6 +272,84 @@ describe('notification preference reads and writes', () => {
     expect(await listNotificationPreferences()).toEqual({ kind: 'error', status: 200 })
   })
 
+  const receiptQuietHours = { start: '22:00', end: '07:00', timeZone: 'America/New_York' }
+  const primary = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+  const fallback = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb'
+  type ReceiptPatch = Omit<Parameters<typeof patchNotificationPreference>[0], 'topic'>
+  function receiptPreference(revision: number, over: Omit<ReceiptPatch, 'expectedRevision'> = {}) {
+    return { enabled: true, primaryEndpointId: ENDPOINT, fallbackEndpointId: OTHER_ENDPOINT, quietHours: receiptQuietHours, ...over, revision }
+  }
+
+  it.each<[string, ReceiptPatch, ReturnType<typeof receiptPreference> | null, boolean]>([
+    ['legal same version', { expectedRevision: 4 }, receiptPreference(4), true],
+    ['legal same version with fields',
+      { expectedRevision: 4, enabled: true, primaryEndpointId: ENDPOINT, fallbackEndpointId: OTHER_ENDPOINT, quietHours: receiptQuietHours },
+      receiptPreference(4), true],
+    ['exact increment', { expectedRevision: 4, enabled: false }, receiptPreference(5, { enabled: false }), true],
+    ['empty create', { expectedRevision: 0 }, null, true],
+    ['absent fields',
+      { expectedRevision: 2, enabled: false },
+      receiptPreference(3, { enabled: false, primaryEndpointId: OTHER_ENDPOINT, fallbackEndpointId: null, quietHours: null }), true],
+    ['endpoint case',
+      { expectedRevision: 3, primaryEndpointId: primary.toUpperCase(), fallbackEndpointId: fallback.toLowerCase() },
+      receiptPreference(3, { primaryEndpointId: primary.toLowerCase(), fallbackEndpointId: fallback.toUpperCase() }), true],
+    ['explicit clear',
+      { expectedRevision: 3, primaryEndpointId: null, fallbackEndpointId: null, quietHours: null },
+      receiptPreference(4, { primaryEndpointId: null, fallbackEndpointId: null, quietHours: null }), true],
+    ['first write',
+      { expectedRevision: 0, enabled: false, primaryEndpointId: ENDPOINT },
+      receiptPreference(1, { enabled: false, fallbackEndpointId: null, quietHours: null }), true],
+    ['invalid jump', { expectedRevision: 2, enabled: true }, receiptPreference(4, { enabled: true }), false],
+    ['rollback', { expectedRevision: 5, enabled: true }, receiptPreference(4, { enabled: true }), false],
+    ['field mismatch enabled', { expectedRevision: 3, enabled: false }, receiptPreference(3), false],
+    ['field mismatch endpoint',
+      { expectedRevision: 3, primaryEndpointId: ENDPOINT },
+      receiptPreference(4, { primaryEndpointId: OTHER_ENDPOINT }), false],
+    ['field mismatch fallback', { expectedRevision: 6, fallbackEndpointId: ENDPOINT }, receiptPreference(6), false],
+    ['field mismatch on first write', { expectedRevision: 0, enabled: true }, receiptPreference(1, { enabled: false }), false],
+    ['explicit null mismatch', { expectedRevision: 3, primaryEndpointId: null }, receiptPreference(3), false],
+    ['explicit null mismatch quiet hours', { expectedRevision: 1, quietHours: null }, receiptPreference(2), false],
+    ['explicit null mismatch stored quiet hours',
+      { expectedRevision: 2, quietHours: receiptQuietHours },
+      receiptPreference(2, { quietHours: null }), false],
+    ['wrong times start',
+      { expectedRevision: 1, quietHours: { start: '21:00', end: '07:00', timeZone: 'America/New_York' } },
+      receiptPreference(2), false],
+    ['wrong times end',
+      { expectedRevision: 1, quietHours: { start: '22:00', end: '08:00', timeZone: 'America/New_York' } },
+      receiptPreference(2), false],
+    ['wrong times timeZone',
+      { expectedRevision: 1, quietHours: { start: '22:00', end: '07:00', timeZone: 'UTC' } },
+      receiptPreference(2), false],
+    ['increment without fields', { expectedRevision: 2 }, receiptPreference(3), false],
+    ['empty create rejects preference', { expectedRevision: 0 }, receiptPreference(0), false],
+    ['null preference after fields', { expectedRevision: 0, enabled: true }, null, false],
+    ['null preference on positive revision', { expectedRevision: 2 }, null, false],
+    ['negative revision', { expectedRevision: -1 }, null, false],
+    ['negative stored revision', { expectedRevision: 1, enabled: true }, receiptPreference(-1, { enabled: true }), false],
+    ['first write rejects other revision', { expectedRevision: 0, enabled: true }, receiptPreference(2), false],
+    ['first write cannot stay at zero', { expectedRevision: 0, enabled: true }, receiptPreference(0), false],
+    ['empty create cannot increment', { expectedRevision: 0 }, receiptPreference(1), false],
+    ['explicit fallback clear mismatch', { expectedRevision: 3, fallbackEndpointId: null }, receiptPreference(3), false],
+    ['write only quiet hours', { expectedRevision: 0, quietHours: receiptQuietHours }, receiptPreference(1), true],
+    ['write only primary', { expectedRevision: 2, primaryEndpointId: ENDPOINT }, receiptPreference(3), true],
+    ['write only fallback', { expectedRevision: 2, fallbackEndpointId: OTHER_ENDPOINT }, receiptPreference(3), true],
+  ])('preference receipt %s', async (_title, patch, preference, accept) => {
+    transport.apiFetch.mockResolvedValue(ok(topic({ preference })))
+    const result = await patchNotificationPreference({ topic: 'task_reminder', ...patch })
+    expect(result).toEqual(accept ? { kind: 'ok', topic: topic({ preference }) } : { kind: 'error', status: 200 })
+  })
+
+  it('matches the preference receipt to the serialized snapshot', async () => {
+    const patch = { topic: 'task_reminder' as const, expectedRevision: 3, quietHours: { ...receiptQuietHours } }
+    const updated = topic({ preference: receiptPreference(4) })
+    transport.apiFetch.mockResolvedValue(ok(updated))
+    const pending = patchNotificationPreference(patch)
+    patch.expectedRevision = 5
+    patch.quietHours.start = '19:00'
+    expect(await pending).toEqual({ kind: 'ok', topic: updated })
+  })
+
   it('serializes a full patch byte for byte without account fields', async () => {
     const updated = topic({ preference: { enabled: false, primaryEndpointId: ENDPOINT, fallbackEndpointId: OTHER_ENDPOINT, quietHours: { start: '22:00', end: '08:00', timeZone: 'Pacific/Chatham' }, revision: 4 } })
     transport.apiFetch.mockResolvedValue(ok(updated))
@@ -237,8 +370,10 @@ describe('notification preference reads and writes', () => {
   })
 
   it('keeps explicit null clears and omits untouched optional keys', async () => {
-    transport.apiFetch.mockResolvedValue(ok(topic()))
-    await patchNotificationPreference({ topic: 'task_reminder', expectedRevision: 2, primaryEndpointId: null, quietHours: null })
+    const updated = topic({ preference: receiptPreference(3, { primaryEndpointId: null, fallbackEndpointId: null, quietHours: null }) })
+    transport.apiFetch.mockResolvedValue(ok(updated))
+    const result = await patchNotificationPreference({ topic: 'task_reminder', expectedRevision: 2, primaryEndpointId: null, quietHours: null })
+    expect(result).toEqual({ kind: 'ok', topic: updated })
     expect(transport.apiFetch.mock.calls[0][1].body).toBe('{"topic":"task_reminder","expectedRevision":2,"primaryEndpointId":null,"quietHours":null}')
   })
 

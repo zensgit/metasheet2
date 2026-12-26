@@ -489,7 +489,7 @@ describe('optional model advice', () => {
     const expectedAnswer = '当前项目有 17 行有效备料记录。'
     await vi.waitFor(() => expect(activeRowsAnswer()).toBe(expectedAnswer))
     deny(Object.assign(new Error('Access denied'), { status: 403 }))
-    await Promise.resolve()
+    await expect(brief.mock.results[1].value).rejects.toMatchObject({ status: 403 })
     await nextTick()
     expect(activeRowsAnswer()).toBe(expectedAnswer)
   })

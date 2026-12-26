@@ -1797,7 +1797,19 @@
               {{ statusActionBusy ? tr('Working...', '处理中...') : statusActionLabel }}
             </button>
           </div>
-          <div v-if="adminSurfaceBlocked" class="attendance__empty">{{ tr('Admin permissions required to manage attendance settings.', '需要管理员权限才能管理考勤设置。') }}</div>
+          <div v-if="adminSurfaceBlocked" class="attendance__empty">
+            {{ tr('Admin permissions required to manage attendance settings.', '需要管理员权限才能管理考勤设置。') }}
+            <button
+              v-if="notificationDeliveriesDenied && showAdminSectionWorkspace && resolvedAdminSectionId() === ATTENDANCE_ADMIN_SECTION_IDS.notificationDeliveries"
+              type="button"
+              class="attendance__btn"
+              :disabled="notificationDeliveriesLoading"
+              data-attendance-notification-deliveries-reload
+              @click="loadAttendanceNotificationDeliveries"
+            >
+              {{ notificationDeliveriesLoading ? tr('Loading...', '加载中...') : tr('Reload deliveries', '刷新投递') }}
+            </button>
+          </div>
           <template v-else>
             <div
               v-show="adminTaskHomeOpen"
@@ -1982,7 +1994,7 @@
                 :load-state="setupReadinessState"
                 :viewer-is-platform-admin="setupViewerIsPlatformAdmin"
                 :pending-template-id="setupTemplatePendingTemplateId"
-                @select-section="selectAdminSection"
+                @select-section="selectAdminSection($event, 'setup')"
                 @open-template="openSetupTemplate"
                 @reload="loadSetupReadiness(normalizedOrgId())"
               />
@@ -2377,7 +2389,9 @@
               data-attendance-notification-deliveries
             >
               <div class="attendance__admin-section-header">
-                <h4>{{ tr('Notification delivery status', '通知投递状态') }}</h4>
+                <h4 ref="deliveryHistoryHeading" :tabindex="setupDeliveryHistory ? -1 : undefined">
+                  {{ setupDeliveryHistory ? tr('Delivery history', '投递历史') : tr('Notification delivery status', '通知投递状态') }}
+                </h4>
                 <div class="attendance__admin-actions">
                   <button class="attendance__btn" :disabled="notificationDeliveriesLoading" data-attendance-notification-deliveries-reload @click="loadAttendanceNotificationDeliveries">
                     {{ notificationDeliveriesLoading ? tr('Loading...', '加载中...') : tr('Reload deliveries', '刷新投递') }}
@@ -2385,9 +2399,11 @@
                 </div>
               </div>
               <p class="attendance__field-hint" data-attendance-notification-deliveries-readonly>
-                {{ tr('Read-only delivery truth for C5 outbox rows. Manual retry and bulk replay are separate follow-ups.', '这里仅读取 C5 outbox 的投递真实状态；手动重试和批量重放属于后续独立能力。') }}
+                {{ setupDeliveryHistory
+                  ? tr('Filter or refresh delivery history here. These actions do not send notifications.', '可按状态筛选或刷新投递历史，这些操作不会发送通知。')
+                  : tr('Read-only delivery truth for C5 outbox rows. Manual retry and bulk replay are separate follow-ups.', '这里仅读取 C5 outbox 的投递真实状态；手动重试和批量重放属于后续独立能力。') }}
               </p>
-              <div class="attendance__admin-subsection" data-missed-punch-reminder-admin>
+              <div v-if="!setupDeliveryHistory" class="attendance__admin-subsection" data-missed-punch-reminder-admin>
                 <div class="attendance__admin-section-header">
                   <h5>{{ tr('Manual missed-punch reminders', '手动欠卡提醒') }}</h5>
                   <div class="attendance__admin-actions">
@@ -2511,7 +2527,7 @@
                   class="attendance__group-summary-card"
                   :data-attendance-notification-deliveries-counter="item.status"
                 >
-                  <span>{{ item.label }}</span>
+                  <span class="ms-mr-8">{{ item.label }}</span>
                   <strong>{{ item.value }}</strong>
                 </section>
               </div>
@@ -2533,11 +2549,14 @@
               <p v-if="notificationDeliveriesError" class="attendance__field-hint attendance__field-hint--error" data-attendance-notification-deliveries-error>
                 {{ notificationDeliveriesError }}
               </p>
-              <div v-if="!notificationDeliveriesLoading && notificationDeliveries.length === 0" class="attendance__empty" data-attendance-notification-deliveries-empty>
+              <div v-if="!notificationDeliveriesLoading && !notificationDeliveriesError && notificationDeliveries.length === 0" class="attendance__empty" data-attendance-notification-deliveries-empty>
                 {{ tr('No delivery rows match this filter.', '当前筛选下没有通知投递记录。') }}
               </div>
+              <p v-if="notificationDeliveriesLoading && notificationDeliveries.length > 0" class="attendance__field-hint" role="status" data-attendance-notification-deliveries-previous>
+                {{ tr('The table still shows the previous results while loading.', '加载中，表格仍显示上次查询结果。') }}
+              </p>
               <div v-if="notificationDeliveries.length > 0" class="attendance__table-wrapper">
-                <table class="attendance__table" data-attendance-notification-deliveries-table>
+                <table class="attendance__table attendance__table--records" data-attendance-notification-deliveries-table>
                   <thead>
                     <tr>
                       <th>{{ tr('Status', '状态') }}</th>
@@ -2561,11 +2580,11 @@
                         </span>
                       </td>
                       <td>
-                        <strong>{{ attendanceNotificationDeliverySourceLabel(delivery.sourceType) }}</strong>
+                        <div><strong>{{ attendanceNotificationDeliverySourceLabel(delivery.sourceType) }}</strong></div>
                         <small>{{ delivery.sourceId || delivery.sourceKey }}</small>
                       </td>
                       <td>
-                        <strong>{{ delivery.recipientUserId }}</strong>
+                        <div><strong>{{ delivery.recipientUserId }}</strong></div>
                         <small>{{ delivery.recipientRole }}</small>
                       </td>
                       <td>{{ attendanceNotificationDeliveryChannelLabel(delivery.channel) }}</td>
@@ -10850,6 +10869,7 @@ import {
   useAttendanceAdminRail,
 } from './attendance/useAttendanceAdminRail'
 import { useAttendanceAdminRailNavigation } from './attendance/useAttendanceAdminRailNavigation'
+import { useAttendanceSetupDeliveryHistory } from './attendance/useAttendanceSetupDeliveryHistory'
 import type { AttendanceGroupRouteStep, AttendanceGroupRouteSurface } from '../router/attendanceGroupContextRoute'
 import type { AttendanceAuthorizedGroup } from './attendance/useAttendanceGroupRouteContext'
 import { hydrateAttendanceGroupRoute } from './attendance/attendanceGroupRouteHydration'
@@ -11691,7 +11711,7 @@ interface AutoShiftAutoWriteRun {
   skipReasons: Array<{ reason: string; count: number }>
 }
 
-type AttendanceNotificationDeliveryStatus = 'pending' | 'sending' | 'sent' | 'retrying' | 'failed' | 'skipped'
+type AttendanceNotificationDeliveryStatus = 'pending' | 'sending' | 'sent' | 'retrying' | 'failed' | 'skipped' | 'outcome_unknown'
 type AttendanceNotificationDeliveryStatusFilter = AttendanceNotificationDeliveryStatus | 'all'
 
 interface AttendanceNotificationDeliveryItem {
@@ -12737,7 +12757,7 @@ const statusMeta = ref<AttendanceStatusMeta | null>(null)
 // via setStatus's optional `source` argument, cleared whenever any OTHER
 // call to setStatus/setStatusFromError supersedes the banner (default source
 // is null, so every pre-existing call site is unaffected).
-const statusSource = ref<'punch' | null>(null)
+const statusSource = ref<'punch' | 'notification-deliveries' | null>(null)
 const punchFailureActive = computed(() => statusKind.value === 'error' && statusSource.value === 'punch')
 const calendarMonth = ref(new Date())
 const overviewCalendarUsesHistoryRange = ref(false)
@@ -16787,7 +16807,11 @@ function onAdminTaskHomeNavigate(href: string): void {
   if (typeof window !== 'undefined') window.location.assign(href)
 }
 
-function selectAdminSection(id: string): void {
+const { setupDeliveryHistory, deliveryHistoryHeading, initialSectionForbidden, trackSelection } =
+  useAttendanceSetupDeliveryHistory(adminActiveSectionId, adminForbidden, () => props.initialSectionId)
+
+function selectAdminSection(id: string, source?: 'setup'): void {
+  trackSelection(id, source)
   adminTaskHomeOpen.value = false
   adminFocusedMode.value = true
   adminActiveSectionId.value = id
@@ -17470,12 +17494,13 @@ const autoShiftAutoWriteRuns = ref<AutoShiftAutoWriteRun[]>([])
 const autoShiftAutoWriteRunsTotal = ref(0)
 const autoShiftAutoWriteRunsLoading = ref(false)
 const autoShiftAutoWriteRunsError = ref('')
-const ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES: AttendanceNotificationDeliveryStatus[] = ['pending', 'sending', 'sent', 'retrying', 'failed', 'skipped']
+const ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES: AttendanceNotificationDeliveryStatus[] = ['pending', 'sending', 'sent', 'retrying', 'failed', 'skipped', 'outcome_unknown']
 const notificationDeliveryStatusFilter = ref<AttendanceNotificationDeliveryStatusFilter>('all')
 const notificationDeliveries = ref<AttendanceNotificationDeliveryItem[]>([])
 const notificationDeliveriesTotal = ref(0)
 const notificationDeliveriesLoading = ref(false)
 const notificationDeliveriesError = ref('')
+const notificationDeliveriesDenied = ref(false)
 const notificationDeliveryCounters = reactive<AttendanceNotificationDeliveryCounters>({
   pending: 0,
   sending: 0,
@@ -17483,6 +17508,7 @@ const notificationDeliveryCounters = reactive<AttendanceNotificationDeliveryCoun
   retrying: 0,
   failed: 0,
   skipped: 0,
+  outcome_unknown: 0,
 })
 const autoShiftPreviewForm = reactive({
   from: toDateInput(new Date()),
@@ -22677,12 +22703,15 @@ async function runStatusAction() {
   }
 }
 
+let statusVersion = 0
+
 function setStatus(
   message: string,
   kind: 'info' | 'error' = 'info',
   meta: AttendanceStatusMeta | null = null,
-  source: 'punch' | null = null,
+  source: 'punch' | 'notification-deliveries' | null = null,
 ) {
+  statusVersion += 1
   const normalizedMessage = kind === 'error'
     ? localizeRuntimeErrorMessage(message, message)
     : message
@@ -25759,17 +25788,12 @@ function normalizeAutoShiftAutoWriteRun(value: any): AutoShiftAutoWriteRun | nul
   }
 }
 
-function normalizeAttendanceNotificationDeliveryStatus(value: unknown): AttendanceNotificationDeliveryStatus {
-  const status = String(value || '').trim().toLowerCase()
-  return ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES.includes(status as AttendanceNotificationDeliveryStatus)
-    ? status as AttendanceNotificationDeliveryStatus
-    : 'pending'
-}
-
-function normalizeAttendanceNotificationDelivery(value: any): AttendanceNotificationDeliveryItem | null {
-  if (!value || typeof value !== 'object') return null
-  const id = String(value.id || '').trim()
-  if (!id) return null
+function normalizeAttendanceNotificationDelivery(value: Record<string, unknown> | null): AttendanceNotificationDeliveryItem {
+  const id = typeof value?.id === 'string' ? value.id.trim() : ''
+  const status = ATTENDANCE_NOTIFICATION_DELIVERY_STATUSES.find((item) => item === value?.status)
+  if (!value || !id || !status) {
+    throw new Error(tr('Failed to load notification deliveries', '加载通知投递失败'))
+  }
   return {
     id,
     sourceType: String(value.sourceType || value.source_type || ''),
@@ -25778,7 +25802,7 @@ function normalizeAttendanceNotificationDelivery(value: any): AttendanceNotifica
     recipientUserId: String(value.recipientUserId || value.recipient_user_id || ''),
     recipientRole: String(value.recipientRole || value.recipient_role || ''),
     channel: String(value.channel || ''),
-    status: normalizeAttendanceNotificationDeliveryStatus(value.status),
+    status,
     attemptCount: Number(value.attemptCount ?? value.attempt_count ?? 0) || 0,
     nextAttemptAt: value.nextAttemptAt == null && value.next_attempt_at == null ? null : String(value.nextAttemptAt ?? value.next_attempt_at),
     lastAttemptAt: value.lastAttemptAt == null && value.last_attempt_at == null ? null : String(value.lastAttemptAt ?? value.last_attempt_at),
@@ -25804,6 +25828,7 @@ function attendanceNotificationDeliveryStatusLabel(status: AttendanceNotificatio
   if (status === 'retrying') return tr('Retrying', '待重试')
   if (status === 'failed') return tr('Failed', '失败')
   if (status === 'skipped') return tr('Skipped', '已跳过')
+  if (status === 'outcome_unknown') return tr('Outcome unknown', '结果未知')
   return status
 }
 
@@ -25815,6 +25840,7 @@ function attendanceNotificationDeliverySourceLabel(sourceType: string): string {
 
 function attendanceNotificationDeliveryChannelLabel(channel: string): string {
   if (channel === 'dingtalk_work_notification') return tr('DingTalk work notification', '钉钉工作通知')
+  if (channel === 'wecom_work_notification') return tr('WeCom work notification', '企业微信应用消息')
   if (channel === 'fake') return tr('Fake channel', '模拟通道')
   return channel || '--'
 }
@@ -31643,35 +31669,65 @@ async function loadAutoShiftAutoWriteRuns() {
   }
 }
 
+let notificationDeliveriesLoadVersion = 0
+let notificationDeliveriesSnapshotFilter: AttendanceNotificationDeliveryStatusFilter | null = null
+
 async function loadAttendanceNotificationDeliveries() {
+  const version = ++notificationDeliveriesLoadVersion
+  const statusAtStart = statusVersion
+  const statusFilter = notificationDeliveryStatusFilter.value
   notificationDeliveriesLoading.value = true
   notificationDeliveriesError.value = ''
   try {
-    const query: Record<string, string> = { orgId: normalizedOrgId() || '', page: '1', pageSize: '50' }
-    if (notificationDeliveryStatusFilter.value !== 'all') query.status = notificationDeliveryStatusFilter.value
+    const query: Record<string, string> = { orgId: normalizedOrgId() || '', page: '1', pageSize: '50', consistency: 'snapshot' }
+    if (statusFilter !== 'all') query.status = statusFilter
     const params = buildQuery(query)
     const response = await apiFetch(`/api/attendance/notification-deliveries?${params.toString()}`)
+    if (version !== notificationDeliveriesLoadVersion) return
     if (response.status === 403) {
+      // Other admin reads can clear the shared forbidden state during a full reload.
+      if (statusSource.value === 'notification-deliveries') setStatus('')
+      notificationDeliveriesDenied.value = true
+      notificationDeliveriesSnapshotFilter = null
+      notificationDeliveries.value = []
+      notificationDeliveriesTotal.value = 0
+      applyAttendanceNotificationDeliveryCounters(null)
+      notificationDeliveriesError.value = tr('You do not have permission to view notification deliveries.', '没有查看通知投递记录的权限。')
       adminForbidden.value = true
       return
     }
     const data = await response.json()
-    if (!response.ok || !data.ok) {
+    if (version !== notificationDeliveriesLoadVersion) return
+    if (!response.ok || data?.ok !== true) {
       throw new Error(readErrorMessage(data, tr('Failed to load notification deliveries', '加载通知投递失败')))
     }
+    const items = data.data?.items
+    if (!Array.isArray(items)) {
+      throw new Error(tr('Failed to load notification deliveries', '加载通知投递失败'))
+    }
+    notificationDeliveries.value = items.map(normalizeAttendanceNotificationDelivery)
+    notificationDeliveriesDenied.value = false
     adminForbidden.value = false
-    const items = Array.isArray(data.data?.items) ? data.data.items : []
-    notificationDeliveries.value = items
-      .map(normalizeAttendanceNotificationDelivery)
-      .filter((item: AttendanceNotificationDeliveryItem | null): item is AttendanceNotificationDeliveryItem => item !== null)
     const total = Number(data.data?.total)
     notificationDeliveriesTotal.value = Number.isFinite(total) && total >= 0 ? total : notificationDeliveries.value.length
     applyAttendanceNotificationDeliveryCounters(data.data?.counters)
+    notificationDeliveriesSnapshotFilter = statusFilter
+    if (statusSource.value === 'notification-deliveries') setStatus('')
   } catch (error: unknown) {
+    if (version !== notificationDeliveriesLoadVersion) return
+    if (notificationDeliveriesSnapshotFilter !== statusFilter) {
+      notificationDeliveries.value = []
+      notificationDeliveriesTotal.value = 0
+    }
     notificationDeliveriesError.value = readErrorMessage(error, tr('Failed to load notification deliveries', '加载通知投递失败'))
-    setStatus(notificationDeliveriesError.value, 'error')
+    if (statusVersion === statusAtStart && showAdminSectionWorkspace.value
+      && resolvedAdminSectionId() === ATTENDANCE_ADMIN_SECTION_IDS.notificationDeliveries) {
+      setStatus(notificationDeliveriesError.value, 'error', null, 'notification-deliveries')
+    }
   } finally {
-    notificationDeliveriesLoading.value = false
+    if (version === notificationDeliveriesLoadVersion) {
+      notificationDeliveriesLoading.value = false
+    }
   }
 }
 
@@ -31865,7 +31921,7 @@ watch(
     showAdmin.value,
     showOverview.value,
     showReports.value,
-    adminForbidden.value,
+    initialSectionForbidden.value,
     attendancePluginActive.value,
   ] as const,
   () => {

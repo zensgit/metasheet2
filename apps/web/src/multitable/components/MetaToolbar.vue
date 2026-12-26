@@ -1,5 +1,5 @@
 <template>
-  <div class="meta-toolbar" role="toolbar" :aria-label="l('toolbar.aria')">
+  <div class="meta-toolbar" role="toolbar" @focusin="revealFocusedControl" :aria-label="l('toolbar.aria')">
     <div class="meta-toolbar__left">
       <!--
         View settings locked (owner decision 2026-12-24): with `viewSettingsLockedHint` set, each of the four panels
@@ -284,6 +284,7 @@
 
 <script setup lang="ts">
 import { ref, computed, shallowRef, toRaw, useId, watch } from 'vue'
+import { revealFocusedControl } from '../utils/reveal-focused-control'
 import type { MetaField, RowDensity } from '../types'
 import type { SortRule, FilterRule, FilterGroup, FilterConjunction } from '../composables/useMultitableGrid'
 import { useLocale } from '../../composables/useLocale'
@@ -675,5 +676,19 @@ fieldset:disabled :deep(button) { opacity: 0.45; pointer-events: none; }
 .meta-toolbar__row-count { font-size: 11px; color: #999; white-space: nowrap; }
 /* Row-density menu (UI-P2-1c slice-2): current selection indicator, replaces the old radio `checked`. */
 .meta-toolbar__density-item--active { color: var(--ms-color-primary); font-weight: 600; }
+@media screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .meta-toolbar {
+    padding-block: 2px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .meta-toolbar__left,
+  .meta-toolbar__right {
+    flex: none;
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+}
 @media print { .meta-toolbar { display: none !important; } }
 </style>

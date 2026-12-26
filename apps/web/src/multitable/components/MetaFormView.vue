@@ -443,6 +443,7 @@ import { isSystemField } from '../utils/system-fields'
 import { isFieldAlwaysReadOnly } from '../utils/field-permissions'
 import { isFieldConditionallyRequired, isFieldVisible } from '../utils/field-visibility'
 import { resolveFormPages } from '../utils/form-layout'
+import { isSameFormValue } from '../utils/form-submission'
 import { MtButton } from '../ui'
 
 const props = defineProps<{
@@ -1077,16 +1078,6 @@ function isEmptyFormValue(value: unknown): boolean {
   if (typeof value === 'string') return value.trim() === ''
   if (Array.isArray(value)) return value.length === 0
   return false
-}
-
-function isSameFormValue(left: unknown, right: unknown): boolean {
-  if (Array.isArray(left) || Array.isArray(right)) {
-    const leftValues = Array.isArray(left) ? left.map(String) : left == null ? [] : [String(left)]
-    const rightValues = Array.isArray(right) ? right.map(String) : right == null ? [] : [String(right)]
-    if (leftValues.length !== rightValues.length) return false
-    return leftValues.every((value, index) => value === rightValues[index])
-  }
-  return left === right
 }
 </script>
 

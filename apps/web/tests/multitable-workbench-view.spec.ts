@@ -472,7 +472,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['patch-cell', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'go-to-page', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
     render() {
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
@@ -481,6 +481,10 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
         'data-grid-collapsed-keys': JSON.stringify(this.$props.collapsedGroupKeys ?? []),
         'data-grid-row-density': this.$props.rowDensity ?? '',
       }, [
+        h('button', {
+          'data-test': 'grid-page',
+          onClick: () => this.$emit('go-to-page', 2),
+        }, 'go-to-page'),
         h(
           'button',
           {
@@ -624,7 +628,8 @@ vi.mock('../src/multitable/components/MetaFormView.vue', () => ({
     render() {
       formStubSeen.record = (this.$props.record as typeof formStubSeen.record) ?? null
       formStubSeen.deleteAttachmentFn = this.$props.deleteAttachmentFn as typeof formStubSeen.deleteAttachmentFn
-      return h('div', [
+      return h('div', { class: 'meta-form-view' }, [
+        h('input', { id: 'field_fld_title' }),
         // A remove in the form's attachment field, as the real form calls it (the record it shows, the field).
         ...['att_new', 'att_1'].map((attachmentId) => h(
           'button',
@@ -670,6 +675,10 @@ vi.mock('../src/multitable/components/MetaFormView.vue', () => ({
           },
           'form-submit',
         ),
+        h('button', {
+          'data-form-submit-pair': 'true',
+          onClick: () => this.$emit('submit', { fld_title: 'Saved title', fld_tags: ['B'] }),
+        }),
       ])
     },
   }),
@@ -694,6 +703,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
   default: defineComponent({
     name: 'MetaRecordInspector',
     props: {
+      preserveFocusOnClose: Boolean,
       visible: { type: Boolean, default: false },
       record: { type: Object, default: null },
       // Round 3 (2026-09-05): declared so the workbench's `:opener-el` binding arrives as a typed
@@ -804,6 +814,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       const recordId = record?.id ?? ''
       return h('div', {
         'data-record-drawer': recordId,
+        'data-defer-blur': this.$props.preserveFocusOnClose,
         'data-record-version': record?.version,
         'data-comment-draft': this.$props.commentDraft,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
@@ -876,6 +887,11 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
         // A field that commits on blur, as the drawer's text fields and its rich text editor do, inside the
         // drawer's root (as every control of the real inspector is).
         h('div', { class: 'meta-record-drawer' }, [
+          h('button', {
+            'data-drawer-next': 'true',
+            disabled: this.record?.id === 'rec_2',
+            onClick: () => this.$emit('navigate', 'rec_2'),
+          }),
           h('input', {
             'data-blur-commit': 'fld_title',
             onBlur: (event: FocusEvent) => this.$emit('patch', 'fld_title', (event.target as HTMLInputElement).value),
@@ -1271,9 +1287,9 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
     props: {
       viewConfig: { type: Object, default: null },
     },
-    emits: ['update-view-config'],
+    emits: ['update-view-config', 'go-to-page'],
     render() {
-      return h(
+      const config = h(
         'button',
         {
           'data-gallery-config': JSON.stringify(this.$props.viewConfig ?? null),
@@ -1289,6 +1305,10 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
         },
         'gallery-config',
       )
+      return h('div', [
+        config,
+        h('button', { 'data-test': 'gallery-page', onClick: () => this.$emit('go-to-page', 2) }, 'gallery-page'),
+      ])
     },
   }),
 }))
@@ -3711,6 +3731,404 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
   })
 
+  it.each([
+    ['local', 'success'], ['remote', 'success'], ['local', 'error'], ['remote', 'error'],
+    ['expand', 'success'], ['expand', 'error'], ['reopen', 'success'],
+    ['grid page', 'success'], ['grid page', 'error'],
+    ['gallery page', 'success'], ['gallery page', 'error'],
+    ['account', 'success'], ['switch back', 'error'], ['switch back', 'success'],
+    ['denied then recovered', 'success'], ['denied then recovered', 'error'],
+    ['sheet', 'success'], ['view', 'error'], ['base', 'success'],
+    ['choose view', 'success'], ['same account', 'success'], ['other sheet', 'success'], ['current', 'error'],
+  ] as const)('bell locate after %s ignores only stale %s responses', async (action, outcome) => {
+    signInRecentBases('user-wb-a')
+    const client = workbenchMock.client
+    const first = createDeferred<unknown>()
+    const manual = action === 'expand' || action === 'reopen'
+    const next = action === 'local' || manual ? 'rec_1' : 'rec_next'
+    const result = (id: string) => ({ record: { id, version: 1, data: { fld_title: 'Reminder' } } })
+    client.getRecord.mockReturnValueOnce(first.promise).mockResolvedValueOnce(result(next))
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    const switchSheet = action === 'other sheet' || action === 'choose view'
+    const sheetId = switchSheet ? 'sheet_other' : 'sheet_orders'
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue(['rec_first', next].map(recordId => ({
+      id: recordId, sheetId, recordId, userId: 'user-wb-a', eventType: 'notification.sent',
+      actorId: null, revisionId: null, commentId: null, message: 'Reminder',
+      createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    })))
+    if (switchSheet) {
+      workbenchMock.selectSheet.mockImplementation((id: string) => {
+        workbenchMock.activeSheetId.value = id
+        workbenchMock.activeViewId.value = ''
+      })
+    }
+    if (action === 'denied then recovered') gridMock.loadError = ref(null)
+    const viewId = action === 'gallery page' ? 'view_gallery' : 'view_grid'
+    mountWorkbench({ viewId })
+    await flushUi()
+    async function pick(index: number) {
+      container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+      await flushUi()
+      container!.querySelectorAll<HTMLButtonElement>('[data-test="notification-item"]')[index].click()
+      await flushUi()
+    }
+    async function expand() {
+      container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-drawer')).toBe(next)
+    }
+    if (action === 'reopen') await expand()
+    await pick(0)
+    expect(client.getRecord).toHaveBeenCalledWith('rec_first', { sheetId, viewId: switchSheet ? undefined : viewId })
+    const newer = action === 'local' || action === 'remote'
+    const storage = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    if (newer) await pick(1)
+    if (manual) await expand()
+    if (action === 'grid page' || action === 'gallery page') {
+      const pageButton = action === 'grid page' ? 'grid-page' : 'gallery-page'
+      container!.querySelector<HTMLButtonElement>(`[data-test="${pageButton}"]`)!.click()
+      await flushUi()
+      expect(gridMock.goToPage).toHaveBeenCalledTimes(1)
+      expect(gridMock.goToPage).toHaveBeenCalledWith(2)
+    }
+    if (action === 'denied then recovered') {
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      gridMock.loadError.value = null
+    }
+    if (action === 'account' || action === 'switch back') signInRecentBases('user-wb-b')
+    if (action === 'switch back') {
+      storage()
+      signInRecentBases('user-wb-a')
+    }
+    if (action === 'switch back' || action === 'same account') storage()
+    if (action === 'other sheet') workbenchMock.activeViewId.value = 'view_default'
+    if (action === 'choose view') {
+      container!.querySelector<HTMLButtonElement>('[data-select-view="view_gallery"]')!.click()
+      expect(workbenchMock.activeViewId.value).toBe('view_gallery')
+    }
+    if (action === 'sheet' || action === 'view' || action === 'base') {
+      const context = { sheet: workbenchMock.activeSheetId, view: workbenchMock.activeViewId, base: workbenchMock.activeBaseId }[action]
+      const previous = context.value
+      context.value = 'another'
+      context.value = previous
+    }
+    await flushUi()
+    expect(client.getRecord).toHaveBeenCalledTimes(action === 'remote' ? 2 : 1)
+    if (outcome === 'error') first.reject(new Error('Unavailable'))
+    else first.resolve(result('rec_first'))
+    await flushUi()
+    const opensFirst = action === 'same account' || action === 'other sheet'
+    const drawer = container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-drawer')
+    expect(drawer).toBe(opensFirst ? 'rec_first' : (newer || manual) ? next : undefined)
+    expect(loadCommentsSpy.mock.calls.filter(([scope]) => scope?.targetId === 'rec_first')).toHaveLength(opensFirst ? 1 : 0)
+    expect(showErrorSpy).toHaveBeenCalledTimes(action === 'current' ? 1 : 0)
+  })
+
+  it.each(['editing', 'submitting', 'saved', 'clean', 'hidden', 'read-only', 'all blocked', 'only change blocked'] as const)('bell locate applies a form response according to its editing state (%s)', async (state) => {
+    signInRecentBases('user-wb-a')
+    const recordId = 'rec_remote'
+    const client = workbenchMock.client
+    const reply = (version: number) => ({
+      record: { id: recordId, version, data: { fld_title: 'Form record', fld_tags: [state === 'only change blocked' ? 'B' : 'A'] } },
+      rowActions: { canEdit: true, canDelete: false, canComment: true },
+    })
+    workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+    workbenchMock.activeViewId.value = 'view_form'
+    client.loadFormContext.mockResolvedValue(reply(9))
+    client.getRecord.mockResolvedValue(reply(9))
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'a', sheetId: 'sheet_orders', recordId, userId: 'user-wb-a', eventType: 'notification.sent',
+      actorId: null, revisionId: null, commentId: null, message: 'Reminder',
+      createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    }])
+    mountWorkbench({ viewId: 'view_form', recordId })
+    await flushUi(8)
+    const before = formStubSeen.record
+    expect(before).toMatchObject({ id: recordId, version: 9 })
+    const pending = createDeferred<unknown>()
+    const save = createDeferred<unknown>()
+    client.getRecord.mockClear().mockReturnValueOnce(pending.promise)
+    client.submitForm.mockReturnValueOnce(save.promise)
+    async function click(selector: string) {
+      container!.querySelector<HTMLButtonElement>(selector)!.click()
+      await flushUi()
+    }
+    const resumeForm = state === 'hidden' || state === 'read-only' || state === 'editing'
+    if (resumeForm) await click('[data-close-drawer]')
+    await click('[data-test="notification-bell-btn"]')
+    await click('[data-test="notification-item"]')
+    expect(client.getRecord).toHaveBeenCalledTimes(1)
+    expect(client.getRecord).toHaveBeenCalledWith(recordId, { sheetId: 'sheet_orders', viewId: 'view_form' })
+    const blocked = state === 'all blocked' || state === 'only change blocked'
+    const restricted = state === 'hidden' || state === 'read-only' || blocked
+    if (state === 'editing' || restricted) await click('[data-form-dirty]')
+    if (resumeForm) container!.querySelector<HTMLInputElement>('#field_fld_title')!.focus()
+    if (state === 'submitting' || state === 'saved') {
+      await click('[data-form-submit]')
+      expect(client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({ recordId, expectedVersion: 9 }))
+      if (state === 'saved') {
+        save.resolve({ mode: 'update', ...reply(11) })
+        await flushUi(8)
+        expect(formStubSeen.record?.version).toBe(11)
+      }
+    }
+    loadCommentsSpy.mockClear()
+    pending.resolve(restricted ? {
+      ...reply(10),
+      fieldPermissions: {
+        fld_title: { visible: state !== 'hidden', readOnly: state !== 'hidden' },
+        fld_tags: { visible: true, readOnly: state === 'all blocked' },
+      },
+    } : reply(10))
+    await flushUi(8)
+    expect(loadCommentsSpy).toHaveBeenCalledTimes(1)
+    if (resumeForm) {
+      const bell = container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')
+      expect(bell).not.toBeNull()
+      expect(inspectorStubSeen.openerEl === (restricted ? bell : null)).toBe(true)
+    }
+    const current = formStubSeen.record
+    if (state === 'submitting') {
+      save.resolve({ mode: 'update', ...reply(11) })
+      await flushUi(8)
+      expect(formStubSeen.record?.version).toBe(11)
+    }
+    // MetaFormView re-seeds every control on a new object, even for an identical id and version.
+    if (state === 'clean') expect(current?.version).toBe(10)
+    else if (state === 'saved') expect(current?.version === 11).toBe(true)
+    else expect(current === before).toBe(true)
+    if (restricted) {
+      expect(client.submitForm).not.toHaveBeenCalled()
+      await click('[data-form-submit-pair]')
+      if (blocked) {
+        expect(client.submitForm).not.toHaveBeenCalled()
+        expect(showErrorSpy).toHaveBeenCalledTimes(1)
+      } else {
+        expect(client.submitForm.mock.calls).toEqual([['view_form', {
+          recordId, expectedVersion: 9, data: { fld_tags: ['B'] },
+        }]])
+        save.resolve({ mode: 'update', ...reply(11) })
+        await flushUi(8)
+        expect(formStubSeen.record?.version).toBe(11)
+      }
+    }
+  })
+
+  it.each(['same page', 'off page', 'other sheet', 'other record'])('bell locate respects a pending field reply (%s)', async (source) => {
+    signInRecentBases('user-wb-a')
+    const remote = source === 'off page'
+    const switchSheet = source === 'other sheet'
+    const recordId = remote ? 'rec_remote' : source === 'other record' ? 'rec_2' : 'rec_1'
+    const moves = switchSheet || source === 'other record'
+    const client = workbenchMock.client
+    const pending = createDeferred<unknown>()
+    const response = (version: number) => ({ record: { id: recordId, version, data: { fld_title: 'Reminder' } } })
+    if (remote) client.getRecord.mockResolvedValueOnce(response(1)).mockReturnValueOnce(pending.promise)
+    if (switchSheet) {
+      workbenchMock.selectSheet.mockImplementation((id: string) => { workbenchMock.activeSheetId.value = id })
+      client.getRecord.mockResolvedValueOnce({ ...response(2), sheet: { id: 'sheet_other' } })
+    }
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'a', sheetId: switchSheet ? 'sheet_other' : 'sheet_orders', recordId,
+      userId: 'user-wb-a', eventType: 'notification.sent', actorId: null, revisionId: null,
+      commentId: null, message: 'Reminder', createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    }])
+    gridMock.fields.value = [{ id: 'fld_title', name: 'Title', type: 'string' }]
+    mountWorkbench(remote ? { recordId, fieldId: 'fld_title', openComments: true } : undefined)
+    await flushUi(8)
+    const drawer = () => container!.querySelector('[data-record-drawer]')!
+    async function click(selector: string) {
+      container!.querySelector<HTMLButtonElement>(selector)!.click()
+      await flushUi()
+    }
+    async function draft() {
+      await click('[data-reply-comment="comment_parent_1"]')
+      await click('[data-set-comment-draft]')
+      expect(drawer().getAttribute('data-comment-draft')).toBe('Need review')
+      expect(drawer().getAttribute('data-current-comment-field')).toBe('fld_title')
+    }
+    if (!remote) {
+      await click('[data-open-field-comments="rec_1/fld_title"]')
+      await draft()
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      await click('[data-test="notification-bell-btn"]')
+      loadCommentsSpy.mockClear()
+      await click('[data-test="notification-item"]')
+      expect(confirm).toHaveBeenCalledTimes(moves ? 1 : 0)
+      expect(container!.querySelector('[data-test="notification-panel"]')).toBeNull()
+      if (moves) {
+        expect(workbenchMock.activeSheetId.value).toBe(switchSheet ? 'sheet_other' : 'sheet_orders')
+        if (switchSheet) {
+          expect(client.getRecord.mock.calls).toEqual([[recordId, { sheetId: 'sheet_other', viewId: workbenchMock.activeViewId.value || undefined }]])
+          expect(drawer().getAttribute('data-record-version')).toBe('2')
+          gridMock.rows.value = [response(3).record]
+          await flushUi()
+          expect(drawer().getAttribute('data-record-version')).toBe('3')
+        }
+        expect(drawer().getAttribute('data-record-drawer')).toBe(recordId)
+        expect(drawer().getAttribute('data-comment-draft')).toBe('')
+        expect(drawer().getAttribute('data-current-comment-field')).toBe('')
+        return
+      }
+      if (remote) {
+        expect(client.getRecord).toHaveBeenCalledTimes(2)
+        await draft()
+        pending.resolve(response(2))
+        await flushUi(8)
+        expect(drawer().getAttribute('data-record-version')).toBe('2')
+      }
+      expect(loadCommentsSpy).toHaveBeenCalledTimes(1)
+      expect(loadCommentsSpy).toHaveBeenCalledWith(expect.objectContaining({ targetId: recordId, sheetId: 'sheet_orders' }))
+      expect(drawer().getAttribute('data-record-drawer')).toBe(recordId)
+      expect(drawer().getAttribute('data-comment-draft')).toBe('Need review')
+      expect(drawer().getAttribute('data-current-comment-field')).toBe('fld_title')
+      await click('[data-submit-comment]')
+      expect(addCommentSpy).toHaveBeenCalledTimes(1)
+      expect(addCommentSpy).toHaveBeenCalledWith(expect.objectContaining({
+        targetId: recordId, targetFieldId: 'fld_title', parentId: 'comment_parent_1',
+      }))
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
+  it('[source] keeps the short landscape action strip scrollable without a scrollbar over touch targets', () => {
+    const src = readFileSync(join(__dirname, '..', 'src/multitable/views/MultitableWorkbench.vue'), 'utf8')
+    const landscape = src.match(/@media screen and \(orientation: landscape\) and \(max-width: 1024px\) and \(max-height: 480px\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(landscape).toMatch(/\.mt-workbench__sheet-actions\s*\{[^}]*overflow-x:\s*auto/)
+    expect(landscape).toMatch(/@media \(pointer: coarse\)\s*\{\s*\.mt-workbench__sheet-actions\s*\{\s*scrollbar-width:\s*none;/)
+  })
+
+  it('keeps the notification panel outside the scrollable sheet actions', async () => {
+    signInRecentBases('user-wb-a')
+    workbenchMock.client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    workbenchMock.client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([])
+    mountWorkbench()
+    const actions = container!.querySelector('.mt-workbench__sheet-actions')
+    const last = actions!.querySelector<HTMLButtonElement>('[data-action="open-archive-recovery"]')!
+    last.scrollIntoView = vi.fn()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    last.focus()
+    expect(last.scrollIntoView).not.toHaveBeenCalled()
+    last.blur()
+    Object.defineProperty(actions, 'scrollWidth', { value: 600 })
+    Object.defineProperty(actions, 'clientWidth', { value: 260 })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    last.focus()
+    expect(last.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(last.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+    await nextTick()
+    const panel = container!.querySelector('[data-test="notification-panel"]')
+    expect(panel).toBeTruthy()
+    expect(actions!.contains(panel)).toBe(false)
+  })
+
+  it('bell session skips an idle badge read after an account switch', async () => {
+    signInRecentBases('user-wb-a')
+    const count = vi.fn().mockResolvedValue(2)
+    workbenchMock.client.getRecordSubscriptionUnreadCount = count
+    mountWorkbench()
+    signInRecentBases('user-wb-b')
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(count).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await vi.waitFor(() => expect(container!.querySelector('[data-test="notification-bell-badge"]')?.textContent).toBe('2'))
+    expect(count).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['bell-btn', 'before event'],
+    ['item', 'before event'],
+    ['mark-all', 'before event'],
+    ['item', 'already read'],
+    ['item', 'before remount'],
+    ['mark-all', 'before remount'],
+  ] as const)('bell session drops a stale %s click %s', async (action, timing) => {
+    signInRecentBases('user-wb-a')
+    const client = workbenchMock.client
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValueOnce(1).mockResolvedValue(2)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'a', sheetId: 'sheet-other', recordId: 'rec-1', userId: 'user-wb-a', eventType: 'notification.sent',
+      actorId: null, revisionId: null, commentId: null, message: 'Reminder', createdAt: '2026-06-16T00:00:00Z', readAt: timing === 'already read' ? '2026-06-16T00:01:00Z' : null,
+    }])
+    client.markRecordSubscriptionNotificationsRead = vi.fn().mockResolvedValue(1)
+    client.markAllRecordSubscriptionNotificationsRead = vi.fn().mockResolvedValue(1)
+    const query = (key: string) => container!.querySelector<HTMLElement>(`[data-test="notification-${key}"]`)
+    const badge = () => query('bell-badge')?.textContent
+    mountWorkbench()
+    await vi.waitFor(() => expect(badge()).toBe('1'))
+    if (action !== 'bell-btn') {
+      query('bell-btn')!.click()
+      await flushUi()
+      expect(query('message')?.textContent).toBe('Reminder')
+    }
+    client.listRecordSubscriptionNotifications.mockClear()
+    signInRecentBases('user-wb-b')
+    const publish = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    if (timing === 'before remount') publish()
+    query(action)!.click()
+    await flushUi()
+    expect(client.listRecordSubscriptionNotifications).not.toHaveBeenCalled()
+    expect(client.markRecordSubscriptionNotificationsRead).not.toHaveBeenCalled()
+    expect(client.markAllRecordSubscriptionNotificationsRead).not.toHaveBeenCalled()
+    expect(workbenchMock.selectSheet).not.toHaveBeenCalledWith('sheet-other')
+    expect(query('panel')).toBeNull()
+
+    if (timing !== 'before remount') publish()
+    await vi.waitFor(() => expect(badge()).toBe('2'))
+    expect(query('panel')).toBeNull()
+    client.listRecordSubscriptionNotifications.mockResolvedValueOnce([])
+    query('bell-btn')!.click()
+    await flushUi()
+    expect(client.listRecordSubscriptionNotifications).toHaveBeenCalledTimes(1)
+    expect(query('empty')).not.toBeNull()
+  })
+
+  it('bell session keeps the open inbox on the same session and drops it on account switch', async () => {
+    signInRecentBases('user-wb-a')
+    const markAll = createDeferred<number>()
+    const nextCount = createDeferred<number>()
+    workbenchMock.client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValueOnce(1).mockReturnValueOnce(nextCount.promise)
+    workbenchMock.client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([
+      {
+        id: 'a', sheetId: '', recordId: '', userId: 'user-wb-a', eventType: 'notification.sent',
+        actorId: null, revisionId: null, commentId: null, message: 'Reminder', createdAt: '2026-06-16T00:00:00Z', readAt: null,
+      },
+    ])
+    workbenchMock.client.markAllRecordSubscriptionNotificationsRead = vi.fn(() => markAll.promise)
+    const badge = () => container!.querySelector('[data-test="notification-bell-badge"]')?.textContent
+    mountWorkbench()
+    await vi.waitFor(() => expect(badge()).toBe('1'))
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-test="notification-message"]')?.textContent).toBe('Reminder')
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    expect(container!.querySelector('[data-test="notification-message"]')?.textContent).toBe('Reminder')
+    expect(badge()).toBe('1')
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-mark-all"]')!.click()
+    expect(workbenchMock.client.markAllRecordSubscriptionNotificationsRead).toHaveBeenCalledTimes(1)
+
+    signInRecentBases('user-wb-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    expect(container!.querySelector('[data-test="notification-panel"]')).toBeNull()
+    expect(badge()).toBeUndefined()
+    nextCount.resolve(2)
+    await vi.waitFor(() => expect(badge()).toBe('2'))
+    markAll.resolve(1)
+    await flushUi()
+    expect(badge()).toBe('2')
+  })
+
   // Recent bases are one list per person (base-local-state.ts): the base picker never marks a base
   // another person on this browser opened, and nothing is recorded without a known person.
   describe('the base picker\'s recent marks', () => {
@@ -5756,7 +6174,7 @@ describe('MultitableWorkbench view wiring', () => {
           expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
         })
 
-        it.each(['joined', 'details', 'absent'])('marks a mention only when its visible read completes (%s)', async (mode) => {
+        it.each(['joined', 'details', 'absent', 'unmount'])('marks a mention only when its visible read completes (%s)', async (mode) => {
           let releaseFirst!: () => void
           let releaseJoined!: () => void
           const item = { ...target, targetFieldId: 'fld_title', fieldId: 'fld_title', mentions: ['user_1'] }
@@ -5782,6 +6200,9 @@ describe('MultitableWorkbench view wiring', () => {
           if (mode === 'joined') {
             await acknowledgeJoin()
             expect(list).toHaveBeenCalledTimes(2)
+          } else if (mode === 'unmount') {
+            app!.unmount()
+            app = null
           } else if (mode === 'details') {
             await switchToTab('Details')
             expect(inspectorTab('Details').getAttribute('aria-selected')).toBe('true')
@@ -5795,6 +6216,21 @@ describe('MultitableWorkbench view wiring', () => {
             expect(container!.querySelector('.meta-comments-drawer__content')?.textContent).toBe(item.content)
             expect(mentionInboxSummaryMock.markRead.mock.calls).toEqual([[{ spreadsheetId: room.spreadsheetId }]])
           }
+        })
+
+        it('leaves a comment unread if the workbench unmounts before the inbox jump finishes', async () => {
+          let release!: () => void
+          const list = vi.spyOn(api, 'listComments')
+            .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ comments: [target] }) }))
+          mountWorkbench({ recordId: room.rowId, commentId: target.id, openComments: true })
+          await flushUi(10)
+          expect(list).toHaveBeenCalledTimes(1)
+          expect(inspectorTab('Comments').getAttribute('aria-selected')).toBe('true')
+          app!.unmount()
+          app = null
+          release()
+          await flushUi(12)
+          expect(workbenchMock.client.markCommentRead).not.toHaveBeenCalled()
         })
 
         it('does not mark an absent inbox target read', async () => {
@@ -6286,12 +6722,27 @@ describe('MultitableWorkbench view wiring', () => {
     container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
     await flushUi()
 
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const field = container!.querySelector<HTMLInputElement>('[data-blur-commit="fld_title"]')!
+    gridMock.patchCell.mockResolvedValueOnce(null)
+    expect(field.closest('[data-record-drawer]')!.getAttribute('data-defer-blur')).toBe('true')
+    field.scrollIntoView = vi.fn()
+    field.value = 'unfinished'
+    field.focus()
+    field.setSelectionRange(1, 4)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(() => {
+      expect(document.activeElement).not.toBe(field)
+      expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+      return false
+    })
     container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
     await flushUi()
 
     expect(confirmSpy).toHaveBeenCalledWith('Discard unsaved record changes?')
     expect(container!.querySelector('[data-record-drawer="rec_1"]')).toBeTruthy()
+    expect(document.activeElement).toBe(field)
+    expect(gridMock.patchCell.mock.calls).toEqual([['rec_1', 'fld_title', 'unfinished', 1, ROW_SAVE]])
+    expect([field.selectionStart, field.selectionEnd]).toEqual([1, 4])
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
   })
 
   // #5743: same contract (refresh while open, silence after close), slower clock — the cadence now
@@ -6485,6 +6936,7 @@ describe('MultitableWorkbench view wiring', () => {
     const chip = container!.querySelector('.mt-workbench__mention-chip')
     expect(chip).not.toBeNull()
     expect(chip!.textContent).toContain('Mentions')
+    expect(chip!.closest('.mt-workbench__sheet-actions')).not.toBeNull()
     expect(chip!.textContent).toContain('2')
   })
 
@@ -6501,6 +6953,7 @@ describe('MultitableWorkbench view wiring', () => {
     expect(chip).not.toBeNull()
     expect(chip?.textContent).toContain('2')
     expect(chip?.textContent).toContain('active collaborators')
+    expect(chip!.closest('.mt-workbench__sheet-actions')).not.toBeNull()
     expect(chip?.getAttribute('title')).toBe('Active now: user_a, user_b')
   })
 
@@ -8812,6 +9265,28 @@ describe('MultitableWorkbench view wiring', () => {
       expect(document.activeElement).toBe(other)
     })
 
+    it('keeps the rich text selection when a close is cancelled on the same record', async () => {
+      await openRec1()
+      container!.querySelector<HTMLButtonElement>('[data-toggle-comments="true"]')!.click()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-set-comment-draft="true"]')!.click()
+      await flushUi()
+      const editor = container!.querySelector<HTMLElement>('[data-stub-editable]')!
+      Object.defineProperty(editor, 'isContentEditable', { value: true, configurable: true })
+      editor.focus()
+      document.getSelection()!.setBaseAndExtent(editor.firstChild!, 2, editor.firstChild!, 5)
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+        await flushUi()
+        expect(confirmSpy).toHaveBeenCalledTimes(1)
+        expect(document.activeElement).toBe(editor)
+        expect(document.getSelection()!.toString()).toBe('o w')
+      } finally {
+        confirmSpy.mockRestore()
+      }
+    })
+
     it('a rich text editor gets the focus back with the caret at the end of its text', async () => {
       await openRec1()
       const editor = container!.querySelector<HTMLElement>('[data-stub-editable]')!
@@ -8842,6 +9317,18 @@ describe('MultitableWorkbench view wiring', () => {
       } finally {
         decoy.remove()
       }
+    })
+
+    it('keeps focus in the drawer when Next becomes disabled on the last record', async () => {
+      await openRec1()
+      const next = container!.querySelector<HTMLButtonElement>('[data-drawer-next]')!
+      next.focus()
+      expect(document.activeElement).toBe(next)
+      next.click()
+      await flushUi()
+      expect(container!.querySelector('[data-drawer-next]')).toBe(next)
+      expect(next.disabled).toBe(true)
+      expect(document.activeElement).toBe(container!.querySelector('[data-stub-tabpanel]'))
     })
 
     it('a move leaves a focused control outside the drawer alone', async () => {

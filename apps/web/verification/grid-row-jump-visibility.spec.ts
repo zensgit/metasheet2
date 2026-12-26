@@ -89,6 +89,54 @@ for (const manual of ['reader', 'writer']) {
   })
 }
 
+test('short landscape keeps the keyboard focus ring inside the scrolling footer', async ({ page, browserName }) => {
+  const errs: string[] = []
+  await open(page, 'mode=paged&total=51&size=50', errs)
+  await page.setViewportSize({ width: 480, height: 320 })
+  await page.locator('#app').evaluate(el => { el.style.height = '118px' })
+  await page.getByTestId('grid-row-jump-input').focus()
+  const tabKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+  await page.keyboard.press(tabKey)
+  await page.keyboard.press(tabKey)
+  const last = page.getByTestId('grid-row-jump-last')
+  await expect(last).toBeFocused()
+  await expect.poll(() => last.evaluate((el) => {
+    const pager = el.closest('.meta-grid__pagination')
+    if (!(pager instanceof HTMLElement) || !el.matches(':focus-visible')) return false
+    const style = getComputedStyle(el)
+    const width = parseFloat(style.outlineWidth)
+    const color = style.outlineColor.replace(/\s/g, '')
+    if (style.outlineStyle === 'none' || width <= 0 || color === 'transparent' || color === 'rgba(0,0,0,0)') return false
+    const outset = Math.max(0, width + parseFloat(style.outlineOffset))
+    const left = pager.getBoundingClientRect().left + pager.clientLeft
+    const button = el.getBoundingClientRect()
+    return button.left - outset >= left - 0.5 && button.right + outset <= left + pager.clientWidth + 0.5
+  })).toBe(true)
+  expect(errs).toEqual([])
+})
+
+for (const width of [480, 568, 769]) {
+  test(`short landscape keeps the last row reachable at ${width}px`, async ({ page }) => {
+    const errs: string[] = []
+    await open(page, 'mode=paged&total=51&size=50', errs)
+    await page.setViewportSize({ width, height: 320 })
+    // Above 768px the sheet sidebar also takes 240px.
+    await page.locator('#app').evaluate((el, w) => {
+      el.style.height = '118px'
+      el.style.width = w > 768 ? '528px' : '100%'
+    }, width)
+    await page.getByTestId('grid-row-jump-last').click()
+    await expect.poll(() => page.evaluate(() => (window as W).__GRID_ROW_JUMP__!.selects.at(-1))).toBe('r50')
+    await expect.poll(async () => {
+      const p = await placement(page)
+      const center = (p.top + p.bottom) / 2
+      return p.rowNumber === '51' && center >= p.bandTop && center < p.bandBottom
+    }).toBe(true)
+    await page.getByText('Item 51', { exact: true }).click({ trial: true })
+    expect(errs).toEqual([])
+  })
+}
+
 for (const mode of ['all', 'paged']) {
   test(`last-row button reaches the visible end above the sticky footer (${mode})`, async ({ page }) => {
     const errs: string[] = []
