@@ -73,7 +73,7 @@ const {
   buildProjectTargetBinding,
 } = require('./stock-preparation-project-targets.cjs')
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
-const { pendingDecisionCountsByProjectNo } = require('./stock-preparation-operator-project-directory.cjs')
+const { __internals: { pendingDecisionCountsByProjectNo } } = require('./stock-preparation-operator-project-directory.cjs')
 const { readProjectRefreshState } = require('./stock-preparation-refresh-state.cjs')
 const {
   PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
@@ -1074,6 +1074,16 @@ async function runOverviewWriter({ registry, tenant, state, firstPass, drainOne,
   }
 }
 
+async function readOverviewPendingCounts(recordsApi, provisioning, projectId, projectNo) {
+  try {
+    return await pendingDecisionCountsByProjectNo(recordsApi, provisioning, projectId, projectNo)
+  } catch {
+    // The directory already handles an absent ledger. Strip host status/code as the route would otherwise
+    // treat a host error as a typed refusal and return its message.
+    throw new Error('the project overview could not count pending decisions')
+  }
+}
+
 /**
  * The per-project reconcile the per-event update and the refresh's drain share: this project's overview rows are
  * read, duplicates deleted, and the row created / patched only when its projection changed; a project that is
@@ -1144,13 +1154,7 @@ function createOverviewProjectDrain({ api, recordsApi, writer, registry, tenant,
           return
         }
         const fields = await registry.getProjectFields({ tenantId: tenant, projectNo: no })
-        let pendingDecisionCount = 0
-        try {
-          const pending = await pendingDecisionCountsByProjectNo(recordsApi, api, projectId, no)
-          pendingDecisionCount = pending.byProjectNo.get(no) || 0
-        } catch (error) {
-          pendingDecisionCount = 0
-        }
+        const pending = await readOverviewPendingCounts(recordsApi, api, projectId, no)
         // PR-5: one consult per project — the row's 「状态」 never says 「可以导出」 over an unfinished or unreadable state.
         const refreshState = await readRefreshStateForOverview(readRefreshState, { projectNo: no, sheetId: target.sheetId })
         await writeProjectRow({
@@ -1164,7 +1168,7 @@ function createOverviewProjectDrain({ api, recordsApi, writer, registry, tenant,
           overviewSheetId: sheet.sheetId,
           target,
           fields,
-          pendingDecisionCount,
+          pendingDecisionCount: pending.byProjectNo.get(no) || 0,
           refreshState,
           existingRecords: mine,
           recount: flags.recount === true,
@@ -1187,7 +1191,7 @@ function createOverviewProjectDrain({ api, recordsApi, writer, registry, tenant,
  * Projects into an EXISTING stamped overview only (409 ABSENT otherwise — the PULL tier creates it). Under the
  * tenant's overview TRY-lock (busy → 409 BUSY, no wait, nothing done), within bounds:
  *   1. the registry rows of the tenant (≤ 200 projected; more is truncated and said);
- *   2. the ledger's pending counts, once for every project (degrades to zeros, `ledgerReady` says);
+ *   2. the ledger's pending counts, once for every project (only an unprovisioned ledger degrades to zeros);
  *   3. the overview's own rows (bounded): rows of projects no longer registered (or without a project
  *      number) are deleted, and per project only the first row is kept — the rest are race residue;
  *   4. per registry row: count the project sheet (bounded), stamp the registry only when the counts
@@ -1232,12 +1236,7 @@ async function refreshProjectOverview({ provisioning, recordsApi, store, tenantI
       const rows = truncated ? allRows.slice(0, MAX_PROJECT_OVERVIEW_ROWS) : allRows
       const registeredNos = new Set(allRows.map((row) => row.projectNo))
       const fieldsByProjectNo = await registry.listProjectFields({ tenantId: tenant })
-      let pending = { ready: false, byProjectNo: new Map() }
-      try {
-        pending = await pendingDecisionCountsByProjectNo(recordsApi, api, scopedProjectId, null)
-      } catch (error) {
-        pending = { ready: false, byProjectNo: new Map() }
-      }
+      const pending = await readOverviewPendingCounts(recordsApi, api, scopedProjectId, null)
       const scoped = await createTargetScopedRecordsApi(writer, { sheetId: sheet.sheetId, objectId: STOCK_PREPARATION_PROJECT_OVERVIEW_OBJECT_ID }, { provisioning: api, projectId: scopedProjectId })
       const summary = emptySummary(rows.length)
       // S3 follow-up D: READ EVERY PAGE FIRST (bounded: OVERVIEW_READ_MAX_PAGES × OVERVIEW_READ_PAGE_LIMIT, the
