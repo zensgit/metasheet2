@@ -314,12 +314,15 @@ describe('StockPreparationLargeBomPullPanel', () => {
   })
 
   // ---- D-04 --------------------------------------------------------------------------------
-  it('D-04: a plan holding rows for a person renders confirm_required, honestly, with no deep link', async () => {
+  it.each([
+    ['', undefined],
+    [', and says how many of them are parts renamed in PLM', { rowCount: 2, changedFieldCounts: { componentName: 2 }, onlyHolds: false }],
+  ])('D-04: a plan holding rows for a person renders confirm_required, honestly, with no deep link%s', async (_label, identityChanges) => {
     const api = doneApi({
       planExpansion: vi.fn().mockResolvedValue(expansionJob({
         status: 'completed',
         authoritative: true,
-        evidence: { plan: { counts: { add: 1, update: 0, skip: 0, inactive: 0, manual_confirm: 3 } } },
+        evidence: { plan: { counts: { add: 1, update: 0, skip: 0, inactive: 0, manual_confirm: 3 }, ...(identityChanges ? { identityChanges } : {}) } },
       })),
     })
     const root = mountPanel({ api })
@@ -328,6 +331,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(phaseOf(root)).toBe('confirm_required')
     const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]') as HTMLElement
     expect(status.textContent).toContain('需要人工确认')
+    expect(status.textContent?.includes('另外还有 2 行在 PLM 里改了内容')).toBe(identityChanges !== undefined)
     expect(root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]')).toBeNull()
     expect(api.startApply).not.toHaveBeenCalled()
   })

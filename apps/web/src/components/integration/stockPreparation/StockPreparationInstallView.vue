@@ -1625,6 +1625,10 @@ const REASON_TEXT: Record<StockPreparationInstallReason, [string, string]> = {
     '缺的都是本次安装自己会建的表,继续往下走就补齐了。',
     'Everything missing is a table this very run creates — carry on and it gets filled in.',
   ],
+  PREFLIGHT_BLOCKERS_PARTLY_BELOW: [
+    '服务器上备料主表的绑定要请部署人员核对,本次安装解决不了,办法在技术详情里。其余的接着往下走,每一步都会写明结果。',
+    'The stock-preparation table binding on the server has to be checked by the people who run it; this run cannot fix it — see the technical details. Carry on with the rest: every step says what it did.',
+  ],
   PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA: [
     '缺的东西要在部署机上准备(文件或环境配置),本页没有、也不应该有输入框 —— 按技术详情里的修复行处理完再重跑。',
     'What is missing has to be supplied on the deployment machine (a file or an environment setting). This page has no field for it and must never grow one — apply the fix lines in the technical details, then run again.',

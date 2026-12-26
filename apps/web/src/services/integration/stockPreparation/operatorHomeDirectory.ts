@@ -12,15 +12,17 @@
 // `THROTTLE_WINDOW_MS`; a call inside the window reuses the in-flight or just-settled promise instead
 // of issuing a second fetch.
 //
+// 数据冲突确认 USES IT TOO. Its waiting list, its number box and its check of a typed number all need the
+// projects people pulled themselves, and with one table per project only the union returns those.
+//
 // WHAT THIS IS NOT FOR — TWO CALLERS THAT MUST KEEP PAYING NOTHING.
 //   * 项目备料页. The SAME component file renders the workspace, and the owner ruled that the union's
 //     cost 「may not be charged to every home-page open and every board mount」 — the board runs its own
 //     narrowed pull-target read and must not also run an unnarrowed one. Its directory read therefore
 //     goes straight to `readStockPreparationOperatorDirectory`, un-opted-in, un-throttled, exactly as
 //     it did before this pass. See that file's `loadDirectory`.
-//   * The confirmation queue's OWN directory read — a different caller with a different
-//     (values-free-by-default) need; routing it through this cache would be a silent behaviour change
-//     nobody asked for.
+//   * The confirmation queue EMBEDDED in 项目备料页. It shows no list and knows its project from the host, so
+//     it keeps the plain read, for the same reason.
 //
 // This throttle outlives the home component. Even the same principal can be issued new grants
 // between mounts. Compare the session in memory only, never in a URL, storage key or diagnostic.
