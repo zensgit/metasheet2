@@ -15377,6 +15377,52 @@ components:
         nextCursor:
           type: string
           nullable: true
+    TaskQueryPage:
+      type: object
+      additionalProperties: false
+      description: >-
+        The page of a request with due or sort. applied names what the server
+        used.
+      required:
+        - items
+        - total
+        - nextCursor
+        - applied
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskRow'
+        total:
+          type: integer
+          minimum: 0
+        nextCursor:
+          type: string
+          nullable: true
+        applied:
+          type: object
+          additionalProperties: false
+          required:
+            - sort
+            - due
+          properties:
+            sort:
+              type: string
+              nullable: true
+              enum:
+                - updated_desc
+                - created_desc
+                - due_asc
+                - null
+            due:
+              type: string
+              enum:
+                - any
+                - overdue
+                - today
+                - tomorrow
+                - week
+                - none
     TaskDegradedPage:
       type: object
       additionalProperties: false
@@ -50046,6 +50092,38 @@ paths:
           schema:
             type: string
             maxLength: 512
+        - name: due
+          in: query
+          description: >-
+            Due-date filter in the viewer's time zone. With due or sort the
+            answer is a TaskQueryPage, whose cursor continues only the same due
+            and sort and, for overdue, today, tomorrow and week, the same time
+            zone.
+          schema:
+            type: string
+            enum:
+              - any
+              - overdue
+              - today
+              - tomorrow
+              - week
+              - none
+        - name: sort
+          in: query
+          description: Order of the rows. Without it they are ordered as updated_desc.
+          schema:
+            type: string
+            enum:
+              - updated_desc
+              - created_desc
+              - due_asc
+        - name: X-Viewer-Time-Zone
+          in: header
+          description: >-
+            IANA zone that decides the day for due. When missing or invalid,
+            each task's own zone is used.
+          schema:
+            type: string
       responses:
         '200':
           description: Task page or degraded empty page
@@ -50054,6 +50132,7 @@ paths:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/TaskPage'
+                  - $ref: '#/components/schemas/TaskQueryPage'
                   - $ref: '#/components/schemas/TaskDegradedPage'
         '401':
           $ref: '#/components/responses/Unauthorized'

@@ -11,6 +11,18 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
         - { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
+        - name: due
+          in: query
+          description: Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow and week, the same time zone.
+          schema: { type: string, enum: [any, overdue, today, tomorrow, week, none] }
+        - name: sort
+          in: query
+          description: Order of the rows. Without it they are ordered as updated_desc.
+          schema: { type: string, enum: [updated_desc, created_desc, due_asc] }
+        - name: X-Viewer-Time-Zone
+          in: header
+          description: IANA zone that decides the day for due. When missing or invalid, each task's own zone is used.
+          schema: { type: string }
       responses:
         '200':
           description: Task page or degraded empty page
@@ -19,6 +31,7 @@ paths:
               schema:
                 oneOf:
                   - { $ref: '#/components/schemas/TaskPage' }
+                  - { $ref: '#/components/schemas/TaskQueryPage' }
                   - { $ref: '#/components/schemas/TaskDegradedPage' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':

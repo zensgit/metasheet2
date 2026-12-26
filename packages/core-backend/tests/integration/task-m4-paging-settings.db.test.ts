@@ -707,6 +707,105 @@ describe('gate 13 (settings)', () => {
   }, 300000)
 })
 
+describe('paging a list with due or sort', () => {
+  // Years back, so every dated row is overdue whenever this runs. Three rows share one instant and
+  // two are one microsecond to either side of it; the rest have no due date.
+  const AT = '2020-06-10T00:00:00.123456Z'
+  const DATED = [AT, AT, AT, '2020-06-10T00:00:00.123455Z', '2020-06-10T00:00:00.123457Z']
+  const UNDATED = 3
+
+  /** One row per entry of DATED, then UNDATED more; all three sort columns hold the same instant. */
+  async function rowsOf(orgId: string, creatorId: string): Promise<{ dated: string[]; undated: string[] }> {
+    const ids = await createdTasks(orgId, creatorId, DATED.length + UNDATED)
+    for (const [i, id] of ids.entries()) {
+      const dated = i < DATED.length
+      await poolManager.get().query(
+        `UPDATE tasks SET created_at = $2::timestamptz, updated_at = $2::timestamptz, time_zone = 'UTC',
+                due_at = CASE WHEN $3::boolean THEN $2::timestamptz END,
+                due_date = CASE WHEN $3::boolean THEN DATE '2020-06-10' END,
+                due_time = CASE WHEN $3::boolean THEN TIME '00:00:00' END
+         WHERE id = $1`,
+        [id, dated ? DATED[i] : AT, dated],
+      )
+    }
+    return { dated: ids.slice(0, DATED.length), undated: ids.slice(DATED.length) }
+  }
+
+  async function fixture(label: string) {
+    const stamp = stampOf()
+    const orgId = orgOf(label, stamp)
+    const me = await actor(label, stamp, orgId)
+    const other = await actor(`${label}x`, stamp, orgId)
+    const mine = await rowsOf(orgId, me.userId)
+    // Rows a page must never reach: another member's in this org, and the viewer's own in another org.
+    await rowsOf(orgId, other.userId)
+    await rowsOf(orgOf(`${label}_else`, stamp), me.userId)
+    const get = (query: Record<string, string>) => app().get('/api/tasks').query({ view: 'created', ...query }).set(auth(me.bearer))
+    return { me, mine, get }
+  }
+
+  const NEWEST = 'updated_at DESC, id DESC'
+  const DUE = 'due_at ASC NULLS LAST, id ASC'
+  it.each([
+    [{ due: 'any' }, NEWEST, { sort: null, due: 'any' }],
+    [{ sort: 'updated_desc' }, NEWEST, { sort: 'updated_desc', due: 'any' }],
+    [{ sort: 'created_desc' }, 'created_at DESC, id DESC', { sort: 'created_desc', due: 'any' }],
+    [{ sort: 'due_asc' }, DUE, { sort: 'due_asc', due: 'any' }],
+    [{ sort: 'due_asc', due: 'none' }, DUE, { sort: 'due_asc', due: 'none' }],
+    [{ sort: 'due_asc', due: 'overdue' }, DUE, { sort: 'due_asc', due: 'overdue' }],
+    [{ due: 'overdue' }, NEWEST, { sort: null, due: 'overdue' }],
+  ] as const)('duesort|walk|%j: one row at a time gives every row once in order, and each page has the same total', async (query, orderBy, applied) => {
+    const { mine, get } = await fixture('dswalk')
+    const visible = { any: [...mine.dated, ...mine.undated], none: mine.undated, overdue: mine.dated }[applied.due]
+    const expected = await idsInSqlOrder(visible, orderBy)
+    const seen: string[] = []
+    let cursor: string | null = null
+    do {
+      const page = await get({ ...query, limit: '1', ...(cursor ? { cursor } : {}) })
+      expect(page.status).toBe(200)
+      expect(Object.keys(page.body).sort()).toEqual(['applied', 'items', 'nextCursor', 'total'])
+      expect(page.body.applied).toEqual(applied)
+      expect(page.body.total).toBe(expected.length)
+      expect(page.body.items).toHaveLength(1)
+      expect(Object.keys(page.body.items[0])).not.toContain('cursor_key')
+      seen.push(page.body.items[0].id)
+      cursor = page.body.nextCursor
+    } while (cursor && seen.length <= expected.length)
+    expect(seen).toEqual(expected)
+
+    const whole = await get({ ...query, limit: String(expected.length) })
+    expect(whole.body.items.map((row: { id: string }) => row.id)).toEqual(expected)
+    expect(whole.body.nextCursor).toBeNull()
+    const byOffset = await get({ ...query, limit: '2', offset: '1' })
+    expect(byOffset.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(1, 3))
+    expect(byOffset.body.total).toBe(expected.length)
+    const past = await get({ ...query, offset: String(expected.length) })
+    expect(past.body).toEqual({ items: [], total: expected.length, nextCursor: null, applied })
+  }, 60000)
+
+  it('duesort|a request with neither keeps its body and its two-part cursor, and neither kind takes the cursor of the other', async () => {
+    const { mine, get } = await fixture('dskind')
+    const plain = await get({ limit: '1' })
+    expect(Object.keys(plain.body).sort()).toEqual(['items', 'nextCursor', 'total'])
+    const [first] = await idsInSqlOrder([...mine.dated, ...mine.undated], NEWEST)
+    expect(plain.body.nextCursor).toBe(Buffer.from(JSON.stringify(['2020-06-10T00:00:00.123457Z', first])).toString('base64url'))
+    const sorted = await get({ limit: '1', sort: 'updated_desc' })
+    expect(sorted.body.items).toEqual(plain.body.items)
+    for (const query of [
+      { cursor: sorted.body.nextCursor },
+      { cursor: plain.body.nextCursor, sort: 'updated_desc' },
+      { cursor: plain.body.nextCursor, due: 'any' },
+      { cursor: sorted.body.nextCursor, due: 'any' },
+      { cursor: sorted.body.nextCursor, sort: 'created_desc' },
+      { cursor: sorted.body.nextCursor, sort: 'updated_desc', offset: '0' },
+    ]) {
+      const refused = await get(query)
+      expect(refused.status, JSON.stringify(query)).toBe(422)
+      expect(refused.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    }
+  })
+})
+
 describe('task cursor paging', () => {
   it('returns every visible row once across equal and microsecond timestamps', async () => {
     const stamp = stampOf()

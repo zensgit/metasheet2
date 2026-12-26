@@ -28800,6 +28800,18 @@ export interface components {
             total: number;
             nextCursor: string | null;
         };
+        /** @description The page of a request with due or sort. applied names what the server used. */
+        TaskQueryPage: {
+            items: components["schemas"]["TaskRow"][];
+            total: number;
+            nextCursor: string | null;
+            applied: {
+                /** @enum {string|null} */
+                sort: "updated_desc" | "created_desc" | "due_asc" | null;
+                /** @enum {string} */
+                due: "any" | "overdue" | "today" | "tomorrow" | "week" | "none";
+            };
+        };
         TaskDegradedPage: {
             items: components["schemas"]["TaskRow"][];
             /** @enum {boolean} */
@@ -39849,8 +39861,15 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 cursor?: string;
+                /** @description Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow and week, the same time zone. */
+                due?: "any" | "overdue" | "today" | "tomorrow" | "week" | "none";
+                /** @description Order of the rows. Without it they are ordered as updated_desc. */
+                sort?: "updated_desc" | "created_desc" | "due_asc";
             };
-            header?: never;
+            header?: {
+                /** @description IANA zone that decides the day for due. When missing or invalid, each task's own zone is used. */
+                "X-Viewer-Time-Zone"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -39862,7 +39881,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskDegradedPage"];
+                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskQueryPage"] | components["schemas"]["TaskDegradedPage"];
                 };
             };
             401: components["responses"]["Unauthorized"];

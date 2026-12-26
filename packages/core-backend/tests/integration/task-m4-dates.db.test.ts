@@ -1,4 +1,5 @@
 import '../helpers/assert-rbac-optional-off'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -6,11 +7,12 @@ import pg from 'pg'
 import jwt from 'jsonwebtoken'
 import { acquireTaskStructureLock } from '../../src/db/task-advisory-locks'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { createTask } from '../../src/services/task-records'
+import { completeTask, createTask } from '../../src/services/task-records'
 import { runTaskReminderScan } from '../../src/services/task-scheduler'
 import { isTaskReminderDue } from '../../src/tasks/task-reminders'
 import { viewerNextMidnight } from '../../src/tasks/task-dates'
 import { TASK_DESCRIPTION_MAX_CODEPOINTS } from '../../src/tasks/task-edit'
+import { decodeTaskQueryCursor, encodeTaskQueryCursor, TASK_DUE_FILTERS, withDueFilter } from '../../src/tasks/task-list-query'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, signTaskToken, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
 
@@ -1058,7 +1060,7 @@ describe('gate 8 branch A (viewer zone fallback)', () => {
       console.log(JSON.stringify({ gate8route: 'red', explicit, invalid, absent }))
       const red = explicit === ${f.taskFallback} && invalid === ${f.utcFallback} && absent === ${f.utcFallback}
       process.exit(red ? 0 : 1)
-    `, {}, { all: true, count: 2 })
+    `, {}, { all: true, count: 3 })
   }, CELL_TIMEOUT_MS)
 
   it('m4dates|gate8|A negative 2: with every viewer-zone fallback in the SQL set to UTC, the missing-header count flips', async () => {
@@ -1089,4 +1091,234 @@ describe('gate 8 branch A (viewer zone fallback)', () => {
       process.exit(red ? 0 : 1)
     `, {}, { all: true, count: 4 })
   }, CELL_TIMEOUT_MS)
+})
+
+// ---------------------------------------------------------------------------------------------
+// GET /api/tasks?due= : which days and instants each filter covers, and the time its pages use.
+// ---------------------------------------------------------------------------------------------
+
+describe('due filter at its boundaries', () => {
+  const NEW_YORK = 'America/New_York'
+  const BERLIN = 'Europe/Berlin'
+  const allDay = (dueDate: string, timeZone = SHANGHAI) => ({ dueDate, timeZone })
+  const at = (dueDate: string, dueTime: string, timeZone = SHANGHAI) => ({ dueDate, dueTime, timeZone })
+  interface Cell {
+    name: string
+    due: { dueDate?: string; dueTime?: string; timeZone?: string }
+    /** The viewer's zone; without one the task's own decides the day. */
+    viewer?: string
+    done?: boolean
+    /** The row holds the date but no `due_at`. */
+    noInstant?: boolean
+    base: string
+    /** The filters that hold the task, besides `any`. */
+    holds: string[]
+  }
+  // 2026-06-10 is a Wednesday, and Shanghai is UTC+8 all year: its midnight is 16:00Z of the day before.
+  const CELLS: Cell[] = [
+    { name: 'timed, at the due instant', due: at('2026-06-10', '15:00:00'), base: '2026-06-10T07:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'timed, a microsecond after it', due: at('2026-06-10', '15:00:00'), base: '2026-06-10T07:00:00.000001Z', holds: ['overdue', 'today', 'week'] },
+    { name: 'timed, a millisecond after it', due: at('2026-06-10', '15:00:00'), base: '2026-06-10T07:00:00.001000Z', holds: ['overdue', 'today', 'week'] },
+    { name: 'timed at midnight, a microsecond before that day', due: at('2026-06-10', '00:00:00'), base: '2026-06-09T15:59:59.999999Z', holds: ['tomorrow', 'week'] },
+    { name: 'all-day, in the last microsecond of its day', due: allDay('2026-06-10'), base: '2026-06-10T15:59:59.999999Z', holds: ['today', 'week'] },
+    { name: 'all-day, at the next midnight', due: allDay('2026-06-10'), base: '2026-06-10T16:00:00.000000Z', holds: ['overdue', 'week'] },
+    { name: 'all-day tomorrow', due: allDay('2026-06-11'), base: '2026-06-10T15:59:59.999999Z', holds: ['tomorrow', 'week'] },
+    { name: 'the day after tomorrow', due: allDay('2026-06-12'), base: '2026-06-10T04:00:00.000000Z', holds: ['week'] },
+
+    { name: 'Monday, seen on its Sunday', due: allDay('2026-06-08'), base: '2026-06-14T15:59:59.999999Z', holds: ['overdue', 'week'] },
+    { name: 'Monday, seen on the next Monday', due: allDay('2026-06-08'), base: '2026-06-14T16:00:00.000000Z', holds: ['overdue'] },
+    { name: 'next Monday, seen on Sunday', due: allDay('2026-06-15'), base: '2026-06-14T15:59:59.999999Z', holds: ['tomorrow'] },
+    { name: 'next Monday at midnight, seen on Sunday', due: at('2026-06-15', '00:00:00'), base: '2026-06-14T04:00:00.000000Z', holds: ['tomorrow'] },
+    { name: 'next Monday, once it is Monday', due: allDay('2026-06-15'), base: '2026-06-14T16:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'Sunday in its last second, seen on Monday', due: at('2026-06-14', '23:59:59'), base: '2026-06-07T16:00:00.000000Z', holds: ['week'] },
+    { name: 'Sunday, seen on the Sunday before', due: allDay('2026-06-14'), base: '2026-06-07T04:00:00.000000Z', holds: [] },
+
+    { name: 'the first of the month, seen on the last', due: allDay('2026-07-01'), base: '2026-06-30T04:00:00.000000Z', holds: ['tomorrow', 'week'] },
+    { name: '1 March of a common year, a Monday', due: allDay('2027-03-01'), base: '2027-02-28T04:00:00.000000Z', holds: ['tomorrow'] },
+    { name: '29 February', due: allDay('2028-02-29'), base: '2028-02-28T04:00:00.000000Z', holds: ['tomorrow', 'week'] },
+    { name: '1 March of a leap year, seen on 28 February', due: allDay('2028-03-01'), base: '2028-02-28T04:00:00.000000Z', holds: ['week'] },
+    { name: 'New Year, seen on 31 December', due: allDay('2027-01-01'), base: '2026-12-31T15:59:59.999999Z', holds: ['tomorrow', 'week'] },
+    { name: 'last Monday of the year, seen on 3 January', due: allDay('2026-12-28'), base: '2027-01-03T04:00:00.000000Z', holds: ['overdue', 'week'] },
+
+    // Berlin: Sunday 2026-03-29 has 23 hours (23:00Z to 22:00Z). New York: Sunday 2026-11-01 has 25 (04:00Z to 05:00Z).
+    { name: 'short day, a microsecond before it starts', due: at('2026-03-29', '23:30:00', BERLIN), base: '2026-03-28T22:59:59.999999Z', holds: ['tomorrow', 'week'] },
+    { name: 'short day, at its start', due: at('2026-03-29', '23:30:00', BERLIN), base: '2026-03-28T23:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'short day, at its end', due: at('2026-03-29', '23:30:00', BERLIN), base: '2026-03-29T22:00:00.000000Z', holds: ['overdue'] },
+    { name: 'short day, all-day in its last microsecond', due: allDay('2026-03-29', BERLIN), base: '2026-03-29T21:59:59.999999Z', holds: ['today', 'week'] },
+    { name: 'short day, seen 24 hours before the day after it', due: allDay('2026-03-29', BERLIN), base: '2026-03-28T22:30:00.000000Z', holds: ['tomorrow', 'week'] },
+    { name: 'long day, timed in its last hour', due: at('2026-11-01', '23:30:00', NEW_YORK), base: '2026-11-01T04:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'long day, all-day in its last microsecond', due: allDay('2026-11-01', NEW_YORK), base: '2026-11-02T04:59:59.999999Z', holds: ['today', 'week'] },
+    { name: 'long day, all-day at the next midnight', due: allDay('2026-11-01', NEW_YORK), base: '2026-11-02T05:00:00.000000Z', holds: ['overdue'] },
+
+    // 22:00 in New York is 10:00 of the next day in Shanghai.
+    { name: 'timed in New York, seen there', due: at('2026-06-10', '22:00:00', NEW_YORK), base: '2026-06-10T15:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'timed in New York, seen in Shanghai', due: at('2026-06-10', '22:00:00', NEW_YORK), viewer: SHANGHAI, base: '2026-06-10T15:00:00.000000Z', holds: ['tomorrow', 'week'] },
+    { name: 'all-day in New York, seen there', due: allDay('2026-06-10', NEW_YORK), base: '2026-06-10T16:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'all-day in New York, seen in Shanghai', due: allDay('2026-06-10', NEW_YORK), viewer: SHANGHAI, base: '2026-06-10T16:00:00.000000Z', holds: ['overdue', 'week'] },
+    { name: 'all-day in Shanghai, seen in New York', due: allDay('2026-06-11'), viewer: NEW_YORK, base: '2026-06-10T16:00:00.000000Z', holds: ['tomorrow', 'week'] },
+
+    { name: 'done, timed earlier today', due: at('2026-06-10', '09:00:00'), done: true, base: '2026-06-10T07:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'done, all-day yesterday', due: allDay('2026-06-09'), done: true, base: '2026-06-10T07:00:00.000000Z', holds: ['week'] },
+    { name: 'done, all-day last week', due: allDay('2026-06-05'), done: true, base: '2026-06-10T07:00:00.000000Z', holds: [] },
+    { name: 'all-day without a stored instant, on its day', due: allDay('2026-06-10'), noInstant: true, base: '2026-06-10T07:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'all-day without a stored instant, a day later', due: allDay('2026-06-10'), noInstant: true, base: '2026-06-11T07:00:00.000000Z', holds: ['overdue', 'week'] },
+    { name: 'no due date', due: {}, base: '2026-06-10T07:00:00.000000Z', holds: ['none'] },
+    { name: 'no due date, with a zone', due: { timeZone: SHANGHAI }, viewer: NEW_YORK, base: '2026-06-10T07:00:00.000000Z', holds: ['none'] },
+  ]
+  const ids = new Map<Cell, string>()
+
+  beforeAll(async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('duecells', stamp)
+    const me = await actor('duecells', stamp, orgId)
+    for (const cell of CELLS) {
+      const { id } = await createTask({ orgId, creatorId: me.userId, title: cell.name, assignees: [me.userId], completionMode: 'all', ...cell.due })
+      if (cell.done) await completeTask({ orgId, actorId: me.userId, taskId: id })
+      if (cell.noInstant) await poolManager.get().query('UPDATE tasks SET due_at = NULL WHERE id = $1', [id])
+      ids.set(cell, id)
+    }
+  }, 60000)
+
+  // The database session's own zone must not matter, so each cell is read under two far apart.
+  it.each(CELLS)('duefilter|$name: $holds', async (cell) => {
+    for (const session of ['Etc/GMT+12', 'Pacific/Kiritimati']) {
+      const found = await poolManager.get().transaction(async (client) => {
+        await client.query(`SELECT set_config('TimeZone', $1, true)`, [session])
+        const matching: string[] = []
+        for (const due of TASK_DUE_FILTERS) {
+          const cond = withDueFilter({ sql: 'tasks.id = $1', params: [ids.get(cell)] }, { due, base: cell.base, viewerTz: cell.viewer ?? null })
+          const result = await client.query(`SELECT id FROM tasks WHERE ${cond.sql}`, cond.params)
+          if (result.rows.length > 0) matching.push(due)
+        }
+        return matching
+      })
+      expect(found.sort(), session).toEqual(['any', ...cell.holds].sort())
+    }
+  })
+
+  it('duefilter|the to-do page gives the same answers for open tasks', async () => {
+    // It reads the zone of its own process, so each zone gets one; it knows milliseconds only.
+    const filters = ['overdue', 'today', 'tomorrow', 'week']
+    const module = new URL('../../../../apps/web/src/todo/todoDue.ts', import.meta.url).href
+    const open = CELLS.filter((cell) => !cell.done && cell.due.dueDate && cell.base.endsWith('000Z'))
+    expect(open.length).toBeGreaterThan(20)
+    for (const zone of [SHANGHAI, NEW_YORK, BERLIN]) {
+      const cells = open.filter((cell) => (cell.viewer ?? cell.due.timeZone) === zone)
+      expect(cells.length, zone).toBeGreaterThan(0)
+      const items = await Promise.all(cells.map(async (cell) => {
+        const row = await taskRow(ids.get(cell)!)
+        return { base: cell.base, item: { source: 'task', dueDate: row.due_date, dueTime: row.due_time, dueAt: row.due_at } }
+      }))
+      const script = `import(${JSON.stringify(module)}).then(({ matchesTodoDue }) => {
+        const items = ${JSON.stringify(items)}
+        console.log(JSON.stringify(items.map(({ base, item }) =>
+          ${JSON.stringify(filters)}.filter((filter) => matchesTodoDue(item, filter, new Date(base), null)))))
+      })`
+      const output = execFileSync(process.execPath, [req.resolve('tsx/cli'), '--eval', script], { env: { ...process.env, TZ: zone }, encoding: 'utf8' })
+      expect(JSON.parse(output), zone).toEqual(cells.map((cell) => filters.filter((filter) => cell.holds.includes(filter))))
+    }
+  }, 60000)
+})
+
+describe('due filter over HTTP', () => {
+  /** Two zones 24 hours apart: always one calendar day apart, and never within an hour of midnight. */
+  async function dayApart(): Promise<{ west: string; east: string; westDay: string; eastDay: string }> {
+    const hour = Number((await poolManager.get().query(`SELECT extract(hour FROM now() AT TIME ZONE 'UTC') AS h`)).rows[0].h)
+    const [west, east] = hour === 11 || hour === 12 ? ['Etc/GMT+10', 'Etc/GMT-14'] : ['Etc/GMT+12', 'Etc/GMT-12']
+    const days = await poolManager.get().query(
+      `SELECT (now() AT TIME ZONE $1)::date::text AS west, (now() AT TIME ZONE $2)::date::text AS east`,
+      [west, east],
+    )
+    return { west, east, westDay: days.rows[0].west, eastDay: days.rows[0].east }
+  }
+
+  /** `now()` of the database moved by `interval`, in the text form a cursor carries. */
+  async function clock(interval: string, dayOf?: string): Promise<string> {
+    const from = dayOf ? `date_trunc('day', now() AT TIME ZONE '${dayOf}') AT TIME ZONE '${dayOf}'` : 'now()'
+    const result = await poolManager.get().query(
+      `SELECT to_char((${from} + $1::interval) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+      [interval],
+    )
+    return result.rows[0].at
+  }
+
+  it('duefilter|http|the header zone decides the day; without a valid one each task\'s own zone does; the badge counts the same tasks', async () => {
+    const { west, east, westDay, eastDay } = await dayApart()
+    const f = await fixture('duezone', { dueDate: eastDay, timeZone: east })
+    const created = await f.server.post('/api/tasks').set(auth(f.me.bearer)).send({ title: 'west', dueDate: westDay, timeZone: west })
+    expect(created.status).toBe(200)
+    const [inEast, inWest] = [f.id, created.body.id as string]
+    const ask = (path: string, zone?: string) => {
+      const call = f.server.get(path).set(auth(f.me.bearer))
+      return zone === undefined ? call : call.set('x-viewer-time-zone', zone)
+    }
+    const cells: Array<[string | undefined, Record<string, string[]>]> = [
+      [undefined, { overdue: [], today: [inEast, inWest], tomorrow: [] }],
+      ['Not/AZone', { overdue: [], today: [inEast, inWest], tomorrow: [] }],
+      [east, { overdue: [inWest], today: [inEast], tomorrow: [] }],
+      [west, { overdue: [], today: [inWest], tomorrow: [inEast] }],
+    ]
+    for (const badgeScope of ['overdue', 'overdue_or_today']) {
+      expect((await f.server.patch('/api/task-settings').set(auth(f.me.bearer)).send({ badgeScope })).status).toBe(200)
+      for (const [zone, want] of cells) {
+        for (const [due, expected] of Object.entries(want)) {
+          const res = await ask(`/api/tasks?view=assigned&due=${due}`, zone)
+          expect(res.status).toBe(200)
+          expect(res.body.items.map((row: { id: string }) => row.id).sort(), `${zone} ${due}`).toEqual([...expected].sort())
+          expect(res.body.total, `${zone} ${due}`).toBe(expected.length)
+          expect(res.body.applied).toEqual({ sort: null, due })
+        }
+        const badge = await ask('/api/tasks/pending-count', zone)
+        expect(badge.body.count, `${zone} ${badgeScope}`).toBe(want.overdue.length + (badgeScope === 'overdue' ? 0 : want.today.length))
+      }
+    }
+  }, 60000)
+
+  it('duefilter|http|every page of a list compares with the time of its first page', async () => {
+    const f = await fixture('duebase', { dueDate: '2020-01-01', dueTime: '00:00', timeZone: 'UTC' })
+    const task = async (due: string) => {
+      const { body } = await f.server.post('/api/tasks').set(auth(f.me.bearer)).send({ title: due, dueDate: '2020-01-01', dueTime: '00:00', timeZone: 'UTC' })
+      await poolManager.get().query('UPDATE tasks SET due_at = $2::timestamptz WHERE id = $1', [body.id, due])
+      return body.id as string
+    }
+    const base = await clock('-1 hour')
+    const before = await task(await clock('-2 hours'))
+    // Due between the first page and now: overdue for a new request, not for a page of this list.
+    await task(await clock('-30 minutes'))
+    const get = (query: Record<string, string>) => f.server.get('/api/tasks').query({ view: 'assigned', due: 'overdue', sort: 'due_asc', limit: '1', ...query }).set(auth(f.me.bearer))
+    expect((await get({})).body.total).toBe(3)
+    const cursor = encodeTaskQueryCursor({ sort: 'due_asc', due: 'overdue', key: '2019-01-01T00:00:00.000000Z', id: 'tsk', base, viewerTz: null })
+    const second = await get({ cursor })
+    expect(second.status).toBe(200)
+    expect(second.body.items.map((row: { id: string }) => row.id)).toEqual([f.id])
+    expect(second.body.total).toBe(2)
+    expect(decodeTaskQueryCursor(second.body.nextCursor)?.base).toBe(base)
+    const third = await get({ cursor: second.body.nextCursor })
+    expect(third.body.items.map((row: { id: string }) => row.id)).toEqual([before])
+    expect(third.body.total).toBe(2)
+    expect(third.body.nextCursor).toBeNull()
+  })
+
+  it('duefilter|http|a cursor time in the future, over 24 hours old or from another day of the viewer is INVALID_CURSOR', async () => {
+    const { west, east } = await dayApart()
+    const f = await fixture('dueage', {})
+    const ask = async (base: string, viewerTz: string | null, header = viewerTz) => {
+      const cursor = encodeTaskQueryCursor({ sort: null, due: 'today', key: base, id: 'tsk', base, viewerTz })
+      const call = f.server.get('/api/tasks').query({ view: 'assigned', due: 'today', cursor }).set(auth(f.me.bearer))
+      const res = await (header === null ? call : call.set('x-viewer-time-zone', header))
+      return res.status === 422 ? res.body.error.code : res.status
+    }
+    expect(await ask(await clock('-1 second'), null)).toBe(200)
+    expect(await ask(await clock('-23 hours -59 minutes'), null)).toBe(200)
+    expect(await ask(await clock('-24 hours -1 second'), null)).toBe('INVALID_CURSOR')
+    for (const zone of [null, west, east]) expect(await ask(await clock('1 minute'), zone), String(zone)).toBe('INVALID_CURSOR')
+    for (const zone of [west, east]) {
+      expect(await ask(await clock('0', zone), zone), zone).toBe(200)
+      expect(await ask(await clock('-1 microsecond', zone), zone), zone).toBe('INVALID_CURSOR')
+    }
+    const recent = await clock('-1 second')
+    expect(await ask(recent, east, west)).toBe('INVALID_CURSOR')
+    expect(await ask(recent, east, null)).toBe('INVALID_CURSOR')
+    expect(await ask(recent, null, east)).toBe('INVALID_CURSOR')
+  })
 })
