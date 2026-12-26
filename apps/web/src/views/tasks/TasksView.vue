@@ -515,9 +515,22 @@
                 ></textarea>
                 <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
               </form>
-              <p v-if="commentError" class="tasks-view__message" data-testid="tasks-detail-comment-error" role="alert">
-                {{ codeMessage(commentError, t) }}
-              </p>
+              <div v-if="commentError || unconfirmedComment" class="tasks-view__message" role="alert">
+                <div data-testid="tasks-detail-comment-error">
+                  <div v-if="commentError">{{ codeMessage(commentError, t) }}</div>
+                  <div v-if="unconfirmedComment">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
+                </div>
+                <strong v-if="unconfirmedComment?.state === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
+                <template v-else-if="unconfirmedComment?.attempt">
+                  <strong data-testid="tasks-detail-comments-stale">{{ unconfirmedComment.state === 'partial' ? t.commentsReadIncomplete : t.commentsNotUpdated }}</strong>
+                  <button
+                    type="button"
+                    data-testid="tasks-detail-comments-reload"
+                    :disabled="detailActionPending"
+                    @click="onReloadComments"
+                  >{{ t.reloadComments }}</button>
+                </template>
+              </div>
               <label v-for="original in failedCommentBodies" :key="original">
                 {{ t.commentOriginal }}
                 <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
@@ -1339,6 +1352,12 @@ const newCommentBody = ref('')
 const newCommentComposing = ref(false)
 const failedCommentBodies = ref(new Set<string>())
 const commentError = ref<string | null>(null)
+type CommentAttempt = { body: string; before: Set<string> | null }
+const unconfirmedComment = shallowRef<
+  | { state: 'failed' | 'partial'; attempt: CommentAttempt }
+  | { state: 'missing' | 'unknown'; attempt?: never }
+  | null
+>(null)
 const editingCommentId = ref<string | null>(null)
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
@@ -1642,7 +1661,7 @@ function isDeactivatedPerson(userId: string): boolean {
  *  `detailGeneration`/`listGeneration`: every call bumps it itself (no separate bump needed
  *  anywhere else), so a fresh call — whether from a real navigation or a fast re-entry to the
  *  SAME id — always wins over anything still in flight from before it. */
-async function loadComments(id: string): Promise<Comment[] | undefined> {
+async function loadComments(id: string): Promise<Comment[] | 'partial' | undefined> {
   if (!peopleIdentityHolds()) return
   const mine = ++commentsGeneration
   const switches = peopleIdentitySwitches
@@ -1656,10 +1675,15 @@ async function loadComments(id: string): Promise<Comment[] | undefined> {
     .catch(() => ({ kind: 'error' as const }))
   if (mine !== commentsGeneration || !peopleIdentityHolds()) return
   if (result.kind === 'error' && commentsResult.value.kind === 'ok') return
-  commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
   commentsTruncated.value = result.kind === 'ok' && result.items.length !== result.total
+  // A capped read can omit newer rows that were appended locally.
+  if (result.kind === 'ok' && commentsTruncated.value && commentsResult.value.kind === 'ok') {
+    const ids = new Set(result.items.map((item) => item.id))
+    if (commentsResult.value.items.some((item) => !ids.has(item.id))) return 'partial'
+  }
+  commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
   authorScope = { taskId: id, switches }
-  if (result.kind === 'ok' && !commentsTruncated.value) return result.items
+  if (result.kind === 'ok') return commentsTruncated.value ? 'partial' : result.items
 }
 
 watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, people, ready]) => {
@@ -2356,6 +2380,49 @@ async function onLeave(): Promise<void> {
   }
 }
 
+function finishCommentPost(body: string): void {
+  unconfirmedComment.value = null
+  orgMissingFromAction.value = false
+  failedCommentBodies.value.delete(body)
+  if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
+  notifyTasksChanged()
+}
+
+async function checkCommentPost(id: string, attempt: CommentAttempt, token: number): Promise<void> {
+  const items = await loadComments(id)
+  if (!detailActionHolds(token)) return
+  const { body, before } = attempt
+  const authorId = currentUserId.value
+  if (!items || items === 'partial') {
+    unconfirmedComment.value = { state: items ?? 'failed', attempt }
+  } else if (!before || !authorId) {
+    unconfirmedComment.value = { state: 'unknown' }
+  } else {
+    const savedBody = normalizeUserText(body)
+    if (items.some((item) => !before.has(item.id) && item.taskId === id
+      && !item.deleted && item.authorId === authorId && item.body === savedBody)) {
+      finishCommentPost(body)
+      return
+    }
+    unconfirmedComment.value = { state: 'missing' }
+  }
+  if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+}
+
+async function onReloadComments(): Promise<void> {
+  const id = currentActionTask()
+  const attempt = unconfirmedComment.value?.attempt
+  if (!id || !attempt || detailActionPending.value) return
+  clearCommentDeleteFailure()
+  const token = ++detailActionToken
+  detailActionPending.value = true
+  try {
+    await checkCommentPost(id, attempt, token)
+  } finally {
+    if (token === detailActionToken) detailActionPending.value = false
+  }
+}
+
 async function onCreateComment(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
@@ -2390,33 +2457,20 @@ async function onCreateComment(): Promise<void> {
         // it (bumping the generation also discards a stale in-flight read that predates this post).
         void loadComments(id)
       }
-    } else {
-      // A malformed success response is reported as an error with a 2xx status.
-      const uncertain = result.kind === 'error' && (
-        !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
-      )
-      let confirmed = false
-      if (uncertain) {
-        const items = await loadComments(id)
-        if (!detailActionHolds(token)) return
-        const authorId = currentUserId.value
-        const savedBody = normalizeUserText(body)
-        if (items && before && authorId) {
-          confirmed = items.some((item) => !before.has(item.id) && item.taskId === id
-            && !item.deleted && item.authorId === authorId && item.body === savedBody)
-        }
-      }
-      if (!confirmed) {
-        if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
-        if (uncertain) commentError.value = 'COMMENT_UNCONFIRMED'
-        else applyDetailFailure(result, (code) => { commentError.value = code })
-        return
-      }
+      finishCommentPost(body)
+      return
     }
-    orgMissingFromAction.value = false
-    failedCommentBodies.value.delete(body)
-    if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
-    notifyTasksChanged()
+    // A malformed success response is reported as an error with a 2xx status.
+    const uncertain = result.kind === 'error' && (
+      !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
+    )
+    if (uncertain) {
+      await checkCommentPost(id, { body, before }, token)
+      return
+    }
+    unconfirmedComment.value = null
+    if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+    applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
@@ -2989,6 +3043,7 @@ function resetPageState(): void {
   newCommentBody.value = ''
   failedCommentBodies.value.clear()
   commentError.value = null
+  unconfirmedComment.value = null
   editingCommentId.value = null
   editingCommentBody.value = ''
   editCommentError.value = null
