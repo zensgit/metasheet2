@@ -174,9 +174,10 @@ const candidates = computed<TaskList[]>(() => {
 
 const candidateIds = computed(() => new Set(candidates.value.map((list) => list.id)))
 
-// The task may be read again while this section stays on the page.
+// The task may be read again while this section stays on the page, and so may my lists: until they
+// have been read, there are no candidates to check the choice against.
 watch(candidateIds, (ids) => {
-  if (!ids.has(selectedListId.value)) selectedListId.value = ''
+  if (props.myLists.kind === 'ok' && !ids.has(selectedListId.value)) selectedListId.value = ''
 })
 watch(() => props.listIds, (ids) => {
   if (confirmingId.value !== null && !ids.includes(confirmingId.value)) confirmingId.value = null

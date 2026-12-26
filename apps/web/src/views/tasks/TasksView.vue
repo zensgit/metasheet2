@@ -261,6 +261,7 @@
                   class="tasks-view__child"
                   data-testid="tasks-detail-child"
                 >
+                  <!-- The second click of a double click (`detail` 2) must not undo the first one. A key press counts 0. -->
                   <input
                     ref="childToggles"
                     type="checkbox"
@@ -269,7 +270,7 @@
                     :aria-label="childToggleNames.get(child.id)"
                     :checked="child.status === 'done'"
                     :disabled="detailActionPending"
-                    @click.prevent="onChildToggle(child)"
+                    @click.prevent="$event.detail < 2 && onChildToggle(child)"
                   />
                   <router-link :to="`/tasks/${encodeURIComponent(child.id)}`">{{ child.title }}</router-link>
                   <span>{{ child.status === 'done' ? t.statusDone : t.statusOpen }}</span>
@@ -278,6 +279,7 @@
                     <button
                       type="button"
                       data-testid="tasks-detail-child-confirm"
+                      :aria-label="`${childConfirm.status === 'done' ? t.childConfirmReopen : t.childConfirmComplete} ${childToggleNames.get(child.id)}`"
                       aria-describedby="tasks-detail-child-prompt"
                       :disabled="detailActionPending"
                       @click="onChildToggle(child, true)"
@@ -289,13 +291,13 @@
                       @click="cancelChildConfirm()"
                     >{{ t.cancel }}</button>
                   </span>
-                  <p v-if="childMessage?.id === child.id && !detailActionPending" class="tasks-view__note" data-testid="tasks-detail-child-message" :role="childMessage.role">
+                  <p v-if="childMessage?.id === child.id" class="tasks-view__note" data-testid="tasks-detail-child-message" :role="childMessage.role">
                     {{ t[childMessage.key] }}
                   </p>
                 </li>
               </ul>
               <p
-                v-if="childMessage && !detailActionPending && !childToggleNames.has(childMessage.id)"
+                v-if="childMessage && !childToggleNames.has(childMessage.id)"
                 data-testid="tasks-detail-child-message"
                 :role="childMessage.role"
               >{{ t[childMessage.key] }}</p>
@@ -1943,7 +1945,8 @@ function detailActionHolds(token: number): boolean {
 const subtasksRef = ref<HTMLElement | null>(null)
 const childToggles = ref<HTMLInputElement[]>([])
 const childConfirm = shallowRef<TaskChild | null>(null)
-const childMessage = shallowRef<{ id: string; key: keyof TasksText; role: 'status' | 'alert' } | null>(null)
+interface ChildMessage { id: string; key: keyof TasksText; role: 'status' | 'alert' }
+const childMessage = shallowRef<ChildMessage | null>(null)
 const childRefreshFailed = ref<keyof TasksText | null>(null)
 const childRefusals: Record<ChildToggleRefusal, keyof TasksText> = {
   changed: 'childChanged',
@@ -1977,23 +1980,18 @@ function cancelChildConfirm(event?: KeyboardEvent): void {
   focusChild(id)
 }
 
-// Whether the viewer has gone to another control since the action started. Its box may be gone by
-// the end, and focus on the body then does not mean that it was lost here.
+// Whether the viewer has gone to another control since the action started. That control may be gone
+// by the end, and focus on the body then does not mean that it was lost here. The control that
+// started the action is disabled or removed meanwhile, so any focus is a move.
 let childFocusMoved = false
-function onChildFocusIn(event: FocusEvent): void {
-  const target = event.target as HTMLElement
-  if (!target.closest('.tasks-view__child')) childFocusMoved = true
-}
-function watchChildFocus(): void {
-  childFocusMoved = false
-  document.addEventListener('focusin', onChildFocusIn)
-}
-onBeforeUnmount(() => document.removeEventListener('focusin', onChildFocusIn))
+const onFocusIn = () => { childFocusMoved = true }
+document.addEventListener('focusin', onFocusIn)
+onBeforeUnmount(() => document.removeEventListener('focusin', onFocusIn))
 
-function finishChildAction(token: number, id: string, confirmation?: TaskChild): void {
+function finishChildAction(token: number, id: string, message = childMessage.value, confirmation?: TaskChild): void {
   if (token !== detailActionToken) return
-  document.removeEventListener('focusin', onChildFocusIn)
   detailActionPending.value = false
+  childMessage.value = settledChildMessage(message)
   if (confirmation) childConfirm.value = confirmation
   // The checkbox may be disabled until this render, or replaced by the parent read.
   void nextTick(() => {
@@ -2011,13 +2009,15 @@ function finishChildAction(token: number, id: string, confirmation?: TaskChild):
 
 // The row read after the action has the last word: a reopen answers ok even when it had nothing to
 // reopen, and the read may come much later, after a retry.
-function settleChildMessage(): void {
-  const message = childMessage.value
-  if (message?.role !== 'status' || childRefreshFailed.value || detailResult.value.kind !== 'ok') return
+function settledChildMessage(message: ChildMessage | null): ChildMessage | null {
+  if (message?.role !== 'status' || childRefreshFailed.value || detailResult.value.kind !== 'ok') return message
   const row = detailResult.value.task.children?.find((child) => child.id === message.id)
-  if (row?.status === 'done' && message.key === 'childReopened') childMessage.value = { ...message, key: 'childStillDone' }
-  else if (row?.status === 'done') childMessage.value = { ...message, key: 'childCompleted' }
-  else if (row && message.key === 'childCompleted') childMessage.value = { ...message, key: 'childStillOpen' }
+  let { key } = message
+  if (!row) key = 'childUnavailable'
+  else if (row.status === 'done') key = key === 'childReopened' ? 'childStillDone' : 'childCompleted'
+  // An open any-mode task has no completed part.
+  else if (key === 'childCompleted' || (key === 'childWaiting' && row.completionMode === 'any')) key = 'childStillOpen'
+  return { ...message, key }
 }
 
 function parentGone(): boolean {
@@ -2033,8 +2033,10 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
   const { id } = shown
   const token = ++detailActionToken
   const assertSession = todoSessionGuard()
+  // Shown only once the parent has been read again.
+  let message: ChildMessage | null = null
   let confirmation: TaskChild | undefined
-  watchChildFocus()
+  childFocusMoved = false
   detailActionPending.value = true
   actionErrorKind.value = null
   childConfirm.value = null
@@ -2045,10 +2047,10 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
     const decision = read.kind === 'ok' ? decideChildToggle(shown, parentId, read.task, completionViewerId.value) : null
     if (!decision) {
       const key = read.kind === 'not_found' ? 'childUnavailable' : read.kind === 'forbidden' ? 'childReadForbidden' : 'childReadFailed'
-      childMessage.value = { id, key, role: 'alert' }
+      message = { id, key, role: 'alert' }
       if (read.kind !== 'not_found') return
     } else if (decision.kind === 'refuse') {
-      childMessage.value = { id, key: childRefusals[decision.reason], role: 'alert' }
+      message = { id, key: childRefusals[decision.reason], role: 'alert' }
       if (decision.reason !== 'changed') return
     } else if (decision.affectsOthers && !confirmed) {
       confirmation = shown
@@ -2065,26 +2067,25 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
         applyActionOutcome(result.kind)
         const key = !('done' in result) ? 'childReopened' : result.done ? 'childCompleted'
           : decision.pending ? 'childWaiting' : 'childStillOpen'
-        childMessage.value = { id, key, role: 'status' }
+        message = { id, key, role: 'status' }
       } else if (result.kind === 'error') {
-        childMessage.value = { id, key: result.status === 409 ? 'childChanged' : 'childUnknown', role: 'alert' }
+        message = { id, key: result.status === 409 ? 'childChanged' : 'childUnknown', role: 'alert' }
       } else {
         applyActionOutcome(result.kind)
         if (result.kind !== 'not_found') return
-        childMessage.value = { id, key: 'childUnavailable', role: 'alert' }
+        message = { id, key: 'childUnavailable', role: 'alert' }
       }
     }
     const loaded = await loadDetail(parentId, { token, assertSession })
     if (!detailActionHolds(token)) return
     // Lost access has its own page state, and reading again cannot help.
     if (!loaded && !parentGone()) {
-      const { role, key } = childMessage.value
+      const { role, key } = message
       childRefreshFailed.value = role === 'status' ? 'childAcceptedRefreshFailed'
         : key === 'childUnknown' ? 'childUnknownRefreshFailed' : key
     }
-    settleChildMessage()
   } finally {
-    finishChildAction(token, id, confirmation)
+    finishChildAction(token, id, message, confirmation)
   }
 }
 
@@ -2093,13 +2094,12 @@ async function retryChildRefresh(): Promise<void> {
   if (!id || !childRefreshFailed.value || !childMessage.value || detailActionPending.value || !peopleIdentityHolds()) return
   const childId = childMessage.value.id
   const token = ++detailActionToken
-  watchChildFocus()
+  childFocusMoved = false
   detailActionPending.value = true
   try {
     const loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
     if (!detailActionHolds(token)) return
     if (loaded || parentGone()) childRefreshFailed.value = null
-    settleChildMessage()
   } finally {
     finishChildAction(token, childId)
   }

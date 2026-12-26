@@ -69,10 +69,10 @@ async function loadParent(): Promise<void> {
   } catch {
     result = undefined
   }
-  if (disposed || mine !== generation || identityChanged()) return
-  if (props.beforeRequest && !props.beforeRequest()) {
-    title.value = null
-    loading.value = false
+  if (disposed || mine !== generation) return
+  // The page is asked first, so that an account change seen here resets the whole page.
+  if ((props.beforeRequest && !props.beforeRequest()) || identityChanged()) {
+    invalidate()
     return
   }
   if (result?.kind === 'ok' && result.task.id === id && result.task.title.trim() !== '') {

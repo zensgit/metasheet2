@@ -92,6 +92,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { notifyListsChanged } from '../src/tasks/tasksListsBus'
 import TasksView from '../src/views/tasks/TasksView.vue'
 import TaskDetailEditor from '../src/views/tasks/TaskDetailEditor.vue'
 import { initDraft, type TaskDraft } from '../src/tasks/tasksDraft'
@@ -2271,6 +2272,41 @@ describe('FE-4 lists section', () => {
     expect(fetchCalls().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
   })
 
+  it('a chosen list stays chosen while my lists are read again, and is dropped once I may not add to it', async () => {
+    const el = await mountAt('/tasks/t1')
+    const chosen = () => (must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).value
+    await pick(el, 'tl_b')
+    const again = deferred<Response>()
+    h_.myListsReply.mockReturnValueOnce(again.promise)
+    notifyListsChanged()
+    await flush()
+    must(el, 'tasks-detail-lists-mine-loading')
+    again.resolve(jsonResponse(200, { items: MY_LISTS, total: MY_LISTS.length }))
+    await flush()
+    expect(chosen()).toBe('tl_b')
+    const readOnly = [taskList('tl_b', 'Beta', 'read'), taskList('tl_c', 'Gamma', 'edit')]
+    h_.myListsReply.mockReturnValueOnce(jsonResponse(200, { items: readOnly, total: readOnly.length }))
+    notifyListsChanged()
+    await flush()
+    expect((must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).selectedIndex).toBe(0)
+  })
+
+  it('an open remove confirmation does not come back with a list that left the task and returned', async () => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    const parent = (listIds: string[]) => jsonResponse(200, detailBody({ listIds, children: [child] }))
+    const changed = () => jsonResponse(200, detailBody({ ...child, parentId: 't9' }))
+    h_.detailReply.mockReturnValueOnce(parent(['tl_b'])).mockReturnValueOnce(changed()).mockReturnValueOnce(parent([]))
+      .mockReturnValueOnce(changed()).mockReturnValueOnce(parent(['tl_b']))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-lists-remove')
+    must(el, 'tasks-detail-lists-remove-confirm')
+    await click(el, 'tasks-detail-child-toggle')
+    must(el, 'tasks-detail-lists-empty')
+    await click(el, 'tasks-detail-child-toggle')
+    must(el, 'tasks-detail-lists-remove')
+    expect(shown(el, 'tasks-detail-lists-remove-confirm')).toBeNull()
+  })
+
   // [fe-50]: the confirmation replaces the row's remove button and cancel brings it back. The cells
   // focus the control they activate (a keyboard user's Enter) and act on the second row, so the
   // first row's controls are never the right answer by accident.
@@ -3532,6 +3568,23 @@ describe('package 1b — account switches on the detail page', () => {
     expect(el.textContent).toContain('Reader B title')
     expect(el.textContent).not.toContain('Reader A title')
     expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
+  })
+
+  it('a silent switch first seen by a late parent title resets the whole page', async () => {
+    const title = deferred<Response>()
+    h_.detailReply.mockImplementation((id: string) => id === 'p1' ? title.promise
+      : jsonResponse(200, memberBody({}, { parentId: 'p1', title: localStorage.getItem('auth_token') === TOKEN_B ? 'Reader B title' : 'Reader A title' })))
+    const el = await mountAt('/tasks/t1')
+    const comment = must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    comment.value = 'Draft of A'
+    comment.dispatchEvent(new Event('input'))
+    await flush()
+    signInSilently(TOKEN_B)
+    title.resolve(jsonResponse(200, detailBody({ id: 'p1', title: 'Parent of A' })))
+    await flush()
+    expect(el.textContent).toContain('Reader B title')
+    expect(el.textContent).not.toContain('Reader A title')
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('')
   })
 
   for (const [how, switchTo] of [

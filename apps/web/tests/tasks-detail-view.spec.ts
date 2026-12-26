@@ -842,6 +842,24 @@ describe('TasksView detail — subtask actions across visits', () => {
     expect(complete(el).disabled).toBe(false)
   })
 
+  it.each([[2, 0], [0, 1]])('a second click with detail %s after the first has finished reopens %s times', async (detail, reopened) => {
+    const done = { ...row, status: 'done' } as const
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child)
+      .mockResolvedValueOnce({ kind: 'ok', task: { ...taskDetail(), children: [done] } })
+      .mockResolvedValueOnce({ kind: 'ok', task: { ...child.task, status: 'done' } })
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const click = (count: number) => toggle(el).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: count }))
+    click(detail === 0 ? 0 : 1)
+    await flush()
+    expect(toggle(el).checked).toBe(true)
+    expect(toggle(el).disabled).toBe(false)
+    expect(click(detail)).toBe(false)
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(h_.reopenTask).toHaveBeenCalledTimes(reopened)
+  })
+
   for (const phase of ['preflight', 'write', 'parent reload']) {
     it.each(['task change', 'A → B → A', 'silent account change', 'organization change', 'unmount'])(
       `ignores a late ${phase} after %s and notifies once per successful write`,
