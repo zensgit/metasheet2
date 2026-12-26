@@ -1899,6 +1899,57 @@ describe('todo center view', () => {
     })
 
     it.each([
+      ['completed', { kind: 'ok', done: true }, '任务已完成'],
+      ['personal', { kind: 'ok', done: false }, '你已完成，其他负责人仍需处理'],
+      ['uncertain', { kind: 'error', status: 0 }, '无法确认结果，请先核对任务状态'],
+    ] as const)('announces the %s result once and links the task after refresh', async (_kind, saved, message) => {
+      quick.post.mockResolvedValueOnce(saved)
+      const root = await mountView()
+      getTodoItemsSpy.mockResolvedValueOnce({ ...list, items: [] })
+      button(root).click()
+      await flushUi(12)
+      expect(button(root)).toBeNull()
+      const result = notice(root)!
+      expect(result.textContent).toContain(message)
+      const link = result.querySelector('a')
+      expect(link?.getAttribute('data-router-link-to')).toBe(item.href)
+      expect(link?.textContent).toBe(`查看详情 · ${item.title}`)
+      const announcements = Array.from(root.querySelectorAll('[role="status"], [role="alert"], [aria-live]'))
+        .filter(region => region.textContent?.includes(item.title))
+      expect(announcements).toEqual([result.closest('[role="status"]')])
+      expect(announcements[0].textContent?.split(item.title)).toHaveLength(2)
+    })
+
+    it('replaces the title and link on consecutive completions and wraps long titles', async () => {
+      mocks.isZh = false
+      const next = { ...item, id: 'tsk_2', href: '/tasks/tsk_2', title: 'A'.repeat(300) }
+      getTodoItemsSpy.mockResolvedValueOnce(list).mockResolvedValueOnce({ ...list, items: [next] })
+        .mockResolvedValueOnce({ ...list, items: [] })
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: detail })
+        .mockResolvedValueOnce({ kind: 'ok', task: { ...detail, ...next } })
+      quick.post.mockResolvedValue({ kind: 'ok', done: true })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(12)
+      expect(notice(root)?.querySelector('a')?.textContent).toBe('View details · Review')
+      expect(notice(root)?.querySelector('a')?.getAttribute('href')).toBe(item.href)
+      button(root).click()
+      await flushUi(12)
+      const result = notice(root)!
+      expect(result.textContent).not.toContain(item.title)
+      expect(result.textContent).toContain('Task completed.')
+      const link = result.querySelector('a')!
+      expect(link.textContent).toBe(`View details · ${next.title}`)
+      expect(link.getAttribute('href')).toBe(next.href)
+      // Vitest does not load the component's stylesheet into jsdom.
+      const { default: source } = await import('../src/todo/views/TodoCenterView.vue?raw')
+      const style = document.createElement('style')
+      style.textContent = source.split('<style scoped>')[1].split('</style>')[0]
+      root.append(style)
+      expect(getComputedStyle(link).overflowWrap).toBe('anywhere')
+    })
+
+    it.each([
       ['late detail', 'missing'], ['confirmation', 'missing'],
       ['late detail', 'denied'], ['confirmation', 'denied'],
       ['late detail', 'unavailable'], ['confirmation', 'unavailable'],
@@ -2118,6 +2169,7 @@ describe('todo center view', () => {
       expect(quick.post).not.toHaveBeenCalled()
       expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
       expect(notice(root)?.textContent).not.toContain('已完成')
+      expect(notice(root)?.querySelector('a')).toBeNull()
     })
 
     it.each([

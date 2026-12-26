@@ -34,6 +34,14 @@
 
           <div v-if="detailResult.kind === 'ok'" v-show="!childRefreshFailed" class="tasks-view__detail" data-testid="tasks-detail">
             <h2 class="tasks-view__detail-title" data-testid="tasks-detail-title">{{ detailResult.task.title }}</h2>
+            <p class="tasks-view__detail-creator" data-testid="tasks-detail-creator">
+              {{ t.detailCreatorLabel }}{{ personName(detailResult.task.createdBy) }}
+              <span
+                v-if="isDeactivatedPerson(detailResult.task.createdBy)"
+                class="tasks-view__person-inactive"
+                data-testid="tasks-detail-creator-inactive"
+              >{{ t.memberInactiveMark }}</span>
+            </p>
             <p class="tasks-view__detail-status" data-testid="tasks-detail-status">
               {{ detailResult.task.status === 'done' ? t.statusDone : t.statusOpen }}
             </p>
@@ -1931,13 +1939,14 @@ function personBaseName(userId: string): string {
   return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId)
 }
 
-// Count distinct assignees, followers and authors of comments currently shown so shared names use name · id, as in the list members dialog; the creator is not shown on this page.
+// One person may appear in several roles. Only distinct people with the same name need an id.
 // An edited comment contributes no author because its author label is hidden, but another visible comment by that author still counts.
 const personNameCounts = computed(() => {
   const counts = new Map<string, number>()
   const detail = detailResult.value
   if (detail.kind !== 'ok') return counts
   const userIds = new Set([
+    detail.task.createdBy,
     ...detail.task.assignees.map((assignee) => assignee.userId),
     ...(followersState.value ?? []),
   ])

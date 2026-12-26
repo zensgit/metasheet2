@@ -2045,6 +2045,39 @@ describe('FE-4 lists section', () => {
     expect(disabled(el, 'tasks-detail-lists-add-submit')).toBe(true)
   })
 
+  it.each([[true, '已归档'], [false, 'Archived']] as const)('marks archived rows and options without changing eligibility (zh=%s)', async (zh, mark) => {
+    h_.zh = zh
+    const items = MY_LISTS.map((list) => ({ ...list, archivedAt: list.updatedAt }))
+    h_.myListsReply.mockImplementation(() => jsonResponse(200, { items, total: items.length }))
+    const el = await mountAt('/tasks/t1')
+    expect(listRows(el)[0].name).toBe(`Alpha · ${mark}`)
+    expect(pickerOptions(el)).toEqual(['', 'tl_b'])
+    const option = (must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).options[1]
+    expect(option.text).toBe(`Beta · ${mark}`)
+    expect(option.disabled).toBe(false)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(requests('POST', '/api/task-lists/tl_b/items')).toHaveLength(1)
+  })
+
+  it('distinguishes shared list names across rows, remove buttons and options', async () => {
+    const items = [
+      taskList('tl_a', 'Alpha', 'owner'),
+      taskList('tl_b', 'Alpha', 'edit'),
+      taskList('tl_c', 'Beta', 'owner'),
+      taskList('tl_d', 'Beta', 'edit'),
+      taskList('tl_e', 'Gamma', 'read'),
+      taskList('tl_f', 'Gamma', 'owner'),
+    ]
+    h_.myListsReply.mockImplementation(() => jsonResponse(200, { items, total: items.length }))
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ listIds: ['tl_a', 'tl_e', 'tl_f'] })))
+    const el = await mountAt('/tasks/t1')
+    expect(listRows(el).map((row) => row.name)).toEqual(['Alpha · tl_a', 'Gamma · tl_e', 'Gamma · tl_f'])
+    expect(must(el, 'tasks-detail-lists-remove').getAttribute('aria-label')).toBe('将此任务移出「Alpha · tl_a」')
+    const select = must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement
+    expect(Array.from(select.options).slice(1).map((option) => option.text)).toEqual(['Alpha · tl_b', 'Beta · tl_c', 'Beta · tl_d'])
+  })
+
   it('with nothing to offer, the picker is replaced by a note', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ listIds: ['tl_a', 'tl_b'] })))
     const el = await mountAt('/tasks/t1')
@@ -2966,8 +2999,8 @@ describe('package 1b — the names on the task', () => {
     expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
   })
 
-  it('counts a repeated person once and keeps unnamed people as ids without counting an undisplayed creator', async () => {
-    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u9', followers: ['u1', 'u5'] }))
+  it('counts a repeated creator once and keeps unnamed people as ids without counting an undisplayed person', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u1', followers: ['u1', 'u5'] }))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
       u1: { name: 'Unique name', status: 'active' },
       u2: { name: '', status: 'active' },
@@ -2976,9 +3009,40 @@ describe('package 1b — the names on the task', () => {
     } }))
     h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u1'), commentRow('c3', 'u2')))
     const el = await mountAt('/tasks/t1')
+    expect(text(el, 'tasks-detail-creator')).toBe('创建人：Unique name')
     expect(assigneeTexts(el)).toEqual(['Unique name', 'u2', 'u3'])
     expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['Unique name', 'u3'])
     expect(authorTexts(el)).toEqual(['Unique name', 'Unique name', 'u2'])
+  })
+
+  it('distinguishes an inactive creator from a namesake without another lookup', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u9', followers: ['u1', 'u5'] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: '张三', status: 'active' },
+      u9: { name: '张三', status: 'inactive' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(must(el, 'tasks-detail-title').nextElementSibling).toBe(must(el, 'tasks-detail-creator'))
+    expect(text(el, 'tasks-detail-creator')).toContain('创建人：张三 · u9')
+    expect(text(must(el, 'tasks-detail-creator'), 'tasks-detail-creator-inactive')).toBe('已停用')
+    expect(assigneeTexts(el)).toEqual(['张三 · u1', 'u2', 'u3'])
+    expect(must(el, 'tasks-detail-follower').querySelector('span')?.textContent).toBe('张三 · u1')
+    expect(authorTexts(el)).toEqual(['张三 · u1'])
+    expect(requests('GET', '/api/tasks/t1/people')).toHaveLength(1)
+    expect(resolvedIdBatches()).toEqual([['u1', 'u2', 'u3', 'u5']])
+    expect(h_.peopleSearchReply).not.toHaveBeenCalled()
+  })
+
+  it('shows the unnamed creator by id without a directory lookup', async () => {
+    h_.zh = false
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u9', canEdit: false }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: { u9: { name: '', status: 'active' } } }))
+    const el = await mountAt('/tasks/t1')
+    expect(text(el, 'tasks-detail-creator')).toBe('Creator: u9')
+    expect(requests('GET', '/api/tasks/t1/people')).toHaveLength(1)
+    expect(resolvedIdBatches()).toEqual([])
+    expect(h_.peopleSearchReply).not.toHaveBeenCalled()
   })
 
   it('updates both labels when a comment author lookup reveals a shared name', async () => {
@@ -2999,7 +3063,7 @@ describe('package 1b — the names on the task', () => {
   })
 
   it('counts only visible comment authors while a comment is being edited', async () => {
-    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), assignees: [{ userId: 'u2', completedAt: null }] }))
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u2', assignees: [{ userId: 'u2', completedAt: null }] }))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
       u1: { name: 'Shared name', status: 'active' },
       u2: { name: 'Shared name', status: 'active' },

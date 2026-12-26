@@ -58,7 +58,7 @@
           :disabled="pending"
         >
           <option value="">{{ t.listsAddPlaceholder }}</option>
-          <option v-for="list in candidates" :key="list.id" :value="list.id">{{ list.name }}</option>
+          <option v-for="list in candidates" :key="list.id" :value="list.id">{{ listLabel(list) }}</option>
         </select>
         <button type="submit" data-testid="tasks-detail-lists-add-submit" :disabled="pending || !candidateIds.has(selectedListId)">
           {{ t.listsAdd }}
@@ -160,7 +160,7 @@ const rows = computed(() => {
     const list = mine.kind === 'ok' ? mine.items.find((item) => item.id === id) : undefined
     return {
       id,
-      label: list ? list.name : id,
+      label: list ? listLabel(list) : id,
       notMember: mine.kind === 'ok' && mine.complete && list === undefined,
     }
   })
@@ -174,6 +174,24 @@ const candidates = computed<TaskList[]>(() => {
 })
 
 const candidateIds = computed(() => new Set(candidates.value.map((list) => list.id)))
+
+const visibleNameCounts = computed(() => {
+  const counts = new Map<string, number>()
+  if (props.myLists.kind !== 'ok') return counts
+  const held = new Set(props.listIds)
+  for (const { id, name } of props.myLists.items) {
+    if (held.has(id) || (props.canAdd && candidateIds.value.has(id))) {
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+    }
+  }
+  return counts
+})
+
+function listLabel(list: TaskList): string {
+  const shared = (visibleNameCounts.value.get(list.name) ?? 0) > 1
+  const name = shared ? `${list.name} · ${list.id}` : list.name
+  return list.archivedAt === null ? name : `${name} · ${t.value.listArchivedMark}`
+}
 
 // The task may be read again while this section stays on the page, and so may my lists: until they
 // have been read, there are no candidates to check the choice against.
