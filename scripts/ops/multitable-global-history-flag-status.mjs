@@ -121,7 +121,7 @@ function collectFlagMapFromEnvText(text) {
     if (eq <= 0) continue
     const key = line.slice(0, eq)
     // Context keys (PRODUCT_MODE) are kept when present, for the rules; they are not flags and are not listed.
-    if (!allowed.has(key) && !GLOBAL_HISTORY_CONTEXT_KEYS.includes(key)) continue
+    if (!allowed.has(key)) continue
     flags[key] = line.slice(eq + 1)
   }
   return flags
