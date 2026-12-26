@@ -81,6 +81,36 @@ describe('new version notice', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
+  it('polls a continuously visible tab every ten minutes and stops when hidden or disabled', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    mount()
+    await vi.advanceTimersByTimeAsync(interval - 1)
+    expect(request).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(interval + 1)
+    expect(request).toHaveBeenCalledTimes(2)
+    await visibility('hidden')
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(request).toHaveBeenCalledTimes(2)
+    await visibility()
+    expect(request).toHaveBeenCalledTimes(3)
+    enabled.value = false
+    await nextTick()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('withdraws a confirmed upgrade on 503 and restores it on a good check', async () => {
+    mount()
+    await visibility()
+    expect(container.querySelector('[role="status"]')).not.toBeNull()
+    request.mockResolvedValueOnce(response(page(), 503))
+    vi.setSystemTime(Date.now() + interval)
+    await visibility()
+    expect(container.textContent).toBe('')
+    vi.setSystemTime(Date.now() + interval)
+    await visibility()
+    expect(container.querySelector('[role="status"]')).not.toBeNull()
+  })
+
   it('throttles for ten minutes and remembers dismissals across route changes by filename', async () => {
     mount()
     await visibility()

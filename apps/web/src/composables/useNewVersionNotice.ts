@@ -24,14 +24,19 @@ export function useNewVersionNotice(enabled: Ref<boolean>) {
 
     let pending: AbortController | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
+    let poll: ReturnType<typeof setTimeout> | undefined
 
     async function check() {
       const now = Date.now()
-      if (document.visibilityState !== 'visible' || pending || now < nextCheck) return
+      clearTimeout(poll)
+      if (document.visibilityState !== 'visible') return
+      poll = setTimeout(check, now < nextCheck ? nextCheck - now : CHECK_INTERVAL)
+      if (pending || now < nextCheck) return
       nextCheck = now + CHECK_INTERVAL
       const controller = new AbortController()
       pending = controller
       timeout = setTimeout(() => controller.abort(), 10_000)
+      let confirmed: string | undefined
       try {
         const response = await fetch(`${import.meta.env.BASE_URL}index.html`, {
           cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: controller.signal,
@@ -47,20 +52,24 @@ export function useNewVersionNotice(enabled: Ref<boolean>) {
           || !root.querySelector('div#app') || root.querySelector('base')) return
         const installed = entryName(root)
         if (!installed) return
-        version.value = installed === running || dismissed.has(installed) ? undefined : installed
+        if (installed !== running && !dismissed.has(installed)) confirmed = installed
       } catch {
         // A failed check is not evidence of an upgrade.
       } finally {
+        if (pending === controller) version.value = confirmed
         clearTimeout(timeout)
         pending = undefined
       }
     }
 
+    if (document.visibilityState === 'visible') poll = setTimeout(check, CHECK_INTERVAL)
     document.addEventListener('visibilitychange', check)
     onCleanup(() => {
       document.removeEventListener('visibilitychange', check)
+      clearTimeout(poll)
       clearTimeout(timeout)
       pending?.abort()
+      pending = undefined
       version.value = undefined
     })
   }, { immediate: true })
