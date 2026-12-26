@@ -174,6 +174,7 @@ SELECT
   progress.completed_at AS video_completed_at,
   exam.item_id AS exam_item_id,
   ${remaining ? `CASE
+    WHEN exam.window_ends_at IS NOT NULL AND exam.window_ends_at <= statement_timestamp() THEN 0
     WHEN coalesce(attempt.used, 0) < exam.max_attempts THEN exam.max_attempts - coalesce(attempt.used, 0)
     WHEN attempt.status = 'graded' AND attempt.passed IS FALSE AND attempt.graded_at IS NOT NULL
       AND NOT attempt.any_pass AND NOT attempt.pending
@@ -228,7 +229,7 @@ JOIN LATERAL (
    LIMIT 1
 ) video ON TRUE
 JOIN LATERAL (
-  SELECT i.id AS item_id, i.exam_id AS exam_id, e.max_attempts
+  SELECT i.id AS item_id, i.exam_id AS exam_id, e.max_attempts, e.window_ends_at
     FROM elearning_course_version_items i
     JOIN elearning_exams e
       ON e.org_id = i.org_id AND e.id = i.exam_id
@@ -795,19 +796,38 @@ export async function listElearningLearnerCourses(
   input: ListElearningLearnerCoursesInput,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ElearningLearnerCourse[]> {
+  // A caller requesting a complete snapshot must never get a truncated list.
+  return (await readLearnerCourses(db, input, env)).courses
+}
+
+export function listElearningLearnerCoursePage(
+  db: ElearningLearnerCoursesDb, input: ListElearningLearnerCoursesInput,
+  env: NodeJS.ProcessEnv, offset: number,
+) {
+  if (!Number.isSafeInteger(offset) || offset < 0) fail('invalid_input')
+  return readLearnerCourses(db, input, env, offset)
+}
+
+async function readLearnerCourses(
+  db: ElearningLearnerCoursesDb, input: ListElearningLearnerCoursesInput,
+  env: NodeJS.ProcessEnv, offset?: number,
+): Promise<{ courses: ElearningLearnerCourse[]; hasMore: boolean }> {
   const orgId = requireActor(input.orgId)
   const userId = requireActor(input.userId)
   const includeGradedScore = input.includeGradedScore === true
 
   try {
     return await db.transaction(async (tx) => {
-      const candidates = await listElearningCourseAccessCandidates(tx, {
+      const page = await listElearningCourseAccessCandidates(tx, {
         orgId,
         userId,
         limit: ELEARNING_LEARNER_COURSES_LIMIT + 1,
+        offset,
       })
-      if (candidates.length > ELEARNING_LEARNER_COURSES_LIMIT) fail('unavailable')
-      if (candidates.length === 0) return []
+      const hasMore = page.length > ELEARNING_LEARNER_COURSES_LIMIT
+      if (hasMore && offset === undefined) fail('unavailable')
+      const candidates = page.slice(0, ELEARNING_LEARNER_COURSES_LIMIT)
+      if (candidates.length === 0) return { courses: [], hasMore: false }
 
       const visibilityRuleIds = [...new Set(candidates.flatMap((candidate) =>
         candidate.basis.kind === 'visibility' ? [candidate.basis.scopeRevisionRuleId] : [],
@@ -860,9 +880,10 @@ export async function listElearningLearnerCourses(
         details.set(versionId, mapCourse(row, candidate, includeGradedScore))
       }
       if (details.size !== candidates.length) fail('unavailable')
-      return candidates.map(
-        (candidate) => details.get(candidate.courseVersionId) ?? fail('unavailable'),
-      )
+      return {
+        courses: candidates.map(candidate => details.get(candidate.courseVersionId) ?? fail('unavailable')),
+        hasMore,
+      }
     })
   } catch (error) {
     if (error instanceof ElearningLearnerCoursesError) throw error

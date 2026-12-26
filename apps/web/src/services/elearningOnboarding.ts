@@ -58,6 +58,7 @@ export interface OnboardingRule extends OnboardingTiming, OnboardingCourse {
   reminderDays?: number
   extraAttempts?: number
   enabled: boolean
+  completionOnly?: boolean
   lastRunAt: string | null
   lastError: string | null
   assignedCount: number
@@ -125,6 +126,7 @@ function rule(value: unknown): value is OnboardingRule {
   return object(value) && course(value) && day(value.hireFrom)
     && count(value.dueDays) && value.dueDays >= 1 && value.dueDays <= 365
     && typeof value.enabled === 'boolean' && count(value.assignedCount)
+    && (value.completionOnly === undefined || typeof value.completionOnly === 'boolean')
     && (value.planKey === undefined || text(value.planKey))
     && [value.planTitle, value.certificateKey, value.department, value.position, value.workType].every(item => item == null || text(item))
     && (value.reminderDays === undefined || (count(value.reminderDays) && value.reminderDays > 0 && value.reminderDays <= 30))

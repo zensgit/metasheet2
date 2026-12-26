@@ -785,6 +785,8 @@ export async function listElearningAudienceCourseMatches(
     userId: string
     excludedCourseVersionIds: readonly string[]
     limit: number
+    /** When paging, exclude required courses from all earlier pages too. */
+    visibilityOffset?: number
   },
 ): Promise<ElearningAudienceCourseMatch[]> {
   const orgId = requireText(input.orgId)
@@ -795,6 +797,8 @@ export async function listElearningAudienceCourseMatches(
   if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 500) {
     fail('invalid_input')
   }
+  const offset = input.visibilityOffset
+  if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) fail('invalid_input')
   try {
     const result = await queryCatalogScanWithTimeout(
       db,
@@ -833,6 +837,11 @@ export async function listElearningAudienceCourseMatches(
          WHERE course.org_id = $1
            AND course.status = 'active'
            AND NOT (version.id = ANY($3::uuid[]))
+           ${offset === undefined ? '' : `AND NOT EXISTS (
+             SELECT 1 FROM elearning_assignment_members assigned
+              WHERE assigned.org_id = course.org_id AND assigned.user_id = $2
+                AND assigned.course_version_id = version.id AND assigned.revoked_at IS NULL
+           )`}
          ORDER BY version.id ASC, rule.id ASC
          LIMIT ${ELEARNING_AUDIENCE_RULE_SCAN_LIMIT + 1}
        ),
@@ -947,7 +956,7 @@ export async function listElearningAudienceCourseMatches(
            scope_revision_id
          FROM first_rule_per_version
          ORDER BY course_version_id ASC
-         LIMIT $4
+         LIMIT $4${offset === undefined ? '' : ' OFFSET $5'}
        )
        SELECT
          FALSE AS scan_overflow,
@@ -966,7 +975,7 @@ export async function listElearningAudienceCourseMatches(
        FROM scan_state
        WHERE overflow = TRUE
        ORDER BY scan_overflow DESC, course_version_id ASC NULLS FIRST`,
-      [orgId, userId, excludedCourseVersionIds, input.limit],
+      [orgId, userId, excludedCourseVersionIds, input.limit, ...(offset === undefined ? [] : [offset])],
     )
     if (result.rows.some((row) => row.scan_overflow === true)) fail('unavailable')
     return result.rows.map((row) => ({

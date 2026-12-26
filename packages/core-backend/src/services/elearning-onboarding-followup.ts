@@ -2,7 +2,7 @@ import { declareUserAccess } from '../auth/user-access-lock'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import { strictGuardLookups } from '../rbac/strict-guard-lookups'
 import { isActiveElearningMember } from './elearning-active-member'
-import { CAN_OPEN_LEARNING } from './elearning-onboarding-access'
+import { CAN_OPEN_LEARNING, CANONICAL_USER_ID } from './elearning-onboarding-access'
 import type { ElearningBatchAssignmentDb, ElearningBatchAssignmentQueryable as Tx } from './elearning-batch-assignment'
 
 type RuleKey = { orgId: string; courseVersionId: string }
@@ -26,6 +26,9 @@ const MESSAGES = {
 } as const
 
 const ACTIVE_RULE = `SELECT r.owner_id, r.last_error, r.updated_at::text AS revision,
+    r.followup_failure_id, r.followup_failure_notified,
+    (r.rule_alerted_at >= r.updated_at AND (r.rule_alerted_at AT TIME ZONE 'Asia/Shanghai')::date
+      = (now() AT TIME ZONE 'Asia/Shanghai')::date) AS alerted,
     (now() AT TIME ZONE 'Asia/Shanghai')::date::text AS today
   FROM elearning_onboarding_rules r
   JOIN platform_app_instances app
@@ -59,21 +62,21 @@ WITH roster AS (
     JOIN elearning_courses c ON c.org_id = p.org_id AND c.id = p.course_id
     JOIN elearning_exams e ON e.org_id = p.org_id AND e.id = p.exam_id
    WHERE r.org_id = $1 AND r.course_version_id = $2 AND r.enabled
-     AND u.id <> '' AND btrim(u.id) = u.id
+     AND ${CANONICAL_USER_ID}
      AND NOT EXISTS (SELECT 1 FROM user_orgs other
        WHERE other.user_id = u.id AND other.is_active AND other.org_id <> m.org_id)
      AND m.revoked_at IS NULL AND c.status <> 'withdrawn' AND e.status IN ('published', 'retired')
      ${lock ? 'AND m.user_id = ANY($3::text[]) ORDER BY u.id FOR SHARE OF u, membership, m, c, e' : ''}
 ), facts AS (
   SELECT r.*, latest.id AS attempt_id, latest.status, latest.graded_at, latest.passed,
-         latest.attempt_count, latest.any_pass, latest.pending_grading, latest.expired_at, latest.timeouts,
+         latest.attempt_count, latest.any_pass, latest.pending_grading, latest.timeouts,
          EXISTS (SELECT 1 FROM elearning_completion_evidence video
             WHERE video.org_id = r.org_id AND video.course_version_id = r.course_version_id
               AND video.course_version_item_id = r.video_item_id AND video.user_id = r.user_id
               AND video.item_type = 'video' AND video.completed_at IS NOT NULL) AS watched
     FROM roster r
     LEFT JOIN LATERAL (
-      SELECT att.id, att.status, att.graded_at, att.passed, att.expired_at,
+      SELECT att.id, att.status, att.graded_at, att.passed,
              -- Settlement changes expired to graded or awaiting_manual in one transaction.
              -- A new start before this scan must not hide the previous timeout.
              array_agg(att.id) FILTER (WHERE att.expired_at IS NOT NULL
@@ -94,13 +97,17 @@ WITH roster AS (
            OR (status = 'graded' AND graded_at IS NOT NULL)) AS actionable,
          floor(extract(epoch FROM statement_timestamp() - assigned_at) / (86400 * reminder_days))::int AS period
     FROM facts f
-), events AS (
-  SELECT p.org_id, p.assignment_id, p.user_id, p.member_id, event.kind, event.event_key
+), distinct_events AS (
+  -- The owner gets one late alert per assignment, including when learner
+  -- reminders span several pages. Exhaustion and timeout can describe the
+  -- same attempt. Collapse both cases before applying the event budget.
+  SELECT DISTINCT ON (p.assignment_id, event.kind, event.event_key)
+         p.org_id, p.assignment_id, p.user_id, event.kind, event.event_key
     FROM policy p
     CROSS JOIN LATERAL (VALUES
       ('complete', p.member_id::text, complete),
-      ('late', p.member_id::text, NOT complete AND actionable AND deadline <= statement_timestamp()),
-      ('exception', p.attempt_id::text, NOT complete AND pending_grading IS NOT TRUE AND failed AND expired_at IS NULL
+      ('late', p.assignment_id::text, NOT complete AND actionable AND deadline <= statement_timestamp()),
+      ('exception', p.attempt_id::text, NOT complete AND pending_grading IS NOT TRUE AND failed
         AND attempt_count >= max_attempts::bigint + extra_attempts),
       ('retake', p.attempt_id::text || ':' ||
         floor(extract(epoch FROM statement_timestamp() - graded_at) / (86400 * reminder_days))::text,
@@ -116,64 +123,143 @@ WITH roster AS (
    WHERE event.needed AND NOT EXISTS (
      SELECT 1 FROM elearning_onboarding_followups sent
       WHERE sent.org_id = p.org_id AND sent.assignment_id = p.assignment_id
-        AND sent.kind = event.kind AND sent.event_key = event.event_key)
-   ORDER BY p.assignment_id, p.member_id, event.kind, event.event_key
+        -- Earlier versions recorded late alerts against each member.
+        AND sent.kind = event.kind AND (event.kind = 'late' OR sent.event_key = event.event_key))
+   ORDER BY p.assignment_id, event.kind, event.event_key, p.member_id
+), events AS (
+  -- Interleave recipients so an unavailable owner inbox cannot monopolize
+  -- all 50 slots on every retry. Either side can use the other's free slots.
+  SELECT * FROM distinct_events
+   ORDER BY row_number() OVER (
+     PARTITION BY kind IN ('due', 'overdue', 'retake')
+     ORDER BY assignment_id, kind, event_key
+   ), assignment_id, kind, event_key
    LIMIT 50
 )`
 }
 
-// The timer calls this independently of new assignments. Plan the bounded
-// recipient set before taking locks and re-evaluate it under those locks.
-// A failed inbox write also rolls back its claim, so a later tick can retry.
+// Each notification and its receipts share a savepoint. A failed owner
+// notification must not roll back a successful learner reminder (or vice versa).
+async function deliver(tx: Tx, operation: () => Promise<void>): Promise<Error | null> {
+  await tx.query('SAVEPOINT onboarding_notice')
+  try {
+    await operation()
+    return null
+  } catch (error) {
+    await tx.query('ROLLBACK TO SAVEPOINT onboarding_notice')
+    return error instanceof Error ? error : new Error('onboarding_delivery_failed')
+  } finally {
+    await tx.query('RELEASE SAVEPOINT onboarding_notice')
+  }
+}
+
+const RECORD_FAILURE = `UPDATE elearning_onboarding_rules
+  SET followup_failure_id = coalesce(followup_failure_id, gen_random_uuid())
+  WHERE org_id = $1 AND course_version_id = $2
+  RETURNING followup_failure_id`
+
 export async function runOnboardingFollowups(
   db: ElearningBatchAssignmentDb, key: RuleKey, certificateFailureRevision?: string,
 ): Promise<void> {
   const { orgId, courseVersionId } = key
   const params = [orgId, courseVersionId]
-  await db.transaction(async tx => {
-    const initial = (await tx.query(ACTIVE_RULE, params)).rows[0]
-    if (!initial || typeof initial.owner_id !== 'string') return
-    const owner = initial.owner_id
-    // Completion and timeout receipts still belong to the owner after the exam closes.
-    // The certificate fault belongs only to the same rule revision, even across a resume.
-    const hasFault = (row: Record<string, unknown>) => row.last_error
-      || (certificateFailureRevision !== undefined && row.revision === certificateFailureRevision)
-    const planned = (await tx.query(
-      pendingEvents(false) + ' SELECT DISTINCT user_id FROM events', params,
-    )).rows.map(row => String(row.user_id)).filter(id => id && id === id.trim())
-    if (!hasFault(initial) && !planned.length) return
-    await declareUserAccess(tx, { shared: [owner, ...planned] })
-    if (!await verifyOnboardingOwner(tx, orgId, owner)) return
-    const rule = (await tx.query(ACTIVE_RULE + ' FOR SHARE OF r, app', params)).rows[0]
-    if (!rule || rule.owner_id !== owner) return
-    if (hasFault(rule)) {
-      // Publication can fail before the first assignment exists. Anchor this
-      // notice to the version and send at most one per Shanghai day and revision.
-      await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
-        idempotencyKey: JSON.stringify(['onboarding-rule', orgId, courseVersionId, rule.revision, rule.today]),
-        userIds: [owner], sheetId: '', recordId: courseVersionId, eventType: 'notification.sent',
-        message: '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning',
-      })
+  const dispatch = (alertOnly = false) =>
+    db.transaction(async tx => {
+      // Re-read committed receipts and permissions after waiting for locks.
+      await tx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      const initial = (await tx.query(ACTIVE_RULE, params)).rows[0]
+      if (!initial || typeof initial.owner_id !== 'string') return
+      if (alertOnly && (!initial.followup_failure_id || initial.followup_failure_notified)) return
+      const owner = initial.owner_id
+      const needsRuleAlert = (row: Record<string, unknown>) => !row.alerted && (row.last_error
+        || (certificateFailureRevision !== undefined && row.revision === certificateFailureRevision))
+      const planned = alertOnly ? [] : (await tx.query(
+        pendingEvents(false) + ' SELECT DISTINCT user_id FROM events', params,
+      )).rows.map(row => String(row.user_id)).filter(id => id && id === id.trim())
+      if (!initial.followup_failure_id && !needsRuleAlert(initial) && !planned.length) return
+      await declareUserAccess(tx, { shared: [owner, ...planned] })
+      if (!await verifyOnboardingOwner(tx, orgId, owner)) return
+      // Hold a single rule lock through delivery, alerting and recovery. A
+      // successful older scan cannot clear a newer worker's failure afterwards.
+      const rule = (await tx.query(ACTIVE_RULE + ' FOR NO KEY UPDATE OF r FOR SHARE OF app', params)).rows[0]
+      if (!rule || rule.owner_id !== owner || rule.revision !== initial.revision
+          || rule.followup_failure_id !== initial.followup_failure_id) return
+
+      let failed: Error | null = null
+      if (!alertOnly && needsRuleAlert(rule)) {
+        failed = await deliver(tx, async () => {
+          await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
+            idempotencyKey: JSON.stringify(['onboarding-rule', orgId, courseVersionId, rule.revision, rule.today]),
+            userIds: [owner], sheetId: '', recordId: courseVersionId, eventType: 'notification.sent',
+            message: '新人培训规则执行异常，请检查课程及规则设置。\n/admin/elearning',
+          })
+          await tx.query(`UPDATE elearning_onboarding_rules SET rule_alerted_at = clock_timestamp()
+            WHERE org_id = $1 AND course_version_id = $2`, params)
+        })
+      }
+      if (planned.length) {
+        const groups = await tx.query(pendingEvents(true) + `
+          SELECT assignment_id, kind, array_agg(user_id ORDER BY user_id) AS users,
+                 array_agg(event_key ORDER BY event_key) AS keys
+            FROM events GROUP BY assignment_id, kind ORDER BY assignment_id, kind`, [...params, planned])
+        for (const row of groups.rows) {
+          const kind = row.kind as keyof typeof MESSAGES
+          const assignmentId = String(row.assignment_id)
+          const learners = kind === 'due' || kind === 'overdue' || kind === 'retake'
+          const error = await deliver(tx, async () => {
+            const keys = row.keys as string[]
+            const claimed = await tx.query(`INSERT INTO elearning_onboarding_followups (org_id, assignment_id, kind, event_key)
+              SELECT $1, $2, $3, event_key FROM unnest($4::text[]) AS batch(event_key)
+              ON CONFLICT DO NOTHING`, [orgId, assignmentId, kind, keys])
+            if (claimed.rowCount !== keys.length) throw new Error('onboarding_receipt_conflict')
+            await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
+              idempotencyKey: JSON.stringify(['onboarding-followup', orgId, assignmentId, kind, keys]),
+              userIds: learners ? row.users as string[] : [owner],
+              sheetId: '', recordId: assignmentId, eventType: 'notification.sent', message: MESSAGES[kind],
+            })
+          })
+          failed ??= error
+        }
+      }
+
+      // Persist one incident through repeated failures, even when the inbox
+      // itself is offline or has been cleared. Rearm only on a healthy scan.
+      let incident = rule.followup_failure_id
+      if (failed && !incident) incident = (await tx.query(RECORD_FAILURE, params)).rows[0].followup_failure_id
+      if (!incident) return failed
+      if (!rule.followup_failure_notified) {
+        const alertError = await deliver(tx, async () => {
+          await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
+            idempotencyKey: JSON.stringify(['onboarding-delivery-failure', orgId, courseVersionId, incident]),
+            userIds: [owner], sheetId: '', recordId: courseVersionId, eventType: 'notification.sent',
+            message: '新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning',
+          })
+        })
+        if (alertError) return failed ?? alertError
+      }
+      const keepOpen = alertOnly || !!failed
+      if (!keepOpen || !rule.followup_failure_notified) {
+        await tx.query(`UPDATE elearning_onboarding_rules
+          SET followup_failure_id = CASE WHEN $3 THEN followup_failure_id ELSE NULL END,
+              followup_failure_notified = $3
+          WHERE org_id = $1 AND course_version_id = $2`, [...params, keepOpen])
+      }
+      return failed
+    })
+  let failure: Error | null | undefined
+  try {
+    failure = await dispatch()
+  } catch (error) {
+    // Retry the idempotent marker on a fresh connection after a transient
+    // database failure. A broken roster scan cannot block the owner alert.
+    try {
+      await db.query(RECORD_FAILURE, params)
+    } catch {
+      await db.query(RECORD_FAILURE, params)
     }
-    if (!planned.length) return
-    const claims = await tx.query(pendingEvents(true) + `, claimed AS (
-      INSERT INTO elearning_onboarding_followups (org_id, assignment_id, kind, event_key)
-      SELECT org_id, assignment_id, kind, event_key FROM events
-      ON CONFLICT DO NOTHING RETURNING org_id, assignment_id, kind, event_key
-    )
-    SELECT assignment_id, kind, array_agg(user_id ORDER BY user_id) AS users,
-           array_agg(event_key ORDER BY event_key) AS keys
-      FROM claimed JOIN events USING (org_id, assignment_id, kind, event_key)
-     GROUP BY assignment_id, kind`, [...params, planned])
-    for (const row of claims.rows) {
-      const kind = row.kind as keyof typeof MESSAGES
-      const assignmentId = String(row.assignment_id)
-      const learners = kind === 'due' || kind === 'overdue' || kind === 'retake'
-      await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
-        idempotencyKey: JSON.stringify(['onboarding-followup', orgId, assignmentId, kind, row.keys]),
-        userIds: learners ? row.users as string[] : [owner],
-        sheetId: '', recordId: assignmentId, eventType: 'notification.sent', message: MESSAGES[kind],
-      })
-    }
-  })
+    await dispatch(true)
+    throw error
+  }
+  // Surface the error only after the independent deliveries and incident commit.
+  if (failure) throw failure
 }

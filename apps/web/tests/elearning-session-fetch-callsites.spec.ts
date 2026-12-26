@@ -26,7 +26,7 @@ const SERVICE_FILE = /^services\/elearning[A-Za-z]*\.ts$/
 const BOUND_FETCH = /^[A-Za-z_$][\w$]*\.fetch$/
 const SEND_PARAM = /^send\s*:\s*typeof\s+apiFetch\b/
 const EXPECTED_FUNCTIONS = 81
-const EXPECTED_CALL_SITES = 90
+const EXPECTED_CALL_SITES = 91
 
 function listSourceFiles(dir: string): string[] {
   const out: string[] = []

@@ -1,3 +1,9 @@
+// The audience resolver applies ECMAScript String.trim to subject references.
+// Never normalize an identifier into someone else's account. PostgreSQL's
+// default btrim strips only ASCII space, not tabs, NBSP or the other JS spaces.
+const TRIM_CHARACTERS = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+export const CANONICAL_USER_ID = `(u.id <> '' AND btrim(u.id, '${TRIM_CHARACTERS}') = u.id)`
+
 // Set-based equivalent of the learner router's readGuard, for the users alias u.
 // Apply *before* LIMIT so inaccessible hires cannot starve the next eligible hire.
 // As in namespace-admission, a direct permission does not confer namespace access.

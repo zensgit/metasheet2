@@ -127,6 +127,16 @@
       {{ explainOrgContext(status) }}
     </p>
 
+    <nav v-if="courseOffset || moreCourses" class="course-pages" :aria-label="sessionOrgText('Course pages', '课程分页')">
+      <button
+        type="button" data-testid="courses-previous" :disabled="busy || loading || !!activeChallenge || !courseOffset"
+        @click="changeCoursePage(-1)">{{ sessionOrgText('Previous page', '上一页') }}</button>
+      <span aria-live="polite">{{ sessionOrgText(`Page ${coursePage}`, `第 ${coursePage} 页`) }}</span>
+      <button
+        type="button" data-testid="courses-next" :disabled="busy || loading || !!activeChallenge || !moreCourses"
+        @click="changeCoursePage(1)">{{ sessionOrgText('Next page', '下一页') }}</button>
+    </nav>
+
     <p v-if="ready && loading && courses.length === 0" class="elearning-muted">{{ elearningLabel('learner.loading', isZh) }}</p>
     <p v-else-if="ready && courses.length === 0 && statusTone !== 'error'" class="elearning-muted">{{ elearningLabel('learner.empty', isZh) }}</p>
 
@@ -361,6 +371,10 @@ function sessionOrgText(en: string, zh: string): string {
 }
 
 const courses = ref<ElearningLearnerCourse[]>([])
+const coursePageSize = 100
+const courseOffset = ref(0)
+const moreCourses = ref(false)
+const coursePage = computed(() => 1 + courseOffset.value / coursePageSize)
 const loading = ref(false)
 const busy = ref(false)
 const scopeBusy = ref(false)
@@ -979,11 +993,57 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
 
 let courseReadEpoch = 0
 
-async function refreshCourses(): Promise<void> {
+async function changeCoursePage(direction: -1 | 1) {
+  if (busy.value || loading.value || activeChallenge.value || !draftSession.isCurrent()) return
+  if (direction > 0 ? !moreCourses.value : !courseOffset.value) return
+  busy.value = true
+  startErrorVersion.value = null
+  writeStatus('', 'info')
+  try {
+    await refreshCourses(courseOffset.value + direction * coursePageSize)
+  } catch (error) {
+    if (draftSession.isCurrent()) writeStatus(formatError(error), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function refreshCourses(offset = courseOffset.value, locateBookmark = false): Promise<void> {
   if (!ready.value || !draftSession.isCurrent()) return
   const epoch = ++courseReadEpoch
-  const result = await listMyElearningCourses(draftSession.fetch)
+  let result = await listMyElearningCourses(draftSession.fetch, offset)
+  // A bookmarked exam/result may belong to a later page. Looking it up
+  // never starts an exam, and never fetches more than one page at a time.
+  const target = locateBookmark && assessmentReady.value ? destination.value?.version : undefined
+  if (target && !result.courses.some(item => item.courseVersionId === target)) {
+    try {
+      for (let next = 0; ; next += coursePageSize) {
+        if (!draftSession.isCurrent() || epoch !== courseReadEpoch || destination.value?.version !== target) break
+        const candidate = next === offset ? result : await listMyElearningCourses(draftSession.fetch, next)
+        if (destination.value?.version !== target) break
+        if (candidate.courses.some(item => isElearningAssessmentCourse(item) && item.courseVersionId === target)) {
+          offset = next
+          result = candidate
+          break
+        }
+        if (!candidate.hasMore) break
+      }
+    } catch (error) {
+      // Keep the successfully loaded page and its navigation available for retry.
+      if (draftSession.isCurrent() && epoch === courseReadEpoch && destination.value?.version === target) {
+        writeStatus(formatError(error), 'error')
+      }
+    }
+  }
   if (!draftSession.isCurrent() || epoch !== courseReadEpoch) return
+  if (courseOffset.value !== offset) {
+    stopWatchSession()
+    activeCourseVersionId.value = null
+    playbackSrc.value = ''
+    sessionId = null
+  }
+  courseOffset.value = offset
+  moreCourses.value = result.hasMore === true
   for (const course of result.courses) {
     if (!isElearningAssessmentCourse(course)) continue
     const latest = course.exam.latestAttempt
@@ -1580,11 +1640,21 @@ async function submitExam(): Promise<void> {
   }
 }
 
+watch(() => destination.value?.version, async version => {
+  if (!version || pageCourse.value || !viewMounted || loading.value || busy.value || !assessmentReady.value
+    || (!moreCourses.value && !courseOffset.value)) return
+  try {
+    await refreshCourses(courseOffset.value, true)
+  } catch (error) {
+    if (draftSession.isCurrent() && destination.value?.version === version) writeStatus(formatError(error), 'error')
+  }
+})
+
 onMounted(() => {
   viewMounted = true
   loading.value = true
   void ensureV01Ready()
-    .then(() => refreshCourses())
+    .then(() => refreshCourses(0, true))
     .catch((error) => {
       if (!draftSession.isCurrent()) return
       writeStatus(formatError(error), 'error')
@@ -1602,6 +1672,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.course-pages { display: flex; align-items: center; justify-content: center; gap: 16px; }
+.course-pages button { font: inherit; min-height: 40px; padding: 6px 14px; border-radius: 8px; color: #2054b2; border: 1px solid #c6d9f2; background: white; cursor: pointer; }
+.course-pages button:disabled { opacity: 0.55; cursor: default; }
 .assessment-page[open] {
   position: fixed;
   inset: 0;

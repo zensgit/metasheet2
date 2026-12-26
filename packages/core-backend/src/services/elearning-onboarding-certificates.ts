@@ -27,7 +27,7 @@ function attainment(lock: boolean) {
     WHERE seed.org_id = $1 AND seed.course_version_id = $2
   ), memberships AS (
     SELECT r.org_id, r.plan_key, r.course_version_id, r.enabled, m.user_id,
-           b.assignment_id IS NOT NULL AS automatic, p.video_item_id, p.exam_item_id, p.exam_id,
+           b.assignment_id IS NOT NULL AS automatic, p.course_id, p.video_item_id, p.exam_item_id, p.exam_id,
            nullif(btrim(u.department), '') AS department, coalesce(nullif(btrim(u.name), ''), m.user_id) AS name
       FROM plan r
       JOIN elearning_assignment_members m ON m.org_id = r.org_id AND m.course_version_id = r.course_version_id
@@ -69,8 +69,11 @@ export async function onboardingSummary(tx: Tx, orgId: string, courseVersionId: 
   const result = await tx.query(`${attainment(false)}
     SELECT department, count(*)::int AS assigned,
            count(*) FILTER (WHERE watched IS NOT NULL AND passed_at IS NOT NULL)::int AS completed,
-           count(*) FILTER (WHERE attempted)::int AS attempted, count(passed_at)::int AS passed
-      FROM progress GROUP BY GROUPING SETS ((), (department))
+           -- Withdrawal hides grades while preserving earned completion.
+           count(*) FILTER (WHERE attempted AND c.status <> 'withdrawn')::int AS attempted,
+           count(passed_at) FILTER (WHERE c.status <> 'withdrawn')::int AS passed
+      FROM progress p JOIN elearning_courses c ON c.org_id = p.org_id AND c.id = p.course_id
+     GROUP BY GROUPING SETS ((), (department))
      ORDER BY grouping(department) DESC, department`, [orgId, courseVersionId])
   return { total: result.rows[0], departments: result.rows.slice(1) }
 }

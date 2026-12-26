@@ -171,7 +171,14 @@
             <span>{{ rule.lastRunAt ? tr('Last run ', '上次执行 ') + time(rule.lastRunAt) : tr('Awaiting first run', '待首次执行') }}</span>
           </div>
           <p v-if="rule.lastError" role="alert">{{ problem(rule.lastError) }}</p>
-          <p v-if="!rule.enabled" class="hint">
+          <p v-if="rule.completionOnly" class="hint">
+            {{ tr('The exam has ended. No new assignments or extra retakes. Completion notifications and certificates can still be processed.',
+              '考试已结束，不再指派或开放额外补考。仍可处理完成通知和结业证书。') }}
+            <template v-if="!rule.enabled">
+              {{ tr('Resuming makes you responsible for the existing learners.', '恢复后，你将接管已指派学员的结业处理。') }}
+            </template>
+          </p>
+          <p v-else-if="!rule.enabled" class="hint">
             {{ tr('Resuming makes you the rule owner for future assignments and notifications.',
               '恢复后，你将成为此规则的负责人，接管后续指派及负责人通知。') }}
           </p>
@@ -181,11 +188,12 @@
               :aria-expanded="records?.id === rule.courseVersionId" @click="toggleRecords(rule)">
               {{ records?.id === rule.courseVersionId ? tr('Hide records', '收起记录') : tr('Training records', '培训记录') }}
             </button>
-            <button type="button" v-if="rule.enabled" :disabled="locked || overview?.creditRuleMissing" data-testid="onboarding-run" @click="run(rule)">
+            <button type="button" v-if="rule.enabled && !rule.completionOnly" :disabled="locked || overview?.creditRuleMissing" data-testid="onboarding-run" @click="run(rule)">
               {{ tr('Assign one batch now', '立即指派一批') }}
             </button>
-            <button type="button" :disabled="locked || (!rule.enabled && overview?.creditRuleMissing)" data-testid="onboarding-state" @click="toggleState(rule)">
-              {{ rule.enabled ? tr('Pause', '暂停规则') : tr('Resume', '恢复规则') }}
+            <button type="button" :disabled="locked || resumeBlocked(rule)" data-testid="onboarding-state" @click="toggleState(rule)">
+              {{ rule.enabled ? tr('Pause', '暂停规则') : rule.completionOnly
+                ? tr('Resume completion processing', '恢复结业处理') : tr('Resume', '恢复规则') }}
             </button>
           </div>
           <template v-if="records && records.id === rule.courseVersionId">
@@ -374,7 +382,7 @@ watch(() => props.publishedCourse, async course => {
 function problem(code: string) {
   if (code === 'credit_rule_required') return tr('The last run lacked the “Pass exam” credit rule.', '上次执行时缺少「考试通过」学分规则。')
   if (code === 'owner_unavailable') return tr('Rule owner unavailable. Pause and resume as an active administrator.',
-    '规则负责人已不可用。请由当前管理员暂停后恢复规则，接管后续指派。')
+    '规则负责人已不可用。请由当前管理员暂停再恢复规则，接管后续处理。')
   if (code === 'course_unavailable') return tr('Check that the course and exam are still available.', '请检查课程和考试是否仍然可用。')
   return tr('Training is temporarily unavailable. Refresh to check the latest state.', '新人培训暂不可用，请刷新查看最新状态。')
 }
@@ -510,8 +518,12 @@ function enable() {
   })
 }
 
+function resumeBlocked(rule: OnboardingRule) {
+  return !rule.enabled && !rule.completionOnly && overview.value?.creditRuleMissing
+}
+
 function toggleState(rule: OnboardingRule) {
-  if (!rule.enabled && overview.value?.creditRuleMissing) return
+  if (resumeBlocked(rule)) return
   return perform(async () => {
     await setOnboardingRuleState(rule.courseVersionId, !rule.enabled, draft.fetch)
     if (draft.isCurrent()) await reload()
@@ -519,7 +531,7 @@ function toggleState(rule: OnboardingRule) {
 }
 
 function run(rule: OnboardingRule) {
-  if (overview.value?.creditRuleMissing) return
+  if (rule.completionOnly || overview.value?.creditRuleMissing) return
   return perform(async () => {
     const count = await runOnboardingRule(rule.courseVersionId, draft.fetch)
     if (!draft.isCurrent()) return

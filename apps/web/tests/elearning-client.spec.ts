@@ -438,12 +438,23 @@ describe('elearning client transport', () => {
   it('requests final grades and accepts legacy learner course responses', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse()] }))
     const result = await listMyElearningCourses()
-    expect(lastCall().path).toBe('/api/elearning/me/courses?includeGradedScore=true&includeAttemptsRemaining=true')
+    expect(lastCall().path).toBe('/api/elearning/me/courses?includeGradedScore=true&includeAttemptsRemaining=true&offset=0')
     expect(lastCall().options.method).toBe('GET')
     expect(lastCall().options.body).toBeUndefined()
     expect(result.courses).toHaveLength(1)
     expect(result.courses[0]?.courseId).toBe(COURSE)
     expect(JSON.stringify(result)).not.toMatch(/answerKey|explanation|storageKey|storage_key|"correct"/)
+  })
+
+  it('requests a bounded second page and refuses invalid paging metadata', async () => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse()], hasMore: false }))
+    expect((await listMyElearningCourses(undefined, 100)).hasMore).toBe(false)
+    expect(lastCall().path).toContain('&offset=100')
+    for (const payload of [{ courses: [] }, { courses: [], hasMore: true }, { courses: [], hasMore: 'false' }]) {
+      apiFetchMock.mockResolvedValueOnce(jsonResponse(200, payload))
+      await expect(listMyElearningCourses(undefined, 100)).rejects.toThrow()
+    }
+    await expect(listMyElearningCourses(undefined, -1)).rejects.toThrow()
   })
 
   it.each([0, 1, 4])('accepts a remaining attempt count of %s', async (attemptsRemaining) => {

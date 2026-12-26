@@ -278,6 +278,7 @@ export type ElearningLearnerCourse =
 
 export interface ElearningLearnerCourseList {
   courses: ElearningLearnerCourse[]
+  hasMore?: boolean
 }
 
 export interface ElearningWatchState {
@@ -1244,13 +1245,19 @@ export async function setElearningCourseScope(
   }
 }
 
-export async function listMyElearningCourses(send: typeof apiFetch = apiFetch): Promise<ElearningLearnerCourseList> {
-  const payload = await requestJson('/api/elearning/me/courses?includeGradedScore=true&includeAttemptsRemaining=true', 200, { method: 'GET' }, send)
-  if (!isPlainObject(payload) || !exactKeys(payload, ['courses']) || !Array.isArray(payload.courses)) {
+export async function listMyElearningCourses(send: typeof apiFetch = apiFetch, offset = 0): Promise<ElearningLearnerCourseList> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 99_999_999) failShape(0)
+  const payload = await requestJson(`/api/elearning/me/courses?includeGradedScore=true&includeAttemptsRemaining=true&offset=${offset}`, 200, { method: 'GET' }, send)
+  if (!isPlainObject(payload) || !Array.isArray(payload.courses) || payload.courses.length > 100) failShape(200)
+  const paged = Object.hasOwn(payload, 'hasMore')
+  if (!exactKeys(payload, paged ? ['courses', 'hasMore'] : ['courses'])
+    || (paged && typeof payload.hasMore !== 'boolean') || (payload.hasMore && payload.courses.length !== 100)
+    || (!paged && offset > 0)) {
     failShape(200)
   }
   return {
     courses: payload.courses.map((course) => parseLearnerCourse(course, 200)),
+    ...(paged && { hasMore: payload.hasMore === true }),
   }
 }
 

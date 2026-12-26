@@ -9,6 +9,7 @@ import {
   replaceElearningAdminScopes, replaceElearningObjectAcl, type ElearningAdminAccessDb,
 } from '../../src/services/elearning-admin-access'
 import { publishElearningContentCourse } from '../../src/services/elearning-content-course-publish'
+import { setElearningCourseScope } from '../../src/services/elearning-scope'
 import { publishElearningCourse } from '../../src/services/elearning-course-publish'
 import { storeElearningContentRevision } from '../../src/services/elearning-content-revision-postgres'
 import { recordElearningOpenCompletion } from '../../src/services/elearning-open-completion-postgres'
@@ -235,14 +236,14 @@ afterAll(async () => {
   }
 })
 
-async function videoExamCourse() {
+async function videoExamCourse(publisher = db) {
   const mediaId = randomUUID()
   await client.query(
     `INSERT INTO elearning_media(id,org_id,storage_key,mime_type,magic_mime_type,size_bytes,sha256,duration_ms,status,created_by)
      VALUES ($1,$2,$3,'video/mp4','video/mp4',1024,$4,10000,'ready',$5)`,
     [mediaId, org, randomUUID(), 'b'.repeat(64), admin],
   )
-  return publishElearningCourse(db, {
+  return publishElearningCourse(publisher, {
     orgId: org, actorId: admin, requestId: randomUUID(), title: 'Exam roster', mediaId,
     passScore: 6, maxAttempts: 1, questions: [{
       questionType: 'single_choice', prompt: 'Pick one',
@@ -505,6 +506,74 @@ describe('new hire training with the real administrator session and rollback-onl
     expect(await get(path + '/records')).toMatchObject({ rows: [{ learnerName: a, courseProgress: 'completed',
       examStatus: 'passed', score: 10, maxScore: 10 }] })
     expect(await get(path + '/summary')).toMatchObject({ total: { assigned: 1, completed: 1, attempted: 1, passed: 1 } })
+  })
+
+  it('pages 99 existing assignments plus two new hire courses without losing or duplicating self-study', async () => {
+    const { input } = await setup()
+    const second = await videoExamCourse()
+    const content = await storeElearningContentRevision(db, {
+      orgId: org, actorId: admin, requestId: randomUUID(), itemType: 'article',
+      title: 'Reading', articleHtml: '<p>Synthetic</p>', externalUrl: null,
+    })
+    const reading = () => publishElearningContentCourse(db, {
+      orgId: org, actorId: admin, requestId: randomUUID(), title: 'Assigned before training',
+      items: [{ itemType: 'article', contentRevisionId: content.contentRevisionId }],
+    })
+    // The first assigned article is created by beforeEach.
+    for (let i = 1; i < 99; i++) {
+      const article = await reading()
+      await assignElearningDirect(db, { orgId: org, actorId: admin, targetUserId: a,
+        courseVersionId: article.courseVersionId, sourceKey: randomUUID() })
+    }
+    type Page = { courses: { courseVersionId: string; access: { kind: string } }[]; hasMore?: boolean }
+    const page = (offset: number) => learn<Page>('me/courses?includeAttemptsRemaining=true&offset=' + offset)
+    expect((await page(0)).courses).toHaveLength(99)
+    await send('', { ...input, planTitle: 'New hire', additionalCourseVersionIds: [second.courseVersionId] })
+    await tick()
+    const first = await page(0)
+    expect(first.courses).toHaveLength(100)
+    expect(first.hasMore).toBe(true)
+    expect(await learn('me/courses?includeAttemptsRemaining=true')).toEqual({ courses: first.courses })
+    const next = await page(100)
+    expect(next.hasMore).toBe(false)
+    expect(next.courses).toHaveLength(1)
+    const versions = new Set([...first.courses, ...next.courses].map(row => row.courseVersionId))
+    expect(versions.size).toBe(101)
+    expect(versions.has(input.courseVersionId)).toBe(true)
+    expect(versions.has(second.courseVersionId)).toBe(true)
+    expect(await page(101)).toEqual({ courses: [], hasMore: false })
+    // An assignment on a previous page wins over visibility on every page.
+    const extra = [await reading(), await reading()]
+    for (const item of [course, ...extra]) {
+      await setElearningCourseScope(db, { orgId: org, actorId: admin, courseId: item.courseId,
+        reason: 'Synthetic visibility', rules: [{ subjectType: 'user', subjectRef: a }] })
+    }
+    const mixed = await page(100)
+    expect(mixed.courses.map(row => row.access.kind)).toEqual(['assignment', 'visibility', 'visibility'])
+    expect(mixed.courses.slice(1).map(row => row.courseVersionId)).toEqual(extra.map(item => item.courseVersionId).sort())
+    expect((await page(102)).courses).toEqual(mixed.courses.slice(2))
+    expect(await page(103)).toEqual({ courses: [], hasMore: false })
+    for (const raw of ['-1', '01', '1.5', '100000000', '0&offset=100']) {
+      expect(await learn('me/courses?offset=' + raw, undefined, 400)).toEqual({ error: 'invalid_input' })
+    }
+  })
+
+  it('never trims a hire into a different employee and filters malformed IDs before the batch limit', async () => {
+    const { input, path } = await setup()
+    // b is in the same organization, has read access, and starts tomorrow.
+    // These matching accounts would otherwise resolve to b or block the first page.
+    const odd = [b + '\t', '\u3000' + b, b + '\u00a0', '\ufeff' + b, ...Array.from({ length: 50 }, () => '0-' + randomUUID() + '\n')]
+    await client.query(`INSERT INTO users(id, name, password_hash, role, is_active, activation_status, hire_date)
+      SELECT id,id,'fixture','user',true,'activated',$2::date FROM unnest($1::text[]) id`, [odd, input.hireFrom])
+    await client.query(`INSERT INTO user_orgs(user_id,org_id,is_active)
+      SELECT id,$2,true FROM unnest($1::text[]) id`, [odd, org])
+    await grantRead(odd)
+    expect(await send('/preview', input)).toMatchObject({ eligibleCount: 1 })
+    await send('', input)
+    await tick()
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 0 })
+    expect(await get(path + '/records')).toMatchObject({ rows: [{ learnerName: a }] })
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 1, lastError: null }] })
   })
 
   it('skips inaccessible hires before the batch limit and picks them up when admitted', async () => {
@@ -781,6 +850,13 @@ describe('new hire training with the real administrator session and rollback-onl
     expect(await get()).toMatchObject({ rules: [{ assignedCount: 0, lastError: 'unavailable' }] })
     expect(await send(path + '/run', {})).toEqual({ assignedCount: 1 })
     expect(await send(path + '/run', {})).toEqual({ assignedCount: 0 })
+    // Manual assignment has recovered. The owner's alert still needs its
+    // own successful delivery before clearing the follow-up incident.
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 1, lastError: 'unavailable' }] })
+    await tick()
+    await tick()
+    expect(await listRecordSubscriptionNotifications(db.query.bind(db), { userId: learningAdmin }))
+      .toMatchObject([{ message: expect.stringContaining('通知发送失败') }])
     expect(await get()).toMatchObject({ rules: [{ assignedCount: 1, lastError: null }] })
   })
 
@@ -796,7 +872,8 @@ describe('new hire training with the real administrator session and rollback-onl
     await client.query("UPDATE platform_app_instances SET status='inactive' WHERE tenant_id=$1", [org])
     await runDueElearningOnboarding(db, trainingEnv)
     expect(await get()).toMatchObject({ rules: [{ assignedCount: 0, lastRunAt: null }] })
-    await client.query("UPDATE platform_app_instances SET status='active' WHERE tenant_id=$1", [org])
+    await client.query(`UPDATE platform_app_instances SET status='active', config_json='{"notificationsEnabled":true}'
+      WHERE tenant_id=$1`, [org])
     await runDueElearningOnboarding(db, trainingEnv)
     expect(await get()).toMatchObject({ rules: [{ assignedCount: 50, lastError: null }] })
     expect(await send(path + '/run', {})).toEqual({ assignedCount: 1 })
@@ -805,6 +882,22 @@ describe('new hire training with the real administrator session and rollback-onl
     const next = await get<Page>(path + '/records?offset=50')
     expect([page.hasMore, page.rows.length, next.hasMore, next.rows.length]).toEqual([true, 50, false, 1])
     expect([...page.rows, ...next.rows].map(row => row.learnerName).sort()).toEqual([a, ...newUsers].sort())
+    // Both batches become due together. Drain the 50-event page and retry.
+    await client.query(`UPDATE elearning_assignments SET deadline=clock_timestamp()-interval '1 second'
+      WHERE org_id=$1 AND course_version_id=$2`, [org, input.courseVersionId])
+    await tick()
+    await tick()
+    await tick()
+    const learners = [a, ...newUsers].sort()
+    const delivered = await client.query(`SELECT user_id, message, record_id FROM meta_record_subscription_notifications
+      WHERE user_id = ANY($1::text[])`, [[learningAdmin, ...learners]])
+    for (const kind of ['新的学习任务', '已逾期']) {
+      expect(delivered.rows.filter(row => row.message.includes(kind)).map(row => row.user_id).sort()).toEqual(learners)
+    }
+    const alerts = delivered.rows.filter(row => row.user_id === learningAdmin)
+    expect(alerts).toHaveLength(2)
+    expect(new Set(alerts.map(row => row.record_id)).size).toBe(2)
+    expect(alerts.every(row => row.message.includes('逾期未完成'))).toBe(true)
   })
 
   it('locks the course version before rechecking a roster changed by a manual assignment', async () => {
@@ -859,5 +952,109 @@ describe('new hire training with the real administrator session and rollback-onl
     await runDueElearningOnboarding(db, trainingEnv)
     expect(await request(root, tokens.get(admin)!)).toMatchObject({ rules: [{ assignedCount: 0, lastError: 'owner_unavailable' }] })
     expect(await get(path + '/records', 403)).toEqual({ error: 'forbidden' })
+  })
+
+  it('keeps historical completion when withdrawal hides grades from both records and plan metrics', async () => {
+    const { input, published, path } = await setup()
+    const second = await videoExamCourse()
+    await client.query("UPDATE users SET department='制造部' WHERE id=$1", [a])
+    await send('', { ...input, planTitle: 'Orientation', additionalCourseVersionIds: [second.courseVersionId] })
+    await tick()
+    for (const lesson of [published, second]) {
+      await watchVideo(lesson)
+      await answer(lesson, lesson === published ? 'a' : 'b')
+    }
+    for (const status of ['active', 'withdrawn', 'active']) {
+      await client.query('UPDATE elearning_courses SET status=$1 WHERE org_id=$2 AND id=$3', [status, org, published.courseId])
+      const hidden = status === 'withdrawn'
+      expect(await get(path + '/records')).toMatchObject({ rows: [{
+        courseProgress: 'completed', examStatus: hidden ? 'unpublished' : 'passed', score: hidden ? null : 10,
+      }] })
+      const totals = { assigned: 2, completed: 1, attempted: hidden ? 1 : 2, passed: hidden ? 0 : 1 }
+      expect(await get(path + '/summary')).toMatchObject({ total: totals, departments: [{ department: '制造部', ...totals }] })
+    }
+  })
+
+  it('lets a new owner resume completion and certification after retirement without assigning again', async () => {
+    const { input, published, path } = await setup()
+    await client.query(`UPDATE platform_app_instances SET config_json='{"notificationsEnabled":true}' WHERE tenant_id=$1`, [org])
+    await publishElearningCertificateTemplate(db, {
+      orgId: org, actorId: learningAdmin, requestId: randomUUID(), certificateId: 'safety',
+      name: 'Safety', templateText: '#name#', backgroundImageUrl: null,
+    })
+    await send('', { ...input, certificateKey: 'safety' })
+    await tick()
+    await watchVideo(published)
+    await answer(published, 'a')
+    await send(path + '/state', { enabled: false })
+    await client.query("UPDATE elearning_exams SET status='retired' WHERE org_id=$1 AND id=$2", [org, published.examId])
+    await client.query("UPDATE elearning_credit_rules SET status='retired' WHERE org_id=$1", [org])
+    await client.query('UPDATE users SET hire_date=$1 WHERE id=$2', [input.hireFrom, b])
+    await tick()
+    expect(await listMyElearningCertificates(db, org, a)).toEqual([])
+    expect(await get()).toMatchObject({ rules: [{ completionOnly: true, enabled: false }] })
+    expect(await send('/preview', input, 409)).toEqual({ error: 'course_unavailable' })
+    await request(root + path + '/state', tokens.get(admin)!, 200, { body: { enabled: true } })
+    expect(await send(path + '/run', {}, 409)).toEqual({ error: 'course_unavailable' })
+    await tick()
+    await tick()
+    expect(await get()).toMatchObject({ rules: [{ completionOnly: true, assignedCount: 1, enabled: true, lastError: null }] })
+    expect(await listMyElearningCertificates(db, org, a)).toMatchObject([{ certificateId: 'safety' }])
+    const messages = (userId: string) => listRecordSubscriptionNotifications(db.query.bind(db), { userId })
+    expect(await messages(admin)).toMatchObject([{ message: expect.stringContaining('完成培训') }])
+    expect(await messages(learningAdmin)).toEqual([])
+    expect(await messages(b)).toEqual([])
+    // Withdrawing the course is a separate condition. It still blocks resumption.
+    await send(path + '/state', { enabled: false })
+    await client.query("UPDATE elearning_courses SET status='withdrawn' WHERE org_id=$1 AND id=$2", [org, published.courseId])
+    expect(await send(path + '/state', { enabled: true }, 409)).toEqual({ error: 'course_unavailable' })
+  })
+
+  it.each([1, 2])('treats a published exam past its immutable window as completion-only (max attempts %i)', async maxAttempts => {
+    const { input } = await setup()
+    // Set the historical window while the exam is still a draft. No sleep or
+    // change to the published exam's immutable settings is required.
+    const closed = await videoExamCourse({
+      ...db,
+      transaction: fn => db.transaction(tx => fn({
+        query: async (sql, args) => {
+          const result = await tx.query(sql, args)
+          if (sql.includes('elearning-publish:insert-exam */')) {
+            await tx.query(`UPDATE elearning_exams SET window_starts_at=now()-interval '2 days', max_attempts=$3,
+              window_ends_at=now()-interval '1 day' WHERE org_id=$1 AND id=$2 AND status='draft'`, [org, args![0], maxAttempts])
+          }
+          return result
+        },
+      })),
+    })
+    await client.query(`INSERT INTO elearning_onboarding_rules
+      (org_id,course_version_id,owner_id,hire_from,due_days,enabled,extra_attempts)
+      VALUES ($1,$2,$3,$4,7,false,1)`, [org, closed.courseVersionId, learningAdmin, input.hireFrom])
+    // One learner failed before closure and another would qualify if assignment restarted.
+    await client.query('UPDATE users SET hire_date=$1 WHERE id=$2', [input.hireFrom, b])
+    const prior = await assignElearningDirect(db, { orgId: org, actorId: admin, courseVersionId: closed.courseVersionId,
+      targetUserId: a, sourceKey: randomUUID() })
+    await client.query(`INSERT INTO elearning_onboarding_batches (org_id,course_version_id,assignment_id)
+      VALUES ($1,$2,$3)`, [org, closed.courseVersionId, prior.assignmentId])
+    await watchVideo(closed)
+    const attemptId = randomUUID()
+    await client.query(`INSERT INTO elearning_exam_attempts
+      (id,org_id,exam_id,course_version_id,course_version_item_id,user_id,attempt_no,paper_snapshot,status,started_at)
+      VALUES ($1,$2,$3,$4,$5,$6,1,'{"version":1}','started',now()-interval '36 hours')`,
+    [attemptId, org, closed.examId, closed.courseVersionId, closed.examItemId, a])
+    await client.query(`UPDATE elearning_exam_attempts SET status='submitted',answers='{}',
+      submitted_at=now()-interval '35 hours' WHERE id=$1`, [attemptId])
+    await client.query(`UPDATE elearning_exam_attempts SET status='graded',auto_score=0,total_score=10,
+      passed=false,graded_at=now()-interval '35 hours' WHERE id=$1`, [attemptId])
+    const path = '/' + closed.courseVersionId
+    expect(await get()).toMatchObject({ rules: [{ completionOnly: true }], courses: [{ courseVersionId: input.courseVersionId }] })
+    await send(path + '/state', { enabled: true })
+    await tick()
+    expect(await send(path + '/run', {}, 409)).toEqual({ error: 'course_unavailable' })
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 1, enabled: true, lastError: null }] })
+    await expect(sit(closed)).rejects.toMatchObject({ code: 'exam_closed' })
+    expect(await listElearningLearnerCourses(db, { ...learner, includeAttemptsRemaining: true }, trainingEnv))
+      .toContainEqual(expect.objectContaining({ courseVersionId: closed.courseVersionId,
+        exam: expect.objectContaining({ attemptsRemaining: 0 }) }))
   })
 })

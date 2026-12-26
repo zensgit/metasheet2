@@ -9670,6 +9670,9 @@ components:
       additionalProperties: false
       required: [courses]
       properties:
+        hasMore:
+          type: boolean
+          description: Only present when offset is supplied. If true, advance by 100.
         courses:
           type: array
           maxItems: 100

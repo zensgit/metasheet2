@@ -50,6 +50,27 @@ const inbox = async () => (await client.query(`SELECT * FROM meta_record_subscri
 const receipts = async () => (await client.query(`SELECT kind FROM elearning_onboarding_followups
   WHERE org_id = $1 ORDER BY kind`, [orgId])).rows.map(row => row.kind)
 
+function inboxOutage(target: 'learners' | 'owner' | 'all'): ElearningBatchAssignmentDb {
+  return { ...db, transaction: fn => db.transaction(tx => fn({
+    query: (sql, args) => {
+      if (sql.includes('INSERT INTO meta_record_subscription_notifications')) {
+        const rows = JSON.parse(String(args?.[0])) as { user_id: string }[]
+        if (rows.some(row => target === 'all' || (row.user_id === owner) === (target === 'owner'))) {
+          throw new Error('synthetic failure')
+        }
+      }
+      return tx.query(sql, args)
+    },
+  })) }
+}
+
+async function scan(target = db) {
+  await client.query('UPDATE elearning_onboarding_rules SET last_run_at=NULL WHERE org_id=$1', [orgId])
+  await runDueElearningOnboarding(target, env)
+  return (await client.query(`SELECT followup_failure_id AS id, followup_failure_notified AS notified
+    FROM elearning_onboarding_rules WHERE org_id=$1`, [orgId])).rows[0]
+}
+
 beforeEach(async () => {
   client = await pool.connect()
   await client.query('BEGIN')
@@ -170,10 +191,66 @@ describe('onboarding follow-up inbox', () => {
       expect(ownershipBasis('meta_record_subscription_notifications', row))
         .toMatchObject({ target: 'elearning_assignments', id: assignmentId })
     }
-    expect(await receipts()).toEqual(['late', 'late', 'overdue', 'overdue'])
+    expect(await receipts()).toEqual(['late', 'overdue', 'overdue'])
     await client.query('DELETE FROM meta_record_subscription_notifications WHERE user_id=ANY($1::text[])', [[a, b, owner]])
     await run()
     expect(await inbox()).toEqual([])
+  })
+
+  async function assignOverdueBatch(size: number) {
+    const users = Array.from({ length: size }, (_, i) => orgId + '-learner-' + i)
+    await client.query(`INSERT INTO users(id,email,name,password_hash,role,is_active,activation_status,local_password_set,must_change_password)
+      SELECT id,id || '@synthetic.invalid',id,'fixture','user',true,'activated',true,false FROM unnest($1::text[]) id`, [users])
+    await client.query(`INSERT INTO user_orgs(user_id,org_id,is_active)
+      SELECT id,$1,true FROM unnest($2::text[]) id`, [orgId, users])
+    await client.query(`INSERT INTO user_roles(user_id,role_id)
+      SELECT id,role_id FROM unnest($1::text[]) id CROSS JOIN user_roles WHERE user_id=$2`, [users, a])
+    await client.query(`INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source)
+      SELECT id,'elearning',true,'platform_admin' FROM unnest($1::text[]) id`, [users])
+    await assign(6, users)
+    return users
+  }
+
+  it.each([26, 50])('notifies a single owner and each of %i overdue learners across the event limit', async size => {
+    const users = await assignOverdueBatch(size)
+    await run()
+    expect(await receipts()).toHaveLength(Math.min(size + 1, 50))
+    await run()
+    await run()
+    const delivered = await client.query(`SELECT user_id, message FROM meta_record_subscription_notifications
+      WHERE record_id=$1`, [assignmentId])
+    expect(delivered.rows.filter(row => row.user_id === owner)).toMatchObject([
+      { message: expect.stringContaining('逾期未完成') },
+    ])
+    expect(delivered.rows.filter(row => row.user_id !== owner).map(row => row.user_id).sort()).toEqual(users.sort())
+    expect(await receipts()).toEqual(['late', ...Array(size).fill('overdue')])
+  })
+
+  it('keeps the last learner reachable when a full page of owner events keeps failing', async () => {
+    const [learner, ...graduates] = await assignOverdueBatch(50)
+    for (const userId of graduates) await grade(userId, 'a')
+    // 49 completions and one batch late alert would fill the entire page.
+    const pending = await scan(inboxOutage('owner'))
+    expect(pending).toEqual({ id: expect.any(String), notified: false })
+    expect(await scan(inboxOutage('owner'))).toEqual(pending)
+    expect(await receipts()).toEqual(['overdue'])
+    expect(await scan()).toEqual({ id: null, notified: false })
+    await scan()
+    const delivered = await client.query(`SELECT user_id, message FROM meta_record_subscription_notifications
+      WHERE user_id = ANY($1::text[])`, [[learner, owner]])
+    expect(delivered.rows.filter(row => row.user_id === learner)).toEqual([
+      { user_id: learner, message: expect.stringContaining('已逾期') },
+    ])
+    expect(delivered.rows.filter(row => row.user_id === owner)).toHaveLength(3)
+    expect(await receipts()).toEqual([...Array(49).fill('complete'), 'late', 'overdue'])
+  })
+
+  it('treats existing member-level late receipts as an owner alert for the whole batch', async () => {
+    await assign(6)
+    await client.query(`INSERT INTO elearning_onboarding_followups(org_id, assignment_id, kind, event_key)
+      SELECT org_id,assignment_id,'late',id::text FROM elearning_assignment_members WHERE org_id=$1 AND user_id=$2`, [orgId, a])
+    await run()
+    expect((await inbox()).map(row => row.user_id)).toEqual([a, b])
   })
 
   it('waits for the configured interval and rolls the receipt back on inbox failure', async () => {
@@ -181,16 +258,111 @@ describe('onboarding follow-up inbox', () => {
     await run()
     expect(await inbox()).toEqual([])
     await client.query('UPDATE elearning_onboarding_rules SET reminder_days=1 WHERE org_id=$1', [orgId])
-    await expect(run({ ...db, transaction: fn => db.transaction(tx => fn({
-      query: (sql, args) => {
-        if (sql.includes('INSERT INTO meta_record_subscription_notifications')) throw new Error('synthetic failure')
-        return tx.query(sql, args)
-      },
-    })) })).rejects.toThrow('synthetic failure')
+    await expect(run(inboxOutage('all'))).rejects.toThrow('synthetic failure')
     expect(await receipts()).toEqual([])
     await run()
     expect(await receipts()).toEqual(['due'])
+    expect(await inbox()).toMatchObject([{ user_id: a }, { user_id: owner, message: expect.stringContaining('发送失败') }])
+  })
+
+  it('alerts once per learner delivery outage even when the owner clears the inbox, then rearms', async () => {
+    await assign(2, [a])
+    const outage = inboxOutage('learners')
+    const first = await scan(outage)
+    expect(first).toEqual({ id: expect.any(String), notified: true })
+    expect(await scan(outage)).toEqual(first)
+    expect(await receipts()).toEqual([])
+    const messages = await inbox()
+    expect(messages).toMatchObject([{ user_id: owner, message: expect.stringContaining('催办或跟进通知发送失败') }])
+    expect(ownershipBasis('meta_record_subscription_notifications', messages[0]))
+      .toMatchObject({ target: 'elearning_course_versions', id: course.courseVersionId })
+    await client.query('DELETE FROM meta_record_subscription_notifications WHERE user_id=$1', [owner])
+    expect(await scan(outage)).toEqual(first)
+    expect(await inbox()).toEqual([])
+    expect(await scan()).toEqual({ id: null, notified: false })
+    expect(await receipts()).toEqual(['due'])
     expect(await inbox()).toMatchObject([{ user_id: a }])
+    await client.query('UPDATE elearning_onboarding_rules SET reminder_days=1 WHERE org_id=$1', [orgId])
+    const second = await scan(outage)
+    expect(second.notified).toBe(true)
+    expect(second.id).not.toBe(first.id)
+    expect(await scan()).toEqual({ id: null, notified: false })
+    expect((await inbox()).map(row => row.user_id)).toEqual([a, a, owner])
+  })
+
+  it('retries after a total outage and keeps learner progress independent of the failure alert', async () => {
+    await assign(2, [a])
+    const pending = await scan(inboxOutage('all'))
+    expect(pending).toEqual({ id: expect.any(String), notified: false })
+    expect(await scan(inboxOutage('all'))).toEqual(pending)
+    expect(await receipts()).toEqual([])
+    expect(await inbox()).toEqual([])
+    expect(await scan(inboxOutage('owner'))).toEqual(pending)
+    expect(await receipts()).toEqual(['due'])
+    expect(await inbox()).toMatchObject([{ user_id: a }])
+    expect(await scan()).toEqual({ id: null, notified: false })
+    await scan()
+    expect(await inbox()).toMatchObject([{ user_id: a }, { user_id: owner, message: expect.stringContaining('发送失败') }])
+  })
+
+  it('reports persistent SQL scan errors even if the first incident write also fails', async () => {
+    await assign(2, [a])
+    let retry = true
+    const failing: ElearningBatchAssignmentDb = {
+      query: (sql, args) => {
+        if (retry && sql.includes('RETURNING followup_failure_id')) {
+          retry = false
+          throw new Error('synthetic incident write failure')
+        }
+        return db.query(sql, args)
+      },
+      transaction: fn => db.transaction(tx => fn({
+        query: (sql, args) => sql.includes('WITH roster AS (') ? tx.query('SELECT 1/0') : tx.query(sql, args),
+      })),
+    }
+    const incident = await scan(failing)
+    expect(retry).toBe(false)
+    expect(incident).toEqual({ id: expect.any(String), notified: true })
+    expect(await scan(failing)).toEqual(incident)
+    expect(await inbox()).toMatchObject([{ user_id: owner, message: expect.stringContaining('发送失败') }])
+    expect(await scan()).toEqual({ id: null, notified: false })
+    expect((await inbox()).map(row => row.user_id)).toEqual([a, owner])
+  })
+
+  it('commits learner reminders when only the owner inbox fails and retries both owner notices once', async () => {
+    await assign(6, [a])
+    const pending = await scan(inboxOutage('owner'))
+    expect(pending).toMatchObject({ id: expect.any(String), notified: false })
+    expect(await receipts()).toEqual(['overdue'])
+    expect(await inbox()).toMatchObject([{ user_id: a }])
+    expect(await scan(inboxOutage('owner'))).toEqual(pending)
+    expect(await scan()).toEqual({ id: null, notified: false })
+    await scan()
+    expect(await receipts()).toEqual(['late', 'overdue'])
+    const messages = await inbox()
+    expect(messages.map(row => row.user_id)).toEqual([a, owner, owner])
+    expect(messages.map(row => row.message)).toEqual(expect.arrayContaining([
+      expect.stringContaining('发送失败'), expect.stringContaining('逾期未完成'),
+    ]))
+  })
+
+  it('holds undelivered alerts through opt-out and owner departure, reporting to the new authorized owner', async () => {
+    await assign(2, [a])
+    const pending = await scan(inboxOutage('all'))
+    await client.query(`UPDATE platform_app_instances SET config_json='{"notificationsEnabled":false}' WHERE tenant_id=$1`, [orgId])
+    expect(await scan()).toEqual(pending)
+    await client.query(`UPDATE platform_app_instances SET config_json='{"notificationsEnabled":true}' WHERE tenant_id=$1`, [orgId])
+    await client.query("UPDATE users SET role='user' WHERE id=$1", [owner])
+    expect(await scan()).toEqual(pending)
+    await client.query('UPDATE elearning_onboarding_rules SET enabled=false WHERE org_id=$1', [orgId])
+    expect(await scan()).toEqual(pending)
+    expect(await inbox()).toEqual([])
+    await client.query("UPDATE users SET role='admin' WHERE id=$1", [b])
+    await client.query(`UPDATE elearning_onboarding_rules SET owner_id=$2,updated_at=clock_timestamp(),enabled=true
+      WHERE org_id=$1`, [orgId, b])
+    expect(await scan()).toEqual({ id: null, notified: false })
+    await scan()
+    expect(await inbox()).toMatchObject([{ user_id: a }, { user_id: b, message: expect.stringContaining('发送失败') }])
   })
 
   it('offers a retake only on a published failure and reports completion only to the owner', async () => {
@@ -287,6 +459,18 @@ describe('onboarding follow-up inbox', () => {
     expect(await inbox()).toEqual([])
   })
 
+  it.each([true, false])('reports exhaustion once even when the failed timeout predates assignment = %s', async historical => {
+    await assign(1, [a])
+    await client.query('UPDATE elearning_onboarding_rules SET extra_attempts=0 WHERE org_id=$1', [orgId])
+    await watch(a)
+    await expire(a, false, historical)
+    await run()
+    await run()
+    expect(await receipts()).toEqual(['exception'])
+    expect(await records()).toMatchObject({ rows: [{ timedOutAttempts: historical ? 0 : 1, examStatus: 'failed' }] })
+    expect(await inbox()).toMatchObject([{ user_id: owner, message: expect.stringContaining('跟进') }])
+  })
+
   it('continues reminders and alerts while a revised certificate template is incompatible, then recovers', async () => {
     await assign(6)
     await client.query(`INSERT INTO elearning_credit_rules
@@ -361,5 +545,12 @@ describe('onboarding follow-up inbox', () => {
     expect(rows).toMatchObject([{ user_id: owner, record_id: course.courseVersionId }])
     expect(ownershipBasis('meta_record_subscription_notifications', rows[0]))
       .toMatchObject({ target: 'elearning_course_versions', id: course.courseVersionId })
+    await client.query('DELETE FROM meta_record_subscription_notifications WHERE user_id=$1', [owner])
+    await run()
+    expect(await inbox()).toEqual([])
+    await client.query('UPDATE elearning_onboarding_rules SET updated_at=clock_timestamp() WHERE org_id=$1', [orgId])
+    await run()
+    await run()
+    expect(await inbox()).toMatchObject([{ user_id: owner, record_id: course.courseVersionId }])
   })
 })

@@ -500,6 +500,10 @@ describe('elearning V0.1 OpenAPI paths', () => {
     expect(schemas.ElearningLearnerContentCourse.properties).not.toHaveProperty('exam')
     type Query = NonNullable<paths['/api/elearning/me/courses']['get']['parameters']['query']>
     expectTypeOf<Query['includeAttemptsRemaining']>().toEqualTypeOf<boolean | undefined>()
+    expectTypeOf<Query['offset']>().toEqualTypeOf<number | undefined>()
+    expectTypeOf<LearnerList['hasMore']>().toEqualTypeOf<boolean | undefined>()
+    expect(schemas.ElearningLearnerCourseList.properties.courses.maxItems).toBe(100)
+    expect(schemas.ElearningLearnerCourseList.required).toEqual(['courses'])
     expectTypeOf<LearnerAssessmentCourse['exam']['attemptsRemaining']>().toEqualTypeOf<number | undefined>()
   })
 
@@ -1897,6 +1901,7 @@ describe('elearning V0.1 OpenAPI paths', () => {
       sha256: string
     }>()
     expectTypeOf<LearnerList>().toEqualTypeOf<{
+      hasMore?: boolean
       courses: components['schemas']['ElearningLearnerCourse'][]
     }>()
     expectTypeOf<AssignmentMember>().toEqualTypeOf<{
@@ -2289,6 +2294,7 @@ describe('elearning V0.1 OpenAPI paths', () => {
       NonNullable<paths['/api/elearning/exams/attempts/{attemptId}/answers']['put']['requestBody']>['content']['application/json']
     >().toEqualTypeOf<ExamAnswers>()
     expectTypeOf<LearnerList>().toEqualTypeOf<{
+      hasMore?: boolean
       courses: components['schemas']['ElearningLearnerCourse'][]
     }>()
     expectTypeOf<PublishResult['status']>().toEqualTypeOf<'published'>()

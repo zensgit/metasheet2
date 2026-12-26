@@ -11751,7 +11751,9 @@ export interface paths {
          * @description RBAC any of `elearning:read`, `elearning:write`, `elearning:admin`.
          *     Requires `ELEARNING_ENABLED` and `ELEARNING_CONTENT_ENABLED` to each
          *     equal the exact literal `true`. No JSON body. At most 100 course
-         *     versions. Actor and organization are server-derived. Assignment access
+         *     versions per page, assigned courses first. Omit offset to retain the
+         *     legacy first-page envelope. A Link header points to the next page
+         *     when one exists. Actor and organization are server-derived. Assignment access
          *     wins when both bases match; visibility access is optional self-study
          *     and returns assignment null. Every course is exactly one closed shape:
          *     legacy video plus exam, or ordered article/external-link items.
@@ -28176,6 +28178,8 @@ export interface components {
         };
         ElearningLearnerCourse: components["schemas"]["ElearningLearnerAssessmentCourse"] | components["schemas"]["ElearningLearnerContentCourse"];
         ElearningLearnerCourseList: {
+            /** @description Only present when offset is supplied. If true, advance by 100. */
+            hasMore?: boolean;
             courses: components["schemas"]["ElearningLearnerCourse"][];
         };
         ElearningWatchState: {
@@ -33823,6 +33827,8 @@ export interface operations {
                 includeGradedScore?: boolean;
                 /** @description Include attemptsRemaining on each assessment course's exam when available. */
                 includeAttemptsRemaining?: boolean;
+                /** @description Zero-based start within accessible course versions. Pass 0 to request hasMore on the first page. */
+                offset?: number;
             };
             header?: never;
             path?: never;

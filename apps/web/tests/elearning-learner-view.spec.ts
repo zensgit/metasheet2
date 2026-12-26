@@ -555,6 +555,28 @@ describe('ElearningLearnerView', () => {
     expect(examBtn.disabled).toBe(true)
   })
 
+  it('keeps the first page on failure and lets a learner reach training beyond 100 courses', async () => {
+    const first = { courses: [course({ title: '旧课程' })], hasMore: true }
+    const last = { courses: [course({ title: '第101门', courseVersionId: VERSION_B })], hasMore: false }
+    h.list.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(last).mockResolvedValueOnce(first)
+    const root = mountView()
+    const button = (name: string) => root.querySelector<HTMLButtonElement>(`[data-testid="courses-${name}"]`)!
+    await flushUi()
+    expect(button('previous').disabled).toBe(true)
+    button('next').click()
+    await flushUi()
+    expect(root.textContent).toContain('旧课程')
+    button('next').click()
+    await flushUi()
+    expect(root.textContent).toContain('第101门')
+    expect(root.textContent).not.toContain('旧课程')
+    expect(button('next').disabled).toBe(true)
+    button('previous').click()
+    await flushUi()
+    expect(root.textContent).toContain('旧课程')
+    expect(h.list.mock.calls.map(args => args[1])).toEqual([0, 100, 100, 0])
+  })
+
   it('F13: renders the assignment deadline formatted in local time, never the raw ISO string', async () => {
     const due = new Date(2026, 7, 25, 9, 5, 30).toISOString()
     h.list.mockResolvedValue({
@@ -958,6 +980,44 @@ describe('ElearningLearnerView', () => {
     expect(router.currentRoute.value.fullPath).toBe('/learn')
     expect(h.saveExam).toHaveBeenCalledTimes(3)
     expect(h.submitExam).not.toHaveBeenCalled()
+  })
+
+  it('preserves page one when a bookmarked exam on page two fails to load and finds it on browser forward', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
+    })
+    await router.push('/learn')
+    await router.push({ path: '/learn', query: { exam: VERSION } })
+    const first = { courses: [contentCourse()], hasMore: true }
+    const last = { courses: [completedVideoCourse()], hasMore: false }
+    h.list.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(async (_send, offset) => offset === 100 ? last : first)
+    const root = mountView(router)
+    await flushUi(40)
+    expect(root.textContent).toContain('阅读课程')
+    expect(root.querySelector('[data-testid="courses-next"]')).not.toBeNull()
+    router.back()
+    await flushUi(40)
+    router.forward()
+    await flushUi(60)
+    expect(root.querySelector('[data-testid="elearning-exam-page"]')).not.toBeNull()
+    expect(h.startExam).not.toHaveBeenCalled()
+  })
+
+  it('does not let an article bookmark override manual navigation to page two', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
+    })
+    await router.push({ path: '/learn', query: { result: VERSION_B } })
+    h.list.mockResolvedValueOnce({ courses: [contentCourse()], hasMore: true })
+      .mockResolvedValueOnce({ courses: [completedVideoCourse()], hasMore: false })
+    const root = mountView(router)
+    await flushUi(30)
+    root.querySelector<HTMLButtonElement>('[data-testid="courses-next"]')!.click()
+    await flushUi(30)
+    expect(root.textContent).toContain('示范课')
+    expect(h.list).toHaveBeenCalledTimes(2)
+    expect(h.startExam).not.toHaveBeenCalled()
   })
 
   it('opens a valid exam from a stale exam bookmark without blocking the navigation', async () => {

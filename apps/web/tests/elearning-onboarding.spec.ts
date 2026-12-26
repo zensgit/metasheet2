@@ -265,6 +265,24 @@ describe('new hire training in classroom administration', () => {
     expect(find('toggle')!.textContent).toContain('已启用 1 项')
   })
 
+  it('resumes only completion processing when the exam has ended, even without a pass credit rule', async () => {
+    const closed = { ...rule, completionOnly: true }
+    const paused = { ...initial, creditRuleMissing: true, rules: [{ ...closed, enabled: false }] }
+    api.mockReturnValueOnce(json(paused))
+    await mount()
+    await click('toggle')
+    expect(find('state')!.disabled).toBe(false)
+    expect(find('state')!.textContent).toContain('恢复结业处理')
+    expect(root.textContent).toContain('接管已指派学员')
+    api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json({ ...paused, rules: [closed] }))
+    await click('state')
+    expect(api).toHaveBeenNthCalledWith(2, base + '/' + id + '/state', expect.objectContaining({ body: '{"enabled":true}' }))
+    expect(find('state')!.textContent).toContain('暂停规则')
+    expect(find('run')).toBeNull()
+    expect(find('records')).not.toBeNull()
+    expect(root.textContent).toContain('不再指派或开放额外补考')
+  })
+
   it('can pause, resume, and assign a batch using the selected version', async () => {
     useLocale().setLocale('en')
     api.mockReturnValueOnce(json(initial))

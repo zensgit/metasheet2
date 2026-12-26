@@ -100,7 +100,6 @@ import {
   type GetElearningExamReviewInput,
 } from './elearning-exam-review'
 import {
-  listElearningLearnerCourses,
   type ElearningLearnerCourse,
   type ElearningLearnerCoursesDb,
   type ListElearningLearnerCoursesInput,
@@ -477,8 +476,7 @@ export function createElearningPilotRuntime(
       opts.getElearningManualGradingDetail ?? getElearningManualGradingDetail,
     publishElearningCourse:
       opts.publishElearningCourse ?? publishElearningCourse,
-    listElearningLearnerCourses:
-      opts.listElearningLearnerCourses ?? listElearningLearnerCourses,
+    listElearningLearnerCourses: opts.listElearningLearnerCourses,
     setElearningCourseScope:
       opts.setElearningCourseScope ?? setElearningCourseScopeAuthorized,
     publishElearningTrainingPlan:
