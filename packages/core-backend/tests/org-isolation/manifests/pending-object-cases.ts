@@ -5,6 +5,7 @@
  * row, so two branches that each add a row merge line by line instead of each rewriting a number.
  */
 export const PENDING_OBJECT_CASES: readonly string[] = [
+  'GET /api/__s2a_probe_owed',
   // MX-01
   'GET /api/auth/dev-token',
   'GET /api/auth/dingtalk/access',
