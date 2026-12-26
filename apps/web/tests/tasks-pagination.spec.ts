@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   createTask: vi.fn(),
   completeTask: vi.fn(),
   reopenTask: vi.fn(),
+  deleteTask: vi.fn(),
 }))
 
 vi.mock('../src/tasks/recordTaskDispatchIdentity', async (importOriginal) => ({
@@ -30,6 +31,7 @@ vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/tasks/tasksApi')>()),
   listTasks: mocks.listTasks,
   getTask: mocks.getTask,
+  getTaskPeople: async () => ({ kind: 'ok', people: new Map() }),
   listComments: mocks.listComments,
   listAllTaskLists: mocks.listAllTaskLists,
   listUserGroups: mocks.listUserGroups,
@@ -38,6 +40,7 @@ vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   createTask: mocks.createTask,
   completeTask: mocks.completeTask,
   reopenTask: mocks.reopenTask,
+  deleteTask: mocks.deleteTask,
 }))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: vi.fn() }))
 vi.mock('../src/views/tasks/TaskListsSidebar.vue', () => ({ default: { render: () => null } }))
@@ -67,6 +70,8 @@ function rows(count: number, prefix = 'task'): TaskListItem[] {
 function ok(items: TaskListItem[], total = items.length): ListTasksResult {
   return { kind: 'ok', items, total }
 }
+
+const page = (items: TaskListItem[], nextCursor: string | null, total = 9): ListTasksResult => ({ kind: 'ok', items, total, nextCursor })
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: Error) => void } {
   let resolve!: (value: T) => void
@@ -538,6 +543,149 @@ describe('task list pagination', () => {
 })
 
 describe('cursor task pagination', () => {
+  it.each(['complete', 'reopen'] as const)('restores three pages with fresh cursors and focuses the next row after %s', async (action) => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'old-2'))
+      .mockResolvedValueOnce(page([{ ...row('b'), status: action === 'reopen' ? 'done' : 'open' }], 'old-3'))
+      .mockResolvedValueOnce(page([row('c')], null))
+      .mockResolvedValueOnce(page([row('a')], 'fresh-2'))
+      .mockResolvedValueOnce(page([row('a', 'Updated'), row('x')], 'fresh-3'))
+      .mockResolvedValueOnce(page([row('c')], 'fresh-4'))
+      .mockResolvedValueOnce(page([row('d')], null))
+    await mount()
+    await click('tasks-list-load-more')
+    await click('tasks-list-load-more')
+    const button = host!.querySelector<HTMLButtonElement>(`[data-task-id="b"] [data-testid="tasks-${action}-button"]`)!
+    button.focus()
+    button.click()
+    await flush()
+    expect(mocks.listTasks.mock.calls.slice(3)).toEqual([
+      ['assigned', undefined, 'open'],
+      ['assigned', { cursor: 'fresh-2' }, 'open'],
+      ['assigned', { cursor: 'fresh-3' }, 'open'],
+    ])
+    expect(titles()).toEqual(['Updated', 'Task x', 'Task c'])
+    expect(document.activeElement).toBe(host!.querySelector('[data-task-id="c"]'))
+    await click('tasks-list-load-more')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', { cursor: 'fresh-4' }, 'open')
+    expect(titles()).toEqual(['Updated', 'Task x', 'Task c', 'Task d'])
+  })
+
+  it('restores loaded pages when deletion returns from the task detail', async () => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'old'))
+      .mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('a')], 'fresh'))
+      .mockResolvedValueOnce(page([row('c')], null))
+    mocks.getTask.mockResolvedValueOnce({
+      kind: 'ok',
+      task: {
+        id: 'b', title: 'Task b', status: 'open', completionMode: 'any', createdBy: 'viewer',
+        dueAt: null, dueDate: null, dueTime: null, timeZone: null, assignees: [], canComplete: true,
+        canReopen: false, parentId: null, depth: 0, children: [], canDelete: true,
+      },
+    })
+    mocks.deleteTask.mockResolvedValueOnce({ kind: 'ok' })
+    await mount()
+    await click('tasks-list-load-more')
+    await router.push('/tasks/b')
+    await flush()
+    await click('tasks-detail-delete')
+    await click('tasks-detail-delete-confirm-yes')
+    await flush()
+    expect(mocks.deleteTask).toHaveBeenCalledWith('b')
+    expect(router.currentRoute.value.path).toBe('/tasks')
+    expect(mocks.listTasks.mock.calls.slice(2)).toEqual([
+      ['assigned', undefined, 'open'], ['assigned', { cursor: 'fresh' }, 'open'],
+    ])
+    expect(titles()).toEqual(['Task a', 'Task c'])
+  })
+
+  it.each(['account', 'pending search'])('forgets the previous page count on returning to a changed %s', async (change) => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'old'))
+      .mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('current')], 'more'))
+    await mount()
+    await click('tasks-list-load-more')
+    if (change === 'pending search') {
+      const input = control<HTMLInputElement>('tasks-search-input')
+      input.value = 'current'
+      input.dispatchEvent(new Event('input'))
+    }
+    await router.push('/tasks/b')
+    await flush()
+    if (change === 'account') {
+      mocks.identity = 'viewer-b'
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+    }
+    await router.push('/tasks')
+    await flush()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(3)
+    expect(titles()).toEqual(['Task current'])
+    control('tasks-list-load-more')
+  })
+
+  it.each(['error', 'reject'])('keeps the automatic refresh prefix and retries the failed cursor after %s', async (failure) => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'old-2'))
+      .mockResolvedValueOnce(page([row('b')], 'old-3'))
+      .mockResolvedValueOnce(page([row('c')], null))
+      .mockResolvedValueOnce(page([row('d')], 'fresh-2'))
+      .mockResolvedValueOnce(page([row('e')], 'fresh-3'))
+      .mockImplementationOnce(async () => {
+        if (failure === 'reject') throw new Error('Unavailable')
+        return { kind: 'error' }
+      })
+      .mockResolvedValueOnce(page([row('f')], null))
+    await mount()
+    await click('tasks-list-load-more')
+    await click('tasks-list-load-more')
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(titles()).toEqual(['Task d', 'Task e'])
+    expect(control('tasks-list-load-more-error').textContent).toBe(TASKS_ZH.listLoadMoreFailed)
+    await click('tasks-list-load-more')
+    expect(mocks.listTasks.mock.calls.slice(3).map((call) => call[1])).toEqual([
+      undefined, { cursor: 'fresh-2' }, { cursor: 'fresh-3' }, { cursor: 'fresh-3' },
+    ])
+    expect(titles()).toEqual(['Task d', 'Task e', 'Task f'])
+    expect(query('tasks-list-load-more-error')).toBeNull()
+  })
+
+  it('keeps focus on a later row throughout an automatic refresh', async () => {
+    const second = deferred<ListTasksResult>()
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'old'))
+      .mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('x')], 'fresh'))
+      .mockReturnValueOnce(second.promise)
+    await mount()
+    await click('tasks-list-load-more')
+    const link = host!.querySelector<HTMLElement>('[data-task-id="b"] [data-testid="tasks-list-item-link"]')!
+    link.focus()
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', { cursor: 'fresh' }, 'open')
+    expect(titles()).toEqual(['Task a', 'Task b'])
+    expect(document.activeElement).toBe(link)
+    second.resolve(page([row('b', 'Updated')], null))
+    await flush()
+    expect(titles()).toEqual(['Task x', 'Updated'])
+    expect(document.activeElement).toBe(link)
+  })
+
+  it('bounds refresh at ten pages and leaves the next cursor available', async () => {
+    let index = 0
+    mocks.listTasks.mockImplementation(async () => page([row(String(++index))], `after-${index}`))
+    await mount()
+    for (let i = 1; i < 11; i += 1) await click('tasks-list-load-more')
+    expect(titles()).toHaveLength(11)
+    await click('tasks-groups-refresh')
+    await flush()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(21)
+    expect(titles()).toHaveLength(10)
+    await click('tasks-list-load-more')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', { cursor: 'after-21' }, 'open')
+    expect(titles()).toHaveLength(11)
+  })
+
   it('uses the quiet refresh cursor even when the refreshed total is already loaded', async () => {
     mocks.listTasks.mockResolvedValueOnce({ ...ok([row('a')], 1), nextCursor: 'after-a' })
       .mockResolvedValueOnce({ ...ok([row('r')], 1), nextCursor: 'after-r' })
@@ -1029,7 +1177,6 @@ describe('task rows grouped by due date', () => {
 })
 
 describe('due filter and order across pages', () => {
-  const page = (items: TaskListItem[], nextCursor: string | null, total = 9): ListTasksResult => ({ kind: 'ok', items, total, nextCursor })
   const today = { due: 'today', sort: null }
   const byDue = { due: 'any', sort: 'due_asc' }
 
@@ -1041,6 +1188,59 @@ describe('due filter and order across pages', () => {
   }
 
   const valueOf = (id: string) => control<HTMLSelectElement>(id).value
+
+  it('keeps one read for one page and carries the same choices through a later refill', async () => {
+    mocks.listTasks.mockResolvedValue(page([row('a')], 'second'))
+    await mount()
+    await click('tasks-view-switch-created')
+    await click('tasks-status-switch-all')
+    await search('Task')
+    await choose('tasks-due-filter', 'none')
+    await choose('tasks-sort', 'updated_desc')
+    mocks.listTasks.mockClear()
+    const choices = { due: 'none', sort: 'updated_desc' }
+    const first = ['created', undefined, 'all', 'Task', choices]
+    await click('tasks-complete-button')
+    expect(mocks.listTasks.mock.calls).toEqual([first])
+    mocks.listTasks.mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('a'), row('x')], 'new'))
+      .mockResolvedValueOnce(page([row('a', 'Updated'), row('c')], null))
+    await click('tasks-list-load-more')
+    await click('tasks-list-refresh')
+    expect(mocks.listTasks.mock.calls.slice(2)).toEqual([first, ['created', { cursor: 'new' }, 'all', 'Task', choices]])
+    expect(titles()).toEqual(['Task x', 'Updated', 'Task c'])
+  })
+
+  it.each(['view', 'status', 'search', 'filter', 'sort', 'account'])('drops a late refill and resets to one page when %s changes', async (change) => {
+    const late = deferred<ListTasksResult>()
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'old'))
+      .mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('first')], 'refill'))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(page([row('current')], 'more'))
+      .mockResolvedValueOnce(page([row('new')], 'next'))
+    await mount()
+    await click('tasks-list-load-more')
+    await click('tasks-groups-refresh')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', { cursor: 'refill' }, 'open')
+    if (change === 'view') await click('tasks-view-switch-following')
+    if (change === 'status') await click('tasks-status-switch-all')
+    if (change === 'search') await search('current')
+    if (change === 'filter') await choose('tasks-due-filter', 'none')
+    if (change === 'sort') await choose('tasks-sort', 'updated_desc')
+    if (change === 'account') {
+      mocks.identity = 'viewer-b'
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+    }
+    expect(titles()).toEqual(['Task current'])
+    late.resolve(page([row('stale')], 'stale-more'))
+    await flush()
+    expect(titles()).toEqual(['Task current'])
+    await click('tasks-complete-button')
+    expect(mocks.listTasks.mock.calls.slice(4).map((call) => call[1])).toEqual([undefined, undefined])
+    expect(titles()).toEqual(['Task new'])
+  })
 
   it('sends the same choice with the first page, a further page and a quiet refresh', async () => {
     mocks.listTasks.mockResolvedValueOnce(page([row('all')], null))

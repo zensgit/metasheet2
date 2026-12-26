@@ -1708,6 +1708,145 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
   })
 })
 
+function unloadPrevented(): boolean {
+  const event = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+describe('description leave prompt', () => {
+  it('ignores an unchanged or reverted description, other edits and same-task query changes', async () => {
+    const el = await mountAt('/tasks/t1')
+    expect(unloadPrevented()).toBe(false)
+    await typeInto(el, 'description', ' ')
+    expect(unloadPrevented()).toBe(true)
+    await go('/tasks/t1?tab=details#top')
+    expect(control(el, 'description').value).toBe(' ')
+    await typeInto(el, 'description', '')
+    await typeInto(el, 'title', 'Title only')
+    expect(unloadPrevented()).toBe(false)
+    await go('/tasks/t2')
+    expect(control(el, 'title').value).toBe('Title-t2')
+  })
+
+  it('guards child, parent and back links, ignores held Enter and restores focus on cancel', async () => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'any', depth: 2 }
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ parentId: 'p1', depth: 1, children: [child], description: 'Old' })))
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', '')
+    const link = must(el, 'tasks-detail-child').querySelector('a')!
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    link.focus()
+    link.click()
+    await flush(30)
+    expect(confirm).not.toHaveBeenCalled()
+    confirm.mockRestore()
+    expect(detailReads('t2')).toBe(0)
+    expect(text(el, 'tasks-description-continue')).toBe('继续编辑')
+    expect(text(el, 'tasks-description-discard')).toBe('放弃修改')
+    expect(document.activeElement).toBe(must(el, 'tasks-description-continue'))
+    for (const id of ['tasks-description-continue', 'tasks-description-discard']) {
+      for (const repeat of [true, false]) {
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+        must(el, id).dispatchEvent(enter)
+        expect(enter.defaultPrevented).toBe(repeat)
+      }
+    }
+    await click(el, 'tasks-description-continue')
+    expect(document.activeElement).toBe(link)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(control(el, 'description').value).toBe('')
+    await click(el, 'tasks-detail-back-link')
+    await flush()
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    await click(el, 'tasks-description-continue')
+    await click(el, 'tasks-detail-parent-link')
+    await flush()
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    await click(el, 'tasks-description-discard')
+    await flush()
+    expect(router!.currentRoute.value.path).toBe('/tasks/p1')
+    expect(unloadPrevented()).toBe(false)
+    expect(patchBodies()).toEqual([])
+  })
+
+  it('holds browser Back and navigation outside the task view even with the same id', async () => {
+    const el = await mountAt('/tasks')
+    await go('/tasks/t1')
+    await typeInto(el, 'description', 'Mine')
+    router!.back()
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    await click(el, 'tasks-description-continue')
+    expect(control(el, 'description').value).toBe('Mine')
+    router!.addRoute({ path: '/task-lists/:id', component: MultitableStub })
+    const leave = router!.push('/task-lists/t1')
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    await click(el, 'tasks-description-discard')
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/task-lists/t1')
+    expect(unloadPrevented()).toBe(false)
+    await go('/tasks/t1')
+    expect(control(el, 'description').value).toBe('')
+  })
+
+  it.each([500, 409])('allows Escape during save and still protects the draft after a %i', async (status) => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Mine')
+    await save(el)
+    expect(unloadPrevented()).toBe(true)
+    const back = must(el, 'tasks-detail-back-link')
+    back.focus()
+    back.click()
+    await flush(30)
+    const discard = must(el, 'tasks-description-discard')
+    discard.focus()
+    discard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }))
+    await flush()
+    must(el, 'tasks-description-leave')
+    discard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(document.activeElement).toBe(back)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    pending.resolve(jsonResponse(status, status === 409 ? { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 } : {}))
+    await flush()
+    expect(unloadPrevented()).toBe(true)
+    const leave = router!.push('/tasks/t2')
+    await flush(30)
+    await click(el, 'tasks-description-continue')
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(control(el, 'description').value).toBe('Mine')
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ description: 'Mine', version: 5 })))
+    await save(el)
+    expect(control(el, 'description').value).toBe('Mine')
+    expect(unloadPrevented()).toBe(false)
+    await go('/tasks')
+    expect(router!.currentRoute.value.path).toBe('/tasks')
+  })
+
+  it('releases a waiting navigation only after a successful save', async () => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Mine')
+    await save(el)
+    const leave = router!.push('/tasks/t2')
+    await flush(30)
+    must(el, 'tasks-description-leave')
+    expect(detailReads('t2')).toBe(0)
+    pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
+    await flush(30)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+    expect(unloadPrevented()).toBe(false)
+  })
+})
+
 // ---------------------------------------------------------------------------------------------
 // One action at a time across the whole detail page
 // ---------------------------------------------------------------------------------------------
@@ -3864,6 +4003,54 @@ describe('package 1b — account switches on the detail page', () => {
 
   afterEach(() => {
     localStorage.removeItem('auth_token')
+  })
+
+  it('description leave prompt survives a token refresh and clears on account switch', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Private')
+    const leave = router!.push('/tasks/t2')
+    await flush(30)
+    signInHere(TOKEN_A_REFRESHED)
+    await flush()
+    must(el, 'tasks-description-leave')
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(control(el, 'description').value).toBe('')
+    expect(unloadPrevented()).toBe(false)
+    await go('/tasks/t2')
+    expect(control(el, 'description').value).toBe('')
+  })
+
+  it('description leave prompt does not block a login redirect or an unload after session loss', async () => {
+    const el = await mountAt('/tasks/t1')
+    router!.addRoute({ path: '/login', component: MultitableStub })
+    await typeInto(el, 'description', 'Private')
+    expect(unloadPrevented()).toBe(true)
+    localStorage.removeItem('auth_token')
+    expect(unloadPrevented()).toBe(false)
+    signIn(TOKEN_A)
+    const login = router!.push('/login?redirect=/tasks')
+    await flush(30)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    await login
+    expect(router!.currentRoute.value.path).toBe('/login')
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it('description leave prompt lets a silent account switch navigate without the previous draft', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Private')
+    signInSilently(TOKEN_B)
+    const leave = router!.push('/tasks/t2')
+    await flush(30)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+    expect(control(el, 'description').value).toBe('')
+    expect(unloadPrevented()).toBe(false)
   })
 
   it('keeps the new reader’s title and role when the previous reader’s detail arrives last', async () => {
