@@ -1853,6 +1853,8 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         expandedByKey: expanded.keyed,
         resolvedByKey: resolvedExpanded.keyed,
         canCarryFrom: (row) => !isForeignExistingRow(row) && (row[EXISTING_ROW_RECORD_REF]?.version ?? 0) > 0,
+        // Match the in-place identity check on the split name, including absent intake values.
+        nameUnchanged: (previous, next) => changedFields(next, previous, ['componentName'], templateFields).length === 0,
       })
     : null
   // Key holds by the raw position, including a duplicate group before its keys are resolved.
