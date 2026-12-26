@@ -18,9 +18,12 @@ import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { CROSSINGS, OPEN_WRITE_PROBES } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
-import { nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan } from '../org-isolation/entry-points/scan-static'
+import {
+  filesWithRoutes, nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan,
+} from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
+import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
 
 /**
@@ -79,7 +82,7 @@ const UNREACHED_USE_SITES: Readonly<Record<string, string>> = {
     'the fallback when the container has no comment service',
 }
 
-/** MX-36: files with routes that nothing mounts. Mounting one puts its sites in the walk; this says it has not been. */
+/** MX-36: the route files that nothing mounts, all of them. Mounting one, or writing another, reds. */
 const UNMOUNTED_ROUTE_FILES = [
   'packages/core-backend/src/routes/admin-directory-feishu.ts',
   'packages/core-backend/src/routes/admin-grant-proofs.ts',
@@ -253,8 +256,13 @@ describe('the source and the walk agree (no route hides behind a switch or an un
     expect(unreached).toEqual(Object.keys(UNREACHED_USE_SITES).sort())
   })
 
-  it('MX-36: the unmounted route files are still not loaded', () => {
-    expect(loadedFiles.filter(file => UNMOUNTED_ROUTE_FILES.includes(file))).toEqual([])
+  it('MX-36: the route files nothing loads are exactly the listed ones, and nothing reaches them', () => {
+    const loaded = new Set(loadedFiles)
+    // Read from the directory, so the list cannot shrink, grow or go stale on its own.
+    expect(filesWithRoutes('packages/core-backend/src/routes').filter(file => !loaded.has(file))).toEqual(UNMOUNTED_ROUTE_FILES)
+    // Nor by a way the import graph does not show: no registration of the running server was written in one.
+    const frames = [...runtime.routes, ...runtime.layers].flatMap(entry => entry.frames).concat(runtime.mountFrames)
+    expect(frames.filter(frame => UNMOUNTED_ROUTE_FILES.some(file => frame.startsWith(`${file}:`)))).toEqual([])
     expect(loadedFiles.length).toBeGreaterThan(500)
   })
 })
@@ -301,6 +309,12 @@ describe('the rows are consistent', () => {
     expect(rows.filter(row => row.status === 'gap' && born(row)).map(row => row.caseId)).toEqual([])
   })
 
+  it('the organization column is the listed default of each family, departed from in exactly the listed rows', () => {
+    expect(Object.fromEntries(Object.entries(FAMILIES).map(([family, data]) => [family, data.org]))).toEqual(FAMILY_ORG)
+    const departed = rows.filter(row => row.org !== FAMILIES[row.family]!.org).map(row => [row.key, row.org])
+    expect(Object.fromEntries(departed), 'list the change in tests/org-isolation/manifests/org-overrides.ts too').toEqual(ORG_OVERRIDES)
+  })
+
   it('platform and empty rows say so in both columns', () => {
     // A platform surface that lets a non-platform caller through is a gap; its target is still `platform`.
     expect(rows.filter(row => row.status === 'platform' && row.target !== 'platform').map(row => row.caseId)).toEqual([])
@@ -324,6 +338,12 @@ describe('the auth column is what the server does without credentials', () => {
 
   it('asked every HTTP registration', () => {
     expect(routes().filter(row => answered(row) <= 0).map(row => row.key)).toEqual([])
+  })
+
+  it('the only registration left unasked is the development token route', () => {
+    // Over every registration, not over what was chosen to be asked: a name added to NOT_ASKED shows here.
+    const registrations = httpRows().filter(row => row.kind === 'route' && !/ #\d+$/.test(row.key))
+    expect(registrations.filter(row => !unauthenticated.has(row.key)).map(row => row.key)).toEqual(['GET /api/auth/dev-token'])
   })
 
   it('a session row refuses an anonymous caller', () => {

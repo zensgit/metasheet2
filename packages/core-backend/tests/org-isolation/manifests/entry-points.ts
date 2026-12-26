@@ -13,6 +13,7 @@
  *   owner   the slice that seals the row; `AOI` = the attendance isolation ADR; `—` = isolated already, no slice
  *   auth    how a caller gets in: session, api-token, public-form, signed-ticket, none, server (no caller)
  *   org     where the acting organization comes from: session, token-row, form-sheet, ticket, object, platform, none
+ *           (pinned a second time in org-overrides.ts, since nothing else reads it)
  *
  * Row keys: `METHOD /path` (`#2` for a second registration of the same pair), `OVERRIDE DELETE /path` (the POST +
  * X-HTTP-Method-Override twin), `TOKEN METHOD /path` (the `mst_` API-token way into the same handler), `FORM METHOD

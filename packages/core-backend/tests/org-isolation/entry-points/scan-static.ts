@@ -213,6 +213,16 @@ function jobFactories(source: ts.SourceFile, into: JobFactories): JobFactories {
   return into
 }
 
+/** Every file under `directory` (repo-relative) that registers a route, whether or not anything loads it. */
+export function filesWithRoutes(directory: string): string[] {
+  return readdirSync(path.join(REPO_DIR, directory), { withFileTypes: true }).flatMap((entry) => {
+    const file = `${directory}/${entry.name}`
+    if (entry.isDirectory()) return entry.name === '__tests__' ? [] : filesWithRoutes(file)
+    if (!CODE_FILE.test(file) || file.endsWith('.d.ts') || /\.(test|spec)\.[cm]?[jt]s$/.test(file)) return []
+    return scanText(file, readFileSync(path.join(REPO_DIR, file), 'utf8')).routeSites.length > 0 ? [file] : []
+  }).sort()
+}
+
 export function scanSource(files: string[] = runtimeSourceFiles()): StaticScan {
   const result: StaticScan = { routeSites: [], useSites: [], nonHttp: [], jobs: [] }
   const texts = files.map(file => [file, readFileSync(path.join(REPO_DIR, file), 'utf8')] as const)
