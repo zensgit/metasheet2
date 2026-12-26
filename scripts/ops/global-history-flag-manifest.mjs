@@ -1842,7 +1842,6 @@ export const GLOBAL_HISTORY_CONTEXT_KEYS = Object.freeze([
 
 /** `isActivated` with the whole environment: a switch its reader ignores under another setting is not on. */
 export function isActivatedIn(spec, flags) {
-  if (spec.inactiveWhen && spec.inactiveWhen.values.includes(String(flags[spec.inactiveWhen.key] ?? ''))) return false
   return isActivated(spec, flags[spec.key])
 }
 
