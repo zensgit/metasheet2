@@ -16,6 +16,7 @@ const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
 
 let capturedDrawerAttrs: Record<string, unknown> | null = null
+let onRulesUpdated: () => void
 let capturedGridAttrs: Record<string, unknown> | null = null
 let capturedViewManagerAttrs: Record<string, unknown> | null = null
 
@@ -81,6 +82,15 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   }),
 }))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
+vi.mock('../src/multitable/components/MetaAutomationManager.vue', () => ({
+  default: defineComponent({
+    inheritAttrs: false,
+    setup(_, { attrs }) {
+      onRulesUpdated = attrs.onUpdated as () => void
+      return () => null
+    },
+  }),
+}))
 // Capturing stub for the component under wiring test — records the real listeners.
 // W2 S3: MultitableWorkbench.vue now renders MetaRecordInspector.vue directly (MetaRecordDrawer.vue
 // is a deprecated thin compat shell no longer mounted by the workbench, OD-W2-7=b); this stub's mock
@@ -130,6 +140,7 @@ import { createMemoryHistory, createRouter, isNavigationFailure, NavigationFailu
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import { useLocale } from '../src/composables/useLocale'
+import * as featureFlags from '../src/stores/featureFlags'
 import { AppRouteNames } from '../src/router/types'
 
 async function flushUi(cycles = 5): Promise<void> {
@@ -300,7 +311,7 @@ describe('MultitableWorkbench drawer run-button handler wiring (B1-e)', () => {
 })
 
 // The drawer and the selected grid row both use the existing duplicate confirmation.
-describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () => {
+describe('MultitableWorkbench duplicate-record and row fill handlers', () => {
   let app: VueApp<Element> | null = null
   let container: HTMLDivElement | null = null
 
@@ -329,6 +340,31 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     app.mount(container!)
     await flushUi()
   }
+
+  it('passes row fills for the active sheet to the inspector and reloads the grid on confirmation', async () => {
+    const flags = featureFlags.useFeatureFlags()
+    vi.spyOn(featureFlags, 'useFeatureFlags').mockReturnValue({
+      ...flags,
+      hasFeature: (key) => [
+        'integrationAutomationCallConnection', 'automationStepOutputs',
+        'integrationAutomationRowWriteBack', 'integrationAutomationRowFill',
+      ].includes(key),
+    })
+    const rules = [{ id: 'fill_1', name: '填入数量' }]
+    workbenchMock.client.listRowFills = vi.fn().mockResolvedValue(rules)
+    await mountWorkbench()
+    expect(workbenchMock.client.listRowFills).toHaveBeenCalledWith('sheet_orders')
+    expect(capturedDrawerAttrs!['row-fills']).toEqual(rules)
+    gridMock.reloadCurrentPage.mockClear()
+    const recordsChanged = capturedDrawerAttrs!.onRecordsChanged as () => void
+    recordsChanged()
+    expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+    workbenchMock.client.listRowFills.mockResolvedValue([])
+    onRulesUpdated()
+    await flushUi()
+    expect(workbenchMock.client.listRowFills).toHaveBeenCalledTimes(2)
+    expect(capturedDrawerAttrs!['row-fills']).toEqual([])
+  })
 
   async function selectAndDuplicateFromDrawer(recordId = 'rec_open'): Promise<void> {
     // The workbench wires `@duplicate="onDuplicateRecord(selectedRecordId)"`. Drive a selection first so the

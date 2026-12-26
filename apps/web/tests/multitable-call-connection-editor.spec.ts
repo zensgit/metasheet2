@@ -32,6 +32,8 @@ const listFullSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
+  integrationAutomationRowWriteBack: false,
+  integrationAutomationRowFill: false,
   integrationAutomationCallConnectionSchedule: true as boolean,
 }))
 
@@ -250,6 +252,8 @@ describe('call_connection rule editor', () => {
   beforeEach(() => {
     flagState.integrationAutomationCallConnection = false
     flagState.automationStepOutputs = false
+    flagState.integrationAutomationRowWriteBack = false
+    flagState.integrationAutomationRowFill = false
     listReads.mockReset()
     listSystems.mockReset()
     listFullSystems.mockReset()
@@ -471,6 +475,7 @@ describe('call_connection rule editor', () => {
         rowInputOn: true,
         isFirstRead: true,
         writeBackOn: false,
+        rowFillOn: false,
         resultColumns: ['orderNo', 'qty'],
         mergedColumns: [],
         sharedRowColumns: [],
@@ -1111,6 +1116,94 @@ describe('call_connection rule editor', () => {
     await flush()
     const payload = await save(container, saved)
     expect((payload.actions as Array<{ config: unknown }>)[0].config).toMatchObject({ rowInput, inputs: { key: '{{row.item}}' } })
+  })
+
+  describe('offering a row fill to editors', () => {
+    const columns = { item: 'fld_name' }
+    const writeBack = { fld_name: 'orderNo' }
+    const offered = { columns, writeBack, forEditors: true }
+    const checkbox = (container: HTMLElement) => fieldInput(panel(container), 'callConnectionForEditors')
+
+    beforeEach(() => {
+      flagState.integrationAutomationCallConnection = true
+      flagState.automationStepOutputs = true
+      flagState.integrationAutomationRowWriteBack = true
+      flagState.integrationAutomationRowFill = true
+      listReads.mockResolvedValue([ORDERS])
+      listSystems.mockResolvedValue(SYSTEMS)
+    })
+
+    async function open(rowInput: Record<string, unknown>) {
+      const saved = vi.fn()
+      const { container, app } = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }],
+        }),
+        onSave: saved,
+      })
+      await flush()
+      return { container, app, saved }
+    }
+
+    it('keeps a stored offer when the rule is opened and saved', async () => {
+      const { container, saved } = await open(offered)
+      expect(checkbox(container).checked).toBe(true)
+      expect(panel(container).textContent).not.toContain('这样的规则只能预览')
+      const payload = await save(container, saved)
+      expect(payload.actions).toMatchObject([{ config: { rowInput: offered } }])
+    })
+
+    it('explains the choice before it is made and saves only an explicit opt-in', async () => {
+      const { container, saved } = await open({ columns, writeBack })
+      expect(checkbox(container).checked).toBe(false)
+      expect(panel(container).textContent).toContain('让能改这张表的同事也能用')
+      expect(panel(container).textContent).toContain('改了编号就能查到别的编号的这几列。规则显示为停用时也能用，取消勾选才停止。')
+      checkbox(container).click()
+      await flush()
+      const payload = await save(container, saved)
+      expect(payload.actions).toMatchObject([{ config: { rowInput: offered } }])
+    })
+
+    it('lets a stored offer be taken off while the switch is off', async () => {
+      flagState.integrationAutomationRowFill = false
+      const unshared = await open({ columns, writeBack })
+      expect(q(panel(unshared.container), '[data-field="callConnectionForEditors"]')).toBeNull()
+      closeEditor(unshared.app)
+
+      const { container, saved } = await open(offered)
+      expect(checkbox(container).checked).toBe(true)
+      checkbox(container).click()
+      await flush()
+      const payload = await save(container, saved)
+      expect((payload.actionConfig as Record<string, unknown>).rowInput).toEqual({ columns, writeBack })
+    })
+
+    it('clears the choice with the last write-back line and leaves it off when a new line is added', async () => {
+      const { container } = await open(offered)
+      const box = panel(container)
+      q(box, '[data-field="callConnectionWriteBackRemove"]')!.click()
+      await flush()
+      expect(checkbox(container).checked).toBe(false)
+      expect(checkbox(container).disabled).toBe(true)
+      q(box, '[data-field="callConnectionWriteBackAdd"]')!.click()
+      await flush()
+      expect(checkbox(container).disabled).toBe(true)
+      epSetSelect(q(box, '[data-field="callConnectionWriteBackColumn"]'), 'orderNo')
+      epSetSelect(q(box, '[data-field="callConnectionWriteBackField"]'), 'fld_name')
+      await flush()
+      expect(checkbox(container).disabled).toBe(false)
+      expect(checkbox(container).checked).toBe(false)
+    })
+
+    it('points to an unfinished extra mapping without blaming the picked row', async () => {
+      const { container } = await open(offered)
+      q(panel(container), '[data-field="callConnectionWriteBackAdd"]')!.click()
+      await flush()
+      expect(blockKeys(container)).toContain('callConnection:write_back_incomplete:0')
+      expect(blockKeys(container)).not.toContain('callConnection:row_input:0')
+      expect(checkbox(container).disabled).toBe(false)
+    })
   })
 
   it.each([

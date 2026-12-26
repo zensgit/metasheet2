@@ -100,6 +100,8 @@ export interface ProductFeatures {
   integrationAutomationCallConnectionSchedule: boolean
   /** A person may confirm that a preview's result is written to the picked row. Default OFF. */
   integrationAutomationRowWriteBack: boolean
+  /** A rule creator can offer row fill to editors. Default OFF. */
+  integrationAutomationRowFill: boolean
   /** The editor offers "keep reading when this step fails" only when true. Default OFF. */
   integrationAutomationStepOnError: boolean
   /** A branch condition can ask about an earlier step's result only when true. Default OFF. */
@@ -153,6 +155,7 @@ const DEFAULT_FEATURES: ProductFeatures = {
   automationStepOutputs: false,
   integrationAutomationCallConnectionSchedule: false,
   integrationAutomationRowWriteBack: false,
+  integrationAutomationRowFill: false,
   integrationAutomationStepOnError: false,
   integrationAutomationStepConditions: false,
   integrationAutomationBranchSteps: false,
@@ -362,6 +365,8 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
       typeof featuresNode.integrationAutomationCallConnectionSchedule === 'boolean' ? featuresNode.integrationAutomationCallConnectionSchedule : undefined,
     integrationAutomationRowWriteBack:
       typeof featuresNode.integrationAutomationRowWriteBack === 'boolean' ? featuresNode.integrationAutomationRowWriteBack : undefined,
+    integrationAutomationRowFill:
+      typeof featuresNode.integrationAutomationRowFill === 'boolean' ? featuresNode.integrationAutomationRowFill : undefined,
     integrationAutomationStepOnError:
       typeof featuresNode.integrationAutomationStepOnError === 'boolean' ? featuresNode.integrationAutomationStepOnError : undefined,
     integrationAutomationStepConditions:
@@ -547,6 +552,10 @@ function resolveFeatures(
     override.integrationAutomationRowWriteBack,
     backend.integrationAutomationRowWriteBack,
   )
+  const integrationAutomationRowFill = boolOrDefault(
+    override.integrationAutomationRowFill,
+    backend.integrationAutomationRowFill,
+  )
   const integrationAutomationStepOnError = boolOrDefault(
     override.integrationAutomationStepOnError,
     backend.integrationAutomationStepOnError,
@@ -583,6 +592,7 @@ function resolveFeatures(
     automationStepOutputs,
     integrationAutomationCallConnectionSchedule,
     integrationAutomationRowWriteBack,
+    integrationAutomationRowFill,
     integrationAutomationStepOnError,
     integrationAutomationStepConditions,
     integrationAutomationBranchSteps,

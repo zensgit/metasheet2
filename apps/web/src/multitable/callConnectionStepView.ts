@@ -81,6 +81,9 @@ export const CALL_CONNECTION_SAVE_REFUSAL_LABELS: Readonly<Record<string, Label>
   CALL_CONNECTION_CHECK_UNAVAILABLE: { zh: '规则没有保存：暂时无法核实这张表或规则创建人的组织，请稍后再试。', en: 'The rule was not saved: this sheet or the organization of the rule\'s creator could not be checked right now. Try again later.' },
   ROW_INPUT_PREVIEW_ONLY: { zh: '使用点选行的规则只能预览，请存为停用。', en: 'A rule that uses a picked row can only be previewed. Save it switched off.' },
   ROW_WRITEBACK_DISABLED: { zh: '本部署没有开启「写回点选的行」，规则没有保存。', en: 'Writing back to the picked row is turned off on this deployment. The rule was not saved.' },
+  ROW_FILL_DISABLED: { zh: '本部署没有开启「从外部填入」。请取消勾选后再保存。', en: 'Fill from external source is turned off. Clear the box and save again.' },
+  ROW_FILL_CREATOR_ONLY: { zh: '同事可用时，只有建这条规则的人能改规则里的步骤。', en: 'While colleagues can use this rule, only its creator can change the steps.' },
+  ROW_FILL_SHARED_CONNECTION: { zh: '要让同事用这条规则，每次读取都得用自己的连接。', en: 'To let colleagues use this rule, use your own connections for every read.' },
   STEP_OUTPUTS_DISABLED: { zh: '本部署没有开启步骤结果。请去掉步骤名和用到前面步骤的设置。', en: 'Step results are turned off on this deployment. Remove step names and everything that uses an earlier step.' },
   STEP_ON_ERROR_DISABLED: { zh: '本部署没有开启「失败后继续」，请先去掉这个设置。', en: 'Continuing after a failed step is turned off on this deployment. Remove that setting first.' },
   STEP_CONDITIONS_DISABLED: { zh: '本部署没有开启「按步骤结果判断」，请先去掉这类条件。', en: 'Conditions on a step\'s result are turned off on this deployment. Remove them first.' },
@@ -103,6 +106,25 @@ const ERROR_CLASS = /^[A-Z][A-Z0-9_]{0,63}$/
 const has = (record: object, key: unknown): key is string => typeof key === 'string' && Object.prototype.hasOwnProperty.call(record, key)
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const count = (value: unknown): number | null => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null)
+
+const WRITE_ERRORS: Record<string, readonly [string, string]> = {
+  ROW_WRITEBACK_CHANGED: ['这一行、规则或读到的数据已经变了，没有写入。请重新读取。', 'The row, the rule or the data changed, so nothing was written. Read again.'],
+  ROW_WRITEBACK_NOT_ONE_ROW: ['重新读取后不是正好一条，没有写入。请重新读取。', 'Reading again did not find exactly one row, so nothing was written. Read again.'],
+  ROW_WRITEBACK_NOT_CONFIGURED: ['规则已经改过，没有写入。请刷新页面。', 'The rule changed, so nothing was written. Refresh the page.'],
+  ROW_WRITEBACK_FORBIDDEN: ['你不能修改其中的字段，没有写入。', 'You may not edit one of these fields. Nothing was written.'],
+  ROW_WRITEBACK_REFUSED: ['有字段不接受读到的值，或者这一行已锁定，没有写入。', 'A field does not take this value, or the row is locked. Nothing was written.'],
+  ROW_WRITEBACK_DISABLED: ['本部署没有开启写回，没有写入。', 'Writing back is turned off on this deployment. Nothing was written.'],
+  RATE_LIMITED: ['操作太频繁，没有写入。请一分钟后重新预览。', 'Too many requests, so nothing was written. Preview again in a minute.'],
+}
+
+export function writeBackErrorText(code: string, isZh: boolean): string {
+  if (has(WRITE_ERRORS, code)) return WRITE_ERRORS[code][isZh ? 0 : 1]
+  return isZh ? '不确定有没有写入。请先看这一行，再决定是否重试。' : 'It is not known whether the row was written. Look at the row before you try again.'
+}
+
+export function writeBackFieldName(fields: ReadonlyArray<{ id: string; name: string }> | undefined, id: string): string {
+  return fields?.find((field) => field.id === id)?.name ?? id
+}
 
 function sentence(outcome: string, reason: unknown, errorClass: unknown, isZh: boolean): string {
   const lang = isZh ? 'zh' : 'en'

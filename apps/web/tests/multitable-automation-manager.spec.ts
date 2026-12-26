@@ -377,6 +377,27 @@ describe('MetaAutomationManager', () => {
     expect(text).not.toMatch(/schedule|call_connection|transform_records/)
   })
 
+  it('marks a disabled rule for colleagues only when the creator offered its write-back', async () => {
+    useLocale().setLocale('zh-CN')
+    const rowInput = { columns: { code: 'fld_2' }, writeBack: { fld_1: 'status' } }
+    const offered = { rowInput: { ...rowInput, forEditors: true } }
+    const { client } = mockClient([
+      fakeRule({ id: 'shared', enabled: false, actions: [
+        { type: 'notify', config: {} }, { type: 'call_connection', config: offered },
+      ] }),
+      fakeRule({ id: 'single', enabled: false, actionType: 'call_connection', actionConfig: offered }),
+      fakeRule({ id: 'private', enabled: false, actionType: 'call_connection', actionConfig: { rowInput } }),
+    ])
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const card = (id: string) => container.querySelector(`[data-automation-rule="${id}"]`)!.textContent
+    expect(card('shared')).toContain('已停用')
+    expect(card('shared')).toContain('同事可用')
+    expect(card('single')).toContain('同事可用')
+    expect(card('private')).not.toContain('同事可用')
+    app.unmount()
+  })
+
   it('describes a condition branch with its localized action name', async () => {
     useLocale().setLocale('zh-CN')
     const config = { branches: [{ key: 'few', conditions: { conjunction: 'AND', conditions: [] }, actions: [] }] }
@@ -1413,12 +1434,15 @@ describe('MetaAutomationManager', () => {
     })
 
     it.each([
-      ['zh-CN', '本部署没有开启定时读取。这条规则只能存为停用，并用预览来读取。'],
-      ['en', 'Scheduled reads are turned off on this deployment. This rule can only be saved switched off and previewed.'],
-    ] as const)('a rule with connection steps is refused in the reader\'s own language (%s), without the setting\'s name', async (locale, sentence) => {
+      ['zh-CN', 'CALL_CONNECTION_SCHEDULE_DISABLED', 403, '本部署没有开启定时读取。这条规则只能存为停用，并用预览来读取。'],
+      ['en', 'CALL_CONNECTION_SCHEDULE_DISABLED', 403, 'Scheduled reads are turned off on this deployment. This rule can only be saved switched off and previewed.'],
+      ['zh-CN', 'ROW_FILL_DISABLED', 403, '本部署没有开启「从外部填入」。请取消勾选后再保存。'],
+      ['zh-CN', 'ROW_FILL_CREATOR_ONLY', 403, '同事可用时，只有建这条规则的人能改规则里的步骤。'],
+      ['zh-CN', 'ROW_FILL_SHARED_CONNECTION', 400, '要让同事用这条规则，每次读取都得用自己的连接。'],
+    ] as const)('localizes a connection refusal in %s for %s', async (locale, code, status, sentence) => {
       useLocale().setLocale(locale)
       const { client } = mockClient([deletedTriggerRule({ triggerType: 'record.created' })], {
-        patchError: { status: 403, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: "scheduled reads are disabled (X_ENABLED is not 'true')" },
+        patchError: { status, code, message: 'SERVER-DETAIL' },
       })
       const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
       await flushPromises()

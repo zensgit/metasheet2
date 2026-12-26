@@ -688,6 +688,7 @@
         :manual-copy-available="manualRowsCreateAvailable"
         :bom-relations="inspectorBomRelations"
         :manual-parent="inspectorManualParent"
+        :row-fills="rowFills"
         :can-submit-approval="canSubmitApproval"
         :can-manage-automation="canOpenWorkflowDesigner"
         :field-permissions="inspectorFieldPermissions"
@@ -737,6 +738,7 @@
         @ai-preview="onAiPreviewField" @ai-run="onAiRunField"
         @run-button="onRunButton"
         @approval-submitted="onRecordApprovalSubmitted"
+        @records-changed="grid.reloadCurrentPage()"
         @comment-submit="onSubmitComment" @comment-resolve="onResolveComment" @comment-reply="onReplyToComment" @comment-edit="onEditComment" @comment-delete="onDeleteComment" @comment-cancel-reply="onCancelCommentReply" @comment-cancel-edit="onCancelCommentEdit" @update:comment-draft="commentDraft = $event" @comment-react="onReactToComment" @comment-unreact="onUnreactToComment"
       />
     </div>
@@ -971,6 +973,7 @@
       :client="workbench.client"
       :views="workbench.views.value"
       :can-open-ding-talk-group-settings="true"
+      @updated="refreshRowFills"
       @records-changed="grid.reloadCurrentPage()"
       @close="showAutomationManager = false"
       @open-dingtalk-groups="openApiTokenManager('dingtalk-groups')"
@@ -1184,6 +1187,7 @@ import {
   type BomRelationKind,
 } from '../utils/bom-relations'
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
+import { useRowFills } from '../composables/useRowFills'
 import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { useBatchRowsScope } from '../composables/useBatchRowsScope'
@@ -1467,6 +1471,7 @@ const gridExportClosedReason = computed(() => (
   gridExportClosed.value && !capabilitiesStale.value ? wb('notice.gridExportClosed', isZh.value) : null
 ))
 const featureFlags = useFeatureFlags()
+const { rowFills, refreshRowFills } = useRowFills(workbench.client, workbench.activeSheetId)
 // The workflow designer lives at a route gated by the global `workflow` product
 // feature (appRoutes.ts requiredFeature). On deployments without that feature the
 // router guard redirects to resolveHomePath() (often /attendance), which surfaces
