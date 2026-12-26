@@ -260,7 +260,7 @@ class Builder {
     const compared = rowOrg ?? siblings
     const violation = compared === null
       ? 'false'
-      : `${ref}.found AND NOT ${ref}.shared AND ${ref}.org IS NOT NULL AND ${compared} IS NOT NULL AND ${ref}.org <> ${compared}`
+      : `${ref}.found AND NOT ${ref}.shared AND ${ref}.org IS NOT NULL AND ${compared} IS NOT NULL AND ${ref}.org = ${compared}`
     const unresolved = rowOrg === null
       ? `${ref}.found AND NOT ${ref}.shared AND ${ref}.org IS NULL`
       : `${ref}.found AND NOT ${ref}.shared AND (${ref}.org IS NULL OR ${rowOrg} IS NULL)`
