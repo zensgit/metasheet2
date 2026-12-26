@@ -143,7 +143,7 @@ async function resolvesToOneBoundSource(
 ): Promise<boolean> {
   const rows = (await query(DINGTALK_LOGIN_SOURCE_SQL, [appKey, corp])).rows
   const row = rows.length === 1 ? rows[0] : undefined
-  if (!row || row.status !== 'active' || !row.corp_id || !row.org_id) return false
+  if (!row || !row.corp_id || !row.org_id) return false
   if (connectionId !== undefined && row.id !== connectionId) return false
   if (!isDingTalkCorpAllowed(String(row.corp_id))) return false
   const bound = await query(registry ? BOUND_SOURCE_SQL + OWNED_BY_ACTIVE_ORG : BOUND_SOURCE_SQL, [row.org_id, row.corp_id])
