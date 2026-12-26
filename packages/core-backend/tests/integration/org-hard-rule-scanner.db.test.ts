@@ -913,6 +913,31 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await run(A)).toEqual(NOTHING)
     })
 
+    it('reads the connection a branch step reads through, in the action list and in the single-action pair', async () => {
+      // A call-connection step as a branch rule stores it: a shared connection, its read config and the binding.
+      const step = async (org: string): Promise<unknown> => ({ type: 'call_connection', config: {
+        operation: { kind: 'read_source_config', configId: await object('integration_read_source_configs', org), workspaceId: null },
+        connection: { systemId: await object('integration_external_systems', org), grantId: await object('integration_connection_shares', org) },
+        binding: { tenantId: org, principalId: await seeder.person([org]) },
+      } })
+      const branched = async (org: string): Promise<unknown> => ({
+        branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [] }, actions: [await step(org)] }],
+        defaultBranch: { key: 'd', actions: [await step(org)] },
+      })
+      const forms: Array<[string, string, (org: string) => Promise<unknown>]> = [
+        ['json:automation_rules.actions', 'actions', async org => [{ type: 'condition_branch', config: await branched(org) }]],
+        ['json:automation_rules.action_config', 'action_config', branched],
+      ]
+      for (const [id, column, stored] of forms) {
+        const run = (org: string) => planted(checkOf(id), async () => {
+          await seeder.row('automation_rules', A, { [column]: JSON.stringify(await stored(org)) })
+        })
+        // Config, system, grant and person of each of the two branches, and the one organization both bindings name.
+        expect(await run(B), id).toEqual({ ...NOTHING, violations: 9 })
+        expect(await run(A), id).toEqual(NOTHING)
+      }
+    })
+
     it('reads the assignees of a role node as roles, not as people', async () => {
       const found = await planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
         await seeder.row('approval_published_definitions', A, {

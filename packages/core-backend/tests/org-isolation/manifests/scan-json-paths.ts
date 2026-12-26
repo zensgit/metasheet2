@@ -66,6 +66,27 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
   [`${root}.rowInput.columns.*`, 'field'], [`${root}.rowInput.writeBack.keyvalue().key`, 'field'],
 ]
 
+/** Everything one action's config can name, wherever that config sits. */
+const stepConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
+  ...automationConfig(root),
+  [`${root}.resultWriteback.targetBaseId`, 'base'], [`${root}.resultWriteback.targetSheetId`, 'sheet'],
+  [`${root}.resultWriteback.targetRecordId`, 'record'], [`${root}.publicFormViewId`, 'view'], [`${root}.internalViewId`, 'view'],
+]
+
+/**
+ * A rule's action config, in the list or in the single-action pair. `condition_branch` and `parallel_branch` hold
+ * actions in `branches[]`, `condition_branch` also in `defaultBranch`; a branch cannot hold another branch. A branch
+ * action is read by the same paths as a top-level one, and `**` stays for the keys no path names: an `any` value is not
+ * looked up among read source configs, grants or organizations, so it does not stand in for a typed path.
+ */
+const ruleActionConfig = (config: string): ReadonlyArray<readonly [string, JsonKind]> => [
+  ...stepConfig(config),
+  ...[`${config}.branches[*]`, `${config}.defaultBranch`].flatMap((branch): ReadonlyArray<readonly [string, JsonKind]> => [
+    ...stepConfig(`${branch}.actions[*].config`), [`${branch}.actions[*].config.**`, 'any'],
+  ]),
+  [`${config}.branches[*].conditions.**`, 'any'],
+]
+
 const triggerEvent: ReadonlyArray<readonly [string, JsonKind]> = [
   ['$.sheetId', 'sheet'], ['$.recordId', 'record'], ['$.actorId', 'actor'], ['$.data.**', 'anyHistory'],
   ['$.approval.instanceId', 'instance'], ['$.approval.templateId', 'template'], ['$.task.assigneeUserId', 'actor'],
@@ -151,18 +172,13 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate'], ['$.impact.scopeCleanup[*].id', 'any'],
   ] },
   'automation_rules.action_config': {
-    paths: automationConfig('$'),
+    paths: ruleActionConfig('$'),
     skip: { '$.operation.workspaceId': workspaceHandle, '$.recordLinkFieldId': formField },
   },
-  'automation_rules.actions': { paths: [
-    ...automationConfig('$[*].config'),
-    ['$[*].config.resultWriteback.targetBaseId', 'base'], ['$[*].config.resultWriteback.targetSheetId', 'sheet'],
-    ['$[*].config.resultWriteback.targetRecordId', 'record'], ['$[*].config.publicFormViewId', 'view'],
-    ['$[*].config.internalViewId', 'view'], ['$[*].config.branches[*].actions[*].config.**', 'any'],
-    // Inside a branch: a grant is not among the objects an `any` value is looked up in, and a key is no value.
-    ['$[*].config.branches[*].actions[*].config.connection.grantId', 'connectionShare'],
-    ['$[*].config.branches[*].actions[*].config.rowInput.writeBack.keyvalue().key', 'field'],
-  ], skip: { '$[*].config.operation.workspaceId': workspaceHandle, '$[*].config.recordLinkFieldId': formField } },
+  'automation_rules.actions': {
+    paths: ruleActionConfig('$[*].config'),
+    skip: { '$[*].config.operation.workspaceId': workspaceHandle, '$[*].config.recordLinkFieldId': formField },
+  },
   'automation_rules.conditions': { paths: [['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'automation_rules.trigger_config': { paths: [
     ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
