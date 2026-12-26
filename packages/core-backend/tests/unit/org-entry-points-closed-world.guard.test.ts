@@ -123,6 +123,7 @@ const NO_TICKET: Readonly<Record<string, readonly [status: number, reason: strin
  * as one that needs none, so the claim is spelled out here and not left to the answer.
  */
 const NO_CREDENTIAL: readonly string[] = [
+  'GET /api/__s2a_probe_none',
   'GET /api/auth/dev-token', 'GET /api/auth/dingtalk/launch', 'POST /api/auth/login', 'POST /api/auth/register',
   'GET /api/permissions/health', 'GET /api/plm-embed/config', 'GET /api/cache-test/metrics', 'POST /api/cache-test/simulate',
   'POST /api/cache-test/warm', 'GET /api/health', 'GET /api/plugins', 'GET /api/v2/hello', 'GET /api/v2/rpc-test',
