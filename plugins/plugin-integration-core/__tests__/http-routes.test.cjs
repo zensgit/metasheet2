@@ -5591,11 +5591,11 @@ async function testTableActionMvpPersistRoute() {
     archiveLogs.push({ level, message, fields })
     if (loggerUnavailable) throw new Error('log sink unavailable')
   }
-  function assertArchiveLog(res, outcome, code = res.body.error?.code ?? null) {
+  function assertArchiveLog(res, outcome) {
     assert.deepEqual(archiveLogs.splice(0), [{
       level: outcome === 'fail' ? 'warn' : 'info',
       message: '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
-      fields: { outcome, status: res.statusCode, code },
+      fields: { outcome, status: res.statusCode, code: res.body.error?.code ?? null },
     }])
   }
   const { calls, services } = createMockServices({
@@ -5908,11 +5908,64 @@ async function testTableActionMvpPersistRoute() {
     body: { parameters: { projectNo: 'P-001' } },
   })
   assert.equal(res.statusCode, 409)
-  assert.equal(res.body.error.code, 'PERSIST_PRIVATE_SOURCE_FAILURE')
-  assertArchiveLog(res, 'fail', 'UNLISTED')
+  assert.equal(res.body.error.code, 'UNLISTED')
+  assertArchiveLog(res, 'fail')
+  for (const forbidden of [privateSourceFailure, sourceLoadError.code, sourceLoadError.details.material]) {
+    assert.equal(deepStringIncludes(res.body, forbidden), false)
+  }
+
+  // A recognized code on an arbitrary host error does not make its text or details safe.
+  sourceLoadError.code = 'PERSIST_IDEMPOTENCY_CONFLICT'
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409)
+  assert.equal(res.body.error.code, 'PERSIST_IDEMPOTENCY_CONFLICT')
+  assertArchiveLog(res, 'fail')
+  assert.equal(deepStringIncludes(res.body, privateSourceFailure), false)
+  assert.equal(deepStringIncludes(res.body, sourceLoadError.details.material), false)
   } finally {
     if (previousGate === undefined) delete process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
     else process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED = previousGate
+  }
+}
+
+async function testDirectMvpSyncPersistDiagnostics() {
+  const path = '/api/integration/stock-preparation/mvp/sync/persist'
+  const store = createInMemoryMvpPersistStore()
+  const logs = []
+  const { routes } = mountRoutes(createMockServices().services, {
+    recordsApi: store.recordsApi,
+    provisioningApi: store.provisioningApi,
+    logger: {
+      logWithoutRequestContext(level, message, fields) { logs.push({ level, message, fields }) },
+      warn() { logs.push('unexpected generic warning') },
+    },
+  })
+  const input = {
+    projectId: 'synthetic_project', syncRunId: 'synthetic_run', snapshotBatchId: 'synthetic_batch',
+    sourceProjectNo: 'SYN-01',
+    expansionResult: [{ componentSourceId: 'SYN', componentCode: 'SYN-02', path: '/root/SYN-02', rawQuantity: 1 }],
+  }
+  for (const [user, body, status, outcome, code] of [
+    [ADMIN_USER, input, 201, 'ok', null],
+    [ADMIN_USER, input, 200, 'ok', null],
+    [READ_USER, input, 403, 'skip', 'FORBIDDEN'],
+    [ADMIN_USER, {}, 422, 'fail', 'SYNC_RUN_PLAN_CONFIG_INVALID'],
+    [ADMIN_USER, { SYN_PRIVATE_FIELD: true }, 400, 'fail', 'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID'],
+    [ADMIN_USER, { ...input, syncRunId: 'another_run' }, 409, 'fail', 'PERSIST_IDEMPOTENCY_CONFLICT'],
+  ]) {
+    const res = await invoke(routes, 'POST', path, { user, body })
+    assert.equal(res.statusCode, status)
+    assert.equal(res.body.error?.code ?? null, code)
+    assert.equal(deepStringIncludes(res.body, 'SYN_PRIVATE_FIELD'), false)
+    assert.deepEqual(logs.splice(0), [{
+      level: outcome === 'fail' ? 'warn' : 'info',
+      message: `[plugin-integration-core] archive completed: POST ${path}`,
+      fields: { outcome, status, code },
+    }])
   }
 }
 
@@ -10393,6 +10446,7 @@ async function main() {
   await testFieldOptionsSyncDisableMissing()
   await testTableActionRoutes()
   await testTableActionMvpPersistRoute()
+  await testDirectMvpSyncPersistDiagnostics()
   await testLargeBomBackgroundExpansionJobRoutes()
   await testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun()
   await testLargeBomBackgroundExpansionJobsSurviveDurableRouteRemount()

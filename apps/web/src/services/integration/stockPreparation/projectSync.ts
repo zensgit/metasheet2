@@ -1589,6 +1589,16 @@ function isMalformed(error: unknown): boolean {
 /** The flag-off answer from mvp-persist. A correct deployment state, not a fault. */
 export const BATCH_ARCHIVE_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED'
 
+// These three exact names also appear in the archive log. Keep the other steps' code filter unchanged.
+const ARCHIVE_SOURCE_NOT_FOUND_CODE = 'ExternalSystemNotFoundError'
+
+function clampArchiveErrorCode(value: unknown): string | null {
+  if (value === ARCHIVE_SOURCE_NOT_FOUND_CODE || value === 'ExternalSystemValidationError' || value === 'ExternalSystemConflictError') {
+    return value
+  }
+  return clampErrorCode(value)
+}
+
 /**
  * #6475 — THE ARCHIVE'S OWN REFUSALS, BY SERVER CODE. Before this every one of them rendered as the
  * same 「存档没成功,再同步一次通常就补上了」, which is false for most of them: re-syncing builds no
@@ -1664,8 +1674,7 @@ export const BATCH_ARCHIVE_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_P
  *       BATCH_ARCHIVE_SERVICE_UNAVAILABLE. Review round 1: a CODE-LESS 502 or 504 (a gateway in front
  *       of the server) lands there too. A 504 may still have kept the batch server-side, which is why
  *       that copy says "not confirmed" and that the next sync reports an already-kept batch as such.
- *   404 with NO usable code                   in practice `ExternalSystemNotFoundError`, whose class
- *       name is the wire code and so fails `clampErrorCode`. The archive does not carry the page's
+ *   404 with ExternalSystemNotFoundError or no usable code. The archive does not carry the page's
  *       workspace hint (http-routes.cjs `tableActionMvpPersist` → `loadTableActionSourceAdapter`): it
  *       uses the action's own workspace, or the binding's single matched workspace when exactly one
  *       binding applies, and otherwise the tenant-wide row only (external-systems.cjs
@@ -1700,7 +1709,7 @@ export const STOCK_PREP_ARCHIVE_REFUSAL_OUTCOMES: Readonly<Record<string, {
 /**
  * Step ④'s outcome for a refused archive call. Same precedence the run always had — the flag-off code
  * first, then 401/403 — and only then the per-code table above; then (9b) a 503 the table did not
- * name, then a 404 that carried no usable code; anything else is the generic FAIL.
+ * name, then a source-system or code-less 404; anything else is the generic FAIL.
  * Own-property lookup only, so a code that happens to name an Object.prototype key falls through.
  */
 export function classifyArchiveFailure(
@@ -1718,7 +1727,9 @@ export function classifyArchiveFailure(
   if (status === 503 || (!code && (status === 502 || status === 504))) {
     return { status: 'fail', reason: 'BATCH_ARCHIVE_SERVICE_UNAVAILABLE' }
   }
-  if (status === 404 && !code) return { status: 'fail', reason: 'BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND' }
+  if (status === 404 && (!code || code === ARCHIVE_SOURCE_NOT_FOUND_CODE)) {
+    return { status: 'fail', reason: 'BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND' }
+  }
   return { status: 'fail', reason: 'BATCH_ARCHIVE_FAILED' }
 }
 
@@ -2270,7 +2281,7 @@ export async function runStockPreparationSettlementCheck(
  * proxy answering 200 with an HTML sign-in page would otherwise let this module report an import
  * that never happened, and reporting rows that are not there is worse than reporting a failure.
  */
-async function readEnvelope<T>(response: Response | undefined, route: string): Promise<T> {
+async function readEnvelope<T>(response: Response | undefined, route: string, readCode = clampErrorCode): Promise<T> {
   let payload: unknown = null
   try {
     payload = await response?.json()
@@ -2289,7 +2300,7 @@ async function readEnvelope<T>(response: Response | undefined, route: string): P
       ? details as { target?: unknown; reason?: unknown; partial?: unknown; holdCount?: unknown; pendingReviews?: unknown }
       : {}
     throw new StockPreparationProjectSyncCallError(status, route, {
-      code: clampErrorCode(envelope?.error?.code),
+      code: readCode(envelope?.error?.code),
       unreadable: envelope === null,
       // Clamped to lower_snake tokens inside the constructor; anything else is dropped.
       detailTarget: typeof detailRecord.target === 'string' ? detailRecord.target : null,
@@ -2569,7 +2580,7 @@ export function createStockPreparationProjectSyncApi(
         headers: json,
         body: JSON.stringify(body),
       })
-      return readEnvelope<StockPreparationProjectSyncArchiveResult>(response, route)
+      return readEnvelope<StockPreparationProjectSyncArchiveResult>(response, route, clampArchiveErrorCode)
     },
   }
 }
