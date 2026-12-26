@@ -84,7 +84,7 @@
       :saving-connection-draft="savingConnectionDraft"
       :can-save-connection-draft="canSaveConnectionDraft"
       :save-connection-draft="saveConnectionDraft"
-      :reset-connection-draft="resetConnectionDraft"
+      :reset-connection-draft="clearConnectionDraft"
       :scope="scope"
       v-model:inventory-expanded="inventoryExpanded"
       v-model:show-advanced-connectors="showAdvancedConnectors"
@@ -464,6 +464,7 @@ import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
 import { integrationErrorCodeDisplayLabel, integrationErrorCodeHint, integrationErrorCodeMessageOr } from '../services/integration/errorCodeLabels'
 import { isK3ExternalWriteTargetKind } from '../services/integration/writeFence'
+import { CONNECTOR_NAME_CONFLICT_CODE, CONNECTOR_NAME_CONFLICT_COPY } from '../services/integration/connectorWizard'
 import { buildXlsxBuffer } from '../multitable/import/xlsx-mapping'
 import { getDataSourceSchema, listDataSources } from '../data-sources/api'
 import { resolveWorkbenchLandingGroupId, WORKBENCH_SECTION_GROUP_IDS } from './integrationWorkbenchLanding'
@@ -2282,7 +2283,15 @@ function isK3WiseSystem(system: WorkbenchExternalSystem): boolean {
 
 function showConnectionGuide(): void {
   inventoryExpanded.value = true
-  setStatus('已打开连接草稿区：优先使用 K3 WISE 预设；PLM/HTTP/SQL 连接向导会在后续版本补齐。', 'idle')
+  if (refuseWhileSavingDraft()) return
+  // An id means the form edits a saved connection, and the next save would overwrite it.
+  // Without an id it is a draft that exists nowhere else, so it stays.
+  const hadSavedConnection = Boolean(connectionDraft.id)
+  if (hadSavedConnection) resetConnectionDraft()
+  const opened = hadSavedConnection
+    ? '已打开空白表单。之前保存的连接不受影响；如果刚才改过但没保存，那些修改没有保留。'
+    : '已打开连接草稿区，还没保存的内容会保留；要重新填写，请点「清空草稿」。'
+  setStatus(`${opened}连接 K3 WISE 请优先使用预设；SQL 数据库和 HTTP 接口也可以到「数据工厂」点「新增连接」，按向导填写。`, 'idle')
 }
 
 function showSqlSetup(): void {
@@ -2317,6 +2326,17 @@ function stringifyConnectionDraftJson(value: unknown): string {
   return JSON.stringify(value && typeof value === 'object' ? value : {}, null, 2)
 }
 
+/** The answer of a running save puts the saved id into the form: other settings put there meanwhile would replace that connection. */
+function refuseWhileSavingDraft(): boolean {
+  if (!savingConnectionDraft.value) return false
+  setStatus('正在保存表单里的连接，保存完成后请再点一次。', 'idle')
+  return true
+}
+
+function clearConnectionDraft(): void {
+  if (!refuseWhileSavingDraft()) resetConnectionDraft()
+}
+
 function resetConnectionDraft(): void {
   connectionDraft.id = ''
   connectionDraft.name = ''
@@ -2343,7 +2363,7 @@ function resetConnectionDraft(): void {
 // 作用域落库，对回退来的行是真的写得进去的（见 externalSystemScopeTestWriteNote）。所以那条路径保持可用，
 // 只在测完之后如实说明写到了哪一行——拿「只读」这种说法盖过去，才会让置灰的量和实际写不动的量对不上。
 function connectionScopeWriteBlock(system: WorkbenchExternalSystem): string {
-  return externalSystemScopeWriteBlock(system, currentScope())
+  return externalSystemScopeWriteBlock(system, currentScope(), locale.value)
 }
 
 function refuseScopeBlockedConnectionWrite(system: WorkbenchExternalSystem, action: string): boolean {
@@ -2382,7 +2402,7 @@ const EXTERNAL_SYSTEM_SCOPE_MISMATCH_CODE = 'EXTERNAL_SYSTEM_SCOPE_MISMATCH'
 
 function scopeMismatchWriteBlockFromError(error: unknown): string {
   if (integrationApiErrorCode(error) !== EXTERNAL_SYSTEM_SCOPE_MISMATCH_CODE) return ''
-  return externalSystemScopeWriteBlock({ workspaceId: null }, currentScope())
+  return externalSystemScopeWriteBlock({ workspaceId: null }, currentScope(), locale.value)
 }
 
 // 写动作 catch 的统一出口：认得的 code 给中文人话，其它一律照旧直出 message（不改既有行为）。
@@ -2392,6 +2412,7 @@ function connectionWriteErrorText(error: unknown, action: string): string {
   if (integrationApiErrorCode(error) === 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED') {
     return `无法${action}：地址换到了另一个站点，原来的认证信息不会跟过去。这个表单不能填写认证信息，请改回原来的地址，或为新地址新建一条连接。`
   }
+  if (integrationApiErrorCode(error) === CONNECTOR_NAME_CONFLICT_CODE) return `无法${action}：${CONNECTOR_NAME_CONFLICT_COPY.zh}`
   return error instanceof Error ? error.message : String(error)
 }
 
@@ -2405,7 +2426,7 @@ function refuseScopeBlockedEnsureWrite(systemId: string, action: string): boolea
 }
 
 function editConnection(system: WorkbenchExternalSystem): void {
-  if (refuseScopeBlockedConnectionWrite(system, '编辑')) return
+  if (refuseWhileSavingDraft() || refuseScopeBlockedConnectionWrite(system, '编辑')) return
   connectionDraft.id = system.id
   connectionDraft.name = system.name
   connectionDraft.kind = system.kind
@@ -2423,6 +2444,7 @@ function editConnection(system: WorkbenchExternalSystem): void {
 }
 
 function copyConnection(system: WorkbenchExternalSystem): void {
+  if (refuseWhileSavingDraft()) return
   connectionDraft.id = ''
   connectionDraft.name = `${system.name} copy`
   connectionDraft.kind = system.kind
@@ -2546,7 +2568,8 @@ async function saveConnectionDraft(): Promise<void> {
   try {
     const system = await upsertWorkbenchExternalSystem({
       ...currentScope(),
-      ...(connectionDraft.id ? { id: connectionDraft.id } : {}),
+      // Without `createOnly` the server would change the saved connection that has the same name.
+      ...(connectionDraft.id ? { id: connectionDraft.id } : { createOnly: true }),
       name: connectionDraft.name.trim(),
       kind: connectionDraft.kind,
       role: connectionDraft.role,

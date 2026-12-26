@@ -282,6 +282,33 @@ export async function isSheetOwnedByProject(
   return (result.rows as unknown[]).length > 0
 }
 
+/**
+ * When did the rows of these sheets last change (written, or moved to the recycle bin)? For a reader that keeps
+ * numbers about a sheet and must know whether they are old. Two index probes per sheet, however many rows it has
+ * (`idx_meta_records_sheet_updated`, `idx_meta_records_trash_sheet_deleted`). Only sheets registered to
+ * `projectId` are answered; `changedAt` is null for a sheet that never had a row.
+ * A row RESTORED from the recycle bin keeps its old `updated_at`, so a restore is not seen here.
+ */
+export async function readSheetChangeTimes(
+  query: MultitableScopeQueryFn,
+  input: { projectId: string; sheetIds: string[] },
+): Promise<Array<{ sheetId: string; changedAt: string | null }>> {
+  if (input.sheetIds.length === 0) return []
+  const result = await query(
+    `SELECT r.sheet_id, GREATEST(
+       (SELECT max(m.updated_at) FROM meta_records m WHERE m.sheet_id = r.sheet_id),
+       (SELECT max(t.deleted_at) FROM meta_records_trash t WHERE t.sheet_id = r.sheet_id)
+     ) AS changed_at
+     FROM plugin_multitable_object_registry r
+     WHERE r.project_id = $1 AND r.sheet_id = ANY($2::text[])`,
+    [input.projectId, input.sheetIds],
+  )
+  return (result.rows as Array<{ sheet_id: string; changed_at: Date | string | null }>).map((row) => ({
+    sheetId: row.sheet_id,
+    changedAt: row.changed_at === null ? null : new Date(row.changed_at).toISOString(),
+  }))
+}
+
 export async function assertPluginOwnsSheet(
   query: MultitableScopeQueryFn,
   input: AssertPluginSheetScopeInput,
@@ -1138,6 +1165,16 @@ export function createPluginScopedMultitableApi(
         await assertSheetScopeOnce(sheetId)
         return multitable.records.queryRecords({ ...copyInputValuesExcept(input, ['sheetId']), sheetId } as typeof input)
       },
+      // The namespace check is on the project; the host's query answers only for sheets registered to that project.
+      ...(typeof multitable.records?.readSheetChangeTimes === 'function'
+        ? {
+            readSheetChangeTimes: async (input: { projectId: string; sheetIds: string[] }) => {
+              const projectId = input.projectId
+              assertProjectIdAllowedForPlugin(pluginName, projectId)
+              return multitable.records.readSheetChangeTimes!({ projectId, sheetIds: input.sheetIds })
+            },
+          }
+        : {}),
       // S3 fix round 2 (F3): the three generic WRITES read `sheetId` ONCE, assert scope on it, refuse the
       // stock-preparation overview on it, and forward exactly that value (a getter cannot show the checks one
       // sheet and the host another).

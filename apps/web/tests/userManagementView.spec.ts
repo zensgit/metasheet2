@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, nextTick, ref, type App, type Ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import AcceptInviteView from '../src/views/AcceptInviteView.vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
 import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
@@ -990,6 +992,51 @@ function createApiImplementation(
     throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
   }
 }
+
+describe('AcceptInviteView', () => {
+  it('replaces the form with the sign-in link only when the password was set', async () => {
+    const loginUrl = '/login?redirect=%2Fattendance'
+    const error = 'Invite accepted but automatic login failed'
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        success: true,
+        data: { user: { email: 'invitee@example.test' }, onboarding: { loginUrl, checklist: [] } },
+      }))
+      .mockResolvedValueOnce(Response.json({ success: false, error: 'Internal server error' }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ success: false, error, code: 'INVITE_ACCEPTED_LOGIN_REQUIRED' }, { status: 500 }))
+    vi.stubGlobal('fetch', fetch)
+    onTestFinished(() => vi.unstubAllGlobals())
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/accept-invite', component: AcceptInviteView }],
+    })
+    await router.push('/accept-invite?token=invite-token')
+    const page = document.createElement('div')
+    const app = createApp(AcceptInviteView).use(router)
+    app.mount(page)
+    onTestFinished(() => app.unmount())
+    await flushUi()
+
+    for (const field of page.querySelectorAll<HTMLInputElement>('input[type="password"]')) {
+      field.value = 'WelcomePass9A'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const submit = () => page.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    submit()
+    await flushUi()
+    expect(page.textContent, 'it may have failed after the password was stored').toContain('请先用新密码登录试试')
+    expect(page.textContent).not.toContain('Internal server error')
+    submit()
+    await flushUi()
+
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/api/auth/invite/accept'), expect.objectContaining({ method: 'POST' }))
+    expect(page.textContent).toContain('密码已设置')
+    expect(page.textContent).toContain('新密码登录')
+    expect(page.textContent).not.toContain(error)
+    expect(page.querySelector('form')).toBeNull()
+    expect(page.querySelector('a')?.getAttribute('href')).toBe(loginUrl)
+  })
+})
 
 describe('UserManagementView', () => {
   let app: App<Element> | null = null
@@ -2234,7 +2281,7 @@ describe('UserManagementView', () => {
       expect(callLog).toContain('/api/auth/session-orgs')
       const select = orgSelect()
       expect(Array.from(select.options).map((option) => option.value)).toEqual(['', 'org-alpha'])
-      expect(select.options[0].textContent?.trim()).toBe('不指定组织（不写入组织归属）')
+      expect(select.options[0].textContent?.trim()).toBe('不单独指定组织')
       expect(select.value).toBe('')
       expect(container!.querySelector('[data-create-user-org-clear]')).toBeNull()
 
@@ -2786,7 +2833,7 @@ describe('UserManagementView', () => {
       await flushUi(20)
 
       const options = () => Array.from(orgSelect().options, option => [option.value, option.text.trim()])
-      const blank = ['', '不指定组织（不写入组织归属）']
+      const blank = ['', '不单独指定组织']
       expect(orgSelect().value).toBe('')
       expect(options()).toEqual([blank, ['org-alpha', 'Synthetic North'], ['org-beta', 'Synthetic South']])
       await setSelectValue(orgSelect(), 'org-beta')
@@ -6572,6 +6619,46 @@ describe('UserManagementView authorization handlers', () => {
     const created = postCalls().find((call) => call.url === '/api/admin/users')
     expect(created?.body.admissionNamespaces).toEqual(['stock-prep'])
     expect(created?.body.roleId).toBe('missing-role')
+  })
+
+  it('says that a stock preparation account needs an organisation, before it is created without one', async () => {
+    const preset = (id: string, roleId: string) => ({
+      id, name: id, description: '', productMode: 'platform', role: 'user', roleId, permissions: [],
+      admissionNamespaces: [], homePath: '/', welcomeTitle: '', checklist: [],
+    })
+    install({ presets: [preset('预设甲', 'stock-prep_puller'), preset('预设乙', 'approvals_operator')] })
+    const answer = apiFetchMock.getMockImplementation()!
+    for (const orgs of [['org-alpha'], [], null]) {
+      apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/attendance/groups')) {
+          return createJsonResponse({ ok: true, data: { items: [{ id: '11111111-1111-4111-8111-111111111111', name: '总装一组', code: 'A', orgId: 'org-alpha' }, { id: '22222222-2222-4222-8222-222222222222', name: '总装二组', code: 'B' }] } })
+        }
+        if (url !== '/api/auth/session-orgs') return answer(url, init)
+        return orgs ? createJsonResponse({ success: true, data: { orgs, currentOrgId: null } }) : createJsonResponse({}, 503)
+      })
+      const root = await mount()
+      const choose = async (option: string, value = option) => {
+        const select = Array.from(root.querySelectorAll('select')).find((entry) => entry.innerHTML.includes(option))!
+        select.value = value
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+        await flushUi()
+        return root.querySelector('[data-create-user-org-hint]')?.textContent?.includes('打不开任何备料项目')
+      }
+      const hint = () => root.querySelector('[data-create-user-org-hint]')?.textContent ?? ''
+      expect(await choose('预设乙'), `${orgs}`).toBe(false)
+      expect(await choose('预设甲'), `${orgs}`).toBe(true)
+      if (orgs?.length) {
+        expect(hint()).toContain('不写入组织归属')
+        expect(await choose('总装一组', '11111111-1111-4111-8111-111111111111'), 'the group brings its organisation').toBe(false)
+        expect(hint(), 'so it does write one').not.toContain('不写入组织归属')
+        expect(hint()).toContain('按考勤组或默认班次所属的组织')
+        expect(await choose('总装二组', '22222222-2222-4222-8222-222222222222'), 'also when the list does not say which organisation').toBe(false)
+        expect(await choose('总装一组', '')).toBe(true)
+        expect(await choose('org-alpha')).toBe(false)
+      }
+      app?.unmount()
+      container?.remove()
+    }
   })
 
   function attendanceEmployeePreset(admissionNamespaces: string[], permissions = ['attendance:read', 'attendance:write']) {

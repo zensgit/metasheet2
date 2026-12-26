@@ -90,7 +90,6 @@ import {
 } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import { buildOperatorHomeCards } from '../src/services/integration/stockPreparation/operatorHomeCards'
 import type { StockPreparationOperatorDirectory, StockPreparationOperatorProject } from '../src/services/integration/stockPreparation/confirmationQueue'
-import { buildStockPrepProjectQueryRows, filterStockPrepProjectQueryRows } from '../src/services/integration/stockPreparation/projectQuery'
 
 const nodeRequire = createRequire(import.meta.url)
 const PLUGIN_LIB = '../../../plugins/plugin-integration-core/lib/'
@@ -398,6 +397,16 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
     expect(lease.zhNext).toContain('能应用的试算')
     expect(lease.enNext).toContain('can be applied')
     expect(stockPrepErrorPlain('STOCK_PREP_EXPORT_BLOCKED', 'not_a_reason')).toBe(STOCK_PREP_ERROR_PLAIN.STOCK_PREP_EXPORT_BLOCKED)
+    // A background write that broke off: every page that exports explains it with this sentence.
+    const unfinished = stockPrepExportRefreshGatePlain('STOCK_PREP_EXPORT_BLOCKED', 'write_unfinished')
+    expect(unfinished?.zh).toContain('表里可能只有一部分数据')
+    expect(unfinished?.zhNext).toContain('再拉取一次,会接着写完')
+    const handoff = stockPrepErrorPlain('STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE', 'write_unfinished')
+    expect(handoff.zh).toContain('上次拉取没有写完')
+    expect(handoff.zh).toContain('没有交接')
+    expect(handoff.zhNext).toContain('拉取人员再拉取一次')
+    expect(handoff.en).toContain('nothing was handed over')
+    expect(handoff.enNext).toContain('pull once more')
     // F-19: STATE_MOVED during a preview reads "preview again", with the cause.
     const moved = stockPrepErrorPlain('STOCK_PREP_PULL_STATE_MOVED', 'execution_finished_during_preview')
     expect(moved.zh).toContain('写入刚好结束')
@@ -499,6 +508,7 @@ describe('RS-WORDS — every hold-page token has words (the cross-side tripwire)
     const plannerReasons = scannedLiterals('stock-preparation-conflict-planner.cjs', 'planOnce', [/noteContentChange\([^)]*\{ reason: '([a-z_]+)' \}\)/g])
     const contentReasons = [...new Set([pairing.REVIEWED_CONTENT_MOVED_REASON, ...plannerReasons])].sort()
     expect(contentReasons).toEqual(expect.arrayContaining(['component_identity_conflict', 'plm_system_refresh', 'reviewed_content_moved']))
+    expect(STOCK_PREP_REFRESH_CONTENT_REASON_PLAIN.component_identity_conflict.zh).toContain('同一零件在 PLM 里的编码、名称、材质或版本有了变化')
     expectWords('content reason', STOCK_PREP_REFRESH_CONTENT_REASON_PLAIN, contentReasons, 3)
     const roles = scannedLiterals('stock-preparation-refresh-decisions.cjs', 'observationsOfDemand', [/role: '([a-z_]+)'/g])
     expectWords('observation role', STOCK_PREP_REFRESH_OBSERVATION_ROLE_PLAIN, roles, 2)
@@ -1027,7 +1037,7 @@ describe('OH — 今天要处理 keeps 刷新未完成', () => {
     }
   })
 
-  it('OH-DIR-QUERY (8c): 项目查询 inherits it — the 「可以导出」 chip never lists a row the server says is blocked', () => {
+  it('OH-DIR-QUERY (8c): 项目列表 and old 项目查询 links — 「可以导出」 never covers a row the server says is blocked', () => {
     const directory = {
       tenantId: 'tenant-syn', directoryReady: true, ledgerReady: true,
       projects: [
@@ -1035,8 +1045,7 @@ describe('OH — 今天要处理 keeps 刷新未完成', () => {
         registryRow({ projectNo: 'SYN-Q-REVIEW', refreshBlocked: 'change_pending_review', openRefreshHoldCount: 0, pendingReviewCount: 1 }),
       ],
     } as unknown as StockPreparationOperatorDirectory
-    const rows = buildStockPrepProjectQueryRows(directory, [])
-    const ready = filterStockPrepProjectQueryRows(rows, { status: 'ready', source: 'all', search: '' } as never).map((row) => row.projectNo)
+    const ready = buildOperatorHomeCards(directory.projects, []).filter((card) => card.posture.key === 'ready').map((card) => card.projectNo)
     expect(ready).toEqual(['SYN-Q-READY'])
   })
 })

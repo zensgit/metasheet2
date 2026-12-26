@@ -5,6 +5,7 @@ import { assessSecurityActionPrivilege, PrivilegeInputsUnavailableError } from '
 import { evaluateUserAuthenticationGate } from './user-activation'
 import { decryptStoredSecretValue } from '../security/encrypted-secrets'
 import { poolManager } from '../integration/db/connection-pool'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import {
   discoverPrivilegeRolePlan,
@@ -142,6 +143,7 @@ const GRANT_JOIN = `SELECT
      WHERE user_id = grant_row.local_user_id
        AND org_id = grant_row.org_id
        AND is_active = true
+       AND ${membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id')}
   ) membership ON true`
 
 export type VerifiedSessionClass = 'strict' | 'standard' | 'conflict' | 'none'

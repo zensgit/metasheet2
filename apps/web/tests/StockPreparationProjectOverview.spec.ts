@@ -19,7 +19,7 @@ import { createRequire } from 'node:module'
 //   PO-BOARD   项目备料页's sheet-state line: the three project-level fields, read LAZILY (never on absent,
 //              never with the switch off), 保存 sends ONLY what changed, 已保存, the archived read-only
 //              line, and the 409 ARCHIVED / 422 INVALID (names the field, never the value) / DISABLED lines.
-//   PO-QUERY   项目查询: the 「已归档」 tag, the independent 「含已归档」 toggle (default on, NOT a status key).
+//   PO-QUERY   an old 项目查询 link on 项目列表: archived projects open, tagged, and found by search and source.
 //   PO-ALIGN   the three new manifest controls render for EXACTLY the actors the SERVER grants (the plugin
 //              module, imported live), on the surface they live on; the client rows are byte-equal to the
 //              plugin's (F-01 for these rows).
@@ -69,7 +69,6 @@ vi.mock('vue-router', () => ({
 
 import StockPreparationOperatorHome from '../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue'
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
-import StockPreparationProjectQueryView from '../src/components/integration/stockPreparation/StockPreparationProjectQueryView.vue'
 import {
   STOCK_PREP_PROJECT_TARGET_ERROR_CODES,
   StockPreparationProjectTargetCallError,
@@ -92,12 +91,7 @@ import {
 } from '../src/services/integration/stockPreparation/projectTarget'
 import { stockPrepPosture, type StockPrepPostureInput } from '../src/services/integration/stockPreparation/projectPosture'
 import { buildOperatorHomeCards, partitionOperatorHomeCards } from '../src/services/integration/stockPreparation/operatorHomeCards'
-import {
-  STOCK_PREP_PROJECT_QUERY_STATUS_KEYS,
-  buildStockPrepProjectQueryRows,
-  filterStockPrepProjectQueryRows,
-} from '../src/services/integration/stockPreparation/projectQuery'
-import { STOCK_PREP_HOME_FILTER_KEYS } from '../src/services/integration/stockPreparation/operatorHomeCards'
+import { stockPrepListQueryFromRoute } from '../src/services/integration/stockPreparation/projectQuery'
 import {
   STOCK_PREP_ERROR_GENERIC,
   STOCK_PREP_ERROR_PLAIN,
@@ -485,12 +479,12 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
 
   it('the registry list gains `overview` handles and the per-item counts — tolerant of an older server', () => {
     const list = clampStockPrepProjectTargetList({
-      items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET, rowCount: 12, activeRowCount: 10, countsBounded: false, missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' }],
+      items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET, rowCount: 12, activeRowCount: 10, countsBounded: false, missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullAt: '2026-12-25T01:02:03.000Z', lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' }],
       limit: 200,
       overview: { ...READY_OVERVIEW },
     })!
     expect(list.overview).toEqual(READY_OVERVIEW)
-    expect(list.items[0]).toMatchObject({ missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' })
+    expect(list.items[0]).toMatchObject({ missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullAt: '2026-12-25T01:02:03.000Z', lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' })
     const older = clampStockPrepProjectTargetList({ items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET }], limit: 200 })!
     expect(older.overview).toEqual({ status: 'unavailable', sheetId: null, activeViewId: null, archivedViewId: null })
     // Fix round 1 (R8b): handles are honoured ONLY with `status: 'ready'` — any other status carries none.
@@ -500,7 +494,7 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
       expect(list2.overview?.activeViewId, String(status)).toBeNull()
     }
     expect(clampStockPrepProjectTargetList({ items: [], limit: 200, overview: { status: 'ready', sheetId: null } })!.overview?.status).toBe('unavailable')
-    expect(older.items[0]).toMatchObject({ missingComponentsCount: null, procurementOpenCount: null, warehouseOpenCount: null, lastPullCode: null })
+    expect(older.items[0]).toMatchObject({ missingComponentsCount: null, procurementOpenCount: null, warehouseOpenCount: null, lastPullAt: null, lastPullCode: null })
   })
 
   it('every S3 refusal code is in the project-sheet code list and has its own two-line zh + en sentence', () => {
@@ -610,6 +604,21 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
     { archived: true, pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
     { pendingDecisionCount: 2, pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
     { missingComponentsCount: 1, pulledRowCount: 4, refreshStatus: 'executing' },
+    // The last pull did not write everything: three words, and every neighbour that must not get one of them.
+    { pulledRowCount: 100, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pulledRowCount: 0, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pulledRowCount: 4, lastPullOutcome: 'failed', lastPullCode: 'SELECT_OPTION_NOT_FOUND' },
+    { pulledRowCount: 0, lastPullOutcome: 'failed', lastPullCode: 'SELECT_OPTION_NOT_FOUND' },
+    { pulledRowCount: 4, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' },
+    { pulledRowCount: 0, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' },
+    { pulledRowCount: 4, lastPullOutcome: 'previewed', lastPullCode: null },
+    { pulledRowCount: 4, lastPullOutcome: 'applied', lastPullCode: null },
+    { pulledRowCount: 4, lastPullOutcome: 'refused', lastPullCode: 'TABLE_ACTION_PLAN_CHANGED' },
+    { pulledRowCount: 4, lastPullOutcome: null, lastPullCode: null },
+    { archived: true, pulledRowCount: 4, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pendingDecisionCount: 2, pulledRowCount: 4, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' },
+    { pulledRowCount: 4, refreshStatus: 'complete', refreshSettled: true, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pulledRowCount: 4, refreshStatus: 'not_governed', lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
   ]
 
   it('drives both with the same inputs and asserts key / zh / en / tone equal', () => {
@@ -622,8 +631,26 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
       expect(pick(web), JSON.stringify(input)).toEqual(pick(server))
       keys.add(web.key)
     }
-    // Anti-vacuity: the matrix reaches all six overview states (PR-5 adds the blocked refresh state).
-    expect([...keys].sort()).toEqual(['archived', 'blocked', 'blocked_pull_state', 'not_pulled', 'pending_decision', 'ready'])
+    // Anti-vacuity: the matrix reaches all seven overview states (PR-5 adds the blocked refresh state).
+    expect([...keys].sort()).toEqual(['archived', 'blocked', 'blocked_pull_state', 'not_pulled', 'pending_decision', 'pull_incomplete', 'ready'])
+  })
+
+  it('says 「可以导出」 only when nothing says that the last pull is missing from the table', () => {
+    const word = (lastPullOutcome: string | null, lastPullCode: string | null, pulledRowCount = 4) =>
+      stockPrepPosture({ pulledRowCount, lastPullOutcome, lastPullCode }).zh
+    expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED')).toBe('上次没有写完')
+    // The rows of a write that broke off may not have been counted yet.
+    expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', 0)).toBe('上次没有写完')
+    expect(word('failed', 'SELECT_OPTION_NOT_FOUND')).toBe('有些行没有写进去')
+    expect(word('previewed', 'STOCK_PREP_PULL_HELD')).toBe('上次拉取未写入')
+    // A first pull that reached nothing is not 「还没拉过」.
+    expect(word('previewed', 'STOCK_PREP_PULL_HELD', 0)).toBe('上次拉取未写入')
+    expect(word('failed', 'SELECT_OPTION_NOT_FOUND', 0)).toBe('有些行没有写进去')
+    expect(word('previewed', null, 0)).toBe('还没拉过')
+    // A preview the person did not write, a finished pull, and a project from before the codes existed.
+    expect(word('previewed', null)).toBe('可以导出')
+    expect(word('applied', null)).toBe('可以导出')
+    expect(word(null, null)).toBe('可以导出')
   })
 
   it('PR-5 (U01 / C04): no unfinished or unreadable refresh state is ever 「可以导出」 on either side, whatever the pulled count; only not_governed and a SETTLED complete are', () => {
@@ -996,49 +1023,45 @@ describe('PO-BOARD — 项目备料页\'s project-level fields', () => {
 // PO-QUERY
 // ---------------------------------------------------------------------------
 
-describe('PO-QUERY — 项目查询: 「已归档」 tag and the independent 「含已归档」 toggle', () => {
-  it('the status keys stay the home page\'s five — 含已归档 is not one of them', () => {
-    expect([...STOCK_PREP_PROJECT_QUERY_STATUS_KEYS]).toEqual([...STOCK_PREP_HOME_FILTER_KEYS])
-    expect([...STOCK_PREP_PROJECT_QUERY_STATUS_KEYS]).toEqual(['all', 'pending_decision', 'blocked', 'ready', 'not_pulled'])
-    const rows = buildStockPrepProjectQueryRows(registryDirectory(), [])
-    expect(rows.find((row) => row.projectNo === PROJECT_ARCHIVED)?.archived).toBe(true)
-    const base = { status: 'all' as const, source: 'all' as const, search: '' }
-    expect(filterStockPrepProjectQueryRows(rows, base).map((row) => row.projectNo)).toContain(PROJECT_ARCHIVED)
-    expect(filterStockPrepProjectQueryRows(rows, { ...base, includeArchived: true }).length).toBe(rows.length)
-    expect(filterStockPrepProjectQueryRows(rows, { ...base, includeArchived: false }).map((row) => row.projectNo)).not.toContain(PROJECT_ARCHIVED)
+describe('PO-QUERY — an old 项目查询 link on 项目列表: archived projects are still found', () => {
+  const query = (tab: string, extra: Record<string, string> = {}) => stockPrepListQueryFromRoute({ tab, ...extra })
+  const archivedNos = (root: HTMLElement) => testids(root, 'stock-prep-operator-home-archived-card').map((row) => row.dataset.projectNo)
+
+  it('the link opens the archived section, tags the row and shows its source; a plain visit keeps it folded', async () => {
+    const root = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query('project-query') })
+    await flush()
+    const section = testid(root, 'stock-prep-operator-home-archived') as HTMLDetailsElement
+    expect(section.open).toBe(true)
+    expect(archivedNos(root)).toEqual([PROJECT_ARCHIVED])
+    expect(testid(section, 'stock-prep-operator-home-archived-tag')?.textContent?.trim()).toBe('已归档')
+    expect(testid(section, 'stock-prep-operator-home-card-details')?.textContent).toContain('来源：自助拉取')
+    const mvpCard = testids(root, 'stock-prep-operator-home-card').find((card) => card.dataset.projectNo === PROJECT_MVP_ONLY)
+    expect(testid(mvpCard!, 'stock-prep-operator-home-card-details')?.textContent).toContain('来源：平台登记')
+
+    const plain = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true })
+    await flush()
+    expect((testid(plain, 'stock-prep-operator-home-archived') as HTMLDetailsElement).open).toBe(false)
   })
 
-  it('switch on: the archived row is tagged; the toggle defaults ON and hides it when turned off', async () => {
-    h.apiFetch.mockImplementation(async (path: string) => (path.includes('/operator/projects') ? ok(registryDirectory()) : refused(404, 'NOT_ROUTED_IN_THIS_SUITE')))
-    const root = mount(StockPreparationProjectQueryView as Component, { scope: SCOPE })
+  it('an old link with a status keeps the section folded: that page listed archived projects under 「全部」 only', async () => {
+    const root = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query('project-query', { status: 'ready' }) })
     await flush()
-    const toggle = testid(root, 'stock-prep-project-query-include-archived') as HTMLInputElement | null
-    expect(toggle).not.toBeNull()
-    expect(toggle!.checked, 'default ON').toBe(true)
-    const archivedRow = testids(root, 'stock-prep-project-query-row').find((row) => row.dataset.projectNo === PROJECT_ARCHIVED)
-    expect(archivedRow).toBeTruthy()
-    expect(testid(archivedRow!, 'stock-prep-project-query-archived-tag')?.textContent?.trim()).toBe('已归档')
-    expect(testid(archivedRow!, 'stock-prep-project-query-row-badge')).toBeNull()
-    expect(testids(root, 'stock-prep-project-query-archived-tag').length).toBe(1)
-    // The 「平台登记」 wording for the mvp source is kept (Q8).
-    const mvpRow = testids(root, 'stock-prep-project-query-row').find((row) => row.dataset.projectNo === PROJECT_MVP_ONLY)
-    expect(testid(mvpRow!, 'stock-prep-project-query-row-source')?.textContent).toContain('平台登记')
-    toggle!.checked = false
-    toggle!.dispatchEvent(new Event('change'))
-    await flush()
-    expect(testids(root, 'stock-prep-project-query-row').map((row) => row.dataset.projectNo)).not.toContain(PROJECT_ARCHIVED)
-    expect(testids(root, 'stock-prep-project-query-row').length).toBe(4)
-    // A session-local bit: it never writes the URL.
-    expect(h.routerReplace).not.toHaveBeenCalled()
+    const section = testid(root, 'stock-prep-operator-home-archived') as HTMLDetailsElement
+    expect(section.open).toBe(false)
+    expect(archivedNos(root), 'still one click away').toEqual([PROJECT_ARCHIVED])
   })
 
-  it('switch off (no `archived` key): no toggle, no tag', async () => {
-    h.apiFetch.mockImplementation(async (path: string) => (path.includes('/operator/projects') ? ok(legacyDirectory()) : refused(404, 'NOT_ROUTED_IN_THIS_SUITE')))
-    const root = mount(StockPreparationProjectQueryView as Component, { scope: SCOPE })
+  it('search and source apply to archived projects, and the empty list says where the match is', async () => {
+    const root = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query('home', { q: PROJECT_ARCHIVED }) })
     await flush()
-    expect(testids(root, 'stock-prep-project-query-row').length).toBe(1)
-    expect(testid(root, 'stock-prep-project-query-include-archived')).toBeNull()
-    expect(testid(root, 'stock-prep-project-query-archived-tag')).toBeNull()
+    expect(testids(root, 'stock-prep-operator-home-card')).toHaveLength(0)
+    expect(archivedNos(root)).toEqual([PROJECT_ARCHIVED])
+    expect((testid(root, 'stock-prep-operator-home-archived') as HTMLDetailsElement).open).toBe(true)
+    expect(testid(root, 'stock-prep-operator-home-filter-empty')?.textContent).toContain('下面「已归档」里有 1 个')
+
+    const mvpOnly = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query('home', { source: 'mvp' }) })
+    await flush()
+    expect(testid(mvpOnly, 'stock-prep-operator-home-archived')).toBeNull()
   })
 })
 

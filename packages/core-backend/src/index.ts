@@ -141,6 +141,7 @@ import {
   assertPluginOwnsSheet,
   claimPluginObjectScope,
   isSheetOwnedByProject,
+  readSheetChangeTimes,
   createPluginScopedMultitableApi,
   MultitableObjectScopeError,
   MultitableSheetScopeError,
@@ -434,6 +435,7 @@ import {
 import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
 import { adminUsersRouter } from './routes/admin-users'
+import { adminHomeOrgRouter } from './routes/admin-home-org'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
 import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
@@ -1512,6 +1514,10 @@ export class MetaSheetServer {
               offset,
             })
           },
+          readSheetChangeTimes: async ({ projectId, sheetIds }) => readSheetChangeTimes(
+            (sql, params) => poolManager.get().query(sql, params),
+            { projectId, sheetIds },
+          ),
           createRecord: async ({ sheetId, data, writeFence }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableRecordsQueryFn = async (sql, params) => {
@@ -2071,7 +2077,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER, 'X-Stock-Prep-Export-Row-Count', 'Content-Disposition'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503
@@ -2519,6 +2525,8 @@ export class MetaSheetServer {
       }),
     }))
     this.app.use(adminUsersRouter())
+    // MO-A3a: home organization of a user and the single_home switch (platform administrators).
+    this.app.use('/api/admin', adminHomeOrgRouter())
     this.app.use(adminRoleMembersRouter())
     // Enterprise profile: the caller's own organizations (read) and the session organization (administrator edit).
     this.app.use(orgProfileRouter())

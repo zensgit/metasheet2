@@ -98,6 +98,7 @@ export interface StockPreparationSourceBindingView {
   effectiveExternalSystemId: string | null
   effectiveSourceKind: string | null
   origin: StockPreparationSourceOrigin
+  projectSheetsEnabled?: boolean
   persistedBinding: StockPreparationPersistedBinding | null
   /**
    * `null` when the source the action reads today is actually usable; otherwise the server's closed
@@ -230,12 +231,12 @@ export const STOCK_PREP_SOURCE_ORIGIN_TEXT: Readonly<Record<StockPreparationSour
     en: 'Chosen on this page — this is the database 同步这个项目 actually reads right now.',
   }),
   deploy_default: Object.freeze({
-    zh: '尚未选择,当前用的是部署时写死的默认源。选一个下面的连接即可切换。',
-    en: 'Nothing chosen yet, so the deploy-time default is in use. Pick one of the connections below to switch.',
+    zh: '正在使用安装时设置的默认数据来源，可在这里选择其他连接。',
+    en: 'The default source set during installation is in use. You can choose another connection here.',
   }),
   unconfigured: Object.freeze({
-    zh: '这套部署还没有任何数据来源 —— 请先在「对接」里登记一个只读数据库连接。',
-    en: 'This deployment has no data source at all — register a read-only database connection under 对接 first.',
+    zh: '这套部署还没有任何数据来源 —— 请先在「数据工厂」里新增一个只读数据库连接。',
+    en: 'This deployment has no data source at all — add a read-only database connection in Data Factory first.',
   }),
 })
 
@@ -261,8 +262,8 @@ export const STOCK_PREP_SOURCE_REFUSAL_TEXT: Readonly<Record<string, { zh: strin
     en: 'That connection is registered as a write TARGET, so it cannot be used as a source.',
   }),
   not_active: Object.freeze({
-    zh: '这个连接还没有启用。请先在「对接」里把它测试通过并启用,再回来选。',
-    en: 'That connection is not active yet. Test and activate it under 对接 first, then come back.',
+    zh: '这个连接还没有启用。请先在「数据工厂」里把它测试通过并启用,再回来选。',
+    en: 'That connection is not active yet. Test and activate it in Data Factory first, then come back.',
   }),
   data_source_not_accessible: Object.freeze({
     zh: '这个连接背后的数据库不归您管理,只有它的所有者能把它用作备料来源。',
@@ -280,6 +281,21 @@ export const STOCK_PREP_SOURCE_NO_RESTART = Object.freeze({
   zh: '保存后立即生效,不需要重启后台,也不需要改服务器上的配置文件。',
   en: 'Takes effect immediately after saving — no backend restart, and no editing a config file on the server.',
 })
+
+/**
+ * What the source panel currently shows, for the page around it. `state` keeps "nobody asked"
+ * (`admin-only`) and "the read failed" apart from "nothing chosen": neither may be shown as unset.
+ */
+export interface StockPrepSourcePanelStatus {
+  state: 'loading' | 'admin-only' | 'failed' | 'ready'
+  /** The bound connection, by name where the server's list knows it. `null` = none chosen. */
+  name: string | null
+  externalSystemId: string | null
+  /** The bound connection exists but cannot be read right now. */
+  unreadable: boolean
+  /** Something in the panel must stay in view: a refusal, a problem or an unanswered confirmation. */
+  needsAttention: boolean
+}
 
 /** Who may change it, for the read-only rendering a non-admin gets. */
 export const STOCK_PREP_SOURCE_ADMIN_ONLY = Object.freeze({

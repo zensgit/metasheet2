@@ -109,7 +109,7 @@ import type { BatchPushReviewField } from '../utils/batch-push-review'
 import { projectNoPrefill, type ProjectNoPrefill } from '../utils/project-no-prefill'
 import { dateTimeValueToUtcMs, formatDateTimeInZone, resolveDateTimeTimezone } from '../utils/business-timezone'
 
-const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
+const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number; projectNoFieldId?: string }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const previewRecordLimit = 500
@@ -316,7 +316,7 @@ function directRefusal() {
 function openForm(skipReview = false) {
   const groups = chosen.value.filter(group => !group.hasRequest)
   const records = groups.flatMap(group => group.records)
-  formScope.value = { groups: groups.length, records: records.length, projectNo: projectNoPrefill(planFields.value, records.map(record => record.data)) }
+  formScope.value = { groups: groups.length, records: records.length, projectNo: projectNoPrefill(planFields.value, records.map(record => record.data), props.projectNoFieldId) }
   direct.value = skipReview
   formVisible.value = true
 }
@@ -366,7 +366,7 @@ async function previewSelected(request: BatchPushForm) {
   // The dialog sees one combined list, where a group without steps would go unnoticed.
   const idle = direct.value ? plan.value?.groups.find(group => newIds.value.includes(group.id) && !previews.find(item => item.groupId === group.id)?.preview.route.length) : undefined
   if (idle) throw new Error(tr(`第 ${idle.position + 1} 组没有可展示的人工环节，不能确认。请核对所选流程。`, `Group ${idle.position + 1} has no human steps to display, so this cannot be confirmed. Check the selected workflow.`))
-  return { truncated: previews.some(item => item.preview.truncated), route: previews.flatMap(item => item.preview.route.map(node => ({ ...node,
+  return { batchGroups: previews, truncated: previews.some(item => item.preview.truncated), route: previews.flatMap(item => item.preview.route.map(node => ({ ...node,
     nodeKey: `${item.groupId}:${node.nodeKey}`,
     nodeLabel: `${tr(`第 ${item.position + 1} 组`, `Group ${item.position + 1}`)} · ${node.nodeLabel}${form?.independentNodeKeys?.includes(node.nodeKey) ? tr(' · 独立并行', ' · Independent parallel') : ''}`,
   }))) }

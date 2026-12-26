@@ -31,6 +31,14 @@
 // `confirmation-decisions/reconcile` — that a large-BOM checkpoint plan never reaches), so
 // `confirm_required` says so honestly rather than pretending a queue exists to send the operator to.
 //
+// 「几条都留着」 IS ASKED HERE TOO. A saved table-scope policy can make this plan write several rows for one material. As in
+// the ordinary sync, the person sees how many groups and rows that is and says yes before the apply-job-start route is
+// called; that route refuses such a plan (409 `TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED`) without the yes.
+//
+// SO ARE PARTS RENAMED IN PLM, when they are all the plan holds (projectSync.ts `identityChangesOf`): on a yes the
+// apply-job-start route gets `acceptIdentityUpdates` and takes the plan that has these rows as updates. A plan that
+// holds anything else still stops at `confirm_required`.
+//
 // VALUES-FREE, same discipline as projectSync.ts: every field on `StockPreparationLargeBomPullState`
 // is a status token, a count, or a clamped error code. No BOM row, source cell, or server message
 // ever reaches it.
@@ -43,7 +51,18 @@ import {
   StockPreparationProjectSyncCallError,
   clampErrorCode,
   clampToken,
+  identityChangesOf,
+  keptDuplicatesOf,
   plannedCountsOf,
+  identityUpdatesYes,
+  plannedWithIdentityUpdates,
+  waitingIdentityRowsOf,
+  writeNotesStop,
+  type StockPreparationIdentityChanges,
+  type StockPreparationKeptDuplicates,
+  type StockPreparationWriteAcknowledgements,
+  type StockPreparationWriteAnswer,
+  type StockPreparationWriteNotes,
 } from './projectSync'
 import { parseStockPrepPullBatchOutcome, type StockPrepPullBatchOutcome } from './pullBatch'
 import { apiFetch } from '../../../utils/api'
@@ -67,12 +86,14 @@ const EXPANSION_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired
 const APPLY_NON_TERMINAL = new Set(['queued', 'running', 'paused'])
 const APPLY_LANDED = new Set(['succeeded', 'partial'])
 
-/** The seven-state progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
+/** The progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
 export type StockPreparationLargeBomPullPhase =
   | 'queued'
   | 'expanding'
   | 'planning'
   | 'confirm_required'
+  /** The plan is ready and the panel's write question is open: the run waits for the person. */
+  | 'awaiting_answer'
   | 'write_declined'
   | 'applying'
   | 'done'
@@ -90,6 +111,8 @@ export interface StockPreparationLargeBomApplyCounts {
 /** Values-free snapshot rendered after every tick. */
 export interface StockPreparationLargeBomPullState {
   phase: StockPreparationLargeBomPullPhase
+  /** When PLM had been read. This page starts the reading and drives it to its end, so its own clock knows. */
+  readAt?: string
   jobId: string | null
   applyJobId: string | null
   expansionStatus: string | null
@@ -107,6 +130,8 @@ export interface StockPreparationLargeBomPullState {
   applyCounts: StockPreparationLargeBomApplyCounts | null
   /** > 0 only once the post-expansion plan is known; what routes the run to `confirm_required`. */
   manualConfirmCount: number
+  /** With `confirm_required`: how many of those rows are parts renamed in PLM, which this pull asks about once nothing else is held. */
+  identityRows: number
   /** Clamped server error code, for `stockPrepErrorPlain` — never a raw message. */
   errorCode: string | null
   /**
@@ -134,6 +159,7 @@ function initialState(): StockPreparationLargeBomPullState {
     percent: null,
     applyCounts: null,
     manualConfirmCount: 0,
+    identityRows: 0,
     errorCode: null,
     errorReason: null,
     imported: false,
@@ -188,7 +214,7 @@ export interface StockPreparationLargeBomExpansionJob {
   budgets?: Record<string, number>
   evidence?: {
     errorTypes?: string[]
-    plan?: { counts?: Record<string, number> }
+    plan?: { counts?: Record<string, number>; duplicateExpandedKeyResolution?: unknown; identityChanges?: unknown }
   }
 }
 
@@ -204,7 +230,8 @@ export interface StockPreparationLargeBomJobApi {
   startExpansion(projectNo: string): Promise<StockPreparationLargeBomExpansionJob>
   runExpansion(jobId: string): Promise<StockPreparationLargeBomExpansionJob>
   planExpansion(jobId: string): Promise<StockPreparationLargeBomExpansionJob>
-  startApply(jobId: string): Promise<StockPreparationLargeBomApplyJob>
+  /** The acknowledgements ride only on the operator's own yes to the kept rows or the renamed parts. */
+  startApply(jobId: string, options?: StockPreparationWriteAcknowledgements): Promise<StockPreparationLargeBomApplyJob>
   runApplyChunk(jobId: string, applyJobId: string): Promise<StockPreparationLargeBomApplyJob>
 }
 
@@ -226,6 +253,16 @@ function reasonOfLargeBomError(error: unknown): string | null {
 
 export interface StockPreparationLargeBomPullOptions {
   confirmWrite?: (planned: ReturnType<typeof plannedCountsOf>) => Promise<boolean>
+  /** Asked INSTEAD of `confirmWrite`, on every run, when the plan writes 「几条都留着」 groups. Absent = nothing is written. */
+  confirmKeptDuplicates?: (
+    planned: ReturnType<typeof plannedCountsOf>,
+    kept: StockPreparationKeptDuplicates,
+  ) => Promise<StockPreparationWriteAnswer>
+  /** Asked INSTEAD of both when the plan holds only parts renamed in PLM. Absent = nothing is written. */
+  confirmIdentityChanges?: (
+    planned: ReturnType<typeof plannedCountsOf>,
+    notes: StockPreparationWriteNotes,
+  ) => Promise<StockPreparationWriteAnswer>
   /** Fires after every state transition, including the first ('queued'). */
   onUpdate?: (state: StockPreparationLargeBomPullState) => void
   /** Real `setTimeout` in production; an instant resolver in tests. */
@@ -314,7 +351,7 @@ export async function runStockPreparationLargeBomPull(
       code: clampErrorCode(typeof errorType === 'string' ? errorType.toUpperCase() : undefined),
     }))
   }
-  emit({ percent: largeBomExpansionPercent(job.progress, job.budgets) })
+  emit({ percent: largeBomExpansionPercent(job.progress, job.budgets), readAt: new Date().toISOString() })
   if (isCancelled()) return state
 
   // ---- plan: does anything need a person? -----------------------------------------------------
@@ -325,19 +362,39 @@ export async function runStockPreparationLargeBomPull(
   } catch (error) {
     return fail(error)
   }
-  const manualConfirmCount = intOf(planned.evidence?.plan?.counts?.manual_confirm)
-  if (manualConfirmCount > 0) {
+  const counts = planned.evidence?.plan?.counts
+  const manualConfirmCount = intOf(counts?.manual_confirm)
+  const identityChanges: StockPreparationIdentityChanges | null = identityChangesOf({ counts, evidence: planned.evidence })
+  if (manualConfirmCount > 0 && !identityChanges) {
     // Deliberately NOT calling startApply. See the module header: this module never sends
     // acceptManualConfirmHold, and there is today no in-panel queue a large-BOM hold reaches.
-    return emit({ phase: 'confirm_required', manualConfirmCount })
+    return emit({ phase: 'confirm_required', manualConfirmCount, identityRows: waitingIdentityRowsOf({ counts, evidence: planned.evidence }) })
   }
   if (isCancelled()) return state
 
   // ---- apply: write the expanded rows, one chunk at a time -------------------------------------
-  if (options.confirmWrite) {
-    const counts = planned.evidence?.plan?.counts
-    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return fail(new Error('Large BOM plan counts missing'))
+  const countsMissing = !counts || typeof counts !== 'object' || Array.isArray(counts)
+  const keptPlan = keptDuplicatesOf(planned)
+  if (keptPlan.state !== 'none' || identityChanges) {
+    const { confirmKeptDuplicates, confirmIdentityChanges } = options
+    const kept = keptPlan.state === 'kept' ? { groupCount: keptPlan.groupCount, rowCount: keptPlan.rowCount } : null
+    const ask: typeof confirmIdentityChanges = identityChanges ? confirmIdentityChanges
+      : kept && confirmKeptDuplicates ? (shown) => confirmKeptDuplicates(shown, kept) : undefined
+    const stop = await writeNotesStop(
+      keptPlan.state === 'unreadable' || countsMissing
+        ? null : { ...(kept ? { keptDuplicates: kept } : {}), ...(identityChanges ? { identityChanges } : {}) },
+      ask && ((notes) => {
+        emit({ phase: 'awaiting_answer' })
+        return ask(plannedWithIdentityUpdates(plannedCountsOf(counts), identityChanges), notes)
+      }),
+    )
     if (isCancelled()) return state
+    if (stop === 'WRITE_KEPT_DUPLICATES_DECLINED' || stop === 'WRITE_IDENTITY_CHANGES_DECLINED') return emit({ phase: 'write_declined' })
+    if (stop) return emit({ phase: 'failed', errorCode: stop })
+  } else if (options.confirmWrite) {
+    if (countsMissing) return fail(new Error('Large BOM plan counts missing'))
+    if (isCancelled()) return state
+    emit({ phase: 'awaiting_answer' })
     const confirmed = await options.confirmWrite(plannedCountsOf(counts))
     if (isCancelled()) return state
     if (!confirmed) return emit({ phase: 'write_declined' })
@@ -345,7 +402,12 @@ export async function runStockPreparationLargeBomPull(
   emit({ phase: 'applying' })
   let applyJob: StockPreparationLargeBomApplyJob
   try {
-    applyJob = await api.startApply(state.jobId)
+    applyJob = await (keptPlan.state === 'kept' || identityChanges
+      ? api.startApply(state.jobId, {
+        ...(keptPlan.state === 'kept' ? { acceptDuplicateResolution: true } : {}),
+        ...(identityChanges ? identityUpdatesYes(identityChanges) : {}),
+      })
+      : api.startApply(state.jobId))
   } catch (error) {
     return fail(error)
   }
@@ -458,9 +520,14 @@ export function createStockPreparationLargeBomJobApi(
       return readEnvelope<StockPreparationLargeBomExpansionJob>(response, route)
     },
 
-    async startApply(jobId: string) {
+    async startApply(jobId: string, options?: StockPreparationWriteAcknowledgements) {
       const route = `${base}/${encodeURIComponent(jobId)}/apply-jobs`
-      const response = await apiFetch(`${route}${suffix}`, { method: 'POST', headers: json, body: JSON.stringify({}) })
+      const confirm = {
+        ...(options?.acceptDuplicateResolution === true ? { acceptDuplicateResolution: true } : {}),
+        ...(options?.acceptIdentityUpdates === true ? identityUpdatesYes(options) : {}),
+      }
+      const body = Object.keys(confirm).length > 0 ? { confirm } : {}
+      const response = await apiFetch(`${route}${suffix}`, { method: 'POST', headers: json, body: JSON.stringify(body) })
       return readEnvelope<StockPreparationLargeBomApplyJob>(response, route)
     },
 

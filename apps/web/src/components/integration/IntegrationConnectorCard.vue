@@ -20,9 +20,6 @@
       </span>
     </header>
 
-    <p v-if="system.status === 'inactive'" class="connector-card__tested" :data-testid="`connector-card-disabled-${system.id}`">
-      {{ bi('已停用', 'Disabled') }}
-    </p>
     <p v-if="testedAtText" class="connector-card__tested">{{ testedAtText }}</p>
     <p v-if="system.hasLastError" class="connector-card__tested-error">
       {{ bi('上次测试未通过', 'Last test did not pass') }}
@@ -184,6 +181,7 @@ import type {
   IntegrationHubConsumer,
   IntegrationHubSystem,
 } from '../../services/integration/workbench'
+import { formatLocalTimestamp } from '../../utils/networkErrors'
 
 const props = withDefaults(defineProps<{
   system: IntegrationHubSystem
@@ -209,7 +207,7 @@ const emit = defineEmits<{
   disable: []
   enable: []
   delete: []
-  rename: [name: string]
+  rename: [name: string, saved: () => void]
   configureRead: []
   share: []
   unshare: []
@@ -239,13 +237,16 @@ const displayName = computed(() => {
 const kindText = computed(() => label(props.system.kindLabel))
 
 const connectionKey = computed(() => {
+  // Reads through a switched-off connection are refused, whatever its last test said.
+  if (props.system.status === 'inactive') return 'disabled'
   if (!props.system.lastTestedAt) return 'untested'
   if (props.system.hasLastError || props.system.status === 'error') return 'failed'
   return 'ok'
 })
 
 const connectionText = computed(() => {
-  if (connectionKey.value === 'untested') return bi('未测试', 'Not tested')
+  if (connectionKey.value === 'disabled') return bi('已停用', 'Disabled')
+  if (connectionKey.value === 'untested') return bi('未在这里测试过', 'Not tested here')
   if (connectionKey.value === 'failed') return bi('连不上', 'Does not connect')
   return bi('连得上', 'Connects')
 })
@@ -261,7 +262,7 @@ const operationsStateText = computed(() => {
 function formatTimestamp(value: string): string {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toISOString().slice(0, 16).replace('T', ' ')
+  return formatLocalTimestamp(parsed).slice(0, 16)
 }
 
 const testedAtText = computed(() => {
@@ -282,7 +283,7 @@ function submitRename(): void {
   if (writeBlocked.value) return
   const next = renameDraft.value.trim()
   if (!next) return
-  emit('rename', next)
+  emit('rename', next, () => { renameOpen.value = false })
 }
 
 function consumerText(consumer: IntegrationHubConsumer): string {

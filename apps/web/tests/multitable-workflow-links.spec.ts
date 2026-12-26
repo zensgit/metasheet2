@@ -48,7 +48,7 @@ function mount(render: () => ReturnType<typeof h>) {
 }
 function plan(input: { recordIds: string[]; templateLink: TemplateLinkRef }, instanceId: string | null = null) {
   return { id: 'plan', sheetId: 's/1', workflow: { templateLink: input.templateLink },
-    fields: [{ id: 'person', type: 'person' }, { id: 'title', type: 'string' }], groups: [{
+    fields: [{ id: 'person', name: 'Owner', type: 'person' }, { id: 'title', name: 'Material name', type: 'string' }], groups: [{
     id: 'group', instanceId, revision: 'reviewed', records: input.recordIds.map(id => ({
       id, label: 'internal-person-id', data: { person: 'internal-person-id', title: 'Material ' + id }, changed: false,
     })),
@@ -80,6 +80,51 @@ beforeEach(() => { useLocale().setLocale('en'); fetchApi.mockReset(); signIn('us
 afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); localStorage.removeItem('auth_token') })
 
 describe('start a linked workflow', () => {
+  it.each([[403, '不能从这里发起流程：可能没有审批权限，也可能不能再查看这张表'], [500, '无法读取本表可发起的流程，请重试']])('says whether trying again can help (%i)', async (status, says) => {
+    useLocale().setLocale('zh-CN')
+    fetchApi.mockResolvedValue(new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_SUBMIT_FAILED' } }), { status }))
+    start()
+    await click('linked-workflow-start')
+    expect(document.body.textContent).toContain(says)
+    if (status === 403) expect(document.body.textContent).not.toContain('请重试')
+  })
+  it('reviews project and material labels without showing a technical key or a post answer', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 1, links: [templates[0]] }))
+    const client = start()
+    client.previewBatchPush.mockImplementationOnce(async (_sheet, input) => {
+      const next = plan(input)
+      next.fields = ['项目号', '技术键', '物料编码', '名称', '图号'].map(name => ({ id: name, name, type: 'string' }))
+      const [first, second] = next.groups[0].records
+      Object.assign(first.data, { 项目号: 'P2', 技术键: '{"key":1}', 物料编码: 'M1', 名称: 'Post result', 图号: 'D4' })
+      Object.assign(second.data, { 项目号: '{"key":2}', 名称: 'Post result' })
+      return next
+    })
+    const route = { groupId: 'group', position: 0, labelFieldIds: ['项目号', '技术键', '物料编码', '图号'],
+      preview: { truncated: false, route: [{ nodeKey: 'both', nodeLabel: 'Fill', assignees: [] }] } }
+    client.previewBatchRoute.mockResolvedValueOnce([route])
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'review')
+    await previewed()
+    expect([...get('linked-workflow-review').querySelectorAll('li')].map(item => item.textContent)).toEqual(['P2 · M1 · D4', 'Row 2'])
+  })
+  it('warns about a pending workflow without blocking confirmation and clears the notice on a new preview', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 1, links: [templates[0]], pullBatches }))
+    const client = start()
+    const route = { groupId: 'group', position: 0, pendingOverlap: { count: 1, latestSentAt: '2026-12-25T13:39:00Z' },
+      preview: { truncated: false, route: [{ nodeKey: 'both', nodeLabel: 'Fill', assignees: [] }] } }
+    client.previewBatchRoute.mockResolvedValueOnce([route])
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'review')
+    await previewed()
+    expect(get('batch-pending-overlap').textContent).toContain('1 record is already in a pending workflow (last sent 12-25 21:39)')
+    useLocale().setLocale('zh-CN'); await flush()
+    expect(get('batch-pending-overlap').textContent).toContain('其中有 1 条记录已在进行中的流程里（最近一次 12-25 21:39 发起）')
+    expect(get('record-approval-submit').disabled).toBe(false)
+    await change('linked-workflow-source', '0')
+    expect(document.querySelector('[data-testid=batch-pending-overlap]')).toBeNull()
+    await previewed()
+    expect(document.querySelector('[data-testid=batch-pending-overlap]')).toBeNull()
+  })
   it('only lists linked options, pins the chosen version, reviews the exact PLM batch and sends once', async () => {
     fetchApi.mockResolvedValue(ok({ version: 7, links: templates, pullBatches }))
     const client = start()

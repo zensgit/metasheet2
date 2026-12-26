@@ -61,10 +61,10 @@ import { readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import {
   clampErrorCode,
-  type StockPreparationKeptDuplicates,
   type StockPreparationProjectSyncHooks,
   type StockPreparationProjectSyncReport,
   type StockPreparationWriteAnswer,
+  type StockPreparationWriteNotes,
 } from './projectSync'
 import type { StockPrepPullBatchPreview } from './pullBatch'
 
@@ -250,6 +250,8 @@ export interface StockPrepProjectTargetState {
   rowCountBounded: boolean | null
   lastPulledAt: string | null
   lastPullOutcome: StockPrepProjectTargetPullOutcome | null
+  /** The last pull's clamped code, or null. Optional: an older server does not send it. */
+  lastPullCode?: string | null
   archivedAt: string | null
   /** Computed by the server on the PULL tier. Advisory here — the routes re-check. */
   may: { create: boolean; archive: boolean; restore: boolean }
@@ -284,6 +286,8 @@ export interface StockPrepProjectTargetListItem {
   missingComponentsCount?: number | null
   procurementOpenCount?: number | null
   warehouseOpenCount?: number | null
+  /** When the last pull ran, whatever came of it; null = never pulled. */
+  lastPullAt?: string | null
   /** The last pull's clamped error code (never a message), or null. */
   lastPullCode?: string | null
 }
@@ -354,6 +358,7 @@ export function clampStockPrepProjectTargetState(raw: unknown): StockPrepProject
     rowCountBounded: boolOrNull(raw.rowCountBounded),
     lastPulledAt: timestampOf(raw.lastPulledAt),
     lastPullOutcome: outcome,
+    lastPullCode: clampErrorCode(raw.lastPullCode),
     archivedAt: timestampOf(raw.archivedAt),
     may: { create: may.create, archive: may.archive, restore: may.restore },
   }
@@ -406,6 +411,7 @@ export function clampStockPrepProjectTargetList(raw: unknown): StockPrepProjectT
       missingComponentsCount: countOf(entry.missingComponentsCount),
       procurementOpenCount: countOf(entry.procurementOpenCount),
       warehouseOpenCount: countOf(entry.warehouseOpenCount),
+      lastPullAt: timestampOf(entry.lastPullAt),
       lastPullCode: clampErrorCode(entry.lastPullCode),
     })
   }
@@ -724,6 +730,7 @@ async function readEnvelope<T>(
 
 const TARGET_BASE = '/api/integration/stock-preparation'
 const PROJECT_NO_PATH = /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/
+export const isStockPrepProjectNo = (value: string): boolean => PROJECT_NO_PATH.test(value)
 
 // The registry derives a handle even if provisioning skipped the view. Require the
 // host's own permission and the specific provisioned grid, never a default view.
@@ -1062,8 +1069,8 @@ export type StockPrepProjectTargetConfirmRequest =
   | { kind: 'recreate_shared' }
   | { kind: 'repull'; rowCount: number | null; activeRowCount: number | null; rowCountBounded: boolean | null }
   // 批次标识 BI-3 (P-4): the dry run's pull-batch preview, for the write prompt's one batch line (`null` / absent: none).
-  // `keptDuplicates` only when the plan writes 「几条都留着」 groups: the prompt has to say these two numbers.
-  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null; keptDuplicates?: StockPreparationKeptDuplicates }
+  // The notes only when the plan writes 「几条都留着」 groups or parts renamed in PLM: the prompt has to say these numbers.
+  | ({ kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null } & StockPreparationWriteNotes)
 
 export type StockPrepProjectPullOutcome =
   /** The four-step run happened. `mode` says on which path; `after` is the re-read sheet (counts). */
@@ -1094,7 +1101,7 @@ export interface StockPrepProjectPullDeps {
   targetApi: StockPreparationProjectTargetApi | null
   /** The existing four-step run, with the S2 hook threaded in. */
   runSync: (hooks: StockPreparationProjectSyncHooks) => Promise<StockPreparationProjectSyncReport>
-  /** Ask the operator. Anything but `true` is a no; a write with kept duplicates: `StockPreparationWriteAnswer`. */
+  /** Ask the operator. Anything but `true` is a no; a write with notes: `StockPreparationWriteAnswer`. */
   confirm: (request: StockPrepProjectTargetConfirmRequest) => Promise<StockPreparationWriteAnswer>
   /** May this caller pull (and so create)? The PULL-tier mirror; the server re-checks. */
   canPull: boolean

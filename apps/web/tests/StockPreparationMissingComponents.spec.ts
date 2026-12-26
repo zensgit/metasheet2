@@ -373,6 +373,7 @@ describe('StockPreparationProjectSyncPanel — 缺件清单 rendering', () => {
     const box = q(root, 'stock-prep-project-sync-missing-components')
     expect(box, 'the disclosure renders when the plan hit missing components').not.toBeNull()
     expect(box!.textContent).toContain('缺件 2 种')
+    expect(box!.textContent).toContain('点上面的「同步这个项目」')
     expect(box!.textContent).toContain('共 5 处引用')
     expect(box!.textContent).toContain('整个项目在补齐前一行都写不进去')
 

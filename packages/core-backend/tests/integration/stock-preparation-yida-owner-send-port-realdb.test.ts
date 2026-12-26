@@ -345,6 +345,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       CREATE TABLE role_permissions (role_id varchar(255),permission_code varchar(255),PRIMARY KEY(role_id,permission_code));
       CREATE TABLE user_permissions (user_id varchar(255),permission_code varchar(255),PRIMARY KEY(user_id,permission_code));
       CREATE TABLE user_orgs (user_id text,org_id text,is_active boolean NOT NULL,PRIMARY KEY(user_id,org_id));
+      CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text);
+      CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text);
       CREATE TABLE user_namespace_admissions (user_id text,namespace text,enabled boolean NOT NULL DEFAULT false,UNIQUE(user_id,namespace));
       -- D21 (slice Y5): the subject authorization version row approve/admit hold first (zzzz20261106110500 shape; this
       -- file sends pasted, unbound rows only, so no trigger, sheet row or record lock is consulted here).
@@ -501,6 +503,31 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
     return { f, primary, retry, ledgerId: result.delivery!.id }
   }
+
+  it('#7251: a sign-in that uses up the time of the run leaves the row its one retry, once it has really ended', async () => {
+    const f = await fixture(), primary = await multiSession(), peer = await multiSession(), slow = http(), working = http()
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    const late = slow.gateToken(), answer = slow.fetch
+    let gaveUp: Promise<unknown> | undefined
+    slow.fetch = (url, init) => {
+      gaveUp ??= new Promise(resolve => init.signal!.addEventListener('abort', resolve, { once: true }))
+      return answer(url, init)
+    }
+    const run = primary.port(slow, undefined, 2000).submit(f.request)
+    try {
+      await reached(late); await gaveUp
+      // The sign-in is still open: nothing is recorded about it, and nobody can retry.
+      expect(await tableRows(RETRY_EVENTS)).toEqual([])
+      await rejected(peer.port(working).submit(retry))
+    } finally { late.release() }
+    // It then answers with a token after all, and nothing is sent with it.
+    expect(await run).toMatchObject({ status: 'prepared', retryAvailable: true, externalWriteAttempted: false, durable: true,
+      approval: { status: 'admitted', remainingAttempts: 0 } })
+    expect([slow.token, slow.form, working.token, working.form]).toEqual([1, 0, 0, 0])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event)).toEqual(['token_failed'])
+    expect(await peer.port(working).submit(retry)).toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true })
+    expect([slow.form, working.token, working.form]).toEqual([0, 1, 1])
+  })
 
   it('#7251: the retry is a separate confirmation on the same admission and ledger, consumed once across two PIDs', async () => {
     const { f, primary, retry, ledgerId } = await failedExchange(), peer = await multiSession()
