@@ -355,6 +355,47 @@ describe.skipIf(!url)('approvals are read by the organization of the session', (
       expect(await read('none', fx.orgs.b)).toEqual([404, 200])
     })
 
+    it('shows an attendance request to the same people with the attendance switch off and on', async () => {
+      const arms = ARMS.filter(arm => arm !== 'external')
+      const ids = (['a', 'b'] as const).flatMap(owner => arms.map(arm => [owner, idOf(owner, arm), randomUUID()] as const))
+      for (const [owner, id, request] of ids) {
+        await fx.db.query(`UPDATE approval_instances SET workflow_key = 'attendance.request', business_key = $2 WHERE id = $1`,
+          [id, `attendance-request:${request}`])
+        await fx.db.query(
+          `INSERT INTO attendance_requests (id, org_id, user_id, work_date, request_type, status, approval_instance_id, approval_workflow_key)
+           SELECT $1, $2, i.requester_snapshot->>'id', CURRENT_DATE, 'leave', i.status, i.id, i.workflow_key FROM approval_instances i WHERE i.id = $3`,
+          [request, fx.orgs[owner], id])
+      }
+      try {
+        for (const enforced of ['false', 'true']) {
+          vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', enforced)
+          for (const [name, route, member, administrator] of LISTS) {
+            for (const [actor, owner, shown] of [['bMember', 'b', member], ['bAdmin', 'b', administrator], ['aAdmin', 'a', administrator]] as const) {
+              expect.soft(seen((await get(actor, route)).text), `${name} for ${actor}, switch ${enforced}`)
+                .toEqual(named([owner], shown))
+            }
+          }
+          for (const [name, ask] of SINGLE) {
+            for (const arm of READABLE_ARMS) {
+              const status = [(await ask(idOf('b', arm))).status, (await ask(idOf('a', arm))).status]
+              expect.soft(status, `${name} of ${arm}, switch ${enforced}`).toEqual([200, (await ask(UNKNOWN)).status])
+            }
+          }
+          await fx.db.query('DELETE FROM approval_reads WHERE user_id = $1', [fx.users.bMember])
+          expect.soft((await get('bMember', '/api/approvals/pending-count?sourceSystem=all')).data.count, `switch ${enforced}`).toBe(3)
+          expect.soft((await get('bMember', '/api/approvals/cc-unread-count?sourceSystem=all')).data.count, `switch ${enforced}`).toBe(2)
+          const inbox = (await get('bMember', `/api/attendance/approval-inbox?tab=pending&orgId=${fx.orgs.b}`)).data.data
+          expect.soft(ids.filter(([, , request]) => inbox.items.some((item: { id: string }) => item.id === request)).map(([, id]) => id).sort(),
+            `switch ${enforced}`).toEqual((['queue', 'role', 'seat'] as const).map(arm => idOf('b', arm)))
+        }
+      } finally {
+        vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+        await fx.db.query('DELETE FROM approval_reads WHERE user_id = $1', [fx.users.bMember])
+        await fx.db.query('DELETE FROM attendance_requests WHERE id = ANY($1::uuid[])', [ids.map(([, , request]) => request)])
+        await fx.db.query(`UPDATE approval_instances SET workflow_key = 'approval-read-org', business_key = NULL WHERE id = ANY($1)`, [ids.map(([, id]) => id)])
+      }
+    })
+
     it('uploads nothing to a foreign instance', async () => {
       const upload = async (id: string) => {
         const body = new FormData()
