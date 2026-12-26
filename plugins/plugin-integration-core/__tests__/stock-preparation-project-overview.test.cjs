@@ -178,8 +178,8 @@ const ensure = (h, user = PULLER) => projectSheet.call(h.routes, 'POST', ENSURE_
 const listTargets = (h, user = FLOOR) => projectSheet.call(h.routes, 'GET', LIST_PATH, { user, query: { tenantId: TENANT } })
 const getTarget = (h, user, projectNo = PROJECT) => projectSheet.call(h.routes, 'GET', TARGET_PATH, { user, params: { projectNo }, query: { tenantId: TENANT } })
 const createTarget = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', TARGET_PATH, { user, params: { projectNo }, body: {} })
-const archive = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', ARCHIVE_PATH, { user, params: { projectNo }, body: { confirmProjectNo: projectNo } })
-const restore = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', RESTORE_PATH, { user, params: { projectNo }, body: { confirmProjectNo: projectNo } })
+const archive = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', ARCHIVE_PATH, { user, params: { projectNo }, body: { confirmProjectNo: projectNo, expectedTargetId: registryRow(h, projectNo)?.id } })
+const restore = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', RESTORE_PATH, { user, params: { projectNo }, body: { confirmProjectNo: projectNo, expectedTargetId: registryRow(h, projectNo)?.id } })
 const dryRun = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', DRY_RUN_PATH, { user, params: { actionId: ACTION_ID }, body: { parameters: { projectNo } }, query: { tenantId: TENANT } })
 const directory = (h, user = FLOOR) => projectSheet.call(h.routes, 'GET', DIRECTORY_PATH, { user, query: { includePullTargets: '1' } })
 

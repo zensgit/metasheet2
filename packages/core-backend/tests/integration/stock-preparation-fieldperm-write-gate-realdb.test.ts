@@ -1364,7 +1364,7 @@ const PB_PROJECT_C = `PB-C-${TS}`
 const PB_SWITCH = 'MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED'
 const PB_TARGET_TABLE = 'integration_stock_prep_project_target'
 type PbTargetRegistry = {
-  create: (input: Record<string, unknown>) => Promise<unknown>
+  create: (input: Record<string, unknown>) => Promise<{ targetId: string }>
   archive: (input: Record<string, unknown>) => Promise<unknown>
   restore: (input: Record<string, unknown>) => Promise<unknown>
 }
@@ -1613,7 +1613,7 @@ describeIfDatabase('备料 option B — PLM columns of a project sheet: read-onl
     // c: provisioned exactly like a (the PLM lock included), then registered through the plugin's own registry store.
     c = await pbProjectTargets.provisionProjectSheet({ context: ctx, projectId: PB_STAGING, tenantId: PB_TENANT, projectNo: PB_PROJECT_C, env: process.env })
     const registry = pbTargetStore.createStockPreparationProjectTargetStore({ db: pbDb.createDb({ database: (ctx.api as unknown as { database: unknown }).database }) })
-    await registry.create({ tenantId: PB_TENANT, projectNo: PB_PROJECT_C, sheetId: c.sheetId, objectId: c.objectId, createdBy: 'syn' })
+    const { targetId: expectedTargetId } = await registry.create({ tenantId: PB_TENANT, projectNo: PB_PROJECT_C, sheetId: c.sheetId, objectId: c.objectId, createdBy: 'syn' })
     const provisioning = provisioningApi() as { patchObjectFieldProperty: (input: Record<string, unknown>) => Promise<unknown> }
     const setSwitch = (value: unknown) =>
       provisioning.patchObjectFieldProperty({ projectId: PB_STAGING, objectId: c.objectId, fieldId: 'idempotencyKey', propertyPatch: { stockPreparationManualRows: value } })
@@ -1682,11 +1682,11 @@ describeIfDatabase('备料 option B — PLM columns of a project sheet: read-onl
       }
 
       // project_archived — the store's own transition, then restored.
-      await registry.archive({ tenantId: PB_TENANT, projectNo: PB_PROJECT_C, actorId: 'syn' })
+      await registry.archive({ tenantId: PB_TENANT, projectNo: PB_PROJECT_C, actorId: 'syn', expectedTargetId })
       try {
         await expectRefused('project_archived', 409, UNAVAILABLE, { state: 'unavailable', reason: 'project_archived' })
       } finally {
-        await registry.restore({ tenantId: PB_TENANT, projectNo: PB_PROJECT_C, actorId: 'syn' })
+        await registry.restore({ tenantId: PB_TENANT, projectNo: PB_PROJECT_C, actorId: 'syn', expectedTargetId })
       }
 
       // project_sheets_off — the deployment switch is not exactly 'true'.

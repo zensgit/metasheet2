@@ -237,6 +237,7 @@ function isoOrNull(value) {
 function rowToPublicTarget(row) {
   if (!row) return null
   return {
+    targetId: row.id,
     tenantId: row.tenant_id,
     projectNo: row.project_no,
     sheetId: row.sheet_id,
@@ -797,10 +798,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * advisory lock (the SAME key `create` takes) → the row FOR UPDATE → the precondition → the
    * compare-and-set update, all on the transaction handle.
    *
-   * THE PRECONDITION IS THE GUARD. `from` is the only status this transition may start from; any
-   * other status is the typed `conflictCode`, a missing row is ABSENT. The update's `where` repeats
-   * `status: from`, so even a caller that somehow bypassed the read could not move a row out of a
-   * state it did not start in — an empty RETURNING is the same typed refusal, never a silent success.
+   * A recreated project can reuse both the number and the sheet. Check the confirmed registration
+   * on the locked row before its status, then repeat both predicates in the update.
    *
    * THE CAP IS NOT RE-CHECKED (restore): the row already counts against the 200 — `count` includes
    * archived rows — so moving it back to active changes nothing the cap measures.
@@ -819,10 +818,13 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       if (!current) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
       }
+      if (!optionalString(input.expectedTargetId) || current.id !== input.expectedTargetId) {
+        throw new StockPreparationProjectTargetStoreError(409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED', 'the project was recreated. Reopen it before confirming', { field: 'expectedTargetId' })
+      }
       if (current.status !== from) {
         throw new StockPreparationProjectTargetStoreError(409, conflictCode, conflictMessage, { field: 'projectNo' })
       }
-      const updated = firstRow(await trx.updateRow(PROJECT_TARGET_TABLE, set(at, actorId), { ...key, status: from }))
+      const updated = firstRow(await trx.updateRow(PROJECT_TARGET_TABLE, set(at, actorId), { ...key, id: current.id, status: from }))
       if (!updated) {
         throw new StockPreparationProjectTargetStoreError(409, conflictCode, conflictMessage, { field: 'projectNo' })
       }

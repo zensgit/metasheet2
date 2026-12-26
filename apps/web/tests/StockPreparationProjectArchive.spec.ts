@@ -5,7 +5,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 // 一个项目一张备料表 — S4 归档与恢复 (ADR adr-stock-prep-project-sheets-20261008 §4 archived row / §6;
 // register R-38).
 //
-//   PA-CLIENT  archive / restore: POST, the body is EXACTLY `{ confirmProjectNo }`, NO query (a write
+//   PA-CLIENT  archive / restore: POST, EXACTLY `{ confirmProjectNo, expectedTargetId }`, NO query (a write
 //              carries no steering field), a strict clamp, a refusal's status + code surfaced.
 //   PA-FLOW    changeStockPreparationProjectTargetLifecycle: a typed number that does not match (empty,
 //              different, case-folded, prefix) sends NOTHING; no pull right sends nothing and says whom
@@ -110,6 +110,7 @@ const backendAccess = require('../../../plugins/plugin-integration-core/lib/stoc
 
 const SCOPE = { tenantId: 'tenant-syn', workspaceId: 'workspace-syn' }
 const PROJECT = 'PRJ-SYN-S4-01'
+const TARGET_ID = 'pt-1'
 const SHEET = 'sheet_syn_project_s4'
 const FILL_VIEW = 'view_syn_fill_s4'
 const TODO_VIEW = 'view_syn_todo_s4'
@@ -121,6 +122,8 @@ const LIFECYCLE_CODES = [
   'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED',
   'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED',
   'STOCK_PREPARATION_PROJECT_CONFIRM_MISMATCH',
+  'STOCK_PREPARATION_PROJECT_TARGET_REPLACED',
+  'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED',
 ]
 
 function ok(data: unknown, status = 200): Response {
@@ -134,6 +137,7 @@ function refused(status: number, code: string): Response {
 function targetState(overrides: Partial<StockPrepProjectTargetState> = {}): StockPrepProjectTargetState {
   return {
     status: 'active',
+    targetId: TARGET_ID,
     sheetId: SHEET,
     viewId: FILL_VIEW,
     todoViewId: TODO_VIEW,
@@ -295,18 +299,26 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('PA-CLIENT — the archive / restore routes', () => {
-  it('POST, a body of exactly { confirmProjectNo }, no query; the answer is clamped strictly', async () => {
+  it('reads the registration handle without making old or malformed handles usable', async () => {
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+    for (const targetId of [TARGET_ID, undefined, 'bad handle']) {
+      h.apiFetch.mockResolvedValueOnce(ok(targetState({ targetId })))
+      expect(await api.get(PROJECT)).toMatchObject({ status: 'active', targetId: targetId === TARGET_ID ? TARGET_ID : null })
+    }
+  })
+
+  it('POST, exactly { confirmProjectNo, expectedTargetId }, no query; the answer is clamped strictly', async () => {
     h.apiFetch.mockImplementation(async (path: string) => ok(lifecycleResult(path.endsWith('/archive') ? 'archived' : 'active')))
     const api = createStockPreparationProjectTargetApi(SCOPE)
-    const archived = await api.archive!(PROJECT, PROJECT)
+    const archived = await api.archive!(PROJECT, PROJECT, TARGET_ID)
     expect(archived.status).toBe('archived')
     expect(archived.may).toEqual({ create: false, archive: false, restore: true })
-    const restored = await api.restore!(PROJECT, PROJECT)
+    const restored = await api.restore!(PROJECT, PROJECT, TARGET_ID)
     expect(restored.status).toBe('active')
     const calls = h.apiFetch.mock.calls.map(([path, init]) => [String(path), (init as RequestInit | undefined)?.method, (init as RequestInit | undefined)?.body])
     expect(calls).toEqual([
-      [`/api/integration/stock-preparation/projects/${PROJECT}/target/archive`, 'POST', JSON.stringify({ confirmProjectNo: PROJECT })],
-      [`/api/integration/stock-preparation/projects/${PROJECT}/target/restore`, 'POST', JSON.stringify({ confirmProjectNo: PROJECT })],
+      [`/api/integration/stock-preparation/projects/${PROJECT}/target/archive`, 'POST', JSON.stringify({ confirmProjectNo: PROJECT, expectedTargetId: TARGET_ID })],
+      [`/api/integration/stock-preparation/projects/${PROJECT}/target/restore`, 'POST', JSON.stringify({ confirmProjectNo: PROJECT, expectedTargetId: TARGET_ID })],
     ])
     // Strict: an absent status, or a `may` that is not three booleans, is not an answer.
     expect(clampStockPrepProjectTargetLifecycle({ status: 'absent', may: { create: false, archive: false, restore: false } })).toBeNull()
@@ -317,12 +329,12 @@ describe('PA-CLIENT — the archive / restore routes', () => {
   it('a refusal surfaces its status and clamped code; a malformed 2xx is malformed, never a result', async () => {
     h.apiFetch.mockImplementation(async () => refused(409, 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED'))
     const api = createStockPreparationProjectTargetApi(SCOPE)
-    const error = await api.archive!(PROJECT, PROJECT).catch((caught) => caught)
+    const error = await api.archive!(PROJECT, PROJECT, TARGET_ID).catch((caught) => caught)
     expect(error).toBeInstanceOf(StockPreparationProjectTargetCallError)
     expect((error as StockPreparationProjectTargetCallError).status).toBe(409)
     expect((error as StockPreparationProjectTargetCallError).code).toBe('STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED')
     h.apiFetch.mockImplementation(async () => ok({}))
-    const malformed = await api.restore!(PROJECT, PROJECT).catch((caught) => caught)
+    const malformed = await api.restore!(PROJECT, PROJECT, TARGET_ID).catch((caught) => caught)
     expect((malformed as StockPreparationProjectTargetCallError).malformed).toBe(true)
   })
 })
@@ -339,7 +351,7 @@ describe('PA-FLOW — changeStockPreparationProjectTargetLifecycle', () => {
       expect(stockPrepProjectNumbersMatch(PROJECT, typed), JSON.stringify(typed)).toBe(false)
       const log: string[] = []
       const api = targetDouble(log, [targetState()])
-      const outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: true }, 'archive', PROJECT, typed)
+      const outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: true }, 'archive', PROJECT, typed, TARGET_ID)
       expect(outcome).toEqual({ kind: 'mismatch', action: 'archive' })
       expect(log, 'nothing was sent').toEqual([])
     }
@@ -349,9 +361,9 @@ describe('PA-FLOW — changeStockPreparationProjectTargetLifecycle', () => {
   it('no pull right → contact_puller, nothing sent; a match → the route with trimmed numbers, then a re-read', async () => {
     const log: string[] = []
     const api = targetDouble(log, [ARCHIVED()])
-    expect(await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: false }, 'archive', PROJECT, PROJECT)).toEqual({ kind: 'contact_puller', action: 'archive' })
+    expect(await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: false }, 'archive', PROJECT, PROJECT, TARGET_ID)).toEqual({ kind: 'contact_puller', action: 'archive' })
     expect(log).toEqual([])
-    const done = await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: true }, 'archive', PROJECT, ` ${PROJECT} `)
+    const done = await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: true }, 'archive', PROJECT, ` ${PROJECT} `, TARGET_ID)
     expect(done.kind).toBe('done')
     expect(done.kind === 'done' && done.state?.status).toBe('archived')
     expect(log).toEqual(['target.archive', 'target.get'])
@@ -363,7 +375,7 @@ describe('PA-FLOW — changeStockPreparationProjectTargetLifecycle', () => {
     const api = targetDouble(log, [targetState()], {
       restore: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED' }) },
     })
-    const outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: true }, 'restore', PROJECT, PROJECT)
+    const outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: api, canPull: true }, 'restore', PROJECT, PROJECT, TARGET_ID)
     expect(outcome).toEqual({ kind: 'refused', action: 'restore', status: 409, code: 'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED' })
     expect(log).toEqual(['target.restore'])
   })
@@ -469,6 +481,38 @@ describe('PA-BOARD — 项目备料页 archives and restores the project\'s own 
     expect(api.calls).toEqual([['restore', PROJECT, PROJECT], ['archive', otherProject, otherProject]])
   })
 
+  it.each(['archive', 'restore'] as const)('%s keeps the registration seen when the prompt opened even if the same sheet is registered again', async action => {
+    routeBoardApi()
+    const state = action === 'archive' ? targetState() : ARCHIVED()
+    const api = targetDouble([], [state], {
+      [action]: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED' }) },
+    })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
+    await flush()
+    await press(root, `stock-prep-project-target-${action}`)
+    await type(root, 'stock-prep-project-target-lifecycle-input', PROJECT)
+    state.targetId = 'pt-2'
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    expect(api[action]).toHaveBeenCalledWith(PROJECT, PROJECT, TARGET_ID)
+    const result = testid(root, 'stock-prep-project-target-lifecycle-result')
+    expect(result?.textContent).toContain('项目已重新建立')
+    expect(result?.textContent).toContain('请重新打开')
+    expect(api.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires a reload when the project was read without a registration, without fetching a substitute', async () => {
+    routeBoardApi()
+    const api = targetDouble([], [targetState({ targetId: null }), targetState()])
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
+    await flush()
+    await press(root, 'stock-prep-project-target-archive')
+    await type(root, 'stock-prep-project-target-lifecycle-input', PROJECT)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    expect(api.archive).not.toHaveBeenCalled()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')?.textContent).toContain('刷新页面')
+  })
+
   it('a refusal shows its own sentence and code and leaves the line as it was', async () => {
     routeBoardApi()
     const api = targetDouble([], [targetState()], {
@@ -561,6 +605,24 @@ describe('PA-PANEL — 「恢复并重新拉取」 in the pull panel', () => {
     await press(root, 'stock-prep-project-sync-target-prompt-confirm')
     expect(log).toContain('dryRun')
     expect(log).toContain('apply')
+  })
+
+  it('「恢复并重新拉取」 binds the archived registration and never pulls after a replacement', async () => {
+    const log: string[] = []
+    const state = ARCHIVED()
+    const api = targetDouble(log, [state], {
+      restore: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED' }) },
+    })
+    const root = mount(StockPreparationProjectSyncPanel as Component, { scope: SCOPE, api: syncDouble(log), targetApi: api })
+    await nextTick()
+    await typeAndRun(root)
+    await press(root, 'stock-prep-project-sync-restore')
+    await type(root, 'stock-prep-project-sync-restore-input', PROJECT)
+    state.targetId = 'pt-2'
+    await press(root, 'stock-prep-project-sync-restore-confirm')
+    expect(api.restore).toHaveBeenCalledWith(PROJECT, PROJECT, TARGET_ID)
+    expect(testid(root, 'stock-prep-project-sync-restore-refused')?.textContent).toContain('请重新打开')
+    expect(log).toEqual(['target.get', 'target.restore'])
   })
 
   it('「恢复并重新拉取」 needs canRun: a puller who loses the pull right with the archived notice on screen loses the button', async () => {

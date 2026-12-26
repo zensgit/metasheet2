@@ -1652,6 +1652,18 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   // S4 (ADR §6, register R-38): the archive / restore refusals. A transition whose starting state no
   // longer holds (a colleague got there first) and a typed confirmation that does not match — none of
   // them changed anything, and none is cleared by pressing again.
+  STOCK_PREPARATION_PROJECT_TARGET_REPLACED: Object.freeze({
+    zh: '项目已重新建立，这次没有改动。',
+    en: 'The project was recreated. Nothing changed.',
+    zhNext: '请重新打开项目，核对后再确认。',
+    enNext: 'Reopen the project and check it before confirming again.',
+  }),
+  STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED: Object.freeze({
+    zh: '当前页面无法核对项目登记，这次没有改动。',
+    en: 'This page cannot verify the project registration. Nothing changed.',
+    zhNext: '请刷新页面，重新打开项目后再确认。若仍无法操作，请联系管理员。',
+    enNext: 'Reload the page and reopen the project before confirming. If this persists, contact an administrator.',
+  }),
   STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED: Object.freeze({
     zh: '这个项目的备料表已经是归档状态了(可能同事刚刚归档过),这次没有改动。',
     en: 'This project’s stock-preparation sheet is already archived (perhaps a colleague just archived it); nothing changed.',

@@ -1889,6 +1889,7 @@ function resolveOverlappingArchives(path: string, withPreviousReceipt: boolean, 
     const page = { index: 0, count: 1, next: null }
     const dataByPath: Record<string, { query: string; data: Record<string, unknown> }> = {
       [projectPath + '/target']: { query: boardQuery, data: { projectNo, status: archived ? 'archived' : 'active',
+        targetId: synBatchReviewBinding(projectNo).targetId,
         sheetId: synBatchReviewBinding(projectNo).sheetId, viewId: 'syn-view-' + suffix,
         todoViewId: 'syn-todo-' + suffix,
         ...(archived ? { archivedAt: '2026-12-20T06:00:00.000Z' } : {}),
@@ -2774,7 +2775,7 @@ export async function installStockPrepRoutes(
     const overlappingRestore: Responder | null = overlappingLifecycle && method === 'POST'
       && url.pathname === STOCK_PREP_PROJECTS_PATH + SYN_PROJECT_A + '/target/restore'
       ? async ({ route, url }) => {
-        const expected = { confirmProjectNo: SYN_PROJECT_A }
+        const expected = { confirmProjectNo: SYN_PROJECT_A, expectedTargetId: SYN_REGISTERED_DISPATCH_TARGET.registrationId }
         if (url.search || overlappingLifecycle.aRestored || synBodyProblem(route.request().postDataJSON(), Object.keys(expected), expected)) {
           return json(route, 409, refusal('STOCK_PREPARATION_PROJECT_NOT_ARCHIVED'))
         }

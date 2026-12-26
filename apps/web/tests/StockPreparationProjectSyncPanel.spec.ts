@@ -2288,6 +2288,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     function activeTarget(log: string[], options: { restore?: () => Promise<unknown>; archived?: boolean } = {}): StockPreparationProjectTargetApi {
       const state = (archived: boolean) => ({
         status: archived ? 'archived' : 'active',
+        targetId: 'syn-registration',
         sheetId: 'sheet_syn_straddle',
         viewId: 'view_syn_straddle',
         todoViewId: 'view_syn_straddle_todo',

@@ -687,9 +687,9 @@ test('apply: the sheet’s own answers come first, and the plan is not read for 
   await refuses(apply({ expectedTargetId: 'target-2' }), 409, changed)
   await refuses(apply({ projectNo: 'PRJ-NONE' }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
   await refuses(apply({ tenantId: OTHER_TENANT }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
-  await store.archive({ tenantId: TENANT, projectNo: PROJECT })
+  await store.archive({ tenantId: TENANT, projectNo: PROJECT, expectedTargetId: row.id })
   await refuses(apply(), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
-  await store.restore({ tenantId: TENANT, projectNo: PROJECT })
+  await store.restore({ tenantId: TENANT, projectNo: PROJECT, expectedTargetId: row.id })
   assert.equal(db.calls.includes('selectOneForUpdate:' + RULE_PLAN_TABLE), false)
   // A project deletion refuses writes to the registration while it is pending.
   const update = db.updateRow
