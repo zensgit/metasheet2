@@ -371,6 +371,18 @@ const LIVE_SECURITY_PROOF = `c.status = 'issued' AND c.expires_at > clock_timest
  * a login grant, whose foreign key to the connection is counted, and every use of it reads the grant again.
  */
 export const DISCARD_SOFT_REFERENCES: Readonly<Record<string, Readonly<Record<string, DiscardSoftReference>>>> = Object.freeze({
+  directory_home_org_reviews: {
+    integration_id: {
+      holds: 'connection',
+      blocksWhile: null,
+      reason: 'the review rows of the sync (MO-A3a): the discard deletes them with the connection, so they never hold it',
+    },
+    last_run_id: {
+      holds: 'run',
+      blocksWhile: null,
+      reason: 'the run that last wrote a review row (MO-A3a): deleted by the discard together with that row',
+    },
+  },
   dingtalk_todo_mirrors: {
     integration_id: {
       holds: 'connection',
@@ -593,6 +605,8 @@ export async function discardDirectorySource(input: DirectorySourceCommandInput)
       }
       if (references.length > 0) throw refuse(REFERENCED, { references })
 
+      // MO-A3a: the sync's review rows name these connections without a foreign key.
+      await client.query(`DELETE FROM directory_home_org_reviews WHERE integration_id = ANY($1::uuid[])`, [ids])
       const runsDeleted = await client.query(`DELETE FROM directory_sync_runs WHERE integration_id = ANY($1::uuid[]) RETURNING id`, [ids])
       const connectionsDeleted = await client.query(`DELETE FROM directory_integrations WHERE id = ANY($1::uuid[]) RETURNING id`, [ids])
       // Deleting the last connection reclaims a bound source that never synced (`di_source_reclaim`); an unbound one

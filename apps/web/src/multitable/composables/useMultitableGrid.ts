@@ -882,6 +882,10 @@ export function useMultitableGrid(opts: {
   // faithful passthrough, and ANY edit clears it so the editable filterRules+filterGroups become the truth.
   const filterGroups = ref<FilterGroup[]>([])
   const sortFilterDirty = ref(false)
+  const filterInvalid = ref(false)
+  function setFilterInvalid(invalid: boolean) {
+    filterInvalid.value = invalid
+  }
   // Viewer filter (see ViewerFilterState): transient, never persisted. `viewerFilterParam` is the exact query value
   // every records read of this grid sends (loadViewData, loadMore) and the workbench's footer aggregate reuses.
   const viewerFilter = ref<ViewerFilterState | null>(null)
@@ -906,7 +910,7 @@ export function useMultitableGrid(opts: {
   // `identity` / `personal`: whose session read it, and whether it was the user's own (personal) config. Edits staged on
   // it stay with that account, and never move from a personal config to the shared view. A key of '' is not known (see
   // `overtook` in syncFromView): that facet counts as changed.
-  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; identity: GridWriteIdentity; personal: boolean }
+  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; identity: GridWriteIdentity; personal: boolean; filterChanged?: boolean }
   let sortFilterBaseline: SortFilterBaseline | null = null
   // An 应用 the server did not take: the next read of the view that lands puts the stored rules back over that edit.
   let refusedSortFilter: SortFilterBaseline | null = null
@@ -921,7 +925,8 @@ export function useMultitableGrid(opts: {
   // was meant for this user only, and from here on 应用 writes to the shared view.
   watch(() => [opts.viewId.value, isPersonalConfig(opts.viewId.value)] as const, ([viewId, personal], [previousId, wasPersonal]) => {
     if (viewId !== previousId || personal || !wasPersonal) return
-    if (sortFilterDirty.value) {
+    if (sortFilterDirty.value || filterInvalid.value) {
+      filterInvalid.value = false
       sortFilterDirty.value = false
       if (loadedSortFilter) showSortFilter(loadedSortFilter)
     }
@@ -934,8 +939,9 @@ export function useMultitableGrid(opts: {
   function dropOtherAccountsEdits() {
     if (sortFilterBaseline && !sameBinding(sortFilterBaseline.identity, readGridWriteIdentity())) resetSortFilterState()
   }
+  if (opts.sessionEpoch) watch(opts.sessionEpoch, dropOtherAccountsEdits, { flush: 'sync' })
   function stagedOn(viewId: string): SortFilterBaseline | null {
-    const baseline = sortFilterDirty.value ? sortFilterBaseline : null
+    const baseline = sortFilterDirty.value || filterInvalid.value ? sortFilterBaseline : null
     return baseline?.viewId === viewId && !(baseline.personal && !isPersonalConfig(viewId)) ? baseline : null
   }
   // Sort/filter writes still in flight, per view: the tail of that view's write chain (#6075 round 2). Writes to
@@ -1083,7 +1089,7 @@ export function useMultitableGrid(opts: {
       let ownWrite: Promise<void> | undefined
       if (sortFilterDirty.value && vid) {
         if (!stagedOn(vid)) resetSortFilterState()
-        else if (apply) ownWrite = persistSortFilter(vid)
+        else if (apply && !filterInvalid.value) ownWrite = persistSortFilter(vid)
       }
       // Read-after-write (#6075 round 2): do not read vid while a sort/filter write to it is in flight — a GET that
       // overtakes the PATCH returns the pre-write rules, and syncing from it would show (and baseline) a state the
@@ -1167,7 +1173,7 @@ export function useMultitableGrid(opts: {
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
-      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook)
+      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook, data.fields?.length === 0)
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
       return current
@@ -1189,6 +1195,7 @@ export function useMultitableGrid(opts: {
       if (!keepRows) {
         // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
         if (denied) {
+          resetSortFilterState()
           for (const [recordId, queue] of recordWriteQueues) {
             if (queue.sheetId === sid) retireRecordWrites(recordId)
           }
@@ -1329,6 +1336,7 @@ export function useMultitableGrid(opts: {
   // It also forgets WHICH view the state came from (sortFilterBaseline = null): until a load establishes the
   // current view's real state, nothing may be persisted.
   function resetSortFilterState() {
+    filterInvalid.value = false
     sortRules.value = []
     filterRules.value = []
     filterGroups.value = []
@@ -1419,7 +1427,7 @@ export function useMultitableGrid(opts: {
   // `overtook`: the facets a write was still carrying when this read went out (SORT_FILTER_WRITE_WAIT_MS), so what was
   // read may be about to change. A staged edit of such a facet stays staged and is sent on 应用 whatever was read; else
   // undoing the write would look like no change.
-  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }) {
+  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }, emptyFieldList = false) {
     const loadedViewId = typeof view.id === 'string' && view.id ? view.id : (forViewId ?? opts.viewId.value)
     const staged = stagedOn(loadedViewId)
     const before = staged && sameBinding(staged.identity, identity) ? staged : null
@@ -1434,7 +1442,10 @@ export function useMultitableGrid(opts: {
     const stagedSort = before && isStaged(JSON.stringify(currentSortInfo()), before.sortKey, refused?.sortKey)
       && namesOnlyKnown(sortRules.value.map(rule => rule.fieldId), parseSortRules(view.sortInfo).map(rule => rule.fieldId))
       ? sortRules.value : null
-    const stagedFilter = before && isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey)
+    // Invalid date text can still have the stored key. Drop the draft if the last visible field is gone.
+    const stagedFilter = before && (filterInvalid.value
+      ? !emptyFieldList
+      : isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey))
       && namesOnlyKnown([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds), storedNodes.flatMap(filterNodeFieldIds))
       ? { rules: filterRules.value, groups: filterGroups.value, conjunction: filterConjunction.value, nested: nestedFilterNodes.value }
       : null
@@ -1475,7 +1486,13 @@ export function useMultitableGrid(opts: {
       fieldIds: [...new Set([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds))],
     }
     if (sortFilterBaseline && stagedSort && overtook.sort) sortFilterBaseline.sortKey = ''
-    if (sortFilterBaseline && stagedFilter && overtook.filter) sortFilterBaseline.filterKey = ''
+    if (sortFilterBaseline && stagedFilter && before) {
+      // A correction may be followed by another read before 应用. Keep the conflict until the edit is dropped.
+      sortFilterBaseline.filterChanged = before.filterChanged || (filterInvalid.value && (overtook.filter || before.filterKey !== sortFilterBaseline.filterKey))
+      if (overtook.filter) sortFilterBaseline.filterKey = ''
+    } else {
+      filterInvalid.value = false
+    }
     if (stagedSort) sortRules.value = stagedSort
     if (stagedFilter) {
       filterRules.value = stagedFilter.rules
@@ -1551,11 +1568,17 @@ export function useMultitableGrid(opts: {
     // settles after a view switch must never clear the NEXT view's flag.
     sortFilterDirty.value = false
     if (!input.sortInfo && !input.filterInfo) return
+    if (baseline.filterChanged && input.filterInfo) {
+      // Stored filter moved during the invalid date. Report once; do not write the old rules.
+      appliedSortRules.value = parseSortRules(loadedSortFilter?.sortInfo)
+      opts.onSortFilterWriteFailed?.(viewId)
+      return
+    }
     // Record what is being sent BEFORE the await (#6075 round 2): from here on this client believes the view
     // stores `sent`, so a 应用 pressed while this write is in flight diffs against it — re-adding the rule this
     // write removes is a real change and is sent (last write wins), not "unchanged" against the stale pre-write
     // baseline and silently dropped.
-    const sent: SortFilterBaseline = { ...baseline, sortKey, filterKey, personal: isPersonalConfig(viewId) }
+    const sent: SortFilterBaseline = { ...baseline, sortKey, filterKey, personal: isPersonalConfig(viewId), filterChanged: false }
     sortFilterBaseline = sent
     const unsettled = { viewId, sort: !!input.sortInfo, filter: !!input.filterInfo }
     unsettledWrites.add(unsettled)
@@ -1582,6 +1605,7 @@ export function useMultitableGrid(opts: {
   }
 
   function applySortFilter() {
+    if (filterInvalid.value) return
     sortFilterDirty.value = true
     appliedSortRules.value = sortRules.value.map(rule => ({ ...rule }))
     page.value = { ...page.value, offset: 0 }
@@ -1591,6 +1615,11 @@ export function useMultitableGrid(opts: {
   // --- Pagination ---
 
   function goToPage(p: number) {
+    if (filterInvalid.value) {
+      // A locked shared toolbar cannot correct the draft. Paging only reads the saved view.
+      const vid = opts.viewId.value
+      if (!vid || isPersonalConfig(vid) || opts.isSharedViewConfigLocked?.(vid) !== true) return
+    }
     const safePage = Math.min(Math.max(1, p), totalPages.value)
     const offset = Math.max(0, (safePage - 1) * pageSize.value)
     if (offset === page.value.offset) return
@@ -1780,6 +1809,7 @@ export function useMultitableGrid(opts: {
   }
 
   function clearFilters() {
+    filterInvalid.value = false
     filterRules.value = []
     filterGroups.value = []
     filterConjunction.value = 'and'
@@ -3002,7 +3032,7 @@ export function useMultitableGrid(opts: {
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
-    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, appliedSortRules, appliedFilter,
+    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, filterInvalid, setFilterInvalid, appliedSortRules, appliedFilter,
     viewerFilter, viewerFilterParam, manualRowsOnly, batchRows, batchRowsTotal,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,

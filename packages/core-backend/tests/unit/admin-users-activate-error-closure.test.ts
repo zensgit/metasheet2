@@ -261,7 +261,7 @@ describe('activate error closure — LAYER 3: static consistency, NOT a behaviou
     ).toEqual([])
 
     // 17: strict-connection activation refusal and ambiguous connection refusal.
-    expect(reasons.size).toBe(17)
+    expect(reasons.size).toBe(18)
   })
 
   it('mapActivateError reads ONLY `.code` off its error parameter — never `.message`', () => {
