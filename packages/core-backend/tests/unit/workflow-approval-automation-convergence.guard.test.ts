@@ -29,7 +29,7 @@
  * allowlist) classify the new importer with an explicit disposition + reason.
  */
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 import { describe, expect, test } from 'vitest'
 
@@ -167,11 +167,23 @@ const APPROVAL_RUNTIME_FILES = [
 const APPROVAL_TABLE_PREFIX = 'approval_'
 const AUTOMATION_TABLE_PREFIX = '(?:automation_|multitable_automation_jobs)'
 
+function importerPath(full: string, separator: string = sep): string {
+  return full.slice(SRC.length + 1).split(separator).join('/')
+}
+
 describe('engine convergence doctrine — durable structural guard', () => {
+  test('§5: both path styles match the same frozen entries and preserve unknown paths', () => {
+    for (const separator of ['/', '\\']) {
+      const relative = (file: string) => importerPath(SRC + separator + file.split('/').join(separator), separator)
+      for (const { file } of BPMN_IMPORT_ALLOWLIST) expect(relative(file)).toBe(file)
+      expect(BPMN_IMPORT_ALLOWLIST.map(entry => entry.file)).not.toContain(relative('other/unlisted.ts'))
+    }
+  })
+
   test('§5: only the frozen allowlist imports BPMNWorkflowEngine (legacy fence)', () => {
     const importers = walkTsFiles(SRC)
       .filter((full) => importsBpmnEngine(readFileSync(full, 'utf8')))
-      .map((full) => full.slice(SRC.length + 1))
+      .map((full) => importerPath(full))
 
     // A new importer that is not classified fails RED.
     const unaudited = importers.filter((f) => !BPMN_IMPORT_ALLOWLIST.some((a) => a.file === f))
