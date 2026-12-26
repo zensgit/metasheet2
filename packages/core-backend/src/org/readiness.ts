@@ -1,23 +1,26 @@
 /**
- * Readiness report (ADR v5 C.1), the directory-sources section of MO-A1a.
+ * Readiness report (ADR v5 C.1): the directory-sources section of MO-A1a, the registry and isolation sections of
+ * MO-A2a.
  *
  * Read-only and counts only: what turning `directory_sources` from `shadow` to `enforcing` would refuse today.
- * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2), so a report with
- * every blocker at zero is exactly a report the guard lets through. Nothing here names a person, an account or an
+ * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2, as replaced by the
+ * case-fold repair zzzz20261223090000), so a report with every blocker at zero is exactly a report the guard lets
+ * through. An enterprise is its provider and key without regard to case (I-02): every comparison is case-folded. Nothing here names a person, an account or an
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
  */
-import { readIsolationRule, type IsolationRulesQuery } from './isolation-rules'
+import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 
 export interface DirectorySourcesBlockers {
-  /** Source rows whose enterprise (case-folded) another organization claimed earlier. A second spelling inside one
-   *  organization also carries a claim number above 0, but is not held elsewhere and is not counted. */
+  /** Source rows whose claim number is not 0: another organization claimed the (case-folded) enterprise earlier.
+   *  Enforcing mode binds claim 0 only; one row per organization and enterprise, and a claim whose holder is gone is
+   *  handed over (`ods_claim_handover`), so nothing else carries another number. */
   enterpriseInSeveralOrganizations: number
-  /** Source rows with an empty enterprise key. */
+  /** Source rows whose enterprise key is empty or only whitespace (any: spaces, tabs, newlines). */
   emptyEnterpriseKey: number
-  /** Enterprises (organization, provider, key) with more than one sync-enabled connection. */
+  /** Enterprises (organization, provider, key; case-folded) with more than one sync-enabled connection. */
   severalSyncConnections: number
-  /** Enterprises whose accounts are not all owned by one connection. */
+  /** Enterprises (case-folded) whose accounts are not all owned by one connection. */
   accountsSplitAcrossConnections: number
 }
 
@@ -39,16 +42,14 @@ export interface DirectorySourcesReadiness {
 }
 
 const BLOCKER_SQL = `SELECT
-  (SELECT count(*) FROM org_directory_sources s WHERE EXISTS (SELECT 1 FROM org_directory_sources o
-      WHERE lower(o.provider) = lower(s.provider) AND lower(o.tenant_key) = lower(s.tenant_key)
-        AND o.org_id <> s.org_id AND o.tenant_claim < s.tenant_claim)) AS tenant_conflict,
-  (SELECT count(*) FROM org_directory_sources WHERE btrim(tenant_key) = '') AS empty_key,
+  (SELECT count(*) FROM org_directory_sources WHERE tenant_claim <> 0) AS tenant_conflict,
+  (SELECT count(*) FROM org_directory_sources WHERE tenant_key ~ '^[[:space:]]*$') AS empty_key,
   (SELECT count(*) FROM (SELECT 1 FROM directory_integrations WHERE sync_enabled
-      GROUP BY org_id, provider, corp_id HAVING count(*) > 1) s) AS sync_split,
-  (SELECT count(*) FROM (SELECT DISTINCT j.org_id, j.provider, j.corp_id FROM directory_integrations j
+      GROUP BY org_id, lower(provider), lower(corp_id) HAVING count(*) > 1) s) AS sync_split,
+  (SELECT count(*) FROM (SELECT DISTINCT j.org_id, lower(j.provider), lower(j.corp_id) FROM directory_integrations j
       WHERE EXISTS (SELECT 1 FROM directory_accounts a WHERE a.integration_id = j.id)
         AND EXISTS (SELECT 1 FROM directory_integrations k
-                     WHERE k.org_id = j.org_id AND k.provider = j.provider AND k.corp_id = j.corp_id
+                     WHERE k.org_id = j.org_id AND lower(k.provider) = lower(j.provider) AND lower(k.corp_id) = lower(j.corp_id)
                        AND k.id <> j.id
                        AND (k.sync_enabled OR EXISTS (SELECT 1 FROM directory_accounts b WHERE b.integration_id = k.id)))) o)
     AS owner_split`
@@ -109,7 +110,7 @@ export async function listDirectorySources(query: IsolationRulesQuery): Promise<
   const result = await query(`SELECT s.id, s.org_id, s.provider, s.tenant_key, s.state, s.slot, s.tenant_claim,
       s.first_synced_at, s.revision, s.updated_at,
       (SELECT count(*) FROM directory_integrations i
-        WHERE i.org_id = s.org_id AND i.provider = s.provider AND i.corp_id = s.tenant_key) AS integration_count
+        WHERE i.org_id = s.org_id AND lower(i.provider) = lower(s.provider) AND lower(i.corp_id) = lower(s.tenant_key)) AS integration_count
     FROM org_directory_sources s ORDER BY s.org_id, s.provider, s.slot NULLS LAST, s.tenant_key`)
   const iso = (value: unknown): string | null => value == null ? null : value instanceof Date ? value.toISOString() : String(value)
   return result.rows.map(row => ({
@@ -137,9 +138,173 @@ async function inReadOnlySnapshot<T>(transaction: ReadTransaction, read: (query:
   })
 }
 
-/** The readiness section in one read-only snapshot (route entry point). */
+/** The readiness section in one read-only snapshot. */
 export function readDirectorySourcesReadinessSnapshot(transaction: ReadTransaction): Promise<DirectorySourcesReadiness> {
   return inReadOnlySnapshot(transaction, readDirectorySourcesReadiness)
+}
+
+/**
+ * MO-A2a: the registry section (ADR v5 B.1, C.1 MO-A2a). Counts only, no organization id: what closing the registry
+ * would refuse (the same two queries as `mo.mo_oir_registry_guard`), how many organizations the registry holds and
+ * where they came from, the ids known only from business tables, and whether turning isolation on here latches.
+ */
+export interface RegistryReadiness {
+  /** The persisted `registry` switch mode (`open` / `closed`). */
+  mode: string | null
+  /** True when both blockers are zero: the registry guard would accept `open -> closed`. */
+  closeReady: boolean
+  blockers: {
+    /** Ids that are empty, carry white space around them, hold a control character or are longer than 512 characters
+     *  (`NOT shape_ok`). */
+    malformedIds: number
+    /** Ids that differ from an earlier one only by letter case (`ci_rank > 0`). */
+    caseConflicts: number
+  }
+  /** Registered organizations, by where they came from and by status. */
+  organizations: { total: number; backfill: number; auto: number; api: number; active: number; suspended: number; closed: number }
+  /** Organizations other than `default` with no membership, no directory connection and no profile: ids that only
+   *  business tables carry. Each needs an owner decision before a second organization goes live (O-2). */
+  onlyInBusinessTables: number
+  /** Two or more organizations are registered: turning isolation on here latches multi-organization data, one way. */
+  enablingIsolationLatches: boolean
+}
+
+/** MO-A2a: the isolation switch and the evidence ledger (E5), counts only; same function as the switch guard. */
+export interface IsolationReadiness {
+  /** The persisted `isolation` switch mode (`shadow` / `enforcing`). */
+  mode: string | null
+  /** The persisted `multi_org_data` latch (`absent` / `latched`). */
+  multiOrgData: string | null
+  /** Tables registered in `org_scoped_tables`. */
+  scopedTables: number
+  blockers: {
+    /** Scoped tables the switch guard does not check yet (registered outside the tables MO-A2a's guard reads). */
+    uncheckedTables: number
+    /** Rows without a valid organization: an empty anchor where it is forbidden, an organization id that is empty or
+     *  not registered, and attributed rows whose attribution is legacy or disagrees with the anchor. */
+    unattributedRows: number
+    /** Rows whose ownership evidence is a conflict, mixed or unassignable. */
+    unresolvedEvidenceRows: number
+    /** Rows whose organization differs from their latest settled verdict. */
+    evidenceDriftRows: number
+  }
+}
+
+export interface OrganizationReadiness { registry: RegistryReadiness; isolation: IsolationReadiness }
+
+const REGISTRY_SQL = `SELECT
+  count(*) FILTER (WHERE NOT shape_ok) AS malformed,
+  count(*) FILTER (WHERE ci_rank > 0) AS case_conflicts,
+  count(*) AS total,
+  count(*) FILTER (WHERE origin = 'backfill') AS backfill,
+  count(*) FILTER (WHERE origin = 'auto') AS auto,
+  count(*) FILTER (WHERE origin = 'api') AS api,
+  count(*) FILTER (WHERE status = 'active') AS active,
+  count(*) FILTER (WHERE status = 'suspended') AS suspended,
+  count(*) FILTER (WHERE status = 'closed') AS closed,
+  count(*) FILTER (WHERE org_id <> 'default'
+    AND NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.org_id = o.org_id)
+    AND NOT EXISTS (SELECT 1 FROM directory_integrations i WHERE i.org_id = o.org_id)
+    AND NOT EXISTS (SELECT 1 FROM org_profiles p WHERE p.org_id = o.org_id)) AS only_business
+  FROM orgs o`
+
+const ISOLATION_SQL = `SELECT count(*) AS scoped, count(*) FILTER (WHERE NOT checked) AS unchecked, COALESCE(sum(unattributed), 0) AS unattributed,
+  COALESCE(sum(unresolved), 0) AS unresolved, COALESCE(sum(drift), 0) AS drift
+  FROM mo.mo_scoped_table_blockers()`
+
+/** Null on a database the MO-A2a migration has not reached yet (an image that runs before it). */
+export async function readOrganizationReadiness(query: IsolationRulesQuery): Promise<OrganizationReadiness | null> {
+  const present = (await query(`SELECT to_regclass('public.orgs') IS NOT NULL AS present`)).rows[0]
+  if (present?.present !== true) return null
+  const rules = await readIsolationRules(query)
+  const mode = (rule: string): string | null => rules.find(state => state.rule === rule)?.mode ?? null
+  const r = (await query(REGISTRY_SQL)).rows[0] ?? {}
+  const i = (await query(ISOLATION_SQL)).rows[0] ?? {}
+  const blockers = { malformedIds: n(r.malformed), caseConflicts: n(r.case_conflicts) }
+  return {
+    registry: {
+      mode: mode('registry'),
+      closeReady: blockers.malformedIds === 0 && blockers.caseConflicts === 0,
+      blockers,
+      organizations: {
+        total: n(r.total), backfill: n(r.backfill), auto: n(r.auto), api: n(r.api),
+        active: n(r.active), suspended: n(r.suspended), closed: n(r.closed),
+      },
+      onlyInBusinessTables: n(r.only_business),
+      enablingIsolationLatches: n(r.total) >= 2,
+    },
+    isolation: {
+      mode: mode('isolation'),
+      multiOrgData: mode('multi_org_data'),
+      scopedTables: n(i.scoped),
+      blockers: {
+        uncheckedTables: n(i.unchecked),
+        unattributedRows: n(i.unattributed), unresolvedEvidenceRows: n(i.unresolved), evidenceDriftRows: n(i.drift),
+      },
+    },
+  }
+}
+
+export interface HomeOrganizationReadiness {
+  /** The persisted `single_home` switch mode (`shadow` / `enforcing` / `multi`). */
+  mode: string | null
+  /** True when both blockers are zero: the switch guard would accept `shadow -> enforcing`. */
+  ready: boolean
+  blockers: {
+    /** Users active in more than one organization. */
+    activeInSeveralOrganizations: number
+    /** Users with an active membership that is not their home (a user with no home counts too). */
+    activeOutsideHome: number
+  }
+  /** Users with a membership (active or not) and no home organization. */
+  usersWithoutHome: number
+  /** Directory sync members skipped by the last run of their connection because their home is elsewhere. */
+  syncMembersSkipped: number
+}
+
+// The two blockers are the two queries of the switch guard (`mo.mo_oir_home_guard`), counting users.
+const HOME_SQL = `SELECT
+  (SELECT count(*) FROM (SELECT 1 FROM user_orgs WHERE is_active GROUP BY user_id HAVING count(*) > 1) d) AS dual,
+  (SELECT count(DISTINCT o.user_id) FROM user_orgs o WHERE o.is_active
+     AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id AND h.org_id = o.org_id)) AS outside,
+  (SELECT count(DISTINCT o.user_id) FROM user_orgs o
+    WHERE NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id)) AS homeless,
+  (SELECT count(*) FROM directory_home_org_reviews) AS skipped`
+
+/** Null on a database the MO-A3a migration has not reached yet. */
+export async function readHomeOrganizationReadiness(query: IsolationRulesQuery): Promise<HomeOrganizationReadiness | null> {
+  const present = (await query(`SELECT to_regclass('public.user_home_org') IS NOT NULL AS present`)).rows[0]
+  if (present?.present !== true) return null
+  const rule = await readIsolationRule(query, 'single_home')
+  const row = (await query(HOME_SQL)).rows[0] ?? {}
+  const blockers = { activeInSeveralOrganizations: n(row.dual), activeOutsideHome: n(row.outside) }
+  return {
+    mode: rule?.mode ?? null,
+    ready: blockers.activeInSeveralOrganizations === 0 && blockers.activeOutsideHome === 0,
+    blockers,
+    usersWithoutHome: n(row.homeless),
+    syncMembersSkipped: n(row.skipped),
+  }
+}
+
+/** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a) and the
+ *  home organization section (null before MO-A3a). */
+export type ReadinessReport = DirectorySourcesReadiness & {
+  registry: RegistryReadiness | null
+  isolation: IsolationReadiness | null
+  home: HomeOrganizationReadiness | null
+}
+
+export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
+  const sources = await readDirectorySourcesReadiness(query)
+  const organization = await readOrganizationReadiness(query)
+  const home = await readHomeOrganizationReadiness(query)
+  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home }
+}
+
+/** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
+export function readReadinessSnapshot(transaction: ReadTransaction): Promise<ReadinessReport> {
+  return inReadOnlySnapshot(transaction, readReadiness)
 }
 
 /** The source rows and the switch in one read-only snapshot (route entry point). */

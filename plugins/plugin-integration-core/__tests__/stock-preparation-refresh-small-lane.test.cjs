@@ -260,13 +260,19 @@ test('SL-G4 a NOT-governed project: dry-run, apply, reconcile and mvp-persist wr
 test('SL-S1 a pilot project\'s second pull (S-001 now nested in P-001) previews SUSPENDED: no token, no bump, canApply false, a values-free refreshHold stanza, the candidate hold persisted open; an earlier token is not superseded (and its apply is refused SUSPENDED, never TOKEN_MISMATCH)', async () => {
   const w = await world()
   await w.firstPullApplied()
+  const receipts = []
+  const onSelectedDispatchPreview = async (input) => {
+    assert.equal(w.rows('hold').filter(row => row.status === 'open').length, 1, 'reconcile precedes the raw intake')
+    receipts.push(input)
+  }
   // A clean settling preview of the unchanged source mints a token (the "earlier" one).
-  const earlier = await w.dryRun()
+  const earlier = await w.dryRun({ onSelectedDispatchPreview })
   assert.equal(earlier.status, 'ready')
   assert.ok(earlier.dryRunToken)
+  assert.deepEqual(receipts, [])
   const generationBefore = await w.generation()
   w.source.state.data = F.secondPullSource()
-  const suspended = await w.dryRun()
+  const suspended = await w.dryRun({ onSelectedDispatchPreview })
   assert.equal(suspended.status, 'suspended')
   assert.equal(suspended.canApply, false)
   assert.equal(suspended.dryRunToken, null)
@@ -280,13 +286,336 @@ test('SL-S1 a pilot project\'s second pull (S-001 now nested in P-001) previews 
   assert.equal(JSON.stringify(suspended).includes('P-001'), false, 'the response carries no hold value')
   const open = w.rows('hold').filter((row) => row.status === 'open')
   assert.deepEqual(open.map((row) => row.kind), ['continuation_candidate'])
+  assert.equal(receipts.length, 1)
+  const [rawReceipt] = receipts
+  assert.deepEqual(rawReceipt.scope, SCOPE)
+  assert.equal(rawReceipt.expansion.status, 'expanded')
+  assert.ok(rawReceipt.expansion.rows.some(row => row.componentSourceId === 'S-001' && row.parentSourceId === 'P-001'))
+  assert.equal(rawReceipt.generationToken, generationBefore.generationToken)
+  assert.equal(rawReceipt.holdSetFingerprint, suspended.refreshHold.holdSetFingerprint)
+  assert.match(rawReceipt.sourceContentDigest, tableActions.STOCK_PREPARATION_SOURCE_CONTENT_DIGEST_PATTERN)
+  assert.equal(rawReceipt.openedCount, 1)
+  assert.equal(JSON.stringify(suspended).includes(rawReceipt.sourceContentDigest), false)
+  const observation = {
+    ...rawReceipt,
+    action: { ...rawReceipt.action, projectTarget: { status: 'active', projectNo: PROJECT } },
+    existingRows: await tableActions.__internals.readExistingStockPreparationRows(w.sheet.api, rawReceipt.action.target, PROJECT),
+    consult: await w.consult(),
+  }
+  const beforeReads = w.source.state.calls.length
+  const observed = tableActions.observeSelectedDispatchFromArchive(observation)
+  assert.equal(observed.complete, true)
+  assert.deepEqual(observed.plan.holds.map(hold => hold.fingerprint), rawReceipt.holds.map(hold => hold.fingerprint))
+  assert.equal(w.source.state.calls.length, beforeReads, 'reobservation never pulls from PLM')
+  assert.equal(tableActions.observeSelectedDispatchFromArchive({ ...observation, generationToken: 'another-generation' }), null)
+  assert.equal(tableActions.observeSelectedDispatchFromArchive({ ...observation, expansion: { ...observation.expansion,
+    rows: observation.expansion.rows.map((row, i) => i === 0 ? { ...row, totalQuantity: row.totalQuantity + 1 } : row),
+  } }), null)
   // The earlier token: still bound to the current generation (not superseded) — and refused SUSPENDED.
   const writesBefore = w.sheet.writes()
   await expectCode(w.apply(earlier.dryRunToken), { status: 409, code: 'STOCK_PREP_PULL_SUSPENDED' })
   assert.equal(w.sheet.writes(), writesBefore)
 })
 
+test('a suspended specification retry carries only adjacent prior state and envelope observations to private intake', async () => {
+  const w = await world()
+  const base = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  w.action = baseAction({ source: { readPlan: { ...base, part: { ...base.part, specField: 'Spec' } } } })
+  const fields = tableActions.assertStockPreparationTargetReady(w.action).template.fields
+  const physical = { warehouseDone: 'fld_done', idempotencyKey: 'fld_key' }
+  w.action.target.fieldIdMap = Object.fromEntries(fields.map(({ id }) => [id, physical[id] ?? id]))
+  const setSpec = (id, spec) => {
+    w.source.state.data.DN_PDM_PartLibraryInfo = w.source.state.data.DN_PDM_PartLibraryInfo.map(
+      part => part.OBJ_ID === id ? { ...part, Spec: spec } : part)
+  }
+  for (const id of ['PART-A', 'PART-B']) setSpec(id, 'M1')
+  assert.equal((await w.apply((await w.dryRun()).dryRunToken)).status, 'succeeded')
+  const writes = w.sheet.writes()
+  const generation = await w.generation()
+  const live = w.sheet.rows.find(row => row.data.componentSourceId === 'PART-A')
+  const restored = w.sheet.rows.find(row => row.data.componentSourceId === 'PART-B')
+  Object.assign(restored.data, { fld_done: true, recordId: 'forged', recordVersion: 999, notes: 'private note' })
+  restored.version += 1
+  const captures = []
+  async function preview(consultTransform) {
+    w.env.clock.set(new Date(Date.parse(w.env.clock.iso()) + 1000).toISOString())
+    const before = captures.length
+    const response = await w.dryRun({
+      ...(consultTransform ? { refreshGovernance: recordingHandle(w, [], { consultTransform }) } : {}),
+      previousPreview: { stateId: 'forged' }, restorationTargets: [{ key: 'forged' }],
+      onSelectedDispatchPreview: async input => { captures.push(input) },
+    })
+    assert.equal(captures.length, before + 1)
+    assert.equal(response.status, 'suspended')
+    assert.equal(response.dryRunToken, null)
+    assert.equal(response.canApply, false)
+    assert.doesNotMatch(JSON.stringify(response), /previousPreview|restorationTargets|private note|rec_sl_/)
+    return captures[before]
+  }
+  for (const id of ['PART-A', 'PART-B']) setSpec(id, 'M2')
+  assert.equal((await preview()).holds.length, 2)
+  setSpec('PART-B', 'M1')
+  const first = await preview()
+  assert.equal(first.holds.length, 1)
+  assert.equal(first.supersededCount, 1)
+  assert.equal(Object.hasOwn(first, 'previousPreview'), false)
+  assert.equal(Object.hasOwn(first, 'restorationTargets'), false)
+  const { state, holds: [member] } = await w.consult()
+  const retry = await preview()
+  assert.equal(retry.stateVersion, first.stateVersion + 1)
+  assert.equal(retry.supersededCount, 0)
+  assert.deepEqual(retry.previousPreview, {
+    stateId: state.id, stateVersion: state.version, decisionVersion: state.decisionVersion,
+    lastComputationAt: state.lastComputationAt, generationToken: generation.generationToken,
+    sourceContentDigest: first.sourceContentDigest, holdSetFingerprint: first.holdSetFingerprint,
+    member: { id: member.id, fingerprint: member.fingerprint, recordId: live.id,
+      recordVersion: live.version, key: live.data.fld_key },
+  })
+  assert.equal(retry.restorationTargets.length, w.sheet.rows.length)
+  assert.deepEqual(retry.restorationTargets.find(row => row.recordId === restored.id), {
+    recordId: restored.id, recordVersion: restored.version, projectNo: PROJECT, key: restored.data.fld_key,
+    parentSourceId: 'S-001', active: true, componentSpec: 'M1', ambiguous: false, warehouseDone: true,
+    procurementDone: restored.data.procurementDone,
+  })
+  assert.doesNotMatch(JSON.stringify(retry.restorationTargets), /forged|private note/)
+  for (const mutate of [
+    prior => ({ ...prior, state: { ...prior.state, version: prior.state.version - 1 } }),
+    prior => ({ ...prior, state: { ...prior.state, lastComputationGenerationToken: 'moved' } }),
+    prior => ({ ...prior, state: { ...prior.state, lastComputationSourceContentDigest: '0'.repeat(32) } }),
+    prior => ({ ...prior, holds: [{ ...prior.holds[0], lastSeenAt: PLANNED_AT }] }),
+    prior => ({ ...prior, state: { ...prior.state, lastComputationAt: 'invalid' },
+      holds: [{ ...prior.holds[0], lastSeenAt: 'invalid' }] }),
+  ]) {
+    const stale = await preview(mutate)
+    assert.equal(Object.hasOwn(stale, 'previousPreview'), false)
+    assert.equal(Object.hasOwn(stale, 'restorationTargets'), false)
+  }
+  // A version-only edit keeps the hold fingerprint but voids the prior observation.
+  live.version += 1
+  const moved = await preview()
+  assert.equal(moved.holdSetFingerprint, retry.holdSetFingerprint)
+  assert.equal(Object.hasOwn(moved, 'previousPreview'), false)
+  assert.equal(Object.hasOwn(moved, 'restorationTargets'), false)
+  const other = w.sheet.rows.find(row => row.data.componentSourceId === 'PART-C')
+  other.version = null
+  const observed = (await preview()).restorationTargets
+  assert.equal(observed.find(row => row.recordId === other.id).ambiguous, true)
+  assert.equal(observed.find(row => row.recordId === restored.id).ambiguous, false)
+  restored.data.warehouseDone = true
+  const ambiguous = (await preview()).restorationTargets
+  assert.equal(ambiguous.find(row => row.recordId === restored.id).ambiguous, true, 'a second logical alias is ambiguous')
+  other.data = { idempotencyKey: live.data.fld_key, ...other.data }
+  assert.equal(Object.hasOwn(await preview(), 'restorationTargets'), false, 'a shadowed key can conceal a duplicate')
+  assert.deepEqual(await w.generation(), generation)
+  assert.equal(w.sheet.writes(), writes)
+})
+
+// Only the host receipt proof is stubbed here. The fixture uses the real governed
+// planner, reconciliation, lease, record reader and token store.
+async function splitWorld() {
+  const w = await world()
+  w.action.projectTarget = { status: 'active', projectNo: PROJECT }
+  await w.firstPullApplied()
+  const prior = await w.dryRun()
+  const split = { ...clone(w.sheet.rows[1]), id: 'split-record' }
+  split.data.idempotencyKey = 'split:v1:' + 'a'.repeat(64)
+  w.sheet.rows.push(split)
+  // The selected append transaction clears the previous settlement, even for a final hold.
+  await w.env.db.updateRow(T.state, {
+    settled_at: null, settled_execution_id: null, settled_generation_token: null,
+    settled_sheet_machine_digest: null, settled_source_content_digest: null,
+  }, { id: w.rows('state')[0].id })
+  const proof = ({ existingRows }) => ({
+    ok: true, canApply: false,
+    comparisonRows: existingRows.filter(row => row.idempotencyKey !== split.data.idempotencyKey),
+  })
+  return { w, prior, proof, split }
+}
+
+const splitRefusal = { status: 409, code: 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED' }
+
+test('selected review keeps a clean comparison suspended without a token, settlement or canonical changes', async () => {
+  const { w, prior, proof } = await splitWorld()
+  const rows = clone(w.sheet.rows)
+  const generation = await w.generation()
+  const versions = w.rows('execution').length
+  const options = { projectSelectedDispatchReview: input => ({ ...proof(input),
+    emptyPreviewContext: () => ({ context: 'a'.repeat(64), alreadyCoveredByDispatch: true }) }),
+    projectWriteGenerationBinder: () => assert.fail('review bumped the generation'),
+    onSelectedDispatchPreview: () => assert.fail('no pending content to capture') }
+  const review = await w.dryRun(options)
+  assert.equal(review.status, 'suspended')
+  assert.equal(review.canApply, false)
+  assert.equal(review.evidence.canApply, false)
+  assert.equal(review.dryRunToken, null)
+  assert.equal(review.refreshHold.held, true)
+  assert.equal(review.refreshHold.holdCount, 0)
+  assert.equal(review.alreadyCoveredByDispatch, undefined, 'no projected hold means no dispatch proof')
+  assert.equal(review.evidence.plan.valid, false)
+  assert.equal(w.rows('state')[0].last_computation_suspended, true)
+  assert.equal(w.rows('state')[0].settled_at, null)
+  assert.equal(w.rows('state')[0].settled_sheet_machine_digest, null)
+  assert.equal((await w.derived()).exportAllowed, false)
+  assert.equal(w.rows('execution').length, versions)
+  assert.deepEqual(await w.generation(), generation)
+  assert.deepEqual(w.sheet.rows, rows)
+  await expectCode(w.dryRun(), splitRefusal)
+  await expectCode(w.reconcile(options), splitRefusal)
+  await expectCode(w.mvp(options), splitRefusal)
+  await expectCode(w.apply(prior.dryRunToken, options), splitRefusal)
+  assert.ok(await w.tokenRecord(prior.dryRunToken))
+  assert.deepEqual(w.sheet.rows, rows)
+})
+
+test('selected review reconciles only pending content, keeps open ids, and restores the full set for a fresh source', async () => {
+  const { w, proof } = await splitWorld()
+  const inputs = []
+  const captures = []
+  const open = () => w.rows('hold').filter(row => row.status === 'open')
+  w.source.state.data = F.firstPullSource({ sQty: 12 })
+  // Observe the full source once, then model one audited append resolving the first hold.
+  const initial = await w.dryRun({ projectSelectedDispatchReview: proof })
+  const [closed, ...deferred] = open()
+  assert.ok(initial.refreshHold.holdCount > 1)
+  // Mirror the selected-append ALTER CHECK over the kit's earlier base schema.
+  const { HOLD_RESOLUTIONS, holdSetFingerprintOf } = require('../lib/stock-preparation-continuation-store.cjs')
+  w.env.db.schema[T.hold].enums.find(check => check.column === 'resolution').values = HOLD_RESOLUTIONS
+  await w.env.db.updateRow(T.hold, { status: 'resolved', resolution: 'selected_append_applied',
+    resolved_at: new Date(PLANNED_AT), resolved_by: 'puller' }, { id: closed.id })
+  await w.env.db.updateRow(T.state, {
+    decision_version: w.rows('state')[0].decision_version + 1,
+    hold_set_fingerprint: holdSetFingerprintOf(deferred.map(row => row.fingerprint)),
+  }, { id: w.rows('state')[0].id })
+  const options = {
+    projectSelectedDispatchReview: async input => {
+      assert.equal(input.existingRows.length, 5)
+      assert.equal(input.consult.scope.tenantId, TENANT)
+      assert.equal(input.consult.scope.sheetId, SHEET)
+      assert.equal(input.parameters.projectNo, PROJECT)
+      assert.match(input.sourceContentDigest, tableActions.STOCK_PREPARATION_SOURCE_CONTENT_DIGEST_PATTERN)
+      inputs.push(input)
+      if (inputs[0].sourceContentDigest !== input.sourceContentDigest) return proof(input)
+      return { ...proof(input), emptyPreviewContext: () => assert.fail('pending holds are never covered'), projectHolds: ({ holds }) => {
+        assert.ok(holds.length > 1)
+        assert.ok(holds.every(h => h.kind === 'content_change'))
+        return { processed: holds.filter(h => h.fingerprint === closed.fingerprint),
+          pending: holds.filter(h => h.fingerprint !== closed.fingerprint) }
+      } }
+    },
+    onSelectedDispatchPreview: async captured => {
+      assert.deepEqual(open().map(row => row.fingerprint).sort(), captured.holds.map(h => h.fingerprint).sort())
+      captures.push(captured)
+    },
+  }
+  const alreadyOpen = new Set(open().map(row => row.id))
+  const first = await w.dryRun(options)
+  const opened = open().map(row => row.id)
+  assert.equal(first.status, 'suspended')
+  assert.equal(first.refreshHold.holdCount, opened.length)
+  assert.equal(first.alreadyCoveredByDispatch, undefined)
+  assert.deepEqual(first.refreshHold.kinds, { content_change: opened.length })
+  assert.equal(first.refreshHold.holdSetFingerprint, captures[0].holdSetFingerprint)
+  assert.equal(captures[0].sourceContentDigest, inputs[0].sourceContentDigest)
+  const [firstState] = w.rows('state')
+  assert.equal(captures[0].stateId, firstState.id)
+  assert.equal(captures[0].stateVersion, Number(firstState.version))
+  assert.equal(captures[0].decisionVersion, Number(firstState.decision_version))
+  assert.equal(captures[0].openedCount, opened.filter(id => !alreadyOpen.has(id)).length)
+  assert.equal((await w.dryRun(options)).dryRunToken, null)
+  assert.deepEqual(open().map(row => row.id), opened)
+  assert.equal(captures[1].stateId, firstState.id)
+  assert.equal(captures[1].stateVersion, captures[0].stateVersion + 1)
+  assert.equal(captures[1].decisionVersion, captures[0].decisionVersion)
+  assert.equal(captures[1].openedCount, 0)
+  w.source.state.data = F.firstPullSource({ sQty: 13 })
+  const next = await w.dryRun(options)
+  assert.notEqual(inputs[2].sourceContentDigest, inputs[0].sourceContentDigest)
+  assert.equal(next.status, 'suspended')
+  assert.equal(next.refreshHold.holdCount, opened.length + 1)
+  assert.equal(open().length, opened.length + 1)
+  assert.equal(captures[2].holds.length, open().length)
+  assert.equal(JSON.stringify(next).includes('split-record'), false)
+  assert.equal(JSON.stringify(next).includes(inputs[2].sourceContentDigest), false)
+})
+
+test('selected review cannot remove a structural hold, an open lifetime or an unaccounted hold', async () => {
+  const { w, proof } = await splitWorld()
+  const suppress = projectHolds => w.dryRun({ projectSelectedDispatchReview: input => ({ ...proof(input), projectHolds }) })
+  const all = ({ holds }) => ({ processed: holds, pending: [] })
+  w.source.state.data = F.secondPullSource()
+  const structural = await w.dryRun({ projectSelectedDispatchReview: proof })
+  assert.deepEqual(structural.refreshHold.kinds, { continuation_candidate: 1 })
+  assert.equal(structural.refreshHold.confirmableCount, 1)
+  const version = stateVersion(w)
+  await expectCode(suppress(all), splitRefusal)
+  await expectCode(suppress(() => ({ pending: [], processed: [] })), splitRefusal)
+  w.source.state.data = F.firstPullSource({ sQty: 14 })
+  await expectCode(suppress(all), splitRefusal)
+  assert.equal(stateVersion(w), version)
+  const content = await w.dryRun({ projectSelectedDispatchReview: proof })
+  assert.ok(content.refreshHold.kinds.content_change > 0)
+  const after = stateVersion(w)
+  await expectCode(suppress(all), splitRefusal)
+  assert.equal(stateVersion(w), after)
+})
+
+test('selected review refuses unverifiable projections, marker drift and incomplete or unregistered observations', async () => {
+  const { w, proof, split } = await splitWorld()
+  const version = stateVersion(w)
+  for (const projectSelectedDispatchReview of [
+    () => null,
+    input => ({ ...proof(input), canApply: true }),
+    input => ({ ...proof(input), comparisonRows: input.existingRows }),
+    input => ({ ...proof(input), comparisonRows: proof(input).comparisonRows.slice(1) }),
+    input => ({ ...proof(input), comparisonRows: proof(input).comparisonRows.map(row => ({ ...row })) }),
+    input => ({ ...proof(input), projectHolds: true }),
+  ]) await expectCode(w.dryRun({ projectSelectedDispatchReview }), splitRefusal)
+  const noProof = { projectSelectedDispatchReview: () => assert.fail('should not request proof') }
+  split.data.active = false
+  await expectCode(w.dryRun(noProof), splitRefusal)
+  split.data.active = true
+  const key = split.data.idempotencyKey
+  split.data.idempotencyKey = 'split:v2:unknown'
+  await expectCode(w.dryRun(noProof), splitRefusal)
+  split.data.idempotencyKey = key
+  const query = w.sheet.api.queryRecords
+  w.sheet.api.queryRecords = async input => {
+    const rows = await query(input)
+    if (!Object.keys(input.filters).length) rows.find(row => row.id === split.id).version++
+    return rows
+  }
+  await expectCode(w.dryRun(noProof), splitRefusal)
+  w.sheet.api.queryRecords = query
+  w.source.state.data = F.secondPullSource({ extraOrders: [{ part: 'GHOST-9', qty: 1 }] })
+  await expectCode(w.dryRun(noProof), splitRefusal)
+  w.source.state.data = F.firstPullSource()
+  delete w.action.projectTarget
+  await expectCode(w.dryRun(noProof), splitRefusal)
+  assert.equal(stateVersion(w), version)
+})
+
 // ── SL-S2: E-1 LAYER (a) — the apply lib refuses a suspended recompute itself ─────────────────────
+
+test('SL-S1b a governed project ignores acceptIdentityUpdates: a renamed part stays with 物料变更确认, the flag writes nothing, and the page is not told to ask', async () => {
+  const w = await world()
+  await w.firstPullApplied()
+  const first = F.firstPullSource()
+  w.source.state.data = { ...first, DN_PDM_PartLibraryInfo: first.DN_PDM_PartLibraryInfo.map((part) => ({ ...part, IdentityName: `${part.IdentityName}-new` })) }
+  const suspended = await w.dryRun()
+  assert.equal(suspended.status, 'suspended')
+  assert.equal('identityChanges' in suspended.evidence.plan, false)
+  const token = await tableActions.__internals.createDryRunToken(w.tokenStore, {
+    actionId: 'plm.stock-preparation.pull-bom.v1',
+    parametersHash: tableActions.__internals.hashJson({ projectNo: PROJECT }),
+    revision: suspended.revision,
+    conflictPolicyReview: null,
+    ...writeBindingFromGeneration(await w.generation()),
+  })
+  const writes = w.sheet.writes()
+  const refused = await expectCode(w.apply(token, { acceptIdentityUpdates: true }), { status: 409, code: 'STOCK_PREP_PULL_SUSPENDED' })
+  assert.deepEqual(Object.keys(refused.details.kinds), ['content_change'])
+  assert.equal(w.sheet.writes(), writes)
+})
 
 test('SL-S2 (E-1 layer a) a suspended in-lease recompute is refused 409 STOCK_PREP_PULL_SUSPENDED by the APPLY LIB — with a forged token (suspended revision, current binding), a stale one, and acceptManualConfirmHold:true — before any writer call or execution row', async () => {
   const w = await world()
@@ -586,6 +915,35 @@ test('SL-X1/X2/H1/G3 the governed apply\'s ORDER: consult -> reconcileHolds -> b
   const execution = w.rows('execution')[0]
   assert.equal(execution.status, 'succeeded')
   assert.equal(execution.lease_id, fences[0].leaseId)
+})
+
+test('a parity-checked MVP preparation offers the exact settled write privately, never a pending or direct archive', async () => {
+  const w = await world()
+  const { applied } = await w.firstPullApplied()
+  const privateReads = []
+  const onSelectedOriginalPrepared = proof => privateReads.push(proof)
+  const writtenSourceContentDigest = tableActions.stockPreparationSourceContentDigest(applied.sourceContentRevision)
+  const proofOptions = { tenantId: TENANT, onSelectedOriginalPrepared, writtenSourceContentDigest }
+  await w.mvp(proofOptions)
+  assert.equal(privateReads.length, 0, 'the first write is pending verification')
+  await w.dryRun()
+  await w.mvp({ tenantId: TENANT, onSelectedOriginalPrepared })
+  assert.equal(privateReads.length, 0, 'direct snapshot without parity')
+  const ordinary = await w.mvp({ tenantId: TENANT, writtenSourceContentDigest })
+  const prepared = await w.mvp(proofOptions)
+  assert.deepEqual(prepared, ordinary)
+  assert.equal(privateReads.length, 1)
+  const [proof] = privateReads
+  const consult = await w.consult()
+  assert.equal(proof.stateId, consult.state.id)
+  assert.equal(proof.stateVersion, consult.state.version)
+  assert.equal(proof.executionId, consult.state.settledExecutionId)
+  assert.equal(proof.leaseRunId, consult.executions[0].leaseRunId)
+  assert.equal(proof.generationToken, consult.lock.generation.generationToken)
+  assert.equal(proof.expansion.rows, prepared.expansionResult)
+  assert.equal('existingRows' in proof, false)
+  await w.mvp({ ...proofOptions, tenantId: 'other' })
+  assert.equal(privateReads.length, 1, 'wrong tenant cannot capture the write')
 })
 
 test('SL-X5/X6/T1 a written execution derives executed_pending_settlement; the next clean preview settles NAMING it (complete); a zero-write apply settles itself in its finish (complete), and the loop stays complete; a pilot project without a state row settles without state_row_absent', async () => {
@@ -1204,6 +1562,55 @@ test('SL-R7 (follow-up) the preview\'s re-consult fails closed: (a) it throws 50
   assert.equal(calls.consult, 2)
 })
 
+
+test('a registered sandbox affirmatively binds written plain BOM rows with measured units without preset review targets', async () => {
+  const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: readPlan } = require('../lib/stock-preparation-bom-expansion.cjs')
+  const saved = process.env.QIAN_STOCK_REVIEW_TARGETS
+  delete process.env.QIAN_STOCK_REVIEW_TARGETS
+  try {
+    for (const optIn of [false, true]) {
+      const w = await world()
+      w.action = baseAction({
+        projectTarget: { projectNo: PROJECT, status: 'active' },
+        source: { readPlan: { ...readPlan, part: { ...readPlan.part, designUnitField: 'QtyUnit' } } },
+      })
+      const part = w.source.state.data.DN_PDM_PartLibraryInfo.find(item => item.OBJ_ID === 'PART-A')
+      part.QtyUnit = 'kg'
+      const preview = await w.dryRun()
+      const result = await w.apply(preview.dryRunToken, { captureSelectedOriginal: optIn })
+      assert.equal(result.status, 'succeeded')
+      const write = w.rows('execution')[0]
+      const row = w.sheet.rows.find(item => item.data.componentSourceId === 'PART-A')
+      if (!optIn) {
+        assert.equal(write.bom_review_receipts, null)
+        continue
+      }
+      const [key] = Object.keys(write.bom_review_receipts)
+      assert.match(key, /^selected:v1:[a-f0-9]{64}$/)
+      assert.deepEqual(write.bom_review_receipts, { [key]: {
+        recordId: row.id, runId: row.data.lastPlmRefreshRunId, writtenAt: row.data.lastPlmRefreshAt,
+        sourceContentDigest: w.rows('state')[0].last_computation_source_content_digest, externalSystemId: w.action.source.externalSystemId,
+      } })
+      const before = await w.consult()
+      assert.equal(before.state.settledAt, null)
+      const observed = []
+      const proofInput = { tenantId: TENANT, writtenSourceContentDigest: w.rows('state')[0].last_computation_source_content_digest,
+        allowFirstWriteParity: true, onSelectedOriginalPrepared: proof => observed.push(proof) }
+      await w.mvp(proofInput)
+      assert.equal(observed.length, 1)
+      assert.equal(observed[0].firstWriteParity, true)
+      assert.equal(observed[0].executionId, write.id)
+      assert.equal(observed[0].generationToken, write.generation_token)
+      assert.deepEqual((await w.consult()).state, before.state, 'the archive read cannot settle the export state')
+      const repeated = await w.apply((await w.dryRun()).dryRunToken, { captureSelectedOriginal: true })
+      assert.equal(repeated.apply.written, 0)
+      assert.equal(w.rows('execution')[1].bom_review_receipts, null)
+    }
+  } finally {
+    if (saved !== undefined) process.env.QIAN_STOCK_REVIEW_TARGETS = saved
+    else delete process.env.QIAN_STOCK_REVIEW_TARGETS
+  }
+})
 
 test('Qian publishes the actual stock record and stamps only on complete governed applies, including unchanged retries', async () => {
   const w = await world()

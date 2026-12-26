@@ -51,6 +51,7 @@ import {
   STOCK_PREP_REFRESH_OBSERVATION_ROLE_PLAIN,
   STOCK_PREP_REFRESH_RENDERING_PLAIN,
   STOCK_PREP_REFRESH_REVIEW_CONCLUSION_PLAIN,
+  STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN,
   STOCK_PREP_ERROR_GENERIC,
   STOCK_PREP_ERROR_PLAIN,
   STOCK_PREP_ERROR_REASON_PLAIN,
@@ -89,7 +90,6 @@ import {
 } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import { buildOperatorHomeCards } from '../src/services/integration/stockPreparation/operatorHomeCards'
 import type { StockPreparationOperatorDirectory, StockPreparationOperatorProject } from '../src/services/integration/stockPreparation/confirmationQueue'
-import { buildStockPrepProjectQueryRows, filterStockPrepProjectQueryRows } from '../src/services/integration/stockPreparation/projectQuery'
 
 const nodeRequire = createRequire(import.meta.url)
 const PLUGIN_LIB = '../../../plugins/plugin-integration-core/lib/'
@@ -213,6 +213,15 @@ describe('RS — the board stanza on the web (refreshState.ts)', () => {
     // PR-9 (R-77 ①): a fourth distinct rendering — no hold, a written change awaiting its review.
     const review = parseStockPrepRefreshStanza({ readable: true, status: 'change_pending_review', governed: 'pilot', counts: { pendingConfirm: 0, pendingReviews: 1 } })
     expect(stockPrepRefreshRendering(review)).toBe('review_pending')
+    for (const [status, rendering] of [
+      ['confirmed_pending_execution', 'confirmed_pending_execution'],
+      ['executing', 'executing'],
+      ['failed_pending_recovery', 'recovery_pending'],
+    ]) {
+      const empty = parseStockPrepRefreshStanza({ readable: true, status, governed: 'pilot', counts: { pendingConfirm: 0 } })
+      expect(stockPrepRefreshRendering(empty)).toBe(rendering)
+      expect(stockPrepRefreshRendering(empty, { pendingHolds: 1 })).toBe('pending')
+    }
     expect(stockPrepRefreshRendering(parseStockPrepRefreshStanza({ readable: true, status: 'executed_pending_settlement', governed: 'pilot', counts: { pendingConfirm: 0, pendingReviews: 2 } }))).toBe('review_pending')
     expect(stockPrepRefreshRendering(parseStockPrepRefreshStanza({ readable: true, status: 'change_pending_review', governed: 'pilot', counts: null }))).toBe('review_pending')
     expect(new Set(['not_governed', 'unreadable', 'none_pending', 'review_pending']).size).toBe(4)
@@ -231,9 +240,9 @@ describe('RS — the board stanza on the web (refreshState.ts)', () => {
     expect(stockPrepRefreshBanner(stanza('complete'))?.key).toBe('unsettled')
     expect(stockPrepRefreshBanner(stanza('complete'))?.zh).toContain('待核对')
     // S6-3 (step-6 design §5.4, R-91): 「上次写入未完成,等待拉取人员核对;正式导出已暂停」 — re-pinned from 执行失败待恢复;
-    // the second line names the card (拉取待确认) and keeps the runbook for an unprovable check (平台管理员).
+    // the second line names the card (物料变更确认) and keeps the runbook for an unprovable check (平台管理员).
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zh).toBe('本项目上次写入未完成,等待拉取人员核对;正式导出已暂停。')
-    expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zhNext).toContain('拉取待确认')
+    expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zhNext).toContain('物料变更确认')
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zhNext).toContain('平台管理员按手册')
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'), { canOpenQueue: true })?.link).toBe(true)
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'), { canOpenQueue: false })?.link).toBe(false)
@@ -248,17 +257,17 @@ describe('RS — the board stanza on the web (refreshState.ts)', () => {
     expect(stockPrepRefreshRailCount(stanza('pending_confirmation', { counts: { pendingConfirm: 0 } }))).toBeNull()
   })
 
-  // PR-9 (R-77 ⑥): the banner links a PULLER to 「拉取待确认」 for a written change awaiting review too (the review is a
+  // PR-9 (R-77 ⑥): the banner links a PULLER to 「物料变更确认」 for a written change awaiting review too (the review is a
   // section of that page); the floor still gets no link (R-11). The link set 1 → 2 statuses is that decision.
   it('RS-BANNER (PR-9): change_pending_review links for a puller, never for the floor; its second line names 核对', () => {
     const review = parseStockPrepRefreshStanza({ readable: true, status: 'change_pending_review', governed: 'pilot', settled: false, counts: { pendingConfirm: 0, pendingReviews: 1 } })
     expect(stockPrepRefreshBanner(review, { canOpenQueue: true })?.link).toBe(true)
     expect(stockPrepRefreshBanner(review, { canOpenQueue: false })?.link).toBe(false)
     expect(stockPrepRefreshBanner(review)?.link).toBe(false)
-    expect(stockPrepRefreshBanner(review)?.zhNext).toContain('拉取待确认')
+    expect(stockPrepRefreshBanner(review)?.zhNext).toContain('物料变更确认')
     expect(stockPrepRefreshBanner(review)?.zhNext).toContain('核对')
     // Review fix (R-77 ⑨): after the review a 核对 is only MAYBE still needed — when the board shows 「已执行待核对」.
-    // The banner's second line and the 「拉取待确认」 review_pending rendering line both say so conditionally.
+    // The banner's second line and the 「物料变更确认」 review_pending rendering line both say so conditionally.
     for (const [name, entry] of [['banner', stockPrepRefreshBanner(review)], ['rendering', STOCK_PREP_REFRESH_RENDERING_PLAIN.review_pending]] as const) {
       expect(entry?.zhNext, name).toContain('已执行待核对')
       expect(entry?.zhNext, name).not.toMatch(/复核后还要核对一次|再点一次「核对」/)
@@ -351,7 +360,7 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
       expect(plain.zh, `${code}: no raw token inside the sentence`).not.toMatch(/[A-Z]{3,}_[A-Z_]+/)
     }
     // The archive refused for a suspended pull reads by its reason.
-    expect(stockPrepErrorPlain('STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY', 'refresh_suspended').zhNext).toContain('拉取待确认')
+    expect(stockPrepErrorPlain('STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY', 'refresh_suspended').zhNext).toContain('物料变更确认')
   })
 
   it('RS-COPY: each code resolves to its OWN entry (not the generic) with both lines', () => {
@@ -388,6 +397,16 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
     expect(lease.zhNext).toContain('能应用的试算')
     expect(lease.enNext).toContain('can be applied')
     expect(stockPrepErrorPlain('STOCK_PREP_EXPORT_BLOCKED', 'not_a_reason')).toBe(STOCK_PREP_ERROR_PLAIN.STOCK_PREP_EXPORT_BLOCKED)
+    // A background write that broke off: every page that exports explains it with this sentence.
+    const unfinished = stockPrepExportRefreshGatePlain('STOCK_PREP_EXPORT_BLOCKED', 'write_unfinished')
+    expect(unfinished?.zh).toContain('表里可能只有一部分数据')
+    expect(unfinished?.zhNext).toContain('再拉取一次,会接着写完')
+    const handoff = stockPrepErrorPlain('STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE', 'write_unfinished')
+    expect(handoff.zh).toContain('上次拉取没有写完')
+    expect(handoff.zh).toContain('没有交接')
+    expect(handoff.zhNext).toContain('拉取人员再拉取一次')
+    expect(handoff.en).toContain('nothing was handed over')
+    expect(handoff.enNext).toContain('pull once more')
     // F-19: STATE_MOVED during a preview reads "preview again", with the cause.
     const moved = stockPrepErrorPlain('STOCK_PREP_PULL_STATE_MOVED', 'execution_finished_during_preview')
     expect(moved.zh).toContain('写入刚好结束')
@@ -406,7 +425,7 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
 })
 
 // PR-7b (PR-7 review N2 / N8; plan W7) — RS-WORDS: every token of the plugin's LIVE closed vocabularies that the
-// 「拉取待确认」 page shows has words of its own, so a new server token without words reds here (the RS-COPY pattern).
+// 「物料变更确认」 page shows has words of its own, so a new server token without words reds here (the RS-COPY pattern).
 describe('RS-WORDS — every hold-page token has words (the cross-side tripwire)', () => {
   const pairing = nodeRequire(`${PLUGIN_LIB}stock-preparation-continuation-pairing.cjs`) as {
     HOLD_KINDS: readonly string[]
@@ -489,6 +508,7 @@ describe('RS-WORDS — every hold-page token has words (the cross-side tripwire)
     const plannerReasons = scannedLiterals('stock-preparation-conflict-planner.cjs', 'planOnce', [/noteContentChange\([^)]*\{ reason: '([a-z_]+)' \}\)/g])
     const contentReasons = [...new Set([pairing.REVIEWED_CONTENT_MOVED_REASON, ...plannerReasons])].sort()
     expect(contentReasons).toEqual(expect.arrayContaining(['component_identity_conflict', 'plm_system_refresh', 'reviewed_content_moved']))
+    expect(STOCK_PREP_REFRESH_CONTENT_REASON_PLAIN.component_identity_conflict.zh).toContain('同一零件在 PLM 里的编码、名称、材质或版本有了变化')
     expectWords('content reason', STOCK_PREP_REFRESH_CONTENT_REASON_PLAIN, contentReasons, 3)
     const roles = scannedLiterals('stock-preparation-refresh-decisions.cjs', 'observationsOfDemand', [/role: '([a-z_]+)'/g])
     expectWords('observation role', STOCK_PREP_REFRESH_OBSERVATION_ROLE_PLAIN, roles, 2)
@@ -524,7 +544,7 @@ describe('RS-WORDS — every hold-page token has words (the cross-side tripwire)
 })
 
 describe('RS-ERR — the export client carries clamped tokens (W2)', () => {
-  afterEach(() => wireFetch.mockReset())
+  afterEach(() => { wireFetch.mockReset() })
 
   async function exportError(details: Record<string, unknown>): Promise<StockPreparationConfirmApiError> {
     wireFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'STOCK_PREP_EXPORT_BLOCKED', message: 'blocked', details } }), { status: 409 }))
@@ -603,7 +623,7 @@ function serverDryRunStatuses(): string[] {
       if (match[2]) tokens.add(match[2])
     }
   }
-  const recovery = source.match(/\bstatus: recovery \? '([a-z_]+)'/)
+  const recovery = source.match(/\b(?:status:|const status =) recovery \? '([a-z_]+)'/)
   expect(recovery, 'the preview answer\'s recovery status').not.toBeNull()
   tokens.add(recovery![1])
   return [...tokens].sort()
@@ -629,6 +649,38 @@ describe('PS — projectSync learns the batch refresh (W4)', () => {
     // Values-free: the kinds map never reaches a step or the report.
     expect(JSON.stringify(report)).not.toContain('syn_kind_sentinel')
     expect(stockPrepSyncVerdictPlain('suspended')?.zh).toContain('挂起')
+  })
+
+  it.each(['available', 'unavailable'])('reports original intake %s on a suspended sync and settlement preview only', async receivedArchive => {
+    const api = syncApi({ dryRun: vi.fn().mockResolvedValue({ ...SUSPENDED_PLAN, receivedArchive }) })
+    const report = await runStockPreparationProjectSync(api, SYN_PROJECT)
+    const check = await runStockPreparationSettlementCheck(api, SYN_PROJECT)
+    expect(report).toMatchObject({ verdict: 'suspended', receivedArchive, imported: false })
+    expect(report.steps[3]).toMatchObject({ id: 'archive', status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(check).toMatchObject({ outcome: 'suspended', receivedArchive })
+    expect(api.dryRun).toHaveBeenCalledTimes(2)
+    expect(api.reconcile).not.toHaveBeenCalled()
+    expect(api.apply).not.toHaveBeenCalled()
+    expect(api.archive).not.toHaveBeenCalled()
+  })
+
+  it('omits intake status for legacy, unrecognized, contradictory and non-suspended previews', async () => {
+    for (const override of [
+      {}, { receivedArchive: 'SYN-UNKNOWN' }, { receivedArchive: { value: 'SYN-UNKNOWN' } },
+      { receivedArchive: true }, { receivedArchive: ['available'] },
+      { receivedArchive: 'available', canApply: true }, { receivedArchive: 'available', dryRunToken: 'tok_syn' },
+      { receivedArchive: 'unavailable', dryRunToken: undefined }, { receivedArchive: 'available', status: 'review_pending' },
+      { receivedArchive: 'unavailable', status: 'ready' },
+    ]) {
+      const api = syncApi({ dryRun: vi.fn().mockResolvedValue({ ...SUSPENDED_PLAN, ...override }) })
+      const report = await runStockPreparationProjectSync(api, SYN_PROJECT)
+      const check = await runStockPreparationSettlementCheck(api, SYN_PROJECT)
+      expect(report).not.toHaveProperty('receivedArchive')
+      expect(check).not.toHaveProperty('receivedArchive')
+      expect(JSON.stringify([report, check])).not.toContain('SYN-UNKNOWN')
+      expect(api.apply).not.toHaveBeenCalled()
+      expect(api.archive).not.toHaveBeenCalled()
+    }
   })
 
   it('PS-REC-1: recovery_pending ⇒ ① FAIL PLAN_RECOVERY_PENDING with openExecutions, verdict awaiting_recovery, not the source sentence', async () => {
@@ -811,9 +863,9 @@ describe('NS — rule 3b: an unfinished batch refresh, puller vs floor', () => {
       ['executed_pending_settlement', 'check'],
       ['confirmed_pending_execution', 'resync'],
       ['executing', null],
-      // S6-3 (R-91): null → 'go-refresh-queue' — the recovery card is a section of 「拉取待确认」 (NS-6).
+      // S6-3 (R-91): null → 'go-refresh-queue' — the recovery card is a section of 「物料变更确认」 (NS-6).
       ['failed_pending_recovery', 'go-refresh-queue'],
-      // PR-9 (R-77 ⑥): null → 'go-refresh-queue' — the review is a section of 「拉取待确认」 (NS-5).
+      // PR-9 (R-77 ⑥): null → 'go-refresh-queue' — the review is a section of 「物料变更确认」 (NS-5).
       ['change_pending_review', 'go-refresh-queue'],
       ['unreadable', null],
     ]
@@ -826,6 +878,25 @@ describe('NS — rule 3b: an unfinished batch refresh, puller vs floor', () => {
     }
     expect(operatorNextStep(nextStepInput({ refreshStatus: 'pending_confirmation', refreshPendingConfirmCount: 3, canOpenRefreshQueue: false, canPull: false })).zh).toContain('请联系拉取人员')
     expect(operatorNextStep(nextStepInput({ refreshStatus: 'complete', refreshSettled: false, canOpenRefreshQueue: true })).action).toBe('check')
+  })
+
+  it('does not imply a successful write from a pending review, including unknown outcomes P5 and P9', () => {
+    const messages = [
+      STOCK_PREP_REFRESH_RENDERING_PLAIN.review_pending,
+      STOCK_PREP_ERROR_PLAIN.STOCK_PREP_REFRESH_REVIEW_PENDING,
+      STOCK_PREP_SYNC_REASON_PLAIN.PLAN_REVIEW_PENDING,
+      STOCK_PREP_SYNC_REASON_PLAIN.RECONCILE_DEFERRED_REVIEW_PENDING,
+      STOCK_PREP_SYNC_REASON_PLAIN.WRITE_REVIEW_PENDING,
+      STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN.invalidated_recovered,
+      STOCK_PREP_RECOVERY_PLAN_OUTCOME_PLAIN.recovered,
+      stockPrepSyncVerdictPlain('review_pending')!,
+      operatorNextStep(nextStepInput({ refreshStatus: 'change_pending_review', refreshSettled: false, refreshPendingConfirmCount: 0, canOpenRefreshQueue: true })),
+    ]
+    for (const message of messages) {
+      expect(message.zh).toContain('复核')
+      expect(message.zh).not.toMatch(/已写入|已写进去|写入成功/)
+      expect(message.en).not.toMatch(/written (content )?change|rows that landed/i)
+    }
   })
 
   it('NS-5 (PR-9): change_pending_review — a puller is sent to review it; the floor gets the sentence and no action', () => {
@@ -847,7 +918,7 @@ describe('NS — rule 3b: an unfinished batch refresh, puller vs floor', () => {
   it('NS-6 (S6-3): failed_pending_recovery — a puller is sent to the recovery card; the floor gets the sentence and no action', () => {
     const puller = operatorNextStep(nextStepInput({ refreshStatus: 'failed_pending_recovery', refreshSettled: false, refreshPendingConfirmCount: 0, canOpenRefreshQueue: true }))
     expect(puller).toMatchObject({ key: 'refresh', action: 'go-refresh-queue', actionZh: '去核对' })
-    expect(puller.zh).toContain('拉取待确认')
+    expect(puller.zh).toContain('物料变更确认')
     expect(puller.zh).toContain('结束这次执行')
     expect(puller.zh).not.toContain('平台管理员')
     const floor = operatorNextStep(nextStepInput({ refreshStatus: 'failed_pending_recovery', refreshSettled: false, canOpenRefreshQueue: false, canPull: false }))
@@ -966,7 +1037,7 @@ describe('OH — 今天要处理 keeps 刷新未完成', () => {
     }
   })
 
-  it('OH-DIR-QUERY (8c): 项目查询 inherits it — the 「可以导出」 chip never lists a row the server says is blocked', () => {
+  it('OH-DIR-QUERY (8c): 项目列表 and old 项目查询 links — 「可以导出」 never covers a row the server says is blocked', () => {
     const directory = {
       tenantId: 'tenant-syn', directoryReady: true, ledgerReady: true,
       projects: [
@@ -974,8 +1045,7 @@ describe('OH — 今天要处理 keeps 刷新未完成', () => {
         registryRow({ projectNo: 'SYN-Q-REVIEW', refreshBlocked: 'change_pending_review', openRefreshHoldCount: 0, pendingReviewCount: 1 }),
       ],
     } as unknown as StockPreparationOperatorDirectory
-    const rows = buildStockPrepProjectQueryRows(directory, [])
-    const ready = filterStockPrepProjectQueryRows(rows, { status: 'ready', source: 'all', search: '' } as never).map((row) => row.projectNo)
+    const ready = buildOperatorHomeCards(directory.projects, []).filter((card) => card.posture.key === 'ready').map((card) => card.projectNo)
     expect(ready).toEqual(['SYN-Q-READY'])
   })
 })

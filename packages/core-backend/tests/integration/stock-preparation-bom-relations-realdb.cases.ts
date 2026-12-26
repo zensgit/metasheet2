@@ -1,6 +1,6 @@
 /**
  * 备料 「查看子件」 / 「查看所有使用位置」 — real-Postgres proof of the two host halves (owner question 2026-11-07):
- *   - /context `capabilities.stockPreparationBomRelations`: the five physical column ids, on a sheet the REAL plugin
+ *   - /context `capabilities.stockPreparationBomRelations`: the five required ids and optional picker ids on a sheet the REAL plugin
  *     provisioned (the real field-id derivation, the real template stanza), for a READ-ONLY actor; absent on an
  *     ordinary sheet and when the actor cannot read one of the columns;
  *   - GET /view `viewerFilter` (multitable/viewer-filter.ts): ANDed onto the stored filter for one read, on columns the
@@ -169,13 +169,36 @@ export function defineStockPreparationBomRelationsRealDbCases(): void {
       const res = await http().get('/api/multitable/context').query({ sheetId })
       expect(res.status, JSON.stringify(res.body)).toBe(200)
       expect(res.body.data.capabilities.canEditRecord).not.toBe(true)
-      expect(res.body.data.capabilities.stockPreparationBomRelations).toEqual({
+      const core = {
         componentSourceFieldId: phys('componentSourceId'),
         parentSourceFieldId: phys('parentSourceId'),
         activeFieldId: phys('active'),
         componentCodeFieldId: phys('componentCode'),
         componentNameFieldId: phys('componentName'),
+      }
+      expect(res.body.data.capabilities.stockPreparationBomRelations).toEqual({
+        ...core, componentSpecFieldId: phys('componentSpec'), totalQuantityFieldId: phys('totalQuantity'),
+        projectNoFieldId: phys('projectNo'),
       })
+
+      for (const hidden of [['componentSpec'], ['totalQuantity'], ['projectNo'], ['componentSpec', 'totalQuantity', 'projectNo']]) {
+        try {
+          for (const logical of hidden) {
+            await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)',
+              [sheetId, phys(logical), 'user', READER.id, false, true])
+          }
+          const partial = await http().get('/api/multitable/context').query({ sheetId })
+          expect(partial.status).toBe(200)
+          expect(partial.body.data.capabilities.stockPreparationBomRelations).toEqual({
+            ...core,
+            ...(!hidden.includes('componentSpec') ? { componentSpecFieldId: phys('componentSpec') } : {}),
+            ...(!hidden.includes('totalQuantity') ? { totalQuantityFieldId: phys('totalQuantity') } : {}),
+            ...(!hidden.includes('projectNo') ? { projectNoFieldId: phys('projectNo') } : {}),
+          })
+        } finally {
+          await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2', [sheetId, READER.id])
+        }
+      }
 
       const plain = await http().get('/api/multitable/context').query({ sheetId: ORDINARY_SHEET })
       expect(plain.status).toBe(200)

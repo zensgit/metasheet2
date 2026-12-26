@@ -12,7 +12,11 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url))
 const sources = sourcesAt(root)
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/security-events/directory-closure.json', import.meta.url), 'utf8'))
 const registrationHelp = 'Stage new source paths and run tests/helpers/regenerate-security-events-directory.ts --write; inspect every changed entry. Classify new population as pending_other_source, adapter_ready_callsite_pending or excluded with a reason; pending_contract is incomplete.'
-afterEach(() => { expect(expect.getState().assertionCalls).toBeGreaterThan(0) })
+afterEach(async () => {
+  expect(expect.getState().assertionCalls).toBeGreaterThan(0)
+  // Synchronous cases run back to back without an event-loop turn; the worker then misses the runner's 60 s RPC reply.
+  await new Promise(resolve => setImmediate(resolve))
+})
 
 describe('directory event source and capability registration', () => {
   it('keeps the complete event implementation and its imports registered', () => {
@@ -98,7 +102,7 @@ describe('directory event source and capability registration', () => {
       mkdirSync(path.join(temporary, helpers), { recursive: true })
       mkdirSync(path.dirname(fixturePath), { recursive: true })
       mkdirSync(path.dirname(path.join(temporary, sourcePath)), { recursive: true })
-      symlinkSync(path.join(root, 'node_modules'), dependencies, 'dir')
+      symlinkSync(path.join(root, 'node_modules'), dependencies, process.platform === 'win32' ? 'junction' : 'dir')
       for (const name of ['regenerate-security-events-directory', 'security-events-directory-closure', 'runtime-module-closure', 'import-edge-allowlist']) {
         copyFileSync(path.join(root, helpers, name + '.ts'), path.join(temporary, helpers, name + '.ts'))
       }

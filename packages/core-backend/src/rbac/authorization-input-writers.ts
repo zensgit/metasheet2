@@ -22,6 +22,7 @@
  * Paths are relative to the repository root.
  */
 import type { AuthorizationInputIntent } from './authorization-input-lock'
+import { MO_A2A_ORGANIZATION_ID_TABLES } from '../db/migrations/_org-registry-columns'
 
 export type AuthorizationInputWriteVerb = 'INSERT' | 'UPDATE' | 'DELETE' | 'TRUNCATE' | 'MERGE' | 'COPY'
 
@@ -62,6 +63,7 @@ export type AuthorizationInputWriterEntry = Readonly<{
 }>
 
 const SRC = 'packages/core-backend/src'
+const MO_A2A_MIGRATION = `${SRC}/db/migrations/zzzz20261217100000_org_registry.ts`
 
 const st = (table: string, verb: AuthorizationInputWriteVerb, count = 1): AuthorizationInputWriterStatement => Object.freeze({ table, verb, count })
 
@@ -100,6 +102,9 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   entry({ id: 'W-23', file: `${SRC}/services/stock-preparation-members.ts`, symbol: 'callback:runLockedWrite', intent: 'EDIT_ROLE_CONTENT', class: 'W+', statements: [st('roles', 'INSERT'), st('roles', 'UPDATE'), st('role_permissions', 'INSERT', 2), st('role_permissions', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
   entry({ id: 'W-25', file: `${SRC}/routes/admin-routes.ts`, symbol: 'callback:router.put', intent: 'SET_ADMIN_PROFILE', class: 'D', statements: [], dynamic: { form: 'query_builder_non_literal', count: 1 }, actor: 'human', slice: 'AIS-2a' }),
   // Two statements, one per stored type of the column; each writes the list back without the revoked code.
+  // MO-A3a: the home organization decides where a user's grants apply. The move is refused by the database while
+  // anything is granted (once enforced); it locks the user's row and authorization version first.
+  entry({ id: 'W-28', file: `${SRC}/org/home-org.ts`, symbol: 'callback:transaction', intent: null, class: 'U0', statements: [st('user_home_org', 'INSERT'), st('user_home_org', 'UPDATE')], actor: 'human', slice: 'MO-A3a' }),
   entry({ id: 'W-26', file: `${SRC}/admin/legacy-permission-revoke.ts`, symbol: 'revokeLockedLegacyUserPermission', intent: 'REVOKE_DIRECT', class: 'U+', statements: [st('users', 'UPDATE', 2)], actor: 'human', slice: 'AIS-2a', status: 'converted' }),
   entry({ id: 'X-03', file: `${SRC}/routes/admin-routes.ts`, symbol: 'callback:router.delete', intent: 'PURGE', class: 'D', statements: [], dynamic: { form: 'query_builder_non_literal', count: 1 }, actor: 'human', slice: 'AIS-2a' }),
   entry({ id: 'X-02', file: `${SRC}/directory/controlled-handover.ts`, symbol: 'callback:transaction', intent: 'CASCADE_PARENT_DELETE', class: 'X', statements: [st('directory_departments', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),
@@ -189,6 +194,11 @@ export const AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS: readonly AuthorizationInput
   exemption({ id: 'DX-17', file: `${SRC}/auth/strict-login-grant-store.ts`, form: 'template_substitution', count: 6, reachableTables: ['directory_connection_login_scope', 'user_external_identity_evidence', 'user_external_identity_login_grants', 'user_session_revocations', 'user_sessions'], reason: 'schema-qualified strict login scope, revocation and session writes named by imported or same-file constants' }),
   exemption({ id: 'DX-18', file: `${SRC}/auth/admin-grant-local-credential.ts`, form: 'template_substitution', count: 3, reachableTables: ['user_local_credential_establishments', 'user_session_revocations'], reason: 'schema-qualified credential watermark and establishment writes; the users update is the separate checked writer' }),
   exemption({ id: 'DX-19', file: `${SRC}/auth/strict-login-grant-bundle.ts`, form: 'template_substitution', count: 2, reachableTables: ['admin_login_grant_command_receipts', 'user_external_identity_login_grants'], reason: 'cold consumed-proof bundle inserts only the receipt and grants named by imported constants' }),
+  // DX-20 (MO-A2a): the registry backfill union (reads the organization-id columns that exist, inserts into orgs only)
+  // and the isolation switch guard's two counts per table (reads only, in scoped tables among the same tables, joined
+  // with orgs and the evidence ledger; any other scoped table is refused unchecked). The reach is the frozen list of the slice's organization-id columns, imported by name:
+  // none is an input or a cascade parent (tests/unit/org-registry-columns.guard.test.ts pins it).
+  exemption({ id: 'DX-20', file: MO_A2A_MIGRATION, form: 'dynamic_statement', count: 3, reachableTables: [...MO_A2A_ORGANIZATION_ID_TABLES, 'org_backfill_evidence', 'orgs'], reason: 'registry backfill and isolation switch guard over the frozen organization-id tables' }),
 ])
 
 /**

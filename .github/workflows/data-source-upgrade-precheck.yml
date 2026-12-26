@@ -1,0 +1,91 @@
+name: Data Source Upgrade Precheck
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/data-source-upgrade-precheck.yml'
+      - 'scripts/ops/data-source-upgrade-precheck.mjs'
+      - 'scripts/ops/data-source-upgrade-precheck.test.mjs'
+      - 'scripts/ops/data-source-upgrade-precheck.realdb.test.mjs'
+      - 'packages/core-backend/migrations/057_create_integration_core_tables.sql'
+      - 'packages/core-backend/migrations/062_create_integration_read_source_configs.sql'
+      - 'packages/core-backend/migrations/079_create_integration_stock_prep_source_binding.sql'
+      - 'packages/core-backend/src/data-adapters/DataSourceManager.ts'
+      - 'packages/core-backend/src/db/migrations/20251206000001_create_data_sources_table.ts'
+      - 'packages/core-backend/src/db/migrations/zzzz20260920120000_data_source_live_id_binding_lock.ts'
+      - 'packages/core-backend/src/plugin-runtime-config.ts'
+      - 'plugins/plugin-integration-core/lib/idempotency.cjs'
+      - 'plugins/plugin-integration-core/lib/pipelines.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/data-source-upgrade-precheck.yml'
+      - 'scripts/ops/data-source-upgrade-precheck.mjs'
+      - 'scripts/ops/data-source-upgrade-precheck.test.mjs'
+      - 'scripts/ops/data-source-upgrade-precheck.realdb.test.mjs'
+      - 'packages/core-backend/migrations/057_create_integration_core_tables.sql'
+      - 'packages/core-backend/migrations/062_create_integration_read_source_configs.sql'
+      - 'packages/core-backend/migrations/079_create_integration_stock_prep_source_binding.sql'
+      - 'packages/core-backend/src/data-adapters/DataSourceManager.ts'
+      - 'packages/core-backend/src/db/migrations/20251206000001_create_data_sources_table.ts'
+      - 'packages/core-backend/src/db/migrations/zzzz20260920120000_data_source_live_id_binding_lock.ts'
+      - 'packages/core-backend/src/plugin-runtime-config.ts'
+      - 'plugins/plugin-integration-core/lib/idempotency.cjs'
+      - 'plugins/plugin-integration-core/lib/pipelines.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-bom-expansion.cjs'
+      - 'plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: precheck contract (read-only, values-free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run hermetic precheck tests (fake executor, no DB)
+        run: node --test scripts/ops/data-source-upgrade-precheck.test.mjs
+
+  realdb:
+    name: precheck against PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: precheck_synthetic
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d precheck_synthetic"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_ENV: development
+      - name: Run the shipped queries
+        run: node --test scripts/ops/data-source-upgrade-precheck.realdb.test.mjs
+        env:
+          EXPECT_DB: '1'
+          PRECHECK_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/precheck_synthetic

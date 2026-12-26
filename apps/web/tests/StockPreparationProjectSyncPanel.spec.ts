@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, defineComponent, h as vueH, nextTick, reactive, ref, type App as VueApp, type Component } from 'vue'
 
 // 项目接入 — the PANEL. The DOM half of the entry the owner asked for:
@@ -191,6 +191,451 @@ describe('StockPreparationProjectSyncPanel', () => {
     await flushUi()
   }
 
+  const reviewContext = 'b'.repeat(64)
+  const heldTrial = {
+    status: 'suspended', canApply: false, dryRunToken: null, restoredQuantityReviewContext: reviewContext,
+    refreshHold: { held: true, holdCount: 0, confirmableCount: 0, holdSetFingerprint: null },
+  }
+  const reviewBoard = {
+    projectNo: PROJECT_NO, canOpenRefreshQueue: true, canOpenProjectBatches: true, refreshStatus: 'executed_pending_settlement',
+    scope: { tenantId: 'syn-tenant', workspaceId: 'syn-workspace-a' },
+    fillTarget: { sheetId: 'syn-sheet-a', viewId: 'syn-view-a' },
+  }
+  const privateReviewPage = {
+    restoredQuantityReviewContext: reviewContext,
+    restoredQuantityReviews: [{
+      snapshotLineId: 'syn-original-line', componentCode: 'SYN-RESTORED', model: 'M1',
+      receivedQuantity: 4, comparisonQuantity: 6, designUnit: '件',
+    }],
+    materialRulesBinding: { projectNo: PROJECT_NO, sheetId: 'syn-sheet-a', targetId: 'syn-target-a', version: 1, status: 'active' },
+    refresh: {
+      readable: true, status: 'executed_pending_settlement', governed: 'pilot', pilot: true,
+      counts: { pendingConfirm: 0, openExecutions: 0, pendingReviews: 0 }, holdSetFingerprint: null, decisionVersion: 1,
+    },
+    proposal: {
+      blocked: 'no_content_hold', holdIds: [], recordCount: 0, records: [], candidates: [],
+      sourceContentDigest: 'a'.repeat(32), planFingerprint: null, holdSetFingerprint: null,
+      structureHoldOpen: false, runbookHoldOpen: false, recordPage: { index: 0, count: 1, size: 100, next: null },
+    },
+    current: { confirmed: null, written: null },
+    readReceipt: null,
+  }
+  const reviewSelector = '[data-testid="stock-prep-sync-restored-quantity-reviews"]'
+  const queueSelector = '[data-testid="stock-prep-project-sync-open-refresh-queue"]'
+  const latestButton = '[data-testid="stock-prep-sync-open-latest-quantity-review"]'
+  const latestStatus = '[data-testid="stock-prep-sync-latest-quantity-review-status"]'
+  const syncArchiveStatus = '[data-testid="stock-prep-project-sync-received-archive"]'
+  const checkArchiveStatus = '[data-testid="stock-prep-project-sync-check-received-archive"]'
+  const syncArchiveLink = '[data-testid="stock-prep-project-sync-open-project-batches"]'
+  const checkArchiveLink = '[data-testid="stock-prep-project-sync-check-open-project-batches"]'
+  const coveredDispatchSelector = '[data-testid="stock-prep-sync-already-covered-by-dispatch"]'
+
+  it.each(['sync', 'check'])('explains an already dispatched exact repeat on %s without a duplicate action', async (entry) => {
+    const readReview = vi.fn().mockResolvedValue(privateReviewPage)
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ ...heldTrial, alreadyCoveredByDispatch: true }),
+      readChangePlanForReview: readReview })
+    const onReceivedArchiveAvailable = vi.fn()
+    const root = mountPanel({ ...reviewBoard, api: double, onReceivedArchiveAvailable })
+    if (entry === 'sync') await runSync(root)
+    else {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-check"]')!.click()
+      await flushUi()
+    }
+    const notice = root.querySelector(coveredDispatchSelector)
+    expect(notice?.textContent?.trim()).toBe('本次变更已下发，无需重复下发。')
+    expect(notice?.querySelector('a, button, input, select')).toBeNull()
+    for (const selector of [queueSelector, reviewSelector, syncArchiveStatus, checkArchiveStatus, syncArchiveLink, checkArchiveLink]) {
+      expect(root.querySelector(selector)).toBeNull()
+    }
+    for (const operation of [readReview, double.reconcile, double.apply, double.archive, onReceivedArchiveAvailable]) {
+      expect(operation).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([
+    { restoredQuantityReviewContext: undefined },
+    { restoredQuantityReviewContext: 'forged' },
+    { alreadyCoveredByDispatch: 'true' },
+    { receivedArchive: 'available' },
+    { refreshHold: { ...heldTrial.refreshHold, held: false } },
+    { refreshHold: { ...heldTrial.refreshHold, holdCount: 1 } },
+    { refreshHold: { ...heldTrial.refreshHold, holdSetFingerprint: 'a'.repeat(64) } },
+  ])('withholds an unsolicited already dispatched notice from an unproved trial: %o', async overrides => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ ...heldTrial, alreadyCoveredByDispatch: true, ...overrides }) })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    await runSync(root)
+    expect(root.querySelector(coveredDispatchSelector)).toBeNull()
+  })
+
+  it('withdraws an already dispatched notice when the current sheet or pull permissions change', async () => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ ...heldTrial, alreadyCoveredByDispatch: true }) })
+    const board = reactive({ ...reviewBoard })
+    app = createApp(() => vueH(StockPreparationProjectSyncPanel as Component, { ...board, api: double }))
+    app.mount(container!)
+    await runSync(container!)
+    expect(container!.querySelector(coveredDispatchSelector)).not.toBeNull()
+    board.fillTarget = { ...board.fillTarget, sheetId: 'syn-sheet-b' }
+    await flushUi()
+    expect(container!.querySelector(coveredDispatchSelector)).toBeNull()
+    board.fillTarget = reviewBoard.fillTarget
+    await flushUi()
+    await runSync(container!)
+    expect(container!.querySelector(coveredDispatchSelector)).not.toBeNull()
+    h.permissions = ['stock-prep:read']
+    notifyAuthPrincipalChange()
+    await flushUi()
+    expect(container!.querySelector(coveredDispatchSelector)).toBeNull()
+  })
+
+  it.each(['sync', 'check'])('opens the current project batches for the verified zero-hold %s raw intake', async (entry) => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ ...heldTrial, receivedArchive: 'available' }) })
+    const onOpenProjectBatches = vi.fn()
+    const onReceivedArchiveAvailable = vi.fn()
+    const onNavigateStage = vi.fn()
+    const root = mountPanel({ ...reviewBoard, api: double, onOpenProjectBatches, onReceivedArchiveAvailable, onNavigateStage })
+    if (entry === 'sync') {
+      await runSync(root)
+      const step = root.querySelector('[data-step="archive"]')
+      expect(step?.getAttribute('data-status')).toBe('skip')
+      expect(step?.textContent).toContain('已跳过写入后的批次存档')
+    } else {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-check"]')!.click()
+      await flushUi()
+    }
+    const status = root.querySelector(entry === 'sync' ? syncArchiveStatus : checkArchiveStatus)
+    expect(status?.getAttribute('data-archive-status')).toBe('available')
+    expect(status?.textContent).toContain('本次原始接收已归档')
+    expect(root.querySelector(queueSelector)).toBeNull()
+    const link = root.querySelector<HTMLButtonElement>(entry === 'sync' ? syncArchiveLink : checkArchiveLink)!
+    expect(link.textContent).toContain('按批次查看')
+    expect(onOpenProjectBatches).not.toHaveBeenCalled()
+    expect(onReceivedArchiveAvailable).toHaveBeenCalledTimes(1)
+    link.click()
+    expect(onOpenProjectBatches).toHaveBeenCalledTimes(1)
+    expect(onNavigateStage).not.toHaveBeenCalled()
+    for (const operation of [double.reconcile, double.apply, double.archive]) expect(operation).not.toHaveBeenCalled()
+  })
+
+  it('withdraws a previous zero-hold sync archive when a new check cannot archive its raw intake', async () => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValueOnce({ ...heldTrial, receivedArchive: 'available' })
+        .mockResolvedValueOnce({ ...heldTrial, receivedArchive: 'unavailable' }),
+      readChangePlanForReview: vi.fn().mockResolvedValue(privateReviewPage),
+    })
+    const onReceivedArchiveAvailable = vi.fn()
+    const root = mountPanel({ ...reviewBoard, api: double, onReceivedArchiveAvailable })
+    await runSync(root)
+    expect(root.querySelector(syncArchiveLink)).not.toBeNull()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-check"]')!.click()
+    await flushUi()
+    expect(root.querySelector(syncArchiveStatus)).toBeNull()
+    expect(root.querySelector(syncArchiveLink)).toBeNull()
+    expect(root.querySelector(checkArchiveLink)).toBeNull()
+    expect(root.querySelector(checkArchiveStatus)?.textContent).toContain('本次原始接收归档暂不可用')
+    expect(root.textContent).not.toContain('待确认项仍可处理')
+    expect(root.querySelector(reviewSelector)?.textContent).toContain('多出 2 件')
+    expect(onReceivedArchiveAvailable).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not invent a raw intake archive when the zero-hold dry run does not report one', async () => {
+    const onReceivedArchiveAvailable = vi.fn()
+    const root = mountPanel({ ...reviewBoard, api: api({ dryRun: vi.fn().mockResolvedValue(heldTrial) }), onReceivedArchiveAvailable })
+    await runSync(root)
+    expect(root.querySelector(syncArchiveStatus)).toBeNull()
+    expect(root.querySelector(syncArchiveLink)).toBeNull()
+    expect(onReceivedArchiveAvailable).not.toHaveBeenCalled()
+  })
+
+  it('opens the zero-hold raw intake archive for a registered sheet even when its fill view is unavailable', async () => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({ ...heldTrial, receivedArchive: 'available' }) })
+    const onOpenProjectBatches = vi.fn()
+    const root = mountPanel({ ...reviewBoard, fillTarget: null,
+      projectTarget: { status: 'active', sheetId: 'syn-sheet-a' }, api: double, onOpenProjectBatches })
+    await runSync(root)
+    expect(root.querySelector(syncArchiveStatus)?.getAttribute('data-archive-status')).toBe('available')
+    root.querySelector<HTMLButtonElement>(syncArchiveLink)!.click()
+    expect(onOpenProjectBatches).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps ordinary pending-item archive wording and actions as before', async () => {
+    const double = api({ dryRun: vi.fn().mockResolvedValue({
+      ...heldTrial, restoredQuantityReviewContext: undefined, receivedArchive: 'unavailable',
+      refreshHold: { held: true, holdCount: 1, confirmableCount: 0 },
+    }) })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    await runSync(root)
+    expect(root.querySelector(syncArchiveStatus)?.textContent).toContain('待确认项仍可处理')
+    expect(root.querySelector(queueSelector)).not.toBeNull()
+    expect(root.querySelector(syncArchiveLink)).toBeNull()
+  })
+
+  it('discards an in-flight zero-hold raw intake archive when the project sheet moves away and back', async () => {
+    let release!: (plan: unknown) => void
+    const plan = new Promise(resolve => { release = resolve })
+    const double = api({ dryRun: vi.fn().mockReturnValue(plan) })
+    const onReceivedArchiveAvailable = vi.fn()
+    const board = reactive({ ...reviewBoard })
+    app = createApp(() => vueH(StockPreparationProjectSyncPanel as Component, {
+      ...board, api: double, onReceivedArchiveAvailable,
+    }))
+    app.mount(container!)
+    await runSync(container!)
+    expect(double.dryRun).toHaveBeenCalledTimes(1)
+    board.fillTarget = { ...board.fillTarget, sheetId: 'syn-sheet-b' }
+    await flushUi()
+    board.fillTarget = reviewBoard.fillTarget
+    await flushUi()
+    release({ ...heldTrial, receivedArchive: 'available' })
+    await flushUi()
+    expect(container!.querySelector(syncArchiveStatus)).toBeNull()
+    expect(container!.querySelector(syncArchiveLink)).toBeNull()
+    expect(onReceivedArchiveAvailable).not.toHaveBeenCalled()
+  })
+
+  it('opens the latest quantity review on demand without starting a trial or moving work', async () => {
+    const read = vi.fn().mockResolvedValueOnce(privateReviewPage.restoredQuantityReviews).mockResolvedValueOnce([])
+    const double = api({ readLatestQuantityReview: read })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    const button = root.querySelector<HTMLButtonElement>(latestButton)!
+    expect(button.textContent).toContain('查看最近一次数量核对')
+    expect(read).not.toHaveBeenCalled()
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    button.click()
+    await flushUi()
+    expect(read).toHaveBeenCalledWith(PROJECT_NO, reviewBoard.fillTarget.sheetId, expect.any(Function))
+    const review = root.querySelector(reviewSelector)
+    expect(review?.getAttribute('data-review-source')).toBe('latest')
+    expect(review?.textContent).toContain('最近一次试算 PLM 需求 4 件 · 备料记录合计 6 件 · 多出 2 件')
+    expect(review?.querySelector('a, button, input, select, textarea, [tabindex]')).toBeNull()
+    expect(root.querySelector(queueSelector)).toBeNull()
+    button.click()
+    await flushUi()
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    expect(root.querySelector(latestStatus)?.textContent).toContain('当前没有可核实的数量核对结果')
+    for (const operation of [double.dryRun, double.reconcile, double.apply, double.archive]) expect(operation).not.toHaveBeenCalled()
+  })
+
+  it('keeps the latest quantity review dormant on a board with ordinary pending holds', async () => {
+    const read = vi.fn()
+    const root = mountPanel({ ...reviewBoard, refreshStatus: 'pending_confirmation', api: api({ readLatestQuantityReview: read }) })
+    await flushUi()
+    expect(root.querySelector(latestButton)).toBeNull()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('reports refusal of the latest quantity review without exposing the server message', async () => {
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error(PLANTED_SECRET), { status: 403 }))
+    const root = mountPanel({ ...reviewBoard, api: api({ readLatestQuantityReview: read }) })
+    root.querySelector<HTMLButtonElement>(latestButton)!.click()
+    await flushUi()
+    expect(root.querySelector(latestStatus)?.textContent).toContain('当前无权查看最近一次数量核对')
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    expect(root.textContent).not.toContain(PLANTED_SECRET)
+  })
+
+  it('withdraws the latest quantity review when the same sheet is reread and ignores its old pending response', async () => {
+    let release!: (rows: typeof privateReviewPage.restoredQuantityReviews) => void
+    const pending = new Promise<typeof privateReviewPage.restoredQuantityReviews>(resolve => { release = resolve })
+    const read = vi.fn().mockResolvedValueOnce(privateReviewPage.restoredQuantityReviews).mockReturnValueOnce(pending)
+    const double = api({ readLatestQuantityReview: read })
+    const board = reactive({ ...reviewBoard, projectTarget: { status: 'active', sheetId: reviewBoard.fillTarget.sheetId } })
+    app = createApp(() => vueH(StockPreparationProjectSyncPanel as Component, { ...board, api: double }))
+    app.mount(container!)
+    const button = container!.querySelector<HTMLButtonElement>(latestButton)!
+    button.click()
+    await flushUi()
+    expect(container!.querySelector(reviewSelector)).not.toBeNull()
+    board.projectTarget = { ...board.projectTarget }
+    await flushUi()
+    expect(container!.querySelector(reviewSelector)).toBeNull()
+    button.click()
+    await nextTick()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(container!.querySelector(latestStatus)?.getAttribute('data-review-state')).toBe('loading')
+    board.projectTarget = { ...board.projectTarget }
+    await flushUi()
+    release(privateReviewPage.restoredQuantityReviews)
+    await flushUi()
+    expect(container!.querySelector(reviewSelector)).toBeNull()
+    expect(container!.querySelector(latestStatus)).toBeNull()
+  })
+
+  it('withdraws the latest quantity review when a fresh trial begins', async () => {
+    const read = vi.fn().mockResolvedValue(privateReviewPage.restoredQuantityReviews)
+    const double = api({ dryRun: vi.fn().mockReturnValue(new Promise(() => {})), readLatestQuantityReview: read })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    root.querySelector<HTMLButtonElement>(latestButton)!.click()
+    await flushUi()
+    expect(root.querySelector(reviewSelector)).not.toBeNull()
+    await runSync(root)
+    expect(double.dryRun).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    expect(root.querySelector<HTMLButtonElement>(latestButton)?.disabled).toBe(true)
+  })
+
+  it('clears a displayed latest quantity review and removes its button on pull permission loss', async () => {
+    const read = vi.fn().mockResolvedValue(privateReviewPage.restoredQuantityReviews)
+    const root = mountPanel({ ...reviewBoard, api: api({ readLatestQuantityReview: read }) })
+    root.querySelector<HTMLButtonElement>(latestButton)!.click()
+    await flushUi()
+    expect(root.querySelector(reviewSelector)).not.toBeNull()
+    h.permissions = ['stock-prep:read']
+    notifyAuthPrincipalChange()
+    await flushUi()
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    expect(root.querySelector(latestButton)).toBeNull()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders a matching private restored quantity review and withdraws it on a stale trial', async () => {
+    const read = vi.fn().mockResolvedValueOnce(privateReviewPage).mockResolvedValueOnce({
+      ...privateReviewPage, restoredQuantityReviewContext: 'c'.repeat(64),
+    })
+    const double = api({ dryRun: vi.fn().mockResolvedValue(heldTrial), readChangePlanForReview: read })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    await runSync(root)
+    expect(read.mock.calls).toEqual([[PROJECT_NO]])
+    const review = root.querySelector(reviewSelector)
+    expect(review?.textContent).toContain('数量差异待人工核对')
+    expect(review?.textContent).toContain('SYN-RESTORED / M1')
+    expect(review?.textContent).toContain('本次试算 PLM 需求 4 件 · 备料记录合计 6 件 · 多出 2 件')
+    expect(review?.textContent).not.toContain('syn-original-line')
+    expect(review?.querySelector('a, button, input, select, textarea, [tabindex]')).toBeNull()
+    expect(root.querySelector(queueSelector)).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.textContent).toContain('本次试算待确认 0 项')
+    expect(root.textContent).not.toContain('在「物料变更确认」里处理')
+    await runSync(root)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    expect(root.querySelector(queueSelector)).toBeNull()
+    for (const operation of [double.reconcile, double.apply, double.archive]) expect(operation).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original excess and a verified independent demand separate in trial and latest views', async () => {
+    const rows = [{ ...privateReviewPage.restoredQuantityReviews[0], comparisonQuantity: 7,
+      independentDemand: { snapshotVersion: 8, model: 'M4', quantity: 7 } }]
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue(heldTrial),
+      readChangePlanForReview: vi.fn().mockResolvedValue({ ...privateReviewPage, restoredQuantityReviews: rows }),
+      readLatestQuantityReview: vi.fn().mockResolvedValue(rows),
+    })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    await runSync(root)
+    const expectReview = (view: string) => {
+      const review = root.querySelector(reviewSelector)
+      expect(review?.getAttribute('data-review-source')).toBe(view)
+      expect(review?.querySelector('[data-testid="stock-prep-restored-original-quantity"]')?.textContent).toContain(
+        `${view === 'latest' ? '最近一次试算' : '本次试算'} PLM 需求 4 件 · 原需求记录合计 7 件 · 原需求多出 3 件`,
+      )
+      expect(review?.querySelector('[data-testid="stock-prep-restored-independent-demand"]')?.textContent).toContain(
+        '第 8 批独立需求 M4 × 7 件，单独保留。',
+      )
+      expect(review?.querySelector('a, button, input, select')).toBeNull()
+    }
+    expectReview('trial')
+    expect(root.querySelector(queueSelector)).toBeNull()
+    expect(root.querySelector(syncArchiveStatus)).toBeNull()
+    expect(root.querySelector(syncArchiveLink)).toBeNull()
+    root.querySelector<HTMLButtonElement>(latestButton)!.click()
+    await flushUi()
+    expectReview('latest')
+    for (const operation of [double.apply, double.reconcile, double.archive]) expect(operation).not.toHaveBeenCalled()
+  })
+
+  it('ignores unsolicited restored quantity data on a trial with ordinary holds', async () => {
+    const read = vi.fn().mockResolvedValue(privateReviewPage)
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({ ...heldTrial, refreshHold: { held: true, holdCount: 1, confirmableCount: 0 },
+        restoredQuantityReviews: privateReviewPage.restoredQuantityReviews }),
+      readChangePlanForReview: read,
+    })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    await runSync(root)
+    expect(read).not.toHaveBeenCalled()
+    expect(root.querySelector(reviewSelector)).toBeNull()
+    expect(root.querySelector(queueSelector)).not.toBeNull()
+  })
+
+  it.each(['sheet', 'project', 'permission', 'active target'])('withdraws an in-flight restored quantity review when the %s changes', async (change) => {
+    let release!: (value: unknown) => void
+    const read = vi.fn().mockReturnValue(new Promise(resolve => { release = resolve }))
+    const double = api({ dryRun: vi.fn().mockResolvedValue(heldTrial), readChangePlanForReview: read })
+    const board = reactive({ ...reviewBoard })
+    app = createApp(() => vueH(StockPreparationProjectSyncPanel as Component, { ...board, api: double }))
+    app.mount(container!)
+    await runSync(container!)
+    expect(read).toHaveBeenCalledWith(PROJECT_NO)
+    expect(container!.querySelector(reviewSelector)).toBeNull()
+    if (change === 'sheet') board.fillTarget = { ...board.fillTarget, sheetId: 'syn-sheet-b' }
+    else if (change === 'project') board.projectNo = 'P2026-002'
+    else if (change === 'active target') board.canOpenProjectBatches = false
+    else {
+      h.permissions = ['stock-prep:read']
+      notifyAuthPrincipalChange()
+    }
+    release(privateReviewPage)
+    await flushUi()
+    expect(container!.querySelector(reviewSelector)).toBeNull()
+  })
+
+  it('clears a visible restored quantity review across workspaces and ignores an older read for the same project', async () => {
+    let release!: (value: unknown) => void
+    const stale = new Promise(resolve => { release = resolve })
+    const read = vi.fn().mockResolvedValueOnce(privateReviewPage).mockReturnValueOnce(stale).mockResolvedValueOnce(privateReviewPage)
+    const double = api({ dryRun: vi.fn().mockResolvedValue(heldTrial), readChangePlanForReview: read })
+    const board = reactive({ ...reviewBoard })
+    app = createApp(() => vueH(StockPreparationProjectSyncPanel as Component, { ...board, api: double }))
+    app.mount(container!)
+    await runSync(container!)
+    expect(container!.querySelector(reviewSelector)?.textContent).toContain('SYN-RESTORED')
+    board.scope = { ...board.scope, workspaceId: 'syn-workspace-b' }
+    await flushUi()
+    expect(container!.querySelector(reviewSelector)).toBeNull()
+    await runSync(container!)
+    expect(read).toHaveBeenCalledTimes(2)
+    board.scope = { ...board.scope, workspaceId: 'syn-workspace-a' }
+    await flushUi()
+    await runSync(container!)
+    expect(read).toHaveBeenCalledTimes(3)
+    release({ ...privateReviewPage, restoredQuantityReviews: [{ ...privateReviewPage.restoredQuantityReviews[0], componentCode: 'SYN-STALE' }] })
+    await flushUi()
+    expect(container!.querySelector(reviewSelector)?.textContent).toContain('SYN-RESTORED')
+    expect(container!.textContent).not.toContain('SYN-STALE')
+  })
+
+  it('reads the privately verified restored quantity review after pressing Check without writing or archiving', async () => {
+    const read = vi.fn().mockResolvedValue(privateReviewPage)
+    const double = api({ dryRun: vi.fn().mockResolvedValue(heldTrial), readChangePlanForReview: read })
+    const root = mountPanel({ ...reviewBoard, api: double })
+    const check = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-check"]')
+    check!.click()
+    await flushUi()
+    expect(read.mock.calls).toEqual([[PROJECT_NO]])
+    expect(root.querySelector(reviewSelector)?.textContent).toContain('多出 2 件')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-check-result"]')?.textContent).toContain('本次试算待确认 0 项')
+    expect(root.querySelector(queueSelector)).toBeNull()
+    for (const operation of [double.reconcile, double.apply, double.archive]) expect(operation).not.toHaveBeenCalled()
+  })
+
+  it('reads the restored quantity review once when an attached job finishes on this board', async () => {
+    let release!: () => void
+    const read = vi.fn().mockResolvedValue(privateReviewPage)
+    const dryRunJobStatus = vi.fn().mockResolvedValueOnce({ status: 'running', elapsedMs: 50 }).mockResolvedValueOnce({
+      status: 'succeeded', elapsedMs: 100, restoredQuantityReviewContext: reviewContext,
+    })
+    const double = api({ dryRunJobStatus, readChangePlanForReview: read })
+    const root = mountPanel({ ...reviewBoard, api: double,
+      dryRunPollWait: () => new Promise<void>(resolve => { release = resolve }) })
+    await flushUi()
+    expect(read).not.toHaveBeenCalled()
+    release()
+    await flushUi()
+    expect(read.mock.calls).toEqual([[PROJECT_NO]])
+    expect(root.querySelector(reviewSelector)?.textContent).toContain('多出 2 件')
+    for (const operation of [double.dryRun, double.reconcile, double.apply, double.archive]) expect(operation).not.toHaveBeenCalled()
+  })
+
   it.each([
     { expanded: 4, existing: 4, add: 0, created: 0 },
     { expanded: 10, existing: 4, add: 6, created: 2 },
@@ -347,7 +792,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(hint.textContent).toContain('不用在首页选模板')
     expect(hint.textContent).toContain('不要在那里新建 Base')
     // Default mount = 项目工作台: it points at 项目备料, and never promises a re-pull makes a link.
-    expect(hint.textContent).toContain('请在「项目备料」页打开这个项目')
+    expect(hint.textContent).toContain('请到「项目列表」打开这个项目')
     expect(hint.textContent).not.toContain('再拉取一次')
     expect(hint.textContent).not.toContain('自动建')
     // It sits in the same next-step row as the button it explains.
@@ -381,6 +826,23 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-multitable"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-sync-no-sheet-link-hint"]')).toBeNull()
   })
+  it('uses Chinese totals and the current review state for a successful pull', async () => {
+    const root = mountPanel({ api: api(), refreshStatus: 'change_pending_review' })
+    await runSync(root)
+    expect(root.querySelector('.sp-sync__verdict .sp-sync__token')?.textContent).toMatch(/成功 \d+ · 跳过 \d+ · 失败 0/)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent).toContain('变更待复核')
+  })
+
+  it.each([
+    ['TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH', '', '预览后，PLM 或备料表里的数据有了变化。这次没有写入，请重新拉取。'],
+    ['TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'expired', '这次预览已失效，没有写入。请重新拉取。'],
+  ])('explains the preview refusal %s', async (code, detailReason, message) => {
+    const apply = vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', { code, detailReason }))
+    const root = mountPanel({ api: api({ apply }) })
+    await runSync(root)
+    expect(root.textContent).toContain(message)
+  })
+
   // ---- P-04 --------------------------------------------------------------------------------
   it('P-04: the plan counts read as a sentence, with the zero clauses dropped', async () => {
     const root = mountPanel({ api: api() })
@@ -411,10 +873,10 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(verdict.getAttribute('data-verdict')).toBe('held')
     expect(verdict.textContent).toContain('还差一步')
 
-    // THE REGISTER: a held plan is work outstanding, so the failure word must not be on the panel.
+    // A held plan is not a failure. Only the zero total can mention failure.
     const text = root.textContent || ''
-    expect(text).not.toContain('失败')
-    expect(text).toContain('确认队列')
+    expect(text).not.toMatch(/失败(?! 0)/)
+    expect(text).toContain('数据冲突确认')
 
     // The write step is a SKIP whose reason is rendered with the same weight as an OK line.
     const write = root.querySelector('[data-step="apply"]') as HTMLElement
@@ -426,8 +888,37 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(queue).not.toBeNull()
     expect(queue.textContent).toContain('2') // reconcile's pending count
     queue.click()
-    expect(onNavigateStage).toHaveBeenCalledWith('confirmation-queue')
+    expect(onNavigateStage, 'the queue opens on the project that was pulled').toHaveBeenCalledWith('confirmation-queue', PROJECT_NO)
 
+    expect(double.apply).not.toHaveBeenCalled()
+  })
+
+  // A held plan with nothing to answer: the old headline promised that a decision would finish it, and the button led
+  // to an empty page.
+  it.each([
+    ['every row was already decided', { counts: { pending: 0, confirmed: 2 } }, '都已经定过了,不用再定', '要等源系统的数据改了再同步', false],
+    ['no page takes the row', { counts: { pending: 0, confirmed: 0 }, evidence: { outOfScopeManualConfirm: { lineage_mismatch: 2 } } }, '没有页面能处理它们', '截图发给平台管理员', false],
+    ['one waits and another has no page', { counts: { pending: 1, confirmed: 0 }, evidence: { outOfScopeManualConfirm: { lineage_mismatch: 1 } } }, '没有页面能处理它们', '只定那些还是写不进去', true],
+    ['a renamed part waits beside a decided row', { counts: { pending: 0, confirmed: 1 }, evidence: { outOfScopeManualConfirm: { component_identity_conflict: 1 } } },
+      '都已经定过了,不用再定', '另外还有 1 行在 PLM 里改了内容', false],
+  ])('P-02: %s: says what holds the write, that nothing was written, and links only to a page with work on it', async (_label, reconciled, headline, next, linked) => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({
+        status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok_held', counts: { add: 4, update: 0, skip: 0, inactive: 0, manual_confirm: 2 },
+      }),
+      reconcile: vi.fn().mockResolvedValue(reconciled),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]') as HTMLElement
+    expect(verdict.getAttribute('data-verdict')).toBe('held')
+    expect(verdict.textContent).toContain('这次什么都没有写入')
+    expect(verdict.textContent).toContain(headline)
+    expect(root.querySelector('[data-step="apply"]')?.textContent).toContain(next)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-counts"]')?.textContent).toContain(linked ? '2 行需要人工确认' : '2 行系统拿不准')
+    expect(root.textContent).not.toContain('拿个主意')
+    expect(root.textContent).not.toMatch(/失败(?! 0)/)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-queue"]') !== null).toBe(linked)
     expect(double.apply).not.toHaveBeenCalled()
   })
 
@@ -436,7 +927,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     const double = api({
       archive: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, '/mvp-persist', { code: 'PERSIST_PLAN_TOO_LARGE' })),
     })
-    const root = mountPanel({ api: double })
+    const root = mountPanel({ api: double, projectNo: PROJECT_NO, canOpenProjectBatches: true })
     await runSync(root)
 
     const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]') as HTMLElement
@@ -450,6 +941,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(archive.textContent).toContain('导入本身不受影响')
     // 客户反馈 2026-10-21 9b: and it no longer promises that a re-sync fixes what it cannot name.
     expect(archive.textContent).not.toContain('通常就补上了')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
   })
 
   it('9b: a code-less 404 on the archive names the missing PLM source, and 技术详情 carries the HTTP status', async () => {
@@ -480,7 +972,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     const archive = root.querySelector('[data-step="archive"]') as HTMLElement
     expect(archive.getAttribute('data-status')).toBe('skip')
     expect(archive.textContent).toContain('这是设置,不是故障')
-    expect((root.textContent || '')).not.toContain('失败')
+    expect((root.textContent || '')).not.toMatch(/失败(?! 0)/)
   })
 
   // ---- P-07: 客户反馈 2026-09-24 #2 (裁定见 PR #6074;后端诊断见 #6067) —————————————————————————
@@ -521,6 +1013,26 @@ describe('StockPreparationProjectSyncPanel', () => {
     const tech = root.querySelector('[data-testid="stock-prep-project-sync-tech"]') as HTMLElement
     expect(tech.textContent).toContain('PLAN_READ_FAILED_FOREIGN_PROJECT')
     expect(tech.textContent).toContain('TARGET_SHEET_FOREIGN_PROJECT')
+  })
+
+  it.each(['dry-run', 'apply'] as const)('explains existing batch splits when the %s step is blocked', async (blockedStep) => {
+    const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
+    const failure = new StockPreparationProjectSyncCallError(409, '/refresh', { code, detailPartial: false })
+    const reject = vi.fn().mockRejectedValue(failure)
+    const double = api(blockedStep === 'dry-run' ? { dryRun: reject } : { apply: reject })
+    const root = mountPanel({ api: double, canOpenRefreshQueue: true })
+    await runSync(root)
+
+    const step = root.querySelector(`[data-step="${blockedStep}"]`)
+    expect(step?.getAttribute('data-status')).toBe('fail')
+    expect(step?.textContent).toContain('按批次拆分下发')
+    expect(step?.textContent).toContain('与备料负责人核对已下发批次和数量')
+    expect(root.textContent).not.toContain('去「物料变更确认」')
+
+    const tech = root.querySelector('[data-testid="stock-prep-project-sync-tech"]')
+    expect(tech?.textContent).toContain(code)
+    expect(double.archive).not.toHaveBeenCalled()
+    if (blockedStep === 'dry-run') expect(double.apply).not.toHaveBeenCalled()
   })
 
   it('P-07: a bare 403 on the plan is named as a permission refusal', async () => {
@@ -585,6 +1097,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     // THE VERDICT AND THE HEADLINE, both pinned. Asserting only the step reason is what let the false
     // headline ship: the step said WRITE_PARTIAL while the sentence above it said nothing changed.
     expect(verdict.getAttribute('data-verdict')).toBe('partial')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('有些行没有写进去')
     expect(verdict.textContent).toContain('写入了一部分')
     expect(verdict.textContent).not.toContain('数据没有变化')
     expect(verdict.textContent).not.toContain('没有导入成功')
@@ -612,13 +1125,20 @@ describe('StockPreparationProjectSyncPanel', () => {
 
   it('P-06: an archive whose outcome the server did not state makes no claim about it', async () => {
     const double = api({ archive: vi.fn().mockResolvedValue({ status: 'created' }) })
-    const root = mountPanel({ api: double })
+    const onNavigateStage = vi.fn()
+    const root = mountPanel({ api: double, canOpenProjectBatches: false, onNavigateStage })
     await runSync(root)
     const archive = root.querySelector('[data-step="archive"]') as HTMLElement
     expect(archive.getAttribute('data-status')).toBe('ok')
     // No positive claim in either direction.
     expect(archive.textContent).not.toContain('之前已经存过了')
     expect(archive.textContent).toContain('没说清')
+    expect(archive.textContent).toContain('到「BOM 快照批次与差异」')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
+    // Nothing here leads to the older snapshot page: no button, under any test id or label.
+    expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()))
+      .toEqual(['打开多维表首页'])
+    expect(onNavigateStage).not.toHaveBeenCalled()
   })
 
   // ---- L-BOM: the audit's second dead-end ---------------------------------------------------
@@ -636,12 +1156,106 @@ describe('StockPreparationProjectSyncPanel', () => {
     const root = mountPanel({ api: double, targetApi, largeBomApi, largeBomPollWait: async () => {} })
     const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
     await runSync(root)
+    expect(document.activeElement, 'a question asked right after the press leaves the page where it is').not.toBe(button('stock-prep-project-sync-target-prompt'))
     button('stock-prep-shared-recreate').click()
     await vi.waitFor(() => expect(button('stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('50 行'))
+    await vi.waitFor(() => expect(document.activeElement).toBe(button('stock-prep-project-sync-target-prompt')))
+    expect(button('stock-prep-large-bom-status').textContent).toContain('正在等您确认')
     expect(largeBomApi.startApply).not.toHaveBeenCalled()
     button(write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel').click()
     await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
     expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
+  })
+
+  // 「几条都留着」 in the background channel: every way a run reaches it asks with the numbers and writes only on a yes.
+  describe('L-BOM kept duplicates', () => {
+    const prompt = 'stock-prep-project-sync-target-prompt'
+    const q = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+    const phase = (root: HTMLElement) => q(root, 'stock-prep-large-bom-pull')?.getAttribute('data-phase')
+    const bounded = () => api({ dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }) })
+    const keptJobs = () => largeBomJobApi({ planExpansion: vi.fn().mockResolvedValue({
+      jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+      evidence: { plan: { counts: { add: 40, update: 10, skip: 0, inactive: 0, manual_confirm: 0 }, duplicateExpandedKeyResolution: { resolvedGroupCount: 2, resolvedRowCount: 5 } } },
+    }) })
+    const target = (status: 'absent' | 'active'): StockPreparationProjectTargetApi => ({
+      get: vi.fn().mockResolvedValue({ status, sheetId: status === 'active' ? 'sheet_syn' : null, viewId: null, todoViewId: null, rowCount: 9, activeRowCount: 9, rowCountBounded: false,
+        lastPulledAt: null, lastPullOutcome: null, archivedAt: null, may: { create: status === 'absent', archive: false, restore: false } }),
+      create: vi.fn().mockResolvedValue({ status: 'active', created: true, sheetId: 'sheet_syn', viewId: null, todoViewId: null }), list: vi.fn(),
+    } as unknown as StockPreparationProjectTargetApi)
+
+    const ENTRIES: Array<[string, StockPreparationProjectTargetApi | null]> = [
+      ['the shared sheet, which asks nothing else', null], ['a new project', target('absent')], ['a project pulled again', target('active')],
+    ]
+    const walk = async (targetApi: StockPreparationProjectTargetApi | null, largeBomApi: StockPreparationLargeBomJobApi) => {
+      const root = mountPanel({ api: bounded(), targetApi, largeBomApi, largeBomPollWait: async () => {} })
+      await runSync(root)
+      await flushUi(12)
+      if (q(root, prompt)?.dataset.prompt === 'repull') {
+        q(root, prompt + '-confirm')!.click()
+        await flushUi(12)
+      }
+      return root
+    }
+
+    it.each(ENTRIES.flatMap(([label, targetApi]) => [true, false].map((write) => [label, write, targetApi] as const)))(
+      '%s: the note says groups, rows and project first; only a yes starts the write (write=%s)', async (_label, write, targetApi) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 1, 14, 32) })
+        onTestFinished(() => { vi.useRealTimers() })
+        const jobApi = keptJobs()
+        const root = await walk(targetApi, jobApi)
+        expect(q(root, prompt)?.dataset.prompt).toBe('write')
+        // It comes minutes into the run: the page brings the person to the box (not to a button), and the line below says
+        // that it waits for them, in the words of the two buttons.
+        expect(document.activeElement).toBe(q(root, prompt))
+        expect(phase(root)).toBe('awaiting_answer')
+        expect(q(root, prompt)?.textContent).toContain('数据读取于 14:32')
+        const line = q(root, 'stock-prep-large-bom-status')?.textContent
+        expect(line).toContain(`「${q(root, prompt + '-confirm')?.textContent}」或「${q(root, prompt + '-cancel')?.textContent}」`)
+        expect(line).not.toContain('正在核对')
+        expect(q(root, prompt + '-kept-duplicates')?.textContent).toContain(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${PROJECT_NO} 的备料表。`)
+        expect(jobApi.startApply).not.toHaveBeenCalled()
+        vi.setSystemTime(new Date(2026, 0, 1, 15, 7))
+        q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
+        await flushUi(12)
+        expect(vi.mocked(jobApi.startApply).mock.calls).toEqual(write ? [['large-bom-expansion-panel-1', { acceptDuplicateResolution: true }]] : [])
+        expect(phase(root)).toBe(write ? 'done' : 'write_declined')
+        if (write) expect(q(root, 'stock-prep-large-bom-status')?.textContent, 'when it was read, not when it was written').toContain('数据读取于 14:32')
+        expect(q(root, prompt)).toBeNull()
+      })
+
+    it('a yes given while the note is not on screen starts nothing', async () => {
+      const jobApi = keptJobs()
+      const root = await walk(null, jobApi)
+      q(root, prompt + '-kept-duplicates')!.remove()
+      q(root, prompt + '-confirm')!.click()
+      await flushUi(12)
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      expect(phase(root)).toBe('failed')
+    })
+
+    it.each([true, false])('parts renamed in PLM are asked about in the same box, and only a yes starts the write (write=%s)', async (write) => {
+      const jobApi = largeBomJobApi({ planExpansion: vi.fn().mockResolvedValue({
+        jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+        evidence: { plan: { counts: { add: 40, update: 10, skip: 0, inactive: 0, manual_confirm: 2 }, identityChanges: { rowCount: 2, changedFieldCounts: { material: 2 }, onlyHolds: true } } },
+      }) })
+      const root = await walk(null, jobApi)
+      expect(phase(root)).toBe('awaiting_answer')
+      expect(q(root, prompt + '-preview')?.textContent).toContain('更新 12')
+      expect(q(root, prompt + '-identity-changes')?.textContent).toContain('有 2 行在 PLM 里改了材料。')
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
+      await flushUi(12)
+      expect(vi.mocked(jobApi.startApply).mock.calls).toEqual(write ? [['large-bom-expansion-panel-1', { acceptIdentityUpdates: true }]] : [])
+      expect(phase(root)).toBe(write ? 'done' : 'write_declined')
+    })
+
+    it('without kept rows a pull into the shared sheet still asks nothing and starts as before', async () => {
+      const jobApi = largeBomJobApi()
+      const root = await walk(null, jobApi)
+      expect(q(root, prompt)).toBeNull()
+      expect(vi.mocked(jobApi.startApply).mock.calls).toEqual([['large-bom-expansion-panel-1']])
+      expect(phase(root)).toBe('done')
+    })
   })
 
   it('L-BOM: a large_bom_bounded plan mounts the background channel, which drives itself to done', async () => {
@@ -651,7 +1265,7 @@ describe('StockPreparationProjectSyncPanel', () => {
         status: 'large_bom_bounded',
         canApply: false,
         dryRunToken: null,
-        counts: {},
+        counts: { add: 1, manual_confirm: 3 },
       }),
     })
     const onOpenMultitable = vi.fn()
@@ -670,6 +1284,12 @@ describe('StockPreparationProjectSyncPanel', () => {
     // The small-BOM apply/archive steps never ran — the plan stopped before them.
     expect(double.apply).not.toHaveBeenCalled()
 
+    // That run's own verdict (没有导入成功), state and counts are about the cut-short preview, not about the project.
+    for (const id of ['verdict', 'counts', 'target-rows']) {
+      expect(root.querySelector(`[data-testid="stock-prep-project-sync-${id}"]`), id).toBeNull()
+    }
+    expect(root.textContent).not.toContain('没有导入成功')
+
     // The background channel is now visible and already driving itself (it starts on its own mount).
     const largeBom = root.querySelector('[data-testid="stock-prep-large-bom-pull"]') as HTMLElement
     expect(largeBom).not.toBeNull()
@@ -677,6 +1297,12 @@ describe('StockPreparationProjectSyncPanel', () => {
 
     await flushUi()
     expect(largeBom.getAttribute('data-phase')).toBe('done')
+    // It asks about its rows itself, so there is nothing to decide in 「数据冲突确认」.
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-queue"]')).toBeNull()
+    // And the preview that was cut short says nothing about the project: it would now read 「还没拉过」.
+    for (const line of ['verdict', 'posture', 'counts', 'target-rows']) {
+      expect(root.querySelector(`[data-testid="stock-prep-project-sync-${line}"]`), line).toBeNull()
+    }
 
     // Its deep link is wired to the SAME parent event the small-BOM path's own link uses.
     const link = root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]') as HTMLButtonElement
@@ -759,6 +1385,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     await runSync(root)
     const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]') as HTMLElement
     expect(verdict.textContent).toContain('Imported')
+    expect(verdict.textContent).toMatch(/OK \d+ · SKIP \d+ · FAIL 0/)
     expect((root.textContent || '')).toContain('rows added')
   })
 
@@ -1049,7 +1676,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(onSynced).toHaveBeenCalledTimes(1)
     })
 
-    // R78 known limitation a: a 「新建」 / 「重新拉取」 / 「确认写入」 question belongs to the run that asked it. A yes
+    // R78 known limitation a: a 「重新拉取」 / 「确认写入」 question belongs to the run that asked it. A yes
     // continues that run's flow for ITS project, so after the board has moved it is answered no — open or late.
     const promptOf = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]')?.getAttribute('data-prompt') ?? null
     const runButton = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement
@@ -1082,14 +1709,12 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(runButton(root).textContent).not.toContain('正在')
     })
 
-    it('R78-a2: the 「确认写入」 question open on A (after 「新建」 on A) is answered no when the board opens B — the sheet stands, nothing is written', async () => {
+    it('R78-a2: the 「确认写入」 question open on A (after automatic creation on A) is answered no when the board opens B — the sheet stands, nothing is written', async () => {
       const log: string[] = []
       const double = api({ dryRun: vi.fn().mockResolvedValue(PLAN) })
       const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: absentTarget(log) })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      expect(promptOf(root)).toBe('create')
-      await press(root, 'stock-prep-project-target-create')
       expect(promptOf(root)).toBe('write')
       expect(log).toEqual(['target.get', 'target.create'])
       expect((double.dryRun as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(PROJECT_A)
@@ -1114,7 +1739,6 @@ describe('StockPreparationProjectSyncPanel', () => {
       const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: absentTarget(log) })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      await press(root, 'stock-prep-project-target-create')
       expect(log).toEqual(['target.get', 'target.create'])
       expect(double.dryRun).toHaveBeenCalledTimes(1)
       expect(promptOf(root), 'A\'s trial is still running: nothing asked yet').toBeNull()
@@ -1130,7 +1754,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(runButton(root).disabled).toBe(false)
     })
 
-    it('R78-a4: a 「新建」 question A\'s sheet read asks after the board opened B is answered no and never shown — nothing is created', async () => {
+    it('R78-a4: A\'s registry lookup returns after the board opened B — nothing is created', async () => {
       const log: string[] = []
       let releaseRead: () => void = () => {}
       const target = absentTarget(log, { gate: () => new Promise<void>((done) => { releaseRead = done }) })
@@ -1190,29 +1814,64 @@ describe('StockPreparationProjectSyncPanel', () => {
 
     const promptProjectNo = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-project-sync-target-prompt-project-no"]')?.textContent ?? null
 
-    it('R78-a8: the 「新建」 question open on A is answered no when the board opens B — nothing is created, and B\'s own 同步 asks about B by name', async () => {
+    it('checks PLM before the first preview and clears the pending source read on a project switch', async () => {
       const log: string[] = []
       const double = api({ dryRun: vi.fn().mockResolvedValue(PLAN) })
       const target = absentTarget(log)
-      const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: target })
+      const checking = held({ status: 'active', created: true })
+      vi.mocked(target.create).mockImplementationOnce(checking.fn)
+      const { root, board, onSynced } = mountOnBoard({ api: double, targetApi: target })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      expect(promptOf(root)).toBe('create')
-      expect(promptProjectNo(root)).toBe(PROJECT_A)
-      board.projectNo = PROJECT_B
-      await flushUi(12)
-      expect(promptOf(root), 'no 「新建」 question about A on B\'s board').toBeNull()
-      expect(target.create).not.toHaveBeenCalled()
+      const sourceStatus = () => root.querySelector('[data-testid="stock-prep-project-sync-source-status"]')
+      expect(sourceStatus()?.textContent).toContain('正在查询 PLM')
+      expect(promptOf(root)).toBeNull()
       expect(double.dryRun).not.toHaveBeenCalled()
-      expect(noticeOf(root)).toBeNull()
+      board.projectNo = PROJECT_B
+      await flushUi()
+      expect(sourceStatus()).toBeNull()
+      checking.release()
+      await flushUi(12)
+      expect(double.dryRun).not.toHaveBeenCalled()
       expect(onSynced).not.toHaveBeenCalled()
-      expect(onProjectTargetChanged).not.toHaveBeenCalled()
-      expect(runButton(root).disabled).toBe(false)
       await press(root, 'stock-prep-project-sync-run')
-      expect(promptOf(root)).toBe('create')
-      expect(promptProjectNo(root), 'B\'s own question names B').toBe(PROJECT_B)
-      expect((target.get as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0])).toEqual([PROJECT_A, PROJECT_B])
-      expect(target.create).not.toHaveBeenCalled()
+      expect(promptOf(root)).toBe('write')
+      expect(promptProjectNo(root)).toBe(PROJECT_B)
+      expect(double.apply).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('a first pull that turns out to be a large BOM asks before its background write (write=%s)', async (write) => {
+      const largeBomApi = largeBomJobApi()
+      const { root } = mountOnBoard({
+        api: api({ dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }) }),
+        targetApi: absentTarget([]), largeBomApi, largeBomPollWait: async () => {},
+      })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      await vi.waitFor(() => expect(promptOf(root)).toBe('write'))
+      expect(largeBomApi.startApply).not.toHaveBeenCalled()
+      await press(root, `stock-prep-project-sync-target-prompt-${write ? 'confirm' : 'cancel'}`)
+      await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
+      expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
+    })
+
+    it.each([
+      [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM 中未找到该项目'],
+      [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', '没有可拉取的物料'],
+      [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', '有一份启用的物料清单还没有下级物料明细'],
+      [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
+      [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', '核对这个项目的物料超时了'],
+    ] as const)('explains the PLM source check result (%i) before presenting a write', async (status, code, text) => {
+      const target = absentTarget([])
+      vi.mocked(target.create).mockRejectedValue(new StockPreparationProjectTargetCallError(status, 'target', { code }))
+      const double = api()
+      const { root } = mountOnBoard({ api: double, targetApi: target })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      expect(noticeOf(root)?.textContent).toContain(text)
+      expect(promptOf(root)).toBeNull()
+      expect(double.dryRun).not.toHaveBeenCalled()
+      expect(double.apply).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -1253,14 +1912,13 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(onSynced).toHaveBeenCalledTimes(1)
     })
 
-    it('R78-a11: 「新建」 confirmed on A, and A\'s trial lands after A → B → A — its 「确认写入」 question is not shown even back on A, and nothing is written', async () => {
+    it('R78-a11: A\'s table was created, and A\'s trial lands after A → B → A — its 「确认写入」 question is not shown even back on A, and nothing is written', async () => {
       const log: string[] = []
       const plan = held(PLAN)
       const double = api({ dryRun: plan.fn as never })
       const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: absentTarget(log) })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      await press(root, 'stock-prep-project-target-create')
       expect(log).toEqual(['target.get', 'target.create'])
       expect(promptOf(root), 'A\'s trial is still running: nothing asked yet').toBeNull()
       board.projectNo = PROJECT_B
@@ -1463,16 +2121,17 @@ describe('StockPreparationProjectSyncPanel', () => {
     // The large-BOM background channel is ticked FROM THE PAGE (largeBomPull.ts): unmounting it would cut A's
     // write short. A board switch therefore hides it and lets it finish; a session switch stops it.
     const LARGE_PLAN = { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }
-    async function largeTrialOnAHeldAtChunk(chunkStatus = 'succeeded') {
+    async function largeTrialOnAHeldAtChunk(chunkStatus = 'succeeded', pulled = PROJECT_A) {
       const chunk = held({ jobId: 'large-bom-apply-panel-1', status: chunkStatus, counts: { created: 40, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 0 } })
       const jobApi = largeBomJobApi({ runApplyChunk: chunk.fn as never })
       const double = api({ dryRun: vi.fn().mockResolvedValue(LARGE_PLAN) })
       const mounted = mountOnBoard({ api: double, largeBomApi: jobApi, largeBomPollWait: vi.fn().mockResolvedValue(undefined) })
       await flushUi()
-      await press(mounted.root, 'stock-prep-project-sync-run')
+      await runSync(mounted.root, pulled)
+      await flushUi(12)
       const channel = mounted.root.querySelector('[data-testid="stock-prep-large-bom-pull"]') as HTMLElement
       expect(channel, 'the trial on A mounted its background channel').not.toBeNull()
-      expect(jobApi.startExpansion).toHaveBeenCalledWith(PROJECT_A)
+      expect(jobApi.startExpansion).toHaveBeenCalledWith(pulled)
       expect(jobApi.runApplyChunk).toHaveBeenCalledTimes(1)
       expect(channel.getAttribute('data-phase')).toBe('applying')
       expect(mounted.onSynced).toHaveBeenCalledTimes(1)
@@ -1492,6 +2151,53 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(jobApi.runApplyChunk).toHaveBeenCalledTimes(1)
       // The channel's own completion is `synced(null)` — "re-read your board", never A's report.
       expect(onSynced.mock.calls.map((call) => call[0])).toEqual([expect.objectContaining({ verdict: expect.any(String) }), null])
+    })
+
+    it('large BOM: a background write of a project that was typed in says whose it is, also after a detour, and links to no other sheet', async () => {
+      const { root, board, releaseChunk } = await largeTrialOnAHeldAtChunk('succeeded', 'SYN-PROJ-C')
+      const part = (id: string) => root.querySelector(`[data-testid="${id}"]`)
+      const other = () => part('stock-prep-project-sync-other-project')?.textContent ?? ''
+      expect(other()).toContain(`这次操作的是项目 SYN-PROJ-C，当前打开的是 ${PROJECT_A}。`)
+      board.projectNo = PROJECT_B
+      await flushUi()
+      expect(other(), 'nothing of C is shown on B').toBe('')
+      board.projectNo = PROJECT_A
+      await flushUi()
+      expect(verdictOf(root), 'the report is gone; only the background part is back').toBeNull()
+      expect(other()).toContain('SYN-PROJ-C')
+      releaseChunk()
+      await flushUi(12)
+      expect(part('stock-prep-large-bom-pull')?.getAttribute('data-phase')).toBe('done')
+      expect(part('stock-prep-large-bom-open-multitable'), 'that link would open A').toBeNull()
+      expect(part('stock-prep-large-bom-no-sheet-link-hint'), 'nor is A to be looked for').toBeNull()
+    })
+
+    // 「几条都留着」 can only be agreed to on A's own board: a question A's channel reaches after the switch, or leaves
+    // open across it, is a no. Nothing is written, and A's board says the write was cancelled.
+    it.each(['before the question', 'while it is open'])('large BOM with kept rows: the board opens B %s — nothing is asked on B and nothing is written', async (when) => {
+      const plan = held({ jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+        evidence: { plan: { counts: { add: 2, update: 0, skip: 0, inactive: 0, manual_confirm: 0 }, duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } } } })
+      const jobApi = largeBomJobApi({ planExpansion: plan.fn as never })
+      const { root, board } = mountOnBoard({ api: api({ dryRun: vi.fn().mockResolvedValue(LARGE_PLAN) }), largeBomApi: jobApi, largeBomPollWait: vi.fn().mockResolvedValue(undefined) })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      if (when === 'while it is open') {
+        plan.release()
+        await flushUi(12)
+        expect(promptOf(root)).toBe('write')
+        expect(promptProjectNo(root)).toBe(PROJECT_A)
+      }
+      board.projectNo = PROJECT_B
+      await flushUi()
+      plan.release()
+      await flushUi(12)
+      expect(promptOf(root)).toBeNull()
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      board.projectNo = PROJECT_A
+      await flushUi()
+      const channel = root.querySelector('[data-testid="stock-prep-large-bom-pull"]') as HTMLElement
+      expect(channel.getAttribute('data-phase')).toBe('write_declined')
+      expect(channel.textContent).toContain('已取消本次写入')
     })
 
     it('large BOM: a session switch stops the page-driven write (it never continues under another principal)', async () => {
@@ -1554,21 +2260,29 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(channel.getAttribute('data-phase')).toBe('done')
     })
 
-    it('R78-d3 (kept): A → B → A, then 同步 again — the old channel is unmounted and its write stops between chunks', async () => {
-      const { root, board, double, jobApi, channel, releaseChunk } = await largeTrialOnAHeldAtChunk('running')
+    it('R78-d3: while A is written in the background no other run starts, on A or on B; afterwards one does', async () => {
+      const { root, board, double, channel, releaseChunk } = await largeTrialOnAHeldAtChunk()
+      const button = () => root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement
+      const why = () => root.querySelector('[data-testid="stock-prep-project-sync-writing"]')?.textContent?.trim() ?? null
+      expect(button().disabled, 'another run would cut the write of A off').toBe(true)
+      expect(why()).toBe('这个项目还在后台拉取,完成后才能再拉取。')
       board.projectNo = PROJECT_B
       await flushUi()
-      board.projectNo = PROJECT_A
-      await flushUi()
-      ;(double.dryRun as ReturnType<typeof vi.fn>).mockResolvedValue(PLAN)
-      await press(root, 'stock-prep-project-sync-run')
-      expect(channel.isConnected, 'the new run unmounts the old channel').toBe(false)
-      expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')).toBeNull()
-      expect(verdictOf(root)).toBe('imported')
-      // The held chunk answers "still running": the unmounted loop must not tick again.
+      expect(button().disabled).toBe(true)
+      expect(why()).toContain(`项目「${PROJECT_A}」还在这一页后台拉取`)
+      const box = root.querySelector('[data-testid="stock-prep-project-sync-project-no"]') as HTMLInputElement
+      box.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+      await flushUi(12)
+      expect(double.dryRun, 'Enter in the box starts nothing either').toHaveBeenCalledTimes(1)
+      expect(channel.isConnected).toBe(true)
       releaseChunk()
       await flushUi(12)
-      expect(jobApi.runApplyChunk).toHaveBeenCalledTimes(1)
+      expect(channel.getAttribute('data-phase')).toBe('done')
+      expect(why()).toBeNull()
+      ;(double.dryRun as ReturnType<typeof vi.fn>).mockResolvedValue(PLAN)
+      await press(root, 'stock-prep-project-sync-run')
+      expect(verdictOf(root)).toBe('imported')
+      expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]'), 'the finished channel goes').toBeNull()
     })
 
     function activeTarget(log: string[], options: { restore?: () => Promise<unknown>; archived?: boolean } = {}): StockPreparationProjectTargetApi {
@@ -1598,6 +2312,38 @@ describe('StockPreparationProjectSyncPanel', () => {
         }),
       } as unknown as StockPreparationProjectTargetApi
     }
+
+    it.each([false, true])('keeps another submitted project’s run off the board’s controls (restore=%s)', async archived => {
+      const double = api({
+        archive: vi.fn().mockResolvedValue({ status: 'created', persisted: true, registeredIntakeAvailable: true }),
+      })
+      const targetApi = activeTarget([], { archived })
+      const onReceivedArchiveAvailable = vi.fn()
+      const { root, onSynced, onProjectTargetChanged } = mountOnBoard({
+        api: double, targetApi, canOpenProjectBatches: true, onReceivedArchiveAvailable, refreshStatus: 'change_pending_review',
+      })
+      await runSync(root, PROJECT_B)
+      if (archived) {
+        await press(root, 'stock-prep-project-sync-restore')
+        const typed = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-sync-restore-input"]')!
+        typed.value = PROJECT_B
+        typed.dispatchEvent(new Event('input'))
+        await flushUi()
+        await press(root, 'stock-prep-project-sync-restore-confirm')
+        expect(targetApi.restore).toHaveBeenCalledTimes(1)
+        expect(onProjectTargetChanged).not.toHaveBeenCalled()
+      }
+      await press(root, 'stock-prep-project-sync-target-prompt-confirm')
+
+      expect(double.archive).toHaveBeenCalledWith(PROJECT_B)
+      expect(root.querySelector('[data-step="archive"]')?.getAttribute('data-status')).toBe('ok')
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
+      expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()), 'its links open A').toEqual([])
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]'), 'neither the refresh state of A nor a guess about B').toBeNull()
+      expect(onSynced.mock.calls).toEqual([[null]])
+      expect(onProjectTargetChanged).not.toHaveBeenCalled()
+      expect(onReceivedArchiveAvailable).not.toHaveBeenCalled()
+    })
 
     /** No sheet yet, and this caller may create it; active once created. `gate` holds every read before the create. */
     function absentTarget(log: string[], options: { gate?: () => Promise<void> } = {}): StockPreparationProjectTargetApi {
@@ -1889,6 +2635,9 @@ describe('StockPreparationProjectSyncPanel', () => {
       await press(root, 'stock-prep-project-sync-run')
       expect(sync.dryRun.mock.calls[0][0]).toBe(PROJECT_C)
       expect(q(root, 'stock-prep-project-sync-verdict')?.getAttribute('data-verdict')).toBe('imported')
+      expect(q(root, 'stock-prep-project-sync-other-project')?.textContent).toContain(`这次操作的是项目 ${PROJECT_C}，当前打开的是 ${PROJECT_B}。`)
+      expect(q(root, 'stock-prep-project-sync-open-multitable'), 'that link would open B').toBeNull()
+      expect(q(root, 'stock-prep-project-sync-posture'), 'whether C may be exported is not known here').toBeNull()
       expect(reads(manualRows).length, 'C\'s report is not this section\'s run').toBe(before)
       expect(reminderCount(root)).toBe(String(ROWS[PROJECT_B]))
     })
@@ -1900,6 +2649,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       await typeInto(root, 'stock-prep-project-sync-project-no', PROJECT_A)
       await press(root, 'stock-prep-project-sync-run')
       expect(reads(manualRows).at(-1)).toBe(PROJECT_A)
+      expect(q(root, 'stock-prep-project-sync-other-project')).toBeNull()
       expect(reminderCount(root)).toBe(String(ROWS[PROJECT_A]))
     })
   })
@@ -1984,6 +2734,58 @@ describe('StockPreparationProjectSyncPanel — 批次标识 lines (BI-3)', () =>
     // Switch off (no key) and not_installed render the same panel text.
     const notInstalled = await runWith(appliedWith({ stamped: false, reason: 'not_installed' }))
     expect(notInstalled.textContent ?? '').toBe(offText)
+  })
+
+  it('keeps an already-confirmed reduction blocked at apply without retrying, archiving or reporting success', async () => {
+    const code = 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED'
+    const detailReason = 'reduction_requires_review'
+    const apply = vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', {
+      code, detailReason, detailPartial: false,
+    }))
+    const archive = vi.fn()
+    const root = await runWith({ apply, archive })
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(archive).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.getAttribute('data-verdict')).toBe('blocked')
+    const step = root.querySelector('[data-testid="stock-prep-project-sync-step"][data-step="apply"]')
+    expect(step?.textContent).toContain('本次拉取未写入，原数量保留')
+    expect(step?.textContent).toContain('请在备料表中按型号核对完成情况')
+    expect(step?.textContent).not.toContain('再点一次同步')
+    expect(step?.textContent).not.toContain(detailReason)
+
+    const unrelated = await runWith({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', {
+      code, detailReason: 'record_unbound', detailPartial: false,
+    })) })
+    expect(unrelated.querySelector('[data-step="apply"]')?.textContent).toContain('这一步没有写成,数据没有变化')
+  })
+
+  it.each([
+    { status: 504 },
+    { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED', detailReason: 'contention' },
+  ].flatMap(answer => [
+    { answer, locale: 'zh-CN', falseClaims: ['写入没有完成', '停了下来', '没写进去', '没有变化', '没有写', '还没拉过', '失败 1', '✖', 'FAIL 1'],
+      said: '没有等到写入结果', progress: '看不到进度', badge: '待核对' },
+    { answer, locale: 'en', falseClaims: ['did not finish', 'stopped part-way', 'could not be written', 'nothing was changed', 'no data was changed', 'othing was written', 'did not write', 'Not pulled yet', 'Failed', '✖', 'FAIL 1'],
+      said: 'No answer to the write came back', progress: 'Progress not visible', badge: 'To be checked' },
+  ]))('a write whose answer was lost: the whole panel says it is not known, nowhere that it failed or stopped ($locale, $answer)', async ({ answer, locale, falseClaims, said, progress, badge }) => {
+    const before = h.locale
+    h.locale = locale
+    try {
+      const { status, ...options } = answer
+      const root = await runWith({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', options)) })
+      const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
+      expect(verdict?.getAttribute('data-verdict')).toBe('write_unconfirmed')
+      expect(verdict?.textContent).toContain(said)
+      expect(verdict?.textContent).toContain(`${locale === 'zh-CN' ? '失败' : 'FAIL'} 0 · ${badge} 1`)
+      expect(root.textContent).not.toMatch(/失败(?! 0)/)
+      expect(root.querySelector('[data-step="apply"] .sp-sync__status')?.textContent).toBe(badge)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent).toContain(progress)
+      for (const claim of falseClaims) expect(root.textContent).not.toContain(claim)
+    } finally {
+      h.locale = before
+    }
   })
 
   it('PANEL-PB-REFUSAL: the step reads the pull-batch code; a stop after rows landed never says nothing was written', async () => {

@@ -494,6 +494,11 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
       // no zone label (it would be the viewer's zone, not the submitter's). Host-independent literal.
       expect(buildDisplayFields(minuteRange, { fld_trip: { start: '2026-10-08T09:30:00', end: '2026-10-09T18:00:00' } })[0].value)
         .toBe('2026/10/8 09:30:00 ~ 2026/10/9 18:00:00')
+
+      const mixed = { start: '2026-03-08T01:30:00Z', end: '2026-03-08T02:30:00' }
+      expect(buildDisplayFields(minuteRange, { fld_trip: mixed })[0].value).toBe(
+        `${hostInstant(mixed.start)} ~ ${hostInstant(mixed.end)}`,
+      )
     })
   })
 
@@ -945,5 +950,44 @@ describe('detailField — schemaLessInstantKeys (attendance snapshot punch times
   it('a named key holding unparsable text passes through unchanged', () => {
     const values = byKey(buildDisplayFields(null, { requestedInAt: 'n/a' }, { schemaLessInstantKeys: ['requestedInAt'] }))
     expect(values.get('requestedInAt')).toBe('n/a')
+  })
+})
+
+// Owner ruling 2026-12-17: an attendance-sourced detail page passes its own instant formatter (the
+// company zone with an offset-first label, never `GMT+8`) and readable labels for the two keys.
+describe('detailField — schemaLessInstantFormat / schemaLessInstantLabels (attendance company zone)', () => {
+  const snapshot = {
+    attendanceRequestId: 'req_1',
+    requestedInAt: '2026-12-05T01:00:00.000Z',
+    requestedOutAt: null,
+    reason: 'forgot',
+  }
+  const keys = ['requestedInAt', 'requestedOutAt'] as const
+  const format = (value: unknown) => typeof value === 'string' && value.startsWith('2026') ? 'company:' + value.slice(11, 16) : null
+  const labels = { requestedInAt: '开始／申请上班时间', requestedOutAt: '结束／申请下班时间' }
+
+  it('uses the caller formatter and labels for the named keys only', () => {
+    const fields = buildDisplayFields(null, snapshot, {
+      schemaLessInstantKeys: keys, schemaLessInstantFormat: format, schemaLessInstantLabels: labels,
+    })
+    expect(fields).toEqual([
+      { key: 'attendanceRequestId', label: 'attendanceRequestId', value: 'req_1' },
+      { key: 'requestedInAt', label: '开始／申请上班时间', value: 'company:01:00' },
+      { key: 'requestedOutAt', label: '结束／申请下班时间', value: '-' },
+      { key: 'reason', label: 'reason', value: 'forgot' },
+    ])
+  })
+
+  it('passes text the formatter refuses through unchanged', () => {
+    const fields = buildDisplayFields(null, { requestedInAt: 'n/a' }, {
+      schemaLessInstantKeys: keys, schemaLessInstantFormat: format, schemaLessInstantLabels: labels,
+    })
+    expect(fields).toEqual([{ key: 'requestedInAt', label: '开始／申请上班时间', value: 'n/a' }])
+  })
+
+  it('without the new options keeps the shared formatter and the raw key labels', () => {
+    const fields = buildDisplayFields(null, snapshot, { schemaLessInstantKeys: keys })
+    expect(fields.map((field) => field.label)).toEqual(['attendanceRequestId', 'requestedInAt', 'requestedOutAt', 'reason'])
+    expect(fields[1].value).toBe(formatApprovalInstant('2026-12-05T01:00:00.000Z', 'zh-CN'))
   })
 })

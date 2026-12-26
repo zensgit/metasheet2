@@ -1867,8 +1867,14 @@ async function main() {
   await testX6AbsentIdentityKeyDoesNotHoldTheDryRun()
   // 反驳 r2 blocker B2 —— 生产闸 cleanRowCount = add + update 的触发量,前后钉死。
   await testX6ProductionCleanRowBoundCountsOnlyRowsTheIntakeReallyChanged()
+  await testARenamedPartIsWrittenOnlyAfterAYes()
+  await testARenameThatDropsTheSpecificationSaysSo()
+  await testTheYesToARenameIsBoundToWhatWasShown()
+  await testARenameNextToAnotherHeldRowStaysHeld()
+  await testAcceptedRenamesCountTowardsTheProductionBound()
   // #5860 option A — one sheet = one project: foreign ACTIVE rows refuse dry-run and apply before any write.
   await testForeignActiveRowsRefuseDryRunAndApplyBeforeAnyWrite()
+  await testSelectedAppendRefusesLegacyDryRunAndApply()
   await testForeignRowsThatAreAllInactiveDoNotBlockThePull()
   await testSameProjectAndEmptySheetStayAllowed()
   await testForeignScanMirrorsTheExistingRowsTruncationPolicy()
@@ -3595,6 +3601,172 @@ async function testX6ProductionCleanRowBoundCountsOnlyRowsTheIntakeReallyChanged
 }
 
 // ---------------------------------------------------------------------------------------------
+// A part renamed in PLM: the preview stays held, and the person's yes in the apply
+// (acceptIdentityUpdates) writes exactly what was shown. PART-A has a new name and version,
+// PART-B a new quantity, PART-C left the project; every row carries a note a person typed.
+// ---------------------------------------------------------------------------------------------
+function renamedPlmData({ orders = [], parts = [], name = 'AssemblyNEW' } = {}) {
+  const data = multiRootPlmData()
+  return {
+    ...data,
+    DN_PDM_OrderDetailInfo: data.DN_PDM_OrderDetailInfo
+      .filter((detail) => detail.part_id !== 'PART-C')
+      .map((detail) => (detail.part_id === 'PART-B' ? { ...detail, quantity: '9' } : detail))
+      .concat(orders),
+    DN_PDM_PartLibraryInfo: data.DN_PDM_PartLibraryInfo
+      .map((part) => (part.OBJ_ID === 'PART-A' ? { ...part, IdentityName: name, SysVer: 'V2' } : part))
+      .concat(parts),
+  }
+}
+
+async function renamedPull({ source = renamedPlmData(), target, readPlan, conflictPolicyReview } = {}) {
+  const records = createRecordsApi({ existing: x4ExistingRecords() })
+  const storage = createMemoryStorage()
+  const action = baseAction({ ...(target ? { target } : {}), ...(readPlan ? { source: { ...baseAction().source, readPlan } } : {}) })
+  const base = { action, parameters: { projectNo: 'P-001' }, recordsApi: records.recordsApi, tokenStore: storage }
+  const dryRun = async (data = source) => {
+    const read = createSourceAdapter(data)
+    const answer = await dryRunStockPreparationAction({ ...base, sourceAdapter: read.adapter, plannedAt: X4_PLANNED_AT, conflictPolicyReview })
+    return { ...answer, reads: read.calls.length }
+  }
+  const apply = async (preview, extra = {}, data = source) => {
+    const read = createSourceAdapter(data)
+    const answer = await applyStockPreparationAction({
+      ...base, sandboxPolicy: SANDBOX_POLICY, sourceAdapter: read.adapter, dryRunToken: preview.dryRunToken, permission: 'write', ...extra,
+    })
+    return { ...answer, reads: read.calls.length }
+  }
+  const writes = () => records.calls.filter((call) => call[0] === 'patchRecord' || call[0] === 'createRecord')
+  return { records, dryRun, apply, writes }
+}
+
+const refusedWith = (code) => (err) => err instanceof StockPreparationTableActionError && err.code === code
+
+async function testARenamedPartIsWrittenOnlyAfterAYes() {
+  const pull = await renamedPull()
+  const preview = await pull.dryRun()
+  assert.equal(preview.status, 'manual_confirm_required')
+  assert.deepEqual(preview.counts, { add: 0, update: 1, skip: 0, inactive: 1, manual_confirm: 1 })
+  assert.deepEqual(preview.evidence.plan.identityChanges, {
+    rowCount: 1, changedFieldCounts: { componentName: 1, sourceVersion: 1 }, onlyHolds: true,
+  })
+  for (const extra of [{}, { acceptIdentityUpdates: 'true' }, { acceptIdentityUpdates: false }, { acceptDuplicateResolution: true }]) {
+    const token = await pull.dryRun()
+    assert.equal(token.evidence.dryRunRevision, preview.evidence.dryRunRevision)
+    await assert.rejects(() => pull.apply(token, extra), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'), JSON.stringify(extra))
+  }
+  assert.equal(pull.writes().length, 0, 'without the yes nothing is written, the quantity and the removed part included')
+
+  const accepted = await pull.dryRun()
+  const applied = await pull.apply(accepted, { acceptIdentityUpdates: true })
+  assert.equal(applied.status, 'succeeded')
+  assert.equal(applied.reads, accepted.reads, 'the source is read once, as in the preview')
+  assert.equal(applied.dryRunRevision, accepted.evidence.dryRunRevision, 'the revision is the one the person was shown')
+  assert.deepEqual([applied.apply.counts.updated, applied.apply.counts.inactive, applied.apply.counts.held], [2, 1, 0])
+  const evidence = applied.evidence.dryRun.plan
+  assert.deepEqual(evidence.counts, { add: 0, update: 2, skip: 0, inactive: 1, manual_confirm: 0 })
+  assert.equal(evidence.acceptedIdentityUpdates, 1)
+  assert.equal(JSON.stringify(applied).includes('Assembly'), false, 'values-free')
+
+  const [a, b, c] = pull.records.rows.map((record) => record.data)
+  assert.deepEqual([a.componentName, a.sourceVersion, a.totalQuantity, a.notes], ['AssemblyNEW', 'V2', 2, 'operator note PART-A'])
+  assert.deepEqual(JSON.parse(a.lastPlmConflictSummary), { type: 'confirmed_identity_update', changedFields: ['componentName', 'sourceVersion'] })
+  assert.deepEqual([b.totalQuantity, b.notes, JSON.parse(b.lastPlmConflictSummary).type], [9, 'operator note PART-B', 'plm_system_refresh'])
+  assert.deepEqual([c.active, c.notes], [false, 'operator note PART-C'])
+  for (const [, call] of pull.writes()) assert.equal('notes' in call.changes, false, 'no column a person fills in is written')
+
+  const next = await pull.dryRun()
+  assert.deepEqual([next.status, next.counts.skip, next.counts.manual_confirm], ['ready', 3, 0], 'the next pull is clean')
+}
+
+async function testARenameThatDropsTheSpecificationSaysSo() {
+  // The sheet has "Assembly M8", split into the name and M8. The new name has nothing after a space.
+  const declared = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  declared.part.specField = 'Spec'
+  // The column with the unsplit name is a customer's own: most sheets do not have it.
+  for (const [readPlan, clearedSpecCount, spec, column] of [
+    [undefined, 1, null, { ext_nameAndSpec: 'Assembly M8' }], [undefined, 1, null, {}],
+    [declared, undefined, 'M8', { ext_nameAndSpec: 'Assembly M8' }], [declared, undefined, 'M8', {}],
+  ]) {
+    const pull = await renamedPull({ readPlan })
+    Object.assign(pull.records.rows[0].data, { componentSpec: 'M8', ...column })
+    const preview = await pull.dryRun()
+    assert.equal(preview.evidence.plan.identityChanges.clearedSpecCount, clearedSpecCount)
+    for (const other of [undefined, 1, 2, '1'].filter((count) => count !== clearedSpecCount)) {
+      const shown = await pull.dryRun()
+      await assert.rejects(() => pull.apply(shown, { acceptIdentityUpdates: true, clearedSpecCount: other }), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'))
+    }
+    assert.equal(pull.writes().length, 0, 'a yes to another number of emptied specifications writes nothing')
+    assert.equal((await pull.apply(await pull.dryRun(), { acceptIdentityUpdates: true, clearedSpecCount })).status, 'succeeded')
+    const [{ data }] = pull.records.rows
+    assert.deepEqual([data.componentName, data.componentSpec], ['AssemblyNEW', spec])
+  }
+}
+
+async function testTheYesToARenameIsBoundToWhatWasShown() {
+  // The source moved after the question: another name, or only another quantity.
+  for (const later of [
+    renamedPlmData({ name: 'AssemblyNEWER' }),
+    renamedPlmData({ orders: [{ order_id: 'ORDER-1', part_id: 'PART-A', quantity: '1' }] }),
+    multiRootPlmData(),
+  ]) {
+    const pull = await renamedPull()
+    const preview = await pull.dryRun()
+    await assert.rejects(() => pull.apply(preview, { acceptIdentityUpdates: true }, later), refusedWith('TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH'))
+    assert.equal(pull.writes().length, 0)
+  }
+  // The sheet moved: the row's own name, or a cell of another row.
+  for (const [index, changes] of [[0, { componentName: 'typed over' }], [1, { totalQuantity: 4 }]]) {
+    const pull = await renamedPull()
+    const preview = await pull.dryRun()
+    Object.assign(pull.records.rows[index].data, changes)
+    await assert.rejects(() => pull.apply(preview, { acceptIdentityUpdates: true }), refusedWith('TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH'))
+    assert.equal(pull.writes().length, 0)
+  }
+}
+
+async function testARenameNextToAnotherHeldRowStaysHeld() {
+  // The same part twice in one place: a duplicate nobody decided.
+  const duplicate = [{ order_id: 'ORDER-1', part_id: 'PART-D', quantity: '1', sort_id: '10' }, { order_id: 'ORDER-1', part_id: 'PART-D', quantity: '2', sort_id: '20' }]
+  const source = renamedPlmData({ orders: duplicate, parts: [{ OBJ_ID: 'PART-D', IdentityNo: 'D-001', IdentityName: 'Duct', Material: 'Copper', SysVer: 'V1' }] })
+  const mixed = await renamedPull({ source })
+  const preview = await mixed.dryRun()
+  assert.deepEqual([preview.counts.manual_confirm, preview.evidence.plan.identityChanges.onlyHolds], [2, false])
+  await assert.rejects(() => mixed.apply(preview, { acceptIdentityUpdates: true }), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'))
+  assert.equal(mixed.writes().length, 0)
+  // Also for a caller that writes the clean rows and leaves the held ones (`acceptManualConfirmHold`): the rename stays held.
+  const partly = await mixed.apply(await mixed.dryRun(), { acceptIdentityUpdates: true, acceptManualConfirmHold: true })
+  assert.deepEqual([partly.apply.counts.updated, partly.apply.counts.held], [1, 2])
+
+  // Once 「几条都留着」 releases the duplicate, the rename is the only hold left: each question needs its own yes.
+  const kept = await renamedPull({
+    source,
+    conflictPolicyReview: { conflictType: 'duplicate_expanded_key', scope: 'run_only', policies: [{ fingerprint: rootPartFingerprint('P-001', 'PART-D'), policy: 'keep_multiple_rows' }] },
+  })
+  const both = await kept.dryRun()
+  assert.deepEqual([both.counts.add, both.counts.manual_confirm, both.evidence.plan.identityChanges.onlyHolds], [2, 1, true])
+  await assert.rejects(() => kept.apply(both, { acceptIdentityUpdates: true }), refusedWith('TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED'))
+  await assert.rejects(async () => kept.apply(await kept.dryRun(), { acceptDuplicateResolution: true }), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'))
+  assert.equal(kept.writes().length, 0)
+  const applied = await kept.apply(await kept.dryRun(), { acceptIdentityUpdates: true, acceptDuplicateResolution: true })
+  assert.deepEqual([applied.apply.counts.created, applied.apply.counts.updated], [2, 2])
+}
+
+async function testAcceptedRenamesCountTowardsTheProductionBound() {
+  for (const [maxCleanRows, passes] of [[1, false], [2, true]]) {
+    const pull = await renamedPull({ target: { sheetId: 'sheet_stock', objectId: PROD_CANONICAL_OBJECT_ID } })
+    const preview = await pull.dryRun()
+    const run = () => pull.apply(preview, { acceptIdentityUpdates: true, sandboxPolicy: undefined, productionPolicy: x6ProductionPolicy(maxCleanRows), now: X6_PROD_NOW })
+    if (passes) {
+      assert.equal((await run()).apply.counts.updated, 2)
+      continue
+    }
+    await assert.rejects(run, (err) => err.code === 'STOCK_PREP_PRODUCTION_APPLY_DENIED' && err.details.reason === 'max_clean_rows_exceeded')
+    assert.equal(pull.writes().length, 0)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // #5860 option A — one sheet = one project. The project-scoped existing-row read cannot see another
 // project's rows, so mark_inactive never sweeps them; the table-level guard refuses the pull instead.
 // ---------------------------------------------------------------------------------------------
@@ -3727,6 +3899,52 @@ async function testForeignActiveRowsRefuseDryRunAndApplyBeforeAnyWrite() {
     sandboxPolicy: SANDBOX_POLICY,
   })
   assert.equal(applied.status, 'succeeded', 'the token the refusal spared still applies the proven plan')
+}
+
+async function testSelectedAppendRefusesLegacyDryRunAndApply() {
+  const records = createRecordsApi()
+  const storage = createMemoryStorage()
+  const request = {
+    action: baseAction(),
+    parameters: { projectNo: 'P-001' },
+    sourceAdapter: createSourceAdapter().adapter,
+    recordsApi: records.recordsApi,
+    tokenStore: storage,
+  }
+  const preview = await dryRunStockPreparationAction(request)
+  assert.equal(preview.status, 'ready')
+  const splitKey = `split:v1:${'a'.repeat(64)}`
+  records.rows.push({
+    id: 'rec_dispatched_split', sheetId: 'sheet_stock', version: 1,
+    data: { idempotencyKey: splitKey, projectNo: 'P-001', active: true, quantity: 3 },
+  })
+  const before = JSON.stringify(records.rows)
+  const refuse = (error) => {
+    assert.equal(error.status, 409)
+    assert.equal(error.code, 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED')
+    assert.deepEqual(error.details, { reason: 'selected_append_review_required', partial: false })
+    assert.ok(!error.message.includes(splitKey))
+    return true
+  }
+  const apply = () => applyStockPreparationAction({
+    ...request, dryRunToken: preview.dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY,
+  })
+  await assert.rejects(() => dryRunStockPreparationAction(request), refuse)
+  await assert.rejects(apply, refuse)
+  await assert.rejects(apply, refuse)
+  assertNoWrites(records, 'a legacy refresh cannot rewrite a dispatched split')
+  assert.equal(JSON.stringify(records.rows), before)
+
+  records.rows.pop()
+  assert.equal((await apply()).status, 'succeeded', 'the refused apply did not consume the token')
+
+  const fieldIdMap = { idempotencyKey: 'fld_stock_key' }
+  const mixedAliases = createRecordsApi({ existing: [
+    { projectNo: 'P-001', active: false, fld_stock_key: splitKey, idempotencyKey: 'old-alias' },
+  ] })
+  await assert.rejects(() => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+    mixedAliases.recordsApi, { ...request.action.target, fieldIdMap }, 'P-001', { protectSelectedAppends: true },
+  ), refuse, 'a conflicting logical alias or an inactive flag cannot mask the physical marker')
 }
 
 async function testForeignActiveReadsLikeTheFillViewAndProjectNoIsRawEquality() {

@@ -352,6 +352,49 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.prep_entry.zh)
   })
 
+  it('H-02b: another number in the box takes the turn and its button away until that project is read', async () => {
+    asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
+    serve({ handoff: [() => json({ ok: true, data: handoffStatus() })] })
+    await render()
+    const box = container!.querySelector('[data-testid="stock-prep-confirmation-project-input"]') as HTMLInputElement
+    const type = async (value: string): Promise<void> => {
+      box.value = value
+      box.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    await type('200000007')
+    expect(advanceButton(), 'a press here would pass on a project whose turn nobody has read').toBeNull()
+    expect(statusLine()).toBeNull()
+    await type(PROJECT_NO)
+    expect(advanceButton()).not.toBeNull()
+  })
+
+  it('H-02c: a turn passed on while the number changed is known as passed on when the number comes back', async () => {
+    asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
+    let answer: (response: Response) => void = () => {}
+    serve({
+      handoff: [() => json({ ok: true, data: handoffStatus() }), () => new Promise<Response>((resolve) => { answer = resolve }) as never],
+      advance: () => json({ ok: true, data: { status: 'advanced', currentStepKey: 'purchase', notifyOutcome: 'sent' } }),
+    })
+    await render()
+    const box = container!.querySelector('[data-testid="stock-prep-confirmation-project-input"]') as HTMLInputElement
+    const type = async (value: string): Promise<void> => {
+      box.value = value
+      box.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    advanceButton()!.click()
+    await flush()
+    expect(noticeLine()).not.toBeNull()
+    await type('200000007')
+    expect(noticeLine(), 'what was just passed on is not said of another project').toBeNull()
+    answer(json({ ok: true, data: handoffStatus({ isCurrentHandler: false }) }))
+    await flush()
+    await type(PROJECT_NO)
+    expect(statusLine()).not.toBeNull()
+    expect(advanceButton(), 'the turn is somebody else\'s now').toBeNull()
+  })
+
   it('H-03: the button is ABSENT for a read-only principal even when it IS their turn', async () => {
     asActor([STOCK_PREP_READ])
     serve({ handoff: [() => json({ ok: true, data: handoffStatus({ isCurrentHandler: true }) })] })
@@ -466,7 +509,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(text, 'not the generic write fallback either').not.toContain('这一步没有保存成功')
     expect(text).toContain('不属于您的工厂')
     expect(text).toContain('管理员')
-    expect(text).toContain('看看还缺什么')
+    expect(text).toContain('体检：这套部署缺什么')
     expect(text).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH?.zh ?? '<no row>')
     expect(error!.querySelector('code')?.textContent).toBe('STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH')
     expect(noticeLine(), 'a refused advance must not also claim a handoff happened').toBeNull()
@@ -862,7 +905,7 @@ describe('material row handoffs', () => {
     steps: [{ stepKey: 'procurement', status: 'pending', result: null }], audit: [],
   })
   const batch = (rows: HandoffRow[]): HandoffBatch => ({
-    id: 'batch-1', projectNo: 'QA', stepKey: 'procurement', version: 3,
+    id: 'batch-1', sheetId: 'sheet', projectNo: 'QA', stepKey: 'procurement', version: 3,
     status: 'open', rows, canComplete: false, notification: { status: 'sent', stepKey: 'procurement' },
   })
   function client(detail: HandoffBatch) {
@@ -929,7 +972,7 @@ describe('material row handoffs', () => {
     detail.canRetryEntryFlow = true
     const api = client(detail)
     await render(api, detail.id)
-    expect(root.textContent).toContain('等待交接流程')
+    expect(root.textContent).toContain('流程受阻')
     expect(root.textContent).not.toContain('保存办理结果')
     expect(root.querySelector('a')?.getAttribute('href')).toBe('/approvals/instance-1')
     button('重试本流程').click(); await flush()
@@ -949,7 +992,7 @@ describe('material row handoffs', () => {
     button('更正').click(); await flush()
     const select = root.querySelector<HTMLSelectElement>('form select')!
     select.value = 'design'; select.dispatchEvent(new Event('change')); await flush()
-    const [result, reason] = root.querySelectorAll('form textarea')
+    const [result, reason] = root.querySelectorAll<HTMLTextAreaElement>('form textarea')
     result.value = '已核对'; result.dispatchEvent(new Event('input'))
     reason.value = '型号修订'; reason.dispatchEvent(new Event('input')); await flush()
     root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await flush()

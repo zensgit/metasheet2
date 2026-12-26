@@ -22,6 +22,16 @@ export interface IntegrationAdapterMetadata {
   roles: Array<'source' | 'target' | 'bidirectional' | string>
   supports: string[]
   advanced: boolean
+  /**
+   * True only when the server says a flow may call this kind.
+   * Today's list omits it; absence means not callable.
+   */
+  automationCallable?: boolean
+  /**
+   * Which catalog read-setup panel this kind opens.
+   * Omitted unless the server names one of the two panels. Absence means no button.
+   */
+  readSetup?: 'sql_table' | 'http_path'
   guardrails?: {
     read?: Record<string, unknown>
     write?: Record<string, unknown>
@@ -181,6 +191,11 @@ export interface WorkbenchExternalSystemUpsertRequest extends IntegrationScope {
   config?: Record<string, unknown>
   capabilities?: Record<string, unknown>
   credentials?: unknown
+  /**
+   * Insert only. Never send this together with `id`.
+   * A same-scope name clash is HTTP 409 EXTERNAL_SYSTEM_NAME_CONFLICT and writes nothing.
+   */
+  createOnly?: boolean
 }
 
 export interface WorkbenchExternalSystemDeleteResult {
@@ -903,13 +918,30 @@ export async function listIntegrationAdapters(): Promise<IntegrationAdapterMetad
   return Array.isArray(data) ? data : []
 }
 
-export async function listWorkbenchExternalSystems(scope: IntegrationScope = {}): Promise<WorkbenchExternalSystem[]> {
-  const query = buildQueryString({
-    tenantId: scope.tenantId,
-    workspaceId: scope.workspaceId,
-  })
-  const response = await apiFetch(`/api/integration/external-systems${query ? `?${query}` : ''}`)
-  const data = await parseIntegrationResponse<WorkbenchExternalSystem[]>(response)
+/** The most rows, and the furthest start, that the server's lists accept. */
+const INTEGRATION_PAGE_LIMIT = 500
+const INTEGRATION_PAGE_MAX_OFFSET = 10_000
+
+/** Every row of a paged list. A row added meanwhile moves the pages, so one row may come twice; it is kept once. */
+export async function fetchEveryIntegrationPage<T>(fetchPage: (page: { limit: number; offset?: number }) => Promise<T[]>): Promise<T[]> {
+  const rows = new Map<unknown, T>()
+  for (let offset = 0; offset <= INTEGRATION_PAGE_MAX_OFFSET; offset += INTEGRATION_PAGE_LIMIT) {
+    const data = await fetchPage({ limit: INTEGRATION_PAGE_LIMIT, ...(offset > 0 ? { offset } : {}) })
+    const page = Array.isArray(data) ? data : []
+    for (const row of page) rows.set((row as { id?: unknown } | null)?.id ?? row, row)
+    if (page.length < INTEGRATION_PAGE_LIMIT) break
+  }
+  return [...rows.values()]
+}
+
+export async function listWorkbenchExternalSystems(scope: IntegrationScope = {}, options: { all?: boolean } = {}): Promise<WorkbenchExternalSystem[]> {
+  const request = (page?: { limit: number; offset?: number }) => {
+    const query = buildQueryString({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, ...page })
+    return apiFetch(`/api/integration/external-systems${query ? `?${query}` : ''}`)
+  }
+  const data = options.all
+    ? await fetchEveryIntegrationPage(async (page) => await parseIntegrationResponse<WorkbenchExternalSystem[]>(await request(page)))
+    : await parseIntegrationResponse<WorkbenchExternalSystem[]>(await request())
   return Array.isArray(data) ? data : []
 }
 
@@ -1165,6 +1197,49 @@ export async function deleteWorkbenchExternalSystem(
     method: 'DELETE',
   })
   return parseIntegrationResponse<WorkbenchExternalSystemDeleteResult>(response)
+}
+
+export type AutomationConnectionAccess = 'own' | 'shared' | 'none' | 'inactive' | 'unsupported'
+
+/** `name` comes with the person's own and shared connections only. */
+export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess; name?: string }[]> {
+  return fetchEveryIntegrationPage(async (page) => {
+    const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'automation', ...page })
+    const response = await apiFetch(`/api/integration/external-systems${suffix}`)
+    const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess; name?: string }[]>(response)
+    return Array.isArray(data) ? data : []
+  })
+}
+
+/** Only the connections whose sharing this person can change. */
+export async function listConnectionSharing(scope: IntegrationScope = {}): Promise<{ id: string; shared: boolean }[]> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'sharing' })
+  const response = await apiFetch(`/api/integration/external-systems${suffix}`)
+  const data = await parseIntegrationResponse<{ id: string; shared: boolean }[]>(response)
+  return Array.isArray(data) ? data : []
+}
+
+export async function shareWorkbenchExternalSystem(
+  systemId: string,
+  scope: IntegrationScope = {},
+): Promise<{ shared: boolean }> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
+    method: 'POST',
+    body: JSON.stringify({ shared: true }),
+  })
+  return parseIntegrationResponse<{ shared: boolean }>(response)
+}
+
+export async function unshareWorkbenchExternalSystem(
+  systemId: string,
+  scope: IntegrationScope = {},
+): Promise<{ shared: boolean }> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
+    method: 'DELETE',
+  })
+  return parseIntegrationResponse<{ shared: boolean }>(response)
 }
 
 export async function listExternalSystemObjects(
@@ -1833,14 +1908,22 @@ function normalizeScopeWorkspaceId(value: string | null | undefined): string | n
 export function externalSystemScopeWriteBlock(
   system: Pick<WorkbenchExternalSystem, 'workspaceId'>,
   scope: IntegrationScope = {},
+  locale = 'zh-CN',
 ): string {
   if (!system) return NO_SCOPE_WRITE_BLOCK
   const hint = normalizeScopeWorkspaceId(scope.workspaceId)
   const rowScope = normalizeScopeWorkspaceId(system.workspaceId)
   if (rowScope === hint) return NO_SCOPE_WRITE_BLOCK
-  return rowScope === null
-    ? '这是租户级连接（未归属当前工作区）：在当前工作区里不能编辑 / 停用 / 启用 / 删除——这几个写按精确作用域匹配，服务端会直接拒绝（409 / 404），请清空上方的工作区、到租户级作用域里做。「测试连接」不受此限：它按连接自身的作用域写入，会改这行的 status / last_tested_at / last_error。'
-    : '这条连接属于另一个工作区：在当前工作区里不能编辑 / 停用 / 启用 / 删除。'
+  const text = rowScope === null
+    ? {
+      zh: '所有工作区共用这条连接，不能在这里改名、编辑、停用、启用或删除。「测试连接」仍可用，测试结果会更新这条共享连接。请联系实施人员在「实施设置」里修改。',
+      en: 'All workspaces share this connection. You cannot rename, edit, disable, enable or delete it here. “Test connection” still works and updates the shared result. Ask an implementer to change it in “Implementer settings”.',
+    }
+    : {
+      zh: '这条连接属于另一个工作区，不能在这里编辑、停用、启用或删除。',
+      en: 'This connection belongs to another workspace. You cannot edit, disable, enable or delete it here.',
+    }
+  return locale === 'zh-CN' ? text.zh : text.en
 }
 
 /**

@@ -100,6 +100,16 @@ describe('StockPreparationProjectWorkspaceView (readonly, values-free)', () => {
     return container!
   }
 
+  it('passes on which project the pull panel wants to open', async () => {
+    h.getOverview.mockResolvedValue(overviewWithPlantedExtras())
+    const onNavigateStage = vi.fn()
+    const root = mountView({ onNavigateStage })
+    await flushUi()
+    const panel = root.querySelector('[data-testid="stock-prep-project-sync"]') as Element & { __vueParentComponent: { emit: (event: string, ...args: unknown[]) => void } }
+    panel.__vueParentComponent.emit('navigate-stage', 'confirmation-queue', 'SYN-PULLED')
+    expect(onNavigateStage).toHaveBeenCalledWith('confirmation-queue', 'SYN-PULLED')
+  })
+
   it('shows the loading state before the readonly GET settles, then renders the data view', async () => {
     let resolveOverview!: (value: StockPreparationWorkspaceOverview) => void
     h.getOverview.mockReturnValue(
@@ -131,6 +141,11 @@ describe('StockPreparationProjectWorkspaceView (readonly, values-free)', () => {
     expect(text).toContain('active')
     expect(text).toContain('paused')
     expect(text).toContain('sync-run-alpha')
+    expect(text).toContain('归档快照数')
+    expect(text).toContain('最近同步编号')
+    expect(text).not.toContain('同步过几次')
+    expect(rows[0].querySelectorAll('td')[1].textContent).toBe('4')
+    expect(rows[1].querySelectorAll('td')[1].textContent).toBe('0')
     expect(text).toContain('12') // readyLineCount
     // Header summary carries projectCount + statusCounts.
     expect(root.querySelector('[data-testid="stock-prep-project-summary"]')?.textContent).toContain('2')
@@ -206,12 +221,24 @@ describe('StockPreparationProjectWorkspaceView (readonly, values-free)', () => {
     expect(root.textContent || '').not.toContain('proj-alpha')
   })
 
-  it('renders the empty state when no projects are synced yet', async () => {
+  it('describes archive counts and the last sync handle separately in English', async () => {
+    h.locale = 'en'
+    h.getOverview.mockResolvedValue(overviewWithPlantedExtras())
+    const root = mountView()
+    await flushUi()
+    expect(root.textContent).toContain('Archived snapshots')
+    expect(root.textContent).toContain('Last sync run ID')
+    expect(root.textContent).toContain('View archived snapshots')
+    expect(root.textContent).not.toContain('Times synced')
+  })
+
+  it('does not infer that no sync occurred from an empty list of visible projects', async () => {
     h.getOverview.mockResolvedValue({ projectCount: 0, statusCounts: {}, projects: [] })
     const root = mountView()
     await flushUi()
 
     expect(root.querySelector('[data-testid="stock-prep-project-empty"]')).not.toBeNull()
+    expect(root.textContent).toContain('暂无可查看的项目')
     expect(root.querySelector('[data-testid="stock-prep-project-overview"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-error"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-loading"]')).toBeNull()

@@ -16,9 +16,15 @@ import { describe, expect, it, vi } from 'vitest'
 //   L-3 A failed terminal state at ANY stage renders through a CLAMPED error code, never a raw one.
 //   L-4 POLLING STOPS ON TERMINAL STATES: the tick budgets are real bounds, not decoration, and no
 //       stage calls `wait` or the API again once a terminal status lands.
+//   L-5 「几条都留着」: a plan with kept rows starts its write only on a yes that names the groups and rows shown; every
+//       other plan starts it exactly as before.
+
+const wireFetch = vi.fn()
+vi.mock('../src/utils/api', () => ({ apiFetch: (...args: unknown[]) => wireFetch(...args) }))
 
 import {
   StockPreparationProjectSyncCallError,
+  createStockPreparationLargeBomJobApi,
   largeBomApplyCountsOf,
   largeBomExpansionPercent,
   runStockPreparationLargeBomPull,
@@ -273,6 +279,189 @@ describe('大 BOM 后台通道 — the pull run', () => {
     expect(state.phase).not.toBe('failed')
     expect(api.runExpansion).toHaveBeenCalledTimes(1)
     expect(api.planExpansion).not.toHaveBeenCalled()
+  })
+})
+
+// ---- L-5 ---------------------------------------------------------------------------------------
+describe('大 BOM 后台通道 — 「几条都留着」 is written only when the operator has seen how many', () => {
+  const COUNTS = { add: 5, update: 0, skip: 0, inactive: 0, manual_confirm: 0 }
+  const KEPT = { resolvedGroupCount: 2, resolvedRowCount: 5, heldGroupCount: 0, heldRowCount: 0 }
+  const YES = { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 5 } } as const
+  const planWith = (duplicateExpandedKeyResolution: unknown, counts: unknown = COUNTS) => makeApi({
+    planExpansion: vi.fn().mockResolvedValue({ jobId: 'large-bom-expansion-1', status: 'completed', evidence: { plan: { counts, duplicateExpandedKeyResolution } } }),
+  })
+
+  it('asks with the groups, the rows and the plan before anything starts; the yes carries the acknowledgement', async () => {
+    const api = planWith(KEPT)
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const seen: string[] = []
+    const confirmKeptDuplicates = vi.fn(async () => {
+      expect(api.startApply).not.toHaveBeenCalled()
+      expect(seen.at(-1), 'while the question is open the line says it waits for the person').toBe('awaiting_answer')
+      return YES
+    })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmKeptDuplicates, onUpdate: (next) => seen.push(next.phase) })
+    expect(confirmKeptDuplicates.mock.calls).toEqual([[{ add: 5, update: 0, skip: 0, inactive: 0, manualConfirm: 0 }, { groupCount: 2, rowCount: 5 }]])
+    expect(confirmWrite, 'one question, not two').not.toHaveBeenCalled()
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptDuplicateResolution: true }]])
+    expect(state.phase).toBe('done')
+  })
+
+  it.each([
+    ['a no', false, 'write_declined', null],
+    ['a bare yes', true, 'failed', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'],
+    ['another group count', { confirmed: true, keptDuplicates: { groupCount: 1, rowCount: 5 } }, 'failed', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'],
+    ['another row count', { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 4 } }, 'failed', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'],
+  ])('%s starts no write', async (_label, answer, phase, errorCode) => {
+    const api = planWith(KEPT)
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates: async () => answer as never })
+    expect(state).toMatchObject({ phase, errorCode, imported: false, applyJobId: null })
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  it('without anyone to ask, nothing starts — a yes to the ordinary preview is not a yes to the kept rows', async () => {
+    const api = planWith(KEPT)
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite })
+    expect(state).toMatchObject({ phase: 'failed', errorCode: 'WRITE_KEPT_DUPLICATES_NOT_SHOWN' })
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no row count', { resolvedGroupCount: 2 }, COUNTS],
+    ['fewer than two rows per group', { ...KEPT, resolvedRowCount: 3 }, COUNTS],
+    ['zero groups but rows', { ...KEPT, resolvedGroupCount: 0 }, COUNTS],
+    ['no plan counts', KEPT, undefined],
+  ])('numbers that cannot be trusted (%s) are shown to nobody and nothing starts', async (_label, resolution, counts) => {
+    const api = planWith(resolution, counts)
+    if (!counts) vi.mocked(api.planExpansion).mockResolvedValue({ evidence: { plan: { duplicateExpandedKeyResolution: resolution } } })
+    const confirmKeptDuplicates = vi.fn().mockResolvedValue(YES)
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates })
+    expect(state).toMatchObject({ phase: 'failed', errorCode: 'WRITE_KEPT_DUPLICATES_UNREADABLE' })
+    expect(confirmKeptDuplicates).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  it('a run cancelled while the question is open starts nothing, whatever the answer', async () => {
+    const api = planWith(KEPT)
+    let cancelled = false
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, {
+      wait: instantWait(), isCancelled: () => cancelled, confirmKeptDuplicates: async () => { cancelled = true; return YES },
+    })
+    expect(state.phase).toBe('awaiting_answer')
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no summary', undefined],
+    ['nothing kept', { ...KEPT, resolvedGroupCount: 0, resolvedRowCount: 0 }],
+  ])('with %s: no new question, and the one-argument start it always was', async (_label, resolution) => {
+    const api = planWith(resolution)
+    const confirmKeptDuplicates = vi.fn()
+    const seen: string[] = []
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates, onUpdate: (next) => seen.push(next.phase) })
+    expect(state.phase).toBe('done')
+    expect(seen).not.toContain('awaiting_answer')
+    expect(confirmKeptDuplicates).not.toHaveBeenCalled()
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1']])
+  })
+
+  it('a held plan is still never written and asks nothing', async () => {
+    const api = planWith(KEPT, { ...COUNTS, manual_confirm: 1 })
+    const confirmKeptDuplicates = vi.fn()
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates })
+    expect(state.phase).toBe('confirm_required')
+    expect(confirmKeptDuplicates).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  // The two bodies the plugin suite posts to the real route (stock-preparation-large-bom-kept-rows.test.cjs, KR-1 / KR-5).
+  it('the wire: an ordinary start sends the empty body it always did, the acknowledged one says so', async () => {
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async () => new Response(JSON.stringify({ ok: true, data: applyJob() }), { status: 202 }))
+    const api = createStockPreparationLargeBomJobApi({}, 'action-1')
+    await api.startApply('job-1')
+    await api.startApply('job-1', { acceptDuplicateResolution: true })
+    expect(wireFetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).body])).toEqual([
+      ['/api/integration/table-actions/action-1/large-bom/expansion-jobs/job-1/apply-jobs', '{}'],
+      ['/api/integration/table-actions/action-1/large-bom/expansion-jobs/job-1/apply-jobs', '{"confirm":{"acceptDuplicateResolution":true}}'],
+    ])
+  })
+})
+
+describe('大 BOM 后台通道 — parts renamed in PLM are written only on a yes', () => {
+  const COUNTS = { add: 5, update: 1, skip: 0, inactive: 0, manual_confirm: 2 }
+  const CHANGES = { rowCount: 2, changedFieldCounts: { componentName: 2 }, onlyHolds: true }
+  const NOTE = { rowCount: 2, fields: [{ fieldId: 'componentName', rowCount: 2 }] }
+  const SHOWN = { add: 5, update: 3, skip: 0, inactive: 0, manualConfirm: 0 }
+  const planWith = (extra: Record<string, unknown> = {}) => makeApi({
+    planExpansion: vi.fn().mockResolvedValue({ jobId: 'large-bom-expansion-1', status: 'completed', evidence: { plan: { counts: COUNTS, identityChanges: CHANGES, ...extra } } }),
+  })
+
+  it('asks once, with the rows and the whole write; the yes carries the acknowledgement', async () => {
+    const api = planWith()
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const confirmIdentityChanges = vi.fn(async () => {
+      expect(api.startApply).not.toHaveBeenCalled()
+      return { confirmed: true, identityChanges: NOTE } as never
+    })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmIdentityChanges })
+    expect(confirmIdentityChanges.mock.calls).toEqual([[SHOWN, { identityChanges: NOTE }]])
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptIdentityUpdates: true }]])
+    expect(state.phase).toBe('done')
+  })
+
+  it('the yes names how many specifications the question said it empties', async () => {
+    const api = planWith({ identityChanges: { ...CHANGES, clearedSpecCount: 1 } })
+    const confirmIdentityChanges = vi.fn(async (_planned: unknown, notes: object) => ({ confirmed: true, ...notes }) as never)
+    await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmIdentityChanges })
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptIdentityUpdates: true, clearedSpecCount: 1 }]])
+  })
+
+  it('with 「几条都留着」 in the same plan: one question, both acknowledgements', async () => {
+    const api = planWith({ duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } })
+    const confirmKeptDuplicates = vi.fn()
+    const confirmIdentityChanges = vi.fn(async (_planned: unknown, notes: object) => ({ confirmed: true, ...notes }) as never)
+    await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates, confirmIdentityChanges })
+    expect(confirmIdentityChanges.mock.calls).toEqual([[SHOWN, { keptDuplicates: { groupCount: 1, rowCount: 2 }, identityChanges: NOTE }]])
+    expect(confirmKeptDuplicates).not.toHaveBeenCalled()
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptDuplicateResolution: true, acceptIdentityUpdates: true }]])
+  })
+
+  it.each([
+    ['a no', async () => false, 'write_declined', null],
+    ['a bare yes', async () => true, 'failed', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN'],
+    ['nobody to ask', undefined, 'failed', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN'],
+  ])('%s starts no write', async (_label, confirmIdentityChanges, phase, errorCode) => {
+    const api = planWith()
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmIdentityChanges })
+    expect(state).toMatchObject({ phase, errorCode, imported: false, applyJobId: null })
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  it('next to any other held row nobody is asked and nothing starts', async () => {
+    const api = planWith({ identityChanges: { ...CHANGES, rowCount: 1, changedFieldCounts: { componentName: 1 }, onlyHolds: false } })
+    const confirmIdentityChanges = vi.fn()
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmIdentityChanges })
+    expect(state).toMatchObject({ phase: 'confirm_required', manualConfirmCount: 2, identityRows: 1 })
+    expect(confirmIdentityChanges).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  // The body the plugin suite posts to the real route (stock-preparation-renamed-part-routes.test.cjs, RP-2).
+  it('the wire: the yes says so', async () => {
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async () => new Response(JSON.stringify({ ok: true, data: applyJob() }), { status: 202 }))
+    const jobs = createStockPreparationLargeBomJobApi({}, 'action-1')
+    await jobs.startApply('job-1', { acceptIdentityUpdates: true })
+    await jobs.startApply('job-1', { acceptIdentityUpdates: true, clearedSpecCount: 2 })
+    expect(wireFetch.mock.calls.map((call) => (call[1] as RequestInit).body)).toEqual([
+      '{"confirm":{"acceptIdentityUpdates":true}}', '{"confirm":{"acceptIdentityUpdates":true,"clearedSpecCount":2}}',
+    ])
   })
 })
 

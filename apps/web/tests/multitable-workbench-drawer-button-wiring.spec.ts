@@ -147,7 +147,8 @@ function createWorkbenchMock() {
     client: {
       listBases: vi.fn().mockResolvedValue({ bases: [{ id: 'base_ops', name: 'Ops Base' }] }),
       loadContext: vi.fn().mockResolvedValue({ base: { id: 'base_ops' }, sheet: null, sheets: [], views: [], capabilities: {} }),
-      loadFormContext: vi.fn(), getRecord: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(),
+      loadFormContext: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(),
+      getRecord: vi.fn(async (id: string) => ({ record: { id, version: 1, data: {} } })),
       createField: vi.fn(), preparePersonField: vi.fn(), updateField: vi.fn(), deleteField: vi.fn(),
       createView: vi.fn(), deleteView: vi.fn(), patchRecords: vi.fn(), submitForm: vi.fn(), updateView: vi.fn(),
       // The function under test:
@@ -175,6 +176,7 @@ function createWorkbenchMock() {
 
 function createGridMock() {
   return {
+    captureWriteIdentity: () => ({ principal: 'account-a', tenant: 'org-a', orgClaim: '' }), isWriteIdentityCurrent: () => true,
     fields: ref([]), rows: ref([]), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }), visibleFields: ref([]), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
@@ -340,19 +342,14 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     await flushUi()
   }
 
-  it('threads the selected-row menu into grid.duplicateRecord after a confirm, with the "added" toast', async () => {
+  it('threads the row menu, without a selection, into grid.duplicateRecord after a confirm, with the "added" toast', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await mountWorkbench()
     expect(capturedGridAttrs).not.toBeNull()
-    const copySelectedRecord = capturedGridAttrs!.onCopySelectedRecord as (recordId: string) => Promise<void>
-    expect(typeof copySelectedRecord).toBe('function')
+    const copyAsNewRow = capturedGridAttrs!.onCopyAsNewRow as (recordId: string) => Promise<void>
+    expect(typeof copyAsNewRow).toBe('function')
 
-    const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
-    select('rec_source')
-    await flushUi()
-    await copySelectedRecord('rec_other')
-    expect(confirmSpy).not.toHaveBeenCalled()
-    await copySelectedRecord('rec_source')
+    await copyAsNewRow('rec_source')
     await flushUi()
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)
@@ -372,11 +369,11 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
     select('rec_source')
     await flushUi()
-    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(true)
-    const copy = capturedGridAttrs!.onCopySelectedRecord as (id: string) => Promise<void>
+    expect(capturedGridAttrs!['can-copy-as-new-row']).toBe(true)
+    const copy = capturedGridAttrs!.onCopyAsNewRow as (id: string) => Promise<void>
     const first = copy('rec_source')
     await flushUi()
-    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(false)
+    expect(capturedGridAttrs!['can-copy-as-new-row']).toBe(false)
     await copy('rec_source')
     await (capturedDrawerAttrs!.onDuplicate as () => Promise<void>)()
     expect(confirmSpy).toHaveBeenCalledTimes(1)
@@ -384,7 +381,7 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     resolveCopy('rec_clone')
     await first
     await flushUi()
-    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(true)
+    expect(capturedGridAttrs!['can-copy-as-new-row']).toBe(true)
   })
 
   it('drawer 复制 + user CONFIRMS → grid.duplicateRecord with the selected record id; zh copy says a record was ADDED', async () => {
@@ -420,11 +417,11 @@ describe('MultitableWorkbench duplicate-record handler wiring (2026-06-16)', () 
     await mountWorkbench()
     const reason = capturedDrawerAttrs!['duplicate-blocked-reason'] ?? capturedDrawerAttrs!.duplicateBlockedReason
     expect(reason).toBe(workbenchLabel('notice.recordDuplicateBlocked', false))
-    expect(capturedGridAttrs!['can-copy-selected-record']).toBe(false)
+    expect(capturedGridAttrs!['can-copy-as-new-row']).toBe(false)
     const select = capturedGridAttrs!.onSelectRecord as (id: string) => void
     select('rec_open')
     await flushUi()
-    await (capturedGridAttrs!.onCopySelectedRecord as (id: string) => Promise<void>)('rec_open')
+    await (capturedGridAttrs!.onCopyAsNewRow as (id: string) => Promise<void>)('rec_open')
     expect(confirmSpy).not.toHaveBeenCalled()
 
 

@@ -103,7 +103,9 @@ async function withFixture(mode, fn, { host = '127.0.0.1' } = {}) {
 }
 
 function baseEnv(token) {
-  const env = { ...process.env }
+  // Minimal RHEL-family installs have no `cmp` (diffutils). An exported bash function shadows it with
+  // "command not found", so every bash run here proves the script does not need it.
+  const env = { ...process.env, 'BASH_FUNC_cmp%%': '() { return 127; }' }
   if (token === null) {
     delete env[TOKEN_ENV]
   } else {

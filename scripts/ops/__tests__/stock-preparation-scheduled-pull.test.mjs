@@ -384,9 +384,9 @@ test('manual_confirm_required is recorded and NEVER applied, even with --apply',
     assert.equal(heldLines[0].error, 'STOCK_PREP_REFRESH_RECOVERY_PENDING')
     assert.match(heldLines[0].note, /recovered/)
     // Batch-refresh step 6a-3 (S6-3, R-91; F-14): the note points to WHERE it is recovered — the recovery card of the
-    // 拉取待确认 page — and says this script never recovers. Asserted inside this existing subtest on purpose: the ops
+    // 物料变更确认 page — and says this script never recovers. Asserted inside this existing subtest on purpose: the ops
     // TAP `# tests` count does not move for it.
-    assert.match(heldLines[0].note, /recovery card of the 拉取待确认 page/)
+    assert.match(heldLines[0].note, /recovery card of the 物料变更确认 page/)
     assert.match(heldLines[0].note, /核对上次写入 \/ 结束这次执行/)
     assert.match(heldLines[0].note, /this script never recovers/)
     assert.doesNotMatch(heldLines[0].note, /until step 6 exists/)
@@ -398,7 +398,7 @@ test('manual_confirm_required is recorded and NEVER applied, even with --apply',
 })
 
 // Batch-refresh step 4 PR-7 (register R-62 ②; design §17 PR-7 row): a governed project whose pull is SUSPENDED (the
-// preview found holds only a 拉取人员 decides, on the 拉取待确认 page) is a RECORDED SKIP — the manual_confirm_required
+// preview found holds only a 拉取人员 decides, on the 物料变更确认 page) is a RECORDED SKIP — the manual_confirm_required
 // class — never applied, never a failure. Two legs: the preview answers `suspended`; and the preview answered
 // `ready` but a hold opened before the apply, which the server refuses 409 STOCK_PREP_PULL_SUSPENDED with
 // `partial: false`. Values-free: only the integer `holdCount` is copied, never the `kinds` map or the digest.
@@ -419,7 +419,7 @@ test('suspended is recorded as skipped_suspended and NEVER applied, even with --
   assert.equal(lines[0].action, 'skipped_suspended')
   assert.equal(lines[0].holdCount, 2)
   assert.equal(lines[0].failed, undefined)
-  assert.match(lines[0].note, /拉取待确认/)
+  assert.match(lines[0].note, /物料变更确认/)
   assert.equal(lines[1].summary.skippedSuspended, 1)
   assert.equal(lines[1].summary.failed, 0)
   assert.ok(!suspended.result.stdout.includes(SENTINEL_KIND), 'the kinds map never reaches the output')
@@ -469,7 +469,7 @@ test('review_pending is recorded as skipped_review_pending and NEVER applied, ev
   assert.equal(lines[0].pendingReviews, 1)
   assert.equal(lines[0].failed, undefined)
   assert.equal(lines[0].blocksMint, undefined)
-  assert.match(lines[0].note, /拉取待确认/)
+  assert.match(lines[0].note, /物料变更确认/)
   assert.equal(lines[1].summary.skippedReviewPending, 1)
   assert.equal(lines[1].summary.failed, 0)
   assert.ok(!pending.result.stdout.includes(SENTINEL), 'nothing but the count leaves the review stanza')
@@ -572,8 +572,9 @@ test('every dry-run status the server can answer has a named branch', async () =
   const bodyOf = (name) => {
     const start = source.indexOf(`function ${name}(`)
     assert.ok(start > 0, `${name} in the table-actions source`)
-    const end = source.indexOf('\nfunction ', start + 1)
-    return source.slice(start, end > start ? end : undefined)
+    const end = source.indexOf('\n}', start + 1)
+    assert.ok(end > start, `${name} closing brace`)
+    return source.slice(start, end)
   }
   const live = new Set()
   for (const name of ['dryRunStatus', 'withReviewStatus']) {
@@ -582,8 +583,13 @@ test('every dry-run status the server can answer has a named branch', async () =
       if (match[2]) live.add(match[2])
     }
   }
-  const recovery = source.match(/\bstatus: recovery \? '([a-z_]+)'/)
+  // Only count the status that flows into the public preview, including the review overlay.
+  const preview = bodyOf('dryRunStockPreparationAction')
+  const recovery = preview.match(/^  const status = recovery \? '([a-z_]+)' : withReviewStatus\(dryRunStatus\(dryRun, refreshOutcome\), review\)$/m)
   assert.ok(recovery, 'the preview answer\'s recovery status')
+  const answer = preview.slice(recovery.index + recovery[0].length)
+  assert.match(answer, /^  return \{\n    action: publicActionMetadata\(action\),\n    status,\n/m, 'return the computed status')
+  assert.doesNotMatch(answer, /^    status\s*:/m, 'do not override the computed status')
   live.add(recovery[1])
   const expected = {
     ready: 'applied',

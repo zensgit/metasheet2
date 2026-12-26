@@ -87,7 +87,7 @@ databaseSuite('Y9 issue-confirm write-back wiring — real host runtime, send po
   let resolveFence: (pluginName: string, fence: unknown) => unknown
   let assertFence: (query: unknown, fence: unknown) => Promise<void>
   let prepareCondition: typeof prepareYidaIssueConfirmWriteCondition
-  const envKeys = ['NODE_ENV', 'ENCRYPTION_KEY', 'ENCRYPTION_SALT', 'MULTITABLE_BUSINESS_TIMEZONE'] as const
+  const envKeys = ['NODE_ENV', 'JWT_SECRET', 'ENCRYPTION_KEY', 'ENCRYPTION_SALT', 'MULTITABLE_BUSINESS_TIMEZONE'] as const
   let savedEnv: Array<[typeof envKeys[number], string | undefined]> = []
   // Every statement of every connection of the test, in order (SQL shapes only, never values).
   const statements: string[] = []
@@ -432,6 +432,8 @@ databaseSuite('Y9 issue-confirm write-back wiring — real host runtime, send po
     writtenInactiveUp = await migrationSql('zzzz20261117090000_add_integration_yida_issue_confirm_written_inactive', 'YIDA_ISSUE_CONFIRM_WRITTEN_INACTIVE_UP_SQL')
     savedEnv = envKeys.map(key => [key, process.env[key]])
     process.env.NODE_ENV = 'production'
+    // The real multitable router initializes AuthService in this production-mode fixture.
+    process.env.JWT_SECRET = randomBytes(32).toString('hex')
     process.env.MULTITABLE_BUSINESS_TIMEZONE = 'Asia/Shanghai'
     process.env.ENCRYPTION_KEY = randomBytes(32).toString('hex')
     process.env.ENCRYPTION_SALT = randomBytes(32).toString('hex')

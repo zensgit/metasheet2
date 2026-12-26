@@ -21,6 +21,7 @@
 // never a gate — the wizard's own buttons (in the .vue) are enabled purely by permission + busy state,
 // completely independent of what this module returns.
 import type { StockPrepDataSourceRegistryState } from './dataSourceRegistry'
+import { installRunCannotClear } from './installRun'
 import { STOCK_PREPARATION_LEGACY_BRIDGE_KIND } from './sourceBinding'
 import type { StockPreparationPreflight, StockPreparationPreflightBlocker } from './installPlan'
 import type { StockPrepOnboardingReadinessState } from './onboardingReadiness'
@@ -56,23 +57,25 @@ export const STOCK_PREP_GETTING_STARTED_STEP_ORDER: readonly StockPrepGettingSta
 ])
 
 export const STOCK_PREP_GETTING_STARTED_STEP_LABEL: Record<StockPrepGettingStartedStepKey, { zh: string; en: string }> = Object.freeze({
-  'source-register': Object.freeze({ zh: '①a 登记外接数据源', en: '(1a) Register the external data source' }),
-  'source-connect': Object.freeze({ zh: '①b 在数据工厂新增 SQL 绑定', en: '(1b) Add the SQL binding in Data Factory' }),
-  'source-verify': Object.freeze({ zh: '证明它只能读', en: 'Prove it can only read' }),
-  'source-bind': Object.freeze({ zh: '告诉备料用这条源', en: 'Tell stock-prep to use this source' }),
-  'install-tables': Object.freeze({ zh: '建表 + 装列', en: 'Create tables and install columns' }),
-  'grant-access': Object.freeze({ zh: '谁能用', en: 'Who can use it' }),
-  'first-project-run': Object.freeze({ zh: '拿一个项目跑一遍', en: 'Run one project through it' }),
+  'source-register': Object.freeze({ zh: '①a 连接客户的数据库', en: '(1a) Connect the customer database' }),
+  'source-connect': Object.freeze({ zh: '①b 让备料能用这条连接', en: '(1b) Let stock prep use that connection' }),
+  'source-verify': Object.freeze({ zh: '② 确认只读不写', en: '② Confirm it only reads' }),
+  'source-bind': Object.freeze({ zh: '③ 选定备料用哪条数据来源', en: '③ Choose the data source stock prep reads' }),
+  'install-tables': Object.freeze({ zh: '④ 建表', en: '④ Create the tables' }),
+  'grant-access': Object.freeze({ zh: '⑤ 给一线开权限', en: '⑤ Give the floor access' }),
+  'first-project-run': Object.freeze({ zh: '⑥ 用一个项目试一遍', en: '⑥ Try it with one project' }),
 })
 
 // ---------------------------------------------------------------------------
-// The badge vocabulary — six states, one pure function, no per-step reinvention.
+// The badge vocabulary — eight states, one pure function, no per-step reinvention.
 // ---------------------------------------------------------------------------
 
 export type StockPrepGettingStartedBadgeKey =
   | 'done'
   | 'pending_items'
   | 'not_checked'
+  | 'checking'
+  | 'installing'
   | 'held'
   | 'unknown'
   | 'blocked'
@@ -86,7 +89,7 @@ export interface StockPrepGettingStartedBadgeText {
 }
 
 /**
- * The six badges. `unknown` is THE THIRD STATE (G4): a 403 on the read that would answer a step means
+ * The seven badges. `unknown` is THE THIRD STATE (G4): a 403 on the read that would answer a step means
  * the page genuinely cannot tell whether the step is done, and rendering that as 「还没开始」 would be
  * a claim nobody can back — the same discipline `StockPrepSourceCheckRow.unknown` already established
  * for the source-preflight rows below this wizard on the same page.
@@ -97,12 +100,16 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
   // preflight comes back with only page-fixable blockers, NOTHING is running — there is simply work
   // left that this page's own button can do. The count itself rides in the evidence column below.
   pending_items: Object.freeze({ zh: '还差几件事', en: 'A few things left', tone: 'warning', glyph: '◐' }),
-  // G4's THIRD-STATE PAIR, and they are NOT the same state. `not_checked` = a manual probe nobody has
-  // run yet (§4.4 「ⓘ 未检查」); `unknown` = a read that was attempted and could not be answered
+  // G4's THIRD-STATE PAIR, and they are NOT the same state. `not_checked` = a check that has
+  // not run yet (§4.4 「ⓘ 未检查」); `unknown` = a read that was attempted and could not be answered
   // for this caller (§4.4 「? 看不到」). Neither is green, neither is red, and neither is
   // 「还没开始」 — the word this vocabulary deliberately no longer contains, because a deployment
   // that has been running for months would have been described by it every single time.
   not_checked: Object.freeze({ zh: '未检查', en: 'Not checked', tone: 'info', glyph: 'ⓘ' }),
+  // The check is running now. Not a verdict, so it is as neutral as the two around it.
+  checking: Object.freeze({ zh: '正在检查…', en: 'Checking…', tone: 'muted', glyph: '⋯' }),
+  // An install run is creating the tables: a write, so never worded as a check.
+  installing: Object.freeze({ zh: '正在安装…', en: 'Installing…', tone: 'muted', glyph: '⋯' }),
   held: Object.freeze({ zh: '需要别人做', en: 'Needs someone else', tone: 'warning', glyph: '⚑' }),
   unknown: Object.freeze({ zh: '? 看不到', en: '? Cannot tell', tone: 'muted', glyph: '?' }),
   blocked: Object.freeze({ zh: '卡住了', en: 'Blocked', tone: 'danger', glyph: '✖' }),
@@ -114,12 +121,11 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
 
 /**
  * True when a blocker needs a human on the DEPLOYMENT MACHINE, never a button on this page.
- * `installRun.ts`'s `classifyPreflightStep` makes the identical judgement call server-response-side
- * (`blocker.fix?.kind !== 'http'`); this restates it as a named predicate rather than importing that
- * function's internal branch, because the wizard needs the per-blocker verdict, not the step tally.
+ * `installRun.ts`'s `classifyPreflightStep` asks the same of a whole answer; the wizard needs the verdict
+ * per blocker.
  */
 export function stockPrepBlockerNeedsDeploymentData(blocker: StockPreparationPreflightBlocker): boolean {
-  return blocker.fix?.kind !== 'http'
+  return blocker.fix?.kind !== 'http' || installRunCannotClear(blocker)
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +209,10 @@ export interface StockPrepGettingStartedInput {
    * `unknown` (G4「看不到」≠「没完成」); only 403 used to qualify, which painted a 500 red.
    */
   preflightErrorStatus: number | null
+  /** The deployment check is running and there is no current result. */
+  preflightChecking?: boolean
+  /** An install run is in progress; it outranks whatever the last check said. */
+  installing?: boolean
   sourcePreflight: StockPrepSourcePreflight | null
   /** Non-null on a source-preflight read failure — same rule as above: any status means `unknown`. */
   sourcePreflightErrorStatus: number | null
@@ -231,8 +241,9 @@ export type StockPrepGettingStartedSteps = Record<StockPrepGettingStartedStepKey
 /**
  * THE DERIVATION. Every branch reads a field the server already answered; nothing here re-probes or
  * guesses. ① and ③ come from the source-binding envelope (see `StockPrepGettingStartedBinding`); ②
- * and ④ come from the two manual preflights and read `not_checked` until somebody runs them — a
- * deployment that has been serving the floor for months is 「未检查」 on those two, not 「还没开始」.
+ * and ④ come from the two preflights and read `not_checked` until one has run — never 「还没开始」, which
+ * would be false of a deployment that has been serving the floor for months. ②'s is manual only; ④'s
+ * runs once by itself when the page opens and reads `checking` meanwhile.
  * ⑤ now reads the platform role catalog for real (P1-3, `onboardingReadiness.ts`) and ⑥ still has no
  * derivable signal in P0/P1 (the project-sync panel is not embedded here yet), so ⑥ reads `held`:
  * work that exists and is somebody's, which this page does not claim to have observed.
@@ -241,6 +252,8 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
   const {
     preflight,
     preflightErrorStatus,
+    preflightChecking,
+    installing,
     sourcePreflight,
     sourcePreflightErrorStatus,
     binding,
@@ -293,19 +306,23 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
         ? 'done'
         : 'blocked'
 
-  // ④ — the other manual probe, plus the one step this page can actually drive.
+  // ④ — the deployment check (this system only, so it may run by itself), plus the one step this page can actually drive.
   const installUnknown = preflightErrorStatus !== null
   const installNotRun = preflight === null && preflightErrorStatus === null
   const blockers = Array.isArray(preflight?.blockers) ? (preflight!.blockers as StockPreparationPreflightBlocker[]) : []
-  const installTables: StockPrepGettingStartedBadgeKey = installUnknown
-    ? 'unknown'
-    : installNotRun
-      ? 'not_checked'
-      : preflight && preflight.ready === true
-        ? 'done'
-        : (blockers.length > 0 && blockers.every((blocker) => !stockPrepBlockerNeedsDeploymentData(blocker))
-          ? 'pending_items'
-          : 'blocked')
+  const installTables: StockPrepGettingStartedBadgeKey = installing
+    ? 'installing'
+    : preflightChecking
+      ? 'checking'
+      : installUnknown
+        ? 'unknown'
+        : installNotRun
+          ? 'not_checked'
+          : preflight && preflight.ready === true
+            ? 'done'
+            : (blockers.length > 0 && blockers.every((blocker) => !stockPrepBlockerNeedsDeploymentData(blocker))
+              ? 'pending_items'
+              : 'blocked')
 
   // ⑤ — the platform role catalog's answer, projected. Nothing here re-decides anything: the service
   // already applied the gate's ladder and already collapsed every unanswerable read into `unknown`.
@@ -414,7 +431,7 @@ export function stockPrepGettingStartedEvidence(
     if (input.roleReadiness === 'no_role') return { zh: '还没有这样的角色', en: 'No such role yet' }
     return null
   }
-  if (key === 'install-tables' && input.preflightErrorStatus === null && input.preflight) {
+  if (key === 'install-tables' && !input.installing && input.preflightErrorStatus === null && input.preflight) {
     const count = Array.isArray(input.preflight.blockers) ? input.preflight.blockers.length : 0
     return count > 0
       ? { zh: `还差 ${count} 件事`, en: `${count} thing(s) left` }

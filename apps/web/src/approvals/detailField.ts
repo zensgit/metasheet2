@@ -4,6 +4,7 @@ import { isRowDerivationActive } from './lineDerivation'
 import { formatRecordLinkDisplay } from './recordLinkField'
 import { unknownUserLabel } from './components/approvalPickerLabels'
 import { formatApprovalInstant } from './instantDisplay'
+import { offsetFreeWallClockMs } from './dateRangeField'
 
 /**
  * Pure (Element-Plus-free) helpers for the `detail` / sub-form (明细/子表单) field type.
@@ -479,6 +480,12 @@ function formatCivilDate(value: unknown, isZh: boolean): string | null {
   return calendarDay.toLocaleDateString(displayLocale(isZh), { timeZone: 'UTC' })
 }
 
+function formatOffsetFreeWallClock(value: unknown, isZh: boolean): string | null {
+  const ms = offsetFreeWallClockMs(value)
+  if (ms === null) return null
+  return new Date(ms).toLocaleString(displayLocale(isZh), { timeZone: 'UTC' })
+}
+
 /** O-8 / F8-1: the list separator used when several display values share one cell. */
 function displayListSeparator(isZh: boolean): string {
   return isZh ? '、' : ', '
@@ -655,8 +662,14 @@ function formatDisplayValue(
         const { start, end } = value as { start?: unknown; end?: unknown }
         if (start !== undefined && end !== undefined) {
           // T4a-E2: a `dateType: 'date'` range stores civil `YYYY-MM-DD` endpoints — same rendering
-          // as a `date` field. The time-of-day granularities keep the instant path.
-          const civil = field.props?.dateType === 'date'
+          // as a `date` field. An offset-free pair keeps its wall times even across a DST gap.
+          const dateType = field.props?.dateType
+          if (dateType === 'date_half_day' || dateType === 'date_minute') {
+            const startWall = formatOffsetFreeWallClock(start, isZh)
+            const endWall = formatOffsetFreeWallClock(end, isZh)
+            if (startWall !== null && endWall !== null) return `${startWall} ~ ${endWall}`
+          }
+          const civil = dateType === 'date'
           const endpoint = (raw: unknown) => (civil ? formatCivilDate(raw, isZh) : null) ?? formatDisplayDate(raw, isZh)
           return `${endpoint(start)} ~ ${endpoint(end)}`
         }
@@ -707,6 +720,15 @@ export interface BuildDisplayFieldsOptions {
    * has no template schema. Every other schema-less key keeps rendering `String(value)` as before.
    */
   schemaLessInstantKeys?: readonly string[]
+  /**
+   * Company-zone display (owner ruling 2026-12-17): the formatter for `schemaLessInstantKeys`
+   * values. The attendance-sourced detail page passes one that shows the company zone with an
+   * offset-first label (`(+08:00 · 北京)`, never `GMT+8`). Returning null keeps the raw text.
+   * Absent, the shared `formatApprovalInstant` is used as before.
+   */
+  schemaLessInstantFormat?: (value: unknown) => string | null
+  /** Readable labels for `schemaLessInstantKeys`; a key without one keeps the raw key as label. */
+  schemaLessInstantLabels?: Readonly<Record<string, string>>
 }
 
 export function buildDisplayFields(
@@ -756,8 +778,9 @@ export function buildDisplayFields(
     if (knownFieldIds.has(key)) continue
     if (instantKeys.has(key)) {
       const empty = value === null || value === undefined || value === ''
-      const formatted = empty ? '-' : formatApprovalInstant(value, displayLocale(isZh)) ?? String(value)
-      result.push({ key, label: key, value: formatted })
+      const format = options.schemaLessInstantFormat ?? ((raw: unknown) => formatApprovalInstant(raw, displayLocale(isZh)))
+      const formatted = empty ? '-' : format(value) ?? String(value)
+      result.push({ key, label: options.schemaLessInstantLabels?.[key] ?? key, value: formatted })
       continue
     }
     result.push({ key, label: key, value: String(value) })

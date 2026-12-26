@@ -59,6 +59,8 @@ export type MetaFormShareLabelKey =
   | 'allowlist.inactiveUser'
   | 'allowlist.userEmpty'
   | 'allowlist.groupEmpty'
+  | 'allowlist.userEmptyLocked'
+  | 'allowlist.groupEmptyLocked'
   | 'candidate.addSection'
   | 'candidate.loading'
   | 'candidate.empty'
@@ -181,6 +183,9 @@ const LABELS: Record<MetaFormShareLabelKey, { en: string; zh: string }> = {
     en: 'No local member-group allowlist configured. Add a local member group to let its members fill this form.',
     zh: '未配置本地成员组允许名单。添加本地成员组后，其成员即可填写此表单。',
   },
+  // For a member who may not change the view: no instruction to add anyone.
+  'allowlist.userEmptyLocked': { en: 'No users listed.', zh: '没有指定用户。' },
+  'allowlist.groupEmptyLocked': { en: 'No member groups listed.', zh: '没有指定成员组。' },
   'candidate.addSection': { en: 'Add from eligible people and groups', zh: '从可添加人员和组中选择' },
   'candidate.loading': { en: 'Searching users and member groups...', zh: '正在搜索用户和成员组...' },
   'candidate.empty': { en: 'No matching candidates.', zh: '没有匹配的候选项。' },

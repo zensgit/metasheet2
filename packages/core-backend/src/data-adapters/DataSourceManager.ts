@@ -1,7 +1,8 @@
 import { EventEmitter } from 'eventemitter3'
+import { isDeepStrictEqual } from 'node:util'
 import { sql } from 'kysely'
 import type { Kysely } from 'kysely'
-import type { BaseDataAdapter, DataSourceConfig, QueryOptions, QueryResult, DbValue, WhereClause, ConnectionConfig, Credentials, AdapterOptions } from './BaseAdapter'
+import type { BaseDataAdapter, DataSourceConfig, QueryOptions, QueryResult, DbValue, WhereClause, ConnectionConfig, Credentials, AdapterOptions, ConfigValue } from './BaseAdapter'
 import { PostgresAdapter } from './PostgresAdapter'
 import { HTTPAdapter } from './HTTPAdapter'
 import { MSSQLAdapter } from './MSSQLAdapter'
@@ -33,6 +34,9 @@ const UNDEFINED_TABLE_SQLSTATE = '42P01'
 export const SENSITIVE_CREDENTIAL_KEYS: readonly string[] = Object.freeze(['password', 'apiKey', 'token', 'bearerToken'])
 export const DATA_SOURCE_C6_WRITE_TARGET_QUERY_DISABLED_CODE = 'DATA_SOURCE_C6_WRITE_TARGET_QUERY_DISABLED'
 export const DATA_SOURCE_C6_WRITE_TARGET_DELETE_UNSUPPORTED_CODE = 'DATA_SOURCE_C6_WRITE_TARGET_DELETE_UNSUPPORTED'
+export const DATA_SOURCE_SHARED_CODE = 'DATA_SOURCE_SHARED'
+const DATA_SOURCE_SHARED_MESSAGE =
+  '该数据源已共享，请先取消共享再修改连接目标 / This data source is shared; revoke sharing before changing its connection target'
 // Referential delete guard (see countExternalSystemReferences): a source referenced by an
 // integration external system's canonical connection_id or attributable legacy
 // config.dataSourceId refuses a plain delete with this code.
@@ -216,7 +220,7 @@ const consoleLogger: ILogger = {
 // insert/update/delete, copyData, federated query, the plugin facade), so translating here covers
 // all of them at once. The client gets a fixed sentence + a coded 503; the cause stays in the server
 // log. The single place an operator still learns WHY is `POST /:id/test` (testConnection), which
-// calls adapter.connect() directly — deliberately NOT routed through here — and returns the
+// shares the attempt (connectOnce) — deliberately NOT routed through here — and returns the
 // redactSecrets'd `adapter.connectionError`.
 export const DATA_SOURCE_UNAVAILABLE_CODE = 'SOURCE_UNAVAILABLE'
 export const DATA_SOURCE_UNAVAILABLE_MESSAGE =
@@ -303,6 +307,50 @@ export const DEFAULT_ADAPTER_REGISTRY = Object.freeze({
 } as const)
 
 export type SupportedDataSourceType = keyof typeof DEFAULT_ADAPTER_REGISTRY
+
+const TARGET_CONNECTION_KEYS: Readonly<Record<string, readonly string[]>> = {
+  postgres: ['host', 'port', 'database'],
+  postgresql: ['host', 'port', 'database'],
+  sqlserver: ['host', 'server', 'port', 'database'],
+  mysql: ['host', 'port', 'database'],
+  http: ['baseURL', 'url', 'headers'],
+  plm: ['baseURL', 'url', 'headers'],
+  mongodb: ['uri', 'host', 'port', 'database'],
+}
+const TARGET_OPTION_KEYS: Readonly<Record<string, readonly string[]>> = {
+  http: ['endpoints', 'healthCheckEndpoint'],
+  plm: ['endpoints', 'healthCheckEndpoint', 'tenantId', 'orgId', 'apiMode', 'itemType'],
+}
+const NON_TARGET_OPTION_KEYS = new Set([
+  'autoConnect', 'readOnly', 'c6WriteTarget', 'genericQueryDisabled', 'k3Destination',
+  'password', 'apiKey', 'token', 'bearerToken',
+])
+
+function pickConfigKeys(config: Record<string, ConfigValue> | undefined, keys: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.map((key) => [key, config?.[key]]))
+}
+
+function dataSourceTargetChanged(before: DataSourceConfig, after: DataSourceConfig): boolean {
+  const type = after.type.toLowerCase()
+  const connectionKeys = TARGET_CONNECTION_KEYS[type]
+  const optionKeys = TARGET_OPTION_KEYS[type]
+  // These two spread the options into the driver; an unknown adapter may do anything with them.
+  const driverOptions = type === 'mysql' || type === 'mongodb' || !connectionKeys
+  const project = (config: DataSourceConfig) => ({
+    type: config.type,
+    connection: connectionKeys
+      ? pickConfigKeys(config.connection, connectionKeys)
+      : config.connection,
+    options: driverOptions
+      ? Object.fromEntries(Object.entries(config.options ?? {}).filter(([key]) => !NON_TARGET_OPTION_KEYS.has(key)))
+      : pickConfigKeys(config.options, optionKeys ?? []),
+    // The same database can expose different data to a different login.
+    username: config.credentials?.username,
+  })
+  // One side was read back from JSON, where an undefined member does not exist.
+  const plain = (config: DataSourceConfig): unknown => JSON.parse(JSON.stringify(project(config)))
+  return !isDeepStrictEqual(plain(before), plain(after))
+}
 
 // DERIVED at runtime from the registry above — not a second hand-written list — and itself FROZEN,
 // so a caller cannot push/splice a type into the "supported" set without a corresponding adapter.
@@ -971,7 +1019,7 @@ export class DataSourceManager extends EventEmitter {
 
     let written: { config: DataSourceConfig; record: DataSourceRecord }
     try {
-      written = await db.transaction().execute(async (trx) => {
+      written = await db.transaction().setIsolationLevel('read committed').execute(async (trx) => {
         const rows = await trx
           .selectFrom('data_sources' as never)
           .selectAll()
@@ -1036,6 +1084,7 @@ export class DataSourceManager extends EventEmitter {
           )
         }
         Object.assign(credentials, supplied)
+        if (credentials.username !== storedCredentials.username) await this.assertNotShared(trx, id)
 
         // Everything but `credentials` comes from the ROW, never from the request.
         const config: DataSourceConfig = {
@@ -1070,6 +1119,7 @@ export class DataSourceManager extends EventEmitter {
         const status = (err as { status?: unknown }).status
         const code = (err as { code?: unknown }).code
         if (typeof status === 'number' && typeof code === 'string' && [
+          DATA_SOURCE_SHARED_CODE,
           DATA_SOURCE_LOAD_FAILED_STALE_CODE,
           DATA_SOURCE_LOAD_FAILED_NOT_RESEALABLE_CODE,
           DATA_SOURCE_CREDENTIALS_REQUIRED_CODE,
@@ -1389,28 +1439,79 @@ export class DataSourceManager extends EventEmitter {
 
     const record = this.configToRecord(config, ownerId, workspaceId, tenantId, scopeKind)
 
-    await this.db
-      .insertInto('data_sources' as never)
-      .values(record as never)
-      .onConflict((oc) =>
-        oc.column('id' as never).doUpdateSet({
-          name: record.name,
-          type: record.type,
-          config: record.config,
-          owner_id: record.owner_id,
-          workspace_id: record.workspace_id,
-          tenant_id: record.tenant_id,
-          scope_kind: record.scope_kind,
-          status: record.status,
-          auto_connect: record.auto_connect,
-          // Revive a previously soft-deleted row (remove() sets these) so an
-          // updated or recreated-with-same-id source survives a restart.
-          is_active: true,
-          deleted_at: null,
-          updated_at: new Date()
-        } as never)
-      )
-      .execute()
+    // READ COMMITTED, stated: a snapshot taken before the wait below would not see a grant committed during it.
+    await this.db.transaction().setIsolationLevel('read committed').execute(async (trx) => {
+      const [stored] = await trx
+        .selectFrom('data_sources' as never)
+        .selectAll()
+        .where('id' as never, '=', config.id as never)
+        .forUpdate()
+        .execute() as DataSourceRecord[]
+      // The stored secrets stay encrypted: they are no part of the target and may be unreadable here.
+      if (stored) {
+        const before = { ...(isPlainRecord(stored.config) ? stored.config : {}), type: stored.type } as unknown as DataSourceConfig
+        if (dataSourceTargetChanged(before, config)) await this.assertNotShared(trx, config.id)
+      }
+
+      await trx
+        .insertInto('data_sources' as never)
+        .values(record as never)
+        .onConflict((oc) =>
+          oc.column('id' as never).doUpdateSet({
+            name: record.name,
+            type: record.type,
+            config: record.config,
+            owner_id: record.owner_id,
+            workspace_id: record.workspace_id,
+            tenant_id: record.tenant_id,
+            scope_kind: record.scope_kind,
+            status: record.status,
+            auto_connect: record.auto_connect,
+            // Revive a previously soft-deleted row (remove() sets these) so an
+            // updated or recreated-with-same-id source survives a restart.
+            is_active: true,
+            deleted_at: null,
+            updated_at: new Date()
+          } as never)
+        )
+        .execute()
+    })
+  }
+
+  /**
+   * An owner's grant lets others read this source as them, and it names the source by id. Pointing that id at another
+   * database, or logging in as another user, would extend the grant to data nobody agreed to share.
+   */
+  private async assertNotShared(trx: Kysely<unknown>, id: string): Promise<void> {
+    // A table is missing where the integration migrations have not run. That aborts only the savepoint; every other
+    // error refuses the write.
+    await sql`SAVEPOINT data_source_share_check`.execute(trx)
+    let shared = false
+    try {
+      // Opening a grant holds the system row FOR UPDATE, so this waits for one under way. KEY SHARE is enough for that
+      // and does not wait for an ordinary update of the row, such as one moving the system to another connection.
+      await trx
+        .selectFrom('integration_external_systems' as never)
+        .select('id' as never)
+        .where('connection_id' as never, '=', id as never)
+        .forKeyShare()
+        .execute()
+      const rows = await trx
+        .selectFrom('integration_connection_shares' as never)
+        .select('id' as never)
+        .where('connection_id' as never, '=', id as never)
+        .where('revoked_at' as never, 'is', null as never)
+        .limit(1)
+        .execute()
+      shared = rows.length > 0
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code !== UNDEFINED_TABLE_SQLSTATE) throw err
+      await sql`ROLLBACK TO SAVEPOINT data_source_share_check`.execute(trx)
+    }
+    await sql`RELEASE SAVEPOINT data_source_share_check`.execute(trx)
+    if (shared) {
+      throw Object.assign(new Error(DATA_SOURCE_SHARED_MESSAGE), { status: 409, code: DATA_SOURCE_SHARED_CODE })
+    }
   }
 
   /**
@@ -1651,32 +1752,31 @@ export class DataSourceManager extends EventEmitter {
     return adapter
   }
 
+  /**
+   * The one attempt that is running for this source, or a new one. A second attempt on the same adapter would replace its
+   * pool, and the one that failed would then close the pool of the one that succeeded.
+   */
+  private connectOnce(id: string, adapter: BaseDataAdapter): Promise<void> {
+    const running = this.connectionPool.get(id)
+    if (running) return running
+    const attempt = adapter.connect()
+    this.connectionPool.set(id, attempt)
+    // An edited source has a new adapter, which may already have an attempt of its own under this id.
+    const forget = () => { if (this.connectionPool.get(id) === attempt) this.connectionPool.delete(id) }
+    attempt.then(forget, forget)
+    return attempt
+  }
+
   async connectDataSource(id: string): Promise<void> {
     const adapter = this.getDataSource(id)
-
-    // Reuse existing connection promise if connecting
-    let connectionPromise = this.connectionPool.get(id)
-    if (connectionPromise) {
-      // A piggy-backing caller shares the in-flight connect, so it must receive the SAME values-free
-      // refusal as the originator — otherwise a /schema landing while /select connects would still
-      // surface the raw driver text this translation exists to suppress.
-      return connectionPromise.catch((error: unknown) => {
-        throw sourceUnavailableError(id, error, adapter)
-      })
-    }
-
-    connectionPromise = adapter.connect()
-    this.connectionPool.set(id, connectionPromise)
-
     try {
-      await connectionPromise
+      await this.connectOnce(id, adapter)
     } catch (error) {
       // VALUES-FREE REFUSAL (#2). See sourceUnavailableError above: a fixed 503 SOURCE_UNAVAILABLE
       // for the client, the cause to the log only. The callers that used to forward `error.message`
-      // verbatim (routes /schema, /tables/:table, /:id/connect) now forward this fixed sentence.
+      // verbatim (routes /schema, /tables/:table, /:id/connect) now forward this fixed sentence, and
+      // so does everyone who shares the attempt.
       throw sourceUnavailableError(id, error, adapter)
-    } finally {
-      this.connectionPool.delete(id)
     }
   }
 
@@ -1692,7 +1792,7 @@ export class DataSourceManager extends EventEmitter {
     const adapter = this.getDataSource(id)
     try {
       if (!adapter.isConnected()) {
-        await adapter.connect() // throws on failure; onError has recorded the redacted cause
+        await this.connectOnce(id, adapter) // throws on failure; onError has recorded the redacted cause
       }
     } catch {
       return { success: false, error: adapter.connectionError ?? undefined }

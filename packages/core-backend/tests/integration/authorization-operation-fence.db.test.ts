@@ -6,6 +6,8 @@ import { AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction } fro
 import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authorization-input-lock'
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
+import * as directorySourcesCaseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
+import * as checkFunctionPaths from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
 if (url) {
@@ -222,7 +224,15 @@ suite('authorization operation table fence on a migrated synthetic database', ()
           AND NOT tgisinternal AND tgname = ANY($1::text[]) ORDER BY tgname`,
       [['00_di_source_autocreate', '00_di_triple_change', 'di_source_reclaim', 'di_sync_enable', 'dsr_first_sync', 'dsr_pin_source', 'dsr_source_fixed']])
       expect(triggers.rows).toHaveLength(7)
+      // The full migration ends after the case-fold repair (zzzz20261223090000); its down restores the merged MO-A1a
+      // shape byte for byte, which the fence accepts as well.
       await assertAuthorizationOperationSchema(query)
+      await other.query('SAVEPOINT merged_shape')
+      const single = { connect: async () => Object.assign(other, { release: () => undefined }), end: async () => undefined }
+      await directorySourcesCaseFold.down(new Kysely<unknown>({ dialect: new PostgresDialect({ pool: single as never }) }))
+      await assertAuthorizationOperationSchema(query)
+      await other.query('ROLLBACK TO SAVEPOINT merged_shape')
+      await other.query('ALTER TABLE public.directory_integrations DROP CONSTRAINT di_source_live_fk, DROP CONSTRAINT di_source_fk, DROP COLUMN source_provider, DROP COLUMN source_tenant_key')
       await other.query(`DROP TRIGGER "00_di_source_autocreate" ON public.directory_integrations;
         DROP TRIGGER "00_di_triple_change" ON public.directory_integrations;
         DROP TRIGGER di_sync_enable ON public.directory_integrations;
@@ -231,12 +241,56 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         DROP TRIGGER dsr_source_fixed ON public.directory_sync_runs;
         DROP TRIGGER dsr_first_sync ON public.directory_sync_runs;
         ALTER TABLE public.directory_sync_runs DROP CONSTRAINT dsr_source_live_fk;
-        ALTER TABLE public.directory_integrations DROP CONSTRAINT di_source_live_fk, DROP CONSTRAINT di_source_fk, DROP COLUMN source_live;
+        ALTER TABLE public.directory_integrations DROP COLUMN source_live;
         ALTER TABLE public.directory_sync_runs DROP COLUMN source_run_live, DROP COLUMN source_tenant_key,
           DROP COLUMN source_provider, DROP COLUMN source_org_id;
         DROP FUNCTION public.mo_di_source_autocreate(), public.mo_di_triple_change(), public.mo_di_sync_enable(),
           public.mo_di_source_reclaim_on_delete(), public.mo_dsr_pin_source(), public.mo_dsr_source_fixed(),
           public.mo_dsr_first_sync()`)
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  // MO-A2a (zzzz20261217100000_org_registry): the organization-registry addition on directory_integrations (di_org_fk,
+  // di_org_register, public.mo_org_autoregister) is accepted when present in full and when absent; a missing, changed
+  // or extra row refuses (cases below). It is held apart from the MO-A1a addition.
+  it('accepts the registered MO-A2a organization-registry addition, present or absent', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const present = await other.query(`SELECT
+          (SELECT count(*)::int FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.directory_integrations'::regclass AND tgname = 'di_org_register') AS triggers,
+          (SELECT count(*)::int FROM pg_catalog.pg_constraint WHERE conrelid = 'public.directory_integrations'::regclass AND conname = 'di_org_fk') AS fks,
+          (SELECT count(*)::int FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public' AND p.proname = 'mo_org_autoregister') AS functions`)
+      expect(present.rows[0]).toEqual({ triggers: 1, fks: 1, functions: 1 })
+      await assertAuthorizationOperationSchema(query)
+      await other.query(`DROP TRIGGER di_org_register ON public.directory_integrations;
+        DROP TRIGGER uo_10_org_register ON public.user_orgs;
+        ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk;
+        DROP FUNCTION public.mo_org_autoregister()`)
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
+  it('accepts the CHECK functions with their fixed search_path and the preceding schema without it', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    const withPath = async () => (await other.query(`SELECT count(*)::int AS n FROM pg_catalog.pg_proc
+      WHERE pronamespace='public'::regnamespace AND proconfig=ARRAY['search_path=pg_catalog, public']
+        AND (proname LIKE 'attendance_w4%' OR proname='elearning_assignment_target_snapshot_valid')`)).rows[0].n
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      expect(await withPath()).toBe(10)
+      await assertAuthorizationOperationSchema(query)
+      const single = { connect: async () => Object.assign(other, { release: () => undefined }), end: async () => undefined }
+      const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: single as never }) })
+      await checkFunctionPaths.down(db)
+      expect(await withPath()).toBe(0)
+      await assertAuthorizationOperationSchema(query)
+      await checkFunctionPaths.up(db)
+      expect(await withPath()).toBe(10)
       await assertAuthorizationOperationSchema(query)
     } finally { await other.query('ROLLBACK') }
   })
@@ -283,6 +337,22 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         ON public.directory_accounts FOR EACH ROW EXECUTE FUNCTION public.mo_dsr_pin_source()` },
     { name: 'deferrable MO-A1a directory-source foreign key', ddl: `ALTER TABLE public.directory_integrations
         ALTER CONSTRAINT di_source_fk DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'missing MO-A2a registration trigger', ddl: 'DROP TRIGGER di_org_register ON public.directory_integrations' },
+    { name: 'missing MO-A2a organization foreign key', ddl: 'ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk' },
+    { name: 'changed MO-A2a registration function', ddl: `CREATE OR REPLACE FUNCTION public.mo_org_autoregister()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'extra MO-A2a registration function overload', ddl: "CREATE FUNCTION public.mo_org_autoregister(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'" },
+    { name: 'additional trigger under the MO-A2a registration name', ddl: `CREATE TRIGGER di_org_register BEFORE INSERT
+        ON public.directory_accounts FOR EACH ROW EXECUTE FUNCTION public.mo_org_autoregister()` },
+    { name: 'deferrable MO-A2a organization foreign key', ddl: `ALTER TABLE public.directory_integrations
+        ALTER CONSTRAINT di_org_fk DEFERRABLE INITIALLY DEFERRED` },
+    { name: 'changed MO-A2a organization foreign key action', ddl: `ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk,
+        ADD CONSTRAINT di_org_fk FOREIGN KEY (org_id) REFERENCES public.orgs (org_id) ON DELETE CASCADE` },
+    { name: 'changed CHECK function search_path', ddl: 'ALTER FUNCTION public.attendance_w4_uuidv5(uuid,bytea) SET search_path = public' },
+    { name: 'additional CHECK function setting', ddl: "ALTER FUNCTION public.attendance_w4_uuidv5(uuid,bytea) SET work_mem = '64MB'" },
+    { name: 'changed CHECK function body', ddl: `CREATE OR REPLACE FUNCTION public.attendance_w4_segment_reasons_valid(arr jsonb)
+        RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, public AS $$ BEGIN RETURN true; END $$` },
+    { name: 'CHECK function search_path on another function', ddl: 'ALTER FUNCTION public.attendance_w4_canonical_date_text(date) SET search_path = pg_catalog, public' },
   ]) it(`refuses ${name} without weakening the original profile`, async () => {
     const query = (sql: string, params?: unknown[]) => other.query(sql, params)
     await other.query('BEGIN')

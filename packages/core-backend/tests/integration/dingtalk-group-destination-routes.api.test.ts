@@ -1,4 +1,5 @@
 import express from 'express'
+import { membershipAtHomeSql } from '../../src/org/org-membership-at-home'
 import request from 'supertest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -36,10 +37,15 @@ function makeDelivery(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function isMembershipQuery(sql: unknown): boolean {
+  return String(sql).includes('user_orgs')
+}
+
 async function createApp(options: {
   canManageAutomation?: boolean
   authUser?: Record<string, unknown>
-  orgMember?: boolean
+  /** Organizations the caller is an active member of; omitted = member of every organization asked about. */
+  memberOrgs?: string[]
   serviceOverrides?: Record<string, ReturnType<typeof vi.fn>>
 } = {}) {
   vi.resetModules()
@@ -57,10 +63,12 @@ async function createApp(options: {
   const resolveSheetCapabilitiesForUser = vi.fn(async () => ({
     capabilities: { canManageAutomation: options.canManageAutomation ?? true },
   }))
-  const query = vi.fn(async () => ({
-    rows: options.orgMember === false ? [] : [{ ok: 1 }],
-    rowCount: options.orgMember === false ? 0 : 1,
-  }))
+  const query = vi.fn(async (sql: string, params?: unknown[]) => {
+    const rows = isMembershipQuery(sql) && options.memberOrgs && !options.memberOrgs.includes(String(params?.[1]))
+      ? []
+      : [{ ok: 1 }]
+    return { rows, rowCount: rows.length }
+  })
 
   const authenticate = (req: any, _res: any, next: () => void) => {
     req.user = options.authUser ?? { id: 'user_1', roles: [], perms: ['workflow:write'] }
@@ -89,6 +97,76 @@ async function createApp(options: {
 
   return { app, query, resolveSheetCapabilitiesForUser, service }
 }
+
+const WEBHOOK_URL = 'https://oapi.dingtalk.com/robot/send?access_token=secret-token'
+const DESTINATION_PATH = `/api/multitable/dingtalk-groups/${DESTINATION_ID}`
+
+type ServiceMethod =
+  | 'listDestinations' | 'createDestination' | 'updateDestination'
+  | 'deleteDestination' | 'testSend' | 'getDestinationById' | 'listDeliveries'
+
+/** The four writes a caller can address to an organization, and the first service method each one reaches. */
+const ORG_WRITES: Array<{
+  name: string
+  method: ServiceMethod
+  status: number
+  send: (app: express.Express, orgId: string) => request.Test
+}> = [
+  {
+    name: 'create',
+    method: 'createDestination',
+    status: 201,
+    send: (app, orgId) => request(app)
+      .post('/api/multitable/dingtalk-groups')
+      .send({ name: 'Org group', webhookUrl: WEBHOOK_URL, scope: 'org', orgId }),
+  },
+  {
+    name: 'update',
+    method: 'updateDestination',
+    status: 200,
+    send: (app, orgId) => request(app).patch(DESTINATION_PATH).query({ orgId }).send({ enabled: false }),
+  },
+  {
+    name: 'delete',
+    method: 'deleteDestination',
+    status: 204,
+    send: (app, orgId) => request(app).delete(DESTINATION_PATH).query({ orgId }),
+  },
+  {
+    name: 'test-send',
+    method: 'testSend',
+    status: 204,
+    send: (app, orgId) => request(app).post(`${DESTINATION_PATH}/test-send`).query({ orgId }).send({ subject: 'S', content: 'B' }),
+  },
+]
+/** Every operation a caller can address to an organization: the reads and the four writes. */
+const ORG_OPERATIONS: typeof ORG_WRITES = [
+  {
+    name: 'list',
+    method: 'listDestinations',
+    status: 200,
+    send: (app, orgId) => request(app).get('/api/multitable/dingtalk-groups').query({ orgId }),
+  },
+  ...ORG_WRITES,
+  {
+    name: 'deliveries',
+    method: 'getDestinationById',
+    status: 200,
+    send: (app, orgId) => request(app).get(`${DESTINATION_PATH}/deliveries`).query({ orgId }),
+  },
+]
+
+function orgServiceOverrides(orgId: string) {
+  const destination = () => makeDestination({ scope: 'org', sheetId: undefined, orgId, createdBy: 'someone_else' })
+  return {
+    listDestinations: vi.fn(async () => [destination()]),
+    createDestination: vi.fn(async () => destination()),
+    updateDestination: vi.fn(async () => destination()),
+    getDestinationById: vi.fn(async () => destination()),
+  }
+}
+
+const ADMIN = { id: 'admin_1', role: 'admin' }
 
 describe('DingTalk group destination routes', () => {
   afterEach(() => {
@@ -209,6 +287,7 @@ describe('DingTalk group destination routes', () => {
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
       ['user_1', 'org_1'],
     )
@@ -333,9 +412,151 @@ describe('DingTalk group destination routes', () => {
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
       ['user_1', 'org_1'],
     )
     expect(service.listDeliveries).toHaveBeenCalledWith(DESTINATION_ID, 20)
+  })
+
+  describe('organization-level groups need an active membership of that organization', () => {
+    // The service assertion comes first: a refusal only counts when the operation was not started.
+    it.each(ORG_OPERATIONS)('$name: an administrator who is not a member of the named organization is refused', async ({ method, send }) => {
+      const { app, service } = await createApp({
+        authUser: ADMIN,
+        memberOrgs: ['org_1'],
+        serviceOverrides: orgServiceOverrides('org_2'),
+      })
+
+      const response = await send(app, 'org_2')
+
+      expect(service[method]).not.toHaveBeenCalled()
+      expect(response.status).toBe(403)
+      expect(response.body).toEqual({ ok: false, error: { code: 'FORBIDDEN' } })
+    })
+
+    it.each([
+      ['no orgId', {}],
+      ['the orgId of another organization', { orgId: 'org_1' }],
+    ])('deliveries: the organization of the group decides when the request carries %s', async (_label, requestQuery) => {
+      const { app, service } = await createApp({
+        authUser: ADMIN,
+        memberOrgs: ['org_1'],
+        serviceOverrides: orgServiceOverrides('org_2'),
+      })
+
+      const response = await request(app).get(`${DESTINATION_PATH}/deliveries`).query(requestQuery)
+
+      expect(service.listDeliveries).not.toHaveBeenCalled()
+      expect(service.getDestinationById).toHaveBeenCalledWith(DESTINATION_ID)
+      expect(response.status).toBe(403)
+      expect(response.body).toEqual({ ok: false, error: { code: 'FORBIDDEN' } })
+    })
+
+    it.each([
+      ['role', { role: 'admin' }],
+      ['roles', { roles: ['admin'] }],
+      ['isAdmin', { isAdmin: true }],
+      ['is_admin', { is_admin: true }],
+      ['permissions *', { permissions: ['*'] }],
+      ['permissions admin', { permissions: ['admin'] }],
+      ['perms dingtalk:admin', { perms: ['dingtalk:admin'] }],
+    ])('update: the same rule holds for an administrator recognized by %s', async (_label, shape) => {
+      const { app, service } = await createApp({
+        authUser: { id: 'admin_1', ...shape },
+        memberOrgs: ['org_1'],
+        serviceOverrides: orgServiceOverrides('org_2'),
+      })
+
+      const response = await request(app).patch(DESTINATION_PATH).query({ orgId: 'org_2' }).send({ enabled: false })
+
+      expect(service.updateDestination).not.toHaveBeenCalled()
+      expect(response.status).toBe(403)
+      expect(response.body).toEqual({ ok: false, error: { code: 'FORBIDDEN' } })
+    })
+
+    it('an administrator who is a member performs all six operations on that organization', async () => {
+      const { app, service } = await createApp({
+        authUser: ADMIN,
+        memberOrgs: ['org_1'],
+        serviceOverrides: orgServiceOverrides('org_1'),
+      })
+
+      for (const { send, status } of ORG_OPERATIONS) {
+        await send(app, 'org_1').expect(status)
+      }
+
+      expect(service.listDestinations).toHaveBeenCalledWith('admin_1', undefined, 'org_1')
+      expect(service.createDestination).toHaveBeenCalledWith('admin_1', expect.objectContaining({ scope: 'org', orgId: 'org_1' }))
+      expect(service.updateDestination).toHaveBeenCalledWith(DESTINATION_ID, 'admin_1', { enabled: false }, undefined, 'org_1')
+      expect(service.deleteDestination).toHaveBeenCalledWith(DESTINATION_ID, 'admin_1', undefined, 'org_1')
+      expect(service.testSend).toHaveBeenCalledWith(DESTINATION_ID, 'admin_1', { subject: 'S', content: 'B' }, undefined, 'org_1')
+      expect(service.listDeliveries).toHaveBeenCalledWith(DESTINATION_ID, 50)
+    })
+
+    it('a member who is no administrator reads the list and the delivery records', async () => {
+      const { app } = await createApp({ memberOrgs: ['org_1'], serviceOverrides: orgServiceOverrides('org_1') })
+
+      const list = await request(app).get('/api/multitable/dingtalk-groups').query({ orgId: 'org_1' }).expect(200)
+      const deliveries = await request(app).get(`${DESTINATION_PATH}/deliveries`).query({ orgId: 'org_1' }).expect(200)
+
+      expect(list.body.data.destinations).toHaveLength(1)
+      expect(deliveries.body.data.deliveries).toEqual([makeDelivery()])
+    })
+
+    it.each(ORG_WRITES)('$name: a member who is no administrator is refused by role, before any membership query', async ({ method, send }) => {
+      const { app, service, query } = await createApp({ memberOrgs: ['org_1'], serviceOverrides: orgServiceOverrides('org_1') })
+
+      const response = await send(app, 'org_1')
+
+      expect(service[method]).not.toHaveBeenCalled()
+      expect(response.status).toBe(403)
+      expect(response.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin role required' } })
+      expect(query.mock.calls.filter(([sql]) => isMembershipQuery(sql))).toEqual([])
+    })
+
+    it.each([
+      ['sheet-level', { scope: 'sheet', sheetId: SHEET_ID }, { sheetId: SHEET_ID }],
+      ['private', { scope: 'private', sheetId: undefined, createdBy: ADMIN.id }, {}],
+    ])('%s groups need no organization membership', async (_label, destinationFields, scopeFields) => {
+      const destination = makeDestination(destinationFields)
+      const { app, service, query } = await createApp({
+        authUser: ADMIN,
+        memberOrgs: [],
+        serviceOverrides: {
+          listDestinations: vi.fn(async () => [destination]),
+          createDestination: vi.fn(async () => destination),
+          updateDestination: vi.fn(async () => destination),
+          getDestinationById: vi.fn(async () => destination),
+        },
+      })
+
+      await request(app).get('/api/multitable/dingtalk-groups').query(scopeFields).expect(200)
+      await request(app)
+        .post('/api/multitable/dingtalk-groups')
+        .send({ name: 'Group', webhookUrl: WEBHOOK_URL, scope: destinationFields.scope, ...scopeFields })
+        .expect(201)
+      await request(app).patch(DESTINATION_PATH).query(scopeFields).send({ enabled: false }).expect(200)
+      await request(app).post(`${DESTINATION_PATH}/test-send`).query(scopeFields).send({ subject: 'S', content: 'B' }).expect(204)
+      await request(app).get(`${DESTINATION_PATH}/deliveries`).query(scopeFields).expect(200)
+      await request(app).delete(DESTINATION_PATH).query(scopeFields).expect(204)
+
+      for (const method of ['listDestinations', 'createDestination', 'updateDestination', 'testSend', 'listDeliveries', 'deleteDestination'] as const) {
+        expect(service[method]).toHaveBeenCalledTimes(1)
+      }
+      expect(query.mock.calls.filter(([sql]) => isMembershipQuery(sql))).toEqual([])
+    })
+
+    it('scope=org without orgId stays a validation error', async () => {
+      const { app, service } = await createApp({ authUser: ADMIN, memberOrgs: [] })
+
+      const response = await request(app)
+        .post('/api/multitable/dingtalk-groups')
+        .send({ name: 'Org group', webhookUrl: WEBHOOK_URL, scope: 'org' })
+        .expect(400)
+
+      expect(response.body.error.code).toBe('VALIDATION_ERROR')
+      expect(service.createDestination).not.toHaveBeenCalled()
+    })
   })
 })

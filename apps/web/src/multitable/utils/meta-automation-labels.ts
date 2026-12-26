@@ -158,6 +158,7 @@ export type AutomationLabelKey =
   | 'editor.libraryDescStartApproval'
   | 'editor.libraryDescFwb'
   | 'editor.libraryDescRunIntegrationJob'
+  | 'editor.libraryDescCallConnection'
   | 'editor.libraryComingConnectionCall'
   | 'editor.libraryComingFieldTransform'
   | 'editor.libraryComingCode'
@@ -173,6 +174,106 @@ export type AutomationLabelKey =
   | 'editor.libraryLockRunJobSwitchOff'
   | 'editor.libraryLockRunJobTrigger'
   | 'editor.libraryLockRunJobSole'
+  | 'editor.libraryLockCallConnectionSwitchOff'
+  | 'editor.libraryLockCallConnectionTrigger'
+  | 'editor.libraryLockCallConnectionSuspending'
+  | 'editor.libraryDescTransformRecords'
+  | 'editor.libraryLockTransformSwitchOff'
+  | 'editor.libraryLockTransformStepOutputsOff'
+  | 'editor.libraryLockTransformNeedsEarlier'
+  | 'callConnection.sheetHint'
+  | 'callConnection.disabled'
+  | 'callConnection.stepOutputsOff'
+  | 'callConnection.readLabel'
+  | 'callConnection.readPlaceholder'
+  | 'callConnection.choose'
+  | 'callConnection.forbidden'
+  | 'callConnection.listEmpty'
+  | 'callConnection.listError'
+  | 'callConnection.retry'
+  | 'callConnection.selectedKept'
+  | 'callConnection.groupOwn'
+  | 'callConnection.groupShared'
+  | 'callConnection.sharedReadNote'
+  | 'callConnection.keyLabel'
+  | 'callConnection.keyModeLiteral'
+  | 'callConnection.keyModeReference'
+  | 'callConnection.stepNameLabel'
+  | 'callConnection.stepNameHint'
+  | 'callConnection.stepNameRemove'
+  | 'callConnection.intervalHint'
+  | 'callConnection.cronHint'
+  | 'callConnection.modeSingle'
+  | 'callConnection.modeList'
+  | 'callConnection.rowCount'
+  | 'callConnection.unnamedRead'
+  | 'callConnection.keyModeRow'
+  | 'callConnection.rowSection'
+  | 'callConnection.rowName'
+  | 'callConnection.rowField'
+  | 'callConnection.rowAdd'
+  | 'callConnection.rowRemove'
+  | 'callConnection.rowFieldUnavailable'
+  | 'callConnection.rowPreviewOnly'
+  | 'callConnection.scheduleOff'
+  | 'callConnection.scheduleAndPreviewOff'
+  | 'callConnection.writeBackFieldLocked'
+  | 'callConnection.rowInputOff'
+  | 'callConnection.writeBackSection'
+  | 'callConnection.writeBackNote'
+  | 'callConnection.writeBackColumn'
+  | 'callConnection.writeBackField'
+  | 'callConnection.writeBackAdd'
+  | 'callConnection.writeBackOff'
+  | 'callConnection.continueOnError'
+  | 'callConnection.continueOnErrorNote'
+  | 'callConnection.continueOnErrorOff'
+  | 'conditionBranch.stepRowCount'
+  | 'conditionBranch.stepOff'
+  | 'conditionBranch.continueNote'
+  | 'conditionBranch.stepsOff'
+  | 'conditionBranch.stepMissing'
+  | 'reshape.disabledCall'
+  | 'reshape.disabledStepOutputs'
+  | 'reshape.fromLabel'
+  | 'reshape.fromPlaceholder'
+  | 'reshape.stepNameLabel'
+  | 'reshape.stepNameHint'
+  | 'reshape.withRow'
+  | 'reshape.fill'
+  | 'reshape.sourceLabel'
+  | 'reshape.sourceNone'
+  | 'reshape.targetLabel'
+  | 'reshape.fnAdd'
+  | 'reshape.fnUp'
+  | 'reshape.fnDown'
+  | 'reshape.fnRemove'
+  | 'reshape.fnUnknown'
+  | 'reshape.defaultLabel'
+  | 'reshape.defaultOmit'
+  | 'reshape.literalText'
+  | 'reshape.literalNumber'
+  | 'reshape.literalYes'
+  | 'reshape.literalNo'
+  | 'reshape.literalEmpty'
+  | 'reshape.dateFormat'
+  | 'reshape.date'
+  | 'reshape.dateTime'
+  | 'reshape.dateHint'
+  | 'reshape.dictFrom'
+  | 'reshape.dictTo'
+  | 'reshape.dictAdd'
+  | 'reshape.dictRemove'
+  | 'reshape.dictFallback'
+  | 'reshape.dictFallbackOmit'
+  | 'reshape.concatFields'
+  | 'reshape.concatSeparator'
+  | 'reshape.concatCurrent'
+  | 'reshape.concatValues'
+  | 'reshape.concatValueAdd'
+  | 'reshape.rowAdd'
+  | 'reshape.rowRemove'
+  | 'reshape.needsEarlier'
   | 'editor.gatesHint'
   | 'editor.gatesStateOn'
   | 'editor.gatesStateOff'
@@ -261,6 +362,8 @@ export type AutomationLabelKey =
   | 'actionConfig.waitForCallbackHint'
   | 'conditionBranch.readOnly'
   | 'conditionBranch.hint'
+  | 'conditionBranch.hintRead'
+  | 'conditionBranch.hintReadAndTransform'
   | 'conditionBranch.key'
   | 'conditionBranch.label'
   | 'conditionBranch.value'
@@ -356,6 +459,7 @@ export type AutomationLabelKey =
   | 'manager.testRunning'
   | 'manager.testRunningDingTalkWarning'
   | 'manager.testRunAtLeastOneActionFailed'
+  | 'manager.testRunBranchNeedsRead'
   | 'manager.testRunDingTalkSimulatedNote'
   // #5817 follow-up: test-run button refusals, keyed by the route's error code
   // (MetaAutomationManager.vue TEST_RUN_ERROR_LABELS). The server's English message is never shown.
@@ -466,6 +570,7 @@ export type AutomationLabelKey =
   | 'error.loadRules'
   | 'error.createRule'
   | 'error.updateRule'
+  | 'error.ruleChanged'
   | 'error.deleteRule'
   | 'error.saveFailed'
   | 'error.unknown'
@@ -544,6 +649,10 @@ export type AutomationLabelKey =
   | 'runs.rerunError.integrationRunFinishedCreatorUnauthorized'
   | 'runs.rerunError.integrationRunFinishedRetryUnauthorized'
   | 'runs.rerunError.runIntegrationJobRetryUnauthorized'
+  | 'runs.rerunError.callConnectionDisabled'
+  | 'runs.rerunError.callConnectionScheduleDisabled'
+  | 'runs.rerunError.callConnectionUserUnauthorized'
+  | 'runs.rerunError.callConnectionRuleNotRunnable'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -662,6 +771,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.libraryDescStartApproval',
   'editor.libraryDescFwb',
   'editor.libraryDescRunIntegrationJob',
+  'editor.libraryDescCallConnection',
   'editor.libraryComingConnectionCall',
   'editor.libraryComingFieldTransform',
   'editor.libraryComingCode',
@@ -677,6 +787,106 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.libraryLockRunJobSwitchOff',
   'editor.libraryLockRunJobTrigger',
   'editor.libraryLockRunJobSole',
+  'editor.libraryLockCallConnectionSwitchOff',
+  'editor.libraryLockCallConnectionTrigger',
+  'editor.libraryLockCallConnectionSuspending',
+  'editor.libraryDescTransformRecords',
+  'editor.libraryLockTransformSwitchOff',
+  'editor.libraryLockTransformStepOutputsOff',
+  'editor.libraryLockTransformNeedsEarlier',
+  'callConnection.sheetHint',
+  'callConnection.disabled',
+  'callConnection.stepOutputsOff',
+  'callConnection.readLabel',
+  'callConnection.readPlaceholder',
+  'callConnection.choose',
+  'callConnection.forbidden',
+  'callConnection.listEmpty',
+  'callConnection.listError',
+  'callConnection.retry',
+  'callConnection.selectedKept',
+  'callConnection.groupOwn',
+  'callConnection.groupShared',
+  'callConnection.sharedReadNote',
+  'callConnection.keyLabel',
+  'callConnection.keyModeLiteral',
+  'callConnection.keyModeReference',
+  'callConnection.stepNameLabel',
+  'callConnection.stepNameHint',
+  'callConnection.stepNameRemove',
+  'callConnection.intervalHint',
+  'callConnection.cronHint',
+  'callConnection.modeSingle',
+  'callConnection.modeList',
+  'callConnection.rowCount',
+  'callConnection.unnamedRead',
+  'callConnection.keyModeRow',
+  'callConnection.rowSection',
+  'callConnection.rowName',
+  'callConnection.rowField',
+  'callConnection.rowAdd',
+  'callConnection.rowRemove',
+  'callConnection.rowFieldUnavailable',
+  'callConnection.rowPreviewOnly',
+  'callConnection.scheduleOff',
+  'callConnection.scheduleAndPreviewOff',
+  'callConnection.writeBackFieldLocked',
+  'callConnection.rowInputOff',
+  'callConnection.writeBackSection',
+  'callConnection.writeBackNote',
+  'callConnection.writeBackColumn',
+  'callConnection.writeBackField',
+  'callConnection.writeBackAdd',
+  'callConnection.writeBackOff',
+  'callConnection.continueOnError',
+  'callConnection.continueOnErrorNote',
+  'callConnection.continueOnErrorOff',
+  'conditionBranch.stepRowCount',
+  'conditionBranch.stepOff',
+  'conditionBranch.continueNote',
+  'conditionBranch.stepsOff',
+  'conditionBranch.stepMissing',
+  'reshape.disabledCall',
+  'reshape.disabledStepOutputs',
+  'reshape.fromLabel',
+  'reshape.fromPlaceholder',
+  'reshape.stepNameLabel',
+  'reshape.stepNameHint',
+  'reshape.withRow',
+  'reshape.fill',
+  'reshape.sourceLabel',
+  'reshape.sourceNone',
+  'reshape.targetLabel',
+  'reshape.fnAdd',
+  'reshape.fnUp',
+  'reshape.fnDown',
+  'reshape.fnRemove',
+  'reshape.fnUnknown',
+  'reshape.defaultLabel',
+  'reshape.defaultOmit',
+  'reshape.literalText',
+  'reshape.literalNumber',
+  'reshape.literalYes',
+  'reshape.literalNo',
+  'reshape.literalEmpty',
+  'reshape.dateFormat',
+  'reshape.date',
+  'reshape.dateTime',
+  'reshape.dateHint',
+  'reshape.dictFrom',
+  'reshape.dictTo',
+  'reshape.dictAdd',
+  'reshape.dictRemove',
+  'reshape.dictFallback',
+  'reshape.dictFallbackOmit',
+  'reshape.concatFields',
+  'reshape.concatSeparator',
+  'reshape.concatCurrent',
+  'reshape.concatValues',
+  'reshape.concatValueAdd',
+  'reshape.rowAdd',
+  'reshape.rowRemove',
+  'reshape.needsEarlier',
   'editor.gatesHint',
   'editor.gatesStateOn',
   'editor.gatesStateOff',
@@ -760,6 +970,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'actionConfig.waitForCallbackHint',
   'conditionBranch.readOnly',
   'conditionBranch.hint',
+  'conditionBranch.hintRead',
+  'conditionBranch.hintReadAndTransform',
   'conditionBranch.key',
   'conditionBranch.label',
   'conditionBranch.value',
@@ -854,6 +1066,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.testRunning',
   'manager.testRunningDingTalkWarning',
   'manager.testRunAtLeastOneActionFailed',
+  'manager.testRunBranchNeedsRead',
   'manager.testRunDingTalkSimulatedNote',
   'manager.testRunError.forbidden',
   'manager.testRunError.unauthenticated',
@@ -962,6 +1175,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'error.loadRules',
   'error.createRule',
   'error.updateRule',
+  'error.ruleChanged',
   'error.deleteRule',
   'error.saveFailed',
   'error.unknown',
@@ -1029,6 +1243,10 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   'runs.rerunError.runIntegrationJobRetryUnauthorized',
+  'runs.rerunError.callConnectionDisabled',
+  'runs.rerunError.callConnectionScheduleDisabled',
+  'runs.rerunError.callConnectionUserUnauthorized',
+  'runs.rerunError.callConnectionRuleNotRunnable',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -1181,6 +1399,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryDescStartApproval': { en: 'Start an approval from a template', zh: '用审批模板发起审批' },
   'editor.libraryDescFwb': { en: 'Create a record from approved form values', zh: '把审批通过的表单值写成新记录' },
   'editor.libraryDescRunIntegrationJob': { en: 'Run an integration job (dry run only)', zh: '运行集成作业（只试算）' },
+  'editor.libraryDescCallConnection': { en: 'Read one approved external source on a schedule, for later steps to use', zh: '按计划读取一份已批准的外部数据，供后面的步骤使用' },
   'editor.libraryComingConnectionCall': { en: 'Call a connection (approved named operations only)', zh: '调用连接（只调已批准的具名操作）' },
   'editor.libraryComingFieldTransform': { en: 'Field transform', zh: '字段转换' },
   'editor.libraryComingCode': { en: 'Code node', zh: '代码节点' },
@@ -1196,6 +1415,112 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryLockRunJobSwitchOff': { en: 'The run-integration-job switch is off (integrationAutomationRunAction)', zh: '运行集成任务开关未开（integrationAutomationRunAction）' },
   'editor.libraryLockRunJobTrigger': { en: 'Only on a scheduled (cron) trigger', zh: '只能用于「定时（cron）」触发' },
   'editor.libraryLockRunJobSole': { en: 'Must be the rule\'s only step: remove the other steps first', zh: '必须是规则唯一的步骤：先删除其他步骤' },
+  'editor.libraryLockCallConnectionSwitchOff': { en: 'Read an external connection is switched off (integrationAutomationCallConnection)', zh: '本部署没有开启「读取外部连接」（integrationAutomationCallConnection）' },
+  'editor.libraryLockCallConnectionTrigger': { en: 'Only on a clock schedule or a timed interval', zh: '只能用在按钟点或按间隔的定时触发上' },
+  'editor.libraryLockCallConnectionSuspending': { en: 'Cannot share a rule with start approval or wait for callback', zh: '不能和发起审批或等待回调放在同一条规则里' },
+  'editor.libraryDescTransformRecords': { en: 'Turn the rows an earlier step read into the columns you name', zh: '把前面读到的数据整理成你指定的列' },
+  'editor.libraryLockTransformSwitchOff': { en: 'Reading an external connection is switched off, so reshaping those rows is not offered (integrationAutomationCallConnection)', zh: '本部署没有开启「读取外部连接」，所以不能加「转换读到的数据」（integrationAutomationCallConnection）' },
+  'editor.libraryLockTransformStepOutputsOff': { en: 'Step results are off, so reshaping those rows is not offered (automationStepOutputs)', zh: '本部署没有开步骤结果，所以不能加「转换读到的数据」（automationStepOutputs）' },
+  'editor.libraryLockTransformNeedsEarlier': { en: 'Choose an earlier named read or conversion. This cannot be the first action or run in a parallel branch.', zh: '前面要有起了名的读取或转换。不能是第一个动作，也不能放进并行分支。' },
+  'callConnection.sheetHint': { en: 'A rule with a read step can only be on a registered, active project sheet of this organization.', zh: '带读取步骤的规则只能放在本组织已登记、在用的项目表上。' },
+  'callConnection.disabled': { en: 'This deployment has not enabled reading an external connection. The action stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这条规则里的动作会原样显示，但不能保存。' },
+  'callConnection.stepOutputsOff': { en: 'Step results are off on this deployment. The step name and any number taken from an earlier step stay as they are, and the rule cannot be saved.', zh: '本部署没有开步骤结果。步骤名和用前面步骤填的编号都先留着，但不能保存。' },
+  'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },
+  'callConnection.readPlaceholder': { en: 'Choose an approved read', zh: '请选择一个已批准的读取' },
+  'callConnection.choose': { en: 'Choose', zh: '请选择' },
+  'callConnection.forbidden': { en: 'You cannot see read configurations. Ask an integration administrator.', zh: '你看不到读取配置，请联系集成管理员。' },
+  'callConnection.listEmpty': {
+    en: 'This workspace has no approved read of a database yet. Add one in the data workbench and approve it first.',
+    zh: '这个工作区还没有已批准的数据库读取。请先在数据工厂里新建并批准一个。',
+  },
+  'callConnection.listError': { en: 'The list of reads did not load. Try again.', zh: '读取列表暂时没取到，可以再试一次。' },
+  'callConnection.retry': { en: 'Try again', zh: '再试一次' },
+  'callConnection.selectedKept': { en: 'The selected read', zh: '已选择的读取' },
+  'callConnection.groupOwn': { en: 'My connections', zh: '我的连接' },
+  'callConnection.groupShared': { en: 'Shared by others', zh: '他人共享' },
+  'callConnection.sharedReadNote': {
+    en: 'Reads use the connection owner\'s database account. If the rule was created by someone else, it stops when the owner stops sharing the connection.',
+    zh: '读取时使用连接所有者的数据库账号。规则的创建人不是连接所有者时，对方取消共享后这条规则会停止。',
+  },
+  'callConnection.keyLabel': { en: 'Number', zh: '编号' },
+  'callConnection.keyModeLiteral': { en: 'Type it in', zh: '直接填写' },
+  'callConnection.keyModeReference': { en: 'Use an earlier step\'s result', zh: '用前面步骤的结果' },
+  'callConnection.stepNameLabel': { en: 'Step name', zh: '步骤名' },
+  'callConnection.stepNameHint': { en: 'Later steps can use this name to take this step\'s result. Start with a letter; at most 32 letters, digits or underscores.', zh: '后面的步骤可以用这个名字取这一步的结果。以字母开头，最长 32 位，只含字母、数字和下划线。' },
+  'callConnection.stepNameRemove': { en: 'Remove the name', zh: '去掉名称' },
+  'callConnection.intervalHint': { en: 'Read an external connection waits at least 15 minutes between runs. A shorter gap cannot be saved.', zh: '读取外部连接两次运行至少隔 15 分钟。间隔更短时不能保存。' },
+  'callConnection.cronHint': { en: 'On a clock schedule, runs must be at least 15 minutes apart. Once an hour is fine; every 5 minutes is not.', zh: '按钟点运行时，相邻两次至少隔 15 分钟。例如每小时一次可以，每 5 分钟一次不行。' },
+  'callConnection.modeSingle': { en: 'One record', zh: '单条' },
+  'callConnection.modeList': { en: 'A list', zh: '列表' },
+  'callConnection.rowCount': { en: 'Row count', zh: '行数' },
+  'callConnection.unnamedRead': { en: 'Unnamed read', zh: '未命名的读取' },
+  'callConnection.keyModeRow': { en: 'Use the picked row', zh: '用点选的那一行' },
+  'callConnection.rowSection': { en: 'For a preview, use the picked row', zh: '预览时用点选的那一行' },
+  'callConnection.rowName': { en: 'Name', zh: '名称' },
+  'callConnection.rowField': { en: 'Field on this sheet', zh: '本表字段' },
+  'callConnection.rowAdd': { en: 'Add a column', zh: '加一列' },
+  'callConnection.rowRemove': { en: 'Remove', zh: '去掉' },
+  'callConnection.rowFieldUnavailable': { en: 'Unavailable field', zh: '不可用的字段' },
+  'callConnection.scheduleOff': { en: 'Scheduled reads are turned off on this deployment. The rule is saved switched off; use the preview to read.', zh: '本部署没有开启定时读取。规则会存为停用，请用预览来读取。' },
+  'callConnection.scheduleAndPreviewOff': { en: 'Scheduled reads are off on this deployment, and so are step results, which a preview needs. For now this rule can neither run nor be previewed. Ask an administrator.', zh: '本部署没有开启定时读取，也没有开启预览要用的步骤结果。这条规则暂时既不能定时运行，也不能预览。请联系管理员。' },
+  'callConnection.writeBackFieldLocked': { en: 'This field cannot be written', zh: '这个字段不能写' },
+  'callConnection.rowPreviewOnly': { en: 'A rule like this can only be previewed. It cannot be switched on.', zh: '这样的规则只能预览，不能启用。' },
+  'callConnection.rowInputOff': { en: 'The picked row stays as it was. Both switches have to be on before it can be edited, and the rule cannot be saved while they are off.', zh: '点选行先原样留着。两个开关都打开才能改，没打开时不能保存。' },
+  'callConnection.writeBackSection': { en: 'After a preview, write the result to that row', zh: '预览后，把结果写回这一行' },
+  'callConnection.writeBackNote': { en: 'Nothing is written until someone looks at the preview and confirms.', zh: '看过预览并点确认后才会写入。' },
+  'callConnection.writeBackColumn': { en: 'Result column', zh: '结果列' },
+  'callConnection.writeBackField': { en: 'Write to field', zh: '写到本表字段' },
+  'callConnection.writeBackAdd': { en: 'Add a field to write', zh: '加一个要写的字段' },
+  'callConnection.writeBackOff': { en: 'Writing back is turned off on this deployment. Remove these fields to save the rule.', zh: '本部署没有开启写回。去掉这些字段才能保存规则。' },
+  'callConnection.continueOnError': { en: 'If this step fails, keep reading', zh: '这一步失败后，继续后面的读取' },
+  'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too. The rule still stops when a connection is disabled, unshared or busy. After a timeout the same connection may still be busy, so a later read on it can stop the rule.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。连接被停用、取消共享或正忙时，规则仍会停下。超时之后，同一个连接可能还在忙，后面用它的读取可能让规则停下。' },
+  'callConnection.continueOnErrorOff': { en: 'Turned off on this deployment. Clear the box to save the rule.', zh: '本部署没有开启。取消勾选才能保存规则。' },
+  'conditionBranch.stepRowCount': { en: 'number of rows', zh: '行数' },
+  'conditionBranch.stepOff': { en: "Conditions on a step's result are turned off on this deployment. Choose another field to save the rule.", zh: '本部署没有开启「按步骤结果判断」。换一个字段才能保存规则。' },
+  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails. The rule still stops when a connection is disabled, unshared or busy. After a timeout the same connection may still be busy, so a later read on it can stop the rule.', zh: '只继续本分支后面的读取和转换。规则仍算失败。连接被停用、取消共享或正忙时，规则仍会停下。超时之后，同一个连接可能还在忙，后面用它的读取可能让规则停下。' },
+  'conditionBranch.stepsOff': { en: 'Reads and conversions in branches are off. Remove those steps to save.', zh: '本部署没有开启分支内的读取和转换。请先移除这些步骤。' },
+  'conditionBranch.stepMissing': { en: 'This step, or its column, is not among the steps before this branch.', zh: '这个分支前面没有这一步，或者这一步没有这一列。' },
+  'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
+  'reshape.disabledStepOutputs': { en: 'Step results are off on this deployment. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开步骤结果。这一步会原样显示，但不能保存。' },
+  'reshape.fromLabel': { en: 'Which step the rows come from', zh: '数据来自哪一步' },
+  'reshape.fromPlaceholder': { en: 'Choose an earlier step', zh: '请选择更前面的一步' },
+  'reshape.stepNameLabel': { en: 'Name of this step', zh: '这一步的名字' },
+  'reshape.stepNameHint': { en: 'Later steps can use this name. Start with a letter; at most 32 letters, digits or underscores.', zh: '后面的步骤可以用这个名字。以字母开头，最长 32 位，只含字母、数字和下划线。' },
+  'reshape.withRow': { en: 'Also use the picked row', zh: '并入点选的那一行' },
+  'reshape.fill': { en: 'Fill one row per source column', zh: '按源列填好' },
+  'reshape.sourceLabel': { en: 'Source column', zh: '来源列' },
+  'reshape.sourceNone': { en: 'No source column', zh: '不用来源列' },
+  'reshape.targetLabel': { en: 'Target column name', zh: '目标列名' },
+  'reshape.fnAdd': { en: 'Add a processing step', zh: '加一种处理' },
+  'reshape.fnUp': { en: 'Move up', zh: '上移' },
+  'reshape.fnDown': { en: 'Move down', zh: '下移' },
+  'reshape.fnRemove': { en: 'Remove', zh: '删除' },
+  'reshape.fnUnknown': { en: 'Processing that cannot be used', zh: '不能用的处理' },
+  'reshape.defaultLabel': { en: 'When there is no value', zh: '没有值时用什么' },
+  'reshape.defaultOmit': { en: 'Leave unset', zh: '不另填' },
+  'reshape.literalText': { en: 'Text', zh: '文字' },
+  'reshape.literalNumber': { en: 'Number', zh: '数字' },
+  'reshape.literalYes': { en: 'Yes', zh: '是' },
+  'reshape.literalNo': { en: 'No', zh: '否' },
+  'reshape.literalEmpty': { en: 'Empty', zh: '空' },
+  'reshape.dateFormat': { en: 'Date kind', zh: '日期样式' },
+  'reshape.date': { en: 'Date', zh: '日期' },
+  'reshape.dateTime': { en: 'Date and time', zh: '日期时间' },
+  'reshape.dateHint': { en: 'Reads for example 2026-12-25, 2026/12/25, 2026年12月25日 and 20261225, each also with a time (20261225163005), and 12 or 13 digits of milliseconds since 1970. Blank stays blank. A spelling it does not know fails the step.', zh: '认得的写法例如 2026-12-25、2026/12/25、2026年12月25日、20261225，都可以带时间（如 20261225163005），还有 12 或 13 位的毫秒时间戳；空的还是空的；认不出的会让这一步失败。' },
+  'reshape.dictFrom': { en: 'Original value', zh: '原值' },
+  'reshape.dictTo': { en: 'New value', zh: '新值' },
+  'reshape.dictAdd': { en: 'Add a pair', zh: '加一对' },
+  'reshape.dictRemove': { en: 'Remove this pair', zh: '去掉这对' },
+  'reshape.dictFallback': { en: 'When nothing matches', zh: '对不上时用什么' },
+  'reshape.dictFallbackOmit': { en: 'Leave unset', zh: '不另填' },
+  'reshape.concatFields': { en: 'Columns to join', zh: '要拼接的列' },
+  'reshape.concatSeparator': { en: 'Separator', zh: '分隔符' },
+  'reshape.concatCurrent': { en: 'Include the current value', zh: '含当前值' },
+  'reshape.concatValues': { en: 'Fixed text to join as well', zh: '再拼上这些固定内容' },
+  'reshape.concatValueAdd': { en: 'Add a fixed value', zh: '加一个固定值' },
+  'reshape.rowAdd': { en: 'Add a column', zh: '再加一列' },
+  'reshape.rowRemove': { en: 'Remove this column', zh: '删除这一列' },
+  'reshape.needsEarlier': { en: 'This step has to follow a named read, or a named reshape step.', zh: '这一步要放在已经起了名的读取或转换后面。' },
   'editor.gatesHint': { en: 'Read only: the switches and gates this draft touches.', zh: '只读：列出当前草稿涉及的开关与门。' },
   'editor.gatesStateOn': { en: 'On', zh: '开' },
   'editor.gatesStateOff': { en: 'Off', zh: '关' },
@@ -1308,8 +1633,16 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     zh: '该分支规则包含本版本不可编辑的结构 —— 只读（已禁用保存以避免压扁丢失）。',
   },
   'conditionBranch.hint': {
-    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branch actions are limited to update-record / send-notification in v1.',
-    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。v1 分支内动作限更新记录 / 发送通知。',
+    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branches support updating records, sending notifications and other actions.',
+    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。分支支持更新记录、发送通知等动作。',
+  },
+  'conditionBranch.hintRead': {
+    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branches support updating records, sending notifications and other actions. They can also read an external connection; enable step results to convert data.',
+    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。分支支持更新记录、发送通知等动作，当前还可读取外部连接；开启「步骤结果」后可转换数据。',
+  },
+  'conditionBranch.hintReadAndTransform': {
+    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branches support updating records, sending notifications and other actions. They can also read an external connection and convert data.',
+    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。分支支持更新记录、发送通知等动作，当前还可读取外部连接和转换数据。',
   },
   'conditionBranch.key': { en: 'Branch key', zh: '分支 key' },
   'conditionBranch.label': { en: 'Label (optional)', zh: '标签（可选）' },
@@ -1497,6 +1830,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.cardOpenInternalView': { en: 'Open internal view', zh: '打开内部处理视图' },
   'manager.testRunning': { en: 'Running test.', zh: '正在运行测试。' },
   'manager.testRunningDingTalkWarning': { en: 'Running a simulated test. No DingTalk messages are sent.', zh: '正在模拟运行测试，不会发送钉钉消息。' },
+  'manager.testRunBranchNeedsRead': {
+    en: 'The test run stopped at the condition branch: it decides by what a read returns, and a test run reads no external data. The steps after it were not tried.',
+    zh: '测试运行停在条件分支：它按读取结果判断，而测试运行不会真正读取外部数据，所以不知道走哪一支。后面的步骤没有试到。',
+  },
   'manager.testRunAtLeastOneActionFailed': { en: 'At least one action failed.', zh: '至少一个动作失败。' },
   // 客户反馈 2026-10-21 (a): a simulated test run never resolves DingTalk recipients (the dry run reads no data).
   'manager.testRunDingTalkSimulatedNote': {
@@ -1625,6 +1962,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'error.loadRules': { en: 'Failed to load automation rules', zh: '加载自动化规则失败' },
   'error.createRule': { en: 'Failed to create automation rule', zh: '创建自动化规则失败' },
   'error.updateRule': { en: 'Failed to update automation rule', zh: '更新自动化规则失败' },
+  'error.ruleChanged': {
+    en: 'This rule was changed after you opened it, so nothing was saved. Close it, open it again and repeat your change.',
+    zh: '这条规则在你打开之后被改过，这次没有保存。请关掉重新打开，再改一遍。',
+  },
   'error.deleteRule': { en: 'Failed to delete automation rule', zh: '删除自动化规则失败' },
   'error.saveFailed': { en: 'Save failed', zh: '保存失败' },
   'error.unknown': { en: 'Unknown error', zh: '未知错误' },
@@ -1716,6 +2057,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   },
   'runs.rerunError.integrationRunFinishedRetryUnauthorized': { en: "Re-running this execution needs the integration read permission in the rule's tenant.", zh: '重新执行此执行需要你在规则所属租户内具备集成读取权限。' },
   'runs.rerunError.runIntegrationJobRetryUnauthorized': { en: "Re-running this execution needs the job permission in the rule's tenant, or it could not be checked.", zh: '重新执行此执行需要你在规则所属租户内具备运行任务的权限，或权限无法校验。' },
+  'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
+  'runs.rerunError.callConnectionScheduleDisabled': { en: 'Scheduled reads are turned off on this deployment, so this execution cannot be re-run. Use the manual preview.', zh: '本部署没有开启定时读取，无法重新执行此执行。请用手动预览。' },
+  'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
+  'runs.rerunError.callConnectionRuleNotRunnable': { en: 'This rule uses a step option that is turned off on this deployment, its sheet no longer qualifies, or a connection it reads changed after the rule was saved, so this execution cannot be re-run. In the last case, saving the rule again helps its next runs, not this one.', zh: '该规则用到的某项步骤功能在本部署未开启，所在表格已不符合条件，或规则保存后用到的连接有变化，无法重新执行此执行。如果是连接有变化，重新保存规则后，以后的运行会恢复，这一次仍不能重新执行。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },
@@ -1880,6 +2225,261 @@ export function automationStepOutputView(output: unknown, isZh: boolean): Automa
   return { reason: automationLabel(key, isZh), output: Object.keys(rest).length > 0 ? rest : null }
 }
 
+export function callConnectionUnlistedText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条已批准的读取找不到对应连接，没有列出来。`
+    : `${count} approved reads did not match a connection and are not listed.`
+}
+
+export function callConnectionInactiveText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条读取的连接已停用，没有列出来。`
+    : `${count} reads use a connection that is switched off and are not listed.`
+}
+
+export function callConnectionUnsharedText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条读取用的是他人的连接，目前没有可用的共享，没有列出来。`
+    : `${count} reads use another person's connection that is not shared at present and are not listed.`
+}
+
+export function callConnectionReferenceChoiceLabel(stepName: string, column: string | null, isZh: boolean): string {
+  if (column === null) {
+    const rows = automationLabel('callConnection.rowCount', isZh)
+    return isZh ? `${stepName} 的${rows}` : `${rows} of ${stepName}`
+  }
+  return isZh ? `${stepName} 的「${column}」` : `${stepName}: ${column}`
+}
+
+const RESHAPE_FN_LABELS: Readonly<Record<string, { zh: string; en: string }>> = Object.freeze({
+  trim: { zh: '去掉两端空白', en: 'Trim spaces' },
+  upper: { zh: '转成大写', en: 'Upper case' },
+  lower: { zh: '转成小写', en: 'Lower case' },
+  toNumber: { zh: '转成数字', en: 'Make a number' },
+  toDate: { zh: '转成日期', en: 'Make a date' },
+  defaultValue: { zh: '缺了就填', en: 'Fill when empty' },
+  concat: { zh: '拼接', en: 'Join text' },
+  dictMap: { zh: '对照表', en: 'Lookup table' },
+})
+
+export function reshapeFunctionLabel(fn: string, isZh: boolean): string {
+  const row = RESHAPE_FN_LABELS[fn]
+  if (!row) return automationLabel('reshape.fnUnknown', isZh)
+  return isZh ? row.zh : row.en
+}
+
+/** One line for a reshape step: the action name and how many columns it writes. */
+export function transformRecordsSummaryText(columnCount: number, isZh: boolean): string {
+  const label = automationActionTypeLabel('transform_records', isZh)
+  if (isZh) return `${label}：${columnCount} 列`
+  const noun = columnCount === 1 ? 'column' : 'columns'
+  return `${label}: ${columnCount} ${noun}`
+}
+
+/** Everyday save-block copy for a reshape step. `detail` is a step name or a column name. */
+export function transformBlockText(code: string, index: number | null, isZh: boolean, detail?: string): string {
+  const step = index === null ? '' : (isZh ? `动作 ${index + 1}：` : `Action ${index + 1}: `)
+  const zh = isZh
+  const named = detail ? (zh ? `「${detail}」` : `"${detail}"`) : ''
+  switch (code) {
+    case 'switch_off':
+      return zh
+        ? '本部署没有开启「读取外部连接」，带「转换读到的数据」的规则不能保存。这一步会原样留着。'
+        : 'This deployment has not enabled reading an external connection, so a rule that reshapes rows cannot be saved. This step stays as it was.'
+    case 'step_outputs':
+      return zh
+        ? '本部署没有开步骤结果，带「转换读到的数据」的规则不能保存。这一步会原样留着。'
+        : 'Step results are off on this deployment, so a rule that reshapes rows cannot be saved. This step stays as it was.'
+    case 'forward':
+      return step + (zh ? `数据来自的步骤${named}还在这一步后面。` : `the step this one reads ${named} is still later in the rule.`)
+    case 'ref_unknown':
+      return step + (zh ? `数据来自的步骤${named}不存在。` : `the step this one reads ${named} does not exist.`)
+    case 'ref_self':
+      return step + (zh ? '不能用来自自己这一步的数据。' : 'this step cannot read its own rows.')
+    case 'column_missing':
+      return step + (zh ? `来源里没有${named}这一列。` : `the source has no column ${named}.`)
+    case 'column_clash':
+      return step + (zh ? `点选的那一行和来源步骤都有${named}这一列。` : `the picked row and the source step both have the column ${named}.`)
+    case 'dict_duplicate':
+      return step + (zh ? `对照表里原值「${detail ?? ''}」写了两行。` : `the table lists "${detail ?? ''}" twice.`)
+    case 'with_row':
+      return step + (zh ? '并入点选的那一行之前，要先在第一个读取上设好点选行。' : 'merging the picked row needs that row set on the first read.')
+    case 'duplicate_target':
+      return step + (zh ? `目标列名${named}用了两次。` : `the target column ${named} is used twice.`)
+    case 'target_field':
+      return step + (zh ? '目标列名要以字母或下划线开头，最长 64 位。' : 'a target column name must start with a letter or underscore, at most 64 characters.')
+    case 'step_key':
+      return step + (zh ? '步骤名要以字母开头，后面只含字母、数字和下划线，最长 32 位。' : 'the step name must start with a letter, then only letters, digits or underscores, at most 32 characters.')
+    case 'needs_call':
+      return zh
+        ? '「转换读到的数据」前面要有一个「读取外部连接」。'
+        : 'Reshaping rows needs an earlier Read an external connection in the same rule.'
+    case 'transform_first':
+      return zh
+        ? '「转换读到的数据」不能是第一个动作。'
+        : 'Reshaping rows cannot be the first action.'
+    default:
+      return step + (zh
+        ? '这一步的填写无法保存，请检查来源、列名和处理方式。'
+        : 'this step cannot be saved. Check the source, the column names and the processing.')
+  }
+}
+
+/** One line for a step. No internal ids. The fallback is the action name alone. */
+export function callConnectionSummaryText(objectLabel: string, isZh: boolean): string {
+  const label = automationActionTypeLabel('call_connection', isZh)
+  const name = objectLabel.trim()
+  if (!name) return label
+  return isZh ? `${label}：${name}` : `${label}: ${name}`
+}
+
+/** Everyday save-block copy. `index` is 0-based; null for a reason about the whole rule. `detail` names the step or column when the block is about one. */
+export function callConnectionBlockText(code: string, index: number | null, isZh: boolean, detail?: string): string {
+  const step = index === null ? '' : (isZh ? `动作 ${index + 1}：` : `Action ${index + 1}: `)
+  const zh = isZh
+  switch (code) {
+    case 'switch_off':
+      return zh
+        ? '本部署没有开启「读取外部连接」，带这个动作的规则不能保存。'
+        : 'This deployment has not enabled reading an external connection, so a rule that has it cannot be saved.'
+    case 'step_outputs':
+      return zh
+        ? '本部署没有开步骤结果。请去掉步骤名，也不要用前面步骤的结果当编号。'
+        : 'Step results are off on this deployment. Remove the step name, and do not fill the number from an earlier step.'
+    case 'trigger_type':
+      return zh
+        ? '「读取外部连接」只能用在按钟点或按间隔的定时触发上。'
+        : 'Read an external connection only runs on a clock schedule or a timed interval.'
+    case 'too_often_interval':
+      return zh
+        ? '读取外部连接两次运行至少隔 15 分钟。请把间隔改到 15 分钟或更长。'
+        : 'Read an external connection must wait at least 15 minutes between runs. Set the interval to 15 minutes or more.'
+    case 'too_often_cron':
+      return zh
+        ? '按钟点运行时，相邻两次至少隔 15 分钟。请改成更疏的钟点。'
+        : 'On a clock schedule, runs must be at least 15 minutes apart. Choose a sparser clock.'
+    case 'cron':
+      return zh
+        ? '钟点需要写成 5 段，现在这组不能用。'
+        : 'The clock needs five fields. This one cannot be used.'
+    case 'timezone':
+      return zh
+        ? '按钟点运行需要一个有效的时区。'
+        : 'A clock schedule needs a valid time zone.'
+    case 'conditions':
+      return zh
+        ? '带「读取外部连接」的规则不能设置条件。定时触发没有记录可判断，请去掉所有条件。'
+        : 'A rule that reads an external connection cannot have conditions. A schedule has no record to test, so remove every condition.'
+    case 'nested':
+      return zh ? '读取和转换只能放在最外层或条件分支里。' : 'Reads and conversions belong at the top level or inside a condition branch.'
+    case 'branch_off':
+      return automationLabel('conditionBranch.stepsOff', zh)
+    case 'branch_key':
+      return zh ? '分支键必须唯一。请使用字母、数字、下划线或短横线。' : 'Use a unique branch key with letters, digits, underscores or hyphens.'
+    case 'branch_row_input':
+      return zh ? '点选行只能设在第一个顶层读取上。' : 'Set the picked row on the first top-level read.'
+    case 'ambiguous_write_back':
+      return zh ? '写回结果取决于分支。请在分支后加一个读取或转换。' : 'The result depends on the branch. Add a read or conversion after it to write back.'
+    case 'pair':
+      return zh
+        ? '规则的第一个动作也必须是「读取外部连接」。'
+        : 'The first action of the rule must also be Read an external connection.'
+    case 'max':
+      return zh
+        ? '一条规则最多 8 个「读取外部连接」。'
+        : 'A rule can have at most 8 Read an external connection actions.'
+    case 'suspending':
+      return zh
+        ? '「读取外部连接」不能和发起审批、等待回调放在同一条规则里。'
+        : 'Read an external connection cannot share a rule with start approval or wait for callback.'
+    case 'foreign_steps':
+      return step + (zh
+        ? '这里不能用前面步骤的结果，请去掉这种引用。只有「读取外部连接」的编号和分支的条件能用。'
+        : 'the result of an earlier step cannot be used here. Remove it. Only the number on Read an external connection and the conditions of a branch can use it.')
+    case 'foreign_row':
+      return step + (zh
+        ? '这里不能用点选的那一行，请去掉这种引用。只有「读取外部连接」的编号能用。'
+        : 'the picked row cannot be used here. Remove it. Only the number on Read an external connection can use it.')
+    case 'step_condition':
+      return zh ? '有分支条件引用的步骤结果写法不对，请重新选择。' : 'A branch condition names a step result the wrong way. Choose it again.'
+    case 'key_required':
+      return step + (zh ? '单条读取必须填写编号。' : 'a single-record read must have a number.')
+    case 'key_unused':
+      return step + (zh ? '这个读取不用填编号，请留空。' : 'this read does not use a number. Leave it empty.')
+    case 'key_plain':
+      return step + (zh ? '编号请填 1 到 128 个字，不要带控制字符。' : 'the number must be 1 to 128 characters, with no control characters.')
+    case 'key_reference':
+    case 'key_type':
+      return step + (zh ? '用前面步骤的结果时，整段必须是那一步的某一列，或那一步的行数。' : 'a value taken from an earlier step must be exactly one column of that step, or that step\'s row count.')
+    case 'step_key':
+      return step + (zh ? '步骤名要以字母开头，后面只含字母、数字和下划线，最长 32 位。' : 'the step name must start with a letter, then only letters, digits or underscores, at most 32 characters.')
+    case 'step_key_duplicate':
+      return step + (zh ? '这个步骤名和规则里另一个步骤重了。' : 'this step name is already used by another step in the rule.')
+    case 'step_key_invalid':
+      return step + (zh ? '这个步骤名不能用。请换一个以字母开头的名字。' : 'this step name cannot be used. Pick another name that starts with a letter.')
+    case 'forward':
+      return step + (zh
+        ? `编号只能用更前面步骤的结果${detail ? `（用到的步骤：${detail}）` : ''}。`
+        : `the number can only use the result of an earlier step${detail ? ` (step: ${detail})` : ''}.`)
+    case 'ref_unknown':
+      return step + (zh
+        ? `编号用到的步骤或列不存在${detail ? `（用到的步骤：${detail}）` : ''}。`
+        : `the number names a step or a column that does not exist${detail ? ` (step: ${detail})` : ''}.`)
+    case 'ref_self':
+      return step + (zh ? '不能用自己这一步的结果。' : 'a step cannot use its own result.')
+    case 'step_key_many':
+      return step + (zh ? '一条规则最多 8 个有步骤名的动作。' : 'a rule can have at most 8 actions with a step name.')
+    case 'foreign_step_key':
+      return step + (zh
+        ? '只有「读取外部连接」和「转换读到的数据」可以填写步骤名。'
+        : 'only Read an external connection, and reshaping the rows that were read, can have a step name.')
+    case 'preview_only':
+      return zh
+        ? '这样的规则只能预览，不能启用。请先关闭这里，在规则列表里停用它，再回来修改。'
+        : 'A rule like this can only be previewed. It cannot be switched on. Close this, switch it off in the rule list, then come back to change it.'
+    case 'schedule_off':
+      return zh
+        ? '本部署没有开启定时读取，这条规则只能预览。请先停用再保存。'
+        : 'Scheduled reads are turned off on this deployment, so this rule can only be previewed. Switch it off before saving.'
+    case 'row_duplicate':
+      return step + (zh ? '点选行里的名称不能重复。' : 'a picked-row name is used twice.')
+    case 'row_field':
+      return step + (zh
+        ? `点选行的${detail ? `「${detail}」` : '这一列'}要用本表的文本、数字、日期或选项。`
+        : `the picked-row column ${detail ? `"${detail}"` : ''} must be a text, number, date or choice field of this sheet.`)
+    case 'row_late':
+      return step + (zh ? '点选行只能设在第一个「读取外部连接」上。' : 'the picked row belongs on the first Read an external connection.')
+    case 'row_checkbox':
+      return step + (zh ? '编号不能用勾选框：是或否没法当编号去查。' : 'the number cannot use a checkbox: yes or no is not a key to look up.')
+    case 'row_undeclared':
+      return step + (zh ? '编号用了点选行里没有的名称。' : 'the number names a picked-row column that was not declared.')
+    case 'row_input':
+      return step + (zh
+        ? '点选行要有 1 到 16 个名称，每个名称用字母或下划线开头。'
+        : 'the picked row needs 1 to 16 names, each starting with a letter or underscore.')
+    case 'write_back_incomplete':
+      return step + (zh
+        ? '有一行写回还没填完。请补齐，或删掉这一行。'
+        : 'A write-back row is unfinished. Complete it, or remove that row.')
+    case 'write_back_field':
+      return step + (detail
+        ? (zh ? `「${detail}」不能写回，请换一个字段。` : `"${detail}" cannot be written back to. Choose another field.`)
+        : (zh ? '写回到的字段已不在本表，请换一个字段。' : 'a field it writes back to is no longer on this sheet. Choose another field.'))
+    case 'write_back_column':
+      return step + (zh
+        ? '写回用了最后一步没有的列。请重新选择写回的来源列。'
+        : 'The write-back uses a column the last step does not have. Choose the source column again.')
+    case 'choose_read':
+    case 'config_id':
+    case 'not_object':
+    case 'kind':
+    case 'operation_required':
+      return step + (zh ? '请选择一个已批准的读取。' : 'choose an approved read.')
+    default:
+      return step + (zh ? '这一步的填写无法保存，请重新选择读取并检查编号。' : 'this step cannot be saved. Choose the read again and check the number.')
+  }
+}
+
 export function automationActionTypeLabel(type: AutomationActionType | UnknownAutomationString, isZh: boolean): string {
   switch (type) {
     case 'update_record':
@@ -1917,6 +2517,10 @@ export function automationActionTypeLabel(type: AutomationActionType | UnknownAu
     case 'run_integration_job':
       // R-69 1b-iii: dry run only (the save refuses any apply mode).
       return isZh ? '运行集成任务（仅预演）' : 'Run integration job (dry run)'
+    case 'call_connection':
+      return isZh ? '读取外部连接' : 'Read an external connection'
+    case 'transform_records':
+      return isZh ? '转换读到的数据' : 'Reshape the rows that were read'
     case 'update_field':
       return isZh ? '更新字段值' : 'Update field value'
     default:
@@ -2452,6 +3056,13 @@ export function automationDeleteRuleConfirmMessage(
   return `${title}\n${statsLine}${tail}`
 }
 
+/** A save refused after its editor was left. Another rule is on screen by then, so the message says which rule it was. */
+export function automationLeftSaveFailedMessage(name: string | undefined, reason: string | null, isZh: boolean): string {
+  const rule = name?.trim()
+  const lead = isZh ? `规则${rule ? `「${rule}」` : ''}没有存下来。` : `The rule${rule ? ` "${rule}"` : ''} was not saved. `
+  return `${lead}${reason ?? ''}`.trim()
+}
+
 export function automationDingTalkPresetLabel(preset: AutomationDingTalkPreset | UnknownAutomationString, isZh: boolean): string {
   switch (preset) {
     case 'form_request':
@@ -2572,8 +3183,12 @@ export function automationTestRunSkipped(duration: string, isZh: boolean): strin
   return isZh ? `测试运行已跳过${duration}。` : `Test run skipped${duration}.`
 }
 
-export function automationTestRunSucceeded(duration: string, isZh: boolean): string {
-  return isZh ? `测试运行成功${duration}。` : `Test run succeeded${duration}.`
+export function automationTestRunSucceeded(duration: string, isZh: boolean, simulatedReads = false): string {
+  const succeeded = isZh ? `测试运行成功${duration}。` : `Test run succeeded${duration}.`
+  if (!simulatedReads) return succeeded
+  return isZh
+    ? `${succeeded}其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据。`
+    : `${succeeded} External-connection reads and conversions were simulated; no external data was read.`
 }
 
 /** The backend's values-free "nobody reachable" code (automation-executor.ts DINGTALK_RECIPIENTS_UNREACHABLE_REASON). */

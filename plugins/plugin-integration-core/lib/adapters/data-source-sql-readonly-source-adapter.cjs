@@ -548,13 +548,14 @@ function mapObjects(schemaInfo) {
       operations: ['read'],
       source: ADAPTER_KIND,
       kind,
-      schema: mapColumns(entry && entry.columns),
+      // A list of names carries no columns; an empty `schema` would read as "this table has none".
+      ...(entry && entry.columnsLoaded === false ? {} : { schema: mapColumns(entry && entry.columns) }),
     }
   }
   return [...tables.map((t) => toEntry(t, 'table')), ...views.map((v) => toEntry(v, 'view'))]
 }
 
-function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization } = {}) {
+function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const config = normalizedSystem.config || {}
   // The integration row carries only the reference to the data source — NEVER its credentials.
@@ -611,6 +612,9 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       const effectiveWhere = combineWhereClauses(where, watermarkPlan && watermarkPlan.where)
       if (effectiveWhere) selectOptions.where = effectiveWhere
       if (watermarkPlan) selectOptions.orderBy = watermarkPlan.orderBy
+      if (cellsAsShown === true) selectOptions.cellsAsShown = true
+      // Not one of the request's options: those can come from a stored pipeline.
+      if (input.exactNames === true) selectOptions.exactNames = true
       // W-5: `b2aAuthorization` is the evidence-carrying stanza `assertB2aReadAuthorization` returned
       // for THIS run (undefined/null on a dormant or unauthorized deployment). `Boolean(...)` is the
       // ONLY thing that reaches the facade — never the stanza itself, keeping the read-only facade
@@ -689,9 +693,10 @@ function createDataSourceSqlReadonlySourceAdapterFactory({ context } = {}) {
   // `b2aAuthorization` (W-5) is likewise per-call, supplied through `adapterRegistry.createAdapter(
   // system, { principal, b2aAuthorization })` by a caller that already computed it (see
   // http-routes.cjs's stock-preparation table-action/MVP-persist/large-BOM entry points) — never
-  // read off `context`, which is shared across every request for the life of the plugin.
-  return ({ system, principal, b2aAuthorization } = {}) =>
-    createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization })
+  // read off `context`, which is shared across every request for the life of the plugin. So is `cellsAsShown`
+  // (cells as the source shows them, for an automation read): never taken from a read request, which a pipeline shapes.
+  return ({ system, principal, b2aAuthorization, cellsAsShown } = {}) =>
+    createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown })
 }
 
 const DATA_SOURCE_SQL_READONLY_ADAPTER_METADATA = {
@@ -699,6 +704,8 @@ const DATA_SOURCE_SQL_READONLY_ADAPTER_METADATA = {
   roles: ['source'],
   supports: ['testConnection', 'listObjects', 'getSchema', 'read'],
   advanced: true,
+  // Catalog "set up a read" opens the SQL table panel. 'http_path' stays unused until that panel exists.
+  readSetup: 'sql_table',
   guardrails: {
     read: {
       readOnlyBindingOnly: true,

@@ -1,3 +1,4 @@
+import { types } from 'node:util'
 import type { Request } from 'express'
 import { lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz-version-protocol'
 import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
@@ -5,7 +6,7 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor } from './automation-live-authority'
 import {
   lockYidaInitializationSlot, YidaInitializationError, type YidaInitializationDatabase,
-  type YidaInitializationCode,
+  type YidaInitializationCode, yidaInitializationErrorCode,
 } from './yida-initialization-bootstrap'
 import type { YidaInitializationActor as Actor, YidaInitializationInput, YidaTargetSummary } from './yida-initialization-runtime'
 import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
@@ -25,9 +26,28 @@ type Dependencies = HistoryDependencies & {
 }
 const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
 function fail(code: YidaInitializationCode = 'INPUT'): never { throw new YidaInitializationError(code) }
+// Why a settings write conflicted, for the causes an owner resolves differently. The refusal itself stays the
+// generic CONFLICT: a page loaded before these reasons rejects an unknown code or a second key in the error body.
+export const YIDA_SETTING_REASON_HEADER = 'X-Yida-Setting-Reason'
+export type YidaSettingReason = 'YIDA_SETTING_CHANGED' | 'YIDA_SETTING_EXISTS' | 'YIDA_SETTING_TARGET_MISMATCH'
+  | 'YIDA_SETTING_CONNECTION_CHANGED'
+const reasons = new WeakMap<object, YidaSettingReason>()
+function conflict(reason: YidaSettingReason): never {
+  const error = new YidaInitializationError('CONFLICT')
+  reasons.set(error, reason)
+  throw error
+}
+export function yidaSettingConflictReason(error: unknown): YidaSettingReason | undefined {
+  return reasons.get(error as object)
+}
 function object(raw: unknown, keys: string[], optional: string[] = []): Row {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || keys.some(key => !Object.hasOwn(raw, key))
-    || Object.keys(raw).some(key => !keys.includes(key) && !optional.includes(key))) fail()
+  if (!raw || typeof raw !== 'object' || types.isProxy(raw) || Array.isArray(raw)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(raw)) || keys.some(key => !Object.hasOwn(raw, key))) fail()
+  for (const key of Reflect.ownKeys(raw)) {
+    if (typeof key !== 'string' || (!keys.includes(key) && !optional.includes(key))) fail()
+    const item = Object.getOwnPropertyDescriptor(raw, key)
+    if (!item?.enumerable || !Object.hasOwn(item, 'value')) fail()
+  }
   return raw as Row
 }
 function text(value: unknown): string {
@@ -40,10 +60,36 @@ function identifier(value: unknown) {
   return name
 }
 function list(value: unknown, max = 32): unknown[] {
-  if (!Array.isArray(value) || !value.length || value.length > max) fail()
+  if (types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype
+    || !value.length || value.length > max) fail()
+  // JSON lists have one enumerable data property per position, without gaps or extra metadata.
+  if (Reflect.ownKeys(value).length !== value.length + 1) fail()
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index)
+    if (!item?.enumerable || !Object.hasOwn(item, 'value')) fail()
+  }
   return value
 }
 function required(value: unknown) { return typeof value === 'boolean' ? value : fail() }
+
+function selection(input: unknown, options: readonly string[], multiple: boolean) {
+  function values(raw: unknown) {
+    const selected = list(raw, multiple ? 64 : 1).map(text)
+    if (new Set(selected).size !== selected.length || selected.some(value => !options.includes(value))) fail()
+    return selected
+  }
+  const rule = object(input, ['mode'], ['values', 'entries'])
+  if (rule.mode === 'fixed' && !Object.hasOwn(rule, 'entries')) {
+    return { mode: 'fixed' as const, values: values(rule.values) }
+  }
+  if (rule.mode !== 'map' || Object.hasOwn(rule, 'values')) fail()
+  const entries = list(rule.entries, 64).map(raw => {
+    const entry = object(raw, ['from', 'values'])
+    return { from: text(entry.from), values: values(entry.values) }
+  })
+  if (new Set(entries.map(entry => entry.from)).size !== entries.length) fail()
+  return { mode: 'map' as const, entries }
+}
 
 // Only a direct, typed create mapping may be stored. Never retain sample rows, remote replies or credentials.
 function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSourceInput) {
@@ -52,12 +98,17 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
   if (locator.appType !== target.appType || locator.formUuid !== target.formUuid) fail('APP_MISMATCH')
   if (raw.version !== 2 || raw.kind !== 'yida-form-protocol-static' || raw.intent !== 'create') fail()
   const fieldCatalog = list(raw.fieldCatalog).map(item => {
-    const field = object(item, ['id', 'control', 'required'], ['options'])
+    const field = object(item, ['id', 'control', 'required'], ['options', 'selection'])
     const control = text(field.control)
-    if (!['text', 'number', 'select', 'radio'].includes(control)) fail()
-    const options = ['select', 'radio'].includes(control) ? list(field.options, 64).map(text) : undefined
-    if (options ? new Set(options).size !== options.length : Object.hasOwn(field, 'options')) fail()
-    return { id: identifier(field.id), control, required: required(field.required), ...(options ? { options } : {}) }
+    const multiple = control === 'multiSelect' || control === 'checkbox'
+    const choice = multiple || control === 'select' || control === 'radio'
+    if (!choice && control !== 'text' && control !== 'number') fail()
+    if (!choice && (Object.hasOwn(field, 'options') || Object.hasOwn(field, 'selection'))) fail()
+    const options = choice ? list(field.options, 64).map(text) : undefined
+    if (options && new Set(options).size !== options.length) fail()
+    const rule = options && Object.hasOwn(field, 'selection') ? selection(field.selection, options, multiple) : undefined
+    return { id: identifier(field.id), control, required: required(field.required),
+      ...(options ? { options } : {}), ...(rule ? { selection: rule } : {}) }
   })
   if (new Set(fieldCatalog.map(f => f.id)).size !== fieldCatalog.length) fail()
   const fieldMap = list(raw.fieldMap).map(item => {
@@ -70,7 +121,9 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
   })
   if (source.columns.length !== fieldMap.length || new Set(fieldMap.map(m => m.source)).size !== fieldMap.length
     || new Set(fieldMap.map(m => m.target)).size !== fieldMap.length
-    || fieldCatalog.some(f => f.required && !fieldMap.some(m => m.target === f.id && m.required))) fail()
+    || fieldCatalog.some(f => f.required && !fieldMap.some(m => m.target === f.id && m.required))
+    || fieldCatalog.some(f => (f.selection || f.control === 'multiSelect' || f.control === 'checkbox')
+      && !fieldMap.some(m => m.target === f.id))) fail()
   const businessKey = target.slot === 1 ? productKey : ['idempotencyKey']
   const emptyKeyFields = target.slot === 1 && !fieldMap.find(m => m.source === 'parentCode')?.required ? ['parentCode'] : []
   if (JSON.stringify(raw.businessKey) !== JSON.stringify(businessKey)
@@ -79,6 +132,19 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
     && m.type === (key === 'quantity' ? 'number' : 'string') && (m.required || key === 'parentCode')))) fail()
   return { version: 2, kind: raw.kind, intent: raw.intent, target: { appType: target.appType, formUuid: target.formUuid },
     fieldMap, fieldCatalog, businessKey, emptyKeyFields }
+}
+
+// Save only. Slot 1 knows a record that is already in the form by its seven identity values, so each must reach
+// the form as the sheet holds it: the send authority refuses, on every push, a fixed selection, a map entry that
+// sends another option, or a multi-choice control on one of them. Refused here so it is never saved. A same-value
+// map is fine. Not part of mapping(): it also parses stored definitions, which must keep loading. A managed target
+// is keyed by the server's creation identity, no mapped field belongs to it, and nothing is restricted there.
+function identityAltered(config: ReturnType<typeof mapping>) {
+  return config.fieldMap.some(m => {
+    const field = productKey.includes(m.source) ? config.fieldCatalog.find(f => f.id === m.target) : undefined
+    return !!field && (field.control === 'multiSelect' || field.control === 'checkbox' || field.selection?.mode === 'fixed'
+      || field.selection?.entries.some(entry => entry.values[0] !== entry.from))
+  })
 }
 
 function definition(raw: unknown, sheetId: string, target: YidaTargetSummary) {
@@ -98,13 +164,17 @@ function setting(row: Row, sheetId: string, targets: readonly YidaTargetSummary[
     version: row.version, enabled: required(row.enabled) }
 }
 
+/** What a mapping may use: every column this account can read, whether or not a view hides it. */
+async function readableColumns(actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, capabilities: unknown) {
+  const fields = await sheet.loadFields(sheetId)
+  return { fields, allowed: await sheet.readableFieldIds(sheetId, actor.actorId, fields, capabilities) }
+}
 async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
   const rights = await sheet.resolveAccess(req, sheetId)
   if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')
   if (!await sheet.resolveProjectSheet?.(req, sheetId)) fail('DENIED')
-  if (!config) return
-  const fields = await sheet.loadFields(sheetId)
-  const allowed = await sheet.readableFieldIds(sheetId, actor.actorId, fields, rights.capabilities)
+  if (!config) return rights
+  const { fields, allowed } = await readableColumns(actor, sheet, sheetId, rights.capabilities)
   const keys = fields.filter(isKeyColumn)
   if (keys.length !== 1 || !allowed.has(keys[0].id)) fail('DENIED')
   for (const c of config.columns) {
@@ -115,9 +185,10 @@ async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependen
       || numeric !== (config.config.fieldMap.find(m => m.source === c.source)?.type === 'number')) fail()
   }
   if (config.viewId && (await sheet.loadView(config.viewId))?.sheetId !== sheetId) fail()
+  return rights
 }
 
-type Action = HistoryAction | { kind: 'list'; sheetId: string }
+type Action = HistoryAction | { kind: 'list'; sheetId: string; withColumns?: true }
   | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown }
   | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
   | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
@@ -153,12 +224,18 @@ export function createYidaTargetSettings(deps: Dependencies) {
       const target = action.kind !== 'list' ? targets.find(t => t.targetRef === action.targetRef) : undefined
       if (action.kind !== 'list' && !target) fail('CONFLICT')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
-      await access(req, actor, sheet, sheetId, next)
+      if (next && target!.slot === 1 && identityAltered(next.config)) fail()
+      const { capabilities } = await access(req, actor, sheet, sheetId, next)
       // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
       // replacement between this check and the settings transaction must not silently redirect the form read.
       const verified = next ? await deps.verifyTargetConnection(actor, {
         targetRef: target!.targetRef, connectionId: next.connectionId, config: next.config,
-      }, { signal }) : null
+      }, { signal }).catch((error: unknown) => {
+        // The caller's own target list was read just before, so a conflict here is the sealed comparison: another
+        // credential, executor, organization or key mapping than at registration. Which one stays undisclosed.
+        if (yidaInitializationErrorCode(error) === 'YIDA_INITIALIZATION_CONFLICT') conflict('YIDA_SETTING_TARGET_MISMATCH')
+        throw error
+      }) : null
       const scope = [actor.tenantId, actor.actorId, sheetId]
       const rows = await transaction(actor, signal, async (trx, command) => {
         const prior = await trx.query(`SELECT target_ref,version,enabled,definition FROM public.integration_yida_target_settings
@@ -174,12 +251,15 @@ export function createYidaTargetSettings(deps: Dependencies) {
           if (!existing?.enabled || existing.version !== action.version) fail('CONFLICT')
           return [existing]
         }
-        if ((existing?.version ?? 0) !== action.expectedVersion || !existing && !next) fail('CONFLICT')
+        if (existing && existing.version !== action.expectedVersion) {
+          conflict(action.expectedVersion === 0 ? 'YIDA_SETTING_EXISTS' : 'YIDA_SETTING_CHANGED')
+        }
+        if (!existing && (!next || action.expectedVersion !== 0)) fail('CONFLICT')
         if (next) {
           const connection = await deps.resolveSavedConnection(trx, actor.tenantId, next.connectionId)
           if (!connection) fail('CONNECTION_REVOKED')
           if (connection.appType !== target!.appType) fail('APP_MISMATCH')
-          if (connection.version !== verified?.connectionVersion) fail('CONFLICT')
+          if (connection.version !== verified?.connectionVersion) conflict('YIDA_SETTING_CONNECTION_CHANGED')
           if (!deps.hasVerifiedFormRead(actor, { commandId: command, material: connection.material,
             draft: { config: next.config }, attestation: {} })) fail('FORM_READ_REQUIRED')
         }
@@ -196,7 +276,10 @@ export function createYidaTargetSettings(deps: Dependencies) {
         if (written.rows.length !== 1) fail('CONFLICT')
         return [setting(written.rows[0], sheetId, targets)]
       })
-      if (action.kind === 'list') return { settings: rows }
+      if (action.kind === 'list') {
+        if (!action.withColumns) return { settings: rows }
+        return { settings: rows, columnIds: [...(await readableColumns(actor, sheet, sheetId, capabilities)).allowed] }
+      }
       if (action.kind === 'history' || action.kind === 'review') {
         const current = rows[0]
         const ids = action.kind === 'history' ? action.recordIds : [action.recordId]

@@ -1,6 +1,7 @@
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MetaViewManager from '../src/multitable/components/MetaViewManager.vue'
+import type { MetaField, MetaFieldPermission, MetaView } from '../src/multitable/types'
 
 describe('MetaViewManager', () => {
   afterEach(() => {
@@ -1096,10 +1097,19 @@ describe('MetaViewManager', () => {
     const sortRow = Array.from(container.querySelectorAll('.meta-view-mgr__rule-row'))
       .find((row) => !row.classList.contains('meta-view-mgr__rule-row--filter')) as HTMLElement
     const sortSelects = Array.from(sortRow.querySelectorAll('select')) as HTMLSelectElement[]
-    sortSelects[0].value = 'fld_due'
-    sortSelects[0].dispatchEvent(new Event('change', { bubbles: true }))
     sortSelects[1].value = 'desc'
     sortSelects[1].dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    // Another sort takes the next column that has none, and a column cannot be chosen twice.
+    ;(container.querySelector('[data-sort-add="true"]') as HTMLButtonElement | null)?.click()
+    await nextTick()
+    const sorts = Array.from(container.querySelectorAll('.meta-view-mgr__rule-row:not(.meta-view-mgr__rule-row--filter)'))
+      .map((row) => row.querySelector('select') as HTMLSelectElement)
+    expect(sorts.map((select) => select.value)).toEqual(['fld_name', 'fld_status'])
+    expect(Array.from(sorts[1].options).filter((option) => option.disabled).map((option) => option.value)).toEqual(['fld_name'])
+    sorts[1].value = 'fld_due'
+    sorts[1].dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
 
     const groupSelects = Array.from(container.querySelectorAll('.meta-view-mgr__common > label select')) as HTMLSelectElement[]
     const groupSelect = groupSelects[groupSelects.length - 1]
@@ -1118,7 +1128,7 @@ describe('MetaViewManager', () => {
         conditions: [{ fieldId: 'fld_status', operator: 'is', value: 'Open' }],
       },
       sortInfo: {
-        rules: [{ fieldId: 'fld_due', desc: true }],
+        rules: [{ fieldId: 'fld_name', desc: true }, { fieldId: 'fld_due', desc: false }],
       },
       groupInfo: { fieldId: 'fld_status' },
     })
@@ -1303,5 +1313,283 @@ describe('MetaViewManager', () => {
     expect(closeSpy).not.toHaveBeenCalled()
 
     app.unmount()
+  })
+
+  describe('date filter controls', () => {
+    function mountDateFilters(
+      fields: MetaField[],
+      views: MetaView[],
+      fieldPermissions?: Record<string, MetaFieldPermission>,
+    ) {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const updateSpy = vi.fn()
+      const app = createApp({
+        render() {
+          return h(MetaViewManager, {
+            visible: true,
+            sheetId: 'sheet_1',
+            activeViewId: views[0]?.id ?? '',
+            fields,
+            views,
+            fieldPermissions,
+            onUpdateView: updateSpy,
+          })
+        },
+      })
+      app.mount(container)
+      return { app, container, updateSpy }
+    }
+
+    async function openDateConfig(container: HTMLElement, index = 0) {
+      await nextTick()
+      const buttons = Array.from(container.querySelectorAll('.meta-view-mgr__action'))
+        .filter((button) => (button as HTMLButtonElement).title === 'Configure') as HTMLButtonElement[]
+      buttons[index]?.click()
+      await nextTick()
+    }
+
+    function dateSaveButton(container: HTMLElement): HTMLButtonElement {
+      return (Array.from(container.querySelectorAll('.meta-view-mgr__btn-add')) as HTMLButtonElement[])
+        .find((button) => button.textContent?.includes('Save view settings')) as HTMLButtonElement
+    }
+
+    async function clickDateSave(container: HTMLElement) {
+      dateSaveButton(container).click()
+      await nextTick()
+    }
+
+    async function setDateInput(input: HTMLInputElement, value: string, event = 'input') {
+      input.value = value
+      input.dispatchEvent(new Event(event, { bubbles: true }))
+      await nextTick()
+    }
+
+    it('resets a rejected draft between two date fields with the same empty value', async () => {
+      const { app, container, updateSpy } = mountDateFilters(
+        [{ id: 'a', name: 'A', type: 'date' }, { id: 'b', name: 'B', type: 'date' }],
+        [{
+          id: 'grid', sheetId: 'sheet_1', name: 'Grid', type: 'grid',
+          filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'a', operator: 'is', value: '' }] },
+        }],
+      )
+      await openDateConfig(container)
+      const input = () => container.querySelector<HTMLInputElement>('[data-ms-date] input')!
+      await setDateInput(input(), '2027-02-29')
+      expect(dateSaveButton(container).disabled).toBe(true)
+      const field = container.querySelector<HTMLSelectElement>('.meta-toolbar__filter-rule select')!
+      field.value = 'b'
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      expect(input().value).toBe('')
+      await setDateInput(input(), '2027-04-31')
+      expect(dateSaveButton(container).disabled).toBe(true)
+      await clickDateSave(container)
+      expect(updateSpy).not.toHaveBeenCalled()
+      app.unmount()
+    })
+
+    it('uses real range controls and saves only valid ordered date endpoint arrays', async () => {
+      const { app, container, updateSpy } = mountDateFilters(
+        [{ id: 'fld_due', name: 'Due', type: 'date' }],
+        [{
+          id: 'view_grid', sheetId: 'sheet_1', name: 'Grid', type: 'grid',
+          filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'fld_due', operator: 'between', value: ['2026-12-01', '2026-12-31'] }] },
+        }],
+      )
+      await openDateConfig(container)
+
+      const start = container.querySelector('input[data-filter-between-min="true"]') as HTMLInputElement
+      const end = container.querySelector('input[data-filter-between-max="true"]') as HTMLInputElement
+      expect(start.type).toBe('text')
+      expect(end.type).toBe('text')
+      expect(container.querySelectorAll('[data-ms-date-button]').length).toBe(2)
+      expect(dateSaveButton(container).disabled).toBe(false)
+
+      await setDateInput(start, '20261220')
+      await setDateInput(end, '20270229')
+      expect(end.value).toBe('20270229')
+      expect(dateSaveButton(container).disabled).toBe(true)
+      await clickDateSave(container)
+      expect(updateSpy).not.toHaveBeenCalled()
+
+      await setDateInput(end, '20261201')
+      expect(container.querySelector('.ms-date-range-picker__error')?.textContent).toContain('before start')
+      expect(dateSaveButton(container).disabled).toBe(true)
+      await clickDateSave(container)
+      expect(updateSpy).not.toHaveBeenCalled()
+
+      await setDateInput(end, '20270103')
+      expect(dateSaveButton(container).disabled).toBe(false)
+      await clickDateSave(container)
+      expect(updateSpy).toHaveBeenCalledWith('view_grid', {
+        filterInfo: {
+          conjunction: 'and',
+          conditions: [{ fieldId: 'fld_due', operator: 'between', value: ['2026-12-20', '2027-01-03'] }],
+        },
+      })
+
+      app.unmount()
+    })
+
+    it('blocks a legacy scalar date between value until both endpoints are supplied', async () => {
+      const { app, container, updateSpy } = mountDateFilters(
+        [{ id: 'fld_due', name: 'Due', type: 'date' }],
+        [{
+          id: 'view_grid', sheetId: 'sheet_1', name: 'Grid', type: 'grid',
+          filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'fld_due', operator: 'between', value: '2026-12-31' }] },
+        }],
+      )
+      await openDateConfig(container)
+
+      const start = container.querySelector('input[data-filter-between-min="true"]') as HTMLInputElement
+      const end = container.querySelector('input[data-filter-between-max="true"]') as HTMLInputElement
+      expect(start.value).toBe('')
+      expect(end.value).toBe('')
+      expect(dateSaveButton(container).disabled).toBe(true)
+      await clickDateSave(container)
+      expect(updateSpy).not.toHaveBeenCalled()
+
+      await setDateInput(start, '20261201')
+      await setDateInput(end, '20261231')
+      expect(dateSaveButton(container).disabled).toBe(false)
+      await clickDateSave(container)
+      expect(updateSpy).toHaveBeenCalledWith('view_grid', {
+        filterInfo: {
+          conjunction: 'and',
+          conditions: [{ fieldId: 'fld_due', operator: 'between', value: ['2026-12-01', '2026-12-31'] }],
+        },
+      })
+
+      app.unmount()
+    })
+
+    it('keeps business-timezone conversion and blocks invalid date-time drafts', async () => {
+      const { app, container, updateSpy } = mountDateFilters(
+        [{ id: 'fld_when', name: 'When', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }],
+        [{
+          id: 'view_grid', sheetId: 'sheet_1', name: 'Grid', type: 'grid',
+          filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'fld_when', operator: 'is', value: '2026-09-24T01:00:00.000Z' }] },
+        }],
+      )
+      await openDateConfig(container)
+
+      const input = container.querySelector('input[data-filter-datetime="true"]') as HTMLInputElement
+      expect(input.value).toBe('2026-09-24 06:45')
+      await setDateInput(input, '2026-09-25 08:00', 'change')
+      expect(dateSaveButton(container).disabled).toBe(false)
+
+      await setDateInput(input, 'whenever')
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(dateSaveButton(container).disabled).toBe(true)
+      await setDateInput(input, 'whenever', 'change')
+      await clickDateSave(container)
+      expect(updateSpy).not.toHaveBeenCalled()
+      expect(container.querySelector('.meta-toolbar__filter-error')?.textContent).toContain('Invalid date and time')
+
+      await setDateInput(input, '2026-09-26 09:30', 'change')
+      expect(dateSaveButton(container).disabled).toBe(false)
+      await clickDateSave(container)
+      expect(updateSpy).toHaveBeenCalledWith('view_grid', {
+        filterInfo: {
+          conjunction: 'and',
+          conditions: [{ fieldId: 'fld_when', operator: 'is', value: '2026-09-26T03:45:00.000Z' }],
+        },
+      })
+
+      app.unmount()
+    })
+
+    it('keeps row drafts isolated after clearing, removing a prior row, and opening another config', async () => {
+      const { app, container, updateSpy } = mountDateFilters(
+        [{ id: 'fld_due', name: 'Due', type: 'date' }],
+        [
+          {
+            id: 'view_grid', sheetId: 'sheet_1', name: 'Grid', type: 'grid',
+            filterInfo: { conjunction: 'and', conditions: [
+              { fieldId: 'fld_due', operator: 'is', value: '2026-12-20' },
+              { fieldId: 'fld_due', operator: 'is', value: '2026-12-24' },
+            ] },
+          },
+          {
+            id: 'view_other', sheetId: 'sheet_1', name: 'Other', type: 'grid',
+            filterInfo: { conjunction: 'and', conditions: [{ fieldId: 'fld_due', operator: 'is', value: '2026-12-25' }] },
+          },
+        ],
+      )
+      await openDateConfig(container)
+
+      const inputs = container.querySelectorAll('input[aria-label="Filter value"]')
+      const invalidInput = inputs[1] as HTMLInputElement
+      await setDateInput(invalidInput, '20270229')
+      expect(dateSaveButton(container).disabled).toBe(true)
+
+      ;(container.querySelector('.meta-toolbar__remove') as HTMLButtonElement).click()
+      await nextTick()
+      const remainingInput = container.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+      expect(remainingInput).toBe(invalidInput)
+      expect(remainingInput.value).toBe('20270229')
+      expect(dateSaveButton(container).disabled).toBe(true)
+
+      await setDateInput(remainingInput, '')
+      expect(dateSaveButton(container).disabled).toBe(false)
+      await setDateInput(remainingInput, '20270229')
+      expect(dateSaveButton(container).disabled).toBe(true)
+
+      ;(container.querySelector('.meta-view-mgr__config-actions .meta-view-mgr__btn-cancel') as HTMLButtonElement).click()
+      await nextTick()
+      await openDateConfig(container, 1)
+      const otherInput = container.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+      expect(otherInput.value).toBe('2026-12-25')
+      expect(otherInput.getAttribute('aria-invalid')).not.toBe('true')
+      expect(dateSaveButton(container).disabled).toBe(false)
+      await clickDateSave(container)
+      expect(updateSpy).toHaveBeenCalledWith('view_other', {
+        filterInfo: {
+          conjunction: 'and',
+          conditions: [{ fieldId: 'fld_due', operator: 'is', value: '2026-12-25' }],
+        },
+      })
+
+      app.unmount()
+    })
+
+    it('keeps permission-hidden date values locked without rendering or rewriting them', async () => {
+      const { app, container, updateSpy } = mountDateFilters(
+        [
+          { id: 'fld_date', name: 'Secret date', type: 'date' },
+          { id: 'fld_datetime', name: 'Secret dateTime', type: 'dateTime' },
+        ],
+        [{
+          id: 'view_grid', sheetId: 'sheet_1', name: 'Grid', type: 'grid',
+          filterInfo: { conjunction: 'and', conditions: [
+            { fieldId: 'fld_date', operator: 'is', value: '2026-12-24' },
+            { fieldId: 'fld_datetime', operator: 'is', value: '2026-12-24T01:00:00.000Z' },
+          ] },
+        }],
+        {
+          fld_date: { visible: false, readOnly: false },
+          fld_datetime: { visible: false, readOnly: false },
+        },
+      )
+      await openDateConfig(container)
+
+      expect(container.querySelectorAll('[data-test="filter-value-hidden"]').length).toBe(2)
+      expect(container.querySelector('[data-ms-date]')).toBeNull()
+      expect(container.querySelector('[data-filter-datetime]')).toBeNull()
+      expect(container.textContent).not.toContain('2026-12-24T01:00:00.000Z')
+      await clickDateSave(container)
+      expect(updateSpy).toHaveBeenCalledWith('view_grid', {
+        filterInfo: {
+          conjunction: 'and',
+          conditions: [
+            { fieldId: 'fld_date', operator: 'is', value: '2026-12-24' },
+            { fieldId: 'fld_datetime', operator: 'is', value: '2026-12-24T01:00:00.000Z' },
+          ],
+        },
+      })
+
+      app.unmount()
+    })
   })
 })

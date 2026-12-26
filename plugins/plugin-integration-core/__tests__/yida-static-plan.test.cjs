@@ -504,6 +504,150 @@ const expectedProtocolPayload = {
   f_material: '钢', f_version: 'V1', f_qty: 0, f_priority: 'normal',
 }
 
+test('v2 create maps only the payload; the selected source supplies the business key and blank/required checks', async () => {
+  const { buildYidaStaticPlan, resolveYidaSelection } = await modulePromise
+  const rawRow = protocolRow()
+  const original = buildYidaStaticPlan({ config: protocolConfig(), rows: [rawRow] }).rows[0]
+  for (const control of ['select', 'radio', 'multiSelect', 'checkbox']) {
+    const multiple = control === 'multiSelect' || control === 'checkbox'
+    for (const mode of ['direct', 'fixed', 'map']) {
+      const config = protocolConfig()
+      const values = multiple ? ['B', 'A'] : ['B']
+      const field = { id: 'f_project', control, required: true, options: ['P-1', 'A', 'B'] }
+      if (mode === 'fixed') field.selection = { mode, values }
+      if (mode === 'map') field.selection = { mode, entries: [{ from: 'P-1', values }] }
+      config.fieldCatalog[0] = field
+      const expected = mode === 'direct' ? (multiple ? ['P-1'] : 'P-1') : (multiple ? values : 'B')
+      const row = buildYidaStaticPlan({ config, rows: [rawRow] }).rows[0]
+      assert.equal(row.status, 'planned_create')
+      assert.equal(row.localBusinessKey, original.localBusinessKey)
+      assert.deepEqual(row.payload, { ...original.payload, f_project: expected })
+      assert.deepEqual(JSON.parse(row.protocolPreview.data.formDataJson), row.payload)
+      assert.deepEqual(resolveYidaSelection(field, 'P-1'), expected)
+      assert.equal(resolveYidaSelection(field, ''), undefined)
+      if (mode === 'map') assert.equal(resolveYidaSelection(field, 'p-1'), undefined)
+      const result = buildYidaStaticPlan({ config, rows: [protocolRow(protocolSources, { projectNo: 'other' })] }).rows[0]
+      if (mode === 'fixed') {
+        assert.deepEqual(result.payload.f_project, expected)
+        assert.notEqual(result.localBusinessKey, row.localBusinessKey)
+      } else {
+        assert.deepEqual(result.issues.map(issue => issue.code), ['FIELD_OPTION_INVALID'])
+        assert.equal(Object.hasOwn(result, 'payload'), false)
+        assert.equal(Object.hasOwn(result, 'protocolPreview'), false)
+      }
+    }
+  }
+  const config = protocolConfig()
+  const optional = config.fieldCatalog.find(field => field.id === 'f_priority')
+  optional.selection = { mode: 'fixed', values: ['rush'] }
+  const emptyRow = protocolRow(protocolSources, { priority: '' })
+  const optionalPlan = buildYidaStaticPlan({ config, rows: [emptyRow] }).rows[0]
+  assert.equal(optionalPlan.status, 'planned_create')
+  assert.equal(Object.hasOwn(optionalPlan.payload, 'f_priority'), false)
+  config.fieldMap.find(entry => entry.source === 'priority').required = true
+  const requiredPlan = buildYidaStaticPlan({ config, rows: [emptyRow] }).rows[0]
+  assert.deepEqual(requiredPlan.issues.map(issue => issue.code), ['FIELD_REQUIRED'])
+  assert.equal(Object.hasOwn(requiredPlan, 'payload'), false)
+
+  const bound = protocolConfig(protocolSources, { businessKey: ['idempotencyKey'], emptyKeyFields: [] })
+  const boundRow = { ...rawRow, idempotencyKey: 'SYN-ROW' }
+  const before = buildYidaStaticPlan({ config: bound, rows: [boundRow] }).rows[0]
+  Object.assign(bound.fieldCatalog[0], { control: 'checkbox', options: ['A', 'B'], selection: { mode: 'fixed', values: ['B', 'A'] } })
+  const after = buildYidaStaticPlan({ config: bound, rows: [boundRow] }).rows[0]
+  assert.equal(after.localBusinessKey, before.localBusinessKey)
+  assert.deepEqual(after.payload.f_project, ['B', 'A'])
+  assert.equal(Object.hasOwn(after.payload, 'idempotencyKey'), false)
+})
+
+test('v2 create validates closed, bounded option mappings and detaches the normalized config', async () => {
+  const { validateYidaStaticConfig } = await modulePromise
+  const config = protocolConfig()
+  const options = Array.from({ length: 64 }, (_, index) => 'S' + index)
+  const field = { id: 'f_priority', control: 'checkbox', required: false, options }
+  config.fieldCatalog[8] = field
+  const entry = { from: 'project', values: ['S0'] }
+  const entries = options.map(from => ({ from, values: ['S0'] }))
+  field.selection = { mode: 'map', entries }
+  const validation = validateYidaStaticConfig(config)
+  assert.equal(validation.valid, true)
+  entries[0].values[0] = 'S1'
+  assert.deepEqual(validation.normalized.fieldCatalog[8].selection.entries[0].values, ['S0'])
+  field.selection = { mode: 'fixed', values: [...options] }
+  assert.equal(validateYidaStaticConfig(config).valid, true)
+  for (const selection of [
+    null, { mode: 'other', values: ['S0'] }, { mode: 'fixed', values: ['S0'], extra: true },
+    { mode: 'fixed', values: [] }, { mode: 'fixed', values: ['S0', 'S0'] }, { mode: 'fixed', values: ['unknown'] },
+    { mode: 'fixed', values: [...options, 'S0'] }, { mode: 'map', entries: [] }, { mode: 'map', entries: [...entries, entry] },
+    { mode: 'map', entries: [entry, entry] }, { mode: 'map', entries: [{ ...entry, extra: true }] },
+    ...['', ' x', 'x ', 'x\u0001y', 'x'.repeat(129)].map(from => ({ mode: 'map', entries: [{ from, values: ['S0'] }] })),
+    ...['', ' S0', 'S0 ', 'S\u0001', 'S'.repeat(129)].map(value => ({ mode: 'fixed', values: [value] })),
+  ]) {
+    field.selection = selection
+    assert.equal(validateYidaStaticConfig(config).valid, false)
+  }
+  field.selection = { mode: 'fixed', values: ['S0', 'S1'] }
+  field.control = 'radio'
+  assert.equal(validateYidaStaticConfig(config).valid, false)
+  field.selection = { mode: 'fixed', values: ['S0'] }
+  field.control = 'text'
+  delete field.options
+  assert.equal(validateYidaStaticConfig(config).valid, false)
+  field.control = 'multiSelect'
+  delete field.selection
+  for (const invalid of [' A', 'A ', 'A\u0001B']) {
+    field.options = [invalid]
+    assert.equal(validateYidaStaticConfig(config).valid, false)
+  }
+})
+
+test('only sourced v2 create entries can introduce option conversions or multi-value controls', async () => {
+  const { validateYidaStaticConfig, createYidaTransformExample, createYidaStaticExample } = await modulePromise
+  for (const field of [
+    { control: 'radio', selection: { mode: 'fixed', values: ['A'] } },
+    { control: 'checkbox' }, { control: 'multiSelect' },
+  ]) {
+    const config = protocolConfig()
+    config.fieldCatalog[8] = { id: 'f_priority', required: false, options: ['A'], ...field }
+    config.fieldMap[8].type = 'number'
+    assert.equal(validateYidaStaticConfig(config).valid, false)
+    config.fieldMap[8].type = 'string'
+    assert.equal(validateYidaStaticConfig(config).valid, true)
+    assert.equal(validateYidaStaticConfig({ ...config, fieldMap: config.fieldMap.slice(0, 8) }).valid, false)
+    assert.equal(validateYidaStaticConfig({ ...config, intent: 'update', instanceIdField: 'instance' }).valid, false)
+    const v3 = createYidaTransformExample().config
+    Object.assign(v3.fieldCatalog.find(item => item.control === 'radio'), field, { options: ['A'] })
+    assert.equal(validateYidaStaticConfig(v3).valid, false)
+    const v1 = createYidaStaticExample().config
+    assert.equal(validateYidaStaticConfig({ ...v1, fieldCatalog: config.fieldCatalog }).valid, false)
+  }
+})
+
+test('#7366: yidaUsesSelectionMapping is true exactly for a v2 config with a selection or a multi-choice field', async () => {
+  const { yidaUsesSelectionMapping, validateYidaStaticConfig, createYidaProtocolExample, createYidaTransformExample,
+    createYidaStaticExample } = await modulePromise
+  // Every shape that was valid before #7366 (plain controls only), in each contract version.
+  for (const config of [protocolConfig(), createYidaProtocolExample().config, createYidaProtocolExample('renamed').config,
+    protocolConfig(protocolSources, { businessKey: ['idempotencyKey'], emptyKeyFields: [] }),
+    protocolConfig(protocolSources, { intent: 'update', instanceIdField: 'instance' }),
+    createYidaTransformExample().config, createYidaStaticExample().config]) {
+    const validation = validateYidaStaticConfig(config)
+    assert.equal(validation.valid, true)
+    assert.equal(yidaUsesSelectionMapping(validation.normalized), false)
+  }
+  // A rule that happens to keep the value still counts: the answer depends on the config alone, never on a row.
+  for (const field of [
+    { control: 'select', selection: { mode: 'fixed', values: ['A'] } },
+    { control: 'radio', selection: { mode: 'map', entries: [{ from: 'A', values: ['A'] }] } },
+    { control: 'multiSelect' }, { control: 'checkbox' },
+    { control: 'checkbox', selection: { mode: 'map', entries: [{ from: 'x', values: ['A'] }] } }]) {
+    const config = protocolConfig()
+    config.fieldCatalog[8] = { id: 'f_priority', required: false, options: ['A'], ...field }
+    const validation = validateYidaStaticConfig(config)
+    assert.equal(validation.valid, true)
+    assert.equal(yidaUsesSelectionMapping(validation.normalized), true)
+  }
+})
+
 test('field diagnostics locate v2 number and option refusals without rejected values or option contents', async () => {
   const { buildYidaStaticPlan } = await modulePromise
   const plan = buildYidaStaticPlan({ config: protocolConfig(), rows: [
@@ -887,7 +1031,7 @@ test('in-memory v2 guard mutations break independent identity, parser, options a
   const { parseYidaStaticRows } = await modulePromise
   assert.throws(() => parseYidaStaticRows(imprecise, protocolConfig()), /YIDA_STATIC_ROWS_INVALID/)
 
-  const uncheckedOption = await mutant('&& !control.options.includes(value)', '&& false')
+  const uncheckedOption = await mutant('if (!field.options.includes(value)) return undefined', 'if (false) return undefined')
   const badOption = protocolRow(protocolSources, { priority: 'unknown' })
   assert.equal(uncheckedOption.buildYidaStaticPlan({ config: protocolConfig(),
     rows: [badOption] }).rows[0].status, 'planned_create')

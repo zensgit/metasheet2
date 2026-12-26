@@ -17,6 +17,7 @@
         </div>
 
         <div class="meta-manual-row__body">
+          <strong v-if="destination" data-testid="manual-row-destination">{{ manualRowDestinationText(destination, isZh) }}</strong>
           <!-- 项目号 is stamped by the server from the project registration (ADR §3.2); the dialog only says so. -->
           <div class="meta-manual-row__row" data-testid="manual-row-dialog-project-no">
             <span class="meta-manual-row__label">{{ l('dialog.projectNo') }}</span>
@@ -96,8 +97,7 @@
           </label>
 
           <!-- ADR §12.2 「新增时选父组件」: only when /context names the pair for this actor (`parentFieldIds`). -->
-          <strong v-if="destination" data-testid="manual-row-destination">{{ manualRowDestinationText(destination, isZh) }}</strong>
-          <fieldset v-else-if="parentFieldIds" class="meta-manual-row__parent" data-testid="manual-row-dialog-parent">
+          <fieldset v-if="!destination && parentFieldIds" class="meta-manual-row__parent" data-testid="manual-row-dialog-parent">
             <legend class="meta-manual-row__parent-legend">{{ l('parent.legend') }}</legend>
             <div class="meta-manual-row__parent-modes" role="radiogroup" :aria-label="l('parent.legend')">
               <label v-for="mode in parentModes" :key="mode.value" class="meta-manual-row__parent-mode">
@@ -303,19 +303,20 @@ watch(dialogElement, (dialog) => {
   if (!dialog) {
     const origin = prefillFocusOrigin
     prefillFocusOrigin = null
-    // Only an explicit dismissal can return focus, after the modal has released it.
+    // Focus goes back only after the modal has released it, and never away from another control.
     if (origin?.restoreOnClose && origin.trigger.isConnected && document.activeElement === document.body
       && (origin.isCurrent?.() ?? true)) {
       origin.trigger.focus({ preventScroll: true })
     }
     return
   }
-  if (!props.prefillStatus) return
   const trigger = document.activeElement
   if (trigger instanceof HTMLElement && trigger !== document.body) {
-    prefillFocusOrigin = { trigger, isCurrent: props.canRestorePrefillFocus, restoreOnClose: false }
+    // A prefilled dialog returns the focus on an explicit dismissal only (onCancel); the plain one also after a save,
+    // else Ctrl+Z reaches no grid.
+    prefillFocusOrigin = { trigger, isCurrent: props.canRestorePrefillFocus, restoreOnClose: !props.prefillStatus }
   }
-  dialog.focus({ preventScroll: true })
+  if (props.prefillStatus) dialog.focus({ preventScroll: true })
 }, { flush: 'post' })
 watch(() => props.submitting, (submitting) => {
   if (!submitting || !props.visible || !props.prefillStatus) return

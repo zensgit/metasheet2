@@ -15,7 +15,7 @@
 // read build the same overlay and the same request, and classify errors identically, by construction.
 
 const { createHash } = require('node:crypto')
-const { isSafeRelativeReadPath } = require('./read-source-config.cjs')
+const { isSqlReadonlyKind } = require('./read-source-config.cjs')
 const {
   READ_SOURCE_PROBE_TIMEOUT_MS,
   ReadSourceProbeContractError,
@@ -27,6 +27,8 @@ const {
   buildReadSourceProbeOverlayPreset,
   buildReadSourceProbeRequest,
   classifyProbeErrorCode,
+  evaluateRecordPlane,
+  hasSafeReadTarget,
   normalizeReadSourceProbeInputs,
 } = require('./read-source-probe-runtime.cjs')
 // R2 (#1709): resolver_lookup runtime = the R1 pure evaluator, wired here (standalone only). The evaluator
@@ -61,6 +63,19 @@ const TRUSTED_EXECUTION_MAX_PAGE_INDEX = 10
 // bypasses the adapter's whole normalization + pagination layer.
 const RAW_CONTAINERS = 'raw_containers'
 const ADAPTER_RECORDS = 'adapter_records'
+
+// data-source:sql-readonly has ONE plane. Its default is therefore the record plane, the same one its draft
+// probe runs. An EXPLICIT raw_containers is refused rather than quietly served from the other plane: the
+// caller named a plane this source does not have, and answering anyway would misreport where the rows came
+// from. Other kinds keep the raw default. (resolver_lookup / detail_with_lines on a pre-SQL-shape config
+// have no record plane either; they stay on the raw path, which answers RESPONSE_UNRECOGNIZED as before.)
+// Nor does a pre-SQL-shape list with a key column: its request never carries the key, so the default plane
+// would hand back rows of other keys.
+function defaultRowSource(plan) {
+  if (!isSqlReadonlyKind(plan.requiredKind)) return RAW_CONTAINERS
+  const unfilteredList = plan.mode === 'list_page' && plan.readPath !== undefined && Boolean(plan.keyField)
+  return (plan.mode === 'list_page' && !unfilteredList) || plan.mode === 'single_record' ? ADAPTER_RECORDS : RAW_CONTAINERS
+}
 
 // R2 (#1709, owner-authorized 2026-07-03): resolver_lookup is now a supported runtime mode — its multiplicity
 // selection semantics were designed (resolver design-lock) and implemented as the R1 pure evaluator, which
@@ -190,7 +205,7 @@ function failureOutcome(plan, errorCode, errorType, extra) {
 
 function normalizeTrustedExecution(plan, input) {
   if (input === undefined || input === null) {
-    return { plan, cursor: null, pageIndex: null, rowCapExplicit: false, rowSource: RAW_CONTAINERS }
+    return { plan, cursor: null, pageIndex: null, rowCapExplicit: false, rowSource: defaultRowSource(plan) }
   }
   if (!isPlainObject(input)) {
     throw new ReadSourceProbeContractError('execution_options_invalid')
@@ -198,9 +213,12 @@ function normalizeTrustedExecution(plan, input) {
   if (!Object.keys(input).every((key) => ['rowCap', 'cursor', 'pageIndex', 'rowSource'].includes(key))) {
     throw new ReadSourceProbeContractError('execution_options_unexpected_field')
   }
-  const rowSource = input.rowSource === undefined ? RAW_CONTAINERS : input.rowSource
+  const rowSource = input.rowSource === undefined ? defaultRowSource(plan) : input.rowSource
   if (rowSource !== RAW_CONTAINERS && rowSource !== ADAPTER_RECORDS) {
     throw new ReadSourceProbeContractError('execution_row_source_invalid')
+  }
+  if (input.rowSource === RAW_CONTAINERS && isSqlReadonlyKind(plan.requiredKind)) {
+    throw new ReadSourceProbeContractError('execution_row_source_not_supported_for_kind')
   }
   // The adapter's record plane is ONE flat page of rows. It cannot express the header/lines split that
   // detail_with_lines is, and resolver_lookup owns its own evaluator — neither may ask for it.
@@ -226,6 +244,10 @@ function normalizeTrustedExecution(plan, input) {
   ) {
     throw new ReadSourceProbeContractError('execution_page_index_invalid')
   }
+  // Same rule as the caller's own `inputs.pageIndex`: this adapter would answer any page with page 1.
+  if (pageIndex !== null && pageIndex !== 1 && isSqlReadonlyKind(plan.requiredKind)) {
+    throw new ReadSourceProbeContractError('execution_page_index_not_supported_for_kind')
+  }
   if (cursor !== null && pageIndex !== null) {
     throw new ReadSourceProbeContractError('execution_pagination_conflict')
   }
@@ -242,14 +264,16 @@ function normalizeTrustedExecution(plan, input) {
   }
 }
 
-function buildExecutionRequest(plan, inputs, execution) {
-  const request = buildReadSourceProbeRequest(plan, inputs)
+function buildExecutionRequest(plan, inputs, execution, system) {
+  const request = buildReadSourceProbeRequest(plan, inputs, system)
   // The probe builder only sets `limit` for the list dialects (list_page / bom_list_by_material), so a
   // single_record / detail_with_lines execution would otherwise carry NO limit and the adapter would fall
   // back to its own default (PLM/SQL 1000, Bridge sampleLimit=3). A page bound the source never sees is
   // fiction — a caller that supplied an explicit rowCap gets it sent. Callers that supply no trusted
   // execution (probe route, composition hops) keep their exact previous request shape.
-  if (execution.rowCapExplicit && request.limit === undefined) {
+  // The SQL record plane is always bounded, also for a config saved in the older shape.
+  const bounded = execution.rowCapExplicit || (isSqlReadonlyKind(plan.requiredKind) && execution.rowSource === ADAPTER_RECORDS)
+  if (bounded && request.limit === undefined) {
     request.limit = plan.rowCap
   }
   if (execution.cursor !== null) {
@@ -314,7 +338,7 @@ function buildInternalPage(raced, request, mappedRecordCount, rawContainerRowCou
     // resolves nowhere maps to null on every row, silently — this is how a caller notices.
     fieldResolution: Object.freeze(Object.assign(Object.create(null), rowPlane && rowPlane.fieldResolution)),
     // Identity of the rows AS THE ADAPTER RETURNED THEM, never the lossy fieldMap projection of them.
-    rowFingerprints: Object.freeze({ ...((rowPlane && rowPlane.rowFingerprints) || {}) }),
+    rowFingerprints: Object.freeze((rowPlane && rowPlane.rowFingerprints) || {}),
   }
 }
 
@@ -334,29 +358,17 @@ function rawContainerRowCounts(plan, raw) {
 // The fieldMap is applied to those records (for PLM's BOM lines the untouched upstream row remains reachable
 // under `rawPayload.*`, which is how a config keeps addressing source fields the wrapper does not normalize).
 function executeFromAdapterRecords(plan, fieldMap, raced, request) {
-  const records = Array.isArray(raced && raced.records) ? raced.records : null
-  if (!records) {
-    return failureOutcome(plan, 'READ_SOURCE_PROBE_RESPONSE_UNRECOGNIZED', 'ReadSourceProbeRuntimeError')
-  }
-  const rows = records.slice(0, plan.rowCap)
-  // Same fail-closed rule as the raw plane: a scalar inside the row plane is a shape mismatch, not a row.
-  if (!rows.every(isPlainObject)) {
-    return failureOutcome(plan, 'READ_SOURCE_PROBE_SHAPE_MISMATCH', 'ReadSourceProbeRuntimeError', {
-      containers: { primary: classifyContainerShape(records) },
-      containerLocated: true,
-    })
-  }
+  const { errorCode, located, rows, capReached } = evaluateRecordPlane(plan, raced)
+  if (errorCode) return failureOutcome(plan, errorCode, 'ReadSourceProbeRuntimeError', located)
   const fieldResolution = Object.create(null)
   const mapped = rows.map((row) => mapRecord(row, fieldMap, fieldResolution))
-  const shapes = { primary: { type: 'array', arrayLength: records.length } }
   const evidence = readSourceProbeEvidence(plan, {
     ok: true,
-    containers: shapes,
-    containerLocated: true,
+    ...located,
     boundedSmokeExecuted: true,
     timeoutReached: false,
     recordCount: mapped.length,
-    capReached: records.length >= plan.rowCap,
+    capReached,
   })
   const result = {
     evidence,
@@ -368,7 +380,8 @@ function executeFromAdapterRecords(plan, fieldMap, raced, request) {
       request,
       mapped.length,
       rawContainerRowCounts(plan, raced && raced.raw),
-      { fieldResolution, rowFingerprints: { primary: fingerprintRows(rows) } },
+      // On demand: only the stock-preparation feeder asks, and a row can carry pictures no rule chose.
+      { fieldResolution, rowFingerprints: { get primary() { return fingerprintRows(rows) } } },
     )),
     enumerable: false,
     writable: false,
@@ -390,7 +403,7 @@ async function executeConfiguredRead(
   const plan = execution.plan
   // Execution-time defense-in-depth — same re-guard as the S2-b probe: no adapter, no outbound path for
   // a readPath that lost the config-time guarantee.
-  if (!isSafeRelativeReadPath(plan.readPath)) {
+  if (!hasSafeReadTarget(plan)) {
     return failureOutcome(plan, 'READ_SOURCE_PROBE_REJECTED', 'ReadSourceProbeRuntimeError')
   }
   if (!isPlainObject(system) || system.kind !== plan.requiredKind) {
@@ -399,7 +412,7 @@ async function executeConfiguredRead(
 
   const adapterSystem = applyReadSmokePresetOverlay(system, buildReadSourceProbeOverlayPreset(plan))
   const adapter = createAdapter(adapterSystem)
-  const request = buildExecutionRequest(plan, inputs, execution)
+  const request = buildExecutionRequest(plan, inputs, execution, system)
 
   const TIMEOUT = Symbol('read-source-configured-read-timeout')
   let timer

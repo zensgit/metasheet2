@@ -32,7 +32,7 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 //        whose id is not the derived one) refuses the dry-run 409 TABLE_ACTION_TARGET_TENANT_MISMATCH.
 //   R-11 G1 REFUSAL: a port refusal after the row is registered surfaces with its status; the
 //        replay returns 200 and re-attempts the grant.
-//   R-12 SHAPE: a non-empty create body is 400; a malformed project number is 400.
+//   R-12 SHAPE: unsupported create fields or purpose and malformed project numbers are 400.
 //   R-13 BOARD: with the switch on an unregistered project renders as "no bound target" (200),
 //        never a 409 — the ABSENT refusal is caught like TABLE_ACTION_NOT_CONFIGURED.
 //   R-14 (R1) A LARGE-BOM JOB PLANNED BEFORE THE FLIP: its snapshot names the env sheet; once the
@@ -53,6 +53,7 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 //        to 'read' on any of them resolves the archived sheet instead and reds here.
 
 const assert = require('node:assert/strict')
+const { mountProjectSheetRoutes } = require('./support/stock-preparation-project-sheet-harness.cjs')
 const { withRefreshGovernance } = require('./support/stock-preparation-refresh-governance-wiring.cjs')
 const path = require('node:path')
 
@@ -555,6 +556,156 @@ test('R-01 switch OFF: 404 DISABLED on all three routes, zero IO, for every tier
   } finally { h.restore() }
 })
 
+for (const [scenario, status, code] of [
+  ['exact project missing', 404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND'],
+  ['source returned a different project', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+  ['project without material', 422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
+  ['source fails reading material', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+  ['assembly without components', 422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
+  ['assembly whose components cannot be read', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+  ['assembly whose component list broke off', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+]) {
+  test(`First pull: ${scenario} leaves neither a new sheet nor a registry row`, async () => {
+    const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+    const read = h.source.adapter.read.bind(h.source.adapter)
+    const reads = []
+    h.source.adapter.read = async input => {
+      reads.push(input)
+      if (scenario === 'source returned a different project' && input.object === 'DN_PDM_PathExAttrInfo') {
+        // Simulate a PLM adapter which ignored its filter and returned a prefix match.
+        return { records: [{ FileCode: `${PROJECT}-OTHER`, Parent_OBJ_ID: 'PATH-SYN' }], done: true }
+      }
+      if (scenario === 'project without material' && input.object === 'DN_PDM_OrderDetailInfo') {
+        return { records: [], done: true }
+      }
+      if (scenario.startsWith('assembly') && input.object === 'DN_PDM_BomHeadInfo') {
+        return { records: [{ part_id: 'PART-SYN', bom_id: 'BOM-SYN', SysVer: 'V1', bom_able: true }], done: true }
+      }
+      if (scenario === 'assembly whose components cannot be read' && input.object === 'DN_PDM_BomDetailsInfo') {
+        throw new Error('synthetic-private-driver-detail')
+      }
+      if (scenario === 'assembly whose component list broke off' && input.object === 'DN_PDM_BomDetailsInfo') {
+        return { records: [], done: false, nextCursor: null }
+      }
+      if (scenario === 'source fails reading material' && input.object === 'DN_PDM_PartLibraryInfo') {
+        throw new Error('synthetic-private-driver-detail')
+      }
+      return read(input)
+    }
+    try {
+      const requestedProject = scenario === 'exact project missing' ? `${PROJECT}-MISSING` : PROJECT
+      const response = await createTarget(h.routes, PULLER, requestedProject, { purpose: 'pull' })
+      assert.equal(response.statusCode, status, JSON.stringify(response.body))
+      assert.equal(response.body.error.code, code)
+      assert.doesNotMatch(JSON.stringify(response.body), /synthetic-private-driver-detail|PATH-SYN|SYN-0001|BOM-SYN|PART-SYN/)
+      assert.deepEqual(reads[0]?.filters, { FileCode: requestedProject })
+      assert.equal(h.provisioning.objects.size, 0)
+      assert.ok(!h.provisioning.calls.some(([method]) => method.startsWith('ensure')))
+      assert.deepEqual(h.registryRows(), [])
+      assert.deepEqual(h.auditAppends, [])
+      assert.deepEqual(h.records.calls, [])
+    } finally { h.restore() }
+  })
+}
+
+test('First pull: only a puller may read PLM, then create a project with matching material', async () => {
+  const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+  const read = h.source.adapter.read.bind(h.source.adapter)
+  h.source.adapter.read = async input => {
+    assert.ok(!h.provisioning.calls.some(([method]) => method.startsWith('ensure')), 'provisioning must follow the PLM check')
+    assert.deepEqual(h.registryRows(), [], 'registration must follow the PLM check')
+    return read(input)
+  }
+  try {
+    const denied = await createTarget(h.routes, FLOOR, PROJECT, { purpose: 'pull' })
+    assert.equal(denied.statusCode, 403)
+    assert.deepEqual(h.source.calls, [])
+    assert.deepEqual(h.provisioning.calls, [])
+    assert.deepEqual(h.registryRows(), [])
+
+    const response = await createTarget(h.routes, PULLER, PROJECT, { purpose: 'pull' })
+    assert.equal(response.statusCode, 201, JSON.stringify(response.body))
+    assert.deepEqual(h.source.calls[0]?.filters, { FileCode: PROJECT })
+    assert.ok(h.source.calls.some(({ object }) => object === 'DN_PDM_PartLibraryInfo'))
+    assert.deepEqual(h.registryRows().map(row => row.project_no), [PROJECT])
+    assert.equal(h.provisioning.objects.size, 1)
+    assert.ok(!h.records.calls.some(([method]) => method === 'createRecord' || method === 'patchRecord'))
+  } finally { h.restore() }
+})
+
+test('First pull: a usable material alongside a soft row error can proceed to normal review', async () => {
+  const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+  const read = h.source.adapter.read.bind(h.source.adapter)
+  h.source.adapter.read = async input => {
+    const page = await read(input)
+    if (input.object === 'DN_PDM_OrderDetailInfo') {
+      page.records.push({ order_id: 'ORDER-SYN', part_id: '', quantity: '2' })
+    }
+    return page
+  }
+  try {
+    const result = await createTarget(h.routes, PULLER, PROJECT, { purpose: 'pull' })
+    assert.equal(result.statusCode, 201, JSON.stringify(result.body))
+    assert.equal(h.registryRows().length, 1)
+    assert.equal(h.records.calls.length, 0)
+  } finally { h.restore() }
+})
+
+test('First pull: a large BOM with a verified first row can reach background preview', async () => {
+  const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT, configExtras: {
+    stockPreparationTableActions: [{
+      actionId: PLM_STOCK_PREPARATION_ACTION_ID, maxRows: 1,
+      source: { externalSystemId: 'plm_sql_source_synthetic', kind: 'data-source:sql-readonly' },
+      target: { sheetId: 'sheet_env_synthetic', objectId: 'plm_stock_preparation_sandbox_synthetic_env', fieldIdMap: {} },
+    }],
+  } })
+  const read = h.source.adapter.read.bind(h.source.adapter)
+  h.source.adapter.read = async input => {
+    if (input.object === 'DN_PDM_PartLibraryInfo' && input.filters.OBJ_ID === 'PART-SECOND') {
+      return { records: [{ OBJ_ID: 'PART-SECOND', IdentityNo: 'SYN-0002', IdentityName: 'Second part', SysVer: 'V1' }], done: true }
+    }
+    const page = await read(input)
+    if (input.object === 'DN_PDM_OrderDetailInfo') {
+      page.records.push({ order_id: 'ORDER-SYN', part_id: 'PART-SECOND', quantity: '3' })
+    }
+    return page
+  }
+  try {
+    const result = await createTarget(h.routes, PULLER, PROJECT, { purpose: 'pull' })
+    assert.equal(result.statusCode, 201, JSON.stringify(result.body))
+    const preview = await dryRun(h.routes, PULLER)
+    assert.equal(preview.body.data?.status, 'large_bom_bounded')
+    assert.equal(h.records.calls.filter(([method]) => ['createRecord', 'patchRecord'].includes(method)).length, 0)
+  } finally { h.restore() }
+})
+
+test('First pull: unknown operation or client-supplied source evidence cannot initiate a read or provision', async () => {
+  const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+  try {
+    for (const body of [{ purpose: false }, { purpose: 'check' }, { purpose: 'pull', verified: true }, { purpose: 'pull', rows: [] }]) {
+      const response = await createTarget(h.routes, PULLER, PROJECT, body)
+      assert.equal(response.statusCode, 400)
+    }
+    assert.deepEqual(h.source.calls, [])
+    assert.deepEqual(h.provisioning.calls, [])
+    assert.deepEqual(h.registryRows(), [])
+  } finally { h.restore() }
+})
+
+test('Explicit sheet creation and repair with an empty body do not read PLM', async () => {
+  const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+  try {
+    const standalone = 'PRJ-STANDALONE'
+    const created = await createTarget(h.routes, PULLER, standalone, {})
+    const repaired = await createTarget(h.routes, PULLER, standalone, {})
+    assert.equal(created.statusCode, 201, JSON.stringify(created.body))
+    assert.equal(repaired.statusCode, 200, JSON.stringify(repaired.body))
+    assert.equal(repaired.body.data.created, false)
+    assert.deepEqual(h.source.calls, [])
+    assert.deepEqual(h.registryRows().map(row => row.project_no), [standalone])
+  } finally { h.restore() }
+})
+
 test('R-02 CREATE: floor refused before IO; puller 201 + registry + audit + G1 with the configured roles; replay 200 idempotent', async () => {
   const grantCalls = []
   const provisioning = makeProvisioning({
@@ -686,7 +837,7 @@ test('R-05 GET absent: status absent, may.create by tier, no handles, no IO beyo
     assert.equal(asPuller.statusCode, 200, JSON.stringify(asPuller.body))
     assert.deepEqual(asPuller.body.data, {
       projectNo: PROJECT, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
-      rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null, lastPullOutcome: null, archivedAt: null,
+      rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null, lastPullOutcome: null, lastPullCode: null, archivedAt: null,
       may: { create: true, archive: false, restore: false },
     })
     const asFloor = await getTarget(h.routes, FLOOR)
@@ -904,10 +1055,10 @@ test('R-11 a G1 refusal after registration surfaces with its status; the replay 
   } finally { h.restore() }
 })
 
-test('R-12 shape: a non-empty create body is 400; a malformed project number is 400; the registry store absent is 501', async () => {
+test('R-12 shape: unsupported create fields, purpose and malformed project number are 400; the registry store absent is 501', async () => {
   const h = mount({ env: { [PROJECT_SHEETS_ENABLED_ENV]: 'true' } })
   try {
-    for (const body of [{ baseId: 'base_x' }, { name: 'x' }, { tenantId: TENANT }]) {
+    for (const body of [{ baseId: 'base_x' }, { name: 'x' }, { tenantId: TENANT }, { purpose: 'other' }, { purpose: 'pull', projectNo: PROJECT }]) {
       const res = await createTarget(h.routes, PULLER, PROJECT, body)
       assert.equal(res.statusCode, 400, JSON.stringify(res.body))
       assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID')

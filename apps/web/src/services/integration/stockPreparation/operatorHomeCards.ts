@@ -2,7 +2,7 @@
 // renders, and deciding which of the home empty states (§4.3) applies. Pure, so every branch is
 // a unit test rather than something only visible by mounting the component.
 import type { StockPreparationOperatorProject } from './confirmationQueue'
-import { stockPrepPosture, type StockPrepPosture, type StockPrepPostureInput, type StockPrepPostureKey } from './projectPosture'
+import { stockPrepPosture, stockPrepPullGap, type StockPrepPosture, type StockPrepPostureInput, type StockPrepPostureKey } from './projectPosture'
 import type { StockPrepRecentProjectEntry } from './operatorHomeMemory'
 
 export type StockPrepHomeCardSource = 'directory' | 'memory'
@@ -24,7 +24,7 @@ export interface StockPrepHomeCard {
   /**
    * S3 (ADR §5, register R-37): TRUE only for a directory row the server's project-sheet registry
    * reports as archived. The home page lists such a card in its 「已归档（N）」 section, never in the
-   * main list; 项目查询 tags it 「已归档」.
+   * main list.
    */
   archived: boolean
 }
@@ -61,47 +61,41 @@ function registryRefreshInputOf(project: StockPreparationOperatorProject): Pick<
 }
 
 function registryPosture(project: StockPreparationOperatorProject, pending: number): StockPrepPosture | null {
-  if (typeof project.archived !== 'boolean') return null
+  const gap = stockPrepPullGap(project)
+  if (typeof project.archived !== 'boolean' && !gap) return null
   const missing = registryCountOf(project.missingComponentsCount)
   const pulled = registryCountOf(project.pulledRowCount)
   const refresh = registryRefreshInputOf(project)
-  const blocked = refresh !== undefined && typeof refresh.refreshStatus === 'string'
+  // A live pull gap outranks memory even before the rows have been counted.
+  const blocked = (refresh !== undefined && typeof refresh.refreshStatus === 'string') || gap !== null
   if (project.archived !== true && pending <= 0 && !(missing !== null && missing > 0) && pulled === null && !blocked) return null
   return stockPrepPosture({
     archived: project.archived === true,
     pendingDecisionCount: pending,
     missingComponentsCount: missing ?? 0,
-    pulledRowCount: pulled ?? 0,
+    pulledRowCount: pulled,
+    lastPullOutcome: project.lastPullOutcome,
+    lastPullCode: project.lastPullCode,
     ...(refresh ?? {}),
   })
 }
 
 /**
- * The five home filter chips, matching §3 wireframe A ④ (全部 / 等您拿主意 / 卡住了 / 可以导出 /
- * 还没拉过). `all` is a real chip rather than "press nothing": with `unknown` cards in the grid the
+ * The five home filters (全部 / 待确认 / 受阻 / 可导出 / 未拉取); links of the former 项目查询 page use the same keys.
+ * `all` is a real chip rather than "press nothing": with `unknown` projects in the list the
  * other four no longer sum to the card count, so a person who pressed one needs a labelled way back
  * that also tells them how many there are in total.
  */
 export const STOCK_PREP_HOME_FILTER_KEYS = ['all', 'pending_decision', 'blocked', 'ready', 'not_pulled'] as const
 export type StockPrepHomeFilterKey = typeof STOCK_PREP_HOME_FILTER_KEYS[number]
 
-/**
- * The FIVE CHIP WORDS, shared (hardening wave, 2026-09-08) between 今天要处理's filter row and 项目查询's
- * status chips — 项目查询's `StockPrepProjectQueryStatusKey` (projectQuery.ts) is a straight type alias
- * of `StockPrepHomeFilterKey`, not a second vocabulary, because `STOCK_PREP_PROJECT_QUERY_STATUS_KEYS`
- * IS `STOCK_PREP_HOME_FILTER_KEYS` (see that file's own comment on why). Before this the two `.vue`
- * files each carried a byte-identical `Record<..., [string, string]>` literal of their own — two
- * copies of the same five words with nothing tying them together, so a wording change made to one chip
- * row silently left the other saying something different for the identical status. One map, imported
- * by both; `stockPrepPermissionMatrix`-style drift is now impossible because there is only one file to
- * edit. `stockPrepHomeStatusLabel` below is the one place a caller turns a key into the bilingual pair.
- */
+/** The FIVE CHIP WORDS. `stockPrepHomeStatusLabel` below turns a key into the bilingual pair. */
 export const STOCK_PREP_HOME_STATUS_LABELS: Record<StockPrepHomeFilterKey, readonly [string, string]> = Object.freeze({
   all: ['全部', 'All'],
-  pending_decision: ['等您拿主意', 'Waiting on you'],
-  blocked: ['卡住了', 'Blocked'],
-  ready: ['可以导出', 'Ready to export'],
-  not_pulled: ['还没拉过', 'Not pulled yet'],
+  pending_decision: ['待确认', 'Pending'],
+  blocked: ['受阻', 'Blocked'],
+  ready: ['可导出', 'Ready to export'],
+  not_pulled: ['未拉取', 'Not pulled'],
 })
 
 /** `bi(...)`-ready accessor — spares every caller its own `STOCK_PREP_HOME_STATUS_LABELS[key]` index. */
@@ -134,6 +128,8 @@ function memoryPosture(key: StockPrepPostureKey): StockPrepPosture {
   // PR-5: a remembered blocked refresh state keeps its key; the state token itself is not stored, so the
   // generic wording (「刷新未完成」) renders until the live board says which state it is.
   if (key === 'blocked_pull_state') return stockPrepPosture({ refreshStatus: 'unknown' })
+  // Only the key is stored, so the word covers all three ways a pull can stay incomplete.
+  if (key === 'pull_incomplete') return { key, zh: '上次拉取没有完成', en: 'Last pull not complete', tone: 'warning' }
   return stockPrepPosture({})
 }
 
@@ -157,10 +153,7 @@ function memoryPosture(key: StockPrepPostureKey): StockPrepPosture {
  *
  * `hidden` (客户反馈 2026-09-24 #1a / A8, optional — every existing caller keeps passing two
  * arguments). A project number this principal asked 从列表移除 for, via `operatorHomeMemory.ts`'s
- * sibling hidden list. Skips that project's card ON THE HOME PAGE ONLY:
- *   - `StockPreparationProjectQueryView.vue`'s 项目查询 goes through `projectQuery.ts`'s
- *     `buildStockPrepProjectQueryRows`, which calls this function WITHOUT a third argument — it stays
- *     the complete list, by construction, not by a flag this function has to check on its behalf.
+ * sibling hidden list. Skips that project's card, but
  *   - NEVER hides a directory row whose LIVE `pendingDecisionCount > 0`: a card the ledger says is
  *     waiting on this operator right now must not vanish because of a click made before that became
  *     true. Once the count drops back to 0 the hide takes effect on the next render.
@@ -255,6 +248,7 @@ const CARD_RANK: Record<StockPrepPostureKey, number> = {
   blocked: 1,
   // PR-5: an unfinished refresh state sits with the two action-needing badges, above 正在跑 / 可以导出.
   blocked_pull_state: 2,
+  pull_incomplete: 2,
   running: 3,
   ready: 4,
   unknown: 5,
@@ -299,6 +293,8 @@ export function countActionableOperatorHomeCards(cards: readonly StockPrepHomeCa
   let live = 0
   let any = 0
   for (const card of cards) {
+    // Work for a puller, not one of the two the guidance line counts; but 「今天没有等您的事」 would be wrong.
+    if (card.posture.key === 'pull_incomplete') any += 1
     if (card.posture.key !== 'pending_decision' && card.posture.key !== 'blocked') continue
     any += 1
     if (!card.postureFromMemory) live += 1

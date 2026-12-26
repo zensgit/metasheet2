@@ -216,8 +216,7 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
     // ORIGIN in plain words: nothing chosen yet, so the deploy-time default is in use. This is the
     // sentence that tells an admin the screen is theirs to act on.
     const origin = text(root, 'stock-prep-source-origin')
-    expect(origin).toContain('尚未选择')
-    expect(origin).toContain('默认源')
+    expect(origin).toContain('正在使用安装时设置的默认数据来源，可在这里选择其他连接。')
 
     // ...and once a source IS bound, the origin line says so instead.
     if (app) app.unmount()
@@ -262,7 +261,7 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
     installRoutes({ get: () => envelope(bindingPayload({ eligibleSources: [] })) })
     const empty = await mountPanel()
     expect(node(empty, 'stock-prep-source-empty')).not.toBeNull()
-    expect(text(empty, 'stock-prep-source-empty')).toContain('先在「对接」里登记')
+    expect(text(empty, 'stock-prep-source-empty')).toContain('先在「数据工厂」里新增')
     expect(empty.querySelectorAll('[data-testid="stock-prep-source-option"]').length).toBe(0)
   })
 
@@ -494,6 +493,34 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
   // -------------------------------------------------------------------------
   // S-09 (P0-8) — action → result → AUTO-REREAD, no manual refresh.
   // -------------------------------------------------------------------------
+
+  it('S-10: reports its state upward, and asks to stay in view while a refusal or a confirmation is open', async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const mountWith = async () => {
+      statuses.length = 0
+      app = createApp(StockPreparationSourceBindingPanel as Component, {
+        scope: SCOPE, onStatus: (status: Record<string, unknown>) => { statuses.push(status) },
+      })
+      app.mount(container!)
+      await flush()
+      return container!
+    }
+    const root = await mountWith()
+    expect(statuses[0]).toMatchObject({ state: 'loading' })
+    expect(statuses.at(-1)).toMatchObject({ state: 'ready', name: '内置演示源', externalSystemId: DEMO_SOURCE, needsAttention: false })
+    const select = node(root, 'stock-prep-source-select') as HTMLSelectElement
+    select.value = CUSTOMER_PLM
+    select.dispatchEvent(new Event('change'))
+    await flush(2)
+    ;(node(root, 'stock-prep-source-save') as HTMLButtonElement).click()
+    await flush(2)
+    expect(statuses.at(-1)).toMatchObject({ needsAttention: true })
+    app!.unmount()
+
+    h.permissions = ['stock-prep:admin']
+    await mountWith()
+    expect(statuses.at(-1)).toMatchObject({ state: 'admin-only', name: null, needsAttention: true })
+  })
 
   it('S-09: a successful save RE-READS the binding — the panel reflects the new source on its own', async () => {
     installRoutes({

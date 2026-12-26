@@ -10,7 +10,10 @@ export type ManualRowLabelKey =
   | 'date.manual' | 'date.calculated' | 'date.needsReview'
   | 'filter.onlyManual' | 'filter.showAll' | 'filter.empty' | 'filter.failed'
   // entries
-  | 'entry.copySibling' | 'entry.addChild' | 'parent.selectChild' | 'parent.selectComponent'
+  | 'entry.copySibling' | 'entry.addChild' | 'parent.selectChild' | 'parent.selectComponent' | 'parent.changed'
+  | 'parent.unlinked'
+  // row-menu reasons: the command is offered, but this row cannot take it
+  | 'reason.menuSibling' | 'reason.menuChild'
   | 'entry.create' | 'entry.copy' | 'entry.copyTitle' | 'entry.prefill'
   // the row mark (OQ3: 网格里，人工补充行的行首显示「人工补充」)
   | 'tag.manual' | 'tag.manualTitle'
@@ -21,7 +24,7 @@ export type ManualRowLabelKey =
   | 'reason.projectSheetsOff' | 'reason.contractMismatch' | 'reason.registryUnreadable' | 'reason.unavailable'
   // the 新增人工补充行 dialog
   | 'dialog.title' | 'dialog.projectNo' | 'dialog.projectNoAuto' | 'dialog.requiredHint' | 'dialog.submit'
-  | 'dialog.submitting' | 'dialog.cancel' | 'dialog.blockedRequired' | 'dialog.failed' | 'dialog.noFields'
+  | 'dialog.submitting' | 'dialog.cancel' | 'dialog.blockedRequired' | 'dialog.failed' | 'dialog.unconfirmed' | 'dialog.noFields'
   | 'dialog.prefillLoading' | 'dialog.prefillReady' | 'dialog.prefillEmpty' | 'dialog.prefillFailed'
   // 复制为新行
   | 'confirm.copy'
@@ -49,6 +52,19 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
   'entry.addChild': { en: 'Add a child to this component', zh: '在此组件下新增子件' },
   'parent.selectChild': { en: 'Please reselect a child row with an identifiable parent drawing number.', zh: '请重新选择能确认父组件图号的子件行。' },
   'parent.selectComponent': { en: 'Please reselect a component with a drawing number.', zh: '请重新选择有图号的组件行。' },
+  'parent.changed': { en: 'This row or its parent component may have changed. Refresh the sheet and copy the row again.', zh: '这一行或它的父组件可能已变化，请刷新后重新复制。' },
+  'parent.unlinked': {
+    en: 'This row or its parent component may have changed, or the row may have lost its link to it (for example when it was deleted and restored). Refresh and try again. If it is refused again, set the parent with "Change parent" in the record details, then copy the row.',
+    zh: '这一行或它的父组件可能已变化，或者与父组件的关联已丢失（例如删除后又恢复）。请刷新后重试；仍不行，请在记录详情里用「修改父组件」重新设置父组件，再复制。',
+  },
+  'reason.menuSibling': {
+    en: 'This row has no usable parent component.',
+    zh: '这一行没有可用的父组件。',
+  },
+  'reason.menuChild': {
+    en: 'This row has no drawing number or name, so it cannot be a parent.',
+    zh: '这一行缺少图号或名称，不能作为父组件。',
+  },
   'entry.create': { en: 'Add manual supplementary row', zh: '新增人工补充行' },
   'entry.copy': { en: 'Copy as new row', zh: '复制为新行' },
   'entry.prefill': { en: 'Prefill new row form', zh: '带入新增表单' },
@@ -106,6 +122,10 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
     zh: '本表有必填列你没有填写权限，不能新增行；请联系管理员。',
   },
   'dialog.failed': { en: 'Failed to add the manual supplementary row', zh: '新增人工补充行失败' },
+  'dialog.unconfirmed': {
+    en: 'It is not certain whether the row was added. Check the sheet before adding it again.',
+    zh: '不确定这一行是否已新增，请先在表中核对，避免重复新增。',
+  },
   'dialog.noFields': { en: 'No column of this sheet can be filled in here.', zh: '这张表没有可以在这里填写的列。' },
   'dialog.prefillLoading': { en: 'Loading values from the selected row…', zh: '正在读取所选行…' },
   'dialog.prefillReady': { en: 'Review or edit the values from the selected row before adding.', zh: '已带入所选行的可填写内容。新增前可以检查或修改。' },

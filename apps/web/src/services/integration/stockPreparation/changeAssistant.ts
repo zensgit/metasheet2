@@ -15,7 +15,7 @@ const changeKinds = {
   unitChanged: ['单位变化', 'Unit changed'], versionChanged: ['版本变化', 'Version changed'],
   pathChanged: ['路径变化', 'Path changed'], missingChildBom: ['缺少子件 BOM', 'Missing child BOM'],
   fingerprintChanged: ['来源指纹变化', 'Source fingerprint changed'], componentCodeChanged: ['图号变化', 'Drawing number changed'],
-  materialChanged: ['材料变化', 'Material changed'],
+  materialChanged: ['材料变化', 'Material changed'], specChanged: ['规格变化', 'Specification changed'],
 } as const
 
 export interface ChangeExplanation {
@@ -33,27 +33,39 @@ async function archiveChanges(board: StockPreparationProjectBoard, scope: Integr
   const source = line('项目归档快照', 'Project archive snapshots')
   if (board.directoryReady !== true || typeof board.archivedSnapshotPresent !== 'boolean') return unavailable()
   if (!board.archivedSnapshotPresent) return { source, lines: [line('项目看板尚无归档快照。', 'The project board has no archived snapshot.')], evidence: [] }
-  if (!board.projectId) return unavailable()
-  const list = await listStockPreparationSnapshotBatches({ ...scope, projectId: board.projectId }, noStore)
+  if (!board.projectId?.trim() || board.projectId.trim() !== board.projectId) return unavailable()
+  const projectScope = { ...scope, projectId: board.projectId }
+  const list = await listStockPreparationSnapshotBatches(projectScope, noStore)
   if (!isCurrent() || list.projectId !== board.projectId || !Array.isArray(list.batches) || list.batchCount !== list.batches.length) return unavailable()
-  const latest = list.batches[0] // The archive endpoint orders batches newest-first.
-  if (!latest?.snapshotBatchId || !count(latest.snapshotVersion) || latest.incomplete !== false
-    || list.batches.slice(1).some(batch => batch.snapshotVersion >= latest.snapshotVersion || batch.snapshotBatchId === latest.snapshotBatchId)) return unavailable()
+  const { batches } = list
+  // The full list is newest-first. Zero is also the legacy projection for a missing version.
+  // Gaps are valid. Ties at either end of this comparison make that end ambiguous.
+  if (batches.some((batch, index) => !batch?.snapshotBatchId || !count(batch.snapshotVersion) || batch.snapshotVersion === 0
+    || (index > 0 && batch.snapshotVersion > batches[index - 1].snapshotVersion))
+    || new Set(batches.map(batch => batch.snapshotBatchId)).size !== batches.length) return unavailable()
+  const [latest, base, older] = batches
+  if (!latest || latest.incomplete !== false || (base && (base.incomplete !== false
+    || base.snapshotVersion === latest.snapshotVersion || base.snapshotVersion === older?.snapshotVersion))) return unavailable()
 
-  const diff = await getStockPreparationSnapshotDiff(latest.snapshotBatchId, scope, noStore)
-  if (!isCurrent() || diff.snapshotBatchId !== latest.snapshotBatchId) return unavailable()
-  if (diff.baseSnapshotBatchId === null && list.batches.length === 1) {
-    return { source, lines: [line(`第 ${latest.snapshotVersion} 版是首份归档快照，尚无前版可比较。`, `Version ${latest.snapshotVersion} is the first archived snapshot. No previous version is available for comparison.`)], evidence: [] }
+  const diff = await getStockPreparationSnapshotDiff(latest.snapshotBatchId, projectScope, noStore)
+  if (!isCurrent() || diff.snapshotBatchId !== latest.snapshotBatchId || diff.baseSnapshotBatchId !== (base?.snapshotBatchId ?? null)) return unavailable()
+  if (!base) {
+    return { source, lines: [line(
+      `第 ${latest.snapshotVersion} 版是首份归档快照。系统以空清单为基准，“新增”表示首次收录。`,
+      `Version ${latest.snapshotVersion} is the first archived snapshot. No previous version exists. Added entries are measured against an empty baseline.`,
+    )], evidence: [] }
   }
-  const base = list.batches.find(batch => batch.snapshotBatchId === diff.baseSnapshotBatchId)
-  if (!base || base.incomplete !== false || !count(base.snapshotVersion) || base.snapshotVersion >= latest.snapshotVersion) return unavailable()
   const lines = [line(`归档快照第 ${base.snapshotVersion} 版 → 第 ${latest.snapshotVersion} 版。`, `Archived snapshot, version ${base.snapshotVersion} → version ${latest.snapshotVersion}.`)]
   for (const key of Object.keys(changeKinds) as Array<keyof typeof changeKinds>) {
+    if (key === 'specChanged' && !Object.prototype.hasOwnProperty.call(diff.changeCounts, key)) continue
     const value = diff.changeCounts?.[key]
     if (!count(value)) return unavailable()
     if (value) lines.push(line(`${changeKinds[key][0]} · ${value}`, `${changeKinds[key][1]} · ${value}`))
   }
-  if (lines.length === 1) lines.push(line('归档差异中的各类计数均为零。', 'All archived change categories have zero counts.'))
+  if (lines.length === 1) lines.push(line('已统计的变化项均为零。', 'All reported change counts are zero.'))
+  if (diff.changeCounts.specChanged !== undefined) {
+    lines.push(line('规格变化只统计能对应到同一零件，且两侧都有规格的记录。', 'Specification counts cover only matched parts with a specification in both snapshots.'))
+  }
   lines.push(line('一条记录可能涉及多类变化，请分别核对各类计数。', 'One record can appear in several categories. Read each count separately.'))
   return { source, lines, evidence: [] }
 }
@@ -62,7 +74,7 @@ function planLines(plan: StockPrepChangePlanPage): StockPrepPlainText[] {
   const lines: StockPrepPlainText[] = []
   if (!stockPrepChangePlanPageUsable(plan) || plan.refresh?.readable !== true || !count(plan.proposal.recordCount)
     || plan.current.confirmed === undefined || plan.current.written === undefined) return unavailable()
-  if (plan.proposal.blocked) lines.push(line('现场提议当前受阻，请在拉取待确认页查看原因。', 'The live proposal is blocked. The refresh queue has the reason.'))
+  if (plan.proposal.blocked) lines.push(line('现场提议当前受阻，请在「物料变更确认」页查看原因。', 'The live proposal is blocked. See Material Changes for the reason.'))
   if (plan.proposal.recordCount > 0) {
     lines.push(line(`提议变更涉及 ${plan.proposal.recordCount} 行。`, `Proposed changes cover ${plan.proposal.recordCount} rows.`))
   }
@@ -71,10 +83,10 @@ function planLines(plan: StockPrepChangePlanPage): StockPrepPlainText[] {
     if (!current) continue
     if (current.status !== status || !count(current.recordCount)) return unavailable()
     if (status === 'confirmed') {
-      lines.push(line(`已确认待执行的计划涉及 ${current.recordCount} 行。`, `The confirmed plan covers ${current.recordCount} rows and awaits execution.`))
+      lines.push(line(`已确认的计划涉及 ${current.recordCount} 行。执行结果请查看执行历史。`, `The confirmed plan covers ${current.recordCount} rows. Check execution history for the result.`))
     } else {
-      lines.push(line(`已写入、待复核的计划涉及 ${current.recordCount} 行。`, `The written plan covers ${current.recordCount} rows and awaits review.`))
-      if (count(current.writeRecordCount)) lines.push(line(`计划记载实际写入 ${current.writeRecordCount} 行。`, `The plan reports ${current.writeRecordCount} rows written.`))
+      lines.push(line(`待复核的计划涉及 ${current.recordCount} 行。`, `The plan awaiting review covers ${current.recordCount} rows.`))
+      if (count(current.writeRecordCount)) lines.push(line(`其中计划写入 ${current.writeRecordCount} 行。实际结果请核对执行历史和当前表值。`, `Of these, ${current.writeRecordCount} rows were planned for writing. Verify the result against execution history and current sheet values.`))
     }
   }
   return lines.length ? lines : [line('当前计划没有提议、待执行或待复核的记录。', 'The current plan has no proposed changes or records awaiting execution or review.')]

@@ -161,7 +161,11 @@ const REGRESSION_GUARDS: RegressionGuard[] = [
     coverage: ['src/multitable/components/MetaBatchPush.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'batch push group headings, owner summaries and source cells resolve names with values-free missing-name fallbacks'],
     sourceChecks: [{
       file: 'src/multitable/components/MetaBatchPush.vue',
-      mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved', "valueText(group.ownerIds, 'person')"],
+      mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved', "valueText(group.ownerIds, 'person')", ':format-value="valueText"'],
+    }, {
+      file: 'src/multitable/components/MetaBatchPushRecords.vue',
+      mustContain: ['reviewCellText(record, field, props.formatValue)'],
+      mustNotContain: ['record.label', '{{ record.data'],
     }],
   },
   {
@@ -361,6 +365,16 @@ const SCAN_ROOTS = ['src/approvals', 'src/views/approval', 'src/shared/comments'
 // resolver consumers, including new siblings in src/multitable/components.
 const ADDITIONAL_SCAN_FILES = [
   {
+    file: 'src/multitable/utils/batch-record-label.ts',
+    reason: 'Batch row labels use the directory and the unknown-user fallback for person columns.',
+    marker: 'formatUserFieldValue(value, getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaLinkedWorkflowStart.vue',
+    reason: 'The linked workflow review uses the same row labels as the result editor.',
+    marker: 'batchRecordLabel',
+  },
+  {
     file: 'src/multitable/components/MetaWorkflowLinks.vue',
     reason: 'Fixed handlers in the sheet workflow settings use directory names or numbered placeholders.',
     marker: 'getResolvedUserName',
@@ -369,6 +383,11 @@ const ADDITIONAL_SCAN_FILES = [
     file: 'src/multitable/components/MetaBatchPush.vue',
     reason: 'Batch grouping, owner summaries and source cells use formatUserFieldValue with the approval user directory resolver.',
     marker: 'getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaBatchPushRecords.vue',
+    reason: 'The record details of a batch group show source cells only through the formatter MetaBatchPush passes in.',
+    marker: 'formatValue',
   },
   {
     file: 'src/multitable/components/MetaBatchWorkflowDryRun.vue',
@@ -514,16 +533,18 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/views/approval/SimpleWorkflowView.vue', 'if (!decoded || template.id !== id) {'],
   ]),
   ...group('OUT-OF-SCOPE', 'Only collection lengths are interpolated: selected source records, prepared/new batch groups, and rehearsal group record counts.', [
+    ['src/multitable/components/MetaLinkedWorkflowStart.vue', '本次共 ${recordIds.length} 行，确认后发起一个流程。'],
     ['src/multitable/components/MetaBatchPush.vue', 'Push selected records (${selectedIds.length})'],
     ['src/multitable/components/MetaBatchPush.vue', 'Retry prepared groups (${retryIds.length})'],
     ['src/multitable/components/MetaBatchPush.vue', 'Choose workflow and push (${newIds.length} groups)'],
     ['src/multitable/components/MetaBatchWorkflowDryRun.vue', 'Group ${group.position + 1} · ${group.recordIds.length} records'],
   ]),
+  ...group('OUT-OF-SCOPE', 'The linked workflow checks the template and plan IDs to reject stale responses. Neither comparison renders a value.', [
+    ['src/multitable/components/MetaLinkedWorkflowStart.vue', 'form.template.id !== templateId) throw changed()'],
+    ['src/multitable/components/MetaLinkedWorkflowStart.vue', 'result.id !== planId || result.sheetId !== props.sheetId) throw changed()'],
+  ]),
   ...group('OUT-OF-SCOPE', 'Batch group ID indexes a server-provided values-free failure message; the fallback is fixed retry guidance, never the group ID.', [
     ['src/multitable/components/MetaBatchPush.vue', "{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}"],
-  ]),
-  ...group('VALUES-FREE-FIXED', 'The structural field ID selects a source value; person values pass through formatUserFieldValue and the approval directory resolver. The same renderer handles owner summaries and group headings. Mounted coverage below checks unresolved and resolved members.', [
-    ['src/multitable/components/MetaBatchPush.vue', '{{ valueText(record.data[field.id], field.type) }}'],
   ]),
   ...group('OUT-OF-SCOPE', 'Schema field IDs inside test hooks are structural field identifiers, not member identities', [
     ['src/views/approval/ApprovalHandlerFields.vue', ':data-testid="`approval-handler-field-${state.field.id}`"'],
@@ -1260,7 +1281,7 @@ describe('generic workflow member identity displays', () => {
       fields: [{ id: 'owner', name: 'Owner', type: 'person' }],
       workflow: { templateId: 'identity-template', ownerFieldId: 'owner' },
       groups: [{ id: 'identity-group', position: 0, values: [[knownId, unknownId]], ownerIds: [knownId, unknownId],
-        records: [{ id: 'identity-row', label: 'Record', data: { owner: [knownId, unknownId] }, changed: false }],
+        records: [{ id: 'identity-row', label: knownId, data: { owner: [knownId, unknownId] }, changed: false }],
         instanceId: null, status: 'draft', errorCode: null, hasRequest: false }],
     }
     vi.spyOn(api, 'getBatchWorkflowSettings').mockResolvedValue({ groupFieldIds: ['owner'] })
@@ -1272,7 +1293,10 @@ describe('generic workflow member identity displays', () => {
     await flush()
     expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith(expect.arrayContaining([knownId, unknownId]))
     const group = document.querySelector('.batch-push-group')!
-    expect(group.textContent).toContain('Unknown user')
+    // The details render only once opened.
+    group.querySelector('summary')!.click()
+    await flush()
+    expect(group.querySelector('tbody')?.textContent).toContain('Unknown user')
     expectNoMemberIds()
     names[knownId] = 'Resolved colleague'
     await flush()
@@ -1280,6 +1304,11 @@ describe('generic workflow member identity displays', () => {
     expect(group.querySelector('p')?.textContent).toContain('Resolved colleague')
     expect(group.querySelector('tbody')?.textContent).toContain('Resolved colleague')
     expect(group.textContent).toContain('Unknown user')
+    expectNoMemberIds()
+    const vertical = [...group.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Vertical')!
+    vertical.click()
+    await flush()
+    expect(group.querySelector('thead')?.textContent).toContain('Resolved colleague')
     expectNoMemberIds()
   })
 
@@ -1301,6 +1330,12 @@ describe('generic workflow member identity displays', () => {
     await flush()
     expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith([knownId, unknownId])
     const save = document.querySelector<HTMLButtonElement>('[data-testid="workflow-links-save"]')!
+    // An unchanged list has nothing to save. Edit it, so that only the unresolved names hold the button.
+    const label = document.querySelector<HTMLInputElement>('[data-testid="workflow-post-name"]')!
+    label.value = 'Renamed office'
+    label.dispatchEvent(new Event('input'))
+    await flush()
+    expect(save.disabled).toBe(true)
     expect(document.body.textContent).toContain('Handler 1 (name unavailable)')
     expectNoMemberIds()
     names[knownId] = 'Resolved colleague'

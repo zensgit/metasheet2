@@ -156,6 +156,8 @@ import {
   type SyntheticPreviewRuntimeDependencies,
   type SyntheticPreviewScope,
 } from '../integration/automation-synthetic-preview'
+import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewResult, type StepsPreviewScope } from '../integration/automation-steps-preview'
+import { loadTransformRecord } from '../integration/transform-engine-loader'
 import { loadYidaLocalDraftCompiler } from '../integration/yida-automation-preview'
 import type { Queryable } from './automation-durable-dispatcher'
 // R-69 1b-ii — run_integration_job: the plugin-registered port (late-bound), the save gate and the shutdown signal.
@@ -171,6 +173,27 @@ import {
   validateRunIntegrationJobConfig,
   validateRunIntegrationJobTriggerCoupling,
 } from './automation-run-integration-job'
+// iPaaS S3-a1 — call_connection: the save gate, the acting-user check and the port they ask.
+import { getConnectionCallPort } from '../core/connection-call-port'
+import {
+  carriesBranchSteps,
+  ruleCarriesCallConnection,
+  topLevelSteps,
+  validateCallConnectionConditions,
+  validateCallConnectionTrigger,
+} from './automation-call-connection'
+import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
+import {
+  CREATOR_ORG_REFUSALS,
+  USER_UNAUTHORIZED as CALL_CONNECTION_USER_UNAUTHORIZED,
+  gateCallConnectionActor,
+  gateCallConnectionEnable,
+  gateCallConnectionSave,
+  unattendedRunRefusal,
+  type CallConnectionReadDeps,
+  type CallConnectionRefusalCode,
+  type StampedCallConnectionShape,
+} from './automation-call-connection-save'
 import { RUN_INTEGRATION_JOB_RULE_SHEET_SAVE_MESSAGES, checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
 // R-69 1c — Bridge 2: the integration.run_finished trigger (save gate, job-keyed dispatch, durable leg); its
 // trigger vocabulary is imported with the other automation-triggers names above.
@@ -186,6 +209,7 @@ import {
 import { produceAutomationEvent } from './automation-durable-activation'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import {
+  checkConnectionOwnerMembership,
   resolveIntegrationRunPrincipalOnTransaction,
   type IntegrationRunPrincipalResolution,
 } from '../integration/automation-run-authority'
@@ -204,6 +228,7 @@ const MAX_AUTOMATION_DEPTH = 3
  */
 export type AutomationRuleValidationCode =
   | 'VALIDATION_ERROR'
+  | 'AUTOMATION_RULE_CHANGED'
   | 'RECIPIENT_NOT_AUTHORIZED'
   | 'NO_RECIPIENTS'
   | 'ROSTER_UNAVAILABLE'
@@ -223,6 +248,8 @@ export type AutomationRuleValidationCode =
   // R-69 I6d (B1's run_finished sibling): an enabled integration.run_finished rule saved by a user without the
   // integration read authority, or whose authority could not be checked (a 400; see the constant below).
   | typeof INTEGRATION_RUN_FINISHED_EDITOR_UNAUTHORIZED_CODE
+  // iPaaS S3-a1: the call_connection save gate (automation-call-connection-save.ts).
+  | CallConnectionRefusalCode
 
 /**
  * 客户反馈 2026-09-24 #3 (裁定 PR #6074) — the rule-save refusal for "record.deleted + same-base
@@ -383,13 +410,19 @@ export class AutomationRuleValidationError extends Error {
 /**
  * R-69 I6d fix round 2 (F1) — AutomationService.updateRule. One attempt answers RULE_WRITE_LOST_RACE when the stored
  * row changed between its read and its write (the guarded UPDATE matched no row at the version that was validated;
- * nothing was written). updateRule validates again on the row as it now is, RULE_WRITE_MAX_ATTEMPTS attempts in all,
+ * nothing was written). Without an editor version, updateRule retries, RULE_WRITE_MAX_ATTEMPTS attempts in all,
  * then refuses with the existing 400 code VALIDATION_ERROR and this fixed, values-free message.
  */
 const RULE_WRITE_LOST_RACE = Symbol('automation-rule-write-lost-race')
 export const RULE_WRITE_MAX_ATTEMPTS = 3
 export const AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE =
   'the rule was changed by another save while this one was being checked; nothing was written — reload the rule and save again'
+
+function assertRuleVersion(updatedAt: string, expectedUpdatedAt?: string): void {
+  if (expectedUpdatedAt !== undefined && Date.parse(updatedAt) !== Date.parse(expectedUpdatedAt)) {
+    throw new AutomationRuleValidationError('The rule has changed since it was opened. Reload it and try again.', 'AUTOMATION_RULE_CHANGED')
+  }
+}
 
 export type AutomationTestRunMode = 'simulate' | 'real_fire'
 
@@ -1744,9 +1777,10 @@ export class AutomationService {
       // R-69 1b-ii: the plugin-registered IntegrationRunPort (late-bound: plugins activate after this
       // constructor), the shutdown signal and the continuation tracker (see integrationJobsInFlight).
       integrationRunPort: () => getIntegrationRunPort() ?? null,
+      connectionCallPort: getConnectionCallPort,
       shutdownSignal: this.shutdownController.signal,
       trackIntegrationJobTask: (task) => this.trackLifecycleTask(this.integrationJobsInFlight, task, (error) => {
-        logger.warn(`run_integration_job continuation failed: ${error instanceof Error ? error.name : 'error'}`)
+        logger.warn(`Automation read continuation failed: ${error instanceof Error ? error.name : 'error'}`)
       }),
       // FWB activation (§11 Q6): construct the REAL four-gate set from the CURRENT write
       // transaction. Pool/cached permission reads here would reopen a revoke-after-check race.
@@ -1977,6 +2011,15 @@ export class AutomationService {
       actionConfig = runIntegrationJobSave.actionConfig
       actions = runIntegrationJobSave.actions
     }
+    const callConnectionSave = await this.assertCallConnectionAtSave({
+      sheetId, actionType: input.actionType, actionConfig, actions, createdBy: input.createdBy ?? null,
+    })
+    if (callConnectionSave) {
+      this.assertCallConnectionNextState(input.triggerType, input.triggerConfig ?? null, input.conditions ?? null)
+      actionConfig = callConnectionSave.actionConfig
+      actions = callConnectionSave.actions
+      this.assertMayRunUnattended(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
+    }
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
       this.queryFn as StockPreparationOverviewQueryFn,
@@ -2111,6 +2154,7 @@ export class AutomationService {
     // IS the creator, and assertIntegrationRunFinishedRuleAtSave above already ran the same predicate on that same
     // principal in that same binding tenant (for every create, enabled or not); a second read could never be the one
     // that refuses. A refused create therefore carries the gate's own message.
+    // The same holds for call_connection: assertCallConnectionAtSave has just asked as the creator.
 
     const row = {
       id: ruleId,
@@ -2125,6 +2169,9 @@ export class AutomationService {
       conditions: input.conditions ? JSON.stringify(input.conditions) : null,
       actions: actions ? JSON.stringify(actions) : null,
       execution_mode: executionMode,
+      // The version answered below must be the stored one, or the first edit of the new rule would be refused.
+      created_at: now,
+      updated_at: now,
     }
 
     await this.db
@@ -2197,7 +2244,7 @@ export class AutomationService {
    *     forward — `GREATEST(app clock, stored version + 1 ms)` — so every write of this method is a new version
    *     whatever the clocks say (two saves stamped in one millisecond; a clock that stepped back);
    *   - on 0 rows has written nothing: the row was changed, moved or deleted since it was read — the save LOST A RACE.
-   * A lost race is not answered at once: the whole method runs again on the row as it now is — the same result as
+   * A lost race conflicts immediately when the caller supplied a version. Otherwise the method runs again — as
    * if this save had arrived after the other one, so a refusal is the validators' own (same codes, same messages)
    * and a rule that is gone answers null from the first read, as it always did. RULE_WRITE_MAX_ATTEMPTS losses in
    * a row end as a 400 VALIDATION_ERROR (AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE); nothing was written, and
@@ -2219,10 +2266,14 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    expectedUpdatedAt?: string,
   ): Promise<AutomationRule | null> {
     for (let attempt = 1; ; attempt += 1) {
-      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId)
+      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId, expectedUpdatedAt)
       if (outcome !== RULE_WRITE_LOST_RACE) return outcome
+      if (expectedUpdatedAt !== undefined) {
+        throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE, 'AUTOMATION_RULE_CHANGED')
+      }
       if (attempt >= RULE_WRITE_MAX_ATTEMPTS) throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE)
     }
   }
@@ -2233,6 +2284,7 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    expectedUpdatedAt?: string,
   ): Promise<AutomationRule | null | typeof RULE_WRITE_LOST_RACE> {
     if (input.triggerType !== undefined && !VALID_TRIGGER_TYPES.has(input.triggerType)) {
       throw new AutomationRuleValidationError(`Invalid trigger_type: ${input.triggerType}`)
@@ -2249,6 +2301,7 @@ export class AutomationService {
     let boundRule: AutomationRule | undefined
     const readStoredRule = async (): Promise<AutomationRule | null> => {
       const stored = await this.getRule(ruleId)
+      if (stored?.sheet_id === sheetId) assertRuleVersion(stored.updated_at, expectedUpdatedAt)
       if (stored && validatedVersion === undefined) {
         validatedVersion = stored.updated_at
         boundRule = stored
@@ -2274,10 +2327,10 @@ export class AutomationService {
     // rewritten together below, even if the caller only sent one of them.
     let legacyActionTypeRewrite: string | undefined
     let legacyActionConfigRewrite: Record<string, unknown> | undefined
-    // R-69 1b-ii: set when the save gate re-stamped a run_integration_job binding — the stamped column is then
+    // R-69 1b-ii: set when a save gate stamped a run_integration_job or call_connection config — the stamped column is then
     // written even if the caller did not send that column itself.
-    let runIntegrationJobConfigRewrite: Record<string, unknown> | undefined
-    let runIntegrationJobActionsRewrite: AutomationAction[] | null | undefined
+    let stampedConfigRewrite: Record<string, unknown> | undefined
+    let stampedActionsRewrite: AutomationAction[] | null | undefined
     // R-69 I6d: the binding tenant the run_finished save gate stamped on THIS attempt; null when the resulting rule's
     // trigger is not integration.run_finished (then the acting-user check before the write has nothing to judge).
     let runFinishedBindingTenantId: string | null = null
@@ -2302,6 +2355,11 @@ export class AutomationService {
       const nextActionType = legacyNormalizedUpdate.actionType
       const nextActionConfig = legacyNormalizedUpdate.actionConfig
       const nextActions = input.actions !== undefined ? input.actions : existing.actions ?? null
+      // The list is what runs, and the pair only mirrors its first step: a new pair alone would be dropped silently.
+      if (input.actionConfig !== undefined && input.actions === undefined && nextActions?.length
+        && ruleCarriesCallConnection({ actionType: nextActionType, actionConfig: nextActionConfig, actions: nextActions })) {
+        throw new AutomationRuleValidationError('a rule with call_connection is edited through its actions list; send actions together with actionConfig')
+      }
       const nextExecutionMode = input.executionMode !== undefined
         ? normalizeExecutionMode(input.executionMode)
         : existing.execution_mode ?? null
@@ -2355,12 +2413,20 @@ export class AutomationService {
         allActions: actionsForValidation,
         createdBy: existing.created_by ?? null,
       })
-      const persistedNextActionConfig = runIntegrationJobUpdate ? runIntegrationJobUpdate.actionConfig : normalizedNextActionConfig
-      const persistedNextActions = runIntegrationJobUpdate ? runIntegrationJobUpdate.actions : normalizedNextActions
+      // A job must be its rule's only action, so at most one of the two gates stamps anything.
+      const stampedUpdate = runIntegrationJobUpdate ?? await this.assertCallConnectionAtSave({
+        sheetId: existing.sheet_id,
+        actionType: nextActionType,
+        actionConfig: normalizedNextActionConfig,
+        actions: normalizedNextActions,
+        createdBy: existing.created_by ?? null,
+      })
+      const persistedNextActionConfig = stampedUpdate ? stampedUpdate.actionConfig : normalizedNextActionConfig
+      const persistedNextActions = stampedUpdate ? stampedUpdate.actions : normalizedNextActions
       // The NEXT stored action shape, for the conditions check before the write (`existing` is this attempt's first read).
       nextActionShapeForConditions = { actionType: nextActionType, actionConfig: persistedNextActionConfig, actions: persistedNextActions, allActions: actionsForValidation }
-      if (runIntegrationJobUpdate?.stampedTopLevel) runIntegrationJobConfigRewrite = persistedNextActionConfig
-      if (runIntegrationJobUpdate?.stampedActions) runIntegrationJobActionsRewrite = persistedNextActions
+      if (stampedUpdate?.stampedTopLevel) stampedConfigRewrite = persistedNextActionConfig
+      if (stampedUpdate?.stampedActions) stampedActionsRewrite = persistedNextActions
       // S3 fix round 2 (F2): the same overview refusal as createRule, on every action-shaped edit.
       const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
         this.queryFn as StockPreparationOverviewQueryFn,
@@ -2402,8 +2468,8 @@ export class AutomationService {
       updates.action_config = JSON.stringify(legacyActionConfigRewrite ?? {})
     }
     // R-69 1b-ii: a re-stamped binding is persisted whichever columns the caller sent.
-    if (runIntegrationJobConfigRewrite !== undefined) updates.action_config = JSON.stringify(runIntegrationJobConfigRewrite)
-    if (runIntegrationJobActionsRewrite !== undefined) updates.actions = runIntegrationJobActionsRewrite ? JSON.stringify(runIntegrationJobActionsRewrite) : null
+    if (stampedConfigRewrite !== undefined) updates.action_config = JSON.stringify(stampedConfigRewrite)
+    if (stampedActionsRewrite !== undefined) updates.actions = stampedActionsRewrite ? JSON.stringify(stampedActionsRewrite) : null
     if (input.enabled !== undefined) updates.enabled = input.enabled
     if (input.conditions !== undefined) updates.conditions = input.conditions ? JSON.stringify(input.conditions) : null
     if (input.actions !== undefined) updates.actions = normalizedActionsForUpdate ? JSON.stringify(normalizedActionsForUpdate) : null
@@ -2722,6 +2788,13 @@ export class AutomationService {
         const conditionsError = validateRunIntegrationJobConditions(nextConditions)
         if (conditionsError) throw new AutomationRuleValidationError(conditionsError)
       }
+      if (ruleCarriesCallConnection(nextShape)) {
+        this.assertCallConnectionNextState(
+          input.triggerType ?? boundRule.trigger_type,
+          (updates.trigger_config !== undefined ? JSON.parse(updates.trigger_config as string) : boundRule.trigger_config) as Record<string, unknown> | null,
+          input.conditions !== undefined ? input.conditions : boundRule.conditions ?? null,
+        )
+      }
     }
 
     if (Object.keys(updates).length === 0) return this.getRule(ruleId)
@@ -2762,6 +2835,18 @@ export class AutomationService {
       enabledAfterWrite: input.enabled !== undefined ? input.enabled : boundRule.enabled !== false,
       bindingTenantId: runFinishedBindingTenantId,
     })
+    // iPaaS S3-a1: likewise for call_connection — whatever this PATCH touches, an ENABLED rule is left behind only by
+    // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
+    // it was just described with the CREATOR's access, and the answer goes back to this user.
+    const enabledAfterWrite = input.enabled ?? (boundRule.enabled !== false)
+    if (nextActionShapeForConditions || enabledAfterWrite) {
+      const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'), boundRule.created_by)
+        ?? (input.enabled === true && !nextActionShapeForConditions
+          ? await gateCallConnectionEnable({ sheetId: boundRule.sheet_id, shape: resultingShape }, this.queryFn)
+          : null)
+      if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
+      this.assertMayRunUnattended(enabledAfterWrite, resultingShape)
+    }
 
     // F1: the row version moves strictly forward with every write, in the statement that writes it (see updateRule).
     const stampedAt = new Date().toISOString()
@@ -3449,16 +3534,21 @@ export class AutomationService {
 
   /**
    * ADR §6.1 ③ / §6.5: the binding tenant is the creator's SINGLE active `user_orgs` row — never a request field.
-   * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules).
+   * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules); only
+   * call_connection passes codes of its own.
    */
-  private async resolveRunIntegrationJobBinding(createdBy: string | null, label = 'run_integration_job'): Promise<{ principalId: string; tenantId: string }> {
+  private async resolveRunIntegrationJobBinding(
+    createdBy: string | null,
+    label = 'run_integration_job',
+    refusals?: typeof CREATOR_ORG_REFUSALS,
+  ): Promise<{ principalId: string; tenantId: string }> {
     const principalId = typeof createdBy === 'string' ? createdBy.trim() : ''
-    if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`)
+    if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`, refusals?.notOne.code)
     let rows: unknown[]
     try {
       rows = (await this.queryFn('SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true ORDER BY org_id', [principalId])).rows
     } catch {
-      throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`)
+      throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`, refusals?.unreadable.code)
     }
     const tenantIds = [...new Set(rows
       .map((row) => (row as { org_id?: unknown }).org_id)
@@ -3466,7 +3556,7 @@ export class AutomationService {
     if (tenantIds.length !== 1) {
       throw new AutomationRuleValidationError(tenantIds.length === 0
         ? `${label} rules need a creator bound to exactly one active tenant (none found): a tenantless principal cannot bind the job`
-        : `${label} rules need a creator bound to exactly one active tenant (several found)`)
+        : `${label} rules need a creator bound to exactly one active tenant (several found)`, refusals?.notOne.code)
     }
     return { principalId, tenantId: tenantIds[0] }
   }
@@ -3551,7 +3641,7 @@ export class AutomationService {
    * it commits (the same accepted revoke-after-commit window). Any throw is authority_unavailable (fail closed); the
    * log line is values-free (the error's class / code only — never its message, never the ids).
    */
-  private async readRunIntegrationJobEditorAuthority(binding: { principalId: string; tenantId: string }, purpose: 'save' | 'retry' = 'save'): Promise<IntegrationRunPrincipalResolution> {
+  private async readRunIntegrationJobEditorAuthority(binding: { principalId: string; tenantId: string }, purpose: 'save' | 'retry' = 'save', label = 'run_integration_job'): Promise<IntegrationRunPrincipalResolution> {
     try {
       if (this.runIntegrationJobEditorAuthorityResolver) return await this.runIntegrationJobEditorAuthorityResolver(binding)
       return await poolManager.get().transaction(async ({ query }) => {
@@ -3565,10 +3655,71 @@ export class AutomationService {
       })
     } catch (error) {
       logger.warn(purpose === 'retry'
-        ? 'run_integration_job retry: the retrying user\'s live authority could not be read; nothing was re-run'
-        : 'run_integration_job save: the acting user\'s live authority could not be read; the rule was not saved', describeLookupError(error))
+        ? `${label} retry: the retrying user's live authority could not be read; nothing was re-run`
+        : `${label} save: the user's live authority could not be read; the rule was not saved`, describeLookupError(error))
       return { ok: false, reason: 'authority_unavailable' }
     }
+  }
+
+  // ── iPaaS S3-a1: call_connection ───────────────────────────────────────────────────────────────────────
+
+  private callConnectionReadDeps(purpose: 'save' | 'retry'): CallConnectionReadDeps {
+    return {
+      port: getConnectionCallPort,
+      readAuthority: (principal) => this.readRunIntegrationJobEditorAuthority(principal, purpose, 'call_connection'),
+      checkOwner: (binding) => checkConnectionOwnerMembership((work) => poolManager.get().transaction(work), binding),
+    }
+  }
+
+  /**
+   * iPaaS S4-d: read and transform once, by hand, and return the last step's rows
+   * (integration/automation-steps-preview.ts). `readRow` reads with the caller's own rights.
+   */
+  async previewSteps(
+    scope: StepsPreviewScope,
+    body: unknown,
+    options: { readRow: StepsPreviewDeps['readRow']; clientSignal?: AbortSignal },
+  ): Promise<StepsPreviewResult> {
+    const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
+    const run = runStepsPreview(scope, body, {
+      ...options,
+      ...this.callConnectionReadDeps('save'),
+      query: this.queryFn,
+      transaction,
+      loadTransformRecord,
+      recordSummary: (trx, entry) => this.logService.recordStepsPreviewSummary((sqlText, params) => trx.query(sqlText, params), entry),
+      track: (task) => this.trackLifecycleTask(this.integrationJobsInFlight, task.then(() => {}), () => {}),
+      shutdownSignal: this.shutdownController.signal,
+    })
+    // Shutdown aborts it and waits for its summary row.
+    this.trackLifecycleTask(this.producerInFlight, run.then(() => {}), () => {})
+    return run
+  }
+
+  /** The rule's action columns with every server-owned key stamped; null when no call_connection is involved. */
+  private async assertCallConnectionAtSave(
+    input: { sheetId: string; actionConfig: Record<string, unknown>; actions: AutomationAction[] | null; actionType: string; createdBy: string | null },
+  ): Promise<StampedCallConnectionShape | null> {
+    const result = await gateCallConnectionSave(input, {
+      ...this.callConnectionReadDeps('save'),
+      query: this.queryFn,
+      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection', CREATOR_ORG_REFUSALS),
+    })
+    if (result === null) return null
+    if ('refusal' in result) throw new AutomationRuleValidationError(result.refusal.message, result.refusal.code)
+    return result
+  }
+
+  /** An enabled rule runs on its schedule: refused for one that needs a picked row, and for any connection read while scheduled reads are off. */
+  private assertMayRunUnattended(enabledAfterWrite: boolean, shape: Parameters<typeof unattendedRunRefusal>[0]): void {
+    const refusal = enabledAfterWrite ? unattendedRunRefusal(shape) : null
+    if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
+  }
+
+  /** The trigger and the conditions as they will be STORED beside a call_connection. */
+  private assertCallConnectionNextState(triggerType: string, triggerConfig: Record<string, unknown> | null, conditions: unknown): void {
+    const error = validateCallConnectionTrigger(triggerType, triggerConfig) ?? validateCallConnectionConditions(conditions)
+    if (error) throw new AutomationRuleValidationError(error)
   }
 
   // ── R-69 1c: integration.run_finished (Bridge 2) ────────────────────────────────────────────────────────
@@ -4775,6 +4926,32 @@ export class AutomationService {
     }
     if (jobRetryVerdict === 'unavailable') {
       return { status: 409, code: 'RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED', message: RUN_INTEGRATION_JOB_RETRY_AUTHORITY_UNAVAILABLE_MESSAGE }
+    }
+    const callConnectionShape = {
+      actionType: rule.action_type,
+      actionConfig: (rule.action_config ?? null) as Record<string, unknown> | null,
+      actions: rule.actions ?? null,
+    }
+    const branchSteps = carriesBranchSteps(callConnectionShape)
+    const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, callConnectionShape, this.callConnectionReadDeps('retry'), rule.created_by)
+      ?? (branchSteps ? await gateCallConnectionEnable({ sheetId: rule.sheet_id, shape: callConnectionShape }, this.queryFn) : null)
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
+      return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
+    }
+    // The second is what a save tells the creator; a retry says the same to everyone.
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED' || callConnectionRefusal?.code === 'CALL_CONNECTION_OPERATION_UNAVAILABLE') {
+      return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: CALL_CONNECTION_USER_UNAUTHORIZED.message }
+    }
+    // A step option that is switched off, or a sheet that no longer qualifies: the message says which.
+    if (callConnectionRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: callConnectionRefusal.message }
+    }
+    const unattendedRefusal = unattendedRunRefusal(callConnectionShape)
+    if (unattendedRefusal?.code === 'CALL_CONNECTION_SCHEDULE_DISABLED') {
+      return { status: 409, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: unattendedRefusal.message }
+    }
+    if (branchSteps && unattendedRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: unattendedRefusal.message }
     }
     const firstRetryAttempt = await claimFirstAutomationRetryAttempt(this.queryFn, rootExecutionId)
     const isGenuinelyFirstRetry = firstRetryAttempt && original.rerunOfExecutionId == null
@@ -6669,10 +6846,15 @@ export async function preflightAutomationConditionFields(
     [sheetId],
   )
   const fields = serializeAutomationConditionFieldRows(fieldRes.rows)
+  // Only the branches of a rule that reads something may name a step; the save gate checks that the step exists.
+  const shape = { actionType: actionsInput?.actionType ?? '', actionConfig: actionsInput?.actionConfig, actions: actionsInput?.actions }
+  const stepFields = branchGroups.length > 0 && ruleCarriesCallConnection(shape)
+    ? topLevelSteps(shape).flatMap(stepConditionIds).flatMap((id) => stepConditionField(id) ?? [])
+    : []
   try {
     validateConditionGroupAgainstFields(conditions, fields)
     for (const ref of branchGroups) {
-      validateConditionGroupAgainstFields(ref.group, fields, ref.path)
+      validateConditionGroupAgainstFields(ref.group, [...fields, ...stepFields], ref.path)
     }
   } catch (error) {
     if (error instanceof ConditionGroupValidationError) {
@@ -6783,6 +6965,7 @@ export async function preflightAutomationRuleUpdate(
   ruleId: string,
   input: UpdateRuleInput,
   service: Pick<AutomationService, 'getRule'>,
+  expectedUpdatedAt?: string,
 ): Promise<AutomationRuleUpdatePreflight | null> {
   const touchesAction =
     input.actionType !== undefined ||
@@ -6792,6 +6975,7 @@ export async function preflightAutomationRuleUpdate(
 
   const existing = await service.getRule(ruleId)
   if (!existing || existing.sheet_id !== sheetId) return null
+  assertRuleVersion(existing.updated_at, expectedUpdatedAt)
 
   const nextActionType = input.actionType ?? existing.action_type
   const nextActionConfig = input.actionConfig ?? existing.action_config

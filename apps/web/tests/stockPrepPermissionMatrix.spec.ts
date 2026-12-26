@@ -102,7 +102,6 @@ import {
   canOpenStockPrepInstallView,
   canOpenStockPrepOpsPanel,
   canOpenStockPrepMembersPage,
-  canOpenStockPrepProjectQuery,
   canOpenStockPrepRailItem,
   canOpenStockPrepRefreshQueue,
   canOpenStockPrepYidaEntries,
@@ -291,12 +290,12 @@ describe('O2 / R-11 — /stock-prep permission matrix (front end)', () => {
 const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-operator-project-board',
   // 一个项目一张备料表 (S2, R-36). The three project-sheet controls live on 项目备料页 (the sheet-state
-  // line), on the pull panel (the 「新建备料表并拉取」 confirmation) and on 今天要处理 (the
+  // line), on the pull panel (the pull button) and on 今天要处理 (the
   // 「每个项目一张备料表」 line) — never on this view — and each renders only once the server has
   // answered with the default-OFF switch on. Their alignment, both directions, per actor, is asserted
   // on those surfaces in apps/web/tests/StockPreparationProjectTarget.spec.ts (PT-ALIGN).
   'stock-prep-project-target-status',
-  'stock-prep-project-target-create',
+  'stock-prep-project-sync-run',
   // Both shared recreation controls appear on the pull panel after a deleted-number response.
   'stock-prep-shared-recreation-status',
   'stock-prep-shared-recreate',
@@ -318,9 +317,23 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // apps/web/tests/StockPreparationProjectTargetManualRows.spec.ts (MR-ALIGN).
   'stock-prep-project-manual-rows-status',
   'stock-prep-project-manual-rows-set',
-  // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root, its 「保存默认值」 and the per-sheet edit live on
-  // 数据来源与体检 (StockPreparationPullBatchSettingsPanel.vue), ADMIN tier, rendered only once the server's settings read
-  // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted there in
+  // Order settings are shown for an open change plan. The read grants the status panel,
+  // the server-returned may.set grants the save button for an active order.
+  'stock-prep-project-material-change-rules-status',
+  'stock-prep-project-material-change-rules-set',
+  // The list of sheets and their plans lives on 物料变更规则 (StockPreparationMaterialRulesView.vue), PULL tier. Who
+  // sees it, and that a reader without the pull tier never requests it, is asserted in StockPreparationWorkspace.spec.ts.
+  'stock-prep-material-change-rules-usage',
+  // The shared plan library lives on 物料变更规则, not on the queue view. Its list, PULL tier.
+  'stock-prep-material-rule-plans',
+  // Creating, editing, retiring and restoring a shared plan, ADMIN tier, in that library.
+  'stock-prep-material-rule-plan-save',
+  // Copying a shared plan into chosen sheets, ADMIN tier, opened from that library.
+  'stock-prep-material-rule-plan-apply',
+  // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root and its 「保存默认值」 live on 数据来源与体检
+  // (StockPreparationPullBatchSettingsPanel.vue); the per-sheet edit lives in StockPreparationPullBatchSheetSettings.vue,
+  // shown by that panel and by a table's own 「表设置 → 批次标识」. ADMIN tier, rendered only once the server's settings read
+  // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted in
   // apps/web/tests/StockPreparationPullBatchSettingsPanel.spec.ts (PBS-ALIGN).
   'stock-prep-pull-batch-settings-status',
   'stock-prep-pull-batch-settings-set',
@@ -344,29 +357,44 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-members-custom-role-save',
   'stock-prep-members-custom-role-add-tables',
   // 备料分批拉取第一期 step 4 PR-7 (R-62): the six refresh controls (PR-4's rows, `control: null` until now) live
-  // on 「拉取待确认」 — StockPreparationRefreshQueueView.vue, its own PULL-tier rail item — never on this view.
+  // on 「物料变更确认」 — StockPreparationRefreshQueueView.vue, its own PULL-tier rail item — never on this view.
   // Their alignment, both directions, per actor, through the real shell, is asserted where they live:
   // apps/web/tests/StockPreparationRefreshQueue.spec.ts (RQ-ALIGN).
   'stock-prep-refresh-holds',
+  'stock-prep-home-deferred-summary',
   'stock-prep-refresh-evidence',
   'stock-prep-refresh-keep',
   'stock-prep-refresh-confirm',
   'stock-prep-refresh-continuation',
   'stock-prep-refresh-end',
   // 备料分批拉取第一期 step 5 PR-9 (R-77 ⑩): the change-plan read, the change-plan confirm and the review complete live
-  // on the 「变更计划」 / 「变更复核」 sections of 「拉取待确认」 (StockPreparationRefreshChangePlan.vue) — never on this
+  // on the 「变更计划」 / 「变更复核」 sections of 「物料变更确认」 (StockPreparationRefreshChangePlan.vue) — never on this
   // view. Their alignment, both directions, per actor, through the real shell, is asserted where they live:
   // apps/web/tests/StockPreparationRefreshChangePlan.spec.ts (CP-ALIGN).
   'stock-prep-refresh-change-plan',
   'stock-prep-refresh-change-plan-confirm',
   'stock-prep-refresh-change-review-complete',
+  // These conditional controls live on the change plan and batch history, respectively.
+  // The actor check below covers their grants separately from this confirmation queue.
+  'stock-prep-selected-dispatch-submit',
+  'stock-prep-selected-reduction-preflight',
+  'stock-prep-selected-reduction-apply',
+  'stock-prep-reduction-history-load',
+  'stock-prep-reduction-recover-mine',
+  'stock-prep-reduction-recover',
+  'stock-prep-project-batches-open',
+  'stock-prep-batch-changes-load',
+  'stock-prep-dispatch-history-load',
+  'stock-prep-received-lines-load',
   // 备料分批拉取第一期 step 6a-3 (S6-3, R-91): the executions read, the verify-and-close and the admin's runbook close live on
-  // the recovery card of 「拉取待确认」 (StockPreparationRefreshRecoveryCard.vue), rendered only while the project is
+  // the recovery card of 「物料变更确认」 (StockPreparationRefreshRecoveryCard.vue), rendered only while the project is
   // 失败待恢复 — never on this view. Their alignment, both directions, per actor, through the real shell, is asserted where
   // they live: apps/web/tests/StockPreparationRefreshRecovery.spec.ts (RC-ALIGN).
   'stock-prep-refresh-executions',
   'stock-prep-refresh-recover',
   'stock-prep-refresh-close-unverified',
+  // The audited value read opens from execution history on 物料变更确认.
+  'stock-prep-execution-confirmation-open',
 ])
 
   /** The control testids actually present in the DOM, restricted to the manifest's control set. */
@@ -439,6 +467,67 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // and the control testid the view must render.
     expect(STOCK_PREP_WORKBENCH_CAPABILITIES.map((capability) => ({ ...capability })))
       .toEqual(backendAccess.STOCK_PREP_WORKBENCH_CAPABILITIES.map((capability: Record<string, unknown>) => ({ ...capability })))
+  })
+
+  it('F-01: only pullers and admins can request a current-sheet deferred count from home', () => {
+    const control = 'stock-prep-home-deferred-summary'
+    expect(STOCK_PREP_WORKBENCH_CAPABILITIES.filter(entry => entry.control === control)).toEqual([{
+      capability: 'refresh.deferredSummary', code: STOCK_PREP_PULL, method: 'GET',
+      path: '/api/integration/stock-preparation/projects/:projectNo/refresh/deferred-summary', control,
+    }])
+    for (const actor of ACTORS) {
+      asActor(actor)
+      expect(visibleStockPrepControls(principal()).includes(control), actor.name)
+        .toBe(backendAccess.satisfiesStockPrepAccess(flattened(), STOCK_PREP_PULL))
+    }
+  })
+
+  it.each([
+    ['stock-prep-selected-reduction-preflight', 'refresh.changePlanPreflightReduction', 'POST',
+      '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/preflight-reduction'],
+    ['stock-prep-reduction-history-load', 'refresh.reductionHistory', 'GET',
+      '/api/integration/stock-preparation/projects/:projectNo/refresh/reductions'],
+    ['stock-prep-reduction-recover-mine', 'refresh.changePlanRecoverMyReductions', 'POST',
+      '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-my-reductions'],
+    ['stock-prep-reduction-recover', 'refresh.changePlanRecoverReduction', 'POST',
+      '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-reduction'],
+    ['stock-prep-selected-reduction-apply', 'refresh.changePlanApplyReduction', 'POST',
+      '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/apply-reduction'],
+    ['stock-prep-selected-dispatch-submit', 'refresh.changePlanDispatchSelected', 'POST',
+      '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/dispatch-selected'],
+    ['stock-prep-project-batches-open', 'refresh.projectSnapshotBatches', 'GET',
+      '/api/integration/stock-preparation/projects/:projectNo/snapshot-batches'],
+    ['stock-prep-batch-changes-load', 'refresh.snapshotChanges', 'GET',
+      '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/changes'],
+    ['stock-prep-dispatch-history-load', 'refresh.snapshotDispatchHistory', 'GET',
+      '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/dispatch-history'],
+    ['stock-prep-received-lines-load', 'refresh.snapshotReceivedLines', 'GET',
+      '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/received-lines'],
+  ])('F-01: %s follows the server pull gate for each actor', (control, capability, method, path) => {
+    expect(STOCK_PREP_WORKBENCH_CAPABILITIES.filter(entry => entry.control === control)).toEqual([
+      { capability, code: STOCK_PREP_PULL, method, path, control },
+    ])
+    for (const actor of ACTORS) {
+      asActor(actor)
+      expect(visibleStockPrepControls(principal()).includes(control), actor.name)
+        .toBe(backendAccess.satisfiesStockPrepAccess(flattened(), STOCK_PREP_PULL))
+    }
+  })
+
+  it('F-01: execution history opens confirmed values only for pullers and admins', () => {
+    const control = 'stock-prep-execution-confirmation-open'
+    expect(STOCK_PREP_WORKBENCH_CAPABILITIES.filter((entry) => entry.control === control)).toEqual([{
+      capability: 'refresh.executionConfirmation',
+      code: STOCK_PREP_PULL,
+      method: 'GET',
+      path: '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/confirmed-changes',
+      control,
+    }])
+    for (const actor of ACTORS) {
+      asActor(actor)
+      expect(visibleStockPrepControls(principal()).includes(control), actor.name)
+        .toBe(backendAccess.satisfiesStockPrepAccess(flattened(), STOCK_PREP_PULL))
+    }
   })
 
   it('F-01: the mirrored capability resolver agrees with the server for every actor', () => {
@@ -677,9 +766,10 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     expect(workspace).toContain('canUseLegacyMvpTabs')
     expect(workspace).toContain("effectiveKey === 'confirmation-queue'")
     expect(workspace).not.toContain("v-if=\"activeKey === 'dashboard'\"")
-    // Exactly the four remaining legacy MVP tabs are marked; the confirmation queue is not. 7 -> 4:
+    // Exactly the two remaining legacy MVP tabs are marked; the confirmation queue is not. 7 -> 4:
     // 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 were retired on 2026-10-27 (owner: 「不用就去掉」).
-    expect(workspace.split('legacyMvp: true').length - 1).toBe(4)
+    // 4 -> 2: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
+    expect(workspace.split('legacyMvp: true').length - 1).toBe(2)
   })
   // ---------------------------------------------------------------------------
   // F-09 the RAIL manifest and the D2 landing — the second thing the mirror pins
@@ -719,19 +809,26 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // adding a rail item without a view — or a view without a rail item — has to be deliberate.
     // 14 -> 15 是 P2-1 的 项目查询(设计稿 §6.3 第一行),【工作】里排在 项目备料 之后。
     // 15 -> 16 是 S5b(R-39)的 成员与权限,【部署与接入】的最后一项;它另外受服务端开关约束(见 SMW-SHELL)。
-    // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 拉取待确认,【工作】的最后一项,PULL 档(`pull` 闸)。
+    // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 物料变更确认,【工作】的最后一项,PULL 档(`pull` 闸)。
     // 17 -> 14:旧 仪表盘 / 异常队列 / 备料行 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    expect(keys.length).toBe(14)
+    // 15 -> 13:「物料映射确认」「单位换算确认」下线(2026-12-24),深度工具 4 -> 2。
+    // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
+    // 13 -> 12:项目查询 并入 项目列表(2026-12-25),【工作】少一项;旧链接由壳转到 项目列表。
+    expect(keys.length).toBe(12)
+    expect(keys).not.toContain('project-query')
+    expect(STOCK_PREP_RAIL_GROUPS.find(group => group.group === 'deploy')?.items)
+      .toContainEqual({ key: 'material-rules', gate: 'pull' })
     expect(new Set(keys).size).toBe(keys.length)
     for (const key of keys) {
       expect(workspace, `${key} must be a view key in the shell`).toContain(`key: '${key}',`)
     }
     // Every remaining legacy MVP key is still in the manifest, folded rather than removed.
-    for (const key of ['project-workspace', 'bom-snapshot-diff', 'material-mapping', 'unit-conversion']) {
+    for (const key of ['project-workspace', 'bom-snapshot-diff']) {
       expect(keys, `${key} must still be reachable`).toContain(key)
     }
-    // ...and the three the owner retired on 2026-10-27 (「不用就去掉」) are gone from both the rail and the shell.
-    for (const key of ['dashboard', 'prep-line', 'exception-queue']) {
+    // ...and the three the owner retired on 2026-10-27 (「不用就去掉」), and the two retired on 2026-12-24, are gone
+    // from both the rail and the shell.
+    for (const key of ['dashboard', 'prep-line', 'exception-queue', 'material-mapping', 'unit-conversion']) {
       expect(keys, `${key} was retired`).not.toContain(key)
       expect(workspace, `${key} must not be a view key in the shell`).not.toContain(`key: '${key}',`)
     }
@@ -767,11 +864,6 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
       // rather than the browser agreeing with itself.
       expect(canOpenStockPrepHome(principal()), `${actor.name} home`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'operator-board'))
-      // 项目查询 (P2-1) rides the SAME operator tier, through its own named predicate: the shell asks
-      // this one, the manifest names `operator-board`, and this line is what stops the two from ever
-      // meaning different things.
-      expect(canOpenStockPrepProjectQuery(principal()), `${actor.name} project-query`)
-        .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'operator-board'))
       expect(canOpenStockPrepInstallView(principal()), `${actor.name} install view`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'workbench-admin'))
       expect(canOpenStockPrepGettingStarted(principal()), `${actor.name} getting-started`)
@@ -785,7 +877,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'route'))
       expect(canUseLegacyMvpTabs(principal()), `${actor.name} 深度工具`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'platform-admin'))
-      // PR-7 (R-62 ①): 拉取待确认 rides the PULL tier exactly — the server's `pull` gate, which is the six refresh
+      // PR-7 (R-62 ①): 物料变更确认 rides the PULL tier exactly — the server's `pull` gate, which is the six refresh
       // routes' own `requireAccess(req, STOCK_PREP_PULL)`. An `integration:write` holder is NOT admitted (the
       // server never grants a stock-prep code to it), and that actor is a row of ACTORS.
       expect(canOpenStockPrepRefreshQueue(principal()), `${actor.name} refresh-queue`)
@@ -836,7 +928,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     }
   })
 
-  it('F-09: 确认队列 —— the manifest gate and the shell fallback for a BARE operate grant, stated', () => {
+  it('F-09: 数据冲突确认 —— the manifest gate and the shell fallback for a BARE operate grant, stated', () => {
     // THE ONE PLACE THE MANIFEST AND THE SHELL DO NOT SAY THE SAME THING, written down with its
     // expected values rather than left to be rediscovered.
     //
@@ -965,9 +1057,17 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     }
   })
 
-  it('F-11: the board gates both 宜搭 entries on that predicate, keeps main\'s placeholder, and CREATE waits for the server switch (source pin)', () => {
+  it('F-11: the project page and the first-time setup are gated on that predicate, everyone else is told whom to ask, and CREATE waits for the server switch (source pin)', () => {
     const board = readFileSync(
       resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'),
+      'utf8',
+    )
+    const project = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationYidaProjectSettings.vue'),
+      'utf8',
+    )
+    const setup = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationYidaSetupEntry.vue'),
       'utf8',
     )
     const preview = readFileSync(
@@ -975,12 +1075,20 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
       'utf8',
     )
     expect(board).toContain('canOpenStockPrepYidaEntries(auth.getAccessSnapshot())')
-    expect(board).toContain('<template v-if="yidaEntriesVisible">')
-    expect(board).toContain('<StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />')
-    expect(board).toContain("{{ bi('推送宜搭(暂未接入)', 'Push to Yida (not connected yet)') }}")
+    expect(board).toContain(':allowed="yidaEntriesVisible"')
+    expect(project).toContain('<template v-if="allowed">')
+    expect(project).toContain('<div v-if="allowed && open"')
+    expect(board).not.toContain('StockPreparationYidaPreviewPanel')
+    expect(setup).toContain('const allowed = ref(canOpenStockPrepYidaEntries(auth.getAccessSnapshot()))')
+    expect(setup).toContain('<section v-if="allowed"')
+    expect(setup).toContain('<template v-if="open">')
+    expect(setup).not.toContain('hasPermission')
+    expect(project).toContain('宜搭推送目标由平台管理员配置，请联系平台管理员。')
     expect(board).not.toContain('hasPermission')
     // The board label promises no single-row send; only the preview's server-switch-gated entry does.
     expect(board).not.toContain('单行确认')
+    expect(project).not.toContain('hasPermission')
+    expect(project).not.toContain('单行确认')
     // 四步配置 (T-13): the entry shows only on an owner-authorized status reply that reports the send switch ON.
     expect(preview).toContain(`v-if="state?.status === 'initialized' && (state.sendEnabled || ownerSendOpen)"`)
     expect(preview).toContain('v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open"')

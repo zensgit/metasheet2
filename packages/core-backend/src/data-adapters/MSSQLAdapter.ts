@@ -30,6 +30,7 @@ import type {
 import { BaseDataAdapter, getStringConfig, getNumberConfig } from './BaseAdapter'
 import { assertSqlWriteAllowed } from './sql-write-arm-binding'
 import { startSchemaDetailBudget } from './schema-detail-budget'
+import { mssqlRowsAsShown } from './shown-cells'
 
 // Minimal structural typing for the optional `mssql` driver (avoid `any` and a
 // hard build-time dependency on @types/mssql).
@@ -415,7 +416,8 @@ export class MSSQLAdapter extends BaseDataAdapter {
       sql += ` ORDER BY ${orderBy}`
     }
 
-    return this.query<T>(sql, params)
+    const result = await this.query<T>(sql, params)
+    return options.cellsAsShown ? { ...result, data: mssqlRowsAsShown(result.data) } : result
   }
 
   async insert<T = Record<string, DbValue>>(
@@ -504,19 +506,21 @@ export class MSSQLAdapter extends BaseDataAdapter {
       this.query<{ table_name: string; table_schema: string }>(tablesQuery, [schema]),
       this.query<{ view_name: string; view_schema: string; view_definition: string }>(viewsQuery, [schema])
     ])
+    const tableRows = this.listed(tablesResult)
+    const viewRows = this.listed(viewsResult)
 
     const tables: TableInfo[] = []
     if (includeColumns) {
-      for (const row of tablesResult.data) {
-        budget?.assertWithinBudget(tables.length, tablesResult.data.length)
+      for (const row of tableRows) {
+        budget?.assertWithinBudget(tables.length, tableRows.length)
         tables.push(await this.getTableInfo(row.table_name, row.table_schema))
       }
     } else {
-      for (const row of tablesResult.data) {
+      for (const row of tableRows) {
         tables.push({ name: row.table_name, schema: row.table_schema, columns: [], columnsLoaded: false })
       }
     }
-    const views = viewsResult.data.map(row => ({
+    const views = viewRows.map(row => ({
       name: row.view_name,
       schema: row.view_schema,
       definition: row.view_definition,
@@ -597,7 +601,7 @@ export class MSSQLAdapter extends BaseDataAdapter {
       `       NUMERIC_PRECISION AS numeric_precision, NUMERIC_SCALE AS numeric_scale ` +
       `FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = $1 AND TABLE_SCHEMA = $2 ORDER BY ORDINAL_POSITION`
     const result = await this.query<MssqlColumnRow>(query, [table, schema])
-    return result.data.map(row => ({
+    return this.listed(result).map(row => ({
       name: row.column_name,
       type: this.formatColumnType(row),
       nullable: row.is_nullable === 'YES',

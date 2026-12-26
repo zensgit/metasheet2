@@ -1014,6 +1014,16 @@ test('PM2 startup helper initializes SYSTEM profile env before invoking PM2', ()
   assert.match(script, /Initialize-WindowsSystemProfileEnv/)
 })
 
+test('an upgrade compares the two sign-in settings and names the next step when they differ', () => {
+  const script = readScript('scripts/ops/attendance-onprem-start-pm2.ps1')
+
+  assert.match(script, /\$SignInSettingKeys = @\(\s+'AUTH_SELF_REGISTRATION_ENABLED',\s+'AUTH_TRUSTED_PROXY_COUNT'\s+\)/)
+  assert.match(script, /\$UpgradeConfigKeys = @\([^)]+\) \+ \$SignInSettingKeys \+ \$YidaSwitchKeys/)
+  const refusal = script.slice(script.indexOf('$SignInSettingKeys -contains $key'))
+  assert.match(refusal, /default: \$default\), restart the backend with attendance-onprem-start-pm2\.ps1 [^"\n]+ then start the upgrade again from its first step"/)
+  assert.match(refusal, /differs between the selected file and the backend\$nextStep"/)
+})
+
 test('PM2 startup helper replaces stale app definitions instead of restart-only reuse', () => {
   const script = readScript('scripts/ops/attendance-onprem-start-pm2.ps1')
 
@@ -1045,7 +1055,7 @@ test('PM2 startup helper retires sensitive test-only env keys absent from app.en
   assert.match(script, /pm2 delete failed while retiring env keys/)
 })
 
-test('PM2 startup helper deletes existing app when jlist cannot inspect retired-key state', () => {
+test('PM2 startup helper deletes an app that describe reports but a readable jlist omits', () => {
   const script = readScript('scripts/ops/attendance-onprem-start-pm2.ps1')
 
   assert.match(script, /function Test-RetiredSensitiveEnvKeyRetirementRequired/)

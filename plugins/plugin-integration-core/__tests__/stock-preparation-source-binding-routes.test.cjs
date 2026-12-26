@@ -494,6 +494,7 @@ async function main() {
     assert.equal(view.statusCode, 200)
     assert.equal(view.body.data.persistedBinding, null)
     assert.equal(view.body.data.origin, 'deploy_default')
+    assert.equal(typeof view.body.data.projectSheetsEnabled, 'boolean')
     assert.equal(view.body.data.effectiveExternalSystemId, ENV_DEFAULT_SOURCE)
     assert.equal(view.body.data.effectiveSourceKind, 'data-source:sql-readonly')
     assert.equal(await sourceUsedByNextDryRun(mounted), ENV_DEFAULT_SOURCE)
@@ -795,6 +796,19 @@ async function main() {
     assert.equal(res.body.data.takesEffectWithoutRestart, false, 'no promise while the current source cannot be read')
     // The picker still works — this is a repairable state, and the repair is exactly this screen.
     assert.ok(res.body.data.eligibleSources.length > 0, 'the admin can still pick a working source')
+
+    // A failed last test does not stop the reads, so it is not named as a problem — but it is still no candidate.
+    const retest = mount({
+      systems: [...DEFAULT_SYSTEMS, system({ id: 'sys_failed_test', status: 'error', config: {} })],
+      actions: [{
+        actionId: ACTION_ID,
+        source: { externalSystemId: 'sys_failed_test' },
+        target: { sheetId: 'sheet_stock_prep', objectId: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.objectId },
+      }],
+    })
+    const failed = await call(retest.routes, 'GET', GET_ROUTE, { user: ADMIN })
+    assert.equal(failed.body.data.effectiveSourceProblem, null)
+    assert.ok(!JSON.stringify(failed.body.data.eligibleSources).includes('sys_failed_test'))
 
     // A healthy deployment keeps the claim.
     const healthy = mount()

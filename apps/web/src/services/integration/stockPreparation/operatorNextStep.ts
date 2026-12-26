@@ -10,6 +10,8 @@
 // `board.pulledRowCount` / `board.pendingDecisionCount` (project board), `report.missingComponents`
 // (the composed sync panel), `handoff.isCurrentHandler` (通知下一步). This module adds no fetch of
 // its own — see 设计稿 §4.2's own note: "状态全部由既有数据反推 … 零新接口。"
+import { STOCK_PREP_KEPT_ROWS_COPY } from './confirmationOutcomeCopy'
+import type { StockPrepPullGap } from './projectPosture'
 
 export type OperatorNextStepAction =
   | 'pull'
@@ -18,7 +20,7 @@ export type OperatorNextStepAction =
   | 'resync'
   | 'open-fill'
   | 'notify-next'
-  // 备料分批拉取第一期 step 4 PR-7: open 「拉取待确认」 (PULL tier only), and 「核对」 (one more preview).
+  // 备料分批拉取第一期 step 4 PR-7: open 「物料变更确认」 (PULL tier only), and 「核对」 (one more preview).
   | 'go-refresh-queue'
   | 'check'
   | null
@@ -28,6 +30,8 @@ export interface OperatorNextStepInput {
   boardFound: boolean
   /** Rows already written into the sheet for this project. */
   pulledRowCount: number
+  /** The sheet could not be read: `pulledRowCount` is only a placeholder. */
+  rowsUnread?: boolean
   /** Distinct missing parts the latest dry-run/report found; 0 when none or unknown. */
   missingComponentsCount: number
   /** Rows in the confirmation ledger still waiting on a human, for this project. */
@@ -70,10 +74,14 @@ export interface OperatorNextStepInput {
   /** The stanza's open-hold count (`counts.pendingConfirm`). */
   refreshPendingConfirmCount?: number | null
   /**
-   * Whether the viewer may open 「拉取待确认」 — the caller passes `canOpenStockPrepRefreshQueue` (PULL tier exactly,
+   * Whether the viewer may open 「物料变更确认」 — the caller passes `canOpenStockPrepRefreshQueue` (PULL tier exactly,
    * the six routes' gate). `false`/absent: rule 3b names the 拉取人员 and carries no action (R-11).
    */
   canOpenRefreshQueue?: boolean
+  /** Why the table does not hold what the last pull should have written (`stockPrepPullGap`); null or absent: nothing says so. */
+  pullGap?: StockPrepPullGap | null
+  /** THIS page is driving a background pull right now. It stops when the page goes away, and a second pull replaces it. */
+  backgroundPullRunning?: boolean
 }
 
 /** The last step's press, in the words the button and the bar share (the queue's own label, H-09). */
@@ -83,7 +91,7 @@ export const STOCK_PREP_NOTIFY_LAST_STEP_LABEL = Object.freeze({
 })
 
 export interface OperatorNextStepResult {
-  key: 'pull' | 'missing' | 'pending' | 'refresh' | 'check' | 'resync' | 'fill' | 'notify' | 'clear'
+  key: 'pull' | 'missing' | 'pending' | 'refresh' | 'check' | 'resync' | 'fill' | 'notify' | 'clear' | 'running' | 'pull-gap'
   zh: string
   en: string
   /** Empty string on the one rule (`clear`) that has no primary button (G1: absent, not disabled). */
@@ -95,7 +103,7 @@ export interface OperatorNextStepResult {
 /**
  * Rule 3b (PR-7). Fires only for a governed project whose refresh is unfinished: not for an absent stanza, not for
  * `not_governed`, not for complete ∧ settled. A FLOOR operator (no PULL) gets the sentence that names the 拉取人员
- * and NO action — 「拉取待确认」 is a pull-tier page (R-11: visible must be actionable).
+ * and NO action — 「物料变更确认」 is a pull-tier page (R-11: visible must be actionable).
  */
 function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): OperatorNextStepResult | null {
   const status = typeof input.refreshStatus === 'string' ? input.refreshStatus : null
@@ -157,14 +165,14 @@ function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): Operat
   if (status === 'executing') {
     return sentenceOnly('本项目正在写入,正式导出暂停到写入结束;稍后刷新本页。', 'This project is being written; the formal export is paused until it ends. Refresh shortly.')
   }
-  // S6-3 (step-6 design §5.4, R-91): the recovery card is a section of 「拉取待确认」, so a puller gets the action (the
+  // S6-3 (step-6 design §5.4, R-91): the recovery card is a section of 「物料变更确认」, so a puller gets the action (the
   // PULL tier recovers with its own account, G1); the floor keeps the sentence that names the 拉取人员 (R-11).
   if (status === 'failed_pending_recovery') {
     if (puller) {
       return {
         key: 'refresh',
-        zh: '本项目上次写入没有正常结束:请到「拉取待确认」核对上次写入并结束这次执行;正式导出暂停到那时。',
-        en: 'This project’s last write did not finish cleanly: check the last write on “Pull holds” and close the execution; the formal export is paused until then.',
+        zh: '本项目上次写入没有正常结束:请到「物料变更确认」核对上次写入并结束这次执行;正式导出暂停到那时。',
+        en: 'This project’s last write did not finish cleanly: check the last write on “Material Changes” and close the execution; the formal export is paused until then.',
         actionZh: '去核对',
         actionEn: 'Check it',
         action: 'go-refresh-queue',
@@ -175,13 +183,13 @@ function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): Operat
       'This project’s last write did not finish and awaits the puller’s check; the formal export is paused. Please contact a pull operator (拉取人员).',
     )
   }
-  // PR-9 (R-77 ⑥): the review is a section of 「拉取待确认」, so a puller gets the action; the floor keeps the sentence.
+  // PR-9 (R-77 ⑥): the review is a section of 「物料变更确认」, so a puller gets the action; the floor keeps the sentence.
   if (status === 'change_pending_review') {
     if (puller) {
       return {
         key: 'refresh',
-        zh: '本项目有一次已写入的内容变更等您复核;复核前正式导出暂停。',
-        en: 'A written content change of this project awaits your review; the formal export is paused until then.',
+        zh: '本项目有内容变更等您复核。复核前暂停正式导出。',
+        en: 'This project has a content change awaiting your review. Formal export is paused until then.',
         actionZh: '去复核',
         actionEn: 'Review it',
         action: 'go-refresh-queue',
@@ -193,14 +201,76 @@ function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): Operat
   return sentenceOnly('读不出本项目的分批拉取状态,正式导出已暂停;稍后刷新本页,一直这样请联系平台管理员。', 'This project’s batch-refresh state could not be read; the formal export is paused. Refresh shortly; if it persists, ask the platform admin.')
 }
 
+const PULL_GAP_TEXT: Readonly<Record<StockPrepPullGap, { zh: string; en: string; filledZh?: string; filledEn?: string; emptyZh?: string; emptyEn?: string; pullZh: string; pullEn: string; askZh: string; askEn: string }>> = {
+  // 「可能」: the mark also stands while a colleague's write runs, and when a write broke off after its last row.
+  unfinished: {
+    zh: '上次拉取没有写完,表里可能只有一部分数据,请先不要导出。',
+    en: 'The last pull did not finish writing. The table may hold only part of the data, so please do not export yet.',
+    pullZh: '再拉取一次,会接着写完;如果同事正在拉取这个项目,请等他写完再看。',
+    pullEn: 'Pull once more and the rest is written; if a colleague is pulling this project right now, wait until that is done.',
+    askZh: '请联系拉取人员再拉取一次,会接着写完。',
+    askEn: 'Ask a pull operator (拉取人员) to pull once more; the rest is then written.',
+  },
+  partial: {
+    zh: '上次拉取有些行没有写进表里。',
+    en: 'The last pull could not write some of the rows.',
+    pullZh: '再拉取一次,会补写没有写成的行;还是写不进去的话,请联系平台管理员。',
+    pullEn: 'Pull once more to write the missing ones; if they still cannot be written, contact the platform admin.',
+    askZh: '请联系拉取人员再拉取一次,会补写没有写成的行。',
+    askEn: 'Ask a pull operator (拉取人员) to pull once more to write the missing ones.',
+  },
+  held: {
+    zh: '上次拉取有几行要先确认,所以没有写入。',
+    en: 'Some rows of the last pull need a decision first, so nothing was written.',
+    filledZh: '上次拉取有几行要先确认,所以没有写入。表里还是之前拉取的数据,可能不是最新的。',
+    filledEn: 'Some rows of the last pull need a decision first, so nothing was written. The table still holds the earlier data and may be out of date.',
+    emptyZh: '上次拉取有几行要先确认,所以没有写入,表里还没有数据。',
+    emptyEn: 'Some rows of the last pull need a decision first, so nothing was written and the table is still empty.',
+    pullZh: '再拉取一次,结果里会写明原因和下一步。',
+    pullEn: 'Pull once more; the result says why and what to do next.',
+    askZh: '请联系拉取人员处理。',
+    askEn: 'Ask a pull operator (拉取人员) to look at it.',
+  },
+}
+
+/**
+ * What to do about a pull gap. The project list shows the same sentence beside the card's own 拉取 button.
+ * `rowCount` null: not known, and then nothing is said about what the table holds.
+ */
+export function stockPrepPullGapStep(gap: StockPrepPullGap, canPull: boolean, rowCount: number | null): OperatorNextStepResult {
+  const text = PULL_GAP_TEXT[gap]
+  const [zh = text.zh, en = text.en] = rowCount === null ? [] : rowCount > 0 ? [text.filledZh, text.filledEn] : [text.emptyZh, text.emptyEn]
+  return {
+    key: 'pull-gap',
+    zh: `${zh}${canPull ? text.pullZh : text.askZh}`,
+    en: `${en} ${canPull ? text.pullEn : text.askEn}`,
+    ...(canPull
+      ? { actionZh: '再拉取一次', actionEn: 'Pull again', action: 'resync' as const }
+      : { actionZh: '', actionEn: '', action: null }),
+  }
+}
+
 /**
  * THE seven rules, read top to bottom exactly as 设计稿 §4.2 lists them — the first one whose
  * condition is true wins, and it is the ONLY one that renders. PR-7 inserts rule 3b (an unfinished batch refresh).
  */
 export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStepResult {
   const canPull = input.canPull !== false
-  // 1. 看板 404 / 从没拉过
-  if (!input.boardFound || input.pulledRowCount <= 0) {
+  // 0. No button: pressing pull now would cut off the pull this page is driving.
+  if (input.backgroundPullRunning) {
+    return {
+      key: 'running',
+      zh: '正在拉取这个项目。写完之前请不要关闭、刷新或离开这一页,否则后面的数据写不进去。',
+      en: 'This project is being pulled. Do not close, reload or leave this page until it is done, or the rest is not written.',
+      actionZh: '',
+      actionEn: '',
+      action: null,
+    }
+  }
+  // 1. 看板 404 / 从没拉过 (a pull that was stopped or broke off has its own words below)
+  const emptyTable = !input.boardFound || input.pulledRowCount <= 0
+  const rowCount = input.rowsUnread ? null : emptyTable ? 0 : input.pulledRowCount
+  if (emptyTable && !input.pullGap && input.pendingDecisionCount <= 0) {
     if (!canPull) {
       return {
         key: 'pull',
@@ -238,14 +308,12 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
     const n = input.pendingDecisionCount
     return {
       key: 'pending',
-      // R-33: the trailing clause is the one part of this rule that drives a pull, so it follows
-      // `canPull` like rules 1 and 4; the action (go and decide) is the floor's own and stays.
-      zh: canPull
-        ? `有 ${n} 件系统拿不准的事等您拿主意;处理完回来再同步一次。`
-        : `有 ${n} 件系统拿不准的事等您拿主意;处理完告知拉取人员再同步一次。`,
-      en: canPull
-        ? `${n} thing(s) need your call — come back and sync again once you are done.`
-        : `${n} thing(s) need your call — once you are done, tell a pull operator (拉取人员) to sync again.`,
+      // R-33: what follows the decisions is a pull, so that clause follows `canPull` like rules 1 and
+      // 4; the action (go and decide) is the floor's own and stays. It does not promise that a sync
+      // then writes: that depends on what was chosen (confirmationOutcomeCopy.ts).
+      zh: `有 ${n} 件系统拿不准的事等您拿主意;没定完之前,新数据不会写进项目表。${canPull ? '' : '定完请告知拉取人员。'}`,
+      en: `${n} thing(s) need your call; until they are settled, no new data is written to the project sheet.`
+        + (canPull ? '' : ' Once you are done, tell a pull operator (拉取人员).'),
       actionZh: `现在就处理这 ${n} 件事`,
       actionEn: `Handle these ${n} now`,
       action: 'go-confirm',
@@ -254,28 +322,20 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
   // 3b. 备料分批拉取第一期 step 4 PR-7 — an unfinished batch refresh (the posture's rank: after the two count badges).
   const refresh = refreshNextStep(input, canPull)
   if (refresh) return refresh
+  // 3c. The last write broke off or left rows out: before rule 4, whose words are about decisions only.
+  if (input.pullGap === 'unfinished' || input.pullGap === 'partial') return stockPrepPullGapStep(input.pullGap, canPull, rowCount)
   // 4. 刚确认完(本次会话内 pending 归零且上次 verdict=held)
+  // This rule cannot see WHICH choices were saved, so the sentence covers all three (confirmationOutcomeCopy.ts).
+  // A sync is safe after any of them: it asks before writing kept rows and writes nothing while a row is held.
   if (input.justConfirmed) {
-    if (!canPull) {
-      return {
-        key: 'resync',
-        zh: '都确认完了。请联系拉取人员再同步一次,数据才会写进多维表。',
-        en: 'All confirmed. Please ask a pull operator (拉取人员) to sync again so the data is written into the multitable.',
-        actionZh: '',
-        actionEn: '',
-        action: null,
-      }
-    }
-    return {
-      key: 'resync',
-      zh: '都确认完了。再同步一次,数据才会写进多维表。',
-      en: 'All confirmed. Sync again so the data is written into the multitable.',
-      actionZh: '再同步一次',
-      actionEn: 'Sync again',
-      action: 'resync',
-    }
+    const copy = canPull ? STOCK_PREP_KEPT_ROWS_COPY.justDecided : STOCK_PREP_KEPT_ROWS_COPY.justDecidedNoPull
+    return { key: 'resync', zh: copy.zh, en: copy.en, ...(canPull
+      ? { actionZh: '再同步一次', actionEn: 'Sync again', action: 'resync' as const }
+      : { actionZh: '', actionEn: '', action: null }) }
   }
-  // 5. 已写入 且 未导出 (pulledRowCount > 0 is already guaranteed by rule 1 having fallen through)
+  // 4b. The last pull stopped at rows that need a decision, and nobody has decided them on this page.
+  if (input.pullGap === 'held') return stockPrepPullGapStep('held', canPull, rowCount)
+  // 5. 已写入 且 未导出 (pulledRowCount > 0 is guaranteed: rule 1 and the pull-gap rules took every empty table)
   if (!input.hasExported) {
     return {
       key: 'fill',

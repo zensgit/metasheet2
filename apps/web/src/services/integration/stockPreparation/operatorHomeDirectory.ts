@@ -12,20 +12,21 @@
 // `THROTTLE_WINDOW_MS`; a call inside the window reuses the in-flight or just-settled promise instead
 // of issuing a second fetch.
 //
+// 数据冲突确认 USES IT TOO. Its waiting list, its number box and its check of a typed number all need the
+// projects people pulled themselves, and with one table per project only the union returns those.
+//
 // WHAT THIS IS NOT FOR — TWO CALLERS THAT MUST KEEP PAYING NOTHING.
 //   * 项目备料页. The SAME component file renders the workspace, and the owner ruled that the union's
 //     cost 「may not be charged to every home-page open and every board mount」 — the board runs its own
 //     narrowed pull-target read and must not also run an unnarrowed one. Its directory read therefore
 //     goes straight to `readStockPreparationOperatorDirectory`, un-opted-in, un-throttled, exactly as
 //     it did before this pass. See that file's `loadDirectory`.
-//   * The confirmation queue's OWN directory read — a different caller with a different
-//     (values-free-by-default) need; routing it through this cache would be a silent behaviour change
-//     nobody asked for.
+//   * The confirmation queue EMBEDDED in 项目备料页. It shows no list and knows its project from the host, so
+//     it keeps the plain read, for the same reason.
 //
-// The throttle key is the SCOPE, not the principal, and entries outlive the components that made them
-// (module-level Map). That is fine for a 5-second window on a page one person is looking at; it is not
-// a session cache and must not grow into one.
-import { getAuthPrincipalKey } from '../../../composables/authPrincipal'
+// This throttle outlives the home component. Even the same principal can be issued new grants
+// between mounts. Compare the session in memory only, never in a URL, storage key or diagnostic.
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { forgetDeletedStockPrepProject, readStockPrepRecentProjects } from './operatorHomeMemory'
 import type { IntegrationScope } from '../workbench'
 import {
@@ -44,10 +45,7 @@ interface ThrottleEntry {
 }
 
 const cache = new Map<string, ThrottleEntry>()
-
-function scopeKey(scope: IntegrationScope): string {
-  return JSON.stringify([scope.tenantId ?? '', scope.workspaceId ?? '', getAuthPrincipalKey()])
-}
+let cacheSession: string | null = null
 
 /**
  * 首页那一次目录读. Always opts into the pull-target U2 flag (`includePullTargets=1`) — the home page's
@@ -65,18 +63,26 @@ function scopeKey(scope: IntegrationScope): string {
 export function readStockPreparationOperatorHomeDirectory(
   scope: IntegrationScope,
 ): Promise<StockPreparationOperatorDirectory> {
-  const key = scopeKey(scope)
+  const session = readAuthSessionSignature()
+  if (cacheSession !== session) {
+    cache.clear()
+    cacheSession = session
+  }
+  if (session === 'invalid') return Promise.reject(new Error('Directory session unavailable'))
+  const key = JSON.stringify([scope.tenantId ?? '', scope.workspaceId ?? ''])
   const now = Date.now()
   const hit = cache.get(key)
   if (hit && now - hit.at < THROTTLE_WINDOW_MS) return hit.promise
-  const principal = getAuthPrincipalKey()
   const memory = readStockPrepRecentProjects(scope).filter(entry => /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(entry.projectNo))
   const recent = new Map(memory.map(entry => [entry.projectNo, entry.updatedAt]))
   const promise = readStockPreparationOperatorDirectory(scope, {
     includePullTargets: true,
     ...(recent.size ? { recentProjectNos: [...recent.keys()] } : {}),
   }).then(directory => {
-    if (directory.tenantId === scope.tenantId && getAuthPrincipalKey() === principal && Array.isArray(directory.deletedRecentProjectNos)) {
+    if (session !== readAuthSessionSignature() || cache.get(key)?.promise !== promise) {
+      throw new Error('Directory response superseded')
+    }
+    if (directory.tenantId === scope.tenantId && Array.isArray(directory.deletedRecentProjectNos)) {
       const deleted = new Set(directory.deletedRecentProjectNos)
       for (const entry of readStockPrepRecentProjects(scope)) {
         if (deleted.has(entry.projectNo) && recent.get(entry.projectNo) === entry.updatedAt) {
@@ -106,4 +112,5 @@ export function invalidateStockPreparationOperatorHomeDirectory(scope: Integrati
  */
 export function resetStockPreparationOperatorHomeDirectoryThrottle(): void {
   cache.clear()
+  cacheSession = null
 }

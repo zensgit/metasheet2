@@ -232,7 +232,7 @@ afterAll(() => {
 const BASELINE_PATH = join(__dirname, '..', 'fixtures', 'stock-preparation-manual-rows-byte-identity.json')
 
 // 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07) added ONE key to /context on a stock-preparation
-// main-template sheet the plugin registered: `capabilities.stockPreparationBomRelations` (the five physical column ids,
+// main-template sheet the plugin registered: `capabilities.stockPreparationBomRelations` (the physical column ids,
 // for every reader — multitable/stock-preparation-bom-relations-context.ts). It is not a manual-rows concern, so the
 // /context answers below are compared to the base WITHOUT that one key — and the key itself is pinned exactly instead:
 // present with the derived ids on the sheets whose host registry row names plugin-integration-core (S_PREG, S_NO087,
@@ -246,6 +246,9 @@ function expectedBomRelations(s: { objectId: string; plugin: string | null }) {
     activeFieldId: phys(s.objectId, 'active'),
     componentCodeFieldId: phys(s.objectId, 'componentCode'),
     componentNameFieldId: phys(s.objectId, 'componentName'),
+    componentSpecFieldId: phys(s.objectId, 'componentSpec'),
+    totalQuantityFieldId: phys(s.objectId, 'totalQuantity'),
+    projectNoFieldId: phys(s.objectId, 'projectNo'),
   }
 }
 /** Verify both reader capabilities separately from the older response hashes. */

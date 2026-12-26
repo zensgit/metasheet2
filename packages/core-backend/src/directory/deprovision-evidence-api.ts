@@ -2,6 +2,7 @@
  * D7 support — read models and restore execution for admin evidence UI.
  */
 
+import { refusingOutsideHome } from '../org/home-org'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -160,6 +161,8 @@ export async function previewDeprovisionForUser(localUserId: string, integration
 }
 
 export async function listDeprovisionEvents(options: {
+  /** MO-A2b strict mode: only events whose integration belongs to this organization. */
+  orgId?: string
   integrationId?: string
   localUserId?: string
   limit?: number
@@ -168,6 +171,10 @@ export async function listDeprovisionEvents(options: {
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200)
   const clauses: string[] = []
   const params: unknown[] = []
+  if (options.orgId !== undefined) {
+    params.push(options.orgId)
+    clauses.push(`e.integration_id IN (SELECT i.id FROM directory_integrations i WHERE i.org_id = $${params.length})`)
+  }
   if (options.integrationId) {
     params.push(options.integrationId)
     clauses.push(`e.integration_id = $${params.length}`)
@@ -902,7 +909,8 @@ export async function restoreDeprovisionEvent(options: {
           )
         }
       } else if (effect.effect_type === 'membership_changed') {
-        const changed = await client.query(
+        // MO-A3a: a restore never moves the home organization; a membership outside it is not reactivated.
+        const changed = await refusingOutsideHome(client.query(
           `UPDATE user_orgs
               SET is_active = $3::boolean
             WHERE user_id = $1::text
@@ -915,7 +923,7 @@ export async function restoreDeprovisionEvent(options: {
             effect.before_active,
             effect.after_active,
           ],
-        )
+        ))
         if (!changed.rows[0]) {
           throw restoreError(
             'DRIFT_CONFLICT',

@@ -5,6 +5,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { Router } from 'express'
+import { resolveClientAddress } from '../auth/client-address'
 import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
@@ -78,6 +79,8 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
+import { isAutomationStepOutputsEnabled, isBranchStepsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowWriteBackEnabled, isStepOnErrorEnabled } from '../multitable/automation-call-connection'
+import { isStepConditionsEnabled } from '../multitable/automation-step-condition-values'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
@@ -89,6 +92,7 @@ import { isPlmEnabled, resolveEffectiveProductMode } from '../config/product-mod
 import { getBcryptSaltRounds, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
 import { DingTalkBusinessError, DingTalkRequestError } from '../integrations/dingtalk/client'
 import { classifyDirectoryFailureText } from '../directory/directory-failure-text'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('AuthRouter')
 
@@ -191,6 +195,20 @@ function buildFeaturePayload(authUser: User) {
     // published and received. The SAME predicate gates publish, receipt and dispatch. Not a new flag. Never
     // inferred from role/mode/plugin state.
     integrationAutomationRunEvent: isIntegrationAutomationRunEventEnabled(),
+    // iPaaS S3-a1: the two switches the call_connection save gate reads (403 CALL_CONNECTION_DISABLED /
+    // STEP_OUTPUTS_DISABLED), so the editor offers only what a save would accept.
+    integrationAutomationCallConnection: isCallConnectionActionEnabled(),
+    automationStepOutputs: isAutomationStepOutputsEnabled(),
+    // Off: such a rule can only be saved switched off and previewed (403 CALL_CONNECTION_SCHEDULE_DISABLED).
+    integrationAutomationCallConnectionSchedule: isCallConnectionScheduleEnabled(),
+    // Off: 403 ROW_WRITEBACK_DISABLED for a rule that names fields to write back to, and no write is offered.
+    integrationAutomationRowWriteBack: isRowWriteBackEnabled(),
+    // Off: 403 STEP_ON_ERROR_DISABLED for a rule whose read or convert step says onError 'continue'.
+    integrationAutomationStepOnError: isStepOnErrorEnabled(),
+    // Off: 403 STEP_CONDITIONS_DISABLED for a rule whose branch asks about a step's result.
+    integrationAutomationStepConditions: isStepConditionsEnabled(),
+    // Off: 403 BRANCH_STEPS_DISABLED for a rule that reads or converts inside a condition branch.
+    integrationAutomationBranchSteps: isBranchStepsEnabled(),
     mode,
   }
 }
@@ -209,7 +227,7 @@ authRouter.get('/dev-token', async (req: Request, res: Response) => {
 
   const userId = typeof req.query.userId === 'string' && req.query.userId.trim() ? req.query.userId.trim() : 'dev-user'
   const tenantId =
-    (typeof req.query.tenantId === 'string' && req.query.tenantId.trim() ? req.query.tenantId.trim() : undefined)
+    namedOrgId(req.query.tenantId)
     || resolveRequestTenantId(req)
   const rolesParam = typeof req.query.roles === 'string' ? req.query.roles : 'admin'
   const permsParam = typeof req.query.perms === 'string'
@@ -298,11 +316,7 @@ function getAuthRateLimitConfig(): AuthRateLimitConfig {
 }
 
 function getClientIP(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for']
-  if (typeof forwarded === 'string') {
-    return forwarded.split(',')[0].trim()
-  }
-  return req.ip || req.socket.remoteAddress || 'unknown'
+  return resolveClientAddress(req)
 }
 
 function strictDingTalkRequestFields(req: Request): { ipAddress: string; userAgent: string | null } {
@@ -316,11 +330,8 @@ function resolveRequestTenantId(req: Request): string | undefined {
   const headers = req.headers as Record<string, unknown> | undefined
   const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : undefined
   const query = req.query && typeof req.query === 'object' ? req.query as Record<string, unknown> : undefined
-  const resolveString = (value: unknown): string | undefined => {
-    if (typeof value !== 'string') return undefined
-    const trimmed = value.trim()
-    return trimmed.length > 0 ? trimmed : undefined
-  }
+  // MO-A3a: an organization id is taken as given; trimming could name another organization.
+  const resolveString = namedOrgId
 
   return (
     extractTenantFromHeaders(headers)
@@ -394,6 +405,17 @@ const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
     })
   }
   next()
+}
+
+// Anyone who can reach the server could otherwise create an account and be signed in at once.
+// Accounts are normally made by an administrator, an invitation or directory sync.
+const requireSelfRegistrationEnabled = (_req: Request, res: Response, next: NextFunction) => {
+  if (process.env.AUTH_SELF_REGISTRATION_ENABLED === 'true') return next()
+  return res.status(403).json({
+    success: false,
+    error: 'Self-registration is disabled. Ask an administrator for an account.',
+    code: 'SELF_REGISTRATION_DISABLED',
+  })
 }
 
 // Rate limit middleware for registration
@@ -936,9 +958,10 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
 
 /**
  * 用户注册
+ * Off unless AUTH_SELF_REGISTRATION_ENABLED is exactly 'true'.
  * Protected by configurable rate limiting: default 3 registrations per IP per 15 minutes
  */
-authRouter.post('/register', registerRateLimiter, async (req: Request, res: Response) => {
+authRouter.post('/register', requireSelfRegistrationEnabled, registerRateLimiter, async (req: Request, res: Response) => {
   const ip = getClientIP(req)
 
   try {
@@ -1116,7 +1139,6 @@ function sendAuthWriteOutcomeUnknown(res: Response): Response {
 
 authRouter.post('/invite/accept', async (req: Request, res: Response) => {
   try {
-    const ip = getClientIP(req)
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : ''
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
     const requestedName = typeof req.body?.name === 'string' ? sanitizeName(req.body.name) : ''
@@ -1193,7 +1215,7 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
 
     const passwordHash = await bcrypt.hash(password, getBcryptSaltRounds())
     // Ledger-first + user password in one transaction (see applyInviteAcceptanceWrites).
-    await applyInviteAcceptanceWrites({
+    const passwordChangeWatermark = await applyInviteAcceptanceWrites({
       inviteToken: token,
       userId: payload.userId,
       email: payload.email,
@@ -1201,15 +1223,30 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       requestedName,
     })
 
-    const result = await authService.login(payload.email, password, {
-      ipAddress: ip,
-      userAgent: req.headers['user-agent'] || null,
-      tenantId: resolveRequestTenantId(req),
-    })
+    // Issued like the session after a password change: a token of the second the watermark was
+    // written in counts as revoked. The acceptance is committed, so a failure here must not reach
+    // the answers below that say nothing was written.
+    let result: { user: User; token: string } | null = null
+    try {
+      const user = await authService.checkPasswordLogin(payload.email, password)
+      if (user) {
+        const sessionToken = await issueAuthSessionToken(user, req, {
+          expectedAccessGeneration: Number(user.access_generation ?? 0),
+          passwordChangeWatermark,
+          origin: closedPasswordOrigin(),
+        })
+        // Roles can change while we wait for the next second.
+        const currentUser = await authService.verifyToken(sessionToken)
+        if (currentUser) result = { user: currentUser, token: sessionToken }
+      }
+    } catch (error) {
+      logger.error('Automatic login after invite acceptance failed', error instanceof Error ? error : undefined)
+    }
     if (!result) {
       return res.status(500).json({
         success: false,
         error: 'Invite accepted but automatic login failed',
+        code: 'INVITE_ACCEPTED_LOGIN_REQUIRED',
       })
     }
 
@@ -1605,7 +1642,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
       || Object.keys(body).length !== 1 || typeof body.orgId !== 'string' || !body.orgId.trim()) {
       return res.status(400).json({ success: false, error: 'An explicit organization is required', code: 'SESSION_ORG_REQUIRED' })
     }
-    const orgId = body.orgId.trim()
+    const orgId = namedOrgId(body.orgId) ?? body.orgId
     const switched = await authService.switchOrdinarySessionOrg(token, user, orgId, {
       ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
     })

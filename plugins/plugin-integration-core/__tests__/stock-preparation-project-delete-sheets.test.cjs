@@ -19,7 +19,7 @@ const pulled = { id: 'pulled', record_id: 'pulled', projectNo: 'one', hash: 'a' 
 const manual = { id: 'hand', record_id: 'hand', projectNo: null, idempotencyKey: 'manual:v1:hand', hash: 'b' }
 const binned = { id: '00000000-0000-4000-8000-000000000001', record_id: 'bin', projectNo: null, hash: 'c' }
 
-function sheetFixture({ registry = [target], owners = [owner], live = [pulled, manual], trash = [binned] } = {}) {
+function sheetFixture({ registry = [target], owners = [owner], live = [pulled, manual], trash = [binned], history = [] } = {}) {
   const writes = []
   const reads = []
   const tx = { async query(sql, params) {
@@ -29,6 +29,7 @@ function sheetFixture({ registry = [target], owners = [owner], live = [pulled, m
     if (sql.includes('FROM meta_fields f')) return params[1].map(id => ({ sheet_id: params[0][0], id, hash: id }))
     if (sql.includes('FROM meta_records r WHERE r.sheet_id')) return live
     if (sql.includes('FROM meta_records_trash r WHERE r.sheet_id')) return trash
+    if (sql.startsWith('WITH history AS')) return history
     if (sql.includes('ORDER BY rule') || sql.includes('NOT id = ANY') || sql.includes('FROM snapshots s')) return []
     if (sql.startsWith('SELECT 1 FROM meta_records')) return live.length ? [{ exists: 1 }] : []
     if (sql.startsWith('DELETE')) {
@@ -237,6 +238,7 @@ test('shared MVP proof visits the blocked generation run even with no prep lines
     return { ...owner, id: physical('sheet', stage, objectId), object_id: objectId }
   })
   const grid = new Map(sheets.map((sheet, i) => [sheet.id, registry[i][1]]))
+  const past = new Map()
   const tx = { async query(sql, params) {
     if (sql.includes('FROM integration_stock_prep_project_target t')) return []
     if (sql.includes('FROM meta_sheets s LEFT JOIN')) return sheets
@@ -247,6 +249,7 @@ test('shared MVP proof visits the blocked generation run even with no prep lines
         return { sheet_id: sheet.id, id, hash: id }
       }))
     }
+    if (sql.startsWith('WITH history AS')) return past.get(params[0])?.(sql, params) || []
     if (sql.includes('NOT id = ANY') || sql.includes('ORDER BY rule') || sql.includes('FROM meta_records_trash r') || sql.includes('FROM snapshots s')) return []
     if (sql.includes('FROM meta_records r WHERE r.sheet_id')) {
       const keyAt = new Map([...sql.matchAll(/r\.data->\$(\d+)::text AS "(\w+)"/g)].map(m => [m[1], m[2]]))
@@ -267,6 +270,51 @@ test('shared MVP proof visits the blocked generation run even with no prep lines
   registry[5][1][1].status = 'running'
   await assert.rejects(planSheets(tx, scope), { code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY', status: 409 })
   registry[5][1][1].status = 'failed'
+
+  // The ledger row and its batch were hard-deleted. History still proves both, and the live
+  // lines and generation run reached only through them are cleaned with the project.
+  const [ledger, batch] = [registry[0][1].shift(), registry[1][1].shift()]
+  past.set(sheets[0].id, () => [{ record_id: 'old-ledger', present: false, sourceProjectNo: 'one', projectId: ledger.projectId, lastSyncRunId: null }])
+  past.set(sheets[1].id, (_sql, params) => {
+    assert.ok(params.some(value => Array.isArray(value) && value.includes('platform-id')))
+    return [{ record_id: 'old-batch', present: false, ...batch }]
+  })
+  // Ids are reusable once the current row is gone. Any other past owner stops the whole cleanup.
+  const ledgerStates = past.get(sheets[0].id)()
+  for (const [index, foreign] of [
+    [0, { record_id: 'reused-id', present: false, sourceProjectNo: 'two', projectId: ledger.projectId }],
+    [0, { record_id: 'reused-run', present: false, sourceProjectNo: 'two', projectId: 'other', lastSyncRunId: 'sync' }],
+    [1, { record_id: 'reused-batch', present: false, projectId: 'other', snapshotBatchId: 'batch' }],
+    [3, { record_id: 'reused-prep', present: false, projectId: 'other', snapshotBatchId: 'batch' }],
+    [4, { record_id: 'reused-exception', present: false, projectId: 'other', snapshotBatchId: 'batch' }],
+  ]) {
+    const saved = past.get(sheets[index].id)
+    past.set(sheets[index].id, () => [...(saved?.('', ['platform-id'].map(id => [id])) || []), foreign])
+    await assert.rejects(planSheets(tx, scope), ambiguous, foreign.record_id)
+    if (saved) past.set(sheets[index].id, saved)
+    else past.delete(sheets[index].id)
+  }
+  // An older internal id of the SAME project number is cleaned along with the current one.
+  registry[0][1].unshift({ ...ledger })
+  past.set(sheets[0].id, () => ledgerStates.map(state => ({ ...state, projectId: 'older-id' })))
+  assert.deepEqual((await planSheets(tx, scope)).selected.get(sheets[0].id).recordIds, [sheets[0].id + '0', 'old-ledger'])
+  // The surviving ledger's own history can hold that older id too. Its old batch is still ours.
+  const batchStates = past.get(sheets[1].id)
+  past.set(sheets[0].id, () => [{ record_id: sheets[0].id + '0', present: true, sourceProjectNo: 'one', projectId: 'older-id' }])
+  past.set(sheets[1].id, () => [{ record_id: 'older-batch', present: false, projectId: 'older-id', snapshotBatchId: 'batch' }])
+  assert.deepEqual((await planSheets(tx, scope)).selected.get(sheets[1].id).recordIds, ['older-batch'])
+  registry[0][1].shift()
+  past.set(sheets[0].id, () => ledgerStates)
+  past.set(sheets[1].id, batchStates)
+  const remains = await planSheets(tx, scope)
+  assert.equal(remains.identityPresent, true)
+  assert.deepEqual([remains.counts.projectRows, remains.counts.snapshotBatches, remains.counts.snapshotLines, remains.counts.runRows], [0, 0, 1, 2])
+  assert.deepEqual(remains.selected.get(sheets[0].id), { live: [], trash: [], recordIds: ['old-ledger'] })
+  assert.deepEqual(remains.selected.get(sheets[1].id).recordIds, ['old-batch'])
+  registry[0][1].unshift(ledger)
+  registry[1][1].unshift(batch)
+  past.clear()
+
   registry[1][1].push({ projectId: 'other', snapshotBatchId: 'batch' })
   await assert.rejects(planSheets(tx, scope), ambiguous)
 })
@@ -349,4 +397,65 @@ test('same-sheet attachment and archive checks use stored and legacy file IDs as
     return []
   } }
   assert.equal((await planSheetDependencies(tx, null, selected)).count, 0)
+})
+
+test('shared history joins the cleanup when only history is left, and blocks it when another project appears in it', async () => {
+  const shared = { ...owner, id: 'shared-history', object_id: 'custom-bound' }
+  const scoped = { ...scope, boundTarget: { sheetId: shared.id, objectId: shared.object_id } }
+  const key = projectNo => JSON.stringify({ projectNo })
+  const fixture = data => sheetFixture({ registry: [], owners: [shared], live: [], trash: [], ...data })
+  const state = (record_id, projectNo, change = {}) => ({ record_id, projectNo, idempotencyKey: null, present: false, ...change })
+
+  const leftovers = fixture({ history: [state('gone', 'one'), state('gone', 'one', { idempotencyKey: key('one') }), state('gone', null)] })
+  const plan = await planSheets(leftovers.tx, scoped)
+  assert.equal(plan.identityPresent, true)
+  assert.deepEqual([plan.counts.sharedPullRows, plan.counts.trashRows], [0, 0])
+  assert.deepEqual(plan.tables, [{ sheetId: shared.id, name: shared.name, kind: 'shared', rowCount: 0 }])
+  assert.deepEqual(plan.selected.get(shared.id), { live: [], trash: [], recordIds: ['gone'] })
+  const other = await planSheets(fixture({ history: [state('another', 'one')] }).tx, scoped)
+  assert.notEqual(other.fingerprint, plan.fingerprint)
+  await deleteSheets(leftovers.tx, scoped, plan)
+  assert.deepEqual(leftovers.writes, [], 'history has no live or recycled row to delete')
+
+  // Agreeing history of a live row changes nothing. Blank and manual states claim nobody.
+  const live = [{ ...pulled }]
+  const agreed = await planSheets(fixture({ live, history: [state('pulled', 'one', { present: true }), state('pulled', '', { present: true, idempotencyKey: 'manual:v1:x' })] }).tx, scoped)
+  assert.deepEqual(agreed.selected.get(shared.id).recordIds, ['pulled'])
+
+  for (const [label, data] of Object.entries({
+    'the live row belonged to another project': { live, history: [state('pulled', 'two', { present: true }), state('pulled', 'one', { present: true })] },
+    'the recycled row belonged to another project': { trash: [{ ...binned, projectNo: 'one' }], history: [state('bin', 'two', { present: true })] },
+    'an old key of the live row names another project': { live, history: [state('pulled', 'one', { present: true, idempotencyKey: key('two') })] },
+    'our old row now belongs to another project': { history: [state('moved', 'one', { present: true }), state('moved', 'two', { present: true })] },
+    'our old row is present without any foreign state': { history: [state('moved', 'one', { present: true })] },
+    'a deleted record moved between projects': { history: [state('gone', 'one'), state('gone', 'two')] },
+    'an old key names this project under another owner': { history: [state('gone', 'two', { idempotencyKey: key('one') })] },
+    'a matching key is malformed': { history: [state('gone', null, { idempotencyKey: '{"projectNo":"one"' })] },
+  })) {
+    const f = fixture(data)
+    await assert.rejects(planSheets(f.tx, scoped), ambiguous, label)
+    assert.deepEqual(f.writes, [])
+  }
+
+  // The text search also returns a sibling whose component merely quotes this number.
+  const quoted = JSON.stringify({ projectNo: 'two', componentSourceId: 'one' })
+  const sibling = await planSheets(fixture({ history: [state('sibling', 'two', { present: true, idempotencyKey: quoted })] }).tx, scoped)
+  assert.equal(sibling.identityPresent, false)
+  assert.equal(sibling.selected.size, 0)
+})
+
+test('history left only by an overview row is cleaned, while a live overview row still proves no project', async () => {
+  const objectId = 'plm_stock_preparation_project_overview'
+  const overview = { ...owner, id: physical('sheet', stage, objectId), object_id: objectId }
+  const data = { registry: [], owners: [overview], live: [], trash: [], history: [{ record_id: 'duplicate', projectNo: 'one', present: false }] }
+  const plan = await planSheets(sheetFixture(data).tx, scope)
+  assert.equal(plan.identityPresent, true)
+  assert.deepEqual(plan.selected.get(overview.id), { live: [], trash: [], recordIds: ['duplicate'] })
+  await assert.rejects(planSheets(sheetFixture({ ...data, live: [pulled] }).tx, scope), ambiguous)
+})
+
+test('a dedicated sheet is removed whole and needs no per-record history proof', async () => {
+  const { tx, reads } = sheetFixture()
+  await planSheets(tx, scope)
+  assert.equal(reads.some(({ sql }) => sql.startsWith('WITH history AS')), false)
 })

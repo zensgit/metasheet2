@@ -10,6 +10,7 @@ import { getObjectFieldId } from '../../src/multitable/provisioning'
 import {
   BOM_RELATIONS_LOGICAL_FIELD_IDS,
   bomRelationsContextBlockOf,
+  resolveBomRelationsContextBlock,
 } from '../../src/multitable/stock-preparation-bom-relations-context'
 import { STOCK_PREPARATION_PROJECT_SHEET_PLUGIN } from '../../src/multitable/stock-preparation-project-sheet-schema-clamp'
 import {
@@ -113,6 +114,49 @@ describe('bomRelationsContextBlockOf', () => {
       componentCodeFieldId: phys('componentCode'),
       componentNameFieldId: phys('componentName'),
     })
+  })
+
+  test('supplies the template project number only if readable and unique', () => {
+    const project = { id: phys('projectNo'), type: 'string', property: stanza('plm_system') }
+    const fields = [...templateFields(), project]
+    const readableFieldIds = new Set([...allReadable(), project.id])
+    expect(bomRelationsContextBlockOf({ ...base(), fields, readableFieldIds })?.projectNoFieldId).toBe(project.id)
+    expect(bomRelationsContextBlockOf({ ...base(), fields })?.projectNoFieldId).toBeUndefined()
+    expect(bomRelationsContextBlockOf({ ...base(), fields: [...fields, project], readableFieldIds })?.projectNoFieldId).toBeUndefined()
+  })
+
+  const spec = { id: phys('componentSpec'), type: 'string', property: stanza('plm_system') }
+  const quantity = { id: phys('totalQuantity'), type: 'number', property: stanza('plm_system') }
+  const optional = { componentSpecFieldId: spec.id, totalQuantityFieldId: quantity.id }
+  const readable = new Set([...allReadable(), spec.id, quantity.id])
+
+  test('the live registry lookup alone supplies the optional picker ids without values or another query', async () => {
+    const calls: unknown[][] = []
+    const result = await resolveBomRelationsContextBlock(async (_sql, params) => {
+      calls.push(params ?? [])
+      return { rows: [{ plugin_name: base().pluginName, project_id: projectId, object_id: objectId }] }
+    }, 'sheet', [...templateFields(), spec, quantity], readable)
+    expect(calls).toEqual([['sheet']])
+    expect(result).toEqual({ ...bomRelationsContextBlockOf(base()), ...optional })
+  })
+
+  test('each pending label field requires its own exact type, owner, unique physical mapping and read grant', () => {
+    const core = bomRelationsContextBlockOf(base())
+    for (const [field, other, expected] of [
+      [spec, quantity, { totalQuantityFieldId: quantity.id }],
+      [quantity, spec, { componentSpecFieldId: spec.id }],
+    ] as const) {
+      for (const extra of [[], [{ ...field, id: 'lookalike' }], [{ ...field, type: other.type }],
+        [{ ...field, property: stanza('human_preserved') }], [field, field]]) {
+        expect(bomRelationsContextBlockOf({ ...base(), fields: [...templateFields(), other, ...extra],
+          readableFieldIds: readable })).toEqual({ ...core, ...expected })
+      }
+      expect(bomRelationsContextBlockOf({ ...base(), fields: [...templateFields(), spec, quantity],
+        readableFieldIds: new Set([...allReadable(), other.id]) })).toEqual({ ...core, ...expected })
+    }
+    const fields = [...templateFields(), spec, quantity]
+    expect(bomRelationsContextBlockOf({ ...base(), fields })).toEqual(core)
+    expect(bomRelationsContextBlockOf({ ...base(), fields, readableFieldIds: new Set([spec.id, quantity.id]) })).toBeNull()
   })
 
   test('another plugin, a missing column, a column without the plm_system stanza, or an unreadable column ⇒ no block', () => {

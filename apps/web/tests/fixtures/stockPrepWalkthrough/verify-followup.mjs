@@ -1,0 +1,191 @@
+import { expandAllFields } from './verify-fields.mjs'
+
+// Continue from the actual rows created by exerciseSplit. The caller then
+// checks the pending view, batch history and role handoff on those same rows.
+export async function exerciseFollowup(page, expect, snap, mode) {
+  const id = name => page.getByTestId(name)
+  const trial = name => id('walk-follow-' + name)
+  const basis = trial('basis')
+  const verify = trial('verify')
+  const result = trial('result')
+  const incoming = trial('incoming')
+  const sheet = id('walk-sheet')
+  const originalSheet = await sheet.innerText()
+  const pendingLabel = await id('walk-pending').innerText()
+
+  async function expectUnverified() {
+    await expect(verify).not.toBeChecked()
+    await expect(result).toHaveCount(0)
+  }
+  async function open(part) {
+    await trial(part).click()
+    await expect(basis).toHaveValue('')
+    await expectUnverified()
+  }
+  async function back() {
+    await trial('back').click()
+    await expect(id('walk-all')).toHaveAttribute('aria-pressed', 'true')
+    await expect(sheet).toHaveText(originalSheet, { useInnerText: true })
+    await expect(id('walk-pending')).toHaveText(pendingLabel)
+  }
+  async function expectResult(compared, change, total) {
+    await expectUnverified()
+    await verify.check()
+    await expect(result).toContainText('对照 ' + compared + ' 件')
+    await expect(result).toContainText(change)
+    await expect(result).toContainText('合计 ' + total + ' 件')
+  }
+  async function expectRow(key, spec, quantity, state) {
+    const row = result.getByTestId('walk-follow-row-' + key)
+    await expect(row).toContainText(spec)
+    await expect(row).toContainText(quantity + ' 件')
+    await expect(row).toContainText(state)
+  }
+
+  await open('WL-07')
+  if (mode === 'independent') {
+    const options = await basis.evaluate(select => Array.from(select.options, option => option.value))
+    expect(options).not.toContain('both')
+    await basis.selectOption('first')
+    await expectResult(2, '补 4 件', 11)
+    await expectRow('1', 'Ø25', 2, '已完成')
+    await expectRow('2', 'Ø25', 5, '待填写')
+    await expectRow('new', 'Ø25', 4, '待填写')
+    await snap('第三批-仅对照首批2件')
+    await basis.selectOption('second')
+    await expectResult(5, '补 1 件', 8)
+    await expectRow('1', 'Ø25', 2, '已完成')
+    await expectRow('2', 'Ø25', 5, '待填写')
+    await expectRow('new', 'Ø25', 1, '待填写')
+    await snap('第三批-仅对照独立追加5件')
+    await back()
+    await expect(trial('WL-08')).toHaveCount(0)
+    await open('WL-07')
+    await back()
+    return
+  }
+
+  await basis.selectOption('both')
+  await expectResult(5, '补 1 件', 6)
+  await expectRow('1', 'Ø25', 2, '已完成')
+  await expectRow('2', 'Ø25', 3, '待填写')
+  await expectRow('new', 'Ø25', 1, '待填写')
+  await snap('第三批-对照首批与补差')
+  await back()
+
+  await open('WL-08')
+  await expect(incoming).toHaveValue('8')
+  await basis.selectOption('second')
+  await expectResult(2, '补 6 件', 12)
+  await expectRow('1', 'H20', 4, '已完成')
+  await expectRow('2', 'H25', 2, '待填写')
+  await expectRow('new', 'H25', 6, '待填写')
+  await snap('第四批-仅对照H25的2件')
+
+  await basis.selectOption('both')
+  await expectUnverified()
+  const treatment = trial('treatment')
+  await treatment.selectOption('all')
+  await verify.check()
+  await expect(result).toHaveCount(0)
+  await expect(trial('problem')).toContainText('已完成')
+  await snap('第四批-整批换型受阻')
+  await treatment.selectOption('increment')
+  await expectResult(6, '补 2 件', 8)
+  await expectRow('1', 'H20', 4, '已完成')
+  await expectRow('2', 'H25', 2, '待填写')
+  await expectRow('new', 'H25', 2, '待填写')
+  await snap('第四批-新增H25保留H20')
+
+  await incoming.selectOption('5')
+  await expect(basis).toHaveValue('both')
+  await expectUnverified()
+  await expect(trial('reduce-1')).toHaveCount(0)
+  await trial('reduce-2').fill('2')
+  await verify.check()
+  await expect(result).toHaveCount(0)
+  await trial('reduce-2').fill('1')
+  await expectResult(6, '减 1 件', 5)
+  await expectRow('1', 'H20', 4, '已完成')
+  await expectRow('2', 'H25', 1, '待填写')
+  await expect(trial('row-new')).toHaveCount(0)
+  await snap('第四批-仅从H25减1件')
+  await back()
+
+  await open('WL-08')
+  await expect(incoming).toHaveValue('8')
+  await back()
+}
+
+// Follow the instructions on the offline landing page. Both choices belong to
+// one handoff. Its completion cannot silently unlock an already finished model.
+export async function exerciseMixedOrder(page, expect, snap) {
+  const id = name => page.getByTestId(name)
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+  const trial = name => id('walk-follow-' + name)
+  await button(page, '待确认').click()
+  await id('walk-receive').click()
+  await expandAllFields(page, expect)
+  await id('stock-prep-refresh-change-plan-ack').locator('input').check()
+  await id('stock-prep-refresh-change-plan-typed-project-no').fill('XM-26128')
+  await id('stock-prep-refresh-change-plan-confirm').click()
+  await page.getByLabel('交接传动轴', { exact: true }).check()
+  await id('walk-mode-WL-07').selectOption('independent')
+  await page.getByLabel('交接直线滑块', { exact: true }).check()
+  await id('walk-mode-WL-08').selectOption('supplement')
+  await id('walk-fill-mode').selectOption({ label: '顺序交接' })
+  await id('walk-dispatch').click()
+  await expect(id('walk-extra-WL-07')).toContainText('合计 7 件')
+  await expect(id('walk-extra-WL-08')).toContainText('合计 6 件')
+  await id('walk-pending').click()
+  await expect(id('walk-sheet').locator('tbody tr')).toHaveCount(2)
+  await snap('同单两种交接-待填写')
+  for (const [code, basis, text] of [['WL-07', 'second', '补 1 件'], ['WL-08', 'both', '补 2 件']]) {
+    await trial(code).click()
+    await expect(trial('basis')).toHaveValue('')
+    await trial('basis').selectOption(basis)
+    if (code === 'WL-08') await trial('treatment').selectOption('increment')
+    await trial('verify').check()
+    await expect(trial('result')).toContainText(text)
+    await trial('back').click()
+    await expect(id('walk-pending')).toHaveAttribute('aria-pressed', 'true')
+    await expect(id('walk-sheet').locator('tbody tr')).toHaveCount(2)
+  }
+  await id('walk-tasks').click()
+  const panel = page.getByRole('region', { name: '岗位交接演示', exact: true })
+  for (const role of ['process', 'planning']) {
+    await id('walk-role-' + role).click()
+    for (const part of ['直线滑块', '传动轴']) {
+      const row = panel.locator('.handoffs__row').filter({ has: button(page, part) })
+      await button(row, '保存办理结果').click()
+      if (role === 'process') await row.getByLabel('备注', { exact: true }).fill(part + '已核对')
+      else await row.getByLabel('提前周期(天)', { exact: true }).fill(part === '直线滑块' ? '3' : '0')
+      await button(row, '确认保存办理结果').click()
+    }
+    await button(panel, '完成本步交接').click()
+  }
+  await id('walk-nav-table').click()
+  await expect(id('walk-pending')).toHaveText('待填写 0')
+  await id('walk-all').click()
+  const before = await id('walk-sheet').innerText()
+  await expect(id('walk-extra-WL-08')).toContainText('3 天')
+  await expect(id('walk-record-WL-08')).toContainText('5 天')
+  await trial('WL-08').click()
+  await trial('basis').selectOption('both')
+  await trial('incoming').selectOption('5')
+  await expect(trial('state')).toHaveValue('unknown')
+  await expect(trial('reduce-2')).toHaveCount(0)
+  await trial('state').selectOption('completed')
+  await trial('verify').check()
+  await expect(trial('problem')).toContainText('已完成')
+  await expect(trial('result')).toHaveCount(0)
+  await snap('岗位已办-两批完成禁止减量')
+  await trial('state').selectOption('open')
+  await trial('reduce-2').fill('1')
+  await trial('verify').check()
+  await expect(trial('row-2')).toContainText('岗位已办')
+  await expect(trial('row-2')).toContainText('1 件')
+  await trial('back').click()
+  await expect(id('walk-sheet')).toHaveText(before, { useInnerText: true })
+  await expect(id('walk-pending')).toHaveText('待填写 0')
+}

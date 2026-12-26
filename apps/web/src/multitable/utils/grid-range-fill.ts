@@ -1,4 +1,5 @@
 import type { MetaField, MetaRecord } from '../types'
+import { parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from './business-timezone'
 import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked, isPropertyHiddenField } from './field-permissions'
 import { resolveAttachmentFieldProperty, resolveLinkFieldProperty, resolveRatingFieldProperty, resolveSelectFieldOptions } from './field-config'
 import { isPersonSingleRecordField } from './person-fields'
@@ -55,19 +56,19 @@ export function rangeContains(range: CellRange, point: CellPoint): boolean {
 }
 export function rangeSize(range: CellRange): number { return (range.bottom - range.top + 1) * (range.right - range.left + 1) }
 
-function matrixShape(matrix: unknown[][]): { height: number; width: number } {
+function matrixShape(matrix: unknown[][], limit = LIMIT): { height: number; width: number } {
   const height = matrix.length, width = matrix[0]?.length ?? 0
   if (!height || !width || matrix.some(row => row.length !== width)) fail('INVALID_CLIPBOARD')
-  if (height * width > LIMIT) fail('TOO_LARGE')
+  if (height * width > limit) fail('TOO_LARGE')
   return { height, width }
 }
 
 /** TSV quoting uses doubled quotes; a single optional final record terminator is not an extra row. */
-export function parseClipboardMatrix(text: string): string[][] {
+export function parseClipboardMatrix(text: string, limit = LIMIT): string[][] {
   const matrix: string[][] = []
   let row: string[] = [], cell = '', quoted = false, closed = false, count = 0
-  const pushCell = () => { row.push(cell); cell = ''; closed = false; if (++count > LIMIT) fail('TOO_LARGE') }
-  const pushRow = () => { pushCell(); matrix.push(row); row = []; if (matrix.length > LIMIT) fail('TOO_LARGE') }
+  const pushCell = () => { row.push(cell); cell = ''; closed = false; if (++count > limit) fail('TOO_LARGE') }
+  const pushRow = () => { pushCell(); matrix.push(row); row = []; if (matrix.length > limit) fail('TOO_LARGE') }
   for (let i = 0; i < text.length; i++) {
     const char = text[i]
     if (quoted) {
@@ -81,7 +82,7 @@ export function parseClipboardMatrix(text: string): string[][] {
     if (char === '\r' || char === '\n') {
       if (char === '\r' && text[i + 1] === '\n') i++
       pushRow()
-      if (i === text.length - 1) { matrixShape(matrix); return matrix }
+      if (i === text.length - 1) { matrixShape(matrix, limit); return matrix }
       continue
     }
     if (closed) fail('INVALID_CLIPBOARD')
@@ -92,12 +93,13 @@ export function parseClipboardMatrix(text: string): string[][] {
   }
   if (quoted) fail('INVALID_CLIPBOARD')
   pushRow()
-  matrixShape(matrix)
+  matrixShape(matrix, limit)
   return matrix
 }
 
-export function serializeClipboardMatrix(values: unknown[][]): string {
-  const { width, height } = matrixShape(values)
+/** `limit` bounds the cells of a range copy, which can be pasted back over cells. A copy of whole rows passes Infinity. */
+export function serializeClipboardMatrix(values: unknown[][], limit = LIMIT): string {
+  const { width, height } = matrixShape(values, limit)
   return values.map((row, index) => row.map(value => {
     const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
     // A bare final newline terminates the previous row. A tab already marks a multi-column blank row.
@@ -219,7 +221,7 @@ export function normalizeRangeValue(value: unknown, field: MetaField): unknown {
     default: return fail('READ_ONLY')
   }
 }
-function clipboardValue(text: string, field: MetaField): unknown {
+export function clipboardValue(text: string, field: MetaField): unknown {
   if (text === '') return normalizeRangeValue(null, field)
   let value: unknown = text
   if (ARRAY_TYPES.has(field.type) || (field.type === 'location' && /^[\[{]/.test(text.trim()))) {
@@ -230,7 +232,11 @@ function clipboardValue(text: string, field: MetaField): unknown {
   } else if (field.type === 'boolean') {
     if (!/^(true|false)$/i.test(text)) fail('INVALID_VALUE')
     value = text.toLowerCase() === 'true'
-  } else if (field.type === 'dateTime') value = instant(text)
+  } else if (field.type === 'dateTime') {
+    // As the grid shows it, which is also how a copied row and a spreadsheet write it: a wall clock in the field's zone.
+    value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(text)
+      ? parseDateTimeTextToUtcMs(text, resolveDateTimeTimezone(field.property)) ?? fail('INVALID_VALUE') : instant(text)
+  }
   return normalizeRangeValue(value, field)
 }
 

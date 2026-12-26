@@ -3,6 +3,13 @@ import { resolveMultitableBusinessTimezone } from './business-timezone'
 
 const lists = ['link', 'person', 'attachment', 'multiSelect']
 
+export function normalizeCheckboxInput(type: string, value: unknown): unknown {
+  if (type !== 'boolean') return value
+  if (value === 'true') return true
+  if (value === 'false') return false
+  return value
+}
+
 export function cellInputError(type: string, value: unknown): string | null {
   if (containsNull(value, type)) return 'Value contains a null character'
   if (type !== 'date' || value == null || value === '') return null
@@ -27,4 +34,9 @@ function containsNull(value: unknown, type: string): boolean {
   } catch {
     return false
   }
+}
+
+/** The NUL rule alone (no date rule), for writers that check a value just before it is stored. */
+export function cellHasNull(type: string, value: unknown): boolean {
+  return containsNull(value, type)
 }

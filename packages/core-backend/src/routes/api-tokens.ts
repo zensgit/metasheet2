@@ -2,6 +2,7 @@
  * API Token, Webhook, and DingTalk group destination REST routes.
  */
 
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -27,6 +28,7 @@ import {
   UpdateWebhookSchema,
   type WebhookDelivery,
 } from '../multitable/webhooks'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('ApiTokenRoutes')
 
@@ -83,7 +85,7 @@ function getSheetId(value: unknown): string {
 }
 
 function getOrgId(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
+  return namedOrgId(value) ?? ''
 }
 
 function isAdminRequest(req: Request): boolean {
@@ -260,6 +262,7 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
     [userId, orgId],
   )
@@ -270,15 +273,14 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
   return true
 }
 
-async function requireOrgReadAccess(req: Request, res: Response, userId: string, orgId: string): Promise<boolean> {
-  if (isAdminRequest(req)) return true
+// Managing an organization's groups needs the administrator role AND an active membership of that
+// organization, platform administrators included (the rule of attendance-admin.ts resolveAttendanceAdminUserScope).
+async function requireOrgAdminAccess(req: Request, res: Response, userId: string, orgId: string): Promise<boolean> {
+  if (!isAdminRequest(req)) {
+    res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin role required' } })
+    return false
+  }
   return requireOrgMemberAccess(res, userId, orgId)
-}
-
-function requireOrgAdminAccess(req: Request, res: Response): boolean {
-  if (isAdminRequest(req)) return true
-  res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin role required' } })
-  return false
 }
 
 /** Delivery list item: status fields only (the stored request and response bodies are not returned). */
@@ -627,7 +629,7 @@ export function apiTokensRouter(): Router {
     const orgId = getOrgId(req.query.orgId)
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
-    if (orgId && !await requireOrgReadAccess(req, res, userId, orgId)) return
+    if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
     const destinations = await dingTalkGroupDestinationService.listDestinations(userId, sheetId || undefined, orgId || undefined)
     const filtered = orgId ? destinations.filter((destination) => destination.orgId === orgId || destination.scope === 'private') : destinations
     res.json({ ok: true, data: { destinations: filtered.map(toDingTalkGroupDestinationResponse) } })
@@ -645,8 +647,8 @@ export function apiTokensRouter(): Router {
       const orgId = getOrgId(input.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
       if (rejectInvalidDingTalkGroupScope(res, input.scope, sheetId, orgId)) return
-      if ((orgId || input.scope === 'org') && !requireOrgAdminAccess(req, res)) return
       if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if ((orgId || input.scope === 'org') && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       const destination = await dingTalkGroupDestinationService.createDestination(userId, {
         name: input.name,
         webhookUrl: input.webhookUrl,
@@ -678,8 +680,8 @@ export function apiTokensRouter(): Router {
       const sheetId = getSheetId(req.query.sheetId)
       const orgId = getOrgId(req.query.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
-      if (orgId && !requireOrgAdminAccess(req, res)) return
       if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       const destination = await dingTalkGroupDestinationService.updateDestination(req.params.id, userId, {
         name: input.name,
         webhookUrl: input.webhookUrl,
@@ -707,8 +709,8 @@ export function apiTokensRouter(): Router {
       const sheetId = getSheetId(req.query.sheetId)
       const orgId = getOrgId(req.query.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
-      if (orgId && !requireOrgAdminAccess(req, res)) return
       if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       await dingTalkGroupDestinationService.deleteDestination(req.params.id, userId, sheetId || undefined, orgId || undefined)
       res.status(204).end()
     } catch (err) {
@@ -727,14 +729,14 @@ export function apiTokensRouter(): Router {
     const orgId = getOrgId(req.query.orgId)
     if (rejectMixedScope(res, sheetId, orgId)) return
     if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
-    if (orgId && !await requireOrgReadAccess(req, res, userId, orgId)) return
+    if (orgId && !await requireOrgMemberAccess(res, userId, orgId)) return
     const destination = await dingTalkGroupDestinationService.getDestinationById(req.params.id)
     if (!destination) {
       res.status(404).json({ ok: false, error: { code: 'NOT_FOUND' } })
       return
     }
     if (destination.orgId) {
-      if (!await requireOrgReadAccess(req, res, userId, destination.orgId)) return
+      if (!await requireOrgMemberAccess(res, userId, destination.orgId)) return
     } else if (destination.sheetId ? destination.sheetId !== sheetId : destination.createdBy !== userId) {
       res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
       return
@@ -755,8 +757,8 @@ export function apiTokensRouter(): Router {
       const sheetId = getSheetId(req.query.sheetId)
       const orgId = getOrgId(req.query.orgId)
       if (rejectMixedScope(res, sheetId, orgId)) return
-      if (orgId && !requireOrgAdminAccess(req, res)) return
       if (sheetId && !await requireSheetAutomationAccess(res, userId, sheetId)) return
+      if (orgId && !await requireOrgAdminAccess(req, res, userId, orgId)) return
       await dingTalkGroupDestinationService.testSend(req.params.id, userId, input, sheetId || undefined, orgId || undefined)
       res.status(204).end()
     } catch (err) {

@@ -14,11 +14,12 @@ import {
   buildReadSourceConfigPayload,
   createReadSourceConfigDraft,
   isCoarseSafeRelativeReadPath,
+  listReadSourceConfigs,
   normalizeReadSourceProbeEvidence,
   validateReadSourceDraft,
   type ReadSourceConfigDraft,
 } from '../src/services/integration/readSourceConfigs'
-import type { WorkbenchExternalSystem } from '../src/services/integration/workbench'
+import { listWorkbenchExternalSystems, type WorkbenchExternalSystem } from '../src/services/integration/workbench'
 
 function jsonResponse(data: unknown): Response {
   return new Response(JSON.stringify({ ok: true, data }), {
@@ -432,6 +433,7 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(root.querySelector('[data-testid="rsc-retire-cfg_appr"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="rsc-approve-cfg_ret"]')).toBeNull()
     expect(root.querySelector('[data-testid="rsc-retire-cfg_ret"]')).toBeNull()
+    expect([...root.querySelectorAll('[data-testid^="rsc-discard-"]')].map((button) => button.getAttribute('data-testid'))).toEqual(['rsc-discard-cfg_draft'])
   })
 
   // IU-6a (design-lock docs/development/integration-ux-workbench-redesign-design-lock-20260706.md
@@ -721,6 +723,89 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(approveCalls[0]).toContain('/api/integration/read-source-configs/cfg_draft/approve')
   })
 
+  it.each([
+    ['draft', 'rsc-discard-cfg_1', '丢弃草稿', ['丢弃草稿(material v2)', '不能恢复']],
+    ['approved', 'rsc-retire-cfg_1', '停用', ['停用该读取源(material v2)', '所有用到它的地方(自动化规则、读取组合、备料取数)都会停止', '不能重新启用', '保存并审批一个新版本']],
+  ])('taking a %s read out of use requires confirm; cancel means no API call', async (status, testid, label, says) => {
+    const bodies: unknown[] = []
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const row = { id: 'cfg_1', systemId: 'sys_1', object: 'material', mode: 'single_record', version: 2, status, contentKey: 'ck1' }
+      if (url.startsWith('/api/integration/read-source-configs/cfg_1/retire') && init?.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body)))
+        return jsonResponse({ ...row, status: 'retired' })
+      }
+      return jsonResponse(url.startsWith('/api/integration/read-source-configs') ? [row] : null)
+    })
+    const root = mountPanel()
+    await flushUi()
+    expect(q(root, testid).textContent).toBe(label)
+
+    confirmMock.mockReturnValueOnce(false)
+    q<HTMLButtonElement>(root, testid).click()
+    await flushUi()
+    expect(bodies).toEqual([])
+    for (const part of says) expect(confirmMock.mock.calls[0][0]).toContain(part)
+
+    q<HTMLButtonElement>(root, testid).click()
+    await flushUi()
+    expect(bodies).toEqual([{ from: status }])
+  })
+
+  it.each(['rsc-discard-cfg_1', 'rsc-approve-cfg_1'])('a refused %s is explained beside the list, which then shows the read as it is now', async (testid) => {
+    let status = 'draft'
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        status = 'approved'
+        return errorResponse(409, 'READ_SOURCE_CONFIG_CONFLICT', 'raw conflict prose')
+      }
+      return jsonResponse(url.startsWith('/api/integration/read-source-configs')
+        ? [{ id: 'cfg_1', systemId: 'sys_1', object: 'material', mode: 'single_record', version: 2, status, contentKey: 'ck1' }]
+        : null)
+    })
+    const root = mountPanel()
+    await flushUi()
+    q<HTMLButtonElement>(root, testid).click()
+    await waitUntil(() => root.querySelector('[data-testid="rsc-list-error"]') !== null, 'the refusal appears')
+    expect(q(root, 'rsc-list-error').textContent).toContain('READ_SOURCE_CONFIG_CONFLICT')
+    expect(root.textContent).not.toContain('raw conflict prose')
+    expect(root.querySelector('[data-testid="rsc-error"]')).toBeNull()
+    expect(root.querySelector('[data-testid="rsc-retire-cfg_1"]')).not.toBeNull()
+  })
+
+  it('an older list that arrives late does not replace the newer one', async () => {
+    const status: Record<string, string> = { cfg_1: 'draft', cfg_2: 'draft' }
+    const rows = () => Object.keys(status).map((id) => ({ id, systemId: 'sys_1', object: id, mode: 'single_record', version: 1, status: status[id], contentKey: id }))
+    let releaseOld!: () => void
+    const held = new Promise<void>((resolve) => { releaseOld = resolve })
+    let holdNextList = false
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        if (url.includes('cfg_1')) {
+          holdNextList = true
+          return errorResponse(409, 'READ_SOURCE_CONFIG_CONFLICT', 'raw conflict prose')
+        }
+        status.cfg_2 = 'approved'
+        return jsonResponse(null)
+      }
+      if (!url.startsWith('/api/integration/read-source-configs')) return jsonResponse(null)
+      const answer = jsonResponse(rows())
+      if (holdNextList) {
+        holdNextList = false
+        await held
+      }
+      return answer
+    })
+    const root = mountPanel()
+    await flushUi()
+    q<HTMLButtonElement>(root, 'rsc-approve-cfg_1').click()
+    await flushUi()
+    q<HTMLButtonElement>(root, 'rsc-approve-cfg_2').click()
+    await waitUntil(() => root.querySelector('[data-testid="rsc-retire-cfg_2"]') !== null, 'the second read is approved')
+    releaseOld()
+    await waitUntil(() => root.querySelector('[data-testid="rsc-list-error"]') !== null, 'the refusal of the first appears')
+    expect(root.querySelector('[data-testid="rsc-approve-cfg_2"]')).toBeNull()
+  })
+
   it('switching the external system clears stale probe evidence and save state', async () => {
     apiFetchMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/integration/read-source-configs')) return jsonResponse([])
@@ -838,5 +923,37 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(audit.textContent).toContain('保存新版本')
     expect(audit.textContent).toContain('状态变更')
     expect(audit.textContent).toContain('consultant_1')
+  })
+})
+
+describe('lists to choose from', () => {
+  // The server's own cut: 100 rows unless asked for more, never more than 500.
+  const total = 501
+  const answer = (url: string) => {
+    const query = new URL(url, 'http://x').searchParams
+    const offset = Number(query.get('offset') ?? 0)
+    const end = Math.min(total, offset + Math.min(500, Number(query.get('limit') ?? 100)))
+    return jsonResponse(Array.from({ length: end - offset }, (_, index) => ({
+      id: `row_${offset + index}`, systemId: 'sys_1', object: 'o', mode: 'list_page', status: 'approved', version: 1,
+    })))
+  }
+
+  beforeEach(() => {
+    apiFetchMock.mockReset()
+    apiFetchMock.mockImplementation(async (url: string) => answer(url))
+  })
+
+  it.each([
+    ['reads', (all?: boolean) => listReadSourceConfigs({ workspaceId: 'ws_1' }, { status: 'approved', all })],
+    ['connections', (all?: boolean) => listWorkbenchExternalSystems({ workspaceId: 'ws_1' }, { all })],
+  ])('%s come whole when all are asked for', async (_name, list) => {
+    const rows = await list(true)
+    expect(rows).toHaveLength(total)
+    expect(rows.at(-1)?.id).toBe('row_500')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+    expect(apiFetchMock.mock.calls.every(([url]) => String(url).includes('workspaceId=ws_1'))).toBe(true)
+    apiFetchMock.mockClear()
+    expect(await list()).toHaveLength(100)
+    expect(String(apiFetchMock.mock.calls[0][0])).not.toMatch(/limit|offset/)
   })
 })

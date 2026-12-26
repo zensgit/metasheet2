@@ -4,8 +4,10 @@
  * Manages approval instance state: inbox tabs, detail, history, and actions.
  */
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { onScopeDispose, ref, computed } from 'vue'
 import { useLocale } from '../composables/useLocale'
+import { readAuthSessionSignature } from '../composables/authPrincipal'
+import { onTodoSessionChange } from '../todo/session'
 import type {
   UnifiedApprovalDTO,
   UnifiedApprovalHistoryDTO,
@@ -295,17 +297,47 @@ export const useApprovalStore = defineStore('approval', () => {
     }
   }
 
+  // A retired submit must not clear a newer list/detail load or the next submit.
+  const submitting = ref(false)
+  type SubmitAttempt = { signature: string; error?: string }
+  let latestSubmit: SubmitAttempt | null = null
+  let submitSessionDisposed = false
+  function retirePriorSubmit(): void {
+    if (submitSessionDisposed || !latestSubmit || latestSubmit.signature === readAuthSessionSignature()) return
+    if (latestSubmit.error !== undefined && error.value === latestSubmit.error) error.value = null
+    latestSubmit = null
+    submitting.value = false
+  }
+  const stopSubmitSession = onTodoSessionChange(() => {
+    // Storage events arrive after the write, while setToken notifies before it.
+    retirePriorSubmit()
+    queueMicrotask(retirePriorSubmit)
+  })
+  onScopeDispose(() => {
+    submitSessionDisposed = true
+    stopSubmitSession()
+  })
+
   async function submitApproval(req: CreateApprovalRequest): Promise<UnifiedApprovalDTO> {
-    loading.value = true
+    const attempt: SubmitAttempt = { signature: readAuthSessionSignature() }
+    latestSubmit = attempt
+    submitting.value = true
     error.value = null
     try {
       const result = await createApproval(req)
+      if (attempt.signature !== readAuthSessionSignature()) throw new Error('TODO_SESSION_CHANGED')
       return result
-    } catch (e: any) {
-      error.value = e.message ?? (isZh.value ? '提交审批失败' : 'Failed to submit the approval')
+    } catch (e) {
+      if (latestSubmit === attempt && attempt.signature === readAuthSessionSignature()) {
+        attempt.error = e instanceof Error ? e.message : (isZh.value ? '提交审批失败' : 'Failed to submit the approval')
+        error.value = attempt.error
+      }
       throw e
     } finally {
-      loading.value = false
+      if (latestSubmit === attempt) {
+        submitting.value = false
+        if (attempt.error === undefined) latestSubmit = null
+      }
     }
   }
 
@@ -403,7 +435,7 @@ export const useApprovalStore = defineStore('approval', () => {
     processedApprovals,
     activeApproval,
     history,
-    loading,
+    loading: computed(() => loading.value || submitting.value),
     detailLoading,
     detailErrorInstanceId,
     error,

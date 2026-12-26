@@ -520,6 +520,24 @@ with open(path, "w", encoding="utf-8", newline="\n") as handle:
 '
 }
 
+# action=migrate downloads an image, writes a dump and restores a second copy of the staging DB;
+# action=deploy downloads two images. Production runs on the same host, so both stop before they
+# start when less than this is free. (2026-12-25: a clone rehearsal filled the disk, and the
+# staging backend could not start again.)
+MIN_FREE_DISK_MB=5120
+
+assert_free_disk_space() {
+  # The least room among the dump directory and docker's data directory; one that cannot be
+  # read is left out, and no readable one is a failure.
+  local free_mb
+  free_mb="$(df -Pm "$HOME" "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)" 2>/dev/null \
+    | awk 'NR > 1 && (least == "" || $4 + 0 < least) { least = $4 + 0 } END { print least }' || true)"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] || fail "cannot read the free disk space of the deploy host"
+  (( free_mb >= MIN_FREE_DISK_MB )) \
+    || fail "only ${free_mb} MB free on the deploy host, ${MIN_FREE_DISK_MB} MB needed; nothing was changed. Free some space first (attendance-remote-docker-gc-prod.yml, prune=images)"
+  log "free disk space: ${free_mb} MB"
+}
+
 prepare_target_migration_image() {
   require_sha
   TARGET_MIGRATION_IMAGE="ghcr.io/${IMAGE_OWNER}/metasheet2-backend:${DEPLOY_SHA}"
@@ -1038,9 +1056,16 @@ assert_deploy_migrate_env_safe() {
   done
 }
 
+# Passes on only the helper's own refusal line. Anything else on stderr (a shell or Python start-up
+# error) can carry a host path. Never fails, so the exit code stays that of the check (pipefail).
+learning_refusal_only() {
+  grep -E '^Staging learning configuration could not be preserved \(check [a-z_0-9: >]+\)$' >&2 || true
+}
+
 action_deploy() {
   require_sha
   require_compose_v2
+  assert_free_disk_space
   local STAGING_COMPOSE_CANDIDATE_TMP=""
   prepare_staging_compose_for_deploy
 
@@ -1091,7 +1116,7 @@ action_deploy() {
   # env_file + .env interpolation, so `cd "$STAGING_DIR"` first — otherwise we'd validate a
   # different resolved config than the one `up -d` actually executes.
   if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
-    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_CANDIDATE_TMP" -f "$override_tmp" config --format json | python3 "$HERE/staging-learning-compose.py" verify-deploy) >/dev/null 2>&1; then
+    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_CANDIDATE_TMP" -f "$override_tmp" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" verify-deploy) 2>&1 >/dev/null | learning_refusal_only; then
     rm -f "$override_tmp" "$STAGING_COMPOSE_CANDIDATE_TMP"
     fail "candidate base/override pair failed 'docker compose config' or learning continuity check; kept previous persistent files"
   fi
@@ -2117,8 +2142,9 @@ action_migrate_rehearse() {
 
   cleanup_rehearsal() {
     # Fixed synthetic name only — this can never name the real staging DB.
-    docker exec "$POSTGRES_CONTAINER" psql -U "$REHEARSAL_PG_USER" -d postgres -v ON_ERROR_STOP=0 \
-      -c "DROP DATABASE IF EXISTS ${REHEARSAL_DB};" >/dev/null 2>&1 || true
+    docker exec "$POSTGRES_CONTAINER" psql -U "$REHEARSAL_PG_USER" -d postgres -v ON_ERROR_STOP=1 \
+      -c "DROP DATABASE IF EXISTS ${REHEARSAL_DB};" >/dev/null 2>&1 \
+      || log "rehearsal: ${REHEARSAL_DB} could NOT be removed and still takes disk space"
     docker exec "$POSTGRES_CONTAINER" rm -f "$REHEARSAL_CONTAINER_DUMP_PATH" >/dev/null 2>&1 || true
   }
 
@@ -2396,6 +2422,7 @@ action_migrate() {
   # rehearsal step's first trap, above, for why (exit-code safety on the ordinary path).
   trap cleanup_target_migration_runtime EXIT
   trap 'cleanup_target_migration_runtime; exit 1' HUP INT TERM
+  assert_free_disk_space
   prepare_container_runner
   prepare_target_migration_image
   assert_pilot_rehearsal_secret_provider
@@ -3535,7 +3562,7 @@ action_soak_flags() {
     fail "cannot retain active learning configuration; kept previous files"
   fi
   if ! (cd "$STAGING_DIR" && IMAGE_OWNER="$IMAGE_OWNER" IMAGE_TAG="$DEPLOY_SHA" \
-    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_FILE" -f "$soak_override_tmp" config --format json | python3 "$HERE/staging-learning-compose.py" verify) >/dev/null 2>&1; then
+    docker compose --project-directory "$STAGING_DIR" -f "$STAGING_COMPOSE_FILE" -f "$soak_override_tmp" config --format json 2>/dev/null | python3 "$HERE/staging-learning-compose.py" verify) 2>&1 >/dev/null | learning_refusal_only; then
     rm -f "$soak_override_tmp"
     fail "candidate soak override failed 'docker compose config' or learning continuity check; kept previous override at ${OVERRIDE_FILE}"
   fi

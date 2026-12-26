@@ -63,6 +63,11 @@ const IDENTITY_FIELD_IDS = Object.freeze([
 // pairing module's post-condition admits it only as the plan authorizes it).
 const CHANGE_PLAN_UPDATE_TYPE = 'change_plan_update'
 
+// The held type of a row whose IDENTITY_FIELD_IDS changed in PLM, and the type of the UPDATE it becomes once the
+// person who pulls said yes to it. The row's own conflict summary carries the second one.
+const IDENTITY_CONFLICT_TYPE = 'component_identity_conflict'
+const CONFIRMED_IDENTITY_UPDATE_TYPE = 'confirmed_identity_update'
+
 // Frozen persisted vocabulary. Tokens are NEVER removed from this list: table-scope policy
 // selections are persisted under `integration:table-action:conflict-policies:` and re-validated
 // against this list on read, so dropping a token would turn "this selection does nothing" into
@@ -140,6 +145,8 @@ const EXISTING_ROW_CREATED_BY = Symbol.for('metasheet.stock-preparation.existing
 // Read ONLY by the continuation pairing module (through `recordRefOf`) to bind a continuation's members
 // to concrete record ids and to name hold subjects. Value: frozen `{ id: string, version: number|null }`.
 const EXISTING_ROW_RECORD_REF = Symbol.for('metasheet.stock-preparation.existingRow.recordRef')
+// A logical and physical column mapped to the same cell in the project read.
+const EXISTING_ROW_AMBIGUOUS_FIELDS = Symbol.for('metasheet.stock-preparation.existingRow.ambiguousFields')
 const EXISTING_MISSING_KEY_CONFLICT_TYPES = Object.freeze({
   pluginOrLegacy: 'missing_existing_idempotency_key',
   foreign: 'foreign_existing_row_missing_idempotency_key',
@@ -864,23 +871,30 @@ const UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES = Object.freeze(
   DUPLICATE_EXPANDED_KEY_POLICIES.filter((policy) => !IMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES.includes(policy)),
 )
 
+// How the rows of one group can be told apart; the name is part of the key such a row is written under.
+const DUPLICATE_DISCRIMINATOR_VALUES = new Map([
+  ['sourceDetail', (row) => firstPresent(row, DUPLICATE_SOURCE_DETAIL_FIELDS)],
+  ['pathParent', (row) => (hasParentContext(row) ? parentContext(row) : undefined)],
+  ['sortLine', (row) => firstPresent(row, DUPLICATE_SORT_LINE_FIELDS)],
+])
+
 function duplicateGroupDiscriminator(rows) {
   if (hasDistinctStableDiscriminator(rows, DUPLICATE_SOURCE_DETAIL_FIELDS)) {
     return {
       kind: 'sourceDetail',
-      valueForRow: (row) => firstPresent(row, DUPLICATE_SOURCE_DETAIL_FIELDS),
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('sourceDetail'),
     }
   }
   if (rows.every(hasParentContext) && distinctCount(rows, parentContextKey) === rows.length) {
     return {
       kind: 'pathParent',
-      valueForRow: parentContext,
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('pathParent'),
     }
   }
   if (hasDistinctStableDiscriminator(rows, DUPLICATE_SORT_LINE_FIELDS)) {
     return {
       kind: 'sortLine',
-      valueForRow: (row) => firstPresent(row, DUPLICATE_SORT_LINE_FIELDS),
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('sortLine'),
     }
   }
   return null
@@ -909,6 +923,34 @@ function baseIdempotencyKeyOf(key) {
 function duplicateResolvedKey(baseKey, groupFingerprint, discriminatorKind, discriminatorValue) {
   const discriminatorHash = stableFingerprint(`${groupFingerprint}\0${discriminatorKind}\0${stableStringify(stableValue(discriminatorValue))}`)
   return `${baseKey}::duplicate:${discriminatorKind}:${discriminatorHash}`
+}
+
+/**
+ * Rows written for a group that somebody kept apart (「几条都留着」), while that group is held again: does PLM still
+ * have this one? The end of its key says how it was told apart then, so today's rows are read in the same way. Where
+ * that no longer tells them apart, nobody can say which one left, and all of them stay until the group is decided.
+ */
+function heldGroupRowLookup(heldKeys, expandedKeyed) {
+  const keysOfToday = new Map()
+  const keysToday = (baseKey, kind) => {
+    const id = `${kind}\0${baseKey}`
+    if (!keysOfToday.has(id)) {
+      const rows = expandedKeyed.get(baseKey) || []
+      const valueForRow = DUPLICATE_DISCRIMINATOR_VALUES.get(kind)
+      const keys = valueForRow && allValuesPresent(rows, valueForRow)
+        ? new Set(rows.map((row) => duplicateResolvedKey(baseKey, stableFingerprint(baseKey), kind, valueForRow(row))))
+        : null
+      keysOfToday.set(id, keys && keys.size === rows.length ? keys : null)
+    }
+    return keysOfToday.get(id)
+  }
+  return (key) => {
+    const at = typeof key === 'string' ? key.lastIndexOf(DUPLICATE_RESOLVED_KEY_SEPARATOR) : -1
+    const baseKey = at === -1 ? null : key.slice(0, at)
+    if (!heldKeys.has(baseKey)) return false
+    const keys = keysToday(baseKey, key.slice(at + DUPLICATE_RESOLVED_KEY_SEPARATOR.length).split(':', 1)[0])
+    return keys === null || keys.has(key)
+  }
 }
 
 function emptyDuplicateResolutionSummary() {
@@ -1378,10 +1420,25 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
   }
 }
 
-function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed) {
+// A deployment whose read plan declares no specification column (`specificationFromName`) gets 规格 from what follows the
+// first space of PLM's 名称及规格. A new name with nothing after it then means that the part has no specification any
+// more, and the old one next to the new name would be a part that PLM never had. Where the sheet has the column 名称及规格,
+// it shows whether the old value came from there; a value from anywhere else stays, as in every update. Where it has not,
+// the old name is the only source there was: people cannot write into 规格 (human-write-lock.ts).
+function specificationLeftWithName(row, existingRow, specificationFromName, nameChanged) {
+  const before = existingRow.ext_nameAndSpec
+  const now = firstPresentValue(row, EXPANSION_NAME_AND_SPEC_KEYS)
+  if (specificationFromName !== true || row.componentSpec !== undefined || now === undefined || isBlank(existingRow.componentSpec)) return false
+  if (isBlank(before)) return nameChanged
+  if (typeof before !== 'string' || now === before) return false
+  const cut = before.indexOf(' ')
+  return cut >= 0 && before.slice(cut + 1) === existingRow.componentSpec
+}
+
+function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
   const patch = {
     ...pickFields(row, plmFields),
-    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type: 'plm_system_refresh', changedFields: changed })),
+    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type, changedFields: changed })),
   }
   assertNoHumanFields(patch, humanFields, 'update patch')
   assertNoMachineWritebackFields(patch, 'update patch')
@@ -1390,7 +1447,7 @@ function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFie
     idempotencyKey: row.idempotencyKey,
     patch,
     changedFields: changed,
-    conflictSummary: makeConflictSummary('plm_system_refresh', { changedFieldCount: changed.length }),
+    conflictSummary: makeConflictSummary(type, { changedFieldCount: changed.length }),
   }
 }
 
@@ -1525,6 +1582,40 @@ function makeInactiveDecision(existing, runId, plannedAt, humanFields) {
   }
 }
 
+function completedSpecConflictsWithConfirmation(input, first, authorization, continuation) {
+  if (input.reopenProtectedSpecification !== true || first.suspended !== true) return false
+  const count = first.holds.length
+  if (![1, 2].includes(count) || authorization.records.size !== count) return false
+  if (count === 2 && (first.counts[DECISIONS.MANUAL_CONFIRM] || continuation.continuations.length
+    || !sameStringSet(continuation.changePlan.recordIds, [...authorization.records.keys()]))) return false
+  const pairing = continuationModule()
+  const eligible = count === 2 ? pairing.isOrdinarySpecificationOnlyChange : pairing.isOrdinaryProtectedSpecificationChange
+  const targets = []
+  for (const hold of first.holds) {
+    const { detail } = hold
+    if (hold.kind !== 'content_change' || hold.continuationId || hold.confirmable || hold.notConfirmableReason !== 'needs_step5'
+      || !eligible(detail) || detail.inContinuation !== null || hold.subject?.recordId !== detail.recordId) return false
+    const record = authorization.records.get(detail.recordId)
+    if (!record || record.root || record.inContinuation || record.key !== detail.key) return false
+    const fields = Object.keys(record.writeFields)
+    if (fields.length !== Object.keys(detail.fields).length || fields.some(id => !Object.hasOwn(detail.fields, id)
+      || record.writeFields[id].before !== detail.fields[id].before || record.writeFields[id].after !== detail.fields[id].after)) return false
+    const matches = input.existingRows.filter(row => row.idempotencyKey === record.key
+      || row[EXISTING_ROW_RECORD_REF]?.id === record.recordId)
+    if (matches.length !== 1) return false
+    const [row] = matches
+    const ref = row[EXISTING_ROW_RECORD_REF]
+    if (row.idempotencyKey !== record.key || ref?.id !== record.recordId || !Number.isSafeInteger(ref.version)
+      || ref.version < 1 || ref.version !== detail.recordVersion || row.active !== true
+      || row.projectNo !== continuation.projectNo || !row.parentSourceId
+      || (count === 2 && (row[EXISTING_ROW_AMBIGUOUS_FIELDS] || (row.componentSpec ?? null) !== record.writeFields.componentSpec.before))) return false
+    targets.push({ row, after: record.writeFields.componentSpec.after })
+  }
+  // Validate every target before accepting a completion on any one of them.
+  const { changesProtectedStockPreparationSpec } = require('./stock-preparation-selected-dispatch-plan.cjs')
+  return targets.some(({ row, after }) => changesProtectedStockPreparationSpec(row, after))
+}
+
 function planStockPreparationConflicts(input = {}) {
   // Batch-refresh step 4 (PR-1) — the GOVERNED-PROJECT input (design §6.1). Server-held, never
   // request-supplied. ONLY `undefined` means "not governed": the plan below is then BYTE-IDENTICAL to the
@@ -1544,7 +1635,10 @@ function planStockPreparationConflicts(input = {}) {
   // `plan.continuation.changePlan` (the lanes bind the token / execution to it). Pure CPU, twice the planning cost
   // for a project that holds a confirmed plan (stated in the PR body).
   const first = planOnce(input, continuationInput, null)
-  const verdict = continuationModule().changePlanAuthorizationOf({ input: continuationInput, holds: first.holds || [] })
+  const checked = continuationModule().changePlanAuthorizationOf({ input: continuationInput, holds: first.holds || [] })
+  const verdict = checked.verdict === 'matches' && completedSpecConflictsWithConfirmation(input, first, checked.authorization, continuationInput)
+    ? { ...checked, verdict: 'stale', reason: 'protected_spec_change', authorization: null }
+    : checked
   const chosen = verdict.verdict === 'matches' ? planOnce(input, continuationInput, verdict.authorization) : first
   const stanza = Object.freeze({
     id: continuationInput.changePlan.id,
@@ -1722,6 +1816,8 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
     : null
 
+  const heldGroupStillHasRow = heldGroupRowLookup(duplicateExpandedKeys, expanded.keyed)
+
   // W4 carry: the pool of carry SOURCES is exactly the prior-batch rows this
   // plan's missing-from-PLM sweep treats as inactive — the already-inactive ones
   // (SKIP already_inactive below) as they stand, and the ones the sweep is ABOUT
@@ -1743,6 +1839,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // Step 4: a row a continuation protects (or a suspended candidate's old row) is NOT swept, so it
       // is not a predecessor either (design §6.2, third consumer).
       if (governed && (governed.continuedRefFor(key) || governed.candidateProtectHoldFor(key))) continue
+      if (heldGroupStillHasRow(key)) continue
       const existingRow = rows[0]
       carrySources.push(existingRow.active === false ? existingRow : { ...existingRow, active: false })
     }
@@ -1850,12 +1947,23 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
         continue
       }
+      const clearsSpecification = !governed && plmFields.includes('componentSpec')
+        && specificationLeftWithName(row, existingRow, input.specificationFromName, identityChanges.includes('componentName'))
+      // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
+      // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
+      // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
+      if (!governed && input.acceptIdentityUpdates === true) {
+        const renamed = clearsSpecification ? { ...row, componentSpec: null } : row
+        const changed = changedFields(renamed, existingRow, plmFields, templateFields)
+        addDecision(decisions, counts, makeUpdateDecision(renamed, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
+        continue
+      }
       manualConfirm(decisions, counts, {
         idempotencyKey: key,
-        type: 'component_identity_conflict',
+        type: IDENTITY_CONFLICT_TYPE,
         source: 'existing_row',
         changedFields: identityChanges,
-        details: { changedFieldCount: identityChanges.length },
+        details: { changedFieldCount: identityChanges.length, ...(clearsSpecification ? { clearsSpecification } : {}) },
       })
       // Step 4, D-4: governed => a step-4 content hold (identity fields are content triggers; a changed
       // part id would be structure, and never reaches here — the key carries it).
@@ -1911,6 +2019,13 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeContinuationSkipDecision(key, 'suspended_continuation_candidate', { holdFingerprint: protectHold }))
         continue
       }
+    }
+    if (heldGroupStillHasRow(key)) {
+      const candidateHold = governed && governed.candidatePositionHoldFor(key)
+      if (candidateHold) {
+        addDecision(decisions, counts, makeContinuationSkipDecision(key, 'suspended_continuation_candidate', { holdFingerprint: candidateHold }))
+      }
+      continue
     }
     const existingRow = rows[0]
     if (existingRow.active === false) {
@@ -1994,8 +2109,39 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 }
 
+// The held rows a person can answer in the pull itself: how many, which of the four fields changed (rows per field id),
+// in how many of them a yes also empties 规格, and whether nothing else is held. Null without such a row, and for a
+// governed plan, whose review decides them.
+function heldIdentityChangesOf(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions) || plan.continuation) return null
+  const held = plan.decisions.filter((decision) => decision.decision === DECISIONS.MANUAL_CONFIRM)
+  const rows = held.filter((decision) => decision.source === 'existing_row' && decision.conflictSummary.type === IDENTITY_CONFLICT_TYPE)
+  if (rows.length === 0) return null
+  const changedFieldCounts = {}
+  for (const fieldId of IDENTITY_FIELD_IDS) {
+    const count = rows.filter((decision) => decision.changedFields.includes(fieldId)).length
+    if (count > 0) changedFieldCounts[fieldId] = count
+  }
+  const clearedSpecCount = rows.filter((decision) => decision.conflictSummary.clearsSpecification === true).length
+  return { rowCount: rows.length, changedFieldCounts, ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}), onlyHolds: rows.length === held.length }
+}
+
+// Is the request a yes to these held rows (heldIdentityChangesOf)? Only when nothing else is held, and only with the
+// number of specifications the person was told a yes empties: a plan that empties others than those is not what they saw.
+function saysYesToIdentityUpdates(input, held) {
+  return input.acceptIdentityUpdates === true && Boolean(held && held.onlyHolds) && (input.clearedSpecCount || 0) === (held.clearedSpecCount || 0)
+}
+
+function acceptedIdentityUpdateCount(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions)) return 0
+  return plan.decisions.filter((decision) => decision.decision === DECISIONS.UPDATE
+    && isPlainObject(decision.conflictSummary) && decision.conflictSummary.type === CONFIRMED_IDENTITY_UPDATE_TYPE).length
+}
+
 function summarizeConflictPlanForEvidence(plan = {}) {
   const summary = isPlainObject(plan.summary) ? plan.summary : {}
+  const heldIdentityChanges = heldIdentityChangesOf(plan)
+  const acceptedIdentityUpdates = acceptedIdentityUpdateCount(plan)
   return {
     valid: plan.valid === true,
     runIdPresent: summary.runIdPresent === true,
@@ -2031,6 +2177,9 @@ function summarizeConflictPlanForEvidence(plan = {}) {
     ...(isPlainObject(summary.carry) ? { carry: JSON.parse(JSON.stringify(summary.carry)) } : {}),
     // Step 4: the values-free continuation stanza, ONLY when present. `plan.holds` is never read here.
     ...(isPlainObject(summary.continuation) ? { continuation: JSON.parse(JSON.stringify(summary.continuation)) } : {}),
+    // Values-free, and only when there are such rows: what the page asks about, and what a yes made of them.
+    ...(heldIdentityChanges ? { identityChanges: heldIdentityChanges } : {}),
+    ...(acceptedIdentityUpdates > 0 ? { acceptedIdentityUpdates } : {}),
   }
 }
 
@@ -2038,12 +2187,14 @@ module.exports = {
   DECISIONS,
   RUN_FIELD_IDS,
   CHANGE_PLAN_UPDATE_TYPE,
+  CONFIRMED_IDENTITY_UPDATE_TYPE,
   LINEAGE_FIELD_IDS,
   IDENTITY_FIELD_IDS,
   DENORMALIZED_PLM_FIELD_IDS,
   ANONYMOUS_HOLD_IDENTITY_PREFIX,
   EXISTING_ROW_CREATED_BY,
   EXISTING_ROW_RECORD_REF,
+  EXISTING_ROW_AMBIGUOUS_FIELDS,
   EXISTING_MISSING_KEY_CONFLICT_TYPES,
   CARRY_PROPOSAL_CONFLICT_TYPE,
   CARRY_PROPOSAL_CONFLICT_SUMMARY,
@@ -2055,9 +2206,12 @@ module.exports = {
   UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES,
   PACK_FIELD_OWNERSHIP_REASONS,
   StockPreparationConflictPlannerError,
+  acceptedIdentityUpdateCount,
   baseIdempotencyKeyOf,
   derivePackAwarePlmWritableFields,
   duplicateExpandedKeyDiagnosticsForRows,
+  heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
   __internals: {

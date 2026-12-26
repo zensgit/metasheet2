@@ -31,6 +31,11 @@ import {
   unregisterIntegrationRunPortOwnedBy,
   type IntegrationRunPort,
 } from './core/integration-run-port'
+import {
+  registerConnectionCallPort,
+  unregisterConnectionCallPortOwnedBy,
+  type ConnectionCallPort,
+} from './core/connection-call-port'
 // R-69 1c: the integration.run_finished publish port and sink registry (module-level, no server field).
 import { publishIntegrationRunFinished, registerIntegrationRunFinishedSink } from './core/integration-run-events'
 import type {
@@ -67,7 +72,8 @@ import { buildXlsxBuffer, type XlsxModule } from './multitable/xlsx-service'
 // establish tenancy from `req.user.tenantId` alone (the auth middleware copies the `x-tenant-id`
 // header onto that field when the token carried no claim), and the plugin's first value-bearing
 // tenant-scoped read must not be built on a caller-supplied string.
-import { createTenantPrincipalDirectoryBoundaryV1 } from './services/tenant-principal-directory-boundary'
+import { createIntegrationSelectedDispatchContext } from './services/integration-selected-append-context'
+import { createIntegrationTenantDirectoryContext } from './services/integration-tenant-directory-context'
 import { createStockPreparationProjectWriterActivity } from './services/stock-preparation-project-writer-activity'
 import { authorizeStockPreparationProjectDeleteWithin } from './services/stock-preparation-project-delete-authority'
 // 备料按部门列写权限: the per-column WRITE-scope port, injected into plugin-integration-core ONLY,
@@ -135,6 +141,7 @@ import {
   assertPluginOwnsSheet,
   claimPluginObjectScope,
   isSheetOwnedByProject,
+  readSheetChangeTimes,
   createPluginScopedMultitableApi,
   MultitableObjectScopeError,
   MultitableSheetScopeError,
@@ -428,9 +435,15 @@ import {
 import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
 import { adminUsersRouter } from './routes/admin-users'
+import { adminHomeOrgRouter } from './routes/admin-home-org'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
 import { ORG_PROFILE_HTTP_PREFIXES, orgProfileNoStoreMiddleware, orgProfileRouter } from './routes/org-profile'
 import { adminDirectoryRouter } from './routes/admin-directory'
+import { adminOrgsRouter } from './routes/admin-orgs'
+import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
+import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
+import { isMultiOrgStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
+import { secretManager } from './security/SecretManager'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
@@ -450,7 +463,7 @@ import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
 import { createCanaryInterceptor } from './canary/CanaryInterceptor'
 import { PluginRuntimeSecurityService } from './security/plugin-runtime-security-service'
-import workflowRouter, { shutdownWorkflowEngine } from './routes/workflow'
+import workflowRouter, { shutdownWorkflowEngine, startWorkflowEngine } from './routes/workflow'
 import workflowDesignerRouter, { shutdownWorkflowDesignerEngine } from './routes/workflow-designer'
 import plmWorkbenchRouter from './routes/plm-workbench'
 import plmEmbedRouter from './routes/plm-embed'
@@ -510,7 +523,7 @@ import { createYidaConnectionTestRuntime } from './integration/yida-connection-t
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
-import { checkYidaSetting, createYidaTargetSettings } from './integration/yida-target-settings'
+import { checkYidaSetting, createYidaTargetSettings, YIDA_SETTING_REASON_HEADER } from './integration/yida-target-settings'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
 import { isYidaOwnerHttpObservationPath } from './integration/yida-owner-http-observation'
@@ -547,6 +560,16 @@ export interface MetaSheetServerOptions {
   readonly createRecoveryArchiveComposition?: RecoveryArchiveApplicationCompositionFactory
   readonly startupSignal?: AbortSignal
   readonly manageProcessSignals?: boolean
+  /**
+   * MO-A2b: passed by code only (tests). Production entry points pass nothing: the latch is read from the database,
+   * strict mode needs the build seal, and a process that finds the latch down exits so its supervisor restarts it.
+   */
+  readonly multiOrg?: {
+    readonly readLatch?: () => Promise<MultiOrgLatch>
+    readonly buildCompleteOverride?: boolean
+    readonly pollMs?: number
+    readonly exitOnLatch?: (code: number) => void
+  }
 }
 
 // 按项目导出物料 Excel: lazily imports `xlsx` (same lazy-import discipline as routes/univer-meta.ts's
@@ -811,6 +834,8 @@ export class MetaSheetServer {
   private readonly recoveryArchiveApplication: RecoveryArchiveApplication
   private readonly startupSignal?: AbortSignal
   private readonly manageProcessSignals: boolean
+  /** MO-A2b / X.8 E1: what this process knows about the multi-organization latch (src/org/multi-org-fence.ts). */
+  private readonly multiOrgFence: MultiOrgFence
 
   // IoC Container
   private injector: Injector
@@ -842,6 +867,30 @@ export class MetaSheetServer {
     )
     this.startupSignal = options.startupSignal
     this.manageProcessSignals = options.manageProcessSignals !== false
+    const multiOrg = options.multiOrg ?? {}
+    const exitOnLatch = multiOrg.exitOnLatch ?? ((code: number) => process.exit(code))
+    this.multiOrgFence = new MultiOrgFence({
+      // A failed read is `unreachable` when a database is configured (fenced at startup) and `no_database` when none is
+      // (unit tests, an image started without one; production requires DATABASE_URL): nothing to serve, nothing to fence.
+      readLatch: multiOrg.readLatch ?? (async () => {
+        const latch = await readMultiOrgLatch((sql, params) => poolManager.get().query(sql, params))
+        return latch === 'unreachable' && !secretManager.get('DATABASE_URL') ? 'no_database' : latch
+      }),
+      strict: () => isMultiOrgStrict(process.env, { buildCompleteOverride: multiOrg.buildCompleteOverride }),
+      pollMs: multiOrg.pollMs,
+      // Found the latch down while running: every further business request is already answered 503; stop like a
+      // SIGTERM (realtime, schedulers and workers drain) and exit, so the supervisor restarts this process fenced.
+      onFenced: (latch) => {
+        this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${latch} and this process is not in strict mode; stopping`)
+        void this.stop('MULTI_ORG_LATCHED').then(() => exitOnLatch(MULTI_ORG_LATCHED_EXIT_CODE), () => exitOnLatch(1))
+      },
+      // Fenced at startup only because the latch could not be read, and now read as not down: restart through the
+      // normal startup path (the supervisor restarts on the same exit code), which starts every consumer.
+      onRecovered: (latch) => {
+        this.logger.warn(`MULTI_ORG_LATCH_READABLE: the multi-organization latch is ${latch}; restarting to leave the provisional fence`)
+        void this.stop('MULTI_ORG_LATCH_READABLE').then(() => exitOnLatch(MULTI_ORG_LATCHED_EXIT_CODE), () => exitOnLatch(1))
+      },
+    })
 
     // 创建核心API
     const coreAPI = this.createCoreAPI()
@@ -1465,6 +1514,10 @@ export class MetaSheetServer {
               offset,
             })
           },
+          readSheetChangeTimes: async ({ projectId, sheetIds }) => readSheetChangeTimes(
+            (sql, params) => poolManager.get().query(sql, params),
+            { projectId, sheetIds },
+          ),
           createRecord: async ({ sheetId, data, writeFence }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableRecordsQueryFn = async (sql, params) => {
@@ -1989,6 +2042,9 @@ export class MetaSheetServer {
     if (unregisterIntegrationRunPortOwnedBy(pluginName)) {
       this.logger.info(`IntegrationRunPort unbound (plugin ${pluginName})`)
     }
+    if (unregisterConnectionCallPortOwnedBy(pluginName)) {
+      this.logger.info(`ConnectionCallPort unbound (plugin ${pluginName})`)
+    }
 
     const namespaces = this.pluginCommunicationNamespacesByPlugin.get(pluginName)
     if (namespaces) {
@@ -2021,13 +2077,17 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER, 'X-Stock-Prep-Export-Row-Count', 'Content-Disposition'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503
     // SERVER_STOPPING and its connection is closed; requests admitted before go on. After CORS, so a
     // cross-origin page can read the answer.
     this.app.use((request, response, next) => this.clientConnectionShutdown.fence(request, response, next))
+
+    // MO-A2b / X.8 E1: once the multi-organization latch is down and this process is not in strict mode, every business
+    // API path is answered 503 MULTI_ORG_LATCHED (health, session and platform-organization endpoints excepted).
+    this.app.use(multiOrgFenceMiddleware(this.multiOrgFence))
 
     // API responses should always opt out of MIME sniffing, including early 4xx replies.
     this.app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
@@ -2465,6 +2525,8 @@ export class MetaSheetServer {
       }),
     }))
     this.app.use(adminUsersRouter())
+    // MO-A3a: home organization of a user and the single_home switch (platform administrators).
+    this.app.use('/api/admin', adminHomeOrgRouter())
     this.app.use(adminRoleMembersRouter())
     // Enterprise profile: the caller's own organizations (read) and the session organization (administrator edit).
     this.app.use(orgProfileRouter())
@@ -2472,6 +2534,8 @@ export class MetaSheetServer {
     // specific path wins outright; same `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/org-transfers', adminDirectoryOrgTransfersRouter())
     this.app.use('/api/admin/directory', adminDirectoryRouter())
+    // MO-A2b: organization lifecycle and registry close (platform administrators; ensurePlatformAdmin in each handler).
+    this.app.use('/api/admin/orgs', adminOrgsRouter())
     // Canonical Org MVP B2 (local departments/accounts/memberships CRUD) — mounted alongside
     // adminDirectoryRouter under the same base path, sharing its `ensurePlatformAdmin` RBAC gate.
     this.app.use('/api/admin/directory/local', adminDirectoryLocalRouter())
@@ -3042,9 +3106,16 @@ export class MetaSheetServer {
     // multitable api is provided. The facade is read-only by construction and principal-gated; an
     // unknown plugin gets the unchanged api. (A drifted allowlist key fails LOUD in the adapter's
     // context.api.dataSources guard, not silently.)
-    const pluginApiSurface = manifest.name === 'plugin-integration-core'
+    const integrationDirectory = manifest.name === 'plugin-integration-core'
+      ? createIntegrationTenantDirectoryContext(pluginCoreApi.database)
+      : undefined
+    const selectedDispatch = integrationDirectory
+      ? createIntegrationSelectedDispatchContext(manifest.name, integrationDirectory.database)
+      : undefined
+    const pluginApiSurface = selectedDispatch
       ? {
           ...pluginCoreApi,
+          database: selectedDispatch.database,
           dataSources: createDataSourcePluginFacade(getDataSourceManager),
           dataSourceWrites: createDataSourceWritePluginFacade(getDataSourceManager)
         }
@@ -3835,12 +3906,8 @@ export class MetaSheetServer {
         // vouch for the (user, tenant) pairing instead, submitting two identity strings and receiving
         // one boolean; the host keeps the table, the SQL and the pool. Absent for every other plugin,
         // and REQUIRED (not fail-open) by the one read that uses it.
-        tenantPrincipalDirectory: manifest.name === 'plugin-integration-core'
-          ? createTenantPrincipalDirectoryBoundaryV1({
-              query: (sql: string, params?: unknown[]) =>
-                poolManager.get().query(sql, params) as unknown as Promise<{ rows: unknown[] }>,
-            })
-          : undefined,
+        tenantPrincipalDirectory: integrationDirectory?.tenantPrincipalDirectory,
+        stockPreparationSelectedDispatchHost: selectedDispatch?.port,
         // 备料按部门列写权限: the per-column WRITE-scope port for plugin-integration-core ONLY. The
         // plugin declares "this ROLE may NOT WRITE this column" and the host writes the ONE table the
         // grid's write gate actually reads (`field_permissions`). WRITE-only by construction — it
@@ -3915,6 +3982,17 @@ export class MetaSheetServer {
               register: (port: IntegrationRunPort) => {
                 const unbind = registerIntegrationRunPort(pluginName, port)
                 this.logger.info(`IntegrationRunPort bound by plugin: ${pluginName}`)
+                return unbind
+              },
+            }
+          : undefined,
+        // iPaaS S1-b: the ConnectionCallPort registration, same direction and scope as integrationRun. Dormant:
+        // nothing in core calls the bound port yet.
+        connectionCall: manifest.name === 'plugin-integration-core'
+          ? {
+              register: (port: ConnectionCallPort) => {
+                const unbind = registerConnectionCallPort(pluginName, port)
+                this.logger.info(`ConnectionCallPort bound by plugin: ${pluginName}`)
                 return unbind
               },
             }
@@ -4073,6 +4151,14 @@ export class MetaSheetServer {
     return this.httpServer.address()
   }
 
+  /** Register signal handlers only for real runtime, not test runners (the normal and the fenced start share it). */
+  private registerProcessSignals(): void {
+    if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
+      process.on('SIGINT', () => this.stopForSignal('SIGINT'))
+    }
+  }
+
   private stopForSignal(signal: 'SIGTERM' | 'SIGINT'): void {
     void this.stop(signal).then(
       () => process.exit(0),
@@ -4193,6 +4279,7 @@ export class MetaSheetServer {
   }
 
   private async stopOnce(signal: string): Promise<void> {
+    this.multiOrgFence.stop()
     // Latch/abort synchronously, then await below before DB teardown. PluginLoader
     // unloadAll does not await its hooks and is not an adequate draining barrier.
     // The realtime record documents stop in the first stretch, next to the other drains and not
@@ -4598,6 +4685,28 @@ export class MetaSheetServer {
         this.logger.warn(`Failed to load config from IoC container, using default/env port: ${this.port}`, e as Error)
       }
     }
+
+    // MO-A2b / X.8 E1: read the multi-organization latch before anything that takes work starts. A process that is
+    // not in strict mode and finds it down serves only health, session and platform-organization endpoints: no
+    // realtime server, no plugin and no background consumer below is started, and it issues no statement but the
+    // latch read (closed list: tests/unit/multi-org-fence-consumers.guard.test.ts, which also pins every statement
+    // above this line; behaviour: tests/integration/multi-org-latch-fallback.db.test.ts records every statement of a
+    // fenced replica).
+    if (await this.multiOrgFence.checkAtStartup()) {
+      this.logger.error(`MULTI_ORG_LATCHED: the multi-organization latch is ${this.multiOrgFence.latchState()} and this process is not in strict mode; business endpoints answer 503 and no consumer is started`)
+      this.installGlobalErrorHandler()
+      await this.listenHttp()
+      this.registerProcessSignals()
+      // Fenced because the latch could not be read: keep reading; the first successful read decides (onRecovered).
+      if (this.multiOrgFence.isProvisional()) this.multiOrgFence.start()
+      return
+    }
+    // Not fenced: re-read the latch from now on (also while starting); finding it down stops and exits this process.
+    this.multiOrgFence.start()
+
+    // The BPMN runtime (ENABLE_BPMN_RUNTIME, default off; its timer poller needs ENABLE_BPMN_TIMER_POLLER): initialized
+    // here, after the latch check, and no longer when routes/workflow.ts loads.
+    startWorkflowEngine()
 
     // 初始化可观测性（可选）
     const observabilityConfig = loadObservabilityConfig()
@@ -5853,15 +5962,59 @@ export class MetaSheetServer {
       this.stopNotificationRetention = startNotificationRetention({ logger: this.logger })
     }
 
-    // Register signal handlers only for real runtime, not test runners.
-    if (this.manageProcessSignals && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-      process.on('SIGTERM', () => this.stopForSignal('SIGTERM'))
-      process.on('SIGINT', () => this.stopForSignal('SIGINT'))
-    }
+    this.registerProcessSignals()
 
     if (startElearningMediaWorkers && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       this.stopElearningMediaWorkers = startElearningMediaWorkers()
     }
+  }
+
+  /**
+   * Binds the HTTP server for the fenced start (MO-A2b). The normal start binds it inline in startOnce, where
+   * scripts/ops/elearning-media-ci-wiring.test.mjs pins its position between the media-route mount and the worker start.
+   */
+  private async listenHttp(): Promise<void> {
+    this.assertStartupNotCancelled()
+    this.logger.info('Starting HTTP server listen phase...')
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE') {
+          this.logger.error(`Port ${this.port} is already in use. Stop the process using it or set PORT to another value.`)
+        } else if (err.code === 'EACCES') {
+          this.logger.error(`Permission denied binding to port ${this.port}. Try a higher port or check permissions.`)
+        } else {
+          this.logger.error('HTTP server error', err)
+        }
+        reject(err)
+      }
+
+      this.httpServer.once('error', onError)
+      const onListening = () => {
+        this.httpServer.off('error', onError)
+        try { this.assertStartupNotCancelled() } catch (error) { reject(error); return }
+
+        // If port=0, update port to actual assigned port
+        const addr = this.httpServer.address()
+        if (addr && typeof addr === 'object') {
+          this.port = addr.port
+        }
+
+        const displayHost = this.host ?? 'localhost'
+        this.logger.info(`MetaSheet v2 core listening on http://${displayHost}:${this.port}`)
+        this.logger.info(`Health:  http://${displayHost}:${this.port}/health`)
+        this.logger.info(`Metrics: http://${displayHost}:${this.port}/metrics/prom`)
+        this.logger.info(`Plugins: http://${displayHost}:${this.port}/api/plugins`)
+        this.logger.info(`Events:  http://${displayHost}:${this.port}/api/events`)
+        resolve()
+      }
+
+      // Preserve previous behavior: if no host specified, listen on all interfaces.
+      if (this.host) {
+        this.httpServer.listen(this.port, this.host, onListening)
+      } else {
+        this.httpServer.listen(this.port, onListening)
+      }
+    })
   }
 
   private assertStartupNotCancelled(): void {

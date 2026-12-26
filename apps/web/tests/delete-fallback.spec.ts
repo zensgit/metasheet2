@@ -969,6 +969,18 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
       expect(lane.moduleUrls.length).toBeGreaterThan(1)
     }
     expect(lanes.find((l) => l.source === 'attendance-group-context-r2.spec.ts')?.entry).toBe('src/main.ts')
+    // Each workbench scenario must include its own handlers and the shared fixture's /api/ stub.
+    const moduleUrl = '/src/api/delete-fallback.ts?next=/api/integration/stock-preparation/project-targets'
+    for (const [source, localStubs] of [
+      ['stock-prep-batch-preview.spec.ts', 1],
+      ['stock-prep-project-list.spec.ts', 2],
+      ['stock-prep-sheet-settings.spec.ts', 2],
+    ] as const) {
+      const lane = lanes.find((l) => l.source === source && l.entry === 'verification/stock-prep-workbench-harness.ts')
+      expect(lane?.stubs, source).toHaveLength(localStubs + 1)
+      expect(lane?.moduleUrls.length, source).toBeGreaterThan(1)
+      expect(lane?.stubs.some((stub) => stub.matches(moduleUrl)), source).toBe(false)
+    }
     // This entry has only a pathname predicate. Losing it must not silently drop the whole lane.
     const qian = lanes.find((l) => l.source === 'stock-prep-qian-acceptance.spec.ts')
     expect(qian?.entry).toBe('verification/stock-prep-qian-harness.ts')

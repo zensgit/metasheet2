@@ -77,7 +77,7 @@
               :class="`meta-log-viewer__badge--${log.status}`"
               :data-status="log.status"
             >{{ logStatusLabel(log.status) }}</span>
-            <span class="meta-log-viewer__log-trigger" data-field="triggeredBy">{{ log.triggeredBy }}</span>
+            <span class="meta-log-viewer__log-trigger" data-field="triggeredBy">{{ triggeredByText(log.triggeredBy) }}</span>
             <span class="meta-log-viewer__log-duration">{{ log.duration ?? '-' }}ms</span>
           </div>
           <div v-if="expandedId === log.id && log.steps" class="meta-log-viewer__log-detail" data-detail="true">
@@ -119,10 +119,10 @@
               >{{ stepErrorText(step) }}</div>
               <!-- F1: a recognised values-free reason code renders as a sentence, and is dropped from the JSON below. -->
               <div
-                v-if="stepOutputView(step).reason"
+                v-if="stepOutputView(step, idx).reason"
                 class="meta-log-viewer__step-reason"
                 data-field="step-reason"
-              >{{ stepOutputView(step).reason }}</div>
+              >{{ stepOutputView(step, idx).reason }}</div>
               <!-- R-69 1b-iii: one values-free line per project unit (configured project number, outcome, reason, counts). -->
               <ul v-if="rijStepView(step)?.units.length" class="meta-log-viewer__step-units" data-field="step-units">
                 <li
@@ -139,11 +139,27 @@
                 data-action="open-person-deliveries"
                 @click.stop="$emit('open-person-deliveries', ruleId)"
               >{{ automationLabel('log.openPersonDeliveries', isZh) }}</MtButton>
+              <ol v-if="conditionBranchView(step, idx)?.steps.length" class="meta-log-viewer__branch-steps">
+                <li
+                  v-for="(branchStep, branchIdx) in conditionBranchView(step, idx)?.steps ?? []"
+                  :key="branchIdx"
+                  class="meta-log-viewer__branch-step"
+                  data-field="condition-branch-step"
+                >
+                  <span class="meta-log-viewer__step-num">{{ branchIdx + 1 }}.</span>
+                  <span class="meta-log-viewer__step-type">{{ automationActionTypeLabel(branchStep.actionType, isZh) }}</span>
+                  <span
+                    class="meta-log-viewer__badge meta-log-viewer__badge--sm"
+                    :class="`meta-log-viewer__badge--${branchStep.status}`"
+                  >{{ logStatusLabel(branchStep.status) }}</span>
+                  <span v-if="branchStep.detail" data-field="condition-branch-step-reason">{{ branchStep.detail }}</span>
+                </li>
+              </ol>
               <div
-                v-if="stepOutputView(step).output"
+                v-if="stepOutputView(step, idx).output"
                 class="meta-log-viewer__step-output"
                 data-field="step-output"
-              >{{ summarizeStepOutput(stepOutputView(step).output) }}</div>
+              >{{ summarizeStepOutput(stepOutputView(step, idx).output) }}</div>
             </div>
           </div>
         </div>
@@ -156,7 +172,7 @@
 import { copyText } from '../../utils/clipboard'
 import { ref, computed, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
-import type { AutomationExecution, AutomationStats, AutomationStepResult } from '../types'
+import type { AutomationExecution, AutomationRule, AutomationStats, AutomationStepResult } from '../types'
 import { formatBusinessTimestamp } from '../utils/business-timezone'
 import type { MultitableApiClient } from '../api/client'
 import {
@@ -170,6 +186,13 @@ import {
   supportDownloadFailed,
   type AutomationStepOutputView,
 } from '../utils/meta-automation-labels'
+import { callConnectionStepText, isConnectionStepType } from '../callConnectionStepView'
+import {
+  conditionBranchStepErrorText,
+  conditionBranchStepView,
+  type ConditionBranchName,
+  type ConditionBranchStepView,
+} from '../conditionBranchStepView'
 import {
   RUN_INTEGRATION_JOB_ACTION_TYPE,
   runIntegrationJobStepView,
@@ -192,6 +215,8 @@ const props = defineProps<{
   ruleId: string
   visible: boolean
   client?: MultitableApiClient
+  /** The rule as it is now, so two branches with the same name can be told apart. */
+  rule?: Pick<AutomationRule, 'actions'> | null
 }>()
 
 defineEmits<{
@@ -223,11 +248,36 @@ function logStatusLabel(status: string): string {
   return status === 'skipped' ? automationLabel('log.statusSkipped', isZh.value) : automationStatusLabel(status, isZh.value)
 }
 
-function stepOutputView(step: AutomationStepResult): AutomationStepOutputView {
+function branchNamesAt(stepIndex: number): ConditionBranchName[] | undefined {
+  const action = props.rule?.actions?.[stepIndex]
+  if (!action || action.type !== 'condition_branch' || !action.config || typeof action.config !== 'object') return undefined
+  const config = action.config as { branches?: unknown; defaultBranch?: unknown }
+  const names: ConditionBranchName[] = []
+  const push = (branch: unknown) => {
+    if (!branch || typeof branch !== 'object') return
+    const row = branch as { key?: unknown; label?: unknown }
+    if (typeof row.key !== 'string' || row.key.trim() === '') return
+    names.push({ key: row.key, label: typeof row.label === 'string' ? row.label : '' })
+  }
+  if (Array.isArray(config.branches)) config.branches.forEach(push)
+  push(config.defaultBranch)
+  return names.length > 0 ? names : undefined
+}
+
+/** Null for a branch that never ran: it stores no output, and there is nothing to say about it. */
+function conditionBranchView(step: AutomationStepResult, stepIndex: number): ConditionBranchStepView | null {
+  if (step.actionType !== 'condition_branch' || step.output === undefined || step.output === null) return null
+  return conditionBranchStepView(step.output, isZh.value, branchNamesAt(stepIndex))
+}
+
+function stepOutputView(step: AutomationStepResult, stepIndex = 0): AutomationStepOutputView {
   // R-69 1b-iii: run_integration_job reads as a values-free sentence (outcome + reason); its output JSON is never
   // rendered raw (each unit's scopeKey carries the tenant id). The per-project lines come from rijStepView().
   const rij = rijStepView(step)
   if (rij) return { reason: rij.text, output: null }
+  const branch = conditionBranchView(step, stepIndex)
+  if (branch) return { reason: branch.summary, output: null }
+  if (isConnectionStepType(step.actionType)) return { reason: callConnectionStepText(step.output, isZh.value), output: null }
   return automationStepOutputView(step.output, isZh.value)
 }
 
@@ -241,9 +291,28 @@ function showsPersonDeliveriesLink(step: AutomationStepResult): boolean {
 }
 
 function stepErrorText(step: AutomationStepResult): string {
+  if (step.actionType === 'condition_branch') {
+    const text = conditionBranchStepErrorText(step.error, step.output, isZh.value)
+    if (text !== null) return summarizeStepError(text)
+  }
   // R-69 1b-iii: the executor's error line repeats the same outcome/reason codes in English; the sentence above says it.
-  if (rijStepView(step)) return ''
+  if (rijStepView(step) || (isConnectionStepType(step.actionType) && callConnectionStepText(step.output, isZh.value))) return ''
   return summarizeStepError(automationStepErrorText(step.error, step.output, isZh.value))
+}
+
+const TRIGGERED_BY_LABELS: Readonly<Record<string, Readonly<{ zh: string; en: string }>>> = {
+  event: { zh: '事件', en: 'Event' },
+  schedule: { zh: '定时', en: 'Schedule' },
+  date_reminder: { zh: '日期提醒', en: 'Date reminder' },
+  'webhook.received': { zh: 'Webhook', en: 'Webhook' },
+  manual_test: { zh: '测试运行', en: 'Test run' },
+}
+
+function triggeredByText(triggeredBy: string): string {
+  const label = Object.prototype.hasOwnProperty.call(TRIGGERED_BY_LABELS, triggeredBy)
+    ? TRIGGERED_BY_LABELS[triggeredBy]
+    : undefined
+  return label ? label[isZh.value ? 'zh' : 'en'] : triggeredBy
 }
 
 // 客户反馈 2026-09-24 #4c follow-up: the business timezone, fixed 24-hour format — not the browser's zone / locale.
@@ -488,5 +557,7 @@ watch(
 .meta-log-viewer__step-dur { color: #94a3b8; margin-left: auto; }
 .meta-log-viewer__step-error { width: 100%; padding: 4px 8px; background: #fef2f2; color: #dc2626; border-radius: 4px; font-size: 11px; }
 .meta-log-viewer__step-reason { width: 100%; padding: 4px 8px; background: #f1f5f9; color: #334155; border-radius: 4px; font-size: 12px; }
+.meta-log-viewer__branch-steps { width: 100%; margin: 0; padding: 4px 8px; list-style: none; background: #f8fafc; border-radius: 4px; }
+.meta-log-viewer__branch-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
 .meta-log-viewer__step-output { width: 100%; padding: 4px 8px; background: #f8fafc; color: #475569; border-radius: 4px; font-size: 11px; word-break: break-all; }
 </style>

@@ -1009,6 +1009,7 @@ export async function restoreTemplateVersion(
 
 export async function listApprovals(
   query?: ApprovalListQuery,
+  assertSession?: ApiFetchOptions['assertSession'],
 ): Promise<{ data: UnifiedApprovalDTO[]; total: number }> {
   if (USE_MOCK) {
     let items = Array.from({ length: 25 }, (_, i) => mockApproval(i + 1))
@@ -1045,8 +1046,8 @@ export async function listApprovals(
   }
   const qs = approvalListSearchParams(query, true).toString()
   const path = `/api/approvals${qs ? `?${qs}` : ''}`
-  if (query?.workflowKey === 'attendance.request') return getApprovalJson(path)
-  return apiGet(path)
+  if (query?.workflowKey === 'attendance.request') return getApprovalJson(path, assertSession)
+  return assertSession ? apiGet(path, { assertSession }) : apiGet(path)
 }
 
 /**
@@ -1313,6 +1314,14 @@ async function postApprovalJson<T>(path: string, payload: unknown, assertSession
     await approvalRequestError(response)
   }
   return response.json()
+}
+
+// A session can also change while the response body is being read.
+async function postApprovalJsonForCurrentSession<T>(path: string, payload: unknown): Promise<T> {
+  const assertSession = todoSessionGuard()
+  const body = await postApprovalJson<T>(path, payload, assertSession)
+  assertSession()
+  return body
 }
 
 /**
@@ -1591,7 +1600,7 @@ export interface ApprovalRoutePreview {
 
 export async function previewApprovalRoute(req: CreateApprovalRequest): Promise<ApprovalRoutePreview> {
   if (USE_MOCK) return { route: [], truncated: false }
-  return postApprovalJson('/api/approvals/preview', req)
+  return postApprovalJsonForCurrentSession('/api/approvals/preview', req)
 }
 
 /**
@@ -1614,7 +1623,7 @@ export async function previewTemplateRoute(
   body: { sampleFormData: Record<string, unknown>; sampleRequesterId?: string },
 ): Promise<ApprovalRoutePreview> {
   if (USE_MOCK) return { route: [], truncated: false }
-  return postApprovalJson(templateRoutePreviewPath(templateId), body)
+  return postApprovalJsonForCurrentSession(templateRoutePreviewPath(templateId), body)
 }
 
 export async function createApproval(req: CreateApprovalRequest): Promise<UnifiedApprovalDTO> {
@@ -1627,7 +1636,7 @@ export async function createApproval(req: CreateApprovalRequest): Promise<Unifie
       formSnapshot: req.formData as Record<string, unknown>,
     }
   }
-  return postApprovalJson('/api/approvals', req)
+  return postApprovalJsonForCurrentSession('/api/approvals', req)
 }
 
 /**

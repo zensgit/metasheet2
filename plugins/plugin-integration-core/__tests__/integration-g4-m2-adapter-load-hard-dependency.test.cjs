@@ -217,6 +217,16 @@ const ROUTE_DECRYPTING_DOC_MENTIONS = Object.freeze([
  */
 const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
   {
+    exact: 'const publicSystem = await externalSystems.getExternalSystem(scope)',
+    count: 2,
+    why: 'iPaaS S1-b: the kind for the automation read fence, and the kind / status for describeRead. Neither builds an adapter; the read itself loads through the decrypting accessor.',
+  },
+  {
+    exact: 'const stored = await externalSystems.getExternalSystemAdapterConfig(scope)',
+    count: 2,
+    why: 'iPaaS S1-b and C2a: describeRead and the grant recheck compare the server-stamped owner and connection. Non-decrypting; the read itself loads through the decrypting accessor.',
+  },
+  {
     exact: 'const sourceSystem = await externalSystems.getExternalSystem(scopedInput(req, { id: pipeline.sourceSystemId }))',
     count: 1,
     why: 'B2a: the source system KIND for the registration key. Contracted to precede any credential reload; the fence tests assert the decrypting accessor was called zero times on a refusal.',
@@ -229,7 +239,7 @@ const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
   {
     exact: ": (typeof externalSystems.getExternalSystem === 'function'",
     count: 1,
-    why: 'peekTableActionSourceBinding second preference. A values-free, connection-free peek whose only consumer is the read-PRINCIPAL resolution; it builds no adapter and the field it reads (config.dataSourceOwnerId) survives the public projection.',
+    why: 'peekTableActionSourceBinding second preference. A values-free, connection-free peek for the read-PRINCIPAL resolution and for the owner check of the connection test; it builds no adapter and the field it reads (config.dataSourceOwnerId) survives the public projection.',
   },
   {
     exact: '? externalSystems.getExternalSystem.bind(externalSystems)',
@@ -237,9 +247,9 @@ const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
     why: 'the same peek, continued.',
   },
   {
-    exact: 'return sendOk(res, await externalSystems.getExternalSystem(scopedInput(req, { id: requestParams(req).id })))',
+    exact: 'const system = await externalSystems.getExternalSystem(scopedInput(req, { id: requestParams(req).id }))',
     count: 1,
-    why: 'the public GET route — the projection IS the response body.',
+    why: 'the public GET route — the projection IS the response body, plus the C2a `shared` flag.',
   },
   {
     exact: 'let targetSystem = await externalSystems.getExternalSystem(targetSystemScope)',
@@ -274,7 +284,7 @@ const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
   {
     exact: "const peek = typeof externalSystems.getExternalSystemAdapterConfig === 'function'",
     count: 1,
-    why: 'peekTableActionSourceBinding FIRST preference — the non-decrypting config accessor. Same peek as the two public-projection lines below it, same consumer (read-PRINCIPAL resolution), builds no adapter.',
+    why: 'peekTableActionSourceBinding FIRST preference — the non-decrypting config accessor. Same peek as the two public-projection lines below it, same consumers, builds no adapter.',
   },
   {
     exact: '? externalSystems.getExternalSystemAdapterConfig.bind(externalSystems)',
@@ -287,9 +297,9 @@ const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
     why: 'hub overview: a LIST of public projections (publicRow() per row) rendered as counts/labels. Listed here because a list of public rows is as feedable to createAdapter as a single one.',
   },
   {
-    exact: 'return sendOk(res, await externalSystems.listExternalSystems(scopedInput(req, {',
+    exact: 'const systems = await externalSystems.listExternalSystems(scopedInput(req, {',
     count: 1,
-    why: 'the public LIST route — the projections ARE the response body.',
+    why: 'the public LIST route — the projections ARE the response body, plus the C2a `shared` flag.',
   },
   {
     exact: 'externalSystems.listExternalSystems({ ...listScope, limit: SOURCE_BINDING_CANDIDATE_LIMIT }),',
@@ -583,6 +593,10 @@ function recordingRegistry(rows) {
         calls.public.push(input.id)
         const row = systems.get(input.id)
         return row ? publicProjectionOf(row) : null
+      },
+      async getExternalSystemAdapterConfig(input = {}) {
+        const { id, kind, config } = systems.get(input.id)
+        return { id, kind, config }
       },
       async getExternalSystemForAdapter(input = {}) {
         calls.decrypting.push(input.id)

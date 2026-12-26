@@ -16,6 +16,8 @@
  *       (so another plugin object, the MVP tables or a ledger — none of which have these columns — issue nothing);
  *   (3) the actor may READ each of them (`allowedFieldIds`, layer-2 ∧ layer-3) — a column the actor cannot read
  *       would make every button a 400, so they are simply not offered.
+ * Once the five are proven, the pending-record picker may also identify the specification and quantity columns.
+ * Each optional column needs its own exact mapping, type, PLM ownership and read grant.
  * A thrown registry read is caught by the caller and treated as "no block".
  *
  * VALUES-FREE. The block carries field ids only — never a value, project, sheet or object id. Its reader can
@@ -41,9 +43,12 @@ export type BomRelationsContextBlock = Readonly<{
   activeFieldId: string
   componentCodeFieldId: string
   componentNameFieldId: string
+  componentSpecFieldId?: string
+  totalQuantityFieldId?: string
+  projectNoFieldId?: string
 }>
 
-type FieldLike = { id?: unknown; property?: unknown }
+type FieldLike = { id?: unknown; property?: unknown; type?: unknown }
 
 function isPlmSystemStanzaField(field: FieldLike | undefined): boolean {
   const property = normalizeProperty(field?.property)
@@ -64,8 +69,11 @@ export function bomRelationsContextBlockOf(input: {
   if (typeof input.projectId !== 'string' || !input.projectId) return null
   if (typeof input.objectId !== 'string' || !input.objectId) return null
   const byId = new Map<string, FieldLike>()
+  const duplicates = new Set<string>()
   for (const field of input.fields) {
-    if (typeof field?.id === 'string' && field.id) byId.set(field.id, field)
+    if (typeof field?.id !== 'string' || !field.id) continue
+    if (byId.has(field.id)) duplicates.add(field.id)
+    byId.set(field.id, field)
   }
   const block: Record<string, string> = {}
   for (const [key, logical] of Object.entries(BOM_RELATIONS_LOGICAL_FIELD_IDS)) {
@@ -73,6 +81,17 @@ export function bomRelationsContextBlockOf(input: {
     if (!isPlmSystemStanzaField(byId.get(physical))) return null
     if (!input.readableFieldIds.has(physical)) return null
     block[key] = physical
+  }
+  for (const [key, logical, type] of [
+    ['componentSpecFieldId', 'componentSpec', 'string'],
+    ['totalQuantityFieldId', 'totalQuantity', 'number'],
+    ['projectNoFieldId', 'projectNo', 'string'],
+  ] as const) {
+    const physical = getObjectFieldId(input.projectId, input.objectId, logical)
+    const field = byId.get(physical)
+    if (!duplicates.has(physical) && field?.type === type && isPlmSystemStanzaField(field) && input.readableFieldIds.has(physical)) {
+      block[key] = physical
+    }
   }
   return Object.freeze(block) as BomRelationsContextBlock
 }

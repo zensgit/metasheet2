@@ -27,6 +27,8 @@ const SUPPORTED_SCHEMA_PROFILES = new Set([
   '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
   // PostgreSQL 15, UTF-8 C with LF bodies.
   'f29f6b75a23223a5784ea86ad9dac74deeb02ffbe17e89af3dff87ce799f7f02',
+  // PostgreSQL 15, en_US.utf8 without a collation version (musl) with LF bodies: postgres:15-alpine in our compose files.
+  '9ea4ef31f0f8bb1bdf314c977e9582e689bd8bd4d7bec2a6b66259983c353843',
   // PostgreSQL 16, UTF-8 C with LF bodies on clean and in-place Windows upgrades.
   '619f688920f9dfd66bd7a4bb3b4fd093251878409c82e66ef0f56b45c2420740',
   // PostgreSQL 16, en_US.utf8/2.41 with LF bodies.
@@ -198,10 +200,20 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
 // org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
 // slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
 // tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
-// runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
-const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
+// runs before the migration), and when present it must match one of these digests in full, measured on PostgreSQL 14:
+// - MO-A1a as merged;
+// - after its case-fold repair (zzzz20261223090000_org_directory_sources_case_fold): two more generated columns on
+//   directory_integrations (`source_provider`, `source_tenant_key`, the folded key the connection hangs under), the two
+//   connection foreign keys moved onto them, new bodies for public.mo_di_triple_change / public.mo_dsr_pin_source /
+//   public.mo_dsr_source_fixed, and the dsr_pin_source trigger firing on UPDATE OF status as well.
+//   Both shapes are accepted, so an image of either side runs against a database on either side of the repair.
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = new Set([
+  '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07',
+  '17c9b8df22b6fec67289d41cc51f5939762f40e10066967c0eb4a0fa44441824',
+])
 const DIRECTORY_SOURCES_COLUMNS = new Set([
   'directory_integrations.source_live',
+  'directory_integrations.source_provider', 'directory_integrations.source_tenant_key',
   'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',
   'directory_sync_runs.source_tenant_key', 'directory_sync_runs.source_run_live',
 ])
@@ -224,6 +236,55 @@ function belongsToDirectorySourcesCatalog(section: number, row: CatalogRow): boo
     case 7: return DIRECTORY_SOURCES_FUNCTIONS.has(String(row.proname))
     default: return false
   }
+}
+
+// MO-A2a organization registry (zzzz20261217100000_org_registry, ADR v5 B.1) adds to the fenced
+// directory_integrations: the foreign key `di_org_fk` to `orgs`, the registration trigger `di_org_register`, and
+// the public trigger function `mo_org_autoregister` it calls (the same function registers memberships on the
+// unfenced user_orgs). Everything else the slice adds lives in schema `mo` or on unfenced tables. A permission
+// operation only reads directory_integrations, so it never fires the trigger. As with MO-A1a: the addition may be
+// absent (an image that runs before the migration), and when present it must match this digest in full, measured
+// on PostgreSQL 14.
+const ORG_REGISTRY_CATALOG_ADDITIONS = '7a2ed074c1365f5c6f1ceec09385f76259d59dcfc70e1df889472f12a891f760'
+
+function belongsToOrgRegistryCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 2: return row.source === 'directory_integrations' && row.conname === 'di_org_fk'
+    case 4: return row.tgname === 'di_org_register'
+    case 7: return row.proname === 'mo_org_autoregister'
+    default: return false
+  }
+}
+
+// zzzz20261225140000 gives the ten functions that CHECK constraints call a fixed search_path, so that a plain
+// pg_restore keeps the rows of their tables. A row that carries exactly this one setting is compared as if it had
+// none, so the profiles measured without it match before and after the migration. Another value, a second setting,
+// another body or the same setting on any other function stays in the row and is refused.
+const CHECK_FUNCTIONS = new Set([
+  'attendance_w4_uuidv5', 'attendance_w4_item_name_bytes', 'attendance_w4_scheduled_name_bytes',
+  'attendance_w4_segment_reasons_valid', 'attendance_w4_job_proof_vector_valid', 'attendance_w4c3a_exact_object_keys',
+  'attendance_w4c3a_batch_plan_valid', 'attendance_w4c3a_chunk_body_valid', 'attendance_w4c3a_async_job_summary_valid',
+  'elearning_assignment_target_snapshot_valid',
+])
+const CHECK_FUNCTION_SETTING = 'search_path=pg_catalog, public'
+const CHECK_FUNCTION_SETTING_LINE = "\n SET search_path TO 'pg_catalog', 'public'"
+
+function withoutCheckFunctionSetting(section: number, row: CatalogRow): CatalogRow {
+  if (section !== 7 || !CHECK_FUNCTIONS.has(String(row.proname))) return row
+  const config = row.proconfig
+  if (!Array.isArray(config) || config.length !== 1 || config[0] !== CHECK_FUNCTION_SETTING) return row
+  // Only the first match goes: the settings come before the body in pg_get_functiondef.
+  return { ...row, proconfig: null, definition: String(row.definition).replace(CHECK_FUNCTION_SETTING_LINE, '') }
+}
+
+/** The MO-A2a rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationOrgRegistryAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog.filter(row => belongsToOrgRegistryCatalog(section, row)))
+}
+
+/** The MO-A2a addition's digest over raw catalog rows; used to measure and pin ORG_REGISTRY_CATALOG_ADDITIONS. */
+export function authorizationOperationOrgRegistryAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationOrgRegistryAdditionRows(rows))
 }
 
 /** The MO-A1a rows of a catalog (section order as in the schema queries); empty sections when absent. */
@@ -259,10 +320,15 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const webLoginForeignKeys: CatalogRow[] = []
   const ownerReviewForeignKeys: CatalogRow[] = []
   const directorySources = rows.map(() => [] as CatalogRow[])
+  const orgRegistry = rows.map(() => [] as CatalogRow[])
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
       if (belongsToDirectorySourcesCatalog(section, row)) {
         directorySources[section].push(row)
+        continue
+      }
+      if (belongsToOrgRegistryCatalog(section, row)) {
+        orgRegistry[section].push(row)
         continue
       }
       if (section === 2 && row.source === 'directory_account_owner_reviews') {
@@ -290,7 +356,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
           : belongsToD21Catalog(section, row) ? d21
             : belongsToYidaLayoutCatalog(section, row) ? yidaLayout
               : base
-      partition[section].push(row)
+      partition[section].push(withoutCheckFunctionSetting(section, row))
     }
   }
   // Empty N78 preserves B2-only history. B2 remains mandatory on this path;
@@ -302,7 +368,9 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (directorySources.some(section => section.length > 0)
-    && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
+    && !DIRECTORY_SOURCES_CATALOG_ADDITIONS.has(schemaDigest(directorySources))) return undefined
+  if (orgRegistry.some(section => section.length > 0)
+    && schemaDigest(orgRegistry) !== ORG_REGISTRY_CATALOG_ADDITIONS) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }
