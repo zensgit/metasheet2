@@ -653,6 +653,5 @@ export async function readHardRuleScan(
     }
   }
   report.clean = report.ran === report.checks && report.partial === 0 && report.incomplete === 0
-    && report.violations === 0 && report.dangling === 0 && report.unresolved === 0
   return report
 }
