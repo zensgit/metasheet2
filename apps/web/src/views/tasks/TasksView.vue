@@ -1559,15 +1559,19 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
   if (!peopleIdentityHolds()) return false
   const mine = ++detailGeneration
   childConfirm.value = null
-  // A secondary action can refresh this same task while the editor still has invalid text.
-  if (!detailEditor.value?.entryInvalid || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
+  // The message describes the rows of the last subtask action, not those of a later read.
+  if (!childAction) childMessage.value = null
+  // A secondary action can refresh this same task while the editor still has invalid text, and a
+  // subtask action while the viewer types elsewhere on the page. Keep it mounted for that read.
+  const keep = childAction !== undefined || detailEditor.value?.entryInvalid
+  if (!keep || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
     detailResult.value = { kind: 'loading' }
   }
   const result = await (childAction ? getTask(id, childAction.assertSession) : getTask(id))
   if (mine !== detailGeneration || !peopleIdentityHolds()) return false
   if (childAction) {
     if (!detailActionHolds(childAction.token)) return false
-    // Only the picker holds unfinished text. Hide it until the retry, but still drop it on lost access.
+    // Hide unfinished text until the retry, but still drop it on lost access.
     if (result.kind === 'error' && detailResult.value.kind === 'ok') return false
   }
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
@@ -1976,12 +1980,23 @@ function finishChildAction(token: number, id: string, confirmation?: TaskChild):
   // The checkbox may be disabled until this render, or replaced by the parent read.
   void nextTick(() => {
     if (!detailActionHolds(token) || childRefreshFailed.value) return
+    // Someone typing elsewhere must not have the next space land on a control here.
+    const active = document.activeElement
+    if (active !== document.body && active !== childToggles.value.find((input) => input.value === id)) return
     if (childConfirm.value?.id === id) {
       subtasksRef.value?.querySelector<HTMLElement>('[data-testid="tasks-detail-child-confirm"]')?.focus()
-    } else if (document.activeElement === document.body) {
+    } else {
       focusChild(id)
     }
   })
+}
+
+// A reopen of one's own part answers ok even when it had nothing to reopen.
+function dropStaleReopened(): void {
+  const message = childMessage.value
+  if (message?.key !== 'childReopened' || childRefreshFailed.value || detailResult.value.kind !== 'ok') return
+  const row = detailResult.value.task.children?.find((child) => child.id === message.id)
+  if (row?.status === 'done') childMessage.value = { ...message, key: 'childStillDone' }
 }
 
 function parentGone(): boolean {
@@ -2045,6 +2060,7 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
       childRefreshFailed.value = role === 'status' ? 'childAcceptedRefreshFailed'
         : key === 'childUnknown' ? 'childUnknownRefreshFailed' : key
     }
+    dropStaleReopened()
   } finally {
     finishChildAction(token, id, confirmation)
   }
@@ -2060,6 +2076,7 @@ async function retryChildRefresh(): Promise<void> {
     const loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
     if (!detailActionHolds(token)) return
     if (loaded || parentGone()) childRefreshFailed.value = null
+    dropStaleReopened()
   } finally {
     finishChildAction(token, childId)
   }
