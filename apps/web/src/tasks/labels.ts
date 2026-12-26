@@ -801,6 +801,8 @@ export const TASKS_FMT_ZH = {
     `任务已被他人修改（当前版本 ${currentVersion}），已载入最新内容，请核对后再保存`,
   /** The editor's description counter, in code points (design §7.2). */
   descriptionCount: (count: number, max: number): string => `${count} / ${max} 字`,
+  rowCompleteNamed: (title: string): string => `完成任务「${title}」`,
+  rowReopenNamed: (title: string): string => `重启任务「${title}」`,
   /** Accessible name of a list row's remove button (design §4.3). */
   listsRemoveFrom: (name: string): string => `将此任务移出「${name}」`,
   /** Accessible name of a task row's remove button on the list page (design §4.2). */
@@ -853,6 +855,8 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   versionConflict: (currentVersion) =>
     `This task was changed by someone else (current version ${currentVersion}). The latest content has been loaded; please review it before saving.`,
   descriptionCount: (count, max) => `${count} / ${max} characters`,
+  rowCompleteNamed: (title) => `Complete task "${title}"`,
+  rowReopenNamed: (title) => `Reopen task "${title}"`,
   listsRemoveFrom: (name) => `Remove this task from "${name}"`,
   listRemoveTaskNamed: (title) => `Remove "${title}" from this list`,
   membersRoleFor: (userId) => `Role of "${userId}"`,

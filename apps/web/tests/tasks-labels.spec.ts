@@ -514,6 +514,8 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   badgeOff: ['X'],
   versionConflict: [7],
   descriptionCount: [12, 20000],
+  rowCompleteNamed: ['Task One'],
+  rowReopenNamed: ['Task One'],
   listsRemoveFrom: ['List One'],
   listRemoveTaskNamed: ['Task One'],
   membersRoleFor: ['u2'],

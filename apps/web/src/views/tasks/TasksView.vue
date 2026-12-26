@@ -774,12 +774,16 @@
                   v-else-if="task.status === 'open'"
                   type="button"
                   data-testid="tasks-complete-button"
+                  :disabled="rowActionPending.has(task.id)"
+                  :aria-label="fmt.rowCompleteNamed(task.title)"
                   @click="onComplete(task.id)"
                 >{{ t.complete }}</button>
                 <button
                   v-else
                   type="button"
                   data-testid="tasks-reopen-button"
+                  :disabled="rowActionPending.has(task.id)"
+                  :aria-label="fmt.rowReopenNamed(task.title)"
                   @click="onReopen(task.id)"
                 >{{ t.reopen }}</button>
               </template>
@@ -803,12 +807,16 @@
                   v-else-if="task.status === 'open'"
                   type="button"
                   data-testid="tasks-complete-button"
+                  :disabled="rowActionPending.has(task.id)"
+                  :aria-label="fmt.rowCompleteNamed(task.title)"
                   @click="onComplete(task.id)"
                 >{{ t.complete }}</button>
                 <button
                   v-else
                   type="button"
                   data-testid="tasks-reopen-button"
+                  :disabled="rowActionPending.has(task.id)"
+                  :aria-label="fmt.rowReopenNamed(task.title)"
                   @click="onReopen(task.id)"
                 >{{ t.reopen }}</button>
               </li>
@@ -1833,34 +1841,52 @@ function applyActionOutcome(kind: 'ok' | 'org_missing' | 'forbidden' | 'not_foun
   return 'other'
 }
 
+const rowActionPending = ref<ReadonlySet<string>>(new Set())
+
 async function onComplete(id: string): Promise<void> {
+  if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
-  const result = await completeTask(id)
-  // Guard against the viewer having moved on WHILE the request was in flight — navigated to a
-  // task's detail page, or switched to a different list view — mirroring the detail page's own
-  // `taskId.value !== id` guard below. A late forbidden/error/org_missing must not paint its
-  // banner/guidance over wherever the viewer is looking now, and a late 'ok' has no list left to
-  // reload here (wherever they moved to already loaded its own data) — but it really did happen
-  // server-side, so the shared badge bus still needs to hear about it.
-  if (!peopleIdentityHolds() || page !== listPageToken) {
-    if (result.kind === 'ok') notifyTasksChanged()
-    return
+  rowActionPending.value = new Set(rowActionPending.value).add(id)
+  try {
+    const result = await completeTask(id)
+    // Guard against the viewer having moved on WHILE the request was in flight — navigated to a
+    // task's detail page, or switched to a different list view — mirroring the detail page's own
+    // `taskId.value !== id` guard below. A late forbidden/error/org_missing must not paint its
+    // banner/guidance over wherever the viewer is looking now, and a late 'ok' has no list left to
+    // reload here (wherever they moved to already loaded its own data) — but it really did happen
+    // server-side, so the shared badge bus still needs to hear about it.
+    if (!peopleIdentityHolds() || page !== listPageToken) {
+      if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if (applyActionOutcome(result.kind) === 'ok') await loadList()
+  } finally {
+    const pending = new Set(rowActionPending.value)
+    pending.delete(id)
+    rowActionPending.value = pending
   }
-  if (applyActionOutcome(result.kind) === 'ok') await loadList()
 }
 
 async function onReopen(id: string): Promise<void> {
+  if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
-  const result = await reopenTask(id, 'self')
-  if (!peopleIdentityHolds() || page !== listPageToken) {
-    if (result.kind === 'ok') notifyTasksChanged()
-    return
+  rowActionPending.value = new Set(rowActionPending.value).add(id)
+  try {
+    const result = await reopenTask(id, 'self')
+    if (!peopleIdentityHolds() || page !== listPageToken) {
+      if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if (applyActionOutcome(result.kind) === 'ok') await loadList()
+  } finally {
+    const pending = new Set(rowActionPending.value)
+    pending.delete(id)
+    rowActionPending.value = pending
   }
-  if (applyActionOutcome(result.kind) === 'ok') await loadList()
 }
 
 // True while a detail complete/reopen request is in flight — disables both detail action buttons
