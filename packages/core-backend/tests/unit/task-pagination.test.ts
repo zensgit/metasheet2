@@ -377,7 +377,7 @@ describe('SQL of a request with due or sort', () => {
     const filter = (due: (typeof TASK_DUE_FILTERS)[number], viewerTz: string | null = null) => withDueFilter(scope, { due, base: at, viewerTz })
     expect(filter('any')).toBe(scope)
     expect(filter('none')).toEqual({ sql: 'SCOPE AND (tasks.due_date IS NULL AND tasks.due_at IS NULL)', params: scope.params })
-    for (const due of ['today', 'tomorrow', 'week', 'overdue'] as const) {
+    for (const due of ['today', 'tomorrow', 'week', 'overdue', 'done_week'] as const) {
       const { sql, params } = filter(due, 'UTC')
       expect(params, due).toEqual(['me', 'org', '%q%', at, 'UTC'])
       expect(sql, due).toMatch(/^SCOPE AND \(.+\)$/)

@@ -815,8 +815,13 @@
             </nav>
             <div class="tasks-view__list-query">
               <span class="tasks-view__list-choice">
-                <label for="tasks-due-filter">{{ t.dueFilterLabel }}</label>
-                <select id="tasks-due-filter" v-model="dueChoice" data-testid="tasks-due-filter">
+                <label for="tasks-due-filter">{{ dueAvailable('done_week') ? t.dueFilterLabelWithCompletion : t.dueFilterLabel }}</label>
+                <select
+                  id="tasks-due-filter"
+                  v-model="dueChoice"
+                  data-testid="tasks-due-filter"
+                  :aria-describedby="dueFilterNote ? 'tasks-due-filter-note' : undefined"
+                >
                   <option v-for="option in dueOptions" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
                 </select>
               </span>
@@ -836,7 +841,7 @@
                 @click="reloadListQuietly()"
               >{{ t.groupsRefresh }}</button>
             </div>
-            <p v-if="currentDue === 'overdue'" class="tasks-view__note" data-testid="tasks-due-filter-note">{{ t.dueFilterOverdueNote }}</p>
+            <p v-if="dueFilterNote" id="tasks-due-filter-note" class="tasks-view__note" data-testid="tasks-due-filter-note">{{ dueFilterNote }}</p>
             <p v-if="currentSort === 'due_asc'" class="tasks-view__note" data-testid="tasks-sort-note">{{ t.sortDueNote }}</p>
             <div class="tasks-view__group-by">
               <label for="tasks-group-by">{{ t.groupByLabel }}</label>
@@ -1043,10 +1048,10 @@
                 <router-link
                   class="tasks-view__item-title"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  :aria-describedby="waitingStatusId(task)"
+                  :aria-describedby="rowStatusId(task)"
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
-                <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
+                <RowStatus :task="task" />
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
                 <span
                   v-if="task.status === 'open' && task.completion_mode === 'all' && hasMultipleAssignees(task)"
@@ -1091,10 +1096,10 @@
                   <router-link
                     class="tasks-view__item-title"
                     :to="`/tasks/${encodeURIComponent(task.id)}`"
-                    :aria-describedby="waitingStatusId(task)"
+                    :aria-describedby="rowStatusId(task)"
                     data-testid="tasks-list-item-link"
                   >{{ task.title }}</router-link>
-                  <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
+                  <RowStatus :task="task" />
                   <TaskSubtaskProgress :progress="task.subtask_progress" />
                   <span
                     v-if="task.status === 'open' && task.completion_mode === 'all' && hasMultipleAssignees(task)"
@@ -1259,6 +1264,7 @@ import {
   TASK_DUE_FILTERS,
   TASK_SORTS,
   dueFilterHidesNewTask,
+  isCompletionInstant,
   isRelativeDueFilter,
   taskListQuery,
   viewerDayKey,
@@ -1355,8 +1361,19 @@ const currentSort = ref<TaskSortChoice>('default')
 const listQuery = computed(() => taskListQuery(currentDue.value, currentSort.value))
 const dueChoice = computed({ get: () => currentDue.value, set: switchDue })
 const sortChoice = computed({ get: () => currentSort.value, set: switchSort })
-// A completed task is never overdue, so the two are not offered together.
-const dueOptions = computed(() => TASK_DUE_FILTERS.filter(({ value }) => value !== 'overdue' || currentStatus.value !== 'done'))
+
+function dueAvailable(due: TaskDueFilter): boolean {
+  if (due === 'overdue') return currentStatus.value !== 'done'
+  if (due === 'done_week') return currentStatus.value !== 'open'
+  return true
+}
+
+const dueOptions = computed(() => TASK_DUE_FILTERS.filter(({ value }) => dueAvailable(value)))
+const dueFilterNote = computed(() => {
+  if (currentDue.value === 'done_week') return t.value.dueFilterDoneWeekNote
+  if (currentDue.value === 'overdue') return t.value.dueFilterOverdueNote
+  return ''
+})
 
 // Title search. `searchInput` is the box; `activeSearch` is its normalized text, the term the server
 // searches for, which the list reads under behind a debounce (see `watch(searchInput, ...)`). Kept across view and status switches and across
@@ -1371,7 +1388,7 @@ function clearSearchTimer(): void {
   searchTimer = null
 }
 
-type UnsupportedListLabel = 'searchUnsupported' | 'listQueryUnsupported'
+type UnsupportedListLabel = 'searchUnsupported' | 'listQueryUnsupported' | 'doneWeekUnsupported'
 type ListRenderState =
   | { kind: 'loading' }
   // More task pages remain; personal sorting stays off until they have loaded.
@@ -1430,13 +1447,20 @@ function offersRowActions(task: TaskListItem): boolean {
   return !waitingForOthers(task) && !(task.viewerAssigned === false && viewer !== null && task.created_by !== viewer)
 }
 
-function waitingStatusId(task: TaskListItem): string | undefined {
+function rowStatusId(task: TaskListItem): string | undefined {
+  if (task.status === 'done') return `tasks-done-${encodeURIComponent(task.id)}`
   return waitingForOthers(task) ? `tasks-waiting-${encodeURIComponent(task.id)}` : undefined
 }
 
-function rowStatus(task: TaskListItem): string {
-  if (waitingForOthers(task)) return t.value.statusWaitingForOthers
-  return task.status === 'done' ? t.value.statusDone : t.value.statusOpen
+function RowStatus({ task }: { task: TaskListItem }) {
+  const attrs = { id: rowStatusId(task), class: 'tasks-view__item-status' }
+  if (task.status === 'done' && isCompletionInstant(task.completed_at)) {
+    return h('time', { ...attrs, datetime: task.completed_at, 'data-testid': 'tasks-list-item-completed-at' },
+      fmt.value.completedAt(formatViewerInstant(task.completed_at, undefined, viewerLocale.value)))
+  }
+  const status = waitingForOthers(task) ? t.value.statusWaitingForOthers
+    : task.status === 'done' ? t.value.statusDone : t.value.statusOpen
+  return h('span', attrs, status)
 }
 
 type ListEntry = { heading: TaskDueGroup; task?: never } | { heading?: never; task: TaskListItem }
@@ -1563,6 +1587,7 @@ const createdHiddenText = computed(() => {
     return hidden.byStatus || hidden.byDue || hidden.bySearch ? t.value.createdHiddenByViewAndFilter : t.value.createdHiddenByView
   }
   if (hidden.byStatus) return t.value.createdHiddenByFilter
+  if (hidden.byDue && currentDue.value === 'done_week') return t.value.createdHiddenByDoneWeek
   return hidden.byDue ? t.value.createdHiddenByDue : t.value.createdHiddenBySearch
 })
 const listMainRef = ref<HTMLElement | null>(null)
@@ -1935,6 +1960,7 @@ function readList(page?: { offset: number } | { cursor: string }): ReturnType<ty
 }
 
 function unsupportedListLabel(): UnsupportedListLabel {
+  if (currentDue.value === 'done_week') return 'doneWeekUnsupported'
   return activeSearch.value && !listQuery.value ? 'searchUnsupported' : 'listQueryUnsupported'
 }
 
@@ -2270,7 +2296,7 @@ function switchStatus(status: TaskStatusFilter): void {
   createdHidden.value = null
   missedReminderId.value = null
   currentStatus.value = status
-  if (status === 'done' && currentDue.value === 'overdue') currentDue.value = 'any'
+  if (!dueAvailable(currentDue.value)) currentDue.value = 'any'
   writeTaskStatusFilter(status)
   void loadList()
 }
@@ -4784,7 +4810,7 @@ onMounted(loadPageForReader)
     align-items: center;
   }
 
-  .tasks-view__create .tasks-view__list-choice,
+  .tasks-view__list-choice,
   .tasks-view__detail-assignee {
     flex-wrap: wrap;
   }

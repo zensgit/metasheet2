@@ -10790,9 +10790,10 @@ components:
     TaskRow:
       type: object
       additionalProperties: false
-      required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress, assignee_progress, viewerCompleted, viewerAssigned]
+      required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress, assignee_progress, completed_at, viewerCompleted, viewerAssigned]
       properties:
         <<: *taskRowFields
+        completed_at: { type: string, format: date-time, nullable: true, readOnly: true, description: When the whole task was completed. }
         assignee_progress:
           type: object
           readOnly: true
@@ -10847,7 +10848,7 @@ components:
           required: [sort, due]
           properties:
             sort: { type: string, nullable: true, enum: [updated_desc, created_desc, due_asc, null] }
-            due: { type: string, enum: [any, overdue, today, tomorrow, week, none] }
+            due: { type: string, enum: [any, overdue, today, tomorrow, week, none, done_week] }
     TaskDegradedPage:
       type: object
       additionalProperties: false

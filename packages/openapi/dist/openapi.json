@@ -20125,6 +20125,7 @@
           "time_zone",
           "subtask_progress",
           "assignee_progress",
+          "completed_at",
           "viewerCompleted",
           "viewerAssigned"
         ],
@@ -20187,6 +20188,13 @@
                 "minimum": 0
               }
             }
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "readOnly": true,
+            "description": "When the whole task was completed."
           },
           "assignee_progress": {
             "type": "object",
@@ -20321,7 +20329,8 @@
                   "today",
                   "tomorrow",
                   "week",
-                  "none"
+                  "none",
+                  "done_week"
                 ]
               }
             }
@@ -70589,7 +70598,7 @@
           {
             "name": "due",
             "in": "query",
-            "description": "Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow and week, the same time zone.",
+            "description": "Due-date filter in the viewer's time zone; done_week is the tasks completed this week (from Monday) whatever their due date. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow, week and done_week, the same time zone.",
             "schema": {
               "type": "string",
               "enum": [
@@ -70598,7 +70607,8 @@
                 "today",
                 "tomorrow",
                 "week",
-                "none"
+                "none",
+                "done_week"
               ]
             }
           },

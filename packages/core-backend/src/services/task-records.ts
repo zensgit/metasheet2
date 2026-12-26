@@ -77,7 +77,7 @@ export const TASK_LIST_ROW_COLUMNS = `id, title, status, completion_mode, create
        due_date::text AS due_date, due_time::text AS due_time, time_zone`
 
 // Only the personal views bind the viewer at $1.
-const PERSONAL_TASK_ROW_COLUMNS = `${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')}, EXISTS (
+const PERSONAL_TASK_ROW_COLUMNS = `${TASK_LIST_ROW_COLUMNS}, completed_at, ${subtaskProgressSql('$1')}, EXISTS (
          SELECT 1 FROM task_assignees a
          WHERE a.task_id = tasks.id AND a.user_id = $1 AND a.completed_at IS NOT NULL
        ) AS "viewerCompleted", EXISTS (

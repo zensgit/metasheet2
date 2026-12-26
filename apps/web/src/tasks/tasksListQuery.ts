@@ -1,4 +1,4 @@
-import { localTodayIso } from '../shared/date/calendarDate'
+import { civilIso, localTodayIso } from '../shared/date/calendarDate'
 import { matchesTodoDue } from '../todo/todoDue'
 import type { CreateDueKeys } from './tasksDraft'
 import type { TaskDueFilter, TaskListQuery, TaskSort } from './tasksApi'
@@ -13,9 +13,10 @@ export type TaskSortChoice = TaskSort | 'default'
 export const TASK_DUE_FILTERS: ReadonlyArray<{ value: TaskDueFilter; labelKey: keyof TasksText }> = [
   { value: 'any', labelKey: 'dueFilterAny' },
   { value: 'overdue', labelKey: 'rowOverdue' },
-  { value: 'today', labelKey: 'dueGroupToday' },
-  { value: 'tomorrow', labelKey: 'dueGroupTomorrow' },
+  { value: 'today', labelKey: 'dueFilterToday' },
+  { value: 'tomorrow', labelKey: 'dueFilterTomorrow' },
   { value: 'week', labelKey: 'dueFilterWeek' },
+  { value: 'done_week', labelKey: 'dueFilterDoneWeek' },
   { value: 'none', labelKey: 'noDueDate' },
 ]
 
@@ -43,6 +44,7 @@ export function isRelativeDueFilter(due: TaskDueFilter): boolean {
  *  which is the zone the list is read in. */
 export function dueFilterHidesNewTask(due: TaskDueFilter, keys: CreateDueKeys, now: Date): boolean {
   if (due === 'any') return false
+  if (due === 'done_week') return true
   if (due === 'none') return keys.dueDate !== undefined
   const item = {
     source: 'task' as const,
@@ -51,6 +53,13 @@ export function dueFilterHidesNewTask(due: TaskDueFilter, keys: CreateDueKeys, n
     dueAt: keys.dueDate && keys.dueTime ? new Date(`${keys.dueDate}T${keys.dueTime}`).toISOString() : null,
   }
   return !matchesTodoDue(item, due, now, null)
+}
+
+// The display formatter returns invalid input verbatim, and Date accepts some impossible days.
+export function isCompletionInstant(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
+    && civilIso(value.slice(0, 10)) !== null
 }
 
 /** Changes when the viewer's day or zone does. */

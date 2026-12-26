@@ -834,7 +834,7 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     const due = must(el, 'tasks-due-filter') as HTMLSelectElement
     const sort = must(el, 'tasks-sort') as HTMLSelectElement
     expect([due, sort].map((select) => select.labels?.[0]?.textContent)).toEqual(['Due date', 'Order'])
-    expect(Array.from(due.options, (option) => option.text)).toEqual(['Any', 'Overdue', 'Today', 'Tomorrow', 'This week', 'No due date'])
+    expect(Array.from(due.options, (option) => option.text)).toEqual(['Any', 'Overdue', 'Due today', 'Due tomorrow', 'Due this week', 'No due date'])
     expect(Array.from(sort.options, (option) => option.text)).toEqual(['Default', 'Latest update', 'Newest', 'Earliest due'])
 
     await choose('tasks-due-filter', 'overdue')
@@ -853,6 +853,51 @@ describe('EN locale — TasksView list page renders no CJK', () => {
       'The server does not support this due date filter or order yet. Please change your choice.',
     )
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
+  it('done_week distinguishes due and completion dates in both languages', async () => {
+    const when = '2026-12-23T14:37:00Z'
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...listItem({ status: 'done' }), completed_at: when }] })
+    const el = await mountViewAt('/tasks')
+    try {
+      await click(el, 'tasks-status-switch-all')
+      const due = must(el, 'tasks-due-filter') as HTMLSelectElement
+      expect(due.labels?.[0]?.textContent).toBe('Due or completion date')
+      expect(Array.from(due.options, (option) => option.text)).toEqual([
+        'Any', 'Overdue', 'Due today', 'Due tomorrow', 'Due this week', 'This week\'s completed', 'No due date',
+      ])
+      due.value = 'done_week'
+      due.dispatchEvent(new Event('change'))
+      await flush()
+      typeInto(el, 'tasks-create-title', 'New one')
+      await submitForm(el, 'tasks-create-form')
+      expect(must(el, 'tasks-due-filter-note').textContent?.trim()).toBe('Uses the actual completion time. The week starts on Monday.')
+      expect(must(el, 'tasks-list-item-completed-at').textContent?.trim()).toBe(`Completed at ${formatViewerInstant(when, undefined, 'en-US')}`)
+      expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe(
+        'Task created. The new task is incomplete, so it is hidden by the "This week\'s completed" filter.',
+      )
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+
+      setLocale('zh-CN')
+      await flush()
+      expect(due.labels?.[0]?.textContent).toBe('截止或完成日期')
+      expect(due.selectedOptions[0]?.text).toBe('本周完成')
+      expect(must(el, 'tasks-due-filter-note').textContent?.trim()).toBe('按实际完成时间筛选，本周从周一算起。')
+      expect(must(el, 'tasks-list-item-completed-at').textContent?.trim()).toBe(`已完成于 ${formatViewerInstant(when)}`)
+      expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe('任务已创建。新任务尚未完成，当前筛选为「本周完成」，所以列表中不显示它。')
+
+      h_.listTasks.mockResolvedValue({ kind: 'unsupported' })
+      await click(el, 'tasks-view-switch-created')
+      expect(must(el, 'tasks-list-error').textContent?.trim()).toBe('服务器暂不支持「本周完成」筛选或所选的排序方式，请更改选择。')
+      setLocale('en')
+      await flush()
+      expect(must(el, 'tasks-list-error').textContent?.trim()).toBe(
+        'The server does not support the "This week\'s completed" filter or the selected order yet. Please change your choice.',
+      )
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    } finally {
+      window.localStorage.removeItem('metasheet.tasks.statusFilter')
+    }
   })
 
   it('empty state', async () => {

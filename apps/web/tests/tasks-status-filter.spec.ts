@@ -153,6 +153,7 @@ function taskItem(over: Partial<{
   completion_mode: 'all' | 'any'
   created_by: string
   due_at: string | null
+  completed_at: unknown
 }> = {}) {
   return {
     id: 't1',
@@ -621,6 +622,35 @@ describe('G2-core status switch — with the all-mode row link and the create du
       'Any Done': 'reopen',
     },
   } as const
+
+  it.each(['assigned', 'created'])('completed_at | %s describes only valid completions to the title link', async (view) => {
+    const when = '2026-12-25T13:05:30.123+08:00'
+    rows = [
+      taskItem({ id: 'done', status: 'done', completed_at: when }),
+      taskItem({ id: 'open', completed_at: when }),
+      taskItem({ id: 'old', status: 'done' }),
+      ...[null, [when], 'bad', '2026-12-25', '2026-12-25T13:05:30', '2026-02-30T13:05:30Z', '2026-12-25T25:05:30Z']
+        .map((completed_at, i) => taskItem({ id: `bad-${i}`, status: 'done', completed_at })),
+    ]
+    window.localStorage.setItem(KEY, 'all')
+    const el = await mountReady()
+    if (view === 'created') shown(el, 'tasks-view-switch-created')!.click()
+    await flush(12)
+    expect(onBoard(el)).toBe(view === 'assigned')
+    expect(el.querySelectorAll('[data-testid="tasks-list-item-link"]')).toHaveLength(rows.length)
+    const row = el.querySelector<HTMLElement>('[data-task-id="done"]')!
+    const time = shown(row, 'tasks-list-item-completed-at')!
+    expect(time?.tagName).toBe('TIME')
+    expect(time.getAttribute('datetime')).toBe(when)
+    expect(time.textContent).toBe(`已完成于 ${formatViewerInstant(when)}`)
+    expect(document.getElementById(shown(row, 'tasks-list-item-link')!.getAttribute('aria-describedby')!)).toBe(time)
+    expect(time.classList.contains('tasks-view__item-status')).toBe(true)
+    for (const { id, status } of rows.slice(1)) {
+      const other = el.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!
+      expect(shown(other, 'tasks-list-item-completed-at')).toBeNull()
+      expect(other.querySelector('.tasks-view__item-status')?.textContent).toBe(status === 'done' ? '已完成' : '进行中')
+    }
+  })
 
   it.each(['assigned', 'created'])('viewerCompleted | %s shows waiting only on open rows and keeps their titles accessible', async (view) => {
     rows = [
@@ -1489,7 +1519,7 @@ describe('due filter and order beside the status switch', () => {
     expect((shown(el, 'tasks-due-filter') as HTMLSelectElement).labels?.[0]?.textContent).toBe('截止日期')
     expect((shown(el, 'tasks-sort') as HTMLSelectElement).labels?.[0]?.textContent).toBe('排序方式')
     expect(optionsOf(el, 'tasks-due-filter')).toEqual([
-      ['any', '不限'], ['overdue', '已逾期'], ['today', '今天'], ['tomorrow', '明天'], ['week', '本周'], ['none', '无截止日期'],
+      ['any', '不限'], ['overdue', '已逾期'], ['today', '今天截止'], ['tomorrow', '明天截止'], ['week', '本周截止'], ['none', '无截止日期'],
     ])
     expect(optionsOf(el, 'tasks-sort')).toEqual([
       ['default', '默认'], ['updated_desc', '最近更新'], ['created_desc', '最近创建'], ['due_asc', '截止最早'],
@@ -1541,13 +1571,112 @@ describe('due filter and order beside the status switch', () => {
     await flush()
     expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'done']])
     expect(valueOf(el, 'tasks-due-filter')).toBe('any')
-    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toEqual(['any', 'today', 'tomorrow', 'week', 'none'])
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toEqual(['any', 'today', 'tomorrow', 'week', 'done_week', 'none'])
     expect(shown(el, 'tasks-due-filter-note')).toBeNull()
     await choose(el, 'tasks-due-filter', 'week')
     ;(shown(el, 'tasks-status-switch-open') as HTMLButtonElement).click()
     await flush()
     expect(valueOf(el, 'tasks-due-filter')).toBe('week')
     expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toContain('overdue')
+  })
+
+  it('done_week | keeps all or done and resets once on open', async () => {
+    const el = await mountReady()
+    const select = shown(el, 'tasks-due-filter') as HTMLSelectElement
+    statusButton(el, 'all').click()
+    await flush()
+    expect(optionsOf(el, 'tasks-due-filter')).toContainEqual(['done_week', '本周完成'])
+    expect(select.labels?.[0]?.textContent).toBe('截止或完成日期')
+    h.listTasks.mockClear()
+    await choose(el, 'tasks-due-filter', 'done_week')
+    expect(pressed(el)).toEqual(['all'])
+    expect(window.localStorage.getItem(KEY)).toBe('all')
+    const note = shown(el, 'tasks-due-filter-note')!
+    expect(note.textContent).toBe('按实际完成时间筛选，本周从周一算起。')
+    expect(document.getElementById(select.getAttribute('aria-describedby')!)).toBe(note)
+    statusButton(el, 'done').click()
+    await flush()
+    expect(valueOf(el, 'tasks-due-filter')).toBe('done_week')
+    expect(select.labels?.[0]?.textContent).toBe('截止或完成日期')
+    statusButton(el, 'open').click()
+    await flush()
+    expect(h.listTasks.mock.calls).toEqual([
+      ['assigned', undefined, 'all', '', { due: 'done_week', sort: null }],
+      ['assigned', undefined, 'done', '', { due: 'done_week', sort: null }],
+      ['assigned', undefined, 'open'],
+    ])
+    expect(valueOf(el, 'tasks-due-filter')).toBe('any')
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).not.toContain('done_week')
+    expect(select.labels?.[0]?.textContent).toBe('截止日期')
+    expect(shown(el, 'tasks-due-filter-note')).toBeNull()
+    expect(select.hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  it('done_week | narrow date controls and status can wrap', async () => {
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/@media \(max-width: 720px\)[^@]*\n\s*\.tasks-view__list-choice[^{]*\{[^}]*flex-wrap:\s*wrap;/)
+    expect(source).toMatch(/\.tasks-view__list-choice select\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/)
+    expect(source).toMatch(/\.tasks-view__item-status\s*\{[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
+  it('done_week | search, view, more and refresh keep the query', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      window.localStorage.setItem(KEY, 'done')
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'done_week')
+      await choose(el, 'tasks-sort', 'created_desc')
+      h.listTasks.mockClear()
+      const input = shown(el, 'tasks-search-input') as HTMLInputElement
+      input.value = 'report'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      vi.advanceTimersByTime(TASK_SEARCH_DEBOUNCE_MS)
+      await flush()
+      const page = (id: string, nextCursor: string | null) =>
+        ({ kind: 'ok', items: [taskItem({ id, status: 'done' })], total: 2, nextCursor })
+      h.listTasks.mockResolvedValueOnce(page('a', 'first')).mockResolvedValueOnce(page('b', null))
+        .mockResolvedValueOnce(page('a', 'fresh')).mockResolvedValueOnce(page('c', null))
+      shown(el, 'tasks-view-switch-created')!.click()
+      await flush()
+      shown(el, 'tasks-list-load-more')!.click()
+      await flush()
+      const ids = () => Array.from(el.querySelectorAll('[data-task-id]'), (row) => row.getAttribute('data-task-id'))
+      expect(ids()).toEqual(['a', 'b'])
+      shown(el, 'tasks-list-refresh')!.click()
+      await flush()
+      const query = { due: 'done_week', sort: 'created_desc' }
+      expect(h.listTasks.mock.calls).toEqual([
+        ['assigned', undefined, 'done', 'report', query],
+        ['created', undefined, 'done', 'report', query],
+        ['created', { cursor: 'first' }, 'done', 'report', query],
+        ['created', undefined, 'done', 'report', query],
+        ['created', { cursor: 'fresh' }, 'done', 'report', query],
+      ])
+      expect(ids()).toEqual(['a', 'c'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('done_week | grouping keeps earlier, later and undated tasks', async () => {
+    window.localStorage.setItem(KEY, 'done')
+    const el = await mountReady()
+    await choose(el, 'tasks-group-by', 'due')
+    const completed_at = '2026-12-25T13:00:00.000Z'
+    const items = [
+      taskItem({ id: 'none', status: 'done', completed_at }),
+      taskItem({ id: 'earlier', status: 'done', completed_at, due_at: '2001-01-01T12:00:00Z' }),
+      taskItem({ id: 'later', status: 'done', completed_at, due_at: '2099-01-01T12:00:00Z' }),
+    ]
+    h.listTasks.mockResolvedValue({ kind: 'ok', items, total: items.length, nextCursor: null })
+    await choose(el, 'tasks-due-filter', 'done_week')
+    expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done', '', { due: 'done_week', sort: null })
+    const groups = el.querySelectorAll<HTMLElement>('[data-testid="tasks-list-group"]')
+    expect(Array.from(groups, (group) => [group.dataset.group, group.nextElementSibling?.getAttribute('data-task-id')]))
+      .toEqual([['later', 'later'], ['earlier', 'earlier'], ['none', 'none']])
+    expect(el.querySelectorAll('[data-testid="tasks-list-item"]')).toHaveLength(3)
+    expect(el.querySelectorAll('[data-testid="tasks-list-item-completed-at"]')).toHaveLength(3)
   })
 
   it('an empty answer names the filters, and offers a refresh that keeps them', async () => {
@@ -1597,6 +1726,23 @@ describe('due filter and order beside the status switch', () => {
       await flush()
       await wait(120_000)
       expect(reads()).toBe(before + 1)
+    })
+
+    it('done_week | rereads once from Sunday to Monday', async () => {
+      vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 45))
+      window.localStorage.setItem(KEY, 'all')
+      const el = await mountReady()
+      // Personal groups also refresh every 30 seconds.
+      shown(el, 'tasks-view-switch-created')!.click()
+      await flush()
+      h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ status: 'done' })], total: 1, nextCursor: null })
+      await choose(el, 'tasks-due-filter', 'done_week')
+      expect(shown(el, 'tasks-list-item-link')).not.toBeNull()
+      h.listTasks.mockClear()
+      await wait(60_000)
+      expect(shown(el, 'tasks-list-item-link')).toBeNull()
+      await wait(60_000)
+      expect(h.listTasks.mock.calls).toEqual([['created', undefined, 'all', '', { due: 'done_week', sort: null }]])
     })
 
     it('leaves a filter that does not depend on the day alone', async () => {
@@ -1676,6 +1822,25 @@ describe('due filter and order beside the status switch', () => {
       h.createTask.mockResolvedValue({ kind: 'ok', id: 'n1' })
     })
 
+    it('done_week | creation explains the filter and links to the task', async () => {
+      window.localStorage.setItem(KEY, 'all')
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'done_week')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。新任务尚未完成，当前筛选为「本周完成」，所以列表中不显示它。')
+      expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
+      expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
+      expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'all', '', { due: 'done_week', sort: null })
+      statusButton(el, 'done').click()
+      await flush()
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。新任务尚未完成，当前筛选为「已完成」，所以列表中不显示它。')
+      shown(el, 'tasks-create-hidden-show-open')!.click()
+      await flush()
+      expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
     it('is announced with a link to it until the filter changes', async () => {
       const el = await mountReady()
       await choose(el, 'tasks-due-filter', 'today')
@@ -1731,6 +1896,7 @@ describe('due filter and order beside the status switch', () => {
       const hides = (due: Parameters<typeof dueFilterHidesNewTask>[0], dueDate?: string, dueTime?: string) =>
         dueFilterHidesNewTask(due, { ...(dueDate ? { dueDate } : {}), ...(dueTime ? { dueTime } : {}) }, now)
       expect(hides('any')).toBe(false)
+      expect([hides('done_week'), hides('done_week', '2026-12-23'), hides('done_week', '2026-12-23', '15:00')]).toEqual([true, true, true])
       expect([hides('none'), hides('none', '2026-12-23')]).toEqual([false, true])
       for (const due of ['overdue', 'today', 'tomorrow', 'week'] as const) expect(hides(due), due).toBe(true)
       expect([hides('today', '2026-12-23'), hides('today', '2026-12-23', '09:00'), hides('today', '2026-12-24')]).toEqual([false, false, true])

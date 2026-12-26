@@ -7,7 +7,7 @@ import pg from 'pg'
 import jwt from 'jsonwebtoken'
 import { acquireTaskStructureLock } from '../../src/db/task-advisory-locks'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { completeTask, createTask } from '../../src/services/task-records'
+import { completeTask, createTask, reopenTask } from '../../src/services/task-records'
 import { runTaskReminderScan } from '../../src/services/task-scheduler'
 import { isTaskReminderDue } from '../../src/tasks/task-reminders'
 import { viewerNextMidnight } from '../../src/tasks/task-dates'
@@ -1208,13 +1208,50 @@ describe('due filter at its boundaries', () => {
         for (const due of TASK_DUE_FILTERS) {
           const cond = withDueFilter({ sql: 'tasks.id = $1', params: [ids.get(cell)] }, { due, base: cell.base, viewerTz: cell.viewer ?? null })
           const result = await client.query(`SELECT id FROM tasks WHERE ${cond.sql}`, cond.params)
-          if (result.rows.length > 0) matching.push(due)
+          // Completed when the test ran, not at the cell's time: `done_week` has cells of its own below.
+          if (result.rows.length > 0 && due !== 'done_week') matching.push(due)
         }
         return matching
       })
       expect(found.sort(), session).toEqual(['any', ...cell.holds].sort())
     }
   })
+
+  // 2026-06-08 is a Monday; Berlin's clocks go forward on Sunday 2026-03-29, New York's back on Sunday 2026-11-01.
+  it.each([
+    { name: 'on Monday at midnight', done: '2026-06-07T16:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', viewer: SHANGHAI, holds: true },
+    { name: 'a microsecond before that Monday', done: '2026-06-07T15:59:59.999999Z', base: '2026-06-10T04:00:00.000000Z', viewer: SHANGHAI, holds: false },
+    { name: 'on Monday, seen in the last microsecond of Sunday', done: '2026-06-07T16:00:00.000000Z', base: '2026-06-14T15:59:59.999999Z', viewer: SHANGHAI, holds: true },
+    { name: 'on Sunday, seen on the next Monday', done: '2026-06-14T15:59:59.999999Z', base: '2026-06-14T16:00:00.000000Z', viewer: SHANGHAI, holds: false },
+    { name: 'on Monday in Shanghai, still Sunday in New York', done: '2026-06-07T16:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', viewer: NEW_YORK, holds: false },
+    { name: 'across the new year', done: '2026-12-28T04:00:00.000000Z', base: '2027-01-03T04:00:00.000000Z', viewer: SHANGHAI, holds: true },
+    { name: 'in the week with a short day', done: '2026-03-22T23:00:00.000000Z', base: '2026-03-29T21:59:59.999999Z', viewer: BERLIN, holds: true },
+    { name: 'after the short day', done: '2026-03-29T21:59:59.999999Z', base: '2026-03-29T22:00:00.000000Z', viewer: BERLIN, holds: false },
+    { name: 'in the week with a long day', done: '2026-10-26T04:00:00.000000Z', base: '2026-11-02T04:59:59.999999Z', viewer: NEW_YORK, holds: true },
+    { name: 'without a viewer zone, by the zone of the task', done: '2026-06-07T16:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', zone: SHANGHAI, holds: true },
+    { name: 'without any zone, by UTC', done: '2026-06-07T16:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', holds: false },
+    { name: 'without any zone, on Monday in UTC', done: '2026-06-08T00:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', holds: true },
+    { name: 'due in another week', done: '2026-06-09T04:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', viewer: SHANGHAI, due: allDay('2026-05-01'), holds: true },
+    { name: 'then opened again', done: '2026-06-09T04:00:00.000000Z', base: '2026-06-10T04:00:00.000000Z', viewer: SHANGHAI, reopened: true, holds: false },
+  ] as Array<{ name: string; done: string; base: string; viewer?: string; zone?: string; due?: Cell['due']; reopened?: boolean; holds: boolean }>)(
+    'donefilter|completed $name: $holds', async (cell) => {
+      const stamp = stampOf()
+      const orgId = orgOf('donecells', stamp)
+      const me = await actor('donecells', stamp, orgId)
+      const { id } = await createTask({ orgId, creatorId: me.userId, title: cell.name, assignees: [me.userId], completionMode: 'all', ...cell.due })
+      await completeTask({ orgId, actorId: me.userId, taskId: id })
+      await poolManager.get().query('UPDATE tasks SET completed_at = $2::timestamptz, time_zone = COALESCE($3, time_zone) WHERE id = $1', [id, cell.done, cell.zone ?? null])
+      if (cell.reopened) await reopenTask({ orgId, actorId: me.userId, taskId: id, scope: 'self' })
+      for (const session of ['Etc/GMT+12', 'Pacific/Kiritimati']) {
+        const rows = await poolManager.get().transaction(async (client) => {
+          await client.query(`SELECT set_config('TimeZone', $1, true)`, [session])
+          const cond = withDueFilter({ sql: 'tasks.id = $1', params: [id] }, { due: 'done_week', base: cell.base, viewerTz: cell.viewer ?? null })
+          return (await client.query(`SELECT id FROM tasks WHERE ${cond.sql}`, cond.params)).rows
+        })
+        expect(rows.length > 0, session).toBe(cell.holds)
+      }
+    },
+  )
 
   it('duefilter|the to-do page gives the same answers for open tasks', async () => {
     // It reads the zone of its own process, so each zone gets one; it knows milliseconds only.

@@ -404,7 +404,7 @@ describe.each([
 describe('due/sort route: GET /api/tasks?due=&sort=', () => {
   const BASE = '2026-12-11T01:02:03.000004Z'
   const KEY = '2026-12-10T00:00:00.000001Z'
-  const RELATIVE = ['overdue', 'today', 'tomorrow', 'week'] as const
+  const RELATIVE = ['overdue', 'today', 'tomorrow', 'week', 'done_week'] as const
   const cursorOf = (over: Partial<TaskQueryCursor>) => encodeTaskQueryCursor({
     sort: null, due: 'any', key: KEY, id: 'task', base: null, viewerTz: null, ...over,
   })

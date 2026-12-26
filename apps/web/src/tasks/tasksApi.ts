@@ -44,6 +44,7 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  completed_at?: string | null
   // Absent together when an older server still returns its original six columns.
   due_date?: string | null
   due_time?: string | null
@@ -304,7 +305,7 @@ export function resolveViewerTimeZone(): string {
 export type TaskStatusFilter = 'open' | 'done' | 'all'
 
 /** The closed sets of `GET /api/tasks?due=` and `?sort=`. */
-export type TaskDueFilter = 'any' | 'overdue' | 'today' | 'tomorrow' | 'week' | 'none'
+export type TaskDueFilter = 'any' | 'overdue' | 'today' | 'tomorrow' | 'week' | 'none' | 'done_week'
 export type TaskSort = 'updated_desc' | 'created_desc' | 'due_asc'
 
 /** `sort: null` is the default order. At least one of the two must be chosen. */
@@ -376,6 +377,7 @@ export async function listTasks(
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
   const items = record.items.map(({ assignee_progress, ...item }) => {
     if (item.viewerCompleted !== undefined && typeof item.viewerCompleted !== 'boolean') item.viewerCompleted = false
+    if (item.completed_at !== undefined && !isNullableString(item.completed_at)) delete item.completed_at
     return isAssigneeProgress(assignee_progress) ? { ...item, assignee_progress } : item
   })
   const applied = record.applied as (Partial<TaskListQuery> & { searchIn?: unknown }) | null | undefined
