@@ -121,10 +121,6 @@
       </div>
     </div>
 
-    <small v-if="singleDateMissing" class="leave-card__hint" role="alert" data-leave-range-error>
-      {{ tr('Set both leave dates or clear both.', '请同时填写或清空请假起止日期。') }}
-    </small>
-
     <div class="leave-card__duration" data-leave-card-duration>
       <span class="leave-card__label">{{ tr('Duration', '时长') }}</span>
       <div class="leave-card__duration-row">
@@ -205,7 +201,7 @@ import type { AttendanceLeaveQuickFillKind } from './halfDayLeaveHelper'
 import {
   formatLeaveDurationHours,
   minutesFromDateTimeRange,
-  snapMinutesToHalfHour,
+  minutesFromResolvedLeaveRange,
   workDateFromDateTimeLocal,
   type LeaveDurationDisplayUnit,
 } from './leaveRequestDurationDisplay'
@@ -248,7 +244,7 @@ const emit = defineEmits<{
 
 const durationUnit = ref<LeaveDurationDisplayUnit>('hours')
 const activePreset = ref<AttendanceLeaveQuickFillKind | null>(null)
-const manualRange = ref(false)
+const manualRange = defineModel<boolean>('manualRange', { default: false })
 const startInvalid = ref(false)
 const endInvalid = ref(false)
 const presetEpoch = ref(0)
@@ -262,8 +258,7 @@ const startDate = computed(() => dateTimeParts(props.requestForm.requestedInAt).
 const startTime = computed(() => dateTimeParts(props.requestForm.requestedInAt).time)
 const endDate = computed(() => dateTimeParts(props.requestForm.requestedOutAt).date)
 const endTime = computed(() => dateTimeParts(props.requestForm.requestedOutAt).time)
-const singleDateMissing = computed(() => (startDate.value === '') !== (endDate.value === ''))
-const rangeInvalid = computed(() => startInvalid.value || endInvalid.value || singleDateMissing.value)
+const rangeInvalid = computed(() => startInvalid.value || endInvalid.value)
 watch(rangeInvalid, value => emit('invalid', value), { immediate: true })
 
 const presets = computed(() => [
@@ -299,17 +294,11 @@ const durationUnitLabel = computed(() => (
 
 const rangeMinutes = computed(() => {
   // Unaccepted text only hides the duration. The shared form retains the last accepted range.
-  if (singleDateMissing.value) return null
-  if (!props.resolveTimes) return minutesFromDateTimeRange(
-    props.requestForm.requestedInAt, props.requestForm.requestedOutAt,
-  )
-  const times = props.resolveTimes()
-  const absolute = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
-  if (!times || !absolute.test(times.requestedInAt) || !absolute.test(times.requestedOutAt)) return null
-  const start = Date.parse(times.requestedInAt)
-  const end = Date.parse(times.requestedOutAt)
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null
-  return snapMinutesToHalfHour((end - start) / 60_000)
+  const { requestedInAt, requestedOutAt } = props.requestForm
+  if (!requestedInAt || !requestedOutAt) return null
+  return props.resolveTimes
+    ? minutesFromResolvedLeaveRange(props.resolveTimes())
+    : minutesFromDateTimeRange(requestedInAt, requestedOutAt)
 })
 
 function syncMinutesFromRange(): void {
