@@ -1,0 +1,315 @@
+// Runs Restore-Backup.ps1 against a PostgreSQL server of its own that is thrown away afterwards.
+// RESTORE_TEST_PGBIN: a directory with the server and client programs of one version. RESTORE_TEST_SHELL: powershell.exe
+// or pwsh. Without a directory everything is skipped, unless EXPECT_DB=1.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import test, { after, before } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const SCRIPT = fileURLToPath(new URL('./Restore-Backup.ps1', import.meta.url))
+const WINDOWS = process.platform === 'win32'
+const SHELL = process.env.RESTORE_TEST_SHELL || (WINDOWS ? 'powershell.exe' : 'pwsh')
+const PGBIN = process.env.RESTORE_TEST_PGBIN || ''
+const skip = PGBIN || process.env.EXPECT_DB === '1' ? false : 'RESTORE_TEST_PGBIN is not set'
+const TRIAL = 'metasheet_restore_test'
+
+// A database that one plain pg_restore cannot bring back: a check constraint calls a function that calls another one by
+// bare name, and the extensions belong to the owner of the database. The rest is what a restore could lose without
+// anybody noticing.
+const SCHEMA = `
+CREATE EXTENSION pgcrypto;
+CREATE EXTENSION btree_gist;
+CREATE TABLE kysely_migration (name text PRIMARY KEY);
+INSERT INTO kysely_migration VALUES ('one'), ('two');
+CREATE FUNCTION day_text(d date) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT to_char(d, 'YYYY-MM-DD') $$;
+CREATE FUNCTION day_name(d date) RETURNS bytea LANGUAGE sql IMMUTABLE AS $$ SELECT convert_to(day_text(d), 'UTF8') $$;
+CREATE FUNCTION fixed_path() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 1 $$;
+CREATE TABLE runs (id serial PRIMARY KEY, day date NOT NULL, name bytea NOT NULL CHECK (name = day_name(day)));
+CREATE INDEX runs_by_day ON runs (day_text(day));
+INSERT INTO runs (day, name) SELECT d::date, day_name(d::date) FROM generate_series('2026-01-01'::date, '2026-03-31'::date, '1 day') x(d);
+SELECT setval('runs_id_seq', 5000);
+CREATE TABLE keep_for (action text PRIMARY KEY, days int NOT NULL);
+INSERT INTO keep_for VALUES ('login', 30);
+CREATE TABLE log (at date NOT NULL, action text, days int) PARTITION BY RANGE (at);
+CREATE TABLE log_2026 PARTITION OF log FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+CREATE FUNCTION set_days() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN SELECT k.days INTO STRICT NEW.days FROM keep_for k WHERE k.action = NEW.action; RETURN NEW; END $$;
+CREATE TRIGGER days_of_log BEFORE INSERT ON log FOR EACH ROW EXECUTE FUNCTION set_days();
+INSERT INTO log (at, action) SELECT '2026-02-01', 'login' FROM generate_series(1, 40);
+UPDATE log SET days = 7;
+CREATE TRIGGER days_of_runs BEFORE INSERT ON runs FOR EACH ROW EXECUTE FUNCTION set_days();
+ALTER TABLE runs DISABLE TRIGGER days_of_runs;
+CREATE TABLE children (id int, run int);
+INSERT INTO children VALUES (1, 1), (2, 999999);
+ALTER TABLE children ADD CONSTRAINT children_run FOREIGN KEY (run) REFERENCES runs (id) NOT VALID;
+CREATE SCHEMA guard;
+CREATE TABLE guard.rows (note text CHECK (length(note) < 20));
+INSERT INTO guard.rows VALUES ('中文'), (NULL);
+CREATE VIEW run_days AS SELECT day FROM runs;
+CREATE MATERIALIZED VIEW run_names AS SELECT id, day_text(day) AS name FROM runs;
+GRANT SELECT ON runs TO site_reader;
+COMMENT ON TABLE runs IS 'kept';
+`
+const DIGEST = `
+SELECT 'table ' || c.oid::regclass || ' ' || pg_get_userbyid(relowner) || ' ' || coalesce(relacl::text, '') || ' ' || coalesce(obj_description(c.oid), '') || ' '
+  || coalesce(md5((xpath('/row/c/text()', query_to_xml('SELECT string_agg(t::text, E''\\n'' ORDER BY t::text) AS c FROM ' || c.oid::regclass || ' t', false, true, '')))[1]::text), 'empty')
+  FROM pg_class c WHERE relkind IN ('r', 'p', 'v', 'm') AND relnamespace::regnamespace::text IN ('public', 'guard')
+UNION ALL SELECT 'index ' || pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid::regclass::text !~ '^pg_'
+UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) || tgenabled::text FROM pg_trigger WHERE NOT tgisinternal
+UNION ALL SELECT 'constraint ' || conrelid::regclass || ' ' || conname || ' ' || convalidated::text FROM pg_constraint WHERE conrelid <> 0
+UNION ALL SELECT 'sequence ' || schemaname || sequencename || last_value FROM pg_sequences
+UNION ALL SELECT 'function ' || p.oid::regprocedure || md5(prosrc) || coalesce(proconfig::text, '') || pg_get_userbyid(proowner)
+  FROM pg_proc p WHERE pronamespace::regnamespace::text IN ('public', 'guard')
+UNION ALL SELECT 'extension ' || extname || extversion || pg_get_userbyid(extowner) FROM pg_extension
+UNION ALL SELECT 'owner ' || pg_get_userbyid(datdba) || pg_encoding_to_char(encoding) || datcollate || datctype FROM pg_database WHERE datname = current_database()
+ORDER BY 1`
+
+let work, port, archive, environment
+const program = name => path.join(PGBIN, WINDOWS ? `${name}.exe` : name)
+function pg(name, args, options = {}) {
+  const run = spawnSync(program(name), args, { encoding: 'utf8', env: environment, ...options })
+  if (!options.mayFail) assert.equal(run.status, 0, `${name}: ${run.error?.message ?? ''}${run.stderr}`)
+  return run
+}
+const query = (database, sql) => pg('psql', ['-X', '-w', '-At', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', database, '-c', sql]).stdout.trimEnd()
+const databases = () => query('postgres', 'SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY 1').split(/\r?\n/)
+const without = (name, database = name) => { if (databases().includes(name)) query('postgres', `DROP DATABASE ${database}`) }
+
+/** Runs the script the way an operator does, in a console that already has PG settings of its own. */
+function restore(args, { env = {}, before: first = '' } = {}) {
+  const names = { '-EnvFile': path.join(work, 'site', 'app.env'), '-PgBin': PGBIN, '-Backup': archive, ...args }
+  const list = Object.entries(names).map(([name, value]) => value === true ? [name] : [name, value])
+  const quoted = list.map(([name, value]) => value === undefined ? name : `${name} '${value.replaceAll("'", "''")}'`).join(' ')
+  const how = first
+    ? ['-Command', `${first}; & '${SCRIPT.replaceAll("'", "''")}' ${quoted}; exit $LASTEXITCODE`]
+    : ['-File', SCRIPT, ...list.flat()]
+  const run = spawnSync(SHELL, ['-NoProfile', '-NonInteractive', ...(WINDOWS ? ['-ExecutionPolicy', 'Bypass'] : []), ...how], {
+    encoding: 'utf8',
+    env: { ...environment, PGUSER: 'nobody', PGDATABASE: 'nowhere', PGPASSWORD: 'wrong', PGPORT: '1', PGOPTIONS: '-c search_path=nowhere', ...env },
+  })
+  // eslint-disable-next-line no-control-regex
+  return { code: run.status, text: `${run.stdout}${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, '') }
+}
+
+before(async () => {
+  if (skip) return
+  assert.ok(PGBIN && existsSync(program('initdb')), 'RESTORE_TEST_PGBIN has no initdb')
+  work = mkdtempSync(path.join(os.tmpdir(), 'restore backup-'))
+  port = await new Promise(resolve => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) }) })
+  const kept = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(PG|LC_|LANG$|PSModulePath$)/i.test(name)))
+  environment = { ...kept, PGHOST: '127.0.0.1', PGPORT: String(port), PGCLIENTENCODING: 'UTF8', LC_ALL: 'C', PGPASSFILE: path.join(work, 'pgpass') }
+  writeFileSync(path.join(work, 'pw'), 'admin-pw')
+  writeFileSync(environment.PGPASSFILE, '127.0.0.1:*:*:postgres:admin-pw\n', { mode: 0o600 })
+  pg('initdb', ['-D', path.join(work, 'data'), '-U', 'postgres', '-A', 'scram-sha-256', `--pwfile=${path.join(work, 'pw')}`, '--encoding=UTF8', '--no-locale'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  appendFileSync(path.join(work, 'data', 'pg_hba.conf'), '\nhost all all 127.0.0.0/8 scram-sha-256\n')
+  // The server keeps the handles it is given, so it gets none of ours.
+  pg('pg_ctl', ['-D', path.join(work, 'data'), '-w', '-l', path.join(work, 'server.log'), '-o', `-h 127.0.0.1 -p ${port} -c unix_socket_directories= -c fsync=off`, 'start'], { stdio: 'ignore' })
+  query('postgres', "CREATE ROLE site_app LOGIN PASSWORD 'app-pw'")
+  query('postgres', 'CREATE ROLE site_reader')
+  query('postgres', 'CREATE DATABASE site OWNER site_app TEMPLATE template0')
+  mkdirSync(path.join(work, 'site'))
+  writeFileSync(path.join(work, 'site', 'schema.sql'), SCHEMA)
+  const url = `postgres://site_app:app-pw@127.0.0.1:${port}/site`
+  // CREATE in the public schema is no longer everybody's right since PostgreSQL 15; the owner of the database has it.
+  pg('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-d', url, '-f', path.join(work, 'site', 'schema.sql')])
+  writeFileSync(path.join(work, 'site', 'app.env'), `\ufeff# DATABASE_URL=postgres://comment\r\nDATABASE_URL="${url}"\r\nPGOPTIONS=-c statement_timeout=1\r\nPORT=8900\r\n`)
+  archive = path.join(work, "it's a backup.dump")
+  pg('pg_dump', ['-Fc', '-f', archive, '-d', url])
+})
+after(() => {
+  if (!work) return
+  if (existsSync(path.join(work, 'data', 'postmaster.pid'))) pg('pg_ctl', ['-D', path.join(work, 'data'), '-w', '-m', 'immediate', 'stop'], { stdio: 'ignore' })
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+})
+
+test('one plain pg_restore loses the rows of a table and the owner of the extensions, which is why the script exists', { skip }, () => {
+  const owners = "SELECT string_agg(DISTINCT pg_get_userbyid(extowner), ' ') FROM pg_extension WHERE extname <> 'plpgsql'"
+  query('postgres', 'CREATE DATABASE plain OWNER site_app TEMPLATE template0')
+  assert.equal(pg('pg_restore', ['-U', 'postgres', '-d', 'plain', archive], { mayFail: true }).status, 1)
+  assert.equal(query('plain', 'SELECT count(*) FROM runs'), '0')
+  assert.deepEqual([query('site', owners), query('plain', owners)], ['site_app', 'postgres'])
+  without('plain')
+})
+
+test('a trial restores everything, compares it, and leaves nothing behind', { skip }, () => {
+  const was = { names: databases(), digest: query('site', DIGEST) }
+  const run = restore({})
+  assert.equal(run.code, 0, run.text)
+  assert.match(run.text, /a backup\.dump（\d{4}-\d\d-\d\d \d\d:\d\d 做的）/)
+  assert.match(run.text, /试恢复成功/)
+  assert.match(run.text, /试验用的数据库已经删掉/)
+  assert.deepEqual({ names: databases(), digest: query('site', DIGEST) }, was)
+})
+
+test('a restore under a name of its own is the same as the original', { skip }, () => {
+  const run = restore({ '-NewDatabase': 'site_old' })
+  assert.equal(run.code, 0, run.text)
+  assert.match(run.text, /恢复完成：site_old/)
+  assert.match(run.text, /它有 2 项数据库升级，现在的 site 有 2 项/)
+  assert.equal(query('site_old', DIGEST), query('site', DIGEST))
+  assert.equal(query('site_old', "SELECT count(*) FROM pg_proc, unnest(proconfig) c WHERE c LIKE '%restore_backup%'"), '0')
+  assert.notEqual(query('site_old', "SELECT count(*) FROM pg_statistic WHERE starelid = 'runs'::regclass"), '0')
+})
+
+test('names that must not be used are refused and nothing changes', { skip }, () => {
+  if (!databases().includes('site_old')) assert.equal(restore({ '-NewDatabase': 'site_old' }).code, 0)
+  query('site_old', 'DELETE FROM children')
+  const was = [databases(), query('site', DIGEST), query('site_old', DIGEST)]
+  for (const [name, says] of [['site', /就是现在的数据库/], [TRIAL, /是试恢复用的名字/], ['site_old', /已经有一个叫 site_old 的数据库/], ['SITE', /只能用小写字母/], ['dbname=site', /只能用小写字母/], ['a;b', /只能用小写字母/]]) {
+    const run = restore({ '-NewDatabase': name })
+    assert.equal(run.code, 2, run.text)
+    assert.match(run.text, says)
+    assert.match(run.text, /原来的数据库没有改动/)
+  }
+  assert.deepEqual([databases(), query('site', DIGEST), query('site_old', DIGEST)], was)
+  without('site_old')
+})
+
+test('what a trial that was cut off has left is replaced, and a stranger with the same name is not touched', { skip }, () => {
+  query('postgres', `CREATE DATABASE ${TRIAL}`)
+  let run = restore({})
+  assert.equal(run.code, 2, run.text)
+  assert.match(run.text, /不是这个脚本建的/)
+  assert.ok(databases().includes(TRIAL))
+  query('postgres', `COMMENT ON DATABASE ${TRIAL} IS 'trial of Restore-Backup.ps1'`)
+  run = restore({})
+  assert.equal(run.code, 0, run.text)
+  assert.match(run.text, /上一次的试验没有做完/)
+  assert.ok(!databases().includes(TRIAL))
+})
+
+test('what differs from the live database is named, and a limit set on the database does not stop the script', { skip }, () => {
+  query('site', "INSERT INTO children VALUES (3, 1); INSERT INTO kysely_migration VALUES ('three')")
+  query('site', 'CREATE OR REPLACE FUNCTION fixed_path() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 2 $$')
+  query('postgres', 'ALTER DATABASE site SET statement_timeout = 1')
+  query('postgres', 'ALTER DATABASE site CONNECTION LIMIT 77')
+  try {
+    const run = restore({})
+    assert.equal(run.code, 1, run.text)
+    assert.match(run.text, /public\.children：现在 3，恢复出来 2/)
+    assert.match(run.text, /function fixed_path\(\)：现在/)
+    assert.match(run.text, /setting statement_timeout：现在 1，恢复出来 没有/)
+    assert.match(run.text, /database：现在 .* 77 /)
+    assert.match(run.text, /上面 5 项和现在的数据库不一样/)
+    assert.ok(!databases().includes(TRIAL))
+    const named = restore({ '-NewDatabase': 'site_before' })
+    assert.equal(named.code, 1, named.text)
+    assert.match(named.text, /setting statement_timeout：现在 1，恢复出来 没有/)
+    assert.doesNotMatch(named.text, /children/)
+    assert.match(named.text, /恢复完成：site_before/)
+    assert.match(named.text, /它有 2 项数据库升级，现在的 site 有 3 项/)
+  } finally {
+    query('postgres', 'ALTER DATABASE site RESET statement_timeout')
+    query('postgres', 'ALTER DATABASE site CONNECTION LIMIT -1')
+    query('site', 'CREATE OR REPLACE FUNCTION fixed_path() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 1 $$')
+    query('site', "DELETE FROM children WHERE id = 3; DELETE FROM kysely_migration WHERE name = 'three'")
+    without('site_before')
+  }
+})
+
+test('an extension that its owner cannot create again is named, also under a name of its own', { skip }, () => {
+  const dump = path.join(work, 'helper.dump')
+  query('postgres', 'CREATE ROLE helper; GRANT CREATE ON DATABASE site TO helper')
+  query('site', 'GRANT CREATE ON SCHEMA public TO helper; SET ROLE helper; CREATE EXTENSION citext SCHEMA public')
+  try {
+    pg('pg_dump', ['-U', 'postgres', '-Fc', '-f', dump, '-d', 'site'])
+    for (const name of [undefined, 'site_helper']) {
+      const run = restore({ '-Backup': dump, ...(name && { '-NewDatabase': name }) })
+      assert.equal(run.code, 1, run.text)
+      assert.match(run.text, /extension citext：现在 \S+ helper，恢复出来 \S+ postgres/)
+    }
+  } finally {
+    without('site_helper')
+    query('site', 'DROP EXTENSION citext; REVOKE CREATE ON SCHEMA public FROM helper')
+    query('postgres', 'REVOKE CREATE ON DATABASE site FROM helper; DROP ROLE helper')
+  }
+})
+
+test('a backup without data is never called restored', { skip }, () => {
+  const dump = path.join(work, 'empty.dump')
+  pg('pg_dump', ['-U', 'postgres', '-Fc', '--schema-only', '-f', dump, '-d', 'site'])
+  const run = restore({ '-Backup': dump, '-NewDatabase': 'site_empty' })
+  assert.equal(run.code, 2, run.text)
+  assert.match(run.text, /没有数据库升级的记录/)
+  assert.doesNotMatch(run.text, /恢复完成/)
+  without('site_empty')
+})
+
+test('a disk without enough space is refused', { skip: skip || (!WINDOWS && 'the script only looks at Windows disks') }, () => {
+  const run = restore({}, { before: 'function Get-PSDrive { param($Name) [pscustomobject]@{ Free = 1000000 } }' })
+  assert.equal(run.code, 2, run.text)
+  assert.match(run.text, /[A-Z] 盘的空间不够：还空着 0\.0 GB，至少要 1 GB/)
+  assert.ok(!databases().includes(TRIAL))
+})
+
+test('the disk of another machine cannot be seen, so somebody has to say that it was checked', { skip: skip || (process.platform === 'darwin' && 'needs a second loopback address') }, async () => {
+  // Through this the server sees a client whose address is not its own.
+  const proxy = spawn(process.execPath, ['-e', `
+    const net = require('node:net')
+    net.createServer(a => {
+      const b = net.connect({ host: '127.0.0.1', port: ${port}, localAddress: '127.0.0.2' })
+      a.on('error', () => b.destroy()); b.on('error', () => a.destroy()); a.pipe(b).pipe(a)
+    }).listen(0, '127.0.0.1', function () { console.log(this.address().port) })`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  try {
+    const [through] = await once(proxy.stdout, 'data')
+    const file = path.join(work, 'site', 'far.env')
+    writeFileSync(file, `DATABASE_URL=postgres://site_app:app-pw@127.0.0.1:${String(through).trim()}/site\n`)
+    const run = restore({ '-EnvFile': file })
+    assert.equal(run.code, 2, run.text)
+    assert.match(run.text, /数据库不在这台机器上.*至少空着 1 GB.*-DiskChecked/)
+    assert.ok(!databases().includes(TRIAL))
+    const checked = restore({ '-EnvFile': file, '-DiskChecked': true })
+    assert.equal(checked.code, 0, checked.text)
+  } finally {
+    proxy.kill()
+  }
+})
+
+test('a damaged backup is never called restored', { skip }, () => {
+  const bytes = readFileSync(archive)
+  const cut = path.join(work, 'cut.dump')
+  writeFileSync(cut, bytes.subarray(0, Math.floor(bytes.length / 2)))
+  const was = [databases(), query('site', DIGEST)]
+  const trial = restore({ '-Backup': cut })
+  assert.equal(trial.code, 2, trial.text)
+  assert.match(trial.text, /停在「|读不了这份备份/)
+  assert.doesNotMatch(trial.text, /试恢复成功|试恢复做完了/)
+  assert.deepEqual([databases(), query('site', DIGEST)], was)
+  const named = restore({ '-Backup': cut, '-NewDatabase': 'half' })
+  assert.equal(named.code, 2, named.text)
+  assert.doesNotMatch(named.text, /恢复完成/)
+  if (databases().includes('half')) assert.match(named.text, /没做完的 half 还留着/)
+  without('half')
+  assert.equal(restore({ '-Backup': path.join(work, 'nothing.dump') }).code, 2)
+})
+
+test('the password is asked for only when the server wants one', { skip }, () => {
+  const env = { PGPASSFILE: path.join(work, 'no-such-file') }
+  const typed = password => `function Read-Host { param($Prompt, [switch]$AsSecureString) ConvertTo-SecureString '${password}' -AsPlainText -Force }`
+  const right = restore({}, { env, before: typed('admin-pw') })
+  assert.equal(right.code, 0, right.text)
+  const wrong = restore({}, { env, before: typed('not it') })
+  assert.equal(wrong.code, 2, wrong.text)
+  assert.match(wrong.text, /password authentication failed/)
+  assert.ok(!databases().includes(TRIAL))
+  const nobody = restore({}, { env })
+  assert.equal(nobody.code, 2, nobody.text)
+  assert.doesNotMatch(right.text + wrong.text + nobody.text, /admin-pw|app-pw/)
+})
+
+test('programs of another version are refused', { skip: skip || (WINDOWS && 'needs a stand-in for a program') }, () => {
+  const other = path.join(work, 'other')
+  mkdirSync(other)
+  for (const name of ['psql', 'createdb', 'dropdb']) symlinkSync(program(name), path.join(other, name))
+  writeFileSync(path.join(other, 'pg_restore'), '#!/bin/sh\necho "pg_restore (PostgreSQL) 9.6.1"\n')
+  chmodSync(path.join(other, 'pg_restore'), 0o755)
+  const run = restore({ '-PgBin': other })
+  assert.equal(run.code, 2, run.text)
+  assert.match(run.text, /-PgBin 也要用 \d+ 的 bin 目录/)
+  assert.ok(!databases().includes(TRIAL))
+})

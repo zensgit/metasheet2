@@ -429,6 +429,30 @@ describeIfDatabase('call_connection rules on real tables', () => {
     await q(`DELETE FROM automation_rules WHERE id = $1`, [rule.id])
   })
 
+  it('neither migration is undone while a branch holds its step; json that is no step does not count', async () => {
+    const undo = (migration: typeof down) => db.transaction().execute(async (trx) => {
+      await migration(trx as never)
+      throw new Error('undone') // rolls the narrower constraint back
+    })
+    for (const [type, migration] of [['call_connection', down], ['transform_records', transformDown]] as const) {
+      const actions = [{ type, config: {} }]
+      for (const [actionConfig, list, outcome] of [
+        [{ branches: [{ key: 'a', actions }] }, null, `${type} rules still exist`],
+        [{}, [{ type: 'record_click', config: {} }, { type: 'condition_branch', config: { branches: [], defaultBranch: { key: 'd', actions } } }], `${type} rules still exist`],
+        [{ note: type }, type, 'undone'],
+        [null, null, 'undone'],
+      ] as const) {
+        await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+        await q(
+          `INSERT INTO automation_rules (id, sheet_id, trigger_type, action_type, action_config, actions) VALUES ($1, $2, 'record.created', 'condition_branch', $3::jsonb, $4::jsonb)`,
+          [`rule_nested_${RUN}`, SHEET, JSON.stringify(actionConfig), list && JSON.stringify(list)],
+        )
+        await expect(undo(migration), JSON.stringify([actionConfig, list])).rejects.toThrow(outcome)
+      }
+    }
+    await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+  })
+
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {
     // The later migration of the same CHECK is undone first and redone last, as the migrator would.
     await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
