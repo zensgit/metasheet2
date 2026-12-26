@@ -331,7 +331,7 @@ check('the five project-sheet routes check the switch BEFORE any IO and the crea
   assert.match(createBody, /roleIds: resolveProjectSheetGrantRoleIds\(process\.env\)/, 'roles from server config, never the request')
 })
 
-check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation → scope → transition → one audit row; no host IO', () => {
+check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation → scope → lease → transition → one audit row; no host IO', () => {
   const EXPECTED = {
     stockPreparationProjectTargetArchive: { call: 'store.archive(', action: 'STOCK_PREPARATION_PROJECT_TARGET_ARCHIVE_AUDIT_ACTION' },
     stockPreparationProjectTargetRestore: { call: 'store.restore(', action: 'STOCK_PREPARATION_PROJECT_TARGET_RESTORE_AUDIT_ACTION' },
@@ -351,6 +351,7 @@ check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation �
     assert.ok(confirmAt < firstAwait && confirmAt < scopeAt, `${handler}: the confirmation is checked before ANY IO and before the scope`)
     assert.ok(scopeAt !== -1 && scopeAt < transitionAt, `${handler}: the tenant comes from the host-vouched scope, before the transition`)
     assert.ok(body.includes(`${spec.call}{ tenantId, projectNo, expectedTargetId, actorId: actor })`), `${handler}: the transition must also match the confirmed registration`)
+    assert.match(body, /await withProjectLifecycleLease\(store, tenantId, projectNo, \(fence\) =>\s*store\.(archive|restore)\(\{ tenantId, projectNo, actorId: actor, fence \}\)\)/, `${handler}: only the verified scope and its server-held lease can drive the transition`)
     assert.ok(transitionAt !== -1 && appendAt > transitionAt, `${handler}: the audit row follows the transition`)
     assert.equal((body.match(/audit\.append\(/g) || []).length, 1, `${handler}: exactly ONE audit row`)
     assert.ok(body.includes(`action: ${spec.action},`), `${handler}: audited under the 088 action`)

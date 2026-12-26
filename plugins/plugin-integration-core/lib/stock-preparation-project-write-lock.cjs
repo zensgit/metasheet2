@@ -175,7 +175,8 @@ const PROJECT_WRITE_BUMP_BACKOFF_MS = 10
 //     small token minted before the write is refused by its existing-row revision, an expansion and the
 //     export gate by the acquire epoch; an approved large job is deliberately not superseded), so it has no
 //     reason (yida-issue-confirm-writeback.cjs). Wired in slice Y9: the post-ACK run and the owner recovery entry.
-const PROJECT_WRITE_PURPOSES = Object.freeze(['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback'])
+//   * `project_lifecycle`: archive and restore exclude writers without changing the plan generation.
+const PROJECT_WRITE_PURPOSES = Object.freeze(['small_apply', 'large_apply_chunk', 'carry_confirm', 'pilot_enable', 'pull_batch_install', 'recovery_verify', 'sheet_repair', 'issue_confirm_writeback', 'project_lifecycle'])
 const PROJECT_WRITE_GENERATION_REASONS = Object.freeze(['small_preview', 'large_approval', 'carry_confirm', 'pilot_enable', 'continuation_confirm', 'continuation_end', 'change_plan_confirm', 'pull_batch_install', 'recovery_closed', 'sheet_repair', 'project_delete'])
 
 const PROJECT_WRITE_ERROR_CODES = Object.freeze({
