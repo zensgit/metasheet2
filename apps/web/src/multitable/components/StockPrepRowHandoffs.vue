@@ -90,6 +90,7 @@
           <StockPrepRowHandoffEditor
             v-if="editor?.id === row.recordId" :key="row.recordId + editor.action + row.version"
             :row="row" :action="editor.action" :action-names="actionNames" :is-zh="isZh" :busy="busy"
+            :review="editor.review" @reload-material="reloadMaterial"
             :breaks-entry-selection="!!entryBarrier && !selectionChanged"
             @submit="update => updateRow(row, update)" @close="editor = null" />
           <details v-if="row.steps.length || row.audit.length">
@@ -118,7 +119,7 @@ import { useStockPrepHandoffSession } from '../useStockPrepHandoffSession'
 import { stockPrepHandoffStepPlain } from '../../services/integration/stockPreparation/plainLanguage'
 import { randomUuid } from '../../utils/uuid'
 import type { MultitableApiClient } from '../api/client'
-import type { HandoffBatch, HandoffFlow, HandoffList, HandoffRow, HandoffUpdate, RowHandoffAction } from '../api/stock-prep-row-handoffs'
+import type { HandoffBatch, HandoffFlow, HandoffList, HandoffMaterialReview, HandoffRow, HandoffUpdate, RowHandoffAction } from '../api/stock-prep-row-handoffs'
 import StockPrepRowHandoffEditor from './StockPrepRowHandoffEditor.vue'
 import StockPrepRowHandoffProgress from './StockPrepRowHandoffProgress.vue'
 import StockPrepLightFill from './StockPrepLightFill.vue'
@@ -148,7 +149,7 @@ const batchOptions = computed(() => {
     return { id, projectNo, stepKey, status, reference: counts.get(key) === 1 ? key : id }
   })
 })
-const editor = ref<{ id: string; action: RowHandoffAction } | null>(null)
+const editor = ref<{ id: string; action: RowHandoffAction; review?: HandoffMaterialReview | null } | null>(null)
 const createRows = ref<string[] | null>(null)
 const busy = ref(false)
 const submitting = ref(false)
@@ -400,6 +401,36 @@ watch([() => props.sheetId, () => props.initialBatchId, () => props.client], ([s
   void load(requested)
 }, { immediate: true })
 
+// Read the current material without replacing the handoff, its item version or the draft.
+async function reloadMaterial() {
+  const editing = editor.value
+  if (!editing || !checkSession()) return
+  const revision = epoch
+  busy.value = true
+  editing.review = null
+  try {
+    const ctx = await props.client.getRecord(editing.id, { sheetId: props.sheetId })
+    if (!current(revision) || editor.value !== editing) return
+    if (ctx.sheet.id !== props.sheetId || ctx.record.id !== editing.id ||
+      !Number.isSafeInteger(ctx.record.version) || ctx.record.version < 0) return
+    const fields: HandoffMaterialReview['fields'] = []
+    for (const { id, name } of ctx.fields) {
+      if (ctx.fieldPermissions?.[id]?.visible === false || !Object.hasOwn(ctx.record.data, id)) continue
+      const value = ctx.record.data[id]
+      if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        fields.push({ id, name, value })
+      }
+    }
+    editing.review = { version: ctx.record.version, fields }
+  } catch (cause) {
+    if (!current(revision) || editor.value !== editing) return
+    const status = (cause as { status?: number })?.status
+    if (status === 401 || status === 403 || status === 404 || status === 410) unavailable()
+  } finally {
+    if (revision === epoch) busy.value = false
+  }
+}
+
 async function write(key: string, send: (operationId: string) => Promise<HandoffBatch>) {
   if (busy.value || !checkSession()) return
   const revision = epoch
@@ -426,6 +457,9 @@ async function write(key: string, send: (operationId: string) => Promise<Handoff
     const status = (cause as { status?: number })?.status
     if (status === 401 || status === 403 || status === 404 || status === 410) {
       unavailable()
+    } else if (status === 409 && editor.value && (cause as { code?: string }).code === 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED') {
+      retry = null
+      await reloadMaterial()
     } else if (status === 409) {
       editor.value = null; createRows.value = null
       submitting.value = false
