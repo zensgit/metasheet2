@@ -106,6 +106,16 @@ describe('a preview', () => {
     expect(await preview({})).toMatchObject({ reason: 'ok' })
   })
 
+  it.each(['true', 'false'])('keeps the full creator preview with row fill set to %s', async (value) => {
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', value)
+    const writeBack = { fld_qty: 'qty' }
+    actions = [byRow({ rowInput: { columns: { item: 'fld_item' }, writeBack, forEditors: true } })]
+    expect(await preview({ recordId: 'rec_1' })).toMatchObject({
+      reason: 'ok', columns: ['code', 'qty'], rows: [{ code: 'SENTINEL-READ', qty: 2 }], writeBack,
+    })
+  })
+
   it('names the rows and columns a transform could not convert, and returns none', async () => {
     actions = [byRow(), shape([{ sourceField: 'code', targetField: 'n', transform: [{ fn: 'toNumber' }] }])]
     answer = () => rows([{ code: '1', qty: 1 }, { code: 'x', qty: 1 }])

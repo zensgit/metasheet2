@@ -101,7 +101,8 @@ describe('the offer', () => {
 })
 
 describe('the confirmation', () => {
-  it('reads again and writes what it read, as the person, expecting the version that was shown', async () => {
+  it.each(['true', 'false'])('reads again and writes as the creator at the offered version with row fill set to %s', async (value) => {
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', value)
     const res = await confirm()
     expect([res.status, res.headers['cache-control'], res.body]).toEqual([200, 'no-store', { ok: true, written: { recordVersion: 8 } }])
     expect(previewSteps).toHaveBeenCalledTimes(2)

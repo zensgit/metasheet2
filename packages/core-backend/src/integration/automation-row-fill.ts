@@ -1,0 +1,192 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { Request } from 'express'
+import {
+  CALL_CONNECTION_ACTION_TYPE,
+  deriveScopedPlan,
+  isAutomationStepOutputsEnabled,
+  isBranchStepsEnabled,
+  isCallConnectionActionEnabled,
+  isRowFillEnabled,
+  isRowWriteBackEnabled,
+  parsePersistedCallConnectionConfig,
+  scopedSteps,
+  topLevelSteps,
+  validateCallConnectionPlacement,
+} from '../multitable/automation-call-connection'
+import type { AutomationAction } from '../multitable/automation-actions'
+import type { StepOutputReason } from '../multitable/automation-step-outputs'
+import { parsePersistedTransformRecordsConfig, TRANSFORM_RECORDS_ACTION_TYPE } from '../multitable/automation-transform-records'
+import { admitRowFillEditorOnTransaction } from './automation-synthetic-preview'
+import { YIDA_SHEET_SOURCE_FIELD_TYPES } from './yida-sheet-source'
+import { StepsPreviewError, type StepsPreviewDeps, type StepsPreviewResult, type StepsPreviewScope } from './automation-steps-preview'
+import {
+  mayEditRow, offerRowWriteBack, readRowState, RowWriteBackError, writeContext, writeRowBack,
+  type RowWriteBackConfirmation, type RowWriteBackDeps,
+} from './automation-row-writeback'
+
+export function rowFillAvailable(): boolean {
+  return isRowFillEnabled() && isRowWriteBackEnabled() && isCallConnectionActionEnabled() && isAutomationStepOutputsEnabled()
+}
+
+export type RowFillSheet = Omit<StepsPreviewScope, 'ruleId'>
+export type RowFillInput = { recordId: string } | RowWriteBackConfirmation
+export type RowFillOptions = { req: Request; writeBack: RowWriteBackDeps; clientSignal: AbortSignal }
+type RowFillDeps = RowFillOptions & { collectNestedAutomationActions: typeof import('../multitable/automation-service').collectNestedAutomationActions }
+
+/** Only the effective actions count, including reads on paths this run might skip. */
+function offeredFill(rule: Record<string, unknown>, tenantId: string, validate: RowFillDeps['collectNestedAutomationActions']) {
+  if (typeof rule.created_by !== 'string' || (rule.actions != null && !Array.isArray(rule.actions))) return null
+  try {
+    const shape = {
+      actionType: String(rule.action_type), actionConfig: rule.action_config as Record<string, unknown>, actions: rule.actions as AutomationAction[] | null,
+    }
+    validate(shape.actionType, shape.actionConfig, shape.actions, rule.execution_mode as string | null)
+    if (validateCallConnectionPlacement(shape)) return null
+    const steps = scopedSteps(topLevelSteps(shape))
+    if (!isBranchStepsEnabled() && steps.some((step) => step.scope)) return null
+    const first = steps.find((step) => !step.scope && step.type === CALL_CONNECTION_ACTION_TYPE)
+    let writeBack: Record<string, string> | undefined
+    let columns: string[] = []
+    for (const step of steps) {
+      if (step.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+        const config = parsePersistedTransformRecordsConfig(step.config)
+        if (!config) return null
+        step.config = config
+        columns = config.output.columns
+      }
+      if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
+      const config = parsePersistedCallConnectionConfig(step.config)
+      if (!config || config.connection.grantId || config.binding.tenantId !== tenantId || config.binding.principalId !== rule.created_by) return null
+      if (step === first && config.rowInput?.forEditors) writeBack = config.rowInput.writeBack
+      else if (config.rowInput) return null
+      step.config = config
+      columns = config.output.columns
+    }
+    if (!writeBack || Object.values(writeBack).some((column) => !columns.includes(column))) return null
+    deriveScopedPlan(steps)
+    return Object.keys(writeBack)
+  } catch {
+    return null
+  }
+}
+
+function writableTargets(allowed: NonNullable<Awaited<ReturnType<typeof writeContext>>>, targets: readonly string[]) {
+  return allowed.mayEditFields(targets)
+    && targets.every((id) => allowed.context.fields.some((field) => field.id === id && YIDA_SHEET_SOURCE_FIELD_TYPES.has(field.type)))
+}
+
+export async function listRowFills(scope: RowFillSheet, { req, writeBack, collectNestedAutomationActions }: RowFillDeps, transaction: StepsPreviewDeps['transaction']) {
+  if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
+  const allowed = await writeContext(req, scope.sheetId, writeBack)
+  return transaction(async (trx) => {
+    await admitRowFillEditorOnTransaction(trx, scope)
+    if (!allowed) return []
+    const { rows } = await trx.query(
+      `SELECT id, name, created_by, action_type, action_config, actions, execution_mode
+         FROM automation_rules WHERE sheet_id = $1 ORDER BY COALESCE(name, ''), id`,
+      [scope.sheetId],
+    )
+    const rules: Array<{ id: string; name: string }> = []
+    for (const rule of rows) {
+      const targets = offeredFill(rule, scope.tenantId, collectNestedAutomationActions)
+      if (!targets || !writableTargets(allowed, targets)) continue
+      rules.push({ id: String(rule.id), name: String(rule.name ?? '') })
+      if (rules.length === 50) break
+    }
+    return rules
+  })
+}
+
+const FILL_STOP = {
+  row_unavailable: 'row_unavailable',
+  busy: 'busy',
+  input_unresolved: 'nothing_found',
+  not_one_row: 'nothing_found',
+  action_disabled: 'unavailable',
+  schedule_disabled: 'unavailable',
+  rule_sheet_unregistered: 'unavailable',
+  principal_unauthorized: 'unavailable',
+  operation_not_found: 'unavailable',
+  operation_not_approved: 'unavailable',
+  operation_changed: 'unavailable',
+  kind_not_admitted: 'unavailable',
+  system_inactive: 'unavailable',
+  mode_not_admitted: 'unavailable',
+  page_not_admitted: 'unavailable',
+  columns_not_admitted: 'unavailable',
+  system_unavailable: 'unavailable',
+  system_overrides_request: 'unavailable',
+  read_authorization_required: 'unavailable',
+  operation_not_shared: 'unavailable',
+  write_gate_refused: 'unavailable',
+  adapter_refused: 'unavailable',
+  config_invalid: 'unavailable',
+  port_inactive: 'unavailable',
+  authority_unavailable: 'unavailable',
+  timeout: 'unavailable',
+  shutdown: 'unavailable',
+  redirect_refused: 'unavailable',
+  origin_refused: 'unavailable',
+  request_not_allowed: 'unavailable',
+  source_error: 'unavailable',
+  row_cap_reached: 'unavailable',
+  source_incomplete: 'unavailable',
+  output_not_scalar: 'unavailable',
+  output_too_large: 'unavailable',
+  transform_failed: 'unavailable',
+  yida_plan_rejected: 'unavailable',
+  draft_refused: 'unavailable',
+} as const satisfies Record<Exclude<StepOutputReason, 'ok'> | 'not_one_row', 'row_unavailable' | 'busy' | 'nothing_found' | 'unavailable'>
+
+export async function runRowFill(
+  scope: StepsPreviewScope,
+  input: RowFillInput,
+  { req, writeBack, clientSignal, collectNestedAutomationActions }: RowFillDeps,
+  preview: (options: Pick<StepsPreviewDeps, 'checkRowFill' | 'readRow'>) => Promise<StepsPreviewResult>,
+) {
+  if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
+  const { sheetId, ruleId } = scope
+  let snapshot: Record<string, unknown> | undefined
+  let fieldIds: string[] = []
+  let pickedVersion: number | undefined
+  let writable = true
+  const result = await preview({
+    checkRowFill(stored) {
+      if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
+      const targets = offeredFill(stored, scope.tenantId, collectNestedAutomationActions)
+      if (!targets || (snapshot && !isDeepStrictEqual(snapshot, stored))) throw new StepsPreviewError('NOT_FOUND')
+      snapshot = stored
+      fieldIds = targets
+    },
+    async readRow(recordId, columns) {
+      if (pickedVersion !== undefined) return writeBack.readRow(recordId, columns)
+      const state = await readRowState(writeBack.query, sheetId, recordId)
+      if (!state) return null
+      const picked = await writeBack.readRow(recordId, columns)
+      if (!picked) return null
+      pickedVersion = state.version
+      const allowed = await writeContext(req, sheetId, writeBack)
+      writable = !!allowed && writableTargets(allowed, fieldIds) && mayEditRow(allowed, state)
+      return writable ? picked : null
+    },
+  })
+  if (clientSignal.aborted) throw new StepsPreviewError('CANCELLED')
+  if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
+  if ('digest' in input) {
+    if (!writable) throw new RowWriteBackError('FORBIDDEN')
+    return { written: await writeRowBack(req, scope, input, result, writeBack) }
+  }
+  if (!writable) return { fill: { ready: false, reason: 'not_writable' } }
+  if (result.reason !== 'ok') return { fill: { ready: false, reason: FILL_STOP[result.reason] } }
+  const row = await readRowState(writeBack.query, sheetId, input.recordId)
+  if (!row || row.version !== pickedVersion) return { fill: { ready: false, reason: 'row_unavailable' } }
+  const offer = await offerRowWriteBack(req, { sheetId, ruleId, recordId: input.recordId, row }, result, writeBack)
+  if (offer.ready === false) {
+    return { fill: offer.reason === 'not_one_row' ? { ready: false, reason: FILL_STOP.not_one_row } : offer }
+  }
+  const { recordVersion, digest, changes } = offer
+  return { fill: {
+    ready: true, recordVersion, digest, row: offer.row,
+    changes: changes.map(({ fieldId, value, current }) => ({ fieldId, value, current })),
+  } }
+}

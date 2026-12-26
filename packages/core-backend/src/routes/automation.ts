@@ -39,6 +39,7 @@ import {
 import { redactAutomationExecutionForResponse } from '../multitable/automation-log-service'
 import { syntheticPreviewErrorCode } from '../integration/automation-synthetic-preview'
 import { readPickedRow } from '../integration/automation-picked-row'
+import { rowFillAvailable, type RowFillInput } from '../integration/automation-row-fill'
 import {
   offerRowWriteBack,
   parseConfirmation,
@@ -51,7 +52,7 @@ import {
   type RowState,
 } from '../integration/automation-row-writeback'
 import { isRowWriteBackEnabled } from '../multitable/automation-call-connection'
-import { StepsPreviewError, type StepsPreviewCode, type StepsPreviewResult } from '../integration/automation-steps-preview'
+import { parseStepsPreviewRequest, StepsPreviewError, type StepsPreviewCode, type StepsPreviewResult } from '../integration/automation-steps-preview'
 import { createYidaSheetSourceHostDependencies } from '../integration/yida-sheet-source-host'
 import { describeSyntheticPreviewCatalog } from '../integration/automation-operation-catalog'
 import type { AutomationExecution, AutomationStepResult } from '../multitable/automation-executor'
@@ -1185,13 +1186,18 @@ export function createAutomationRoutes(
   // rows (integration/automation-steps-preview.ts). no-store on every answer; the body is exactly {} or { recordId };
   // every refusal is a fixed, values-free body.
 
+  const previewActor = (req: Request) => req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString()
   const stepsPreviewRateLimiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: 20,
     keyPrefix: 'automation-steps-preview',
-    keyFn: (req) => req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? undefined,
+    keyFn: previewActor,
     onLimited: (_req, res, retryAfterSeconds) => {
       res.set('Cache-Control', 'no-store')
+      if (res.locals.rowFill) {
+        res.status(429).json({ ok: false, error: { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.' } })
+        return
+      }
       res.status(429).json({ ok: false, error: { code: 'RATE_LIMITED', retryAfter: retryAfterSeconds } })
     },
   })
@@ -1243,6 +1249,10 @@ export function createAutomationRoutes(
     return { sheetId, ruleId, signal: controller.signal }
   }
 
+  const rowReader = (req: Request, sheetId: string): RowWriteBackDeps['readRow'] => (recordId, columns) => (
+    readPickedRow(req, { sheetId, recordId, columns }, createYidaSheetSourceHostDependencies())
+  )
+
   /** Runs the preview for an authorized request and answers with what `finish` returns. */
   async function answerWithStepsPreview(
     req: Request,
@@ -1255,24 +1265,20 @@ export function createAutomationRoutes(
     if (signal.aborted) return undefined
     const svc = resolve()
     if (!svc) return refuse('UNAVAILABLE')
-    const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
-    // The verified tenant claim only, never a header or the body.
-    const tenantId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+    const actorId = previewActor(req)
+    const tenantId = runsSessionOrgId(req)
     if (!actorId || !tenantId) return refuse('DENIED')
 
     try {
       const preview = await svc.previewSteps({ actorId, tenantId, sheetId, ruleId }, previewBody, {
         clientSignal: signal,
-        readRow: (recordId, columns) => readPickedRow(req, { sheetId, recordId, columns }, createYidaSheetSourceHostDependencies()),
+        readRow: rowReader(req, sheetId),
       })
       if (signal.aborted) return undefined
       return res.json({ ok: true, ...await finish(preview, actorId) })
     } catch (error) {
       if (res.writableEnded || res.destroyed) return undefined
-      if (error instanceof RowWriteBackError) {
-        const { status, message } = ROW_WRITEBACK_REFUSALS[error.writeBackCode]
-        return res.status(status).json({ ok: false, error: { code: error.message, message } })
-      }
+      if (error instanceof RowWriteBackError) return sendWriteBackRefusal(res, error.writeBackCode)
       return refuse(error instanceof StepsPreviewError ? error.previewCode : 'UNAVAILABLE')
     }
   }
@@ -1296,10 +1302,13 @@ export function createAutomationRoutes(
       query: pool.query.bind(pool),
       buildPatchContext: buildRecordPatchContext,
       writer: createManualRecordWriter,
-      readCurrent: (recordId, fieldIds) => readPickedRow(
-        req, { sheetId, recordId, columns: Object.fromEntries(fieldIds.map((id) => [id, id])) }, createYidaSheetSourceHostDependencies(),
-      ),
+      readRow: rowReader(req, sheetId),
     }
+  }
+
+  function sendWriteBackRefusal(res: Response, code: RowWriteBackCode) {
+    const { status, message } = ROW_WRITEBACK_REFUSALS[code]
+    return res.status(status).json({ ok: false, error: { code: `ROW_WRITEBACK_${code}`, message } })
   }
 
   router.post('/sheets/:sheetId/automations/:ruleId/steps-preview', stepsPreviewRateLimiter, async (req: Request, res: Response) => {
@@ -1335,13 +1344,11 @@ export function createAutomationRoutes(
     return next()
   }, stepsPreviewRateLimiter, async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store')
-    const refuse = (code: RowWriteBackCode) => res.status(ROW_WRITEBACK_REFUSALS[code].status)
-      .json({ ok: false, error: { code: `ROW_WRITEBACK_${code}`, message: ROW_WRITEBACK_REFUSALS[code].message } })
     let confirmation: RowWriteBackConfirmation
     try {
       confirmation = parseConfirmation(req.body)
     } catch {
-      return refuse('INPUT')
+      return sendWriteBackRefusal(res, 'INPUT')
     }
     const target = await authorizeStepsPreview(req, res)
     if (!target) return undefined
@@ -1350,6 +1357,69 @@ export function createAutomationRoutes(
       { written: await writeRowBack(req, { sheetId, ruleId, actorId }, confirmation, preview, await rowWriteBackDeps(req, sheetId)) }
     ))
   })
+
+  const ROW_FILL_REFUSALS = {
+    INPUT: { status: 400, message: 'The row fill request is invalid' },
+    DISABLED: { status: 404, message: 'Row fill is not enabled' },
+    DENIED: { status: 403, message: 'You may not fill rows on this sheet' },
+    NOT_FOUND: { status: 404, message: 'Row fill not found' },
+    CANCELLED: { status: 409, message: 'The row fill was cancelled' },
+    UNAVAILABLE: { status: 503, message: 'Row fill is not available right now' },
+  }
+  function rowFillRefusal(code: keyof typeof ROW_FILL_REFUSALS) {
+    return { ok: false, error: { code: `ROW_FILL_${code}`, message: ROW_FILL_REFUSALS[code].message } }
+  }
+
+  const enableRowFill: express.RequestHandler = (_req, res, next) => {
+    res.set('Cache-Control', 'no-store')
+    if (!rowFillAvailable()) return res.status(404).json(rowFillRefusal('DISABLED'))
+    res.locals.rowFill = true
+    return next()
+  }
+
+  async function answerRowFill(req: Request, res: Response, action: 'list' | 'fill' | 'confirm') {
+    const actorId = previewActor(req)
+    const tenantId = runsSessionOrgId(req)
+    const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId : ''
+    const ruleId = typeof req.params.ruleId === 'string' ? req.params.ruleId : ''
+    if (!actorId || !tenantId) return res.status(403).json(rowFillRefusal('DENIED'))
+    if (!sheetId.trim() || (action !== 'list' && !ruleId.trim())) return res.status(400).json(rowFillRefusal('INPUT'))
+    const controller = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    try {
+      const pool = poolManager.get()
+      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      if (!capabilities.canEditRecord) return res.status(403).json(rowFillRefusal('DENIED'))
+      if (sheetLiveness !== 'live') {
+        res.status(404).json(rowFillRefusal('NOT_FOUND'))
+        return
+      }
+      const svc = resolve()
+      if (!svc) throw new StepsPreviewError('UNAVAILABLE')
+      const scope = { actorId, tenantId, sheetId }
+      const options = { req, writeBack: await rowWriteBackDeps(req, sheetId), clientSignal: controller.signal }
+      if (controller.signal.aborted) return
+      if (action === 'list') return res.json({ ok: true, rules: await svc.listRowFills(scope, options) })
+      let input: RowFillInput
+      if (action === 'confirm') input = parseConfirmation(req.body)
+      else {
+        const { recordId } = parseStepsPreviewRequest(req.body)
+        if (!recordId) throw new StepsPreviewError('INPUT')
+        input = { recordId }
+      }
+      const result = await svc.runRowFill({ ...scope, ruleId }, input, options)
+      if (!controller.signal.aborted) return res.json({ ok: true, ...result })
+    } catch (error) {
+      if (res.writableEnded || res.destroyed) return
+      if (action === 'confirm' && error instanceof RowWriteBackError) return sendWriteBackRefusal(res, error.writeBackCode)
+      const refusal = error instanceof StepsPreviewError ? error.previewCode : syntheticPreviewErrorCode(error) === 'DENIED' ? 'DENIED' : 'UNAVAILABLE'
+      const code = refusal === 'NOT_PREVIEWABLE' ? 'NOT_FOUND' : refusal === 'INACTIVE' ? 'UNAVAILABLE' : refusal
+      return res.status(ROW_FILL_REFUSALS[code].status).json(rowFillRefusal(code))
+    }
+  }
+  router.get('/sheets/:sheetId/row-fills', enableRowFill, stepsPreviewRateLimiter, (req, res) => answerRowFill(req, res, 'list'))
+  router.post('/sheets/:sheetId/row-fills/:ruleId', enableRowFill, stepsPreviewRateLimiter, (req, res) => answerRowFill(req, res, 'fill'))
+  router.post('/sheets/:sheetId/row-fills/:ruleId/confirm', enableRowFill, stepsPreviewRateLimiter, (req, res) => answerRowFill(req, res, 'confirm'))
 
   // ── Execution logs ──────────────────────────────────────────────────────
 

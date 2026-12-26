@@ -73,6 +73,7 @@ import { createRunValueStore, isRunValueStoreError, type RunValueRef, type RunVa
 import { applySheetPermissionScope, summarizeSheetPermissionCodes } from '../multitable/permission-service'
 import { deriveCapabilities } from '../multitable/sheet-capabilities'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { checkConnectionOwnerMembershipOnTransaction } from './automation-run-authority'
 import {
   createSyntheticMaterialProvider,
   parseSyntheticPreviewRequest,
@@ -344,23 +345,40 @@ export async function admitPreviewOnTransaction(
   scope: SyntheticPreviewScope,
   /** L3. Null: admitted. The steps preview (iPaaS S4-d) puts the scheduled run's own authority check here. */
   refuseActor: (trx: Queryable, scope: SyntheticPreviewScope) => Promise<'DENIED' | 'UNAVAILABLE' | null> = refuseIntegrationActor,
-): Promise<void> {
+  checkRowFill?: (stored: Record<string, unknown>) => void,
+) {
   // L1
-  const rules = (await trx.query('SELECT id, sheet_id, created_by FROM automation_rules WHERE id = $1 FOR SHARE', [scope.ruleId])).rows
+  const rules = (await trx.query(checkRowFill
+    ? 'SELECT id, sheet_id, created_by, name, action_type, action_config, actions, execution_mode, updated_at FROM automation_rules WHERE id = $1 FOR SHARE'
+    : 'SELECT id, sheet_id, created_by FROM automation_rules WHERE id = $1 FOR SHARE', [scope.ruleId])).rows
   if (rules.length !== 1 || rules[0]?.id !== scope.ruleId || rules[0]?.sheet_id !== scope.sheetId) fail('NOT_FOUND')
-  if (rules[0]?.created_by !== scope.actorId) fail('DENIED')
+  if (checkRowFill) checkRowFill(rules[0])
+  else if (rules[0].created_by !== scope.actorId) fail('DENIED')
   // L2
   const sheets = (await trx.query('SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL FOR SHARE', [scope.sheetId])).rows
   if (sheets.length !== 1 || sheets[0]?.id !== scope.sheetId) fail('NOT_FOUND')
   // L3
-  const actorRefusal = await refuseActor(trx, scope)
+  const owner = checkRowFill ? { ...scope, actorId: String(rules[0].created_by) } : scope
+  const actorRefusal = await refuseActor(trx, owner)
   if (actorRefusal) fail(actorRefusal)
-  // L4
-  const capability = await lockAutomationCapability(trx, scope.actorId)
-  // L5 — linearization point is the return of this read.
-  const sheetScope = await lockSheetScope(trx, scope.sheetId, scope.actorId, capability.roleIds)
-  const scoped = applySheetPermissionScope(deriveCapabilities(capability.permissions, capability.isAdminRole), sheetScope, capability.isAdminRole)
+  const scoped = await lockPreviewSheetCapabilities(trx, owner.sheetId, owner.actorId)
   if (!scoped.canManageAutomation) fail('DENIED')
+  if (checkRowFill) await admitRowFillEditorOnTransaction(trx, scope)
+  return rules[0]
+}
+
+export async function admitRowFillEditorOnTransaction(trx: Queryable, { sheetId, actorId, tenantId }: Omit<SyntheticPreviewScope, 'ruleId'>) {
+  const scoped = await lockPreviewSheetCapabilities(trx, sheetId, actorId, tenantId)
+  if (!scoped.canEditRecord) fail('DENIED')
+}
+
+async function lockPreviewSheetCapabilities(trx: Queryable, sheetId: string, actorId: string, editorTenantId?: string) {
+  // L4
+  const capability = await lockAutomationCapability(trx, actorId)
+  if (editorTenantId !== undefined && await checkConnectionOwnerMembershipOnTransaction(trx, { principalId: actorId, tenantId: editorTenantId })) fail('DENIED')
+  // L5 — linearization point is the return of this read.
+  const sheetScope = await lockSheetScope(trx, sheetId, actorId, capability.roleIds)
+  return applySheetPermissionScope(deriveCapabilities(capability.permissions, capability.isAdminRole), sheetScope, capability.isAdminRole)
 }
 
 export type SyntheticPreviewRuntime = Readonly<{

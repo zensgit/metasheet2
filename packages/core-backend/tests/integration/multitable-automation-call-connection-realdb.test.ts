@@ -38,7 +38,11 @@ const CREATOR = `u_cc_creator_${RUN}`
 const OWNER = `u_cc_owner_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
-const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const ENV = [
+  'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
+  'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+  'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV,
+]
 const q = (sqlText: string, params?: unknown[]) => poolManager.get().query(sqlText, params)
 
 /** The row's own workspace, whatever hint the client sent. */
@@ -389,6 +393,8 @@ describeIfDatabase('call_connection rules on real tables', () => {
       const confirm = ({ recordVersion, digest }: { recordVersion: number; digest: string }) => post('/write-back', { recordId: RECORD, recordVersion, digest })
       const row = async () => (await q(`SELECT version, data FROM meta_records WHERE id = $1`, [RECORD])).rows[0] as { version: number; data: Record<string, unknown> }
 
+      const privateRule = await supertest(app).post(`/sheets/${SHEET}/row-fills/${rule.id}`).send({ recordId: RECORD })
+      expect([privateRule.status, privateRule.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
       const first = await offer()
       expect(first).toMatchObject({ ready: true, changes: [{ fieldId: RESULT, column: 'code', current: 'before', value: FOUND }] })
       expect((await row()).data[RESULT], 'a preview writes nothing').toBe('before')

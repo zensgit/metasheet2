@@ -638,6 +638,7 @@ describe('auth login routes', () => {
     ['AUTOMATION_STEP_OUTPUTS_ENABLED', 'automationStepOutputs', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'integrationAutomationRowWriteBack', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', 'integrationAutomationRowFill', 'integrationAutomationRowWriteBack'],
     ['INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'integrationAutomationStepOnError', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'integrationAutomationStepConditions', 'integrationAutomationStepOnError'],
     ['INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'integrationAutomationBranchSteps', 'integrationAutomationStepConditions'],

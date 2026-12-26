@@ -99,11 +99,13 @@ export interface StepsPreviewDeps extends Pick<CallConnectionRunDeps, 'port' | '
   recordSummary(trx: Queryable, entry: StepsPreviewLogEntry): Promise<void>
   /** Reads with the rights of the person asking. */
   readRow(recordId: string, columns: Readonly<Record<string, string>>): Promise<PickedRow | null>
+  /** For a fill the editor initiates the run, but the stored creator owns the reads. */
+  checkRowFill?(stored: Record<string, unknown>): void
   clientSignal?: AbortSignal
   shutdownSignal: AbortSignal
 }
 
-/** The same live check a scheduled run makes of the rule's creator, who is the person asking here. */
+/** The same live check a scheduled run makes of the rule's creator. */
 async function refuseRunPrincipal(trx: Queryable, { actorId, tenantId }: StepsPreviewScope): Promise<'DENIED' | 'UNAVAILABLE' | null> {
   const resolution = await resolveIntegrationRunPrincipalOnTransaction(trx, { principalId: actorId, tenantId })
   if (resolution.ok === false) return resolution.reason === 'principal_unauthorized' ? 'DENIED' : 'UNAVAILABLE'
@@ -112,7 +114,7 @@ async function refuseRunPrincipal(trx: Queryable, { actorId, tenantId }: StepsPr
 
 const fail = (code: StepsPreviewCode): never => { throw new StepsPreviewError(code) }
 
-function parseRequest(body: unknown): { recordId?: string } {
+export function parseStepsPreviewRequest(body: unknown): { recordId?: string } {
   if (body === undefined || body === null) return {}
   if (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => key !== 'recordId')) return fail('INPUT')
   const { recordId } = body as { recordId?: unknown }
@@ -123,7 +125,7 @@ function parseRequest(body: unknown): { recordId?: string } {
 export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, deps: StepsPreviewDeps): Promise<StepsPreviewResult> {
   const enabled = () => isCallConnectionActionEnabled() && isAutomationStepOutputsEnabled()
   if (!enabled()) fail('DISABLED')
-  const { recordId } = parseRequest(body)
+  const { recordId } = parseStepsPreviewRequest(body)
   const throwIfStopped = () => {
     if (deps.shutdownSignal.aborted) fail('INACTIVE')
     if (deps.clientSignal?.aborted) fail('CANCELLED')
@@ -148,13 +150,13 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     }
   }
 
-  const admit = async <T>(work: (trx: Queryable) => Promise<T>): Promise<T> => {
+  const admit = async <T>(work: (trx: Queryable, stored: Record<string, unknown>) => Promise<T>): Promise<T> => {
     throwIfStopped()
     if (!enabled()) fail('DISABLED')
     try {
       return await untilStopped(() => deps.transaction(async (trx) => {
-        await admitPreviewOnTransaction(trx, scope, refuseRunPrincipal)
-        return work(trx)
+        const rule = await admitPreviewOnTransaction(trx, scope, refuseRunPrincipal, deps.checkRowFill)
+        return work(trx, rule)
       }))
     } catch (error) {
       if (error instanceof StepsPreviewError) throw error
@@ -164,7 +166,9 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   }
   const checkpoint = () => admit(async () => {})
 
-  const { rows: [stored] } = await admit((trx) => trx.query('SELECT action_type, action_config, actions FROM automation_rules WHERE id = $1', [scope.ruleId]))
+  const stored = await admit(async (trx, rule) => deps.checkRowFill ? rule
+    : (await trx.query('SELECT action_type, action_config, actions FROM automation_rules WHERE id = $1', [scope.ruleId])).rows[0])
+  const creatorId = deps.checkRowFill ? String(stored.created_by) : scope.actorId
   const shape = { actionType: String(stored?.action_type), actionConfig: stored?.action_config as Record<string, unknown>, actions: stored?.actions as never }
   const all = topLevelSteps(shape)
   const sequence = scopedSteps(all)
@@ -199,7 +203,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     let output: StepOutput
     if (type === CALL_CONNECTION_ACTION_TYPE) {
       await checkpoint()
-      const input = { config, executionId, sheetId: scope.sheetId, ruleCreatedBy: scope.actorId, stepPath, origin: 'steps_preview' as const }
+      const input = { config, executionId, sheetId: scope.sheetId, ruleCreatedBy: creatorId, stepPath, origin: 'steps_preview' as const }
       attempted.push(input)
       output = await runCallConnectionStep(input, runDeps)
     } else {
@@ -246,7 +250,10 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
         if (stopped) break
       }
     }
-    if (stopped && !delivered && !hasBranchSteps) return
+    if (stopped && !delivered && !hasBranchSteps) {
+      if (deps.checkRowFill) await checkpoint()
+      return
+    }
     // Once more before the rows are handed out: still the owner's rule, a row this person may still see (its values can
     // be among the results), and still reads they may make.
     await checkpoint()
@@ -266,8 +273,10 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     if (hasBranchSteps && !isBranchStepsEnabled()) stopped = 'action_disabled'
     else {
       const row = await pickRow()
-      if (row === null) stopped = 'row_unavailable'
-      else await withCallConnectionOutputs(executionId, all, runSteps, row)
+      if (row === null) {
+        stopped = 'row_unavailable'
+        if (deps.checkRowFill) await checkpoint()
+      } else await withCallConnectionOutputs(executionId, all, runSteps, row)
     }
   } catch (error) {
     refusal = error instanceof StepsPreviewError ? error : new StepsPreviewError('UNAVAILABLE')

@@ -1,4 +1,4 @@
-/** iPaaS S3-a1 — a switch that is off answers 403 on both save routes; every other refusal of the gate answers 400. */
+/** The save routes agree on the status of each refusal. */
 import express from 'express'
 import request from 'supertest'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -42,6 +42,9 @@ it.each([
   ['CALL_CONNECTION_DISABLED', 403],
   ['CALL_CONNECTION_SCHEDULE_DISABLED', 403],
   ['STEP_OUTPUTS_DISABLED', 403],
+  ['ROW_FILL_DISABLED', 403],
+  ['ROW_FILL_CREATOR_ONLY', 403],
+  ['ROW_FILL_SHARED_CONNECTION', 400],
   ['PROJECT_SHEETS_DISABLED', 403],
   ['CALL_CONNECTION_OPERATION_UNAVAILABLE', 400],
   ['CALL_CONNECTION_USER_UNAUTHORIZED', 400],
