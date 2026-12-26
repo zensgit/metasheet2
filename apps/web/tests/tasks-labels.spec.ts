@@ -621,6 +621,10 @@ describe('labels — every value is in its own language', () => {
     expect(TASKS_FMT_EN.versionConflict(7)).toContain('7')
     expect(TASKS_FMT_ZH.subtaskProgress(2, 5)).toBe('子任务已完成 2/5')
     expect(TASKS_FMT_EN.subtaskProgress(2, 5)).toBe('Subtasks completed 2/5')
+    expect(TASKS_FMT_ZH.rowCompleteNamed('X')).toBe('完成任务「X」')
+    expect(TASKS_FMT_EN.rowCompleteNamed('X')).toBe('Complete task "X"')
+    expect(TASKS_FMT_ZH.rowReopenNamed('X')).toBe('重启任务「X」')
+    expect(TASKS_FMT_EN.rowReopenNamed('X')).toBe('Reopen task "X"')
   })
 })
 

@@ -809,6 +809,38 @@ describe('TasksView create / complete / reopen mutations', () => {
       expect(button(el).disabled).toBe(false)
       expect(h.listTasks).toHaveBeenCalledTimes(2)
     })
+
+    it('gives a new reader free rows, which an answer to the earlier reader does not release', async () => {
+      const previous = localStorage.getItem('auth_token')
+      localStorage.setItem('auth_token', 'reader-a')
+      try {
+        const earlier = deferred<typeof success>()
+        const own = deferred<typeof success>()
+        h.listTasks.mockResolvedValue(page)
+        request.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(own.promise)
+        const el = await mountReady()
+        button(el).click()
+        await flush()
+        expect(button(el).disabled).toBe(true)
+
+        localStorage.setItem('auth_token', 'reader-b')
+        window.dispatchEvent(new Event('storage'))
+        await flush(16)
+        expect(button(el).disabled).toBe(false)
+        button(el).click()
+        await flush()
+        expect(request).toHaveBeenCalledTimes(2)
+        earlier.resolve(success)
+        await flush()
+        expect(button(el).disabled).toBe(true)
+        own.resolve(success)
+        await flush()
+        expect(button(el).disabled).toBe(false)
+      } finally {
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    })
   })
 
   it.each(['assigned', 'following'] as const)('names the complete and reopen buttons by task title in %s', async (view) => {

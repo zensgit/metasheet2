@@ -1201,6 +1201,7 @@ function peopleIdentityHolds(): boolean {
   resetCreatePeople()
   ordinaryCreateAttempt.reset()
   creating.value = false
+  rowActionPending.value = new Set()
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
   createErrorCode.value = null
@@ -1843,11 +1844,21 @@ function applyActionOutcome(kind: 'ok' | 'org_missing' | 'forbidden' | 'not_foun
 
 const rowActionPending = ref<ReadonlySet<string>>(new Set())
 
+/** An account switch empties the set, so an answer to the earlier reader must not release a row
+ *  the present reader has just acted on. */
+function releaseRow(id: string, reader: number): void {
+  if (reader !== peopleIdentitySwitches) return
+  const pending = new Set(rowActionPending.value)
+  pending.delete(id)
+  rowActionPending.value = pending
+}
+
 async function onComplete(id: string): Promise<void> {
   if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
+  const reader = peopleIdentitySwitches
   rowActionPending.value = new Set(rowActionPending.value).add(id)
   try {
     const result = await completeTask(id)
@@ -1863,9 +1874,7 @@ async function onComplete(id: string): Promise<void> {
     }
     if (applyActionOutcome(result.kind) === 'ok') await loadList()
   } finally {
-    const pending = new Set(rowActionPending.value)
-    pending.delete(id)
-    rowActionPending.value = pending
+    releaseRow(id, reader)
   }
 }
 
@@ -1874,6 +1883,7 @@ async function onReopen(id: string): Promise<void> {
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
+  const reader = peopleIdentitySwitches
   rowActionPending.value = new Set(rowActionPending.value).add(id)
   try {
     const result = await reopenTask(id, 'self')
@@ -1883,9 +1893,7 @@ async function onReopen(id: string): Promise<void> {
     }
     if (applyActionOutcome(result.kind) === 'ok') await loadList()
   } finally {
-    const pending = new Set(rowActionPending.value)
-    pending.delete(id)
-    rowActionPending.value = pending
+    releaseRow(id, reader)
   }
 }
 
