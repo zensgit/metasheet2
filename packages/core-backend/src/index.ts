@@ -522,6 +522,7 @@ import { createYidaInitializationRuntime } from './integration/yida-initializati
 import { createYidaConnectionTestRuntime } from './integration/yida-connection-test-runtime'
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
+import { createYidaTargetEditDraftRuntime } from './integration/yida-target-edit-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
 import { checkYidaSetting, createYidaTargetSettings, YIDA_SETTING_REASON_HEADER } from './integration/yida-target-settings'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
@@ -790,6 +791,11 @@ export class MetaSheetServer {
   // Issue #7066 (refresh and continue): the setup panel's unfinished, credential-free inputs per admin and target form,
   // encrypted by the host security service. No network, no send authority, never a slot. Own default-OFF switch (exact 'true').
   private yidaSetupDraftRuntime = createYidaSetupDraftRuntime({
+    database: { transaction: yidaOwnerTransaction },
+    security: this.pluginRuntimeSecurityService,
+    readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,
+  })
+  private yidaTargetEditDraftRuntime = createYidaTargetEditDraftRuntime({
     database: { transaction: yidaOwnerTransaction },
     security: this.pluginRuntimeSecurityService,
     readEnablement: () => process.env.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED,
@@ -2441,7 +2447,7 @@ export class MetaSheetServer {
         resolveSavedConnection: this.yidaSavedConnectionResolver,
         verifyTargetConnection: (actor, input, options) => this.yidaInitializationRuntime.verifyTargetConnection(actor, input, options),
         hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, true),
-      })))
+      }), this.yidaTargetEditDraftRuntime))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:

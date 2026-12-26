@@ -1,8 +1,22 @@
 import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from '../../composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
-import { registrationRows, targetConfig, yidaSettingReason, type YidaSettingReason, type YidaTargetConfig,
+import { registrationRows, targetConfig, yidaSettingReason, type YidaSettingReason, type YidaSheetMapping, type YidaTargetConfig,
   type YidaTargetDraftInput, type YidaTargetSave, type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from './yidaSendBudget'
+
+export type YidaEditDestination = { connectionId: string; appType: string; formUuid: string }
+export type YidaEditDraftContent = YidaEditDestination & {
+  name: string
+  viewId: string
+  enabled: boolean
+  reviewRef: string
+  baseVersion: number
+  registeredTargetRef: string
+  rows: Omit<YidaSheetMapping, 'label' | 'requiredByForm'>[]
+}
+export type YidaEditDraft = { targetRef: string; version: number; draft: YidaEditDraftContent; connectionRevoked: boolean }
+type EditScope = { sheetId: string; targetRef: string; expectedVersion: number }
+const editDraftPath = '/target-settings/edit-drafts'
 
 export interface YidaOwnerDraftInput {
   readonly config: unknown
@@ -177,6 +191,8 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_INITIALIZATION_UNAVAILABLE: [503], YIDA_INITIALIZATION_APP_MISMATCH: [409],
   YIDA_INITIALIZATION_CONNECTION_REVOKED: [409], YIDA_INITIALIZATION_FORM_READ_REQUIRED: [409],
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: [503], YIDA_CONNECTION_TEST_DISABLED: [403],
+  YIDA_SETUP_DRAFT_INPUT: [400], YIDA_SETUP_DRAFT_DISABLED: [403], YIDA_SETUP_DRAFT_DENIED: [403],
+  YIDA_SETUP_DRAFT_CONFLICT: [409], YIDA_SETUP_DRAFT_UNAVAILABLE: [503],
   YIDA_SHEET_SOURCE_INPUT: [400], YIDA_SHEET_SOURCE_DENIED: [403], YIDA_SHEET_SOURCE_NOT_FOUND: [404],
   YIDA_SHEET_SOURCE_LIMIT: [422], YIDA_SHEET_SOURCE_UNSUPPORTED: [422], YIDA_SHEET_SOURCE_UNAVAILABLE: [503],
 })
@@ -210,6 +226,37 @@ function integer(value: unknown, min: number, max: number): number {
   return value as number
 }
 function boolean(value: unknown): boolean { if (typeof value !== 'boolean') invalid(); return value }
+function optionalId(value: unknown) { return value === '' ? '' : uuid(value) }
+// Check both directions, including unfinished choice rules. No catalog, test, credentials or confirmations.
+function editContent(value: unknown): YidaEditDraftContent {
+  const content = object(value, ['name', 'viewId', 'enabled', 'reviewRef', 'connectionId', 'appType', 'formUuid',
+    'baseVersion', 'registeredTargetRef', 'rows'])
+  const strings = (values: unknown): values is string[] =>
+    Array.isArray(values) && values.length <= 64 && values.every(item => typeof item === 'string')
+  if (!strings([content.name, content.viewId, content.reviewRef, content.appType, content.formUuid])
+    || !Array.isArray(content.rows) || content.rows.length > 64) invalid()
+  boolean(content.enabled)
+  integer(content.baseVersion, 0, 2147483647)
+  optionalId(content.connectionId)
+  optionalId(content.registeredTargetRef)
+  for (const entry of content.rows) {
+    const row = object(entry, ['fieldId', 'source', 'target', 'control', 'optionsText', 'yidaRequired'], ['selection'])
+    if (!strings([row.fieldId, row.source, row.target, row.optionsText])
+      || !['text', 'number', 'select', 'radio', 'multiSelect', 'checkbox'].includes(canonical(row.control))) invalid()
+    boolean(row.yidaRequired)
+    if (!Object.hasOwn(row, 'selection')) continue
+    const choice = object(row.selection, ['mode'], ['values', 'entries'])
+    if (choice.mode === 'fixed') {
+      if (!strings(choice.values) || Object.hasOwn(choice, 'entries')) invalid()
+    } else if (choice.mode === 'map' && Array.isArray(choice.entries) && choice.entries.length <= 64 && !Object.hasOwn(choice, 'values')) {
+      for (const item of choice.entries) {
+        const rule = object(item, ['from', 'values'])
+        if (typeof rule.from !== 'string' || !strings(rule.values)) invalid()
+      }
+    } else invalid()
+  }
+  return content as YidaEditDraftContent
+}
 function checkedInput<T>(parse: () => T): T { try { return parse() } catch { throw new YidaOwnerClientError('YIDA_OWNER_INPUT_INVALID') } }
 function selection(value: unknown): YidaOwnerSelection {
   const row = object(value, ['operationId', 'rowKey'], ['targetRef'])
@@ -477,7 +524,8 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       if (!response.ok) {
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
-        if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED') invalidate(error.code)
+        if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED'
+          || error.code === 'YIDA_SETUP_DRAFT_DENIED') invalidate(error.code)
         throw new YidaOwnerClientError(error.code, yidaSettingReason(error.code, response.headers))
       }
       if (response.status !== status) invalid()
@@ -539,6 +587,40 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         const rows = settings.map(item => targetSetting(item, body.sheetId))
         if (new Set(rows.map(item => item.targetRef)).size !== rows.length) invalid()
         return Object.freeze({ settings: Object.freeze(rows), columnIds: new Set(columnIds.map(canonical)) })
+      }, body, signal)
+    },
+    listEditDrafts(sheetId: string, signal?: AbortSignal): Promise<YidaEditDraft[]> {
+      return request(editDraftPath, 'POST', 200, value => {
+        const { drafts } = object(value, ['drafts'])
+        if (!Array.isArray(drafts) || drafts.length > 17) invalid()
+        const items = drafts.map(item => {
+          const row = object(item, ['targetRef', 'version', 'connectionRevoked', 'draft'])
+          return { targetRef: optionalId(row.targetRef), version: integer(row.version, 1, 2147483647),
+            connectionRevoked: boolean(row.connectionRevoked), draft: editContent(row.draft) }
+        })
+        if (new Set(items.map(item => item.targetRef)).size !== items.length) invalid()
+        return items
+      }, { kind: 'list', sheetId: canonical(sheetId) }, signal)
+    },
+    saveEditDraft(input: EditScope & { draft: YidaEditDraftContent }, signal?: AbortSignal): Promise<number> {
+      const body = checkedInput(() => {
+        const row = object(input, ['sheetId', 'targetRef', 'expectedVersion', 'draft'])
+        return { kind: 'save', sheetId: canonical(row.sheetId), targetRef: optionalId(row.targetRef),
+          expectedVersion: integer(row.expectedVersion, 0, 2147483646), draft: editContent(row.draft) }
+      })
+      return request(editDraftPath, 'POST', 200, value => {
+        const { version } = object(value, ['version'])
+        return integer(version, body.expectedVersion + 1, body.expectedVersion + 1)
+      }, body, signal)
+    },
+    discardEditDraft(input: EditScope, signal?: AbortSignal): Promise<void> {
+      const body = checkedInput(() => {
+        const row = object(input, ['sheetId', 'targetRef', 'expectedVersion'])
+        return { kind: 'discard', sheetId: canonical(row.sheetId), targetRef: optionalId(row.targetRef),
+          expectedVersion: integer(row.expectedVersion, 1, 2147483647) }
+      })
+      return request(editDraftPath, 'POST', 200, value => {
+        if (object(value, ['discarded']).discarded !== true) invalid()
       }, body, signal)
     },
     saveSetting(input: YidaTargetSave, signal?: AbortSignal): Promise<YidaTargetSetting> {
