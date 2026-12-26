@@ -4160,6 +4160,12 @@ describe('IntegrationWorkbenchView', () => {
           headers: { 'Content-Type': 'application/json' },
         })
       }
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/test')) {
+        return new Response(JSON.stringify({ ok: false, error: { code: 'CONNECTION_TEST_OWNER_ONLY', message: 'only the owner of this connection can test it' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
       throw new Error(`unexpected URL ${url}`)
     })
 
@@ -4186,6 +4192,10 @@ describe('IntegrationWorkbenchView', () => {
     expect(statusText).not.toContain('以及 /data-sources 权限')
     expect(statusText).not.toContain('owner principal')
     expect(statusText).not.toContain('none provided')
+
+    ;(container.querySelector('[data-testid="test-source-system"]') as HTMLButtonElement).click()
+    await flushUi(8)
+    expect(container.textContent).toContain('来源连接测试失败：只有连接的所有者能测试这个连接。')
   })
 
   it('C4-4: keeps delayed SQL bridge errors values-free even after switching the selected source', async () => {
