@@ -1255,6 +1255,8 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
 
     await click(el, 'tasks-detail-delete')
     await click(el, 'tasks-detail-delete-confirm-yes')
+    expect(must(el, 'tasks-description-leave').textContent).toContain('You have unsaved comments.')
+    await click(el, 'tasks-description-discard')
     expect(must(el, 'tasks-detail-delete-error').textContent?.trim()).toBe('Delete the subtasks first')
 
     await click(el, 'tasks-detail-complete-button')

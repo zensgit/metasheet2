@@ -75,7 +75,13 @@
             {{ actionErrorMessage }}
           </p>
 
-          <div v-if="detailResult.kind === 'ok'" v-show="!childRefreshFailed" class="tasks-view__detail" data-testid="tasks-detail">
+          <div
+            v-if="detailResult.kind === 'ok'"
+            v-show="!childRefreshFailed"
+            :inert="!!descriptionLeave && 'write' in descriptionLeave"
+            class="tasks-view__detail"
+            data-testid="tasks-detail"
+          >
             <h2 class="tasks-view__detail-title" data-testid="tasks-detail-title">{{ detailResult.task.title }}</h2>
             <p class="tasks-view__detail-creator" data-testid="tasks-detail-creator">
               {{ t.detailCreatorLabel }}{{ personName(detailResult.task.createdBy) }}
@@ -488,7 +494,7 @@
                     data-testid="tasks-detail-follower-remove"
                     :aria-label="fmt.followerRemoveNamed(personName(followerId))"
                     :disabled="detailActionPending"
-                    @click="onRemoveFollower(followerId)"
+                    @click="confirmDraftLoss(() => onRemoveFollower(followerId), followerId)"
                   >{{ t.remove }}</button>
                 </li>
               </ul>
@@ -531,7 +537,7 @@
                 type="button"
                 data-testid="tasks-detail-leave"
                 :disabled="detailActionPending"
-                @click="onLeave"
+                @click="confirmDraftLoss(onLeave)"
               >{{ t.leave }}</button>
               <p v-if="followerError" class="tasks-view__message" data-testid="tasks-detail-follower-error" role="alert">
                 {{ codeMessage(followerError, t) }}
@@ -646,9 +652,9 @@
                 <textarea
                   v-model="newCommentBody"
                   @compositionstart="newCommentComposing = true"
-                  @compositionend="newCommentComposing = false"
-                  @change="newCommentComposing = false"
-                  @vue:before-unmount="newCommentComposing = false"
+                  @compositionend="endCommentComposition"
+                  @change="endCommentComposition"
+                  @vue:before-unmount="endCommentComposition()"
                   data-testid="tasks-detail-comment-input"
                   :aria-label="t.commentNewLabel"
                 ></textarea>
@@ -697,7 +703,7 @@
                   data-testid="tasks-detail-delete-confirm-yes"
                   :disabled="detailActionPending"
                   @keydown.enter="ignoreHeldKey"
-                  @click="onDeleteConfirm"
+                  @click="confirmDraftLoss(onDeleteConfirm)"
                 >{{ t.deleteConfirm }}</button>
                 <button
                   type="button"
@@ -752,7 +758,7 @@
             >{{ t.childRetryRefresh }}</button>
           </div>
           <button
-            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (conflictDraft || newCommentBody || commentPosts.size)"
+            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (conflictDraft || editCommentDirty || newCommentBody || commentPosts.size)"
             type="button"
             data-testid="tasks-detail-retry"
             :disabled="detailActionPending"
@@ -1255,7 +1261,7 @@ import {
 import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
-import { taskListOrigin } from '../../tasks/taskListReturn'
+import { keepTaskListOrigin, taskListOrigin } from '../../tasks/taskListReturn'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
@@ -1316,15 +1322,14 @@ import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
-import { onTodoSessionChange, todoSessionGuard } from '../../todo/session'
+import { todoSessionGuard } from '../../todo/session'
 import { randomUuid } from '../../utils/uuid'
 
 const route = useRoute()
 const router = useRouter()
-const cancelledListId = ref<string | null>(null)
 const backPath = computed(() => {
   if (cameFromTodo(route?.fullPath)) return '/todo'
-  const listId = taskListOrigin(route?.fullPath) ?? cancelledListId.value
+  const listId = taskListOrigin(route?.fullPath)
   return listId ? `/task-lists/${encodeURIComponent(listId)}` : '/tasks'
 })
 
@@ -1813,6 +1818,7 @@ const commentsTruncated = ref(false)
 let commentsGeneration = 0
 const newCommentBody = ref('')
 const newCommentComposing = ref(false)
+let postedDuringComposition: string | null = null
 const commentError = ref<string | null>(null)
 type CommentPost = { body: string } & (
   | { state: 'refused' | 'resend' }
@@ -3167,10 +3173,11 @@ async function onMakeIndependent(): Promise<void> {
   }
 }
 
+
 type MembershipChange =
   | { kind: 'mode'; mode: CompletionMode }
   | { kind: 'remove'; userId: string }
-  | { kind: 'replace'; userId: string; nextId: string; name: string }
+  | { kind: 'replace'; userId: string; nextId: string; name: string; label?: TaskPeoplePicked['label'] }
   | { kind: 'add'; userId: string; fromInput: boolean }
   | { kind: 'pick'; picked: TaskPeoplePicked; retry?: 'retry' | 'skip' }
 
@@ -3181,6 +3188,10 @@ watch(detailActionPending, (pending) => {
   if (pending) membershipNotice.value = null
 })
 
+function mayBeViewer(userId: string): boolean {
+  return currentUserStatus.value !== 'known' || currentUserId.value === userId
+}
+
 const membershipPrompt = computed(() => {
   const change = membershipConfirm.value
   if (!change) return ''
@@ -3189,11 +3200,13 @@ const membershipPrompt = computed(() => {
   if (change.kind === 'replace') {
     const from = personName(change.userId)
     const to = change.name
+    const ambiguous = from === to || change.label?.hasNamesake
+      || [...assigneeIds.value].some(id => personBaseName(id) === to)
     const prompt = fmt.value.assigneeReplacePrompt(
       from === to ? `${from} · ${change.userId}` : from,
-      from === to ? `${to} · ${change.nextId}` : to,
+      ambiguous ? `${to} · ${change.label?.detail || change.nextId}` : to,
     )
-    return change.userId === currentUserId.value ? `${prompt} ${t.value.replaceSelfWarning}` : prompt
+    return mayBeViewer(change.userId) ? `${prompt} ${t.value.replaceSelfWarning}` : prompt
   }
   const names = change.kind === 'add' ? change.userId : pickedNames(change.picked).join(nameSeparator.value)
   return `${t.value.addAssignee} ${names} — ${t.value.membershipReopens}`
@@ -3265,8 +3278,8 @@ function confirmMembershipChange(): void {
 function sendMembershipChange(change: MembershipChange, before?: TaskStatus): void {
   switch (change.kind) {
     case 'mode': void onSetCompletionMode(change.mode, before); break
-    case 'remove': void onRemoveAssignee(change.userId, before); break
-    case 'replace': void onReplaceAssignee(change.userId, change.nextId); break
+    case 'remove': confirmDraftLoss(() => onRemoveAssignee(change.userId, before), change.userId); break
+    case 'replace': confirmDraftLoss(() => onReplaceAssignee(change.userId, change.nextId), change.userId); break
     case 'add': void onAddAssignee(before); break
     case 'pick': void addPickedMembers('assignee', change.picked, !!change.retry, before); break
   }
@@ -3486,7 +3499,7 @@ function onPickerConfirm(picked: TaskPeoplePicked): void {
   if (userId !== null) {
     if (picked.ids.length !== 1) return
     const [nextId] = picked.ids
-    requestMembershipChange({ kind: 'replace', userId, nextId, name: pickedNames(picked)[0] })
+    requestMembershipChange({ kind: 'replace', userId, nextId, name: pickedNames(picked)[0], label: picked.label })
   } else if (kind === 'assignee') requestMembershipChange({ kind: 'pick', picked })
   else if (kind) void addPickedMembers(kind, picked)
 }
@@ -3590,6 +3603,7 @@ async function refreshAfterFollowerWrite(id: string, options: { leaving?: boolea
   const token = detailActionToken
   await loadDetail(id)
   if (options.leaving && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
+    clearDepartingDrafts()
     await router.push(backPath.value)
   }
 }
@@ -3681,6 +3695,13 @@ function commentCheckMessage(post: CommentPost): string {
   return t.value.commentsNotUpdated
 }
 
+function endCommentComposition(event?: Event): void {
+  newCommentComposing.value = false
+  // Vue commits the input on compositionend or change. Unmount has no committed text.
+  if (event && newCommentBody.value === postedDuringComposition) newCommentBody.value = ''
+  postedDuringComposition = null
+}
+
 function finishCommentPost(text: string, body: string, comment: Comment): void {
   commentPosts.value.delete(text)
   matchedCommentIds.add(comment.id)
@@ -3688,8 +3709,9 @@ function finishCommentPost(text: string, body: string, comment: Comment): void {
   if (normalizeUserText(comment.body ?? '') !== text) {
     // A replay returns the current body, which may have been edited since the first send.
     commentPosts.value.set(text, { state: 'resend', body })
-  } else if (!newCommentComposing.value && newCommentBody.value === body) {
-    newCommentBody.value = ''
+  } else if (newCommentBody.value === body) {
+    if (newCommentComposing.value) postedDuringComposition = body
+    else newCommentBody.value = ''
   }
   notifyTasksChanged()
 }
@@ -3997,8 +4019,7 @@ async function onDeleteConfirm(): Promise<void> {
       deleteConfirmVisible.value = false
       detailGeneration += 1
       detailResult.value = { kind: 'not_found' }
-      settleDescriptionLeave(true)
-      editorState.value = createDetailEditorState()
+      clearDepartingDrafts()
       notifyTasksChanged()
       await router.push(backPath.value)
       return
@@ -4041,12 +4062,34 @@ const conflictDraft = computed(() => {
   return state.dirty && (state.phase === 'conflict' || state.phase === 'reloading') && detailResult.value.kind !== 'ok'
     ? state.draft : null
 })
-const descriptionLeave = shallowRef<{ resolve: (leave: boolean) => void; origin: HTMLElement | null } | null>(null)
+type DraftPrompt = { origin: HTMLElement | null } & ({ resolve: (leave: boolean) => void } | { write: () => void })
+const descriptionLeave = shallowRef<DraftPrompt | null>(null)
 const hasUnsavedChanges = computed(() => editorState.value.dirty || commentDirty.value)
 let historyDelta = 0
 
+function confirmDraftLoss(write: () => void, userId?: string): void {
+  if (!currentActionTask() || detailActionPending.value || descriptionLeave.value) return
+  if (!hasUnsavedChanges.value || (userId !== undefined && !mayBeViewer(userId))) return write()
+  commentEditChange.value = null
+  const origin = document.activeElement
+  descriptionLeave.value = { write, origin: origin instanceof HTMLElement ? origin : null }
+}
+
+function clearDepartingDrafts(): void {
+  settleDescriptionLeave(true)
+  editorState.value = createDetailEditorState()
+  newCommentBody.value = ''
+  setCommentEditor(null)
+  commentPosts.value.clear()
+}
+
 function discardChanges(): void {
   if (!peopleIdentityHolds()) return
+  const pending = descriptionLeave.value
+  if (pending && 'write' in pending) {
+    descriptionLeave.value = null
+    return pending.write()
+  }
   const change = commentEditChange.value
   if (!change) return settleDescriptionLeave(true)
   const previousId = editingCommentId.value
@@ -4061,6 +4104,8 @@ function settleDescriptionLeave(leave: boolean): void {
   const pending = descriptionLeave.value
   if (!pending) return
   descriptionLeave.value = null
+  // Superseding a navigation must never approve a write.
+  if ('write' in pending) return
   const history = router.options.history
   if (!leave && historyDelta && history.location !== route.fullPath) {
     // Restore the whole move at once. The return navigation supersedes the guard,
@@ -4075,7 +4120,7 @@ function settleDescriptionLeave(leave: boolean): void {
   pending.resolve(leave)
 }
 
-function continueDescription(event?: KeyboardEvent): void {
+async function continueDescription(event?: KeyboardEvent): Promise<void> {
   if (event && isInputMethodKey(event)) return
   event?.preventDefault()
   event?.stopPropagation()
@@ -4085,11 +4130,12 @@ function continueDescription(event?: KeyboardEvent): void {
     void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit-input')
     return
   }
-  if (!descriptionLeave.value) return
-  const { origin } = descriptionLeave.value
-  // The list return hook consumes its link even on a cancelled navigation.
-  cancelledListId.value ??= taskListOrigin(route.fullPath)
+  const pending = descriptionLeave.value
+  if (!pending) return
+  const { origin } = pending
+  if ('resolve' in pending) keepTaskListOrigin(route.fullPath)
   settleDescriptionLeave(false)
+  if ('write' in pending) await nextTick()
   if (origin?.isConnected && origin !== document.body) origin.focus()
   else detailHeadingRef.value?.focus()
 }
@@ -4103,7 +4149,7 @@ function warnBeforeUnload(event: BeforeUnloadEvent): void {
 
 watch(hasUnsavedChanges, (changed, _previous, onCleanup) => {
   if (!changed) {
-    if (descriptionLeave.value) cancelledListId.value ??= taskListOrigin(route.fullPath)
+    if (descriptionLeave.value && 'resolve' in descriptionLeave.value) keepTaskListOrigin(route.fullPath)
     settleDescriptionLeave(false)
     return
   }
@@ -4358,14 +4404,12 @@ const unsubscribeLists = onListsChanged(() => {
 // The names' identity (see `peopleIdentityHolds`): checked on a session switch in this tab and on a
 // storage change from another tab, which this tab is not otherwise told about.
 const stopPeopleSessionSwitch = onAuthSessionSwitch(() => { peopleIdentityHolds() })
-const stopListReturn = onTodoSessionChange(() => { cancelledListId.value = null })
 const onPeopleStorage = () => { peopleIdentityHolds() }
 if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleStorage)
 
 onBeforeUnmount(() => {
   disposed = true
   settleDescriptionLeave(false)
-  stopListReturn()
   cancelPickerFocus()
   ordinaryCreateAttempt.reset()
   listGeneration += 1
@@ -4456,7 +4500,6 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 function resetPageState(): void {
   completeConfirm.value = null
   settleDescriptionLeave(false)
-  cancelledListId.value = null
   pendingPrefill.value = null
   if (untouchedPrefill) {
     newTitle.value = ''

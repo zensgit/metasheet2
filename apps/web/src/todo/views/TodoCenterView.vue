@@ -473,6 +473,8 @@ const dueInvalid = ref(false)
 const incomplete = ref(false)
 const loading = ref(true)
 const waitingForReminder = ref(false)
+// The first page can be shown while the reminder still needs more pages or a retry.
+let reminderPending = false
 
 let quickFocus: AbortController | null = null
 
@@ -505,7 +507,7 @@ function ignoreHeldKey(event: KeyboardEvent): void {
 async function quickAction(event: MouseEvent, item: RenderableItem, action: 'complete' | 'confirm' | 'cancel'): Promise<void> {
   const row = (event.currentTarget as HTMLElement).closest('li')
   const mine = generation
-  const focus = row?.contains(document.activeElement) && !loading.value ? new AbortController() : null
+  const focus = row?.contains(document.activeElement) ? new AbortController() : null
   const order = focus && action !== 'cancel' ? sorted.value.map(entry => `${entry.source}:${entry.id}`) : []
   if (focus) {
     quickFocus = focus
@@ -702,6 +704,7 @@ function clearSearch(): void {
 function chooseSource(key: string): void {
   if (key !== 'approval' && key !== 'handler' && key !== 'task' && key !== 'all') return
   restore = null
+  reminderPending = false
   source.value = key
   page.value = 1
 }
@@ -718,6 +721,7 @@ function clearDueFilter(): void {
 }
 
 function onDueFilterChange(): void {
+  reminderPending = false
   dueInvalid.value = false
   nowMs.value = Date.now()
   goToPage(1)
@@ -735,6 +739,7 @@ watch(() => props.dueLink, (link) => {
   dueDate.value = ''
   due.value = link
   onDueFilterChange()
+  reminderPending = true
   // The first visit already reads on mount. A later reminder can be newer than the open list.
   if (root.value && acceptPushes) {
     closeTaskSignalWindow()
@@ -872,6 +877,8 @@ async function refresh(): Promise<void> {
     const result = await getTodoItems()
     if (!current()) return
     incomplete.value = false
+    // A task reminder cannot be answered by falling back to the other sources.
+    if (reminderPending && !result.sources.task) return applyResult(null)
     const tasks = result.sources.task === 'ok' ? result.items.filter(item => item?.source === 'task') : []
     if (tasks.length) {
       const others = result.items.filter(item => item?.source !== 'task')
@@ -884,6 +891,7 @@ async function refresh(): Promise<void> {
       if (!current()) return
       incomplete.value = more.incomplete
       if (more.denied) {
+        if (reminderPending) return applyResult(null)
         const sources = { ...result.sources }
         delete sources.task
         applyResult({ items: others, sources })
@@ -893,6 +901,7 @@ async function refresh(): Promise<void> {
     } else {
       applyResult(result)
     }
+    if (!incomplete.value && result.sources.task === 'ok') reminderPending = false
     if (!filters.value.includes(source.value)) chooseSource('all')
     // Only the final unfiltered list can establish that a later-page task has disappeared.
     if (!incomplete.value) retireIneligibleQuickTask()

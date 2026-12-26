@@ -1593,6 +1593,42 @@ describe('todo center view', () => {
       expect(container.querySelector('[data-testid="todo-no-match"]')).toBeNull()
     })
 
+    it.each(['missing task source', 'HTTP 403', 'HTTP 500'])('reports a failed reminder read (%s) instead of an empty result', async failure => {
+      const { default: View } = await import('../src/todo/views/TodoCenterView.vue')
+      const { TaskPageAccessDenied } = await import('../src/todo/api')
+      const dueLink = ref<string>()
+      const sources = { task: 'ok', approval: 'ok' }
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [dueItem('old')], sources })
+        .mockResolvedValue(failure === 'missing task source'
+          ? { items: [], sources: { approval: 'ok' } }
+          : { items: rows('task', 100), sources })
+      getTaskPageSpy.mockRejectedValue(failure === 'HTTP 403' ? new TaskPageAccessDenied() : new Error('HTTP 500'))
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      app = createApp({ render: () => h(View, { dueLink: dueLink.value }) })
+      app.component('RouterLink', defineComponent({ props: ['to'], render() { return h('a', { href: this.to }) } }))
+      app.config.globalProperties.$router = { replace: () => { dueLink.value = undefined } } as never
+      app.mount(container)
+      await flushUi()
+      dueLink.value = 'overdue'
+      await flushUi(10)
+      if (failure !== 'missing task source') expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+      const error = failure === 'HTTP 500' ? 'todo-more-failed' : 'todo-center-load-failed'
+      const retry = () => container!.querySelector<HTMLButtonElement>(`[data-testid="${error}"] button`)
+      expect(container.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+      expect(retry()).not.toBeNull()
+      retry()!.click()
+      await flushUi(10)
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(3)
+      expect(retry()).not.toBeNull()
+      expect(container.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [dueItem('late', { dueDate: '2000-01-01' })], sources })
+      retry()!.click()
+      await flushUi(10)
+      expect(retry()).toBeNull()
+      expect(ids(container)).toEqual(['late'])
+    })
+
     it('offers every mode and never reuses an old custom day for an empty or invalid draft', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
@@ -2342,6 +2378,30 @@ describe('todo center view', () => {
       const expected = target === 'heading' ? root.querySelector('h1') : target === 'left and blurred'
         ? document.body : completeFor(root, later)
       expect(document.activeElement).toBe(expected)
+    })
+
+    it('focuses the next task once when completing during pagination', async () => {
+      const items = [item, later, ...rows('task', 98)]
+      let finish!: (value: unknown) => void
+      getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      getTodoItemsSpy.mockResolvedValueOnce({ ...list, items })
+        .mockResolvedValueOnce({ ...list, items: items.slice(1) })
+      const root = await mountView()
+      expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+      expect(root.querySelector('[data-testid="todo-center-loading"]')).not.toBeNull()
+      const start = completeFor(root, item)
+      start.focus()
+      start.click()
+      await flushUi(12)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(root.querySelectorAll('li[data-todo-key]')).toHaveLength(99)
+      expect(document.activeElement).toBe(completeFor(root, later))
+      const search = root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')!
+      search.focus()
+      finish({ items: items.slice(99), total: 100 })
+      await flushUi(10)
+      expect(document.activeElement).toBe(search)
+      expect(root.querySelectorAll('li[data-todo-key]')).toHaveLength(99)
     })
 
     it.each(['next', 'previous', 'heading', 'link'] as const)('focuses the %s after confirmed completion', async target => {

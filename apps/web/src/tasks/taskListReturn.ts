@@ -4,7 +4,7 @@ import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from '../todo/session'
 
 type ListSort = 'list' | 'due'
-type Origin = { href: string, listId: string, signature: string, sort: ListSort }
+type Origin = { href: string, listId: string, signature: string, sort: ListSort, keepOnCancel?: boolean }
 
 let pending: Origin | null = null
 const hop = shallowRef<Origin | null>(null)
@@ -42,6 +42,11 @@ export function installTaskListReturn(router: Router): () => void {
     if (latest?.to !== to) return
     const candidate = latest.origin
     latest = null
+    // Continuing an edit aborts a link or moves browser history back to this same task.
+    if (hop.value?.keepOnCancel && (failure || to.fullPath === from.fullPath)) {
+      hop.value.keepOnCancel = false
+      return
+    }
     returning = !failure && to.name === 'task-list-detail' && taskListOrigin(from.fullPath) ? hop.value : null
     const fromList = !failure && from.name === 'task-list-detail' && to.name === 'task-detail'
     hop.value = fromList && candidate && candidate.href === to.fullPath && sameSession(candidate) ? candidate : null
@@ -56,6 +61,10 @@ export function installTaskListReturn(router: Router): () => void {
 
 export function rememberTaskListOrigin(href: string, listId: string, sort: ListSort = 'list'): void {
   pending = { href, listId, sort, signature: readAuthSessionSignature() }
+}
+
+export function keepTaskListOrigin(fullPath: string): void {
+  if (hop.value && taskListOrigin(fullPath)) hop.value.keepOnCancel = true
 }
 
 export function takeTaskListSort(listId: string): ListSort {

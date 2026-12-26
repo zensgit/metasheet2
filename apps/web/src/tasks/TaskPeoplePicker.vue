@@ -123,6 +123,8 @@ export type TaskPeoplePickerMode = 'assignee' | 'follower'
 export interface TaskPeoplePicked {
   ids: string[]
   names: Record<string, string>
+  /** In `replacement` mode, the detail the chosen person's row showed, and whether another row had the same name. */
+  label?: { detail: string; hasNamesake: boolean }
 }
 
 const props = defineProps<{
@@ -167,6 +169,8 @@ const term = ref('')
 const state = shallowRef<PickerState>({ kind: 'idle' })
 // Ticked people, in the order they were ticked (a Map keeps insertion order).
 const picked = shallowRef(new Map<string, PersonOption>())
+// Taken when a person is ticked: a later search can take their row off the screen.
+let pickedLabel: TaskPeoplePicked['label']
 let timer: ReturnType<typeof setTimeout> | null = null
 let generation = 0
 // The identity the rows, the term and the ticks on screen belong to (see the header).
@@ -369,7 +373,13 @@ function toggle(row: PersonOption, event: Event): void {
   }
   const next = new Map(selected.value)
   if (next.has(row.id)) next.delete(row.id)
-  else next.set(row.id, row)
+  else {
+    next.set(row.id, row)
+    pickedLabel = {
+      detail: subtitle(row),
+      hasNamesake: (okState.value?.items ?? []).some((other) => other.id !== row.id && other.name === row.name),
+    }
+  }
   picked.value = next
 }
 
@@ -387,6 +397,7 @@ function onConfirm(): void {
   emit('confirm', {
     ids: rows.map((row) => row.id),
     names: Object.fromEntries(rows.filter((row) => row.name).map((row) => [row.id, row.name])),
+    ...(props.mode === 'replacement' ? { label: pickedLabel } : {}),
   })
 }
 </script>

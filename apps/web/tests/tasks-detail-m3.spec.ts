@@ -1326,6 +1326,7 @@ describe('TasksView detail — assignee replacement', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
+    h_.getCurrentUserId.mockResolvedValue('u1')
     h_.getTask.mockImplementation(async (id: string) => ({ kind: 'ok', task: taskDetail({ id, assignees: [...done, old] }) }))
     h_.getTaskPeople.mockResolvedValue({ kind: 'ok', people: new Map([['u3', { name: 'Alex', status: 'inactive' }]]) })
     h_.searchPeople.mockResolvedValue({
@@ -1367,6 +1368,64 @@ describe('TasksView detail — assignee replacement', () => {
     const el = await mountAt('/tasks/t1')
     expect(shownAll(el, replace).map(button => button.closest('li')?.dataset.assigneeId)).toEqual(visible ? ['u3'] : [])
     expect(shownAll(el, 'tasks-detail-assignee-remove')).toHaveLength((canManageMembers ?? canEdit) ? 3 : 0)
+  })
+
+  it('warns while the switched viewer is unknown and after revalidation fails', async () => {
+    const previous = localStorage.getItem('auth_token')
+    const viewer = deferred<string | null>()
+    try {
+      const el = await mountAt('/tasks/t1')
+      h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
+      localStorage.setItem('auth_token', 'switched-viewer')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush()
+      expect(h_.getTask).toHaveBeenCalledTimes(2)
+      await pick(el)
+      expect(shown(el, prompt)?.textContent).toContain('你可能无法再查看此任务')
+      viewer.resolve(null)
+      await flush()
+      expect(shown(el, prompt)?.textContent).toContain('你可能无法再查看此任务')
+      h_.replaceAssignee.mockResolvedValue({ kind: 'forbidden' })
+      typeInto(el, 'tasks-detail-comment-input', 'draft')
+      clickOn(el, yes)
+      await flush()
+      expect(shown(el, 'tasks-description-continue')).toBeTruthy()
+      expect(h_.replaceAssignee).not.toHaveBeenCalled()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it.each(['replace', 'add follower'])('recovers an edited comment after a failed member reread (%s)', async action => {
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()], total: 1 })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    typeInto(el, 'tasks-detail-comment-edit-input', 'unfinished edit')
+    h_.getTask.mockResolvedValueOnce({ kind: 'error', status: 500 })
+    if (action === 'replace') {
+      h_.replaceAssignee.mockResolvedValue({ kind: 'ok', task: updated() })
+      await pick(el)
+      clickOn(el, yes)
+    } else {
+      h_.addFollower.mockResolvedValue({ kind: 'ok', task: { followers: ['f1'] } })
+      typeInto(el, 'tasks-detail-add-follower-input', 'f1')
+      submitForm(el, 'tasks-detail-add-follower-form')
+    }
+    await flush()
+    expect(shown(el, 'tasks-detail-error')).toBeTruthy()
+    const leave = router!.push('/tasks')
+    await flush(30)
+    clickOn(el, 'tasks-description-continue')
+    await leave
+    await flush()
+    expect(shown(el, 'tasks-detail-retry')).toBeTruthy()
+    clickOn(el, 'tasks-detail-retry')
+    await flush()
+    expect((shown(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe('unfinished edit')
+    expect(unloadPrevented()).toBe(true)
+    expect(h_.listComments).toHaveBeenCalledTimes(1)
   })
 
   it('limits the assignee picker to one eligible outsider across searches and resets on cancel', async () => {
@@ -1485,6 +1544,40 @@ describe('TasksView detail — assignee replacement', () => {
     expect(source).toMatch(/@media \(max-width: 720px\)[\s\S]*?\.tasks-view__detail-assignee\s*\{[^}]*flex-wrap:\s*wrap;/)
     expect(source).toMatch(/\.tasks-view__detail-assignee-id\s*\{[^}]*overflow-wrap:\s*anywhere;/)
     expect(source).toMatch(/#tasks-detail-membership-prompt\s*\{[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
+  it.each([
+    ['u4', 'b***', 'a***'],
+    ['u5', 'b***', 'b***'],
+    ['u5', 'a***', 'a*** · u5'],
+  ])('keeps the selected namesake’s picker detail after another search (%s, %s)', async (id, second, expected) => {
+    h_.searchPeople.mockResolvedValueOnce({ kind: 'ok', items: [
+      { id: 'u4', name: 'Sam', detail: 'a***', canUseTasks: true },
+      { id: 'u5', name: 'Sam', detail: second, canUseTasks: true },
+    ] }).mockResolvedValueOnce({ kind: 'ok', items: [] })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, replace)
+    await flush()
+    await search(el, 'Sam')
+    check(el, id).click()
+    await search(el, 'May')
+    clickOn(el, 'task-people-picker-confirm')
+    await flush()
+    expect(shown(el, prompt)?.textContent).toBe(`把「Alex」未完成的部分交给「Sam · ${expected}」？`)
+  })
+
+  it.each([
+    ['Sam', 'Sam · a***'],
+    ['May', 'Sam'],
+  ])('adds the picker detail only for a namesake on the roster (%s)', async (other, expected) => {
+    h_.getTaskPeople.mockResolvedValue({ kind: 'ok', people: new Map([
+      ['u2', { name: other, status: 'active' }],
+      ['u3', { name: 'Alex', status: 'active' }],
+    ]) })
+    h_.searchPeople.mockResolvedValue({ kind: 'ok', items: [{ id: 'u4', name: 'Sam', detail: 'a***', canUseTasks: true }] })
+    const el = await mountAt('/tasks/t1')
+    await pick(el)
+    expect(shown(el, prompt)?.textContent).toBe(`把「Alex」未完成的部分交给「${expected}」？`)
   })
 
   it('keeps unsaved edits and the leave warning after a conflict refresh', async () => {
@@ -1645,6 +1738,18 @@ describe('TasksView detail — assignee replacement', () => {
     expect(shown(el, prompt)?.textContent).toContain('换掉自己后，你可能无法再查看此任务。请先保存更改。')
     clickOn(el, yes)
     await flush()
+    expect(h_.replaceAssignee).not.toHaveBeenCalled()
+    clickOn(el, 'tasks-description-continue')
+    await flush()
+    expect((shown(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('draft')
+    await pick(el)
+    clickOn(el, yes)
+    await flush()
+    expect(h_.replaceAssignee).not.toHaveBeenCalled()
+    clickOn(el, 'tasks-description-discard')
+    await flush()
+    expect(h_.replaceAssignee).toHaveBeenCalledTimes(1)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
     expect(shown(el, 'tasks-detail')).toBeNull()
     expect(shown(el, `tasks-detail-${kind.replace('_', '-')}`)).toBeTruthy()
     expect((shown(el, 'tasks-detail-comment-draft') as HTMLTextAreaElement).value).toBe('draft')
@@ -2221,6 +2326,89 @@ describe('TasksView detail — comment delivery', () => {
     await post(el)
     return el
   }
+
+  it.each([
+    ['leave', 'tasks-detail-leave', h_.leaveTask],
+    ['delete', 'tasks-detail-delete-confirm-yes', h_.deleteTask],
+    ['remove assignee', 'tasks-detail-assignee-remove', h_.removeAssignee],
+    ['remove follower', 'tasks-detail-follower-remove', h_.removeFollower],
+  ] as const)('asks before writing with an edited comment (%s)', async (action, button, write) => {
+    const task = {
+      ...taskDetail({ createdBy: 'creator', assignees: action === 'remove assignee' ? [{ userId: 'u1', completedAt: null }] : [] }),
+      followers: ['u1'], canLeave: true, canEdit: action !== 'leave',
+    }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task }).mockResolvedValue({ kind: 'not_found' })
+    h_.listComments.mockResolvedValue(thread(old))
+    write.mockResolvedValue({ kind: 'ok', task: { followers: [] } })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    typeInto(el, 'tasks-detail-comment-edit-input', 'unfinished edit')
+    if (action === 'delete') {
+      clickOn(el, 'tasks-detail-delete')
+      await flush()
+    }
+    clickOn(el, button)
+    await flush(30)
+    expect(write).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-description-leave')?.textContent).toContain('有未保存的评论')
+    clickOn(el, 'tasks-description-continue')
+    await flush()
+    expect(write).not.toHaveBeenCalled()
+    expect((shown(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe('unfinished edit')
+    clickOn(el, button)
+    await flush()
+    expect(write).not.toHaveBeenCalled()
+    clickOn(el, 'tasks-description-discard')
+    await flush(30)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    if (action === 'leave' || action === 'delete') {
+      expect(router!.currentRoute.value.path).toBe('/tasks')
+      expect(unloadPrevented()).toBe(false)
+    }
+  })
+
+  it('does not approve deletion when a return replaces the draft prompt', async () => {
+    h_.deleteTask.mockResolvedValue({ kind: 'forbidden' })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, inputId, 'not posted')
+    clickOn(el, 'tasks-detail-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-delete-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBeTruthy()
+    await discardAndGo(el, '/tasks')
+    expect(h_.deleteTask).not.toHaveBeenCalled()
+  })
+
+  it('drops a hidden comment edit on account switch before retry', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      h_.listComments.mockResolvedValue(thread(old))
+      const el = await mountAt('/tasks/t1')
+      clickOn(el, 'tasks-detail-comment-edit')
+      await flush()
+      typeInto(el, 'tasks-detail-comment-edit-input', 'private edit')
+      h_.getTask.mockResolvedValueOnce({ kind: 'error', status: 500 })
+      h_.addAssignee.mockResolvedValue({ kind: 'ok' })
+      typeInto(el, 'tasks-detail-add-assignee-input', 'u9')
+      submitForm(el, 'tasks-detail-add-assignee-form')
+      await flush()
+      expect(shown(el, 'tasks-detail-retry')).toBeTruthy()
+      h_.getCurrentUserId.mockResolvedValue('u2')
+      localStorage.setItem('auth_token', 'other-viewer')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush()
+      expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe(old.body)
+      expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+      expect(shown(el, 'tasks-detail-retry')).toBeNull()
+      expect(unloadPrevented()).toBe(false)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
 
   it.each(['post', 'edit'])('exempts only the pending %s and protects later typing', async (action) => {
     const pending = deferred<unknown>()
@@ -3270,6 +3458,28 @@ describe('TasksView detail — comment delivery', () => {
     expect(shown(el, originalId)).toBeNull()
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(recoveryField(el, inputId).value).toBe('hello\n')
+  })
+
+  it.each(['compositionend', 'change'])('clears a posted comment after cancelling composition via %s', async event => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    const input = recoveryField(el, inputId)
+    input.dispatchEvent(new Event('compositionstart'))
+    typeInto(el, inputId, 'hellopin')
+    pending.resolve({ kind: 'ok', comment: posted })
+    await flush()
+    expect(input.value).toBe('hellopin')
+    input.value = 'hello'
+    input.dispatchEvent(new Event(event))
+    await flush()
+    expect(input.value).toBe('')
+    expect(unloadPrevented()).toBe(false)
+    clickOn(el, 'tasks-detail-back-link')
+    await flush(30)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(router!.currentRoute.value.path).toBe('/tasks')
   })
 
   it('keeps the original if a refusal arrives during composition', async () => {

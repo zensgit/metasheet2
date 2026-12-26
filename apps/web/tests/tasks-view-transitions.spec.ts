@@ -789,6 +789,32 @@ describe('TasksView return from a named task list', () => {
     expectBack()
   })
 
+  it.each(['return link', 'browser Back'])('keeps due order after cancelling %s to continue a comment', async (way) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail() })
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks/t1', 'tl_1', 'due')
+    await nav.push('/tasks/t1')
+    await flush()
+    const input = shown(container!, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    input.value = 'Unsent'
+    input.dispatchEvent(new Event('input'))
+    const leave = () => way === 'browser Back' ? nav.back() : shown(container!, 'tasks-detail-back-link')!.click()
+    leave()
+    await flush(30)
+    shown(container!, 'tasks-description-continue')!.click()
+    await flush(30)
+    expect(nav.options.history.location).toBe('/tasks/t1')
+    expectBack('/task-lists/tl_1', '返回清单')
+    expect(input.value).toBe('Unsent')
+    leave()
+    await flush(30)
+    shown(container!, 'tasks-description-discard')!.click()
+    await flush(30)
+    expect(nav.currentRoute.value.path).toBe('/task-lists/tl_1')
+    expect(takeTaskListSort('tl_1')).toBe('due')
+    expect(takeTaskListSort('tl_1')).toBe('list')
+  })
+
   it('keeps the return to the originating list after continuing a description edit', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...taskDetail(), description: null, version: 1 } })
     const nav = await openFromList()
@@ -847,7 +873,7 @@ describe('TasksView return from a named task list', () => {
 
   it.each([true, false])('removes the dirty form immediately after delete even if navigation is blocked (%s)', async (blocked) => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...taskDetail(), description: null, version: 1 } })
-    h_.deleteTask.mockResolvedValue({ kind: 'ok', id: 't1', deleted: true })
+    h_.deleteTask.mockReset().mockResolvedValue({ kind: 'ok', id: 't1', deleted: true })
     const nav = await openFromList()
     const input = shown(container!, 'tasks-detail-editor-description') as HTMLTextAreaElement
     input.value = 'Draft'
@@ -856,9 +882,24 @@ describe('TasksView return from a named task list', () => {
     shown(container!, 'tasks-detail-delete')!.click()
     await flush()
     shown(container!, 'tasks-detail-delete-confirm-yes')!.click()
+    await flush()
+    expect(h_.deleteTask).not.toHaveBeenCalled()
+    expect(shown(container!, 'tasks-description-leave')?.textContent).toContain('任务有未保存的修改')
+    shown(container!, 'tasks-description-continue')!.click()
+    await flush()
+    expect(input.value).toBe('Draft')
+    expect(h_.deleteTask).not.toHaveBeenCalled()
+    const comment = shown(container!, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    comment.value = 'Unsent'
+    comment.dispatchEvent(new Event('input'))
+    shown(container!, 'tasks-detail-delete-confirm-yes')!.click()
+    await flush()
+    expect(shown(container!, 'tasks-description-leave')?.textContent).toContain('有未保存的评论')
+    shown(container!, 'tasks-description-discard')!.click()
     await flush(30)
     expect(h_.deleteTask).toHaveBeenCalledWith('t1')
     expect(shown(container!, 'tasks-description-leave')).toBeNull()
+    expect(shown(container!, 'tasks-detail-comment-draft')).toBeNull()
     expect(shown(container!, 'tasks-detail-editor')).toBeNull()
     expect(shown(container!, 'tasks-detail-delete-section')).toBeNull()
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
