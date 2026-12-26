@@ -4,7 +4,7 @@ import type { QueryFn } from '../../src/multitable/record-write-service'
 import type { HandoffFlowView } from '../../src/multitable/stock-preparation-handoff-flow'
 import { stockPreparationRowHandoffsRouter } from '../../src/routes/stock-preparation-row-handoffs'
 
-// Exercise the registered GET and both authorization passes without a listener or a database.
+// Exercise the registered routes and both authorization passes without a listener or a database.
 const ports = vi.hoisted(() => ({
   query: vi.fn<Parameters<QueryFn>, ReturnType<QueryFn>>(),
   auth: vi.fn(),
@@ -35,6 +35,7 @@ vi.mock('../../src/multitable/stock-preparation-manual-rows-gate', () => ({
   deriveManualRowsFieldIds: () => ({ active: 'active' }),
 }))
 vi.mock('../../src/multitable/provisioning', () => ({
+  getObjectFieldId: (_project: string, _object: string, key: string) => 'col-' + key,
   getObjectViewId: () => 'view',
   DEFAULT_OBJECT_VIEW_LOGICAL_ID: 'default',
 }))
@@ -54,10 +55,15 @@ type Scenario = {
   viewer?: 'actor' | 'admin' | 'other' | 'reader'
   status?: HandoffFlowView['status']
   withdrawn?: 'second' | 'all'
+  change?: {
+    action: 'save' | 'correct' | 'skip'
+    recordVersion?: number
+    drift?: 'quantity' | 'refresh' | 'lock' | 'stamp' | 'unknown'
+  }
 }
 
 async function detail(phase: Phase, scenario: Scenario = {}) {
-  const { restriction, viewer = 'actor', withdrawn } = scenario
+  const { restriction, viewer = 'actor', withdrawn, change } = scenario
   const batchId = '12345678-1234-4000-8000-123456789012'
   const entry = phase === 'entry'
   const actor = entry ? 'creator' : 'handler'
@@ -83,7 +89,28 @@ async function detail(phase: Phase, scenario: Scenario = {}) {
     status: scenario.status ?? (entry ? 'returned' : 'blocked'),
   }
   const ids = ['first', 'second']
+  const prior = { active: true, 'col-totalQuantity': 10, 'col-lastPlmRefreshAt': 'before' }
+  const live = { ...prior, 'col-totalQuantity': change?.drift === 'quantity' ? 20 : 10,
+    'col-lastPlmRefreshAt': change?.drift === 'lock' ? 'before' : 'after' }
+  let saved = change?.action === 'correct'
+  ports.query.mockClear()
   ports.query.mockImplementation(async (sql) => {
+    if (change) {
+      if (sql.includes('FROM meta_sheets')) return { rows: [{ deleted_at: null }] }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] }
+      if (sql.includes('information_schema.tables')) return { rows: [{}] }
+      if (sql.includes('FROM meta_record_version_markers'))
+        return { rows: change.drift === 'lock' ? [{ version: 8, kind: 'lock' }] : [] }
+      if (sql.includes('FROM meta_record_revisions')) {
+        if (change.drift === 'unknown' || change.drift === 'lock') return { rows: [] }
+        if (sql.includes('snapshot')) return { rows: change.drift === 'stamp' ? [] : [{ action: 'update', snapshot: prior }] }
+        if (change.drift === 'stamp') return { rows: [{ version: 8, action: 'update', changed_field_ids: ['col-lastPlmRefreshAt'] }] }
+        return { rows: [{ version: 8, action: 'update', source: 'plugin', changed_field_ids: Object.keys(live) }] }
+      }
+      if (sql.includes('FROM meta_fields')) return { rows: [] }
+      if (sql.startsWith('UPDATE stock_prep_row_handoff_items')) saved = true
+      if (/^(UPDATE|INSERT INTO) stock_prep_row_handoff/.test(sql.trim())) return { rows: [] }
+    }
     if (
       sql.startsWith('SET TRANSACTION') ||
       sql.includes('FROM stock_prep_row_handoff_events') ||
@@ -115,6 +142,7 @@ async function detail(phase: Phase, scenario: Scenario = {}) {
           record_id,
           version: 1,
           outcomes:
+            (change && record_id === 'first' && !saved) ||
             (entry && flow.status !== 'released') || withdrawn === 'all' || withdrawn === record_id
               ? {}
               : { process: { status: 'saved', result: 'done' } },
@@ -127,9 +155,9 @@ async function detail(phase: Phase, scenario: Scenario = {}) {
           .filter((id) => id !== 'second' || restriction !== 'missing')
           .map((id) => ({
             id,
-            version: 1,
+            version: change ? 8 : 1,
             created_by: id === 'second' && restriction === 'read-only' ? 'someone-else' : userId,
-            data: { active: id !== 'second' || restriction !== 'inactive' },
+            data: change ? live : { active: id !== 'second' || restriction !== 'inactive' },
             approval: id === 'second' && restriction === 'approval-locked',
           })),
       }
@@ -137,6 +165,7 @@ async function detail(phase: Phase, scenario: Scenario = {}) {
   })
   const router = stockPreparationRowHandoffsRouter({
     context: async () => null,
+    notify: async () => undefined,
     withhold: async () => undefined,
     writer: () => {
       throw new Error('Unexpected write')
@@ -144,7 +173,16 @@ async function detail(phase: Phase, scenario: Scenario = {}) {
     writeError: (res, error) => res.status(500).json({ error: String(error) }),
   })
   return new Promise<{ status: number; body: unknown }>((resolve, reject) => {
-    const req = { method: 'GET', url: `/sheets/sheet/stock-prep-handoffs/${batchId}` } as Request
+    const url = `/sheets/sheet/stock-prep-handoffs/${batchId}`
+    const req = (change ? {
+      method: 'POST', url: url + '/rows/first',
+      body: {
+        operationId: '12345678-1234-4000-8000-123456789013', expectedVersion: 1, action: change.action,
+        ...(change.recordVersion === undefined ? {} : { recordVersion: change.recordVersion }),
+        ...(change.action === 'skip' ? {} : { result: 'verified 10' }),
+        ...(change.action === 'correct' ? { reason: 'review' } : {}),
+      },
+    } : { method: 'GET', url }) as Request
     const res = {
       locals: {},
       statusCode: 200,
@@ -212,5 +250,32 @@ it('allows completion only when the handler can still act on every processed act
   expect(await detail('entry', ready)).toMatchObject({
     status: 200,
     body: { ok: true, data: { canComplete: true } },
+  })
+})
+
+describe('material version under the handoff row lock', () => {
+  const submit = (change: NonNullable<Scenario['change']>) =>
+    detail('entry', { status: 'released', viewer: 'other', change })
+
+  it.each(['save', 'correct', 'skip'] as const)('refuses %s after a PLM quantity change before any outcome or notice', async (action) => {
+    const response = await submit({ action, recordVersion: 7, drift: 'quantity' })
+    expect(response).toEqual({ status: 409, body: { ok: false, error: {
+      code: 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', message: '物料已变化，请核对最新内容后再提交',
+    } } })
+    const calls = ports.query.mock.calls.map(([sql]) => sql.trim())
+    expect(calls.some(sql => sql.includes('FOR UPDATE OF r'))).toBe(true)
+    expect(calls.some(sql => /^(UPDATE|INSERT INTO) stock_prep_row_handoff/.test(sql))).toBe(false)
+  })
+
+  it.each(['refresh', 'lock', 'stamp'] as const)('accepts a %s that left the material unchanged', async (drift) => {
+    expect(await submit({ action: 'save', recordVersion: 7, drift })).toMatchObject({
+      status: 200, body: { data: { canComplete: true } },
+    })
+  })
+
+  it('requires review on unexplained drift and accepts current and legacy result-only requests', async () => {
+    expect((await submit({ action: 'save', recordVersion: 7, drift: 'unknown' })).status).toBe(409)
+    expect((await submit({ action: 'save', recordVersion: 8, drift: 'quantity' })).status).toBe(200)
+    expect((await submit({ action: 'save', drift: 'quantity' })).status).toBe(200)
   })
 })
