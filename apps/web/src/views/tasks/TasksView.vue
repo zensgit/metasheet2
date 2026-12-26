@@ -1055,6 +1055,15 @@ const dueGroups = useTaskDueGroups(
   () => overdueIds.value,
 )
 
+// A row that changes group is moved within the list, and a browser drops focus from a moved
+// element. This runs before the page is updated.
+watch(dueGroups, async () => {
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLElement) || !focused.closest('[data-testid="tasks-list-item"]')) return
+  await nextTick()
+  if (focused.isConnected && document.activeElement === document.body) focused.focus()
+})
+
 const dueGroupLabels: Record<TaskDueGroup['key'], keyof TasksText> = {
   overdue: 'rowOverdue',
   today: 'dueGroupToday',

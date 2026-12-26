@@ -3486,6 +3486,43 @@ describe('/tasks — group loaded rows by due date', () => {
     expect(board(el)).not.toBeNull()
   })
 
+  it('keeps the choice when the status or the title search changes', async () => {
+    assigned = [dated('t1', 0)]
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    await click(el, 'tasks-status-switch-all')
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+    const input = must(el, 'tasks-search-input') as HTMLInputElement
+    input.value = 'Title'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    vi.advanceTimersByTime(TASK_SEARCH_DEBOUNCE_MS)
+    await flush()
+    expect(calls().filter(([path]) => path.includes('q=Title'))).toHaveLength(1)
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+  })
+
+  it('keeps focus on a row action when its row moves to another group', async () => {
+    const now = new Date(2026, 11, wednesday, 12).getTime()
+    const timed = (id: string, minutes: number) => row(id, {
+      due_date: '2026-12-23', due_time: '12:00:00', time_zone: 'UTC', due_at: new Date(now + minutes * 60_000).toISOString(),
+    })
+    assigned = [timed('first', 1), timed('second', 3), timed('third', 60)]
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const action = (id: string) => shownAll(el, 'tasks-list-item')
+      .find((item) => text(item, 'tasks-list-item-link') === `Title-${id}`)!.querySelector<HTMLElement>('button, [data-testid="tasks-row-detail-action"]')!
+    const first = action('first')
+    first.focus()
+    expect(document.activeElement).toBe(first)
+    vi.advanceTimersByTime(61_000)
+    await flush()
+    expect(entries(el)).toEqual([['overdue', '已逾期', '1 项'], 'Title-first', ['today', '今天', '2 项'], 'Title-second', 'Title-third'])
+    expect(document.activeElement).toBe(first)
+  })
+
   it('keeps the truncated notice and groups only loaded rows until Load more adds to them', async () => {
     h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: [row('none'), dated('first', 1)], total: 4 }))
       .mockResolvedValueOnce(jsonResponse(200, { items: [dated('second', 1), dated('today', 0)], total: 4 }))
