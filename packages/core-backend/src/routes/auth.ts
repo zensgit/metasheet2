@@ -346,8 +346,8 @@ function activeOrgOption(req: Request): { requireActiveOrg?: boolean } {
   return isRequestStrict(req) ? { requireActiveOrg: true } : {}
 }
 
-function strictOptions(req: Request): [options?: { multiOrgStrict: boolean }] {
-  return isRequestStrict(req) ? [{ multiOrgStrict: true }] : []
+function strictOptions(_req: Request): [options?: { multiOrgStrict: boolean }] {
+  return [{ multiOrgStrict: false }]
 }
 
 /** The organization a session signed for this request may carry. */
