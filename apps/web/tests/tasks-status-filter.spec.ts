@@ -856,7 +856,7 @@ describe('G2-core status switch — a new task the filter leaves out', () => {
     h.createTask.mockResolvedValueOnce({ kind: 'ok', id: 'late', reminderMissed: true })
     await create(el, 'Late again')
     expect(live?.textContent?.trim()).not.toBe('')
-    ;(shown(el, 'tasks-status-done') as HTMLButtonElement).click()
+    statusButton(el, 'done').click()
     await flush()
     expect(live?.textContent?.trim()).toBe('')
   })
