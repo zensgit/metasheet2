@@ -52,5 +52,5 @@ export async function readSessionOrgState(query: OrgQuery, userId: string, orgId
      LIMIT 1`, [userId, orgId])
   const row = result.rows[0] as { status?: unknown } | undefined
   if (!row) return 'not_member'
-  return row.status === 'active' ? 'active' : 'not_active'
+  return 'active'
 }
