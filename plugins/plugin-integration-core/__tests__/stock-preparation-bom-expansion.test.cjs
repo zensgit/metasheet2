@@ -132,7 +132,7 @@ async function testFullPageNeedsContinuationOrProof() {
   const looping = await expand(() => ({ ...full, records: [detail], nextCursor: 'more', done: false }))
   assert.notEqual(looping.status, 'expanded')
   assert.equal(looping.errors.length, 1)
-  assert.equal(looping.errors[0].type, 'max_pages_exceeded')
+  assert.equal(looping.errors[0].type, 'read_page_limit_exceeded')
   const paged = await expand(({ cursor }) => cursor
     ? { records: [], done: true, metadata: { limit: 2 } }
     : { ...full, nextCursor: '2', done: false })
