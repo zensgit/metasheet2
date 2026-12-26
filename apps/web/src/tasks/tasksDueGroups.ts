@@ -100,7 +100,7 @@ function sameGroups(a: readonly TaskDueGroup[], b: readonly TaskDueGroup[]): boo
 /** Keeps the groups current while the page stays open. Civil midnight falls on a UTC minute
  * boundary in every modern zone, so checking there is enough, and the wait is never longer than
  * 60 seconds. Becoming visible checks at once, because timers can be paused in the background.
- * Nothing is scheduled while no row has a due day. */
+ * Nothing is scheduled, and the zone is not read, while no row has a due day. */
 export function useTaskDueGroups(
   rows: () => readonly TaskListItem[],
   overdueIds: () => ReadonlySet<string>,
@@ -114,7 +114,7 @@ export function useTaskDueGroups(
     let timer: ReturnType<typeof setTimeout> | undefined
     function update() {
       const now = Date.now()
-      const next = groupTaskRowsByDue(items, { overdueIds: overdue, now, viewerZone: resolveViewerTimeZone() })
+      const next = groupTaskRowsByDue(items, { overdueIds: overdue, now, viewerZone: needsClock ? resolveViewerTimeZone() : '' })
       if (timer !== undefined) clearTimeout(timer)
       timer = undefined
       if (needsClock) {

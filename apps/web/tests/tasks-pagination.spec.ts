@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { createApp, effectScope, nextTick, ref, shallowRef, watch, type App, type EffectScope } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
@@ -839,7 +839,7 @@ describe('task rows grouped by due date', () => {
     let viewerZone = SHANGHAI
     let visibility: DocumentVisibilityState = 'visible'
     let originalVisibility: PropertyDescriptor | undefined
-    let zoneSpy: { mockRestore: () => void }
+    let zoneSpy: MockInstance
 
     beforeEach(() => {
       scope = effectScope()
@@ -942,6 +942,7 @@ describe('task rows grouped by due date', () => {
       await nextTick()
       expect(byKey(groups.value)).toEqual({ none: ['undated', 'broken'] })
       expect(vi.getTimerCount()).toBe(0)
+      expect(zoneSpy).not.toHaveBeenCalled()
       source.value = [timed('a', '2026-12-23T04:00:10Z')]
       await nextTick()
       expect(byKey(groups.value)).toEqual({ today: ['a'] })
