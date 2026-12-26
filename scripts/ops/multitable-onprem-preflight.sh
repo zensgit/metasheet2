@@ -26,6 +26,8 @@ ENABLE_PLM=""
 ENCRYPTION_KEY=""
 ENCRYPTION_SALT=""
 
+MATERIAL_ADVICE="Does the database already contain data? For an existing database, recover the previous ENCRYPTION_KEY and ENCRYPTION_SALT from the app.env backup. Replacing either makes stored credentials unreadable. Only for a new, empty database, use the repair helper's generate-secret command for the missing setting."
+
 function die() {
   write_report "FAIL" "$*"
   echo "[multitable-onprem-preflight] ERROR: $*" >&2
@@ -76,59 +78,8 @@ function build_env_set_snippet() {
   local key="$1"
   local value="$2"
   local comment="$3"
-  cat <<EOF
-# ${comment}
-TARGET_ENV_FILE="${ENV_FILE}"
-python3 - <<'PY' "\${TARGET_ENV_FILE}" "${key}" "${value}"
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-key = sys.argv[2]
-value = sys.argv[3]
-lines = path.read_text().splitlines() if path.exists() else []
-
-for index, line in enumerate(lines):
-    if line.startswith(f"{key}="):
-        lines[index] = f"{key}={value}"
-        break
-else:
-    lines.append(f"{key}={value}")
-
-path.write_text("\\n".join(lines) + "\\n")
-PY
-grep '^${key}=' "\${TARGET_ENV_FILE}"
-EOF
-}
-
-function build_generated_secret_snippet() {
-  local key="$1"
-  local generator="$2"
-  local comment="$3"
-  cat <<EOF
-# ${comment}
-TARGET_ENV_FILE="${ENV_FILE}"
-NEW_VALUE="\$(${generator})"
-python3 - <<'PY' "\${TARGET_ENV_FILE}" "${key}" "\${NEW_VALUE}"
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-key = sys.argv[2]
-value = sys.argv[3]
-lines = path.read_text().splitlines() if path.exists() else []
-
-for index, line in enumerate(lines):
-    if line.startswith(f"{key}="):
-        lines[index] = f"{key}={value}"
-        break
-else:
-    lines.append(f"{key}={value}")
-
-path.write_text("\\n".join(lines) + "\\n")
-PY
-grep '^${key}=' "\${TARGET_ENV_FILE}"
-EOF
+  printf '# %s\n' "$comment"
+  build_set_env_quick_command "$key" "$value"
 }
 
 function build_directory_create_snippet() {
@@ -206,11 +157,9 @@ function build_suggested_actions() {
     JWT_SECRET\ is\ missing*|JWT_SECRET\ is\ still\ \'change-me\'*)
       actions+=("Set a real JWT_SECRET in app.env and remove placeholder values such as change-me.")
       ;;
-    ENCRYPTION_KEY\ is\ missing*|ENCRYPTION_KEY\ uses\ the\ insecure\ built-in\ default\ value*)
-      actions+=("Set a real ENCRYPTION_KEY in app.env. Generate one with: openssl rand -hex 32.")
-      ;;
+    ENCRYPTION_KEY\ is\ missing*|ENCRYPTION_KEY\ uses\ the\ insecure\ built-in\ default\ value*|\
     ENCRYPTION_SALT\ is\ missing*|ENCRYPTION_SALT\ uses\ the\ insecure\ built-in\ default\ value*)
-      actions+=("Set a real ENCRYPTION_SALT in app.env. Generate one with: openssl rand -hex 32.")
+      actions+=("$MATERIAL_ADVICE")
       ;;
     POSTGRES_PASSWORD\ is\ missing*|POSTGRES_PASSWORD\ is\ still\ \'change-me\'*)
       actions+=("Set a real POSTGRES_PASSWORD in app.env and remove placeholder values such as change-me.")
@@ -291,13 +240,7 @@ EOF
 )"
       ;;
     JWT_SECRET\ is\ missing*|JWT_SECRET\ is\ still\ \'change-me\'*)
-      printf '%s\0' "$(build_generated_secret_snippet "JWT_SECRET" "openssl rand -hex 32" "Generate and persist a strong JWT secret")"
-      ;;
-    ENCRYPTION_KEY\ is\ missing*|ENCRYPTION_KEY\ uses\ the\ insecure\ built-in\ default\ value*)
-      printf '%s\0' "$(build_generated_secret_snippet "ENCRYPTION_KEY" "openssl rand -hex 32" "Generate and persist a strong encryption-at-rest master key")"
-      ;;
-    ENCRYPTION_SALT\ is\ missing*|ENCRYPTION_SALT\ uses\ the\ insecure\ built-in\ default\ value*)
-      printf '%s\0' "$(build_generated_secret_snippet "ENCRYPTION_SALT" "openssl rand -hex 32" "Generate and persist a strong encryption-at-rest salt")"
+      printf '%s\0' "$(build_generate_secret_quick_command "JWT_SECRET")"
       ;;
     POSTGRES_PASSWORD\ is\ missing*|POSTGRES_PASSWORD\ is\ still\ \'change-me\'*)
       printf '%s\0' "$(build_env_set_snippet "POSTGRES_PASSWORD" "replace-with-real-db-password" "Write the real PostgreSQL password into app.env")"
@@ -366,12 +309,6 @@ function build_suggested_quick_fix_commands() {
       ;;
     JWT_SECRET\ is\ missing*|JWT_SECRET\ is\ still\ \'change-me\'*)
       printf '%s\n' "$(build_generate_secret_quick_command "JWT_SECRET")"
-      ;;
-    ENCRYPTION_KEY\ is\ missing*|ENCRYPTION_KEY\ uses\ the\ insecure\ built-in\ default\ value*)
-      printf '%s\n' "$(build_generate_secret_quick_command "ENCRYPTION_KEY")"
-      ;;
-    ENCRYPTION_SALT\ is\ missing*|ENCRYPTION_SALT\ uses\ the\ insecure\ built-in\ default\ value*)
-      printf '%s\n' "$(build_generate_secret_quick_command "ENCRYPTION_SALT")"
       ;;
     POSTGRES_PASSWORD\ is\ missing*|POSTGRES_PASSWORD\ is\ still\ \'change-me\'*)
       printf '%s\n' "$(build_set_env_quick_command "POSTGRES_PASSWORD" "replace-with-real-db-password")"
@@ -867,9 +804,9 @@ function require_encryption_material() {
     fi
   fi
 
-  [[ -n "$value" ]] || die "${var_name} is missing (empty) in ${ENV_FILE}. Generate one with: openssl rand -hex 32"
+  [[ -n "$value" ]] || die "${var_name} is missing (empty) in ${ENV_FILE}. $MATERIAL_ADVICE"
   if [[ "$value" == "$default_sentinel" ]]; then
-    die "${var_name} uses the insecure built-in default value in ${ENV_FILE}. Generate one with: openssl rand -hex 32"
+    die "${var_name} uses the insecure built-in default value in ${ENV_FILE}. $MATERIAL_ADVICE"
   fi
 }
 

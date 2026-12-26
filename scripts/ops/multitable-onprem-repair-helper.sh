@@ -5,7 +5,7 @@ function usage() {
   cat <<'EOF'
 Usage:
   multitable-onprem-repair-helper.sh set-env --env-file <path> --key <KEY> --value <VALUE>
-  multitable-onprem-repair-helper.sh generate-secret --env-file <path> --key <KEY>
+  multitable-onprem-repair-helper.sh generate-secret --env-file <path> --key <KEY> [--accept-loss-of-old-secrets]
   multitable-onprem-repair-helper.sh ensure-dir --dir <path> [--service-user <user>] [--service-group <group>] [--mode <mode>]
 
 Examples:
@@ -30,23 +30,76 @@ function rewrite_env_key() {
   local env_file="$1"
   local key="$2"
   local value="$3"
-  python3 - <<'PY' "$env_file" "$key" "$value"
+  local policy="${4:-set}"
+  local python=python3
+  command -v python3 >/dev/null || python=python
+  # A prefix prevents Git Bash from translating a leading slash into a Windows path.
+  "$python" - "$env_file" "$key" "v$value" "$policy" <<'PY'
 from pathlib import Path
+import os
+import re
+import secrets
+import stat
 import sys
+import tempfile
 
-path = Path(sys.argv[1])
-key = sys.argv[2]
-value = sys.argv[3]
-lines = path.read_text().splitlines() if path.exists() else []
-
+filename, key, prefixed_value, policy = sys.argv[1:]
+value = prefixed_value[1:]
+if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) or '\n' in value or '\r' in value:
+    sys.exit('Expected a setting name and a single-line value')
+path = Path(filename).resolve()
+if os.name == 'posix':
+    # Serialize the check and rename even when the target does not exist yet.
+    import fcntl
+    directory = os.open(path.parent, os.O_RDONLY)
+    fcntl.flock(directory, fcntl.LOCK_EX)
+previous = path.stat() if path.exists() else None
+content = path.read_bytes().decode('utf-8') if previous else ''
+lines = content.split('\n')
+declaration = re.compile(r'^[\s\ufeff]*(?:export\s+)?' + key + r'[\s\ufeff]*=(.*)$')
+matches = []
 for index, line in enumerate(lines):
-    if line.startswith(f"{key}="):
-        lines[index] = f"{key}={value}"
-        break
-else:
-    lines.append(f"{key}={value}")
+    match = declaration.match(line)
+    if match:
+        matches.append((index, match.group(1).strip()))
 
-path.write_text("\n".join(lines) + "\n")
+encryption_material = key in ('ENCRYPTION_KEY', 'ENCRYPTION_SALT')
+replaceable = {'', "''", '""'}
+if not encryption_material:
+    replaceable.update({'change-me', "'change-me'", '"change-me"'})
+if policy == 'generate' and any(old not in replaceable for _, old in matches):
+    warning = ''
+    if encryption_material:
+        warning = ' Stored credentials sealed with the old value will become unreadable.'
+    sys.exit(f'{key} already has a value.{warning} To replace it, pass --accept-loss-of-old-secrets.')
+if len(matches) > 1:
+    sys.exit(f'Resolve duplicate declarations of {key} before updating it.')
+if policy != 'set':
+    value = secrets.token_hex(32)
+replacement = f'{key}={value}'
+if matches:
+    index = matches[0][0]
+    lines[index] = replacement + ('\r' if lines[index].endswith('\r') else '')
+    content = '\n'.join(lines)
+else:
+    newline = '\r\n' if '\r\n' in content else '\n'
+    if content and not content.endswith('\n'):
+        content += newline
+    content += replacement + newline
+
+temporary = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+try:
+    with temporary:
+        temporary.write(content.encode('utf-8'))
+    if previous:
+        if os.name == 'posix':
+            os.chown(temporary.name, previous.st_uid, previous.st_gid)
+        os.chmod(temporary.name, stat.S_IMODE(previous.st_mode))
+    os.replace(temporary.name, path)
+finally:
+    if os.path.exists(temporary.name):
+        os.unlink(temporary.name)
+print(f'{key} updated')
 PY
 }
 
@@ -88,7 +141,7 @@ case "$command" in
           exit 0
           ;;
         *)
-          die "Unknown argument for set-env: $1"
+          die "Unknown argument for set-env"
           ;;
       esac
     done
@@ -96,13 +149,17 @@ case "$command" in
     require_arg_value "--key" "$key"
     require_arg_value "--value" "$value"
     rewrite_env_key "$env_file" "$key" "$value"
-    grep "^${key}=" "$env_file" || die "Failed to verify ${key} in ${env_file}"
     ;;
   generate-secret)
+    policy=generate
     env_file=""
     key=""
     while [[ "$#" -gt 0 ]]; do
       case "$1" in
+        --accept-loss-of-old-secrets)
+          policy=replace
+          shift
+          ;;
         --env-file)
           env_file="${2:-}"
           shift 2
@@ -116,15 +173,13 @@ case "$command" in
           exit 0
           ;;
         *)
-          die "Unknown argument for generate-secret: $1"
+          die "Unknown argument for generate-secret"
           ;;
       esac
     done
     require_arg_value "--env-file" "$env_file"
     require_arg_value "--key" "$key"
-    secret_value="$(openssl rand -hex 32)"
-    rewrite_env_key "$env_file" "$key" "$secret_value"
-    grep "^${key}=" "$env_file" || die "Failed to verify ${key} in ${env_file}"
+    rewrite_env_key "$env_file" "$key" '' "$policy"
     ;;
   ensure-dir)
     dir_path=""
