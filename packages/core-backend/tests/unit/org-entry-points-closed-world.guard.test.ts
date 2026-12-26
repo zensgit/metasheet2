@@ -43,8 +43,6 @@ afterAll(() => {
  * nothing stays exempt by habit. Keyed without line numbers.
  */
 const UNREACHED_ROUTE_SITES: Readonly<Record<string, string>> = {
-  'packages/core-backend/src/gateway/APIGateway.ts APIGateway.registerEndpoint this.router[method](endpoint.path)':
-    'dynamic gateway endpoints; nothing calls registerEndpoint on the running gateway',
   'packages/core-backend/src/index.ts MetaSheetServer.createCoreAPI.addRoute this.app[methodLower](path)':
     'the core API addRoute; a plugin context replaces it with registerPluginRoute, and nothing else calls it',
   'packages/core-backend/src/routes/admin-user-batch.ts registerAdminUserBatchRoutes router.post(/api/admin/users/batch/create)':
