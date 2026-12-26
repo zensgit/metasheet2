@@ -717,6 +717,43 @@ test('#7251: only the plan digest changes with a profile version or a refreshed 
   }
 })
 
+test('a managed date retains its original value only in the replay source, without changing any plan or row digest', async () => {
+  const { compileYidaSendDraft, compileYidaStoredDraft } = await compilerPromise
+  const day = '2026-09-18', iso = '2026-09-17T16:00:00.000Z'
+  const rows = [{ ...row(), description: day }]
+  const profile = { profileVersion: 1, profileDigest: 'a'.repeat(64) }
+  const original = compileYidaSendDraft({ ...input(rows), sourceBinding: binding(rows, profile) })
+  for (const raw of [iso, Date.parse(iso)]) {
+    const sourceBinding = binding(rows, { ...profile, rawDates: { description: raw } })
+    const compiled = compileYidaSendDraft({ ...input(rows), sourceBinding })
+    assert.deepEqual(compiled, { ...original, source: { ...original.source, sourceBinding } })
+    assert.equal(compiled.plan.rows[0].payload.description, day)
+    assert.deepEqual(compileYidaStoredDraft(compiled.source), compiled)
+  }
+})
+
+test('raw dates require one profiled row and a bound, mapped non-key day', async () => {
+  const { compileYidaSendDraft, YidaDraftPlanError } = await modulePromise
+  const day = '2026-09-18', iso = '2026-09-17T16:00:00.000Z'
+  const rows = [{ ...row(day), description: day, parentCode: day, extra: day }]
+  const profile = { profileVersion: 1, profileDigest: 'a'.repeat(64), rawDates: { description: iso } }
+  const reject = (patch, records = rows, settings) => expectError(compileYidaSendDraft, YidaDraftPlanError,
+    { ...input(records, config(), settings), sourceBinding: binding(records, patch) }, 'YIDA_DRAFT_INPUT')
+  reject({ rawDates: profile.rawDates })
+  reject({ profileVersion: 1, rawDates: profile.rawDates })
+  reject({ profileDigest: profile.profileDigest, rawDates: profile.rawDates })
+  reject({ ...profile, unexpected: 1 })
+  reject(profile, [...rows, row('LINE-2')])
+  reject(profile, rows, allocation())
+  reject({ ...profile, rawDates: { extra: iso }, fieldBindings: { ...binding(rows).fieldBindings, extra: 'fld_extra' } })
+  for (const rawDates of [null, [], {}, { lineId: iso }, { parentCode: iso }, { extra: iso },
+    { description: iso, unknown: iso }, { constructor: iso }]) reject({ ...profile, rawDates })
+  for (const description of [null, false, {}, [], '', ' ', day, iso + '\0', 'x'.repeat(4097), 1.5, 8.64e15 + 1, -8.64e15 - 1]) {
+    reject({ ...profile, rawDates: { description } })
+  }
+  for (const description of [null, '2026-9-18', '2026-02-30', iso]) reject(profile, [{ ...rows[0], description }])
+})
+
 test('#7251: source-only identity binds the registered project and actual key, independent of mapped controls', async () => {
   const { compileYidaDraft, compileYidaSendDraft, YidaDraftPlanError } = await modulePromise
   const { createYidaProtocolExample } = await plannerPromise

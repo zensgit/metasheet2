@@ -955,6 +955,19 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(q('sp-batch-counts').textContent).toContain('可授权 2 · 已过滤 0 · 重复 0 · 无权 0 · 待核对 2')
     })
 
+    it('asks for a date mapping review without revealing the row or allowing approval', async () => {
+      await open([1, 2])
+      await click('sp-target-pick-2')
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DATE_MAPPING', 422))
+      await click('sp-target-preview')
+      expect(b1.card().textContent).toContain('请在目标设置中重新核对日期列的选项映射和业务键。选项来源值请按表格显示的 YYYY-MM-DD 填写，不要填原始时间。')
+      expect(b1.card().textContent).not.toContain('齿轮')
+      expect(b1.card().textContent).not.toContain('YIDA_')
+      expect(b1.card().querySelector('dl, [data-testid=sp-batch-pick]')).toBeNull()
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+    })
+
     it('keeps the name of a row to correct in the row list and in the next preview, until a read of it is refused', async () => {
       availableRows.value = visibleRows
       await open([1]); await click('sp-target-pick-1')
