@@ -34,13 +34,21 @@ function hasDueDay(row: TaskListItem): boolean {
   return isAllDay(row) ? civilIso(row.due_date ?? '') !== null : dueInstant(row) !== null
 }
 
+/** Days compare as numbers: `calendarDay` does not pad the year, so as text a year of three or
+ * five digits would sort on the wrong side of today. */
+function dayOrder(day: string): number {
+  const [year, month, date] = day.split('-').map(Number)
+  return year * 10_000 + month * 100 + date
+}
+
 function groupOfDay(day: string, today: string): TaskDueGroupKey {
-  if (day < today) return 'earlier'
+  const order = dayOrder(day)
+  if (order < dayOrder(today)) return 'earlier'
   if (day === today) return 'today'
   // Before the week check: on a Sunday, tomorrow is already next week's Monday.
   if (day === addCivilDays(today, 1)) return 'tomorrow'
   const monday = nextMonday(today)
-  return monday !== null && day < monday ? 'week' : 'later'
+  return monday !== null && order < dayOrder(monday) ? 'week' : 'later'
 }
 
 /** Puts every row into exactly one group. The overdue group is the given set and nothing else, so
@@ -92,7 +100,7 @@ function sameGroups(a: readonly TaskDueGroup[], b: readonly TaskDueGroup[]): boo
 /** Keeps the groups current while the page stays open. Civil midnight falls on a UTC minute
  * boundary in every modern zone, so checking there is enough, and the wait is never longer than
  * 60 seconds. Becoming visible checks at once, because timers can be paused in the background.
- * Nothing is scheduled while no row has a due day. */
+ * Nothing is scheduled, and the zone is not read, while no row has a due day. */
 export function useTaskDueGroups(
   rows: () => readonly TaskListItem[],
   overdueIds: () => ReadonlySet<string>,
@@ -106,15 +114,18 @@ export function useTaskDueGroups(
     let timer: ReturnType<typeof setTimeout> | undefined
     function update() {
       const now = Date.now()
-      const next = groupTaskRowsByDue(items, { overdueIds: overdue, now, viewerZone: resolveViewerTimeZone() })
-      if (!sameGroups(previous, next)) {
-        previous = next
-        groups.value = next
-      }
+      const next = groupTaskRowsByDue(items, { overdueIds: overdue, now, viewerZone: needsClock ? resolveViewerTimeZone() : '' })
       if (timer !== undefined) clearTimeout(timer)
       timer = undefined
       if (needsClock) {
-        timer = setTimeout(update, Math.max(1, now - now % 60_000 + 60_000 - Date.now()))
+        // The cap matters when the system clock is set back between the two readings.
+        timer = setTimeout(update, Math.min(Math.max(1, now - now % 60_000 + 60_000 - Date.now()), 60_000))
+      }
+      // Last, because a synchronous watcher of the groups may stop this scope: the cleanup must
+      // then find the new timer.
+      if (!sameGroups(previous, next)) {
+        previous = next
+        groups.value = next
       }
     }
     function onPageVisible() {
