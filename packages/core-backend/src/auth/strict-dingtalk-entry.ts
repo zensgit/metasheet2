@@ -1081,7 +1081,6 @@ async function issueOnRoot(
     ))
     if (locked.length !== 1) loginRefused()
     const row = locked[0]
-    if (requiresActiveOrg(input) && !await orgIsActive(tx, String(row.grant_org_id))) loginRefused()
     if (row.application_revision !== snapshot.applicationRevision) loginRefused()
     if (row.capability_revision !== snapshot.capabilityRevision) loginRefused()
     if (row.grant_material_fingerprint !== snapshot.materialFingerprint) loginRefused()
