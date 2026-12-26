@@ -8414,7 +8414,8 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
 // As a change by someone else, in place: with a page reload a row the view no longer shows would close the drawer, and
 // the dialog in it, before the person has read the answer.
 async function onRowFilled(recordId: string): Promise<void> {
-  if (!await mergeRemoteRecordContext(recordId)) await grid.reloadCurrentPage()
+  const shown = selectedRecordId.value === recordId || grid.rows.value.some((row) => row.id === recordId)
+  if (shown && !await mergeRemoteRecordContext(recordId)) await grid.reloadCurrentPage()
 }
 
 async function applyRemoteRecordPatchContext(payload: {

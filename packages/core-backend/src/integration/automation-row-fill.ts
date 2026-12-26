@@ -87,9 +87,10 @@ export async function listRowFills(scope: RowFillSheet, { req, writeBack }: RowF
   // The page asks on every opened sheet, and most have no such rule: then nobody's rows are read or locked.
   if (!offered.length) return []
   const allowed = await writeContext(req, scope.sheetId, writeBack)
+  const usable = allowed ? offered.filter(({ targets }) => writableTargets(allowed, targets)) : []
+  if (!usable.length) return []
   await transaction((trx) => admitRowFillEditorOnTransaction(trx, scope))
-  if (!allowed) return []
-  return offered.filter(({ targets }) => writableTargets(allowed, targets)).slice(0, 50).map(({ id, name }) => ({ id, name }))
+  return usable.slice(0, 50).map(({ id, name }) => ({ id, name }))
 }
 
 const FILL_STOP = {
@@ -97,6 +98,7 @@ const FILL_STOP = {
   busy: 'busy',
   input_unresolved: 'nothing_found',
   not_one_row: 'nothing_found',
+  row_cap_reached: 'nothing_found',
   action_disabled: 'unavailable',
   schedule_disabled: 'unavailable',
   rule_sheet_unregistered: 'unavailable',
@@ -124,7 +126,6 @@ const FILL_STOP = {
   origin_refused: 'unavailable',
   request_not_allowed: 'unavailable',
   source_error: 'unavailable',
-  row_cap_reached: 'unavailable',
   source_incomplete: 'unavailable',
   output_not_scalar: 'unavailable',
   output_too_large: 'unavailable',

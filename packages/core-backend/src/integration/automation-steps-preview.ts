@@ -250,10 +250,8 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
         if (stopped) break
       }
     }
-    if (stopped && !delivered && !hasBranchSteps) {
-      if (deps.checkRowFill) await checkpoint()
-      return
-    }
+    // In a fill the way a read failed tells something about the source, so it goes through the same checks.
+    if (stopped && !delivered && !hasBranchSteps && !deps.checkRowFill) return
     // Once more before the rows are handed out: still the owner's rule, a row this person may still see (its values can
     // be among the results), and still reads they may make.
     await checkpoint()

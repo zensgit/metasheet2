@@ -365,6 +365,8 @@ describe('MultitableWorkbench duplicate-record and row fill handlers', () => {
     expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_1', { sheetId: 'sheet_orders', viewId: expect.anything() })
     expect(gridMock.mergeRemoteRecord.mock.calls[0][0]).toMatchObject({ id: 'rec_1' })
     expect(gridMock.reloadCurrentPage, 'a page reload can drop the row, and the dialog with it').not.toHaveBeenCalled()
+    await recordsChanged('rec_of_another_sheet')
+    expect(workbenchMock.client.getRecord, 'an answer that came after leaving the sheet').toHaveBeenCalledTimes(1)
     workbenchMock.client.getRecord.mockRejectedValueOnce(new Error('lost'))
     await recordsChanged('rec_1')
     expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)

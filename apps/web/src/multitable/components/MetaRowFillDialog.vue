@@ -24,6 +24,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { readAuthSessionSignature } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
 import type { MultitableApiClient, RowFillResult, RowFillRule } from '../api/client'
 import { writeBackErrorText, writeBackFieldName } from '../callConnectionStepView'
@@ -52,6 +53,9 @@ const written = ref(false)
 const errorText = ref('')
 const offer = shallowRef<Extract<RowFillResult, { ready: true }>>()
 const controller = new AbortController()
+// Another tab can sign in as someone else before this one hears of it: what was read here is not theirs to see or confirm.
+const session = readAuthSessionSignature()
+const left = () => controller.signal.aborted || session !== readAuthSessionSignature()
 
 const ruleName = (id: string) => props.rules.find((rule) => rule.id === id)?.name || (props.rules.length > 1 ? tr('未命名规则', 'Unnamed rule') : '')
 
@@ -97,22 +101,23 @@ function requestError(error: unknown): string {
 }
 
 async function read(id: string) {
-  if (!id || ruleId.value) return
+  if (!id || ruleId.value || left()) return
   ruleId.value = id
   reading.value = true
   try {
     const fill = await props.client.readRowFill(props.sheetId, ruleId.value, props.recordId, controller.signal)
-    if (controller.signal.aborted) return
+    if (left()) return
     if (fill.ready === true) offer.value = fill
     else errorText.value = refusal(fill)
   } catch (error) {
-    if (!controller.signal.aborted) errorText.value = requestError(error)
+    if (!left()) errorText.value = requestError(error)
   } finally {
     reading.value = false
   }
 }
 
 async function confirm() {
+  if (left()) return emit('close')
   if (!offer.value) return
   const { recordVersion, digest } = offer.value
   const { recordId } = props

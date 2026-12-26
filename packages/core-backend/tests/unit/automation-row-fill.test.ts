@@ -197,6 +197,8 @@ describe('who reads and who edits', () => {
     resolveSheetCapabilities.mockClear()
     expect(await h.list()).toEqual([])
     expect(resolveSheetCapabilities).not.toHaveBeenCalled()
+    Object.assign(h.state, { rules: [rule()], hidden: true })
+    expect(await h.list(), 'nor where no field of a rule is theirs to change').toEqual([])
   })
 
   it.each([['spreadsheet:write', true], ['spreadsheet:write-own', true], ['spreadsheet:read', false], ['', false]])('without a global right, a grant of "%s" on the sheet lets a person fill: %s', async (grant, allowed) => {
@@ -371,7 +373,7 @@ describe('what the editor may see', () => {
   it.each([
     [answer([]), 'nothing_found'], [answer([1, 2]), 'nothing_found'], [{ reason: 'busy' }, 'busy'],
     [{ reason: 'source_error' }, 'unavailable'], [{ reason: 'principal_unauthorized' }, 'unavailable'],
-    [{ reason: 'row_cap_reached' }, 'unavailable'],
+    [{ reason: 'row_cap_reached' }, 'nothing_found'],
   ] as const)('withholds every detail of %j', async (output, reason) => {
     const h = fixture()
     h.callRead.mockResolvedValueOnce(output)
@@ -393,6 +395,21 @@ describe('what the editor may see', () => {
       respond()
       await expect(h.run({ ...picked, recordVersion: 7, digest: '0'.repeat(64) })).rejects.toMatchObject({ writeBackCode: 'NOT_ONE_ROW' })
       expect(h.callRead).toHaveBeenCalledTimes(outputs.length * 2)
+    }
+  })
+
+  it('a connection disabled during the read gives one answer, whatever was found', async () => {
+    const several = { reason: 'source_error', errorClass: 'READ_SOURCE_PROBE_SHAPE_MISMATCH' }
+    for (const found of [answer(), answer([]), answer([1, 2]), several, { reason: 'row_cap_reached' }]) {
+      const h = fixture()
+      const disabled = () => h.callRead.mockImplementationOnce(async () => {
+        h.describeRead.mockResolvedValueOnce({ ok: false, reason: 'system_inactive' })
+        return found
+      })
+      disabled()
+      expect(await h.run()).toEqual({ fill: { ready: false, reason: 'unavailable' } })
+      disabled()
+      await expect(h.run({ ...picked, recordVersion: 7, digest: '0'.repeat(64) })).rejects.toMatchObject({ writeBackCode: 'CHANGED' })
     }
   })
 

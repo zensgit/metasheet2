@@ -317,6 +317,26 @@ describe('leaving the dialog', () => {
     expect(entry()).toBeNull()
   })
 
+  it('neither shows nor confirms what was read for the account before', async () => {
+    try {
+      await mount()
+      await open()
+      localStorage.setItem('auth_token', 'signed-in-from-another-tab')
+      confirm()!.click()
+      await flush()
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(dialog()).toBeNull()
+      const late = delayNextAnswer()
+      await open()
+      localStorage.setItem('auth_token', 'and-once-more')
+      await late(offered())
+      expect(document.body.textContent).not.toContain('READ-VALUE')
+      expect(confirm()).toBeNull()
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
   it.each(['dialog', 'inspector', 'row', 'sheet'])('discards the offer on leaving the %s', async (which) => {
     await mount()
     await open()
