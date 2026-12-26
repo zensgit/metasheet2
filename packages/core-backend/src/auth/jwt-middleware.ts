@@ -281,7 +281,6 @@ export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, 
   } catch {
     return res.status(503).json({ ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } })
   }
-  markSessionJwtRequest(req)
   return next()
 }
 
