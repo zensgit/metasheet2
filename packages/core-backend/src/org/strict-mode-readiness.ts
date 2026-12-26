@@ -95,7 +95,7 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'DINGTALK_AUTH_AUTO_PROVISION', requirement: 'off', enabled: () => shouldAutoProvision() },
   { key: 'ENABLE_PLM', requirement: 'off', enabled: () => isPlmEnabled() },
   // The core reads it nowhere; the attendance plugin and the test setup take the exact 'true'.
-  { key: 'RBAC_BYPASS', requirement: 'unset', enabled: () => process.env.RBAC_BYPASS === 'true' },
+  { key: 'RBAC_BYPASS', requirement: 'unset', enabled: () => false },
   { key: 'ENABLE_METRICS_STREAM', requirement: 'off', enabled: () => isMetricsStreamEnabled() },
   { key: 'DIRECTORY_DEPROVISION_ENABLED', requirement: 'report-only', enabled: () => isDirectoryDeprovisionEnabled() },
   { key: 'APPROVAL_S1_ORG_PIN_ENABLED', requirement: 'report-only', enabled: () => isOrgPinEnabled() },
