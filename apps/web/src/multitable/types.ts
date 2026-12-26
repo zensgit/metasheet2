@@ -435,6 +435,7 @@ export interface MetaBomRelationsBlock {
   componentNameFieldId: string
   componentSpecFieldId?: string
   totalQuantityFieldId?: string
+  projectNoFieldId?: string
 }
 
 /** The block as the web reads it (utils/manual-rows.ts readManualRowsBlock): every list present, malformed → unavailable. */

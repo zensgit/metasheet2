@@ -1763,7 +1763,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
 # file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
 # manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Invitation page (2026-12-26): ONE token added, `AcceptInviteView.spec.ts`, the new spec of
+# src/views/AcceptInviteView.vue, which no CI entry ran before. Inserted at its case-insensitive position, before
+# `accountAvatar.spec.ts`. It matches exactly one file under apps/web/tests, and a substring check in BOTH directions
+# over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \

@@ -2363,7 +2363,7 @@ function resetConnectionDraft(): void {
 // 作用域落库，对回退来的行是真的写得进去的（见 externalSystemScopeTestWriteNote）。所以那条路径保持可用，
 // 只在测完之后如实说明写到了哪一行——拿「只读」这种说法盖过去，才会让置灰的量和实际写不动的量对不上。
 function connectionScopeWriteBlock(system: WorkbenchExternalSystem): string {
-  return externalSystemScopeWriteBlock(system, currentScope())
+  return externalSystemScopeWriteBlock(system, currentScope(), locale.value)
 }
 
 function refuseScopeBlockedConnectionWrite(system: WorkbenchExternalSystem, action: string): boolean {
@@ -2402,7 +2402,7 @@ const EXTERNAL_SYSTEM_SCOPE_MISMATCH_CODE = 'EXTERNAL_SYSTEM_SCOPE_MISMATCH'
 
 function scopeMismatchWriteBlockFromError(error: unknown): string {
   if (integrationApiErrorCode(error) !== EXTERNAL_SYSTEM_SCOPE_MISMATCH_CODE) return ''
-  return externalSystemScopeWriteBlock({ workspaceId: null }, currentScope())
+  return externalSystemScopeWriteBlock({ workspaceId: null }, currentScope(), locale.value)
 }
 
 // 写动作 catch 的统一出口：认得的 code 给中文人话，其它一律照旧直出 message（不改既有行为）。

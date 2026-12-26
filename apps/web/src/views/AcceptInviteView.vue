@@ -8,7 +8,7 @@
 
       <template v-else-if="loginRequired && preview">
         <h1>密码已设置</h1>
-        <p class="invite-subtitle">自动登录失败。现在可以用邮箱 {{ preview.user.email }} 和新密码登录。</p>
+        <p class="invite-subtitle">没能自动进入系统。请点「前往登录」，用邮箱 {{ preview.user.email }} 和新密码登录。</p>
         <a :href="preview.onboarding.loginUrl">前往登录</a>
       </template>
 
@@ -85,11 +85,15 @@
       </template>
 
       <template v-else>
-        <h1>邀请无效</h1>
-        <p class="invite-subtitle">当前邀请链接不可用，请联系管理员重新发送。</p>
+        <h1>{{ linkProblem.title }}</h1>
+        <p class="invite-subtitle" data-testid="invite-link-problem">{{ linkProblem.text }}</p>
+        <a v-if="linkProblem.signIn" :href="signInUrl">前往登录</a>
       </template>
 
-      <p v-if="error" class="invite-error">{{ error }}</p>
+      <p v-if="error" class="invite-error">
+        {{ error }}
+        <a v-if="error === OUTCOME_UNKNOWN" :href="signInUrl">前往登录</a>
+      </p>
     </div>
   </section>
 </template>
@@ -99,7 +103,9 @@ import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { useFeatureFlags } from '../stores/featureFlags'
+import { ROUTE_PATHS } from '../router/types'
 import { getApiBase } from '../utils/api'
+import { describePasswordPolicyReasons } from '../utils/createUserValidationCopy'
 import { getPasswordRequirementCopy } from '../utils/passwordRequirements'
 
 type InvitePreview = {
@@ -137,6 +143,17 @@ const name = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const passwordRequirementCopy = getPasswordRequirementCopy('zh')
+const signInUrl = router.resolve(ROUTE_PATHS.LOGIN).href
+
+// The server's sentences are English and for logs: this page reads only its status, codes and reasons.
+const LINK_INCOMPLETE = { title: '邀请无效', text: '邀请链接不完整。请重新复制整个链接，或联系管理员重新发送。', signIn: false }
+const LINK_INVALID = { title: '邀请无效', text: '这个邀请链接已失效或不完整。如果您已经设置过密码，请直接登录；没有的话，请联系管理员重新发送邀请。', signIn: true }
+const LINK_NO_ACCOUNT = { title: '找不到受邀的账号', text: '这个账号可能已被删除。请联系管理员核对后，重新发送邀请。', signIn: false }
+const LINK_CLOSED = { title: '这个邀请链接不能再用了', text: '如果您用它设置过密码，请直接登录；没有的话，请联系管理员重新发送邀请。', signIn: true }
+const LINK_UNCHECKED = { title: '暂时打不开邀请', text: '没能核对这个邀请链接，链接本身可能没有问题。请稍后刷新页面再试。', signIn: false }
+const OUTCOME_UNKNOWN = '不确定密码有没有设置成功。请先用新密码登录试试；登录不了，再回到这里重试。'
+const LINK_PROBLEM: Record<number, typeof LINK_INVALID> = { 400: LINK_INVALID, 404: LINK_NO_ACCOUNT, 409: LINK_CLOSED }
+const linkProblem = ref(LINK_INVALID)
 
 function currentInviteToken(): string {
   const token = Array.isArray(route.query.token) ? route.query.token[0] : route.query.token
@@ -158,7 +175,7 @@ async function loadPreview(): Promise<void> {
 
   const token = currentInviteToken()
   if (!token) {
-    error.value = '邀请链接缺少 token。'
+    linkProblem.value = LINK_INCOMPLETE
     loadingPreview.value = false
     return
   }
@@ -166,23 +183,46 @@ async function loadPreview(): Promise<void> {
   try {
     const response = await fetch(`${getApiBase()}/api/auth/invite/preview?token=${encodeURIComponent(token)}`)
     const payload = await readJson(response)
-    if (!response.ok || payload.success !== true) {
-      throw new Error(String(payload.error || '邀请链接无效或已过期'))
-    }
-
-    const data = payload.data && typeof payload.data === 'object'
+    const data = response.ok && payload.success === true && payload.data && typeof payload.data === 'object'
       ? payload.data as InvitePreview
       : null
     if (!data) {
-      throw new Error('邀请预览数据缺失')
+      // Only the server's own refusal says anything about the link; a proxy's error page does not.
+      linkProblem.value = (payload.success === false && LINK_PROBLEM[response.status]) || LINK_UNCHECKED
+      return
     }
 
     preview.value = data
     name.value = data.user.name || ''
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '邀请链接无效或已过期'
+  } catch {
+    linkProblem.value = LINK_UNCHECKED
   } finally {
     loadingPreview.value = false
+  }
+}
+
+/** Why the password was not set, for every answer but the one that asks for an ordinary sign-in. */
+function refuse(status: number, payload: Record<string, unknown>): void {
+  const nested = payload.error && typeof payload.error === 'object' ? payload.error as Record<string, unknown> : {}
+  const code = payload.code ?? nested.code
+  const details = payload.details ?? nested.details
+  const reasons = payload.reasons ?? nested.reasons
+  const retryable = details && typeof details === 'object' ? (details as Record<string, unknown>).retryable : undefined
+  if (Array.isArray(reasons) && reasons.length) {
+    error.value = `密码不符合要求：${describePasswordPolicyReasons(reasons, 'zh', Array.isArray(details) ? details : []).join('；')}。`
+  } else if (retryable === true) {
+    error.value = '系统正忙，密码还没有设置。请稍后再试一次。'
+  } else if (payload.success !== false || status >= 500) {
+    // No readable refusal, or a failure that may have come after the password was stored.
+    error.value = OUTCOME_UNKNOWN
+  } else if (code === 'ACCOUNT_PENDING_ACTIVATION' || code === 'ACCOUNT_ACTIVATION_INVALID') {
+    error.value = '这个账号还没有启用，暂时不能设置密码。请联系管理员。'
+  } else if (LINK_PROBLEM[status] && code !== 'INVITE_TARGET_UPDATE_MISMATCH') {
+    // Used, replaced or expired while the form was open: the link itself is the problem.
+    linkProblem.value = LINK_PROBLEM[status]
+    preview.value = null
+  } else {
+    error.value = '密码没有设置成功。请稍后再试；一直这样，请联系管理员。'
   }
 }
 
@@ -191,12 +231,7 @@ async function submit(): Promise<void> {
   error.value = ''
 
   const token = currentInviteToken()
-  if (!token) {
-    error.value = '邀请链接缺少 token。'
-    return
-  }
-
-  if (!password.value || !confirmPassword.value) {
+  if (!password.value.trim() || !confirmPassword.value) {
     error.value = '请填写并确认密码。'
     return
   }
@@ -205,7 +240,18 @@ async function submit(): Promise<void> {
     error.value = '两次输入的密码不一致。'
     return
   }
+  // The server would store it without them, and the sign-in page would then refuse what was typed here.
+  if (password.value !== password.value.trim()) {
+    error.value = '密码的开头和结尾不能有空格。'
+    return
+  }
 
+  const signInByHand = (): void => {
+    loginRequired.value = true
+    password.value = ''
+    confirmPassword.value = ''
+  }
+  let accepted = false
   submitting.value = true
   try {
     const response = await fetch(`${getApiBase()}/api/auth/invite/accept`, {
@@ -224,23 +270,14 @@ async function submit(): Promise<void> {
       : {}
     const acceptedToken = typeof data.token === 'string' ? data.token : ''
 
-    if (!response.ok || payload.success !== true || !acceptedToken) {
-      if (payload.code === 'INVITE_ACCEPTED_LOGIN_REQUIRED') {
-        loginRequired.value = true
-        password.value = ''
-        confirmPassword.value = ''
-        return
-      }
-      const details = Array.isArray(payload.details) ? `：${payload.details.join('；')}` : ''
-      const nestedDetails = payload.error && typeof payload.error === 'object' && Array.isArray((payload.error as Record<string, unknown>).details)
-        ? `：${((payload.error as Record<string, unknown>).details as string[]).join('；')}`
-        : ''
-      const message = typeof payload.error === 'string'
-        ? payload.error
-        : typeof (payload.error as Record<string, unknown> | undefined)?.message === 'string'
-          ? String((payload.error as Record<string, unknown>).message)
-          : '初始化失败，请联系管理员重新发送邀请。'
-      throw new Error(`${message}${nestedDetails || details}`)
+    accepted = (response.ok && payload.success === true) || payload.code === 'INVITE_ACCEPTED_LOGIN_REQUIRED'
+    if (!accepted) {
+      refuse(response.status, payload)
+      return
+    }
+    if (!acceptedToken) {
+      signInByHand()
+      return
     }
 
     setToken(acceptedToken)
@@ -257,8 +294,9 @@ async function submit(): Promise<void> {
       ? data.onboarding as { homePath?: string }
       : {}
     await router.replace(onboarding.homePath || flags.resolveHomePath())
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '初始化失败，请稍后重试。'
+  } catch {
+    if (accepted) signInByHand()
+    else error.value = OUTCOME_UNKNOWN
   } finally {
     submitting.value = false
   }
