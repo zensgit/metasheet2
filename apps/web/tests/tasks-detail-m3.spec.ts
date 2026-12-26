@@ -1822,6 +1822,8 @@ describe('TasksView detail — comment delivery', () => {
   const staleId = 'tasks-detail-comments-stale'
   const missingId = 'tasks-detail-comment-missing'
   const warning = '无法确认发布结果，评论可能已经发出。重发前请先查看评论列表。'
+  const resend = '这条评论之前已经发出，后来被修改或删除。要再发一条，请重新发表这段内容（确认原文后点击「发表评论」）。'
+  const conflict = { kind: 'conflict', code: 'CREATE_KEY_CONFLICT' }
   const thread = (...items: ReturnType<typeof comment>[]) => ({ kind: 'ok', items, total: items.length })
   const old = comment({ id: 'old' })
   const posted = comment({ id: 'posted' })
@@ -1886,10 +1888,10 @@ describe('TasksView detail — comment delivery', () => {
       { read: thread(comment({ body: 'café' }), comment({ id: 'c', body: 'C' })), originals: [b], retry: [b] },
       { send: 'B', originals: [] },
     ]],
-    ['same text with a different ending', [
+    ['latest spelling on retry', [
       { send: a, read: thread(), originals: [a], retry: [a] },
-      { send: 'café', read: failed, originals: [a, 'café'] },
-      { send: invalid, originals: [a, 'café'] },
+      { send: 'café', read: failed, originals: ['café'] },
+      { send: invalid, originals: ['café'] },
       { send: 'café', originals: [] },
     ]],
     ['retry before a complete read', [
@@ -2177,6 +2179,49 @@ describe('TasksView detail — comment delivery', () => {
 
   const sentKeys = () => h_.createComment.mock.calls.map((args) => args[2])
 
+  // A and B are interchangeable. Checking every prefix also covers one and two sends.
+  const outcomes = ['receipt', 'found', 'missing', 'failed'] as const
+  const later = [...outcomes, '409', 'edited'] as const
+  const sequences = ['AAA', 'AAB', 'ABA', 'ABB'].flatMap((texts) =>
+    outcomes.flatMap((first) => later.flatMap((second) => later.map((third) =>
+      ({ texts, results: [first, second, third] })))))
+
+  it.each(sequences)('keeps only open retries for $texts with $results', async ({ texts, results }) => {
+    const saved: ReturnType<typeof comment>[] = []
+    const open = new Map<string, { key: string; body: string; missing: boolean }>()
+    const used = new Set<string>()
+    h_.listComments.mockImplementation(async () => thread(...saved))
+    const el = await mountAt('/tasks/t1')
+    for (const [i, result] of results.entries()) {
+      const text = texts[i]
+      const body = [' ' + text, text + '\n', text][i]
+      const row = comment({ id: String(i), body: result === 'edited' ? 'changed' : text })
+      if (result === 'receipt' || result === 'edited' || result === 'found') saved.push(row)
+      if (result === 'failed') h_.listComments.mockResolvedValueOnce(failed)
+      if (result === 'receipt' || result === 'edited') h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: row })
+      else h_.createComment.mockResolvedValueOnce(result === '409' ? conflict : failed)
+      await post(el, body)
+
+      expect(h_.createComment).toHaveBeenCalledTimes(i + 1)
+      const key = sentKeys()[i]
+      expect(key).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+      if (open.has(text)) expect(key).toBe(open.get(text)!.key)
+      else expect(used.has(key)).toBe(false)
+      used.add(key)
+      if (result === 'missing' || result === 'failed') open.set(text, { key, body, missing: false })
+      else open.delete(text)
+      if (result === 'missing' || result === 'found' || result === '409') {
+        for (const entry of open.values()) entry.missing = true
+      }
+      expect(shownAll(el, 'tasks-detail-comment').map((node) => node.dataset.commentId)).toEqual(saved.map((item) => item.id))
+      const attempts = shownAll(el, 'tasks-detail-comment-attempt')
+      const originals = (id: string) => attempts.filter((node) => shown(node, id)).map((node) => recoveryField(node).value).sort()
+      const pending = [...open.values()]
+      expect(originals(missingId)).toEqual(pending.filter((entry) => entry.missing).map((entry) => entry.body).sort())
+      expect(originals(staleId)).toEqual(pending.filter((entry) => !entry.missing).map((entry) => entry.body).sort())
+    }
+  })
+
   it('resends an unconfirmed text under its key, and gives a new comment a new key', async () => {
     h_.listComments.mockResolvedValue(thread())
     h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed).mockResolvedValueOnce(failed)
@@ -2194,7 +2239,7 @@ describe('TasksView detail — comment delivery', () => {
     expect(new Set([first, other, next]).size).toBe(3)
   })
 
-  it('a comment found by reading again spends its key for every original kept', async () => {
+  it('a reread settles the latest spelling and spends its key', async () => {
     h_.listComments.mockResolvedValueOnce(thread()).mockResolvedValueOnce(failed).mockResolvedValueOnce(failed)
       .mockResolvedValue(thread(posted))
     h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed)
@@ -2202,9 +2247,12 @@ describe('TasksView detail — comment delivery', () => {
     const el = await mountAt('/tasks/t1')
     await post(el, 'hello')
     await post(el, 'hello\n')
+    expect(shownAll(el, originalId)).toHaveLength(1)
+    expect(recoveryField(el).value).toBe('hello\n')
     clickOn(el, reloadId)
     await flush()
-    expect(shownAll(el, originalId)).toHaveLength(1)
+    expect(shownAll(el, originalId)).toHaveLength(0)
+    expect(shown(el, missingId)).toBeNull()
     await post(el, 'hello')
     const [first, retry, anew] = sentKeys()
     expect(retry).toBe(first)
@@ -2219,6 +2267,41 @@ describe('TasksView detail — comment delivery', () => {
     expect(new Set(sentKeys()).size).toBe(2)
   })
 
+  it.each(['partial reread', 'old row returns', 'no baseline'])('reuses the first comment ids on retry (%s)', async (scenario) => {
+    h_.listComments.mockResolvedValueOnce(scenario === 'no baseline' ? failed : thread(old))
+      .mockResolvedValueOnce(scenario === 'partial reread' ? { ...thread(old, posted), total: 3 } : thread())
+      .mockResolvedValueOnce(scenario === 'old row returns' ? thread(old) : thread(old, posted))
+    h_.createComment.mockResolvedValue(failed)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    expect(recoveryField(el).value).toBe('hello')
+    await post(el, ' hello ')
+    expect(sentKeys()[1]).toBe(sentKeys()[0])
+    expect(!!shown(el, missingId)).toBe(scenario === 'old row returns')
+    expect(!!shown(el, staleId)).toBe(scenario === 'no baseline')
+    if (scenario === 'partial reread') expect(shown(el, originalId)).toBeNull()
+    else expect(recoveryField(el).value).toBe(' hello ')
+  })
+
+  it('a refused retry keeps the open key and latest spelling', async () => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockResolvedValueOnce(failed).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    expect(shown(el, missingId)).toBeTruthy()
+    await post(el, 'hello\n')
+    expect(shown(el, missingId)).toBeNull()
+    typeInto(el, inputId, 'next')
+    pending.resolve({ kind: 'forbidden' })
+    await flush()
+    expect(shownAll(el, originalId)).toHaveLength(1)
+    expect(recoveryField(el).value).toBe('hello\n')
+    await post(el)
+    expect(new Set(sentKeys()).size).toBe(1)
+    expect(shown(el, originalId)).toBeNull()
+  })
+
   it('a retry answered with a comment already on screen updates it in place', async () => {
     const edited = comment({ id: 'posted', body: 'edited elsewhere' })
     const later = comment({ id: 'later', body: 'later', authorId: 'u2' })
@@ -2228,17 +2311,21 @@ describe('TasksView detail — comment delivery', () => {
     await post(el)
     await post(el)
     expect(shownAll(el, 'tasks-detail-comment-body').map((node) => node.textContent)).toEqual(['edited elsewhere', 'later'])
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(resend)
+    expect(recoveryField(el, inputId).value).toBe('hello')
+    expect(shown(el, missingId)).toBeNull()
     expect(shown(el, originalId)).toBeNull()
   })
 
   it('says a comment had arrived and was deleted, keeps the text, and posts it anew next time', async () => {
     h_.listComments.mockResolvedValue(thread())
-    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce({ kind: 'conflict', code: 'CREATE_KEY_CONFLICT' })
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce(conflict)
       .mockResolvedValueOnce({ kind: 'ok', comment: posted })
     const el = await mountAt('/tasks/t1')
     await post(el)
     await post(el)
-    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toContain('之前已经发出，后来被删除')
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(resend)
+    expect(shown(el, missingId)).toBeNull()
     expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('hello')
     expect(shown(el, originalId)).toBeNull()
     await post(el)
@@ -2246,6 +2333,94 @@ describe('TasksView detail — comment delivery', () => {
     expect(retry).toBe(first)
     expect(anew).not.toBe(first)
     expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it.each(['409', 'edited'])('keeps the exact original beside the %s warning when the draft changes', async (result) => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockResolvedValueOnce(failed).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    const sent = ' hello\n'
+    await post(el, sent)
+    typeInto(el, inputId, 'next')
+    pending.resolve(result === '409' ? conflict : { kind: 'ok', comment: comment({ body: 'edited' }) })
+    await flush()
+    const notice = shown(el, 'tasks-detail-comment-error')!
+    expect(notice.textContent).toBe(resend)
+    expect(notice.textContent).toContain(shown(el, 'tasks-detail-comment-submit')!.textContent)
+    const original = recoveryField(notice.closest<HTMLElement>('[role="alert"]')!)
+    expect(original.readOnly).toBe(true)
+    expect(original.disabled).toBe(false)
+    expect(original.value).toBe(sent)
+    original.select()
+    expect([original.selectionStart, original.selectionEnd]).toEqual([0, sent.length])
+    expect(recoveryField(el, inputId).value).toBe('next')
+    expect(shown(el, missingId)).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
+    isZh.value = false
+    await flush()
+    expect(notice.textContent).toContain('edited or deleted')
+    expect(notice.textContent).toContain('Post comment')
+    expect(notice.textContent).toContain(shown(el, 'tasks-detail-comment-submit')!.textContent)
+    await post(el, original.value)
+    const [first, retry, next] = sentKeys()
+    expect(retry).toBe(first)
+    expect(next).not.toBe(first)
+    expect(recoveryField(el, inputId).value).toBe('')
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, originalId)).toBeNull()
+  })
+
+  it('an edited receipt cannot confirm a different pending text', async () => {
+    const edited = comment({ body: 'B' })
+    h_.listComments.mockResolvedValueOnce(thread()).mockResolvedValueOnce(failed).mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce(thread(edited))
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed).mockResolvedValueOnce({ kind: 'ok', comment: edited })
+    const el = await mountAt('/tasks/t1')
+    await post(el, 'B')
+    await post(el)
+    await post(el)
+    expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('B')
+    clickOn(el, reloadId)
+    await flush()
+    expect(recoveryField(el).value).toBe('B')
+    expect(shown(el, missingId)).toBeTruthy()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards a pending conflict reread after a successful post', async () => {
+    const pending = deferred<unknown>()
+    h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce(thread(old)).mockReturnValueOnce(pending.promise)
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce(conflict).mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    await post(el)
+    expect(h_.listComments).toHaveBeenCalledTimes(3)
+    const superseded = h_.listComments.mock.calls[2][1].isSuperseded
+    expect(superseded()).toBe(false)
+    await post(el)
+    expect(superseded()).toBe(true)
+    pending.resolve(thread(old))
+    await flush()
+    expect(shownAll(el, 'tasks-detail-comment').map((node) => node.dataset.commentId)).toEqual(['old', 'posted'])
+  })
+
+  it('waits for a full read even when the viewer arrives after a partial match', async () => {
+    const viewer = deferred<string>()
+    h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
+    h_.listComments.mockResolvedValueOnce(thread()).mockResolvedValueOnce({ ...thread(posted), total: 2 }).mockResolvedValueOnce(thread(posted))
+    h_.createComment.mockResolvedValueOnce(failed)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    viewer.resolve('u1')
+    await flush()
+    expect(recoveryField(el).value).toBe('hello')
+    expect(shown(el, missingId)).toBeNull()
+    clickOn(el, reloadId)
+    await flush()
+    expect(shown(el, originalId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
   it('settles a displayed comment as soon as the viewer becomes known', async () => {
@@ -2296,23 +2471,26 @@ describe('TasksView detail — comment delivery', () => {
 
   it.each([
     ['收到', 'receipt'], ['收到\n', 'receipt'], ['收到', 'reread'], ['收到\n', 'reread'],
-  ])('settles only the exact retry of two missing originals (%j, %s)', async (retry, source) => {
+  ])('settles one normalized retry (%j, %s)', async (retry, source) => {
     const originals = ['收到\n', '收到']
     const receipt = comment({ id: 'retry', body: '收到' })
     h_.createComment.mockResolvedValue(failed)
     const el = await mountAt('/tasks/t1')
     for (const body of originals) await post(el, body)
-    expect(shownAll(el, missingId)).toHaveLength(2)
+    expect(shownAll(el, missingId)).toHaveLength(1)
+    expect(shownAll(el, originalId)).toHaveLength(1)
+    expect(recoveryField(el).value).toBe('收到')
     if (source === 'receipt') h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: receipt })
     else h_.listComments.mockResolvedValueOnce(thread(receipt))
     await post(el, retry)
-    expect(shownAll(el, originalId)).toHaveLength(1)
-    expect(recoveryField(el).value).toBe(originals.find((body) => body !== retry))
-    expect(shown(el, missingId)).toBeTruthy()
+    expect(new Set(sentKeys()).size).toBe(1)
+    expect(shownAll(el, originalId)).toHaveLength(0)
+    expect(recoveryField(el, inputId).value).toBe('')
+    expect(shown(el, missingId)).toBeNull()
     h_.listComments.mockResolvedValueOnce(thread(receipt))
     await post(el, 'other')
     expect(shownAll(el, originalId).map((field) => (field as HTMLTextAreaElement).value))
-      .toEqual([...originals.filter((body) => body !== retry), 'other'])
+      .toEqual(['other'])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
@@ -2352,27 +2530,30 @@ describe('TasksView detail — comment delivery', () => {
     { source: 'receipt', body: ' hello ' },
     { source: 'reread', body: ' hello ' },
     { source: 'reread', body: 'hello' },
-  ])('uses the same normalized row only once after a $source for "$body"', async ({ source, body }) => {
+  ])('clears the single retry after a $source for "$body"', async ({ source, body }) => {
     const el = await postWithFailedReread()
     if (source === 'receipt') {
-      // A direct receipt settles one of the two outstanding attempts without a read.
       h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 503 })
       h_.listComments.mockResolvedValueOnce({ kind: 'error', status: 503 })
       await post(el)
-      expect(shownAll(el, originalId)).toHaveLength(2)
+      expect(shownAll(el, originalId)).toHaveLength(1)
+      expect(recoveryField(el).value).toBe('hello')
     }
     h_.createComment.mockResolvedValueOnce(source === 'receipt'
       ? { kind: 'ok', comment: posted }
       : { kind: 'error', status: 503 })
     h_.listComments.mockResolvedValueOnce(thread(old, posted))
     await post(el, body)
+    expect(new Set(sentKeys()).size).toBe(1)
+    expect(shown(el, originalId)).toBeNull()
+    expect(shown(el, missingId)).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
     if (source === 'receipt') {
-      expect(shownAll(el, originalId)).toHaveLength(1)
-      expect(recoveryField(el).value).toBe('hello')
-      clickOn(el, reloadId)
-      await flush()
+      h_.createComment.mockResolvedValueOnce(failed)
+      await post(el, 'other')
+      expect(shownAll(el, originalId).map((field) => (field as HTMLTextAreaElement).value)).toEqual(['other'])
+      expect(shown(el, missingId)).toBeTruthy()
     }
-    expect(shown(el, missingId)).toBeTruthy()
     expect(shown(el, reloadId)).toBeNull()
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
@@ -2548,7 +2729,8 @@ describe('TasksView detail — comment delivery', () => {
     if (outcome === 'unconfirmed') {
       expect(shown(el, 'tasks-detail-comment-error')?.textContent).toContain('Check the comment list before posting again.')
     }
-    h_.createComment.mockResolvedValue({ kind: 'ok', comment: posted })
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'next', body: '下一条' }) })
+      .mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'sent', body: sent }) })
     submitForm(el, formId)
     await flush()
     expect(recoveryField(el).value).toBe(sent)
@@ -2667,7 +2849,7 @@ describe('TasksView detail — comment delivery', () => {
 
   it('keeps the post model during composition and resets composition on remount', async () => {
     const pending = deferred<unknown>()
-    h_.createComment.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    h_.createComment.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'another', body: 'another' }) })
     h_.addAssignee.mockResolvedValue({ kind: 'ok' })
     const el = await mountAt('/tasks/t1')
     await post(el)
@@ -2688,7 +2870,7 @@ describe('TasksView detail — comment delivery', () => {
 
   it('ends composition on change in both comment fields', async () => {
     h_.listComments.mockResolvedValue(thread(old))
-    h_.createComment.mockResolvedValue({ kind: 'ok', comment: posted })
+    h_.createComment.mockResolvedValue({ kind: 'ok', comment: comment({ id: 'posted', body: '评论' }) })
     h_.editComment.mockResolvedValue({ kind: 'ok', comment: old })
     const el = await mountAt('/tasks/t1')
     clickOn(el, 'tasks-detail-comment-edit')
