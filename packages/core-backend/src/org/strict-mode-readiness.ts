@@ -158,7 +158,7 @@ async function readWebSelection(query: IsolationRulesQuery, registry: boolean): 
   } catch (error) {
     // A saved application that sign-in refuses (changed, inactive, no secret, not allowed) does not resolve.
     if (!(error instanceof DirectoryWebLoginError)) throw error
-    return unresolved
+    return { configured: false, resolvesToOneBoundSource: false }
   }
   if (!selected) return { configured: false, resolvesToOneBoundSource: false }
   // Sign-in decrypts the saved secret to exchange the code: one it cannot read signs nobody in.
