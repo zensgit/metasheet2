@@ -2,12 +2,19 @@
   <div ref="root" class="todo-center" data-testid="todo-center">
     <h1 class="todo-center__title">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
 
-    <p v-if="notice" class="todo-center__status todo-center__notice" role="status" data-testid="todo-quick-notice">
-      <template v-if="notice === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
-      <template v-else-if="notice === 'personal'">{{ isZh ? '你已完成，其他负责人仍需处理' : 'You completed your part. Other assignees are still working.' }}</template>
-      <template v-else-if="notice === 'uncertain'">{{ isZh ? '无法确认结果，请先核对任务状态' : 'Could not confirm the result. Check the task before trying again.' }}</template>
-      <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
-    </p>
+    <div role="status">
+      <p v-if="notice" class="todo-center__status todo-center__notice" data-testid="todo-quick-notice">
+        <template v-if="notice.kind === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
+        <template v-else-if="notice.kind === 'personal'">{{ isZh ? '你已完成，其他负责人仍需处理' : 'You completed your part. Other assignees are still working.' }}</template>
+        <template v-else-if="notice.kind === 'uncertain'">{{ isZh ? '无法确认结果，请先核对任务状态' : 'Could not confirm the result. Check the task before trying again.' }}</template>
+        <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
+        <router-link
+          v-if="notice.kind !== 'changed'"
+          :to="notice.href"
+          @click.capture="rememberPosition($event, notice.href)"
+        >{{ isZh ? '查看详情' : 'View details' }} · {{ notice.title }}</router-link>
+      </p>
+    </div>
 
     <QuickApproval ref="decision" :is-zh="isZh" @refresh="refresh" />
 
@@ -1065,6 +1072,11 @@ defineExpose({ refresh })
 .todo-center__notice {
   margin-bottom: 14px;
   color: var(--el-text-color-regular, #475569);
+}
+
+.todo-center__notice a {
+  margin-inline-start: 0.5em;
+  overflow-wrap: anywhere;
 }
 
 .todo-center__complete {

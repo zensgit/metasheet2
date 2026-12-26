@@ -250,6 +250,7 @@ export const TASKS_ZH = {
   settingsSaveFailed: '保存设置失败，请稍后重试',
 
   // /tasks/:id — the read-only rows of the PR-3a S4 fields (design §7.2's display layer)
+  detailCreatorLabel: '创建人：',
   detailStartLabel: '开始：',
   noStartDate: '无开始日期',
   detailDescriptionLabel: '描述：',
@@ -694,6 +695,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   settingsSaveUnavailable: 'Settings could not be saved: this service does not support them',
   settingsSaveFailed: 'Could not save the settings. Please try again later.',
 
+  detailCreatorLabel: 'Creator: ',
   detailStartLabel: 'Start: ',
   noStartDate: 'No start date',
   detailDescriptionLabel: 'Description: ',
