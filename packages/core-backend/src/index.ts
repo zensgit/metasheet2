@@ -182,6 +182,7 @@ import { isFieldReadOnlyForPeople, deriveFieldPermissions, isFieldWriteForbidden
 import { AutomationService, setAutomationServiceInstance } from './multitable/automation-service'
 import { tenantContext } from './db/sharding/tenant-context'
 import { attendanceAuditMiddleware, attendanceSecurityMiddleware } from './middleware/attendance-production'
+import { commercialLicenseRouter } from './middleware/commercial-license'
 // W4C-2 (#4556): the single strict IANA validator behind the plugin-attendance
 // `attendanceW4SegmentCalculation` service port (lock 12.2 last sentence).
 import { validateAttendanceIanaTimezoneV1, resolveAttendanceLocalWallTimeV1 } from './attendance/w4c1-strict-time'
@@ -449,6 +450,7 @@ import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
 import { adminDirectoryCapabilitiesRouter } from './routes/admin-directory-capabilities'
 import { adminRealtimeDiagnosticsRouter } from './routes/admin-realtime-diagnostics'
+import { adminCommercialLicenseRouter } from './routes/admin-commercial-license'
 import { meNotificationEndpointsRouter } from './routes/me-notification-endpoints'
 import { meNotificationTestSendRouter } from './routes/me-notification-test-send'
 import { adminNotificationVerificationsRouter } from './routes/admin-notification-verifications'
@@ -2309,6 +2311,10 @@ export class MetaSheetServer {
     // DELETE transport probe (authenticated by the global gate above; see routes/method-probe.ts).
     this.app.use(methodProbeRouter())
 
+    // Keep session and organization checks ahead of commercial entitlements.
+    // Covers both core and plugin routes, including the PLM federation aliases.
+    this.app.use(commercialLicenseRouter())
+
     // 路由：认证（登录/注册/token管理）
     this.app.use('/api/auth', authRouter)
     // Security action verification; mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'.
@@ -2545,6 +2551,8 @@ export class MetaSheetServer {
     // Realtime admission diagnostics: reason codes and counters, administrator only. The public
     // health endpoint is not involved and keeps its status and fields.
     this.app.use('/api/admin/realtime', adminRealtimeDiagnosticsRouter())
+    // Commercial offline license diagnostics: read-only entitlement and validity summary, administrator only.
+    this.app.use('/api/admin/license', adminCommercialLicenseRouter())
     this.app.use('/api/admin/directory', adminNotificationVerificationsRouter())
     // User notification endpoints and preferences: the caller's own rows; answers 404 while the switch is off.
     this.app.use(meNotificationEndpointsRouter())
