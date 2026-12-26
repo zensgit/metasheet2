@@ -25,6 +25,7 @@
               data-testid="tasks-detail-lists-remove-confirm-yes"
               aria-describedby="tasks-detail-lists-remove-prompt"
               :disabled="pending"
+              @keydown.enter="$event.repeat && $event.preventDefault()"
               @click="emit('remove', row.id)"
             >{{ t.listsRemoveConfirm }}</button>
             <button

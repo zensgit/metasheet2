@@ -112,9 +112,17 @@
                 data-testid="tasks-group-delete-confirm-yes"
                 aria-describedby="tasks-group-delete-prompt"
                 :disabled="pending"
+                @keydown.enter="$event.repeat && $event.preventDefault()"
+                @keydown.esc="cancelOnEscape($event, () => cancelDeleteConfirm(group))"
                 @click="onDelete(group)"
               >{{ t.groupsDeleteConfirm }}</button>
-              <button type="button" data-testid="tasks-group-delete-confirm-cancel" :disabled="pending" @click="cancelDeleteConfirm(group)">
+              <button
+                type="button"
+                data-testid="tasks-group-delete-confirm-cancel"
+                :disabled="pending"
+                @keydown.esc="cancelOnEscape($event, () => cancelDeleteConfirm(group))"
+                @click="cancelDeleteConfirm(group)"
+              >
                 {{ t.cancel }}
               </button>
             </span>
@@ -128,7 +136,7 @@
         </template>
       </header>
 
-      <ol class="tasks-group__items" data-testid="tasks-group-items">
+      <ol class="tasks-group__items" data-testid="tasks-group-items" @keydown.capture="onListRemoveKey">
         <li
           v-for="(taskId, index) in orderedIds(group)"
           :key="taskId"
@@ -189,6 +197,7 @@
           class="tasks-group__items"
           data-testid="tasks-group-unsorted"
           :aria-labelledby="`tasks-group-unsorted-heading-${groupIndex}`"
+          @keydown.capture="onListRemoveKey"
         >
           <li
             v-for="taskId in tailIds"
@@ -270,7 +279,7 @@
         @click="onRefresh"
       >{{ t.groupsRefresh }}</button>
     </div>
-    <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid">
+    <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid" @keydown.capture="onListRemoveKey">
       <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id" :aria-label="item.title">
         <slot name="row" :item="item" />
       </li>
@@ -334,6 +343,7 @@ import {
 } from '../../tasks/tasksApi'
 import { checkGroupName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import { reorderTaskListGroups, reorderUserGroups } from '../../tasks/tasksGroupOrderApi'
 import { applyGroupOrder, planGroupOrderStep } from '../../tasks/tasksGroupOrder'
 import { useTaskGroupBoardRefresh } from '../../tasks/useTaskGroupBoardRefresh'
@@ -856,6 +866,25 @@ function openDeleteConfirm(group: TaskGroup): void {
 function cancelDeleteConfirm(group: TaskGroup): void {
   confirmingDeleteKey.value = null
   void focusAfterSwap(() => rootRef.value, 'tasks-group-delete', sectionOf(group))
+}
+
+function cancelOnEscape(event: KeyboardEvent, cancel: () => void): void {
+  if (props.pending || writing || isInputMethodKey(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  cancel()
+}
+
+// The list page supplies its own remove confirmation through the row slot in both layouts.
+function onListRemoveKey(event: KeyboardEvent): void {
+  if (props.scope !== 'list' || !(event.target instanceof HTMLButtonElement)) return
+  if (event.key === 'Enter' && event.repeat && event.target.dataset.testid === 'tasks-list-detail-item-remove-confirm-yes') {
+    event.preventDefault()
+  }
+  if (event.key !== 'Escape') return
+  const prompt = event.target.closest('[data-testid="tasks-list-detail-item-remove-confirm"]')
+  const cancel = prompt?.querySelector<HTMLButtonElement>('[data-testid="tasks-list-detail-item-remove-confirm-cancel"]')
+  if (cancel) cancelOnEscape(event, () => cancel.click())
 }
 
 async function onRename(group: TaskGroup): Promise<void> {

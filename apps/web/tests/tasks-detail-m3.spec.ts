@@ -772,6 +772,22 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     return event.defaultPrevented
   }
 
+  it('Escape on another child checkbox leaves the open confirmation and focus alone', async () => {
+    const el = await mountChildren([anyRow, { ...anyRow, id: 'c2' }])
+    const [first, second] = shownAll(el, 'tasks-detail-child')
+    h_.getTask.mockResolvedValueOnce(detail({ ...anyRow, assignees: [other] }))
+    toggle(first).click()
+    await flush()
+    const confirm = shown(first, 'tasks-detail-child-confirm')!
+    expect(document.activeElement).toBe(confirm)
+    toggle(second).focus()
+    expect(escape(toggle(second))).toBe(false)
+    await flush()
+    expect(document.activeElement).toBe(toggle(second))
+    expect(shown(first, 'tasks-detail-child-confirm')).toBe(confirm)
+    expectNoWrite()
+  })
+
   it.each([['open', 'yes'], ['done', 'cancel']] as const)('Escape closes only the focused confirmation and preserves drafts (%s child, %s button)', async (status, action) => {
     const child = { ...anyRow, status }
     h_.getCurrentUserId.mockResolvedValue('u1')
@@ -813,6 +829,13 @@ describe('TasksView detail — complete and reopen a subtask', () => {
       const button = shown(scope, control)!
       expect(button, control).toBeTruthy()
       button.focus()
+      if (action === 'yes') {
+        for (const repeat of [true, false]) {
+          const enter = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+          button.dispatchEvent(enter)
+          expect(enter.defaultPrevented, control).toBe(repeat)
+        }
+      }
       expect(escape(button, { isComposing: true })).toBe(false)
       expect(escape(button, { keyCode: 229 })).toBe(false)
       await flush()
@@ -1732,6 +1755,113 @@ describe('TasksView detail — comment delivery', () => {
     expect(shown(el, reloadId)).toBeNull()
     expect(shown(el, staleId)).toBeNull()
     expect(h_.listComments).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['saved', 'missing', 'already visible'])('keeps the first post independent of the next receipt when it is %s', async (outcome) => {
+    const first = deferred<unknown>()
+    const next = comment({ id: 'next', body: 'next' })
+    h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce(
+      outcome === 'already visible' ? { ...thread(old, posted), total: 3 } : { kind: 'error', status: 503 },
+    )
+    h_.createComment.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ kind: 'ok', comment: next })
+    const el = await mountAt('/tasks/t1')
+    await post(el, ' hello ')
+    typeInto(el, inputId, 'next')
+    first.resolve({ kind: 'error', status: 0 })
+    await flush()
+    expect(recoveryField(el).value).toBe(' hello ')
+    submitForm(el, formId)
+    await flush()
+    expect(recoveryField(el, inputId).value).toBe('')
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+    if (outcome !== 'already visible') {
+      expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
+      expect(shown(el, staleId)).toBeTruthy()
+      expect(shown(el, missingId)).toBeNull()
+      expect(recoveryField(el).value).toBe(' hello ')
+      h_.listComments.mockResolvedValueOnce(outcome === 'saved' ? thread(old, posted, next) : thread(old, next))
+      clickOn(el, reloadId)
+      await flush()
+      expect(h_.listComments).toHaveBeenCalledTimes(3)
+    }
+    expect(h_.createComment).toHaveBeenCalledTimes(2)
+    expect(shown(el, reloadId)).toBeNull()
+    if (outcome === 'missing') {
+      expect(shown(el, missingId)).toBeTruthy()
+      expect(recoveryField(el).value).toBe(' hello ')
+    } else {
+      expect(shown(el, originalId)).toBeNull()
+      expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    }
+  })
+
+  it.each(['automatic', 'manual'])('checks all outstanding posts in one %s read', async (mode) => {
+    const el = await postWithFailedReread()
+    const both = thread(old, posted, comment({ id: 'second', body: 'second' }))
+    h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 503 })
+    if (mode === 'manual') h_.listComments.mockResolvedValueOnce({ kind: 'error', status: 503 })
+    h_.listComments.mockResolvedValueOnce(both)
+    await post(el, 'second')
+    if (mode === 'manual') {
+      expect(shownAll(el, reloadId)).toHaveLength(1)
+      expect(recoveryField(el).value).toBe('hello')
+      clickOn(el, reloadId)
+      await flush()
+    }
+    expect(h_.listComments).toHaveBeenCalledTimes(mode === 'manual' ? 4 : 3)
+    expect(h_.createComment).toHaveBeenCalledTimes(2)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(2)
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(shown(el, originalId)).toBeNull()
+    expect(recoveryField(el, inputId).value).toBe('')
+  })
+
+  it('keeps only the missing original when the second post is confirmed by a full read', async () => {
+    const el = await postWithFailedReread()
+    h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 503 })
+    h_.listComments.mockResolvedValueOnce(thread(old, comment({ id: 'second', body: 'second' })))
+    await post(el, 'second')
+    expect(shown(el, missingId)).toBeTruthy()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(recoveryField(el).value).toBe('hello')
+    expect(recoveryField(el, inputId).value).toBe('')
+  })
+
+  it('does not let a previously missing post claim a later match', async () => {
+    h_.createComment.mockResolvedValue({ kind: 'error', status: 503 })
+    const el = await mountAt('/tasks/t1')
+    await post(el, ' hello ')
+    expect(shown(el, missingId)).toBeTruthy()
+    h_.listComments.mockResolvedValueOnce(thread(posted))
+    await post(el)
+    expect(recoveryField(el, inputId).value).toBe('')
+    expect(recoveryField(el).value).toBe(' hello ')
+    h_.listComments.mockResolvedValueOnce(thread(posted, comment({ id: 'retry' })))
+    await post(el, ' hello ')
+    expect(shown(el, missingId)).toBeNull()
+    expect(shown(el, originalId)).toBeNull()
+  })
+
+  it.each([
+    { source: 'receipt', body: ' hello ' },
+    { source: 'reread', body: ' hello ' },
+    { source: 'reread', body: 'hello' },
+  ])('uses the same normalized row only once after a $source for "$body"', async ({ source, body }) => {
+    const el = await postWithFailedReread()
+    h_.createComment.mockResolvedValueOnce(source === 'receipt'
+      ? { kind: 'ok', comment: posted }
+      : { kind: 'error', status: 503 })
+    h_.listComments.mockResolvedValueOnce(thread(old, posted))
+    await post(el, body)
+    if (source === 'receipt') {
+      expect(recoveryField(el).value).toBe('hello')
+      clickOn(el, reloadId)
+      await flush()
+    }
+    expect(shown(el, missingId)).toBeTruthy()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
   it('confirms the normalized original on retry and keeps other originals and the new draft', async () => {

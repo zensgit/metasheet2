@@ -267,7 +267,7 @@
                 {{ t.parentLabel }}
                 <TaskParentLink :parent-id="detailResult.task.parentId" :refresh="detailResult.task" :before-request="peopleIdentityHolds" />
               </p>
-              <ul data-testid="tasks-detail-children" @keydown.esc="childConfirm && cancelOnEscape($event, cancelChildConfirm)">
+              <ul data-testid="tasks-detail-children">
                 <li
                   v-for="child in detailResult.task.children ?? []"
                   :key="child.id"
@@ -295,12 +295,15 @@
                       :aria-label="`${childConfirm.status === 'done' ? t.childConfirmReopen : t.childConfirmComplete} ${childToggleNames.get(child.id)}`"
                       aria-describedby="tasks-detail-child-prompt"
                       :disabled="detailActionPending"
+                      @keydown.enter="ignoreHeldKey"
+                      @keydown.esc="cancelOnEscape($event, cancelChildConfirm)"
                       @click="onChildToggle(child, true)"
                     >{{ childConfirm.status === 'done' ? t.childConfirmReopen : t.childConfirmComplete }}</button>
                     <button
                       type="button"
                       data-testid="tasks-detail-child-cancel"
                       :disabled="detailActionPending"
+                      @keydown.esc="cancelOnEscape($event, cancelChildConfirm)"
                       @click="cancelChildConfirm()"
                     >{{ t.cancel }}</button>
                   </span>
@@ -564,9 +567,9 @@
                   <div v-if="commentError">{{ codeMessage(commentError, t) }}</div>
                   <div v-if="unconfirmedComment">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
                 </div>
-                <strong v-if="unconfirmedComment?.state === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
-                <template v-else-if="unconfirmedComment?.attempt">
-                  <strong data-testid="tasks-detail-comments-stale">{{ unconfirmedComment.state === 'partial' ? t.commentsReadIncomplete : t.commentsNotUpdated }}</strong>
+                <strong v-if="unconfirmedComment === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
+                <template v-else-if="unconfirmedComment === 'failed' || unconfirmedComment === 'partial'">
+                  <strong data-testid="tasks-detail-comments-stale">{{ unconfirmedComment === 'partial' ? t.commentsReadIncomplete : t.commentsNotUpdated }}</strong>
                   <button
                     type="button"
                     data-testid="tasks-detail-comments-reload"
@@ -715,6 +718,7 @@
               </span>
               <button
                 v-if="refreshOffered"
+                ref="listRefreshRef"
                 type="button"
                 data-testid="tasks-list-refresh"
                 :disabled="refreshingList || listResult.kind === 'loading'"
@@ -1205,12 +1209,13 @@ function clearSearchTimer(): void {
   searchTimer = null
 }
 
+type UnsupportedListLabel = 'searchUnsupported' | 'listQueryUnsupported'
 type ListRenderState =
   | { kind: 'loading' }
   // More task pages remain; personal sorting stays off until they have loaded.
   | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number; nextCursor?: string | null }
   | { kind: 'empty' }
-  | { kind: 'error'; labelKey: 'listLoadFailed' | 'searchInvalid' | 'listQueryUnsupported' }
+  | { kind: 'error'; labelKey: 'listLoadFailed' | 'searchInvalid' | UnsupportedListLabel }
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
@@ -1258,7 +1263,7 @@ const listEntries = computed<ListEntry[]>(() => {
 
 const loadingMore = ref(false)
 const loadedMore = ref(false)
-const loadMoreError = ref<'listLoadMoreFailed' | 'listQueryUnsupported' | null>(null)
+const loadMoreError = ref<'listLoadMoreFailed' | UnsupportedListLabel | null>(null)
 const refreshingList = ref(false)
 
 type DetailRenderState =
@@ -1356,6 +1361,8 @@ const createdHiddenText = computed(() => {
   return hidden.byDue ? t.value.createdHiddenByDue : t.value.createdHiddenBySearch
 })
 const listMainRef = ref<HTMLElement | null>(null)
+const listRefreshRef = ref<HTMLButtonElement | null>(null)
+let boardRefreshFocus: number | undefined
 const createdNoticeRef = ref<HTMLElement | null>(null)
 const statusSwitcherRef = ref<HTMLElement | null>(null)
 let noticeFocus: { id: string; page: number; showOpen: boolean } | undefined
@@ -1561,11 +1568,18 @@ const newCommentComposing = ref(false)
 const failedCommentBodies = ref(new Set<string>())
 const commentError = ref<string | null>(null)
 type CommentAttempt = { body: string; before: Set<string> | null }
-const unconfirmedComment = shallowRef<
-  | { state: 'failed' | 'partial'; attempt: CommentAttempt }
-  | { state: 'missing' | 'unknown'; attempt?: never }
-  | null
->(null)
+type CommentNotice = 'failed' | 'partial' | 'missing' | 'unknown'
+const unconfirmedComments = ref(new Set<CommentAttempt & { state: CommentNotice }>())
+const unconfirmedComment = computed(() => {
+  let notice: CommentNotice | undefined
+  for (const { body, state } of unconfirmedComments.value) {
+    // A refusal replaces the notice for an overwritten draft, but never hides a retained original.
+    if (commentError.value && body !== newCommentBody.value && !failedCommentBodies.value.has(body)) continue
+    if (state === 'failed' || state === 'partial') return state
+    if (!notice || state === 'unknown') notice = state
+  }
+  return notice
+})
 const editingCommentId = ref<string | null>(null)
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
@@ -1689,11 +1703,15 @@ function readList(page?: { offset: number } | { cursor: string }): ReturnType<ty
     : listTasks(currentView.value, page, currentStatus.value, q)
 }
 
+function unsupportedListLabel(): UnsupportedListLabel {
+  return activeSearch.value && !listQuery.value ? 'searchUnsupported' : 'listQueryUnsupported'
+}
+
 /** Refused search text (only text the box cannot rule out itself, such as a paste that normalizes to
  *  more than the limit) and an unsupported due filter or order are for the viewer to change, unlike a
  *  failed read. */
 function failedListState(result: { kind: string; code?: string }): ListRenderState {
-  if (result.kind === 'unsupported') return { kind: 'error', labelKey: 'listQueryUnsupported' }
+  if (result.kind === 'unsupported') return { kind: 'error', labelKey: unsupportedListLabel() }
   return { kind: 'error', labelKey: result.code === 'INVALID_QUERY' ? 'searchInvalid' : 'listLoadFailed' }
 }
 
@@ -1753,6 +1771,9 @@ async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
   if (!peopleIdentityHolds() || isCurrent?.() === false) return
   const mine = ++listGeneration
   if (!automatic) {
+    if (listMainRef.value?.querySelector('[data-testid="tasks-groups-refresh"]') === document.activeElement) {
+      boardRefreshFocus = mine
+    }
     loadingMore.value = false
     loadedMore.value = false
     loadMoreError.value = null
@@ -1770,13 +1791,19 @@ async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
       result.items.length === 0
         ? { kind: 'empty' }
         : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
-    return
-  }
-  if (result.kind === 'org_missing') {
+    if (result.items.length) return
+  } else if (result.kind === 'org_missing') {
     orgMissingFromAction.value = true
     return
+  } else {
+    listResult.value = failedListState(result)
   }
-  listResult.value = failedListState(result)
+  // An empty or failed read unmounts the board before it can restore focus.
+  if (boardRefreshFocus !== mine) return
+  await nextTick()
+  if (boardRefreshFocus !== mine || mine !== listGeneration || document.activeElement !== document.body) return
+  if (listRefreshRef.value) listRefreshRef.value.focus()
+  else focusCurrentStatus()
 }
 
 async function loadMoreTasks(): Promise<void> {
@@ -1808,7 +1835,7 @@ async function loadMoreTasks(): Promise<void> {
       return
     }
     if (result.kind !== 'ok') {
-      loadMoreError.value = result.kind === 'unsupported' ? 'listQueryUnsupported' : 'listLoadMoreFailed'
+      loadMoreError.value = result.kind === 'unsupported' ? unsupportedListLabel() : 'listLoadMoreFailed'
       return
     }
     if (typeof state.nextCursor === 'string' && result.nextCursor === undefined) {
@@ -2234,6 +2261,7 @@ function releaseRow(id: string, reader: number): void {
 
 // A reload removes even the row the viewer moved to while the write was pending.
 let focusedRowId: string | undefined
+let restoredRowId: string | undefined
 // Either write can finish last, so both reloads need the last action's displayed order.
 let rowFocusOrder: string[] = []
 function rowIdAt(target: EventTarget | null): string | undefined {
@@ -2243,8 +2271,13 @@ function rowIdAt(target: EventTarget | null): string | undefined {
 }
 
 function rememberFocus(event: FocusEvent): void {
+  boardRefreshFocus = undefined
   noticeFocus = undefined
-  if (rowActionPending.value.size) focusedRowId = rowIdAt(event.target)
+  if (!rowActionPending.value.size) return
+  // The board can focus the restored row again when it replaces the flat list.
+  if (restoredRowId && event.target instanceof HTMLElement && event.target.dataset.taskId === restoredRowId) return
+  restoredRowId = undefined
+  focusedRowId = rowIdAt(event.target)
 }
 document.addEventListener('focusin', rememberFocus)
 onBeforeUnmount(() => document.removeEventListener('focusin', rememberFocus))
@@ -2257,10 +2290,12 @@ function focusRow(row: HTMLElement | undefined): void {
   if (!row) return
   // A held Enter would activate the replacement button.
   row.tabIndex = -1
+  restoredRowId = row.dataset.taskId
   row.focus()
 }
 
 function holdRowFocus(id: string): () => Promise<void> {
+  restoredRowId = undefined
   focusedRowId = rowIdAt(document.activeElement)
   const page = listPageToken
   const ids = taskRows().map((element) => element.dataset.taskId!)
@@ -2972,44 +3007,62 @@ async function onLeave(): Promise<void> {
   }
 }
 
-function finishCommentPost(body: string): void {
-  unconfirmedComment.value = null
+function finishCommentPost(body: string, commentId: string): void {
+  // Different drafts can normalize to the same text. One row can confirm only one of them.
+  for (const attempt of unconfirmedComments.value) {
+    if (attempt.state === 'missing' && attempt.body === body) unconfirmedComments.value.delete(attempt)
+    else attempt.before?.add(commentId)
+  }
   orgMissingFromAction.value = false
   failedCommentBodies.value.delete(body)
   if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
   notifyTasksChanged()
 }
 
-async function checkCommentPost(id: string, attempt: CommentAttempt, token: number): Promise<void> {
+function reconcileCommentPosts(id: string, items: Comment[] | 'partial' | undefined, fullRead: boolean): void {
+  const authorId = currentUserId.value
+  for (const attempt of unconfirmedComments.value) {
+    if (attempt.state === 'missing') continue
+    const { body, before } = attempt
+    if (!items || items === 'partial') {
+      attempt.state = items ?? 'failed'
+    } else if (!before || !authorId) {
+      if (fullRead) attempt.state = 'unknown'
+    } else {
+      const savedBody = normalizeUserText(body)
+      const match = items.find((item) => !before.has(item.id) && item.taskId === id
+        && !item.deleted && item.authorId === authorId && item.body === savedBody)
+      if (match) {
+        unconfirmedComments.value.delete(attempt)
+        finishCommentPost(body, match.id)
+        continue
+      }
+      if (fullRead) {
+        attempt.state = 'missing'
+        attempt.before = null
+      }
+    }
+  }
+  for (const { body } of unconfirmedComments.value) {
+    if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+  }
+}
+
+async function checkCommentPosts(id: string, token: number, attempt?: CommentAttempt): Promise<void> {
   const items = await loadComments(id)
   if (!detailActionHolds(token)) return
-  const { body, before } = attempt
-  const authorId = currentUserId.value
-  if (!items || items === 'partial') {
-    unconfirmedComment.value = { state: items ?? 'failed', attempt }
-  } else if (!before || !authorId) {
-    unconfirmedComment.value = { state: 'unknown' }
-  } else {
-    const savedBody = normalizeUserText(body)
-    if (items.some((item) => !before.has(item.id) && item.taskId === id
-      && !item.deleted && item.authorId === authorId && item.body === savedBody)) {
-      finishCommentPost(body)
-      return
-    }
-    unconfirmedComment.value = { state: 'missing' }
-  }
-  if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+  if (attempt) unconfirmedComments.value.add({ ...attempt, state: 'failed' })
+  reconcileCommentPosts(id, items, Array.isArray(items))
 }
 
 async function onReloadComments(): Promise<void> {
   const id = currentActionTask()
-  const attempt = unconfirmedComment.value?.attempt
-  if (!id || !attempt || detailActionPending.value) return
+  if (!id || !unconfirmedComments.value.size || detailActionPending.value) return
   clearCommentDeleteFailure()
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    await checkCommentPost(id, attempt, token)
+    await checkCommentPosts(id, token)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
@@ -3040,16 +3093,22 @@ async function onCreateComment(): Promise<void> {
       return
     }
     if (result.kind === 'ok') {
+      const retry = Array.from(unconfirmedComments.value).find((attempt) => attempt.body === body)
+      if (retry) unconfirmedComments.value.delete(retry)
+      finishCommentPost(body, result.comment.id)
       if (commentsResult.value.kind === 'ok') {
         // A list read that was still out can already hold it.
         const others = commentsResult.value.items.filter((comment) => comment.id !== result.comment.id)
         commentsResult.value = { kind: 'ok', items: [...others, result.comment] }
+        // Earlier rows can prove a match, but appending a receipt cannot prove another post is absent.
+        reconcileCommentPosts(id, others, false)
+      } else if (unconfirmedComments.value.size) {
+        await checkCommentPosts(id, token)
       } else {
         // The list is still loading or failed to load, so there is nothing to append to: re-read
         // it (bumping the generation also discards a stale in-flight read that predates this post).
         void loadComments(id)
       }
-      finishCommentPost(body)
       return
     }
     // A malformed success response is reported as an error with a 2xx status.
@@ -3057,10 +3116,9 @@ async function onCreateComment(): Promise<void> {
       !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
     )
     if (uncertain) {
-      await checkCommentPost(id, { body, before }, token)
+      await checkCommentPosts(id, token, { body, before })
       return
     }
-    unconfirmedComment.value = null
     if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
     applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
@@ -3644,7 +3702,7 @@ function resetPageState(): void {
   newCommentBody.value = ''
   failedCommentBodies.value.clear()
   commentError.value = null
-  unconfirmedComment.value = null
+  unconfirmedComments.value.clear()
   editingCommentId.value = null
   editingCommentBody.value = ''
   editCommentError.value = null

@@ -77,6 +77,7 @@ export const TASKS_ZH = {
   searchLabel: '按标题搜索任务',
   searchPlaceholder: '搜索任务标题',
   searchInvalid: '搜索内容无效，请修改后重试',
+  searchUnsupported: '服务器暂不支持仅按标题搜索，请清空搜索框后重试。',
   listEmptySearch: '当前筛选下没有标题匹配的任务',
   listEmpty: '暂无任务',
   // G2-core: the empty line names the status filter it was read under.
@@ -541,6 +542,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   searchLabel: 'Search tasks by title',
   searchPlaceholder: 'Search task titles',
   searchInvalid: 'This search cannot be used. Please change it and try again.',
+  searchUnsupported: 'The server does not support title-only search. Clear the search box and try again.',
   listEmptySearch: 'No task titles match under the current filter',
   listEmpty: 'No tasks yet',
   listEmptyOpen: 'No incomplete tasks',

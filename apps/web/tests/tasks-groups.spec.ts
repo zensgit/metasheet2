@@ -2049,6 +2049,68 @@ describe('/tasks — focus when a group\'s rename or delete confirmation opens a
     await flush()
   }
 
+  function keyPrevented(target: HTMLElement, key: string, extra: KeyboardEventInit = {}): boolean {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra })
+    target.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  it.each(['yes', 'cancel'])('group delete ignores held Enter and takes Escape only inside the prompt (%s)', async (action) => {
+    const el = await mountAt('/tasks')
+    const group = section(el, 'tg_b')
+    await press(must(group, 'tasks-group-delete'))
+    const yes = must(group, 'tasks-group-delete-confirm-yes')
+    expect(document.activeElement).toBe(yes)
+    expect(keyPrevented(yes, 'Enter', { repeat: true })).toBe(true)
+    expect(keyPrevented(yes, 'Enter')).toBe(false)
+    const other = must(section(el, 'tg_a'), 'tasks-group-delete')
+    other.focus()
+    expect(keyPrevented(other, 'Escape')).toBe(false)
+    const button = must(group, `tasks-group-delete-confirm-${action}`)
+    button.focus()
+    expect(keyPrevented(button, 'Escape', { isComposing: true })).toBe(false)
+    expect(keyPrevented(button, 'Escape', { keyCode: 229 })).toBe(false)
+    await flush()
+    expect(document.activeElement).toBe(button)
+    expect(keyPrevented(button, 'Escape')).toBe(true)
+    await flush()
+    expect(shown(el, 'tasks-group-delete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(must(group, 'tasks-group-delete'))
+    expect(writes()).toEqual([])
+  })
+
+  it('Escape leaves group delete open while the write is pending', async () => {
+    const answer = deferred<Response>()
+    h_.userDeleteReply.mockReturnValueOnce(answer.promise)
+    const el = await mountAt('/tasks')
+    await press(must(section(el, 'tg_b'), 'tasks-group-delete'))
+    const yes = must(el, 'tasks-group-delete-confirm-yes')
+    await press(yes)
+    expect(keyPrevented(yes, 'Escape')).toBe(false)
+    await flush()
+    expect(must(el, 'tasks-group-delete-confirm-yes')).toBe(yes)
+    answer.resolve(codeResponse('IS_DEFAULT'))
+    await flush()
+  })
+
+  it.each(['grouped', 'unsorted', 'flat'])('list removal ignores held Enter and Escape cancels only that row (%s)', async (layout) => {
+    if (layout === 'flat') h_.listGroupsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    if (layout === 'grouped') await press(must(section(el, 'tg_x'), 'tasks-group-delete'))
+    const taskId = layout === 'unsorted' ? 't2' : 't3'
+    await press(inRow(el, taskId, 'tasks-list-detail-item-remove'))
+    const yes = inRow(el, taskId, 'tasks-list-detail-item-remove-confirm-yes')
+    expect(document.activeElement).toBe(yes)
+    expect(keyPrevented(yes, 'Enter', { repeat: true })).toBe(true)
+    expect(keyPrevented(yes, 'Enter')).toBe(false)
+    expect(keyPrevented(yes, 'Escape', { isComposing: true })).toBe(false)
+    expect(keyPrevented(yes, 'Escape')).toBe(true)
+    await flush()
+    expect(document.activeElement).toBe(inRow(el, taskId, 'tasks-list-detail-item-remove'))
+    if (layout === 'grouped') must(el, 'tasks-group-delete-confirm')
+    expect(writes()).toEqual([])
+  })
+
   it("opening a group's delete confirmation focuses its confirm button, which the prompt describes", async () => {
     const el = await mountAt('/tasks')
     await press(must(section(el, 'tg_b'), 'tasks-group-delete'))
@@ -3746,6 +3808,7 @@ describe('/tasks — group loaded rows by due date', () => {
   })
 
   it.each([
+    ['default', 'tasks-list-item', true],
     ['default', 'tasks-list-item-link', true],
     ['due', 'tasks-complete-button', true],
     ['default', 'tasks-complete-button', false],
@@ -3761,7 +3824,8 @@ describe('/tasks — group loaded rows by due date', () => {
     action.click()
     await flush()
     inRow(el, 'b', 'tasks-list-item-link').focus()
-    const last = inRow(el, 'c', control)
+    const last = control === 'tasks-list-item' ? rowOf(el, 'c') : inRow(el, 'c', control)
+    if (control === 'tasks-list-item') last.tabIndex = -1
     last.focus()
     expect(document.activeElement).toBe(last)
     assigned = assigned.filter((item) => survives || item.id !== 'c')
@@ -3820,6 +3884,39 @@ describe('/tasks — group loaded rows by due date', () => {
       older.resolve(partial)
       await flush()
       expect(document.activeElement).toBe(rowOf(el, 'c'))
+    }
+  })
+
+  const orders = ['cab', 'cba', 'acb', 'abc', 'bca', 'bac']
+  const completionCases = orders.flatMap((actions) => {
+    const pair = actions.slice(0, 2)
+    return [
+      { actions: pair, replies: pair },
+      { actions: pair, replies: pair[1] + pair[0] },
+      ...orders.map((replies) => ({ actions, replies })),
+    ]
+  })
+  it.each(completionCases)('keeps keyboard focus through completions $actions answered $replies', async ({ actions, replies }) => {
+    assigned = ['c', 'a', 'b'].map((id) => row(id, { completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['c', 'a', 'b'])
+    const pending = new Map([...actions].map((id) => [id, deferred<Response>()]))
+    for (const [id, write] of pending) {
+      h_.completeReply.mockReturnValueOnce(write.promise)
+      const button = inRow(el, id, 'tasks-complete-button')
+      button.focus()
+      button.click()
+      await flush()
+    }
+    expect(writes()).toEqual([...actions].map((id) => `POST /api/tasks/${id}/complete`))
+    const last = actions[actions.length - 1]
+    const neighbours = last === 'a' ? 'abc' : last === 'b' ? 'bac' : 'cab'
+    for (const id of replies) {
+      assigned = assigned.filter((item) => item.id !== id)
+      pending.get(id)!.resolve(jsonResponse(200, { done: true }))
+      await flush()
+      const target = [...neighbours].find((candidate) => assigned.some((item) => item.id === candidate))
+      expect(document.activeElement).toBe(target ? rowOf(el, target) : must(el, 'tasks-status-switch-open'))
     }
   })
 
@@ -3958,6 +4055,58 @@ describe('/tasks — the due filter, the order and the board', () => {
   }
 
   const taskReads = () => calls().filter(([path]) => path.startsWith('/api/tasks?'))
+
+  it.each([
+    [503, 'none', 'stay'], [200, 'none', 'stay'],
+    [503, 'any', 'stay'], [200, 'any', 'stay'],
+    [503, 'none', 'search'], [200, 'any', 'removed row'], [503, 'any', 'unfocused'],
+  ] as const)('keeps keyboard focus when refresh removes the board (%s, due %s, %s)', async (status, due, move) => {
+    const el = await mountAt('/tasks')
+    if (due !== 'any') await choose(el, 'tasks-due-filter', due)
+    const rows = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(rows.promise)
+    const refresh = must(board(el)!, 'tasks-groups-refresh')
+    if (move !== 'unfocused') refresh.focus()
+    refresh.click()
+    await flush()
+    expect(disabled(refresh)).toBe(true)
+    refresh.blur()
+    if (move === 'search') must(el, 'tasks-search-input').focus()
+    if (move === 'removed row') inRow(el, 't3', 'tasks-list-item-link').focus()
+    rows.resolve(jsonResponse(status, { items: [], total: 0, nextCursor: null, applied: { due, sort: null } }))
+    await flush()
+    expect(board(el)).toBeNull()
+    must(el, status === 503 ? 'tasks-list-error' : 'tasks-list-empty')
+    const fallback = must(el, due === 'any' ? 'tasks-status-switch-all' : 'tasks-list-refresh')
+    expect(document.activeElement).toBe(move === 'stay' ? fallback : move === 'search' ? must(el, 'tasks-search-input') : document.body)
+  })
+
+  it.each([
+    ['zh', 'first'], ['en', 'first'], ['zh', 'more'], ['en', 'refresh'],
+  ] as const)('explains a wider searchIn for title search alone (%s, %s)', async (locale, read) => {
+    vi.useFakeTimers()
+    h_.isZh = locale === 'zh'
+    const el = await mountAt('/tasks')
+    if (read !== 'first') h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: [row('t1')], total: 2, nextCursor: 'next' }))
+    h_.tasksReply.mockImplementation((_view, _status, params: URLSearchParams) => jsonResponse(200, {
+      items: [], total: 0, nextCursor: null,
+      applied: { due: params.get('due') ?? 'any', sort: params.get('sort'), searchIn: 'text' },
+    }))
+    await typeInto(must(el, 'tasks-search-input'), 'Title')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    await flush()
+    if (read === 'more') await click(el, 'tasks-list-load-more')
+    if (read === 'refresh') await click(el, 'tasks-groups-refresh')
+    expect(text(el, read === 'more' ? 'tasks-list-load-more-error' : 'tasks-list-error')).toBe(locale === 'zh'
+      ? '服务器暂不支持仅按标题搜索，请清空搜索框后重试。'
+      : 'The server does not support title-only search. Clear the search box and try again.')
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(read === 'more' ? ['t1'] : [])
+    if (read === 'first') await choose(el, 'tasks-sort', 'updated_desc')
+    else await choose(el, 'tasks-due-filter', 'none')
+    expect(text(el, 'tasks-list-error')).toBe(locale === 'zh'
+      ? '服务器暂不支持所选的截止日期筛选或排序方式，请更改选择。'
+      : 'The server does not support this due date filter or order yet. Please change your choice.')
+  })
 
   it('sends each choice with the viewer zone, and the default without either', async () => {
     const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')

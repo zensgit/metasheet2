@@ -1564,6 +1564,8 @@ describe('members dialog — the transfer and leave confirmations keep focus ins
     await press(must(el, 'tasks-list-leave'))
     const yes = must(el, 'tasks-list-leave-confirm-yes')
     expect(document.activeElement).toBe(yes)
+    expect(keydown(yes, 'Enter', false, { repeat: true }).defaultPrevented).toBe(true)
+    expect(keydown(yes, 'Enter').defaultPrevented).toBe(false)
     const prompt = must(el, 'tasks-list-leave-prompt')
     expect(prompt.textContent?.trim()).toBe('确认退出此清单？')
     expect(prompt.getAttribute('role')).toBe('status')
