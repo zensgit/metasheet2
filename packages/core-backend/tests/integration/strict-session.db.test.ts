@@ -42,6 +42,7 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     platform: `ss_platform_${uid()}`, rbacAdmin: `ss_rbac_admin_${uid()}`, wildcard: `ss_wildcard_${uid()}`,
     roleWildcard: `ss_role_wildcard_${uid()}`, legacyWildcard: `ss_legacy_wildcard_${uid()}`, flagOnly: `ss_flag_only_${uid()}`, memberB: `ss_member_b_${uid()}`, twoOrgs: `ss_two_${uid()}`,
     leaver: `ss_leaver_${uid()}`, memberC: `ss_member_c_${uid()}`, halfSuspended: `ss_half_${uid()}`, adminB: `ss_admin_b_${uid()}`,
+    newcomer: `ss_newcomer_${uid()}`,
   }
   const GROUPS = '/api/approval-template-groups'
   /** A data route with no organization check of its own: whatever refuses a session here is the strict gate. */
@@ -117,6 +118,7 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
       memberC: { orgs: [orgC], permissions: ['approvals:read'] },
       halfSuspended: { orgs: [orgA, orgD], permissions: ['approvals:read'] },
       adminB: { orgs: [orgB], role: 'admin', isAdmin: true, rbacRole: 'admin', permissions: [] },
+      newcomer: { orgs: [orgC], permissions: [] },
     }
     for (const [who, id] of Object.entries(people) as Array<[keyof typeof people, string]>) {
       const account = accounts[who]
@@ -432,6 +434,17 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     expect([submitted.status, submitted.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
     expect((await db.query('SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3',
       [sheet.id, sheet.field, 'signed-in-without-org'])).rows).toHaveLength(0)
+  })
+
+  it('the session a strict server signs after a password change names no suspended organization', async () => {
+    await db.query('UPDATE users SET must_change_password = true WHERE id = $1', [people.newcomer])
+    const token = await signIn(people.newcomer)
+    expect(claimOf(token)).toBe(orgC)
+    await whileSuspended(orgC, async () => {
+      const changed = await call(strict, 'POST', '/api/auth/password/change', token, { password: `${password}-Changed9` })
+      expect(changed.status, JSON.stringify(changed.data)).toBe(200)
+      expect(claimOf(changed.data.data.token)).toBeUndefined()
+    })
   })
 
   it('the directory administration routes of a strict server act in the session organization', async () => {
