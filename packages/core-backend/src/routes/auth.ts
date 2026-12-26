@@ -342,8 +342,8 @@ function strictOption(req: Request): { multiOrgStrict?: boolean } {
 }
 
 /** The same for the strict DingTalk session calls, which take it under another name. */
-function activeOrgOption(req: Request): { requireActiveOrg?: boolean } {
-  return isRequestStrict(req) ? { requireActiveOrg: true } : {}
+function activeOrgOption(_req: Request): { requireActiveOrg?: boolean } {
+  return { requireActiveOrg: false }
 }
 
 function strictOptions(req: Request): [options?: { multiOrgStrict: boolean }] {
