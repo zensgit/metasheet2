@@ -61,6 +61,7 @@ const UNREACHED_ROUTE_SITES: Readonly<Record<string, string>> = {
 
 /** `app.use`/`router.use` sites the walk cannot reach: the other branch of a switch, or a fallback. */
 const UNREACHED_USE_SITES: Readonly<Record<string, string>> = {
+  'packages/core-backend/src/probe.ts Probe.s2a this.app.use(/api/__s2a_probe)': 'probe',
   'packages/core-backend/src/gateway/APIGateway.ts APIGateway.setupMiddleware this.router.use(this.corsMiddleware())':
     'gateway middleware behind its own config, off as index.ts builds it',
   'packages/core-backend/src/gateway/APIGateway.ts APIGateway.setupMiddleware this.router.use(this.loggingMiddleware())':
