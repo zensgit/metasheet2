@@ -1,10 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { Kysely, Migrator, PostgresDialect } from 'kysely'
-import { Pool } from 'pg'
-import * as path from 'path'
 import net from 'net'
 import http from 'http'
-import type { Database } from '../../src/db/types'
+import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
 
 type HttpResponse = { status: number; body?: unknown; raw: string }
 type TestServer = {
@@ -14,7 +11,6 @@ type TestServer = {
 }
 
 const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
-const migrationLoaders = import.meta.glob('../../src/db/migrations/*.ts')
 
 function requestJson(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<HttpResponse> {
   return new Promise((resolve, reject) => {
@@ -51,72 +47,6 @@ function requestJson(url: string, options: { method?: string; headers?: Record<s
   })
 }
 
-function createTestDb(connectionString: string): Kysely<Database> {
-  return new Kysely<Database>({
-    dialect: new PostgresDialect({
-      pool: new Pool({ connectionString }),
-    }),
-  })
-}
-
-function createIsolatedSchemaName(): string {
-  return `events_api_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`
-}
-
-function withSearchPath(connectionString: string, schemaName: string): string {
-  const url = new URL(connectionString)
-  const existingOptions = url.searchParams.get('options')
-  const schemaOption = `-c search_path=${schemaName}`
-  url.searchParams.set('options', existingOptions ? `${existingOptions} ${schemaOption}` : schemaOption)
-  return url.toString()
-}
-
-async function createSchema(connectionString: string, schemaName: string): Promise<void> {
-  const adminPool = new Pool({ connectionString })
-  try {
-    await adminPool.query(`CREATE SCHEMA IF NOT EXISTS "${schemaName}"`)
-  } finally {
-    await adminPool.end()
-  }
-}
-
-async function dropSchema(connectionString: string, schemaName: string): Promise<void> {
-  const adminPool = new Pool({ connectionString })
-  try {
-    await adminPool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`)
-  } finally {
-    await adminPool.end()
-  }
-}
-
-async function migrateTestDb(testDb: Kysely<Database>, schemaName: string): Promise<void> {
-  const migrator = new Migrator({
-    db: testDb,
-    migrationTableSchema: schemaName,
-    migrationLockTableSchema: schemaName,
-    provider: {
-      async getMigrations() {
-        const migrations = await Promise.all(
-          Object.entries(migrationLoaders).map(async ([filePath, load]) => {
-            const migration = await load()
-            return [path.basename(filePath, '.ts'), migration] as const
-          })
-        )
-        return Object.fromEntries(
-          migrations
-            .filter(([name]) => !name.startsWith('_'))
-            .sort(([left], [right]) => left.localeCompare(right))
-        )
-      },
-    },
-  })
-
-  const { error } = await migrator.migrateToLatest()
-  if (error) {
-    throw error
-  }
-}
-
 async function waitForReceivedBodies(receivedBodies: string[]): Promise<void> {
   const deadline = Date.now() + 5000
   while (receivedBodies.length === 0 && Date.now() < deadline) {
@@ -129,8 +59,7 @@ const describeWithDb = dbUrl ? describe : describe.skip
 
 describeWithDb('Event bus API integration', () => {
   let server: TestServer | undefined
-  let testDb: Kysely<Database> | undefined
-  let schemaName = ''
+  let scratch: MigratedScratchDatabase | undefined
   let baseUrl = ''
 
   beforeAll(async () => {
@@ -141,14 +70,9 @@ describeWithDb('Event bus API integration', () => {
     })
     if (!canListen) return
 
-    schemaName = createIsolatedSchemaName()
-    await createSchema(dbUrl as string, schemaName)
-
-    const isolatedDbUrl = withSearchPath(dbUrl as string, schemaName)
-    process.env.DATABASE_URL = isolatedDbUrl
+    scratch = await createMigratedScratchDatabase(dbUrl as string, 'events_api')
+    process.env.DATABASE_URL = scratch.url
     process.env.SKIP_PLUGINS = 'true'
-    testDb = createTestDb(isolatedDbUrl)
-    await migrateTestDb(testDb, schemaName)
 
     const { MetaSheetServer } = await import('../../src/index')
     server = new MetaSheetServer({
@@ -160,19 +84,14 @@ describeWithDb('Event bus API integration', () => {
     if (address?.port) {
       baseUrl = `http://127.0.0.1:${address.port}`
     }
-  })
+  }, 300_000)
 
   afterAll(async () => {
     if (server && (server as any).stop) {
       await server.stop()
     }
-    if (testDb) {
-      await testDb.destroy()
-    }
-    if (schemaName) {
-      await dropSchema(dbUrl as string, schemaName)
-    }
-  })
+    await scratch?.drop()
+  }, 60_000)
 
   it('rejects non-admin users from querying event bus routes', async () => {
     if (!baseUrl) return

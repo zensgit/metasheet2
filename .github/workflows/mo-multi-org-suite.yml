@@ -3,8 +3,8 @@ name: MO multi-organization suite
 # MO-H0: the whole integration suite on throwaway databases with a second organization and isolation enforced,
 # reporting the inserts that brought no organization and who issued them. Each file gets the flags and the database
 # its CI lane gives it (packages/core-backend/tests/multi-org/lanes.ts). It counts, it does not gate: a failing test
-# file does not fail the job; a lane that leaves no report does, and so does a file that was given to a lane and did
-# not run. MO-S3 needs the count at zero.
+# case does not fail the job; a lane that leaves no report does, and so does a file that was given to a lane and ran
+# no case (excluded, skipped whole, or stopped by its setup). MO-S3 needs the count at zero.
 on:
   workflow_dispatch:
   pull_request:

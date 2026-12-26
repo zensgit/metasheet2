@@ -166,6 +166,16 @@ export const LANES: readonly Lane[] = [
   { name: 'default', database: 'mo_multiorg_ci', config: INTEGRATION_CONFIG, env: realDatabase, counted: true, migrate: true },
 ]
 
+/**
+ * What a lane's suites inherit from the run: not the migration exclusions. CI sets them on its migrate steps only, and a
+ * suite that migrates a database of its own with them inherited gets a schema no deployment has.
+ */
+export function suiteEnvironment(inherited: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> {
+  const environment = { ...inherited }
+  delete environment.MIGRATION_EXCLUDE
+  return environment
+}
+
 /** The files of each lane, and those this run does not execute. Every file is in exactly one of them. */
 export function partition(files: readonly string[]): { lanes: Map<string, string[]>; notRun: Array<{ file: string; why: string }> } {
   const lanes = new Map<string, string[]>(LANES.map(lane => [lane.name, []]))
