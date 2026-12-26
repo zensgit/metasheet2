@@ -897,6 +897,22 @@ suite('MO-H0 hard-rule scan', () => {
       expect(snapshot).toMatchObject({ violations: 0, listed: 1 })
     })
 
+    it('reads the accounts, people and organization a sync run records about its deprovisioning', async () => {
+      const run = (org: string) => planted(checkOf('json:directory_sync_runs.stats'), async () => {
+        const entry = async () => ({ directoryAccountId: await object('directory_accounts', org), localUserId: await seeder.person([org]) })
+        // As a completed sync stores it: counters, the diagnostics' provider ids, and the two lists of platform ids.
+        await seeder.row('directory_sync_runs', A, { stats: JSON.stringify({
+          accountsSynced: 2,
+          sampledRootDepartmentUsers: [{ userId: 'h0-provider-user', name: 'h0' }],
+          deprovisionAffected: [{ ...(await entry()), policy: 'mark_inactive', globallyClear: true }],
+          deprovisionManualReviewPending: [{ ...(await entry()), orgId: org }],
+        }) })
+      })
+      // Two accounts and the organization cross; the two people are what the run did then, so they are listed.
+      expect(await run(B)).toEqual({ ...NOTHING, violations: 3, listed: 2 })
+      expect(await run(A)).toEqual(NOTHING)
+    })
+
     it('reads the assignees of a role node as roles, not as people', async () => {
       const found = await planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
         await seeder.row('approval_published_definitions', A, {
