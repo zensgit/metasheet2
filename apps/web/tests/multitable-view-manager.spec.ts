@@ -1,6 +1,7 @@
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MetaViewManager from '../src/multitable/components/MetaViewManager.vue'
+import type { FilterRule } from '../src/multitable/composables/useMultitableGrid'
 import type { MetaField, MetaFieldPermission, MetaView } from '../src/multitable/types'
 
 describe('MetaViewManager', () => {
@@ -1313,6 +1314,126 @@ describe('MetaViewManager', () => {
     expect(closeSpy).not.toHaveBeenCalled()
 
     app.unmount()
+  })
+
+  describe('select set filters', () => {
+    const status: MetaField = {
+      id: 'status', name: 'Status', type: 'select',
+      options: [{ value: 'open' }, { value: 'closed' }, { value: 'one,two' }],
+    }
+    const tags: MetaField = {
+      id: 'tags', name: 'Tags', type: 'multiSelect', property: { options: ['open', 'closed', 'one,two'] },
+    }
+    async function configure(
+      field: MetaField,
+      conditions: FilterRule[] = [],
+      fieldPermissions?: Record<string, MetaFieldPermission>,
+    ) {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const update = vi.fn()
+      const app = createApp(MetaViewManager, {
+        visible: true, sheetId: 'sheet', activeViewId: 'grid', fields: [field], fieldPermissions,
+        views: [{ id: 'grid', sheetId: 'sheet', type: 'grid', name: 'Grid', filterInfo: { conjunction: 'and', conditions } }],
+        onUpdateView: update,
+      })
+      app.mount(container)
+      await nextTick()
+      container.querySelector<HTMLButtonElement>('[title="Configure"]')!.click()
+      await nextTick()
+      const multi = () => container.querySelector<HTMLSelectElement>('select[data-filter-multi-value]')!
+      const operator = () => container.querySelectorAll<HTMLSelectElement>('.meta-view-mgr__rule-row--filter select')[1]
+      const save = (): FilterRule[] => {
+        container.querySelector<HTMLButtonElement>('.meta-view-mgr__config-actions .meta-view-mgr__btn-add')!.click()
+        expect(update).toHaveBeenCalledOnce()
+        app.unmount()
+        return update.mock.calls[0][1].filterInfo.conditions
+      }
+      return { container, multi, operator, save }
+    }
+
+    it('creates, reloads and edits array filters', async () => {
+      const field = status
+      const first = await configure(field)
+      first.container.querySelector<HTMLButtonElement>('[data-filter-add]')!.click()
+      await nextTick()
+      first.operator().value = 'isAnyOf'
+      first.operator().dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(first.multi()?.multiple).toBe(true)
+      first.multi().options[0].selected = true
+      first.multi().dispatchEvent(new Event('change'))
+      await nextTick()
+      const stored = first.save()
+      expect(stored).toEqual([{ fieldId: field.id, operator: 'isAnyOf', value: ['open'] }])
+
+      const reopened = await configure(field, stored)
+      expect(reopened.operator().value).toBe('isAnyOf')
+      expect(Array.from(reopened.multi().selectedOptions, (o) => o.value)).toEqual(['open'])
+      reopened.operator().value = 'isNoneOf'
+      reopened.operator().dispatchEvent(new Event('change'))
+      await nextTick()
+      reopened.multi().options[1].selected = true
+      reopened.multi().dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(reopened.save()).toEqual([{ fieldId: field.id, operator: 'isNoneOf', value: ['open', 'closed'] }])
+    })
+
+    it('preselects legacy strings, preferring a whole option over a list', async () => {
+      const field = status
+      const rule = { fieldId: field.id, operator: 'isAnyOf' }
+      const original = ['open', ' OPEN, closed ', '', 'one,two'].map((value) => ({ ...rule, value }))
+      const expected = [['open'], ['open', 'closed'], [], ['one,two']]
+      const { container, save } = await configure(field, original)
+      const controls = container.querySelectorAll<HTMLSelectElement>('[data-filter-multi-value]')
+      expect(Array.from(controls, (el) => Array.from(el.selectedOptions, (o) => o.value))).toEqual(expected)
+      expect(save()).toEqual(expected.map((value) => ({ ...rule, value })))
+      expect(original[0].value).toBe('open')
+    })
+
+    it.each(['retired', 'open,retired'])('warns and preserves unmatched legacy text (%s) until reselected', async (value) => {
+      const rule = { fieldId: status.id, operator: 'isNoneOf', value }
+      const first = await configure(status, [rule])
+      expect(first.container.querySelector('[role="alert"]')?.textContent).toContain('unavailable')
+      expect(first.container.textContent).not.toContain('retired')
+      expect(Array.from(first.multi().selectedOptions, (o) => o.value)).toEqual(value === 'retired' ? [] : ['open'])
+      expect(first.save()).toEqual([rule])
+
+      const reopened = await configure(status, [rule])
+      reopened.multi().value = 'closed'
+      reopened.multi().dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(reopened.container.querySelector('[role="alert"]')).toBeNull()
+      expect(reopened.save()).toEqual([{ ...rule, value: ['closed'] }])
+    })
+
+    it('returns to a scalar input when leaving a set operator', async () => {
+      const rule = { fieldId: status.id, operator: 'isAnyOf', value: ['closed'] }
+      const { container, operator, save } = await configure(status, [rule])
+      operator().value = 'is'
+      operator().dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(container.querySelector<HTMLInputElement>('.meta-view-mgr__rule-row--filter input')?.value).toBe('closed')
+      expect(save()).toEqual([{ fieldId: status.id, operator: 'is', value: 'closed' }])
+    })
+
+    it('offers no set operators for a multi-select column, which the server cannot evaluate', async () => {
+      const { operator } = await configure(tags, [{ fieldId: tags.id, operator: 'contains', value: 'open' }])
+      expect(Array.from(operator().options, (o) => o.value)).toEqual(['contains', 'doesNotContain', 'isEmpty', 'isNotEmpty'])
+    })
+
+    it('leaves permission-hidden set conditions and scalar operators untouched', async () => {
+      const hidden = [{ fieldId: status.id, operator: 'isAnyOf', value: 'open' }]
+      const locked = await configure(status, hidden, { status: { visible: false, readOnly: false } })
+      expect(locked.container.querySelector('[data-test="filter-value-hidden"]')).toBeTruthy()
+      expect(locked.container.querySelector('[role="alert"], [data-filter-multi-value]')).toBeNull()
+      expect(locked.save()).toEqual(hidden)
+
+      const scalar = [{ fieldId: tags.id, operator: 'contains', value: 'open' }]
+      const original = await configure(tags, scalar)
+      expect(original.container.querySelector<HTMLInputElement>('.meta-view-mgr__rule-row--filter input')?.value).toBe('open')
+      expect(original.save()).toEqual(scalar)
+    })
   })
 
   describe('date filter controls', () => {
