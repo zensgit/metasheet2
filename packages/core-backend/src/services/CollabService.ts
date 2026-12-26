@@ -2,6 +2,7 @@ import type { Socket } from 'socket.io';
 import { Server as SocketServer } from 'socket.io'
 import type { Server as HttpServer } from 'http'
 import type { ILogger } from '../di/identifiers'
+import { observeSocketTask, reportBackgroundFailure } from '../core/background-failure'
 import type { EventBus } from '../integration/events/event-bus'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
 import { baselineRealtimeProtection, type ProtectionEvent, type RealtimeProtection } from '../realtime-authz/protection'
@@ -203,7 +204,7 @@ export class CollabService {
     const pluginHandlers = [...this.heldPluginHandlers]
     this.heldPluginHandlers.clear()
     for (const socket of unjoined) {
-      if (socket.connected) void this.joinAuthenticatedUserRoom(socket)
+      if (socket.connected) observeSocketTask(this.joinAuthenticatedUserRoom(socket))
     }
     for (const [socket, handlers] of pluginHandlers) {
       if (!socket.connected) continue
@@ -237,10 +238,10 @@ export class CollabService {
     this.roomScopes.set(userRoom, { kind: 'user', userId: binding.userId })
     this.roomScopes.set(binding.userId, { kind: 'user', userId: binding.userId })
     try {
-      socket.join(userRoom)
-      socket.join(binding.userId)
+      observeSocketTask(socket.join(userRoom))
+      observeSocketTask(socket.join(binding.userId))
     } catch (error) {
-      this.logger.warn('WebSocket authenticated user room join failed', error instanceof Error ? error : undefined)
+      reportBackgroundFailure('WebSocket authenticated user room join', error)
     }
   }
 
@@ -289,7 +290,7 @@ export class CollabService {
   /** Takes a connection out of a room whose resource it may no longer read, and tells it so. */
   private dropSubscription(socket: Socket, room: string, scope: RoomScope): void {
     if (!socket.rooms.has(room)) return
-    socket.leave(room)
+    observeSocketTask(socket.leave(room))
     if (scope.kind === 'sheet') {
       const userId = this.getTrustedUserId(socket)
       if (userId) this.removeSheetPresence(scope.sheetId, userId, socket.id)
@@ -423,7 +424,7 @@ export class CollabService {
         return data.trustedUserId
       } catch (error) {
         data.trustedUserId = null
-        this.logger.warn('WebSocket token verification failed', error instanceof Error ? error : undefined)
+        reportBackgroundFailure('WebSocket token verification', error)
         return null
       } finally {
         data.authPromise = undefined
@@ -437,13 +438,13 @@ export class CollabService {
     const userId = await this.resolveTrustedUserId(socket)
     if (!userId || !socket.connected) return
     try {
-      socket.join(buildAuthenticatedUserRoom(userId))
+      observeSocketTask(socket.join(buildAuthenticatedUserRoom(userId)))
       // Legacy plugin APIs address users by raw user id; keep that room, but only
       // after token verification. Never join it from the spoofable query userId.
-      socket.join(userId)
+      observeSocketTask(socket.join(userId))
       this.logger.debug(`WebSocket client ${socket.id} joined authenticated user room for ${userId}`)
     } catch (error) {
-      this.logger.warn('WebSocket authenticated user room join failed', error instanceof Error ? error : undefined)
+      reportBackgroundFailure('WebSocket authenticated user room join', error)
     }
   }
 
@@ -571,7 +572,7 @@ export class CollabService {
     const { userId, held } = await this.resolveIdentity(socket)
     if (!socket.connected) return
     if (!userId) {
-      if (held && this.holdJoin(socket, `sheet:${sheetId}`, () => void this.handleJoinSheet(socket, payload))) return
+      if (held && this.holdJoin(socket, `sheet:${sheetId}`, () => observeSocketTask(this.handleJoinSheet(socket, payload)))) return
       this.denySheetJoin(socket, sheetId, held ? 'unavailable' : this.isProtected() ? this.protectedDenyReason(socket) : 'unauthorized')
       return
     }
@@ -580,7 +581,7 @@ export class CollabService {
     try {
       allowed = await this.sheetRoomAuthChecker({ sheetId, userId, socketId: socket.id })
     } catch (error) {
-      this.logger.warn('WebSocket sheet room auth check failed', error instanceof Error ? error : undefined)
+      reportBackgroundFailure('WebSocket sheet room auth check', error)
     }
     if (!socket.connected) return
     if (!allowed) {
@@ -590,7 +591,7 @@ export class CollabService {
 
     const room = this.buildSheetRoom(sheetId)
     if (this.isProtected()) this.roomScopes.set(room, { kind: 'sheet', sheetId })
-    socket.join(room)
+    observeSocketTask(socket.join(room))
     this.trackSocketSheetMembership(socket.id, sheetId)
     this.addSheetPresence(sheetId, userId, socket.id)
     this.logger.info(`Client ${socket.id} joined ${room}`)
@@ -622,7 +623,7 @@ export class CollabService {
         allowed = await this.sheetRoomAuthChecker({ sheetId: spreadsheetId, userId, socketId: socket.id })
       }
     } catch (error) {
-      this.logger.warn('WebSocket comment room auth check failed', error instanceof Error ? error : undefined)
+      reportBackgroundFailure('WebSocket comment room auth check', error)
     }
     if (!socket.connected) return false
     if (!allowed) {
@@ -642,13 +643,13 @@ export class CollabService {
     if (!scope) return
     const whenHeld = {
       key: `comment-record:${scope.spreadsheetId}:${scope.rowId}`,
-      replay: () => void this.handleJoinCommentRecord(socket, payload),
+      replay: () => observeSocketTask(this.handleJoinCommentRecord(socket, payload)),
     }
     if (!(await this.authorizeCommentRoomAccess(socket, scope.spreadsheetId, scope.rowId, whenHeld))) return
     if (!socket.connected) return
     const room = buildCommentRecordRoom(scope)
     if (this.isProtected()) this.roomScopes.set(room, { kind: 'comment', spreadsheetId: scope.spreadsheetId, rowId: scope.rowId })
-    socket.join(room)
+    observeSocketTask(socket.join(room))
     this.logger.info(`Client ${socket.id} joined ${room}`)
     socket.emit('joined-comment-record', scope)
   }
@@ -656,11 +657,11 @@ export class CollabService {
   private async handleJoinCommentSheet(socket: Socket, payload: unknown): Promise<void> {
     const spreadsheetId = this.parseSheetScope(payload)
     if (!spreadsheetId) return
-    const whenHeld = { key: `comment-sheet:${spreadsheetId}`, replay: () => void this.handleJoinCommentSheet(socket, payload) }
+    const whenHeld = { key: `comment-sheet:${spreadsheetId}`, replay: () => observeSocketTask(this.handleJoinCommentSheet(socket, payload)) }
     if (!(await this.authorizeCommentRoomAccess(socket, spreadsheetId, undefined, whenHeld))) return
     if (!socket.connected) return
     const room = buildCommentSheetRoom({ spreadsheetId })
-    socket.join(room)
+    observeSocketTask(socket.join(room))
     this.logger.info(`Client ${socket.id} joined ${room}`)
   }
 
@@ -671,13 +672,13 @@ export class CollabService {
     const { userId, held } = await this.resolveIdentity(socket)
     if (!socket.connected) return
     if (!userId) {
-      if (held && this.holdJoin(socket, 'comment-inbox', () => void this.handleJoinCommentInbox(socket))) return
+      if (held && this.holdJoin(socket, 'comment-inbox', () => observeSocketTask(this.handleJoinCommentInbox(socket)))) return
       this.denyCommentJoin(socket, 'comment-inbox', held ? 'unavailable' : this.isProtected() ? this.protectedDenyReason(socket) : 'unauthorized')
       return
     }
     const room = buildCommentInboxRoom({ userId })
     if (this.isProtected()) this.roomScopes.set(room, { kind: 'user', userId })
-    socket.join(room)
+    observeSocketTask(socket.join(room))
     this.trackCommentInboxMembership(socket.id, userId)
     this.logger.info(`Client ${socket.id} joined ${room}`)
     socket.emit('joined-comment-inbox')
@@ -719,9 +720,9 @@ export class CollabService {
         // Protected: registered first, served only after its session has been read as current.
         this.unjoinedSockets.add(socket)
         this.adoptSocket(socket)
-        void this.connections.admit(socket)
+        observeSocketTask(this.connections.admit(socket))
       } else {
-        void this.joinAuthenticatedUserRoom(socket)
+        observeSocketTask(this.joinAuthenticatedUserRoom(socket))
       }
 
       socket.on('disconnect', () => {
@@ -744,7 +745,7 @@ export class CollabService {
       })
 
       socket.on('join-sheet', (payload: unknown) => {
-        void this.handleJoinSheet(socket, payload)
+        observeSocketTask(this.handleJoinSheet(socket, payload))
       })
 
       socket.on('leave-sheet', (payload: unknown) => {
@@ -754,7 +755,7 @@ export class CollabService {
         const room = this.buildSheetRoom(sheetId)
         const userId = this.getTrustedUserId(socket)
         if (userId) this.broadcastCursor(socket, sheetId, userId, null, null)
-        socket.leave(room)
+        observeSocketTask(socket.leave(room))
         if (userId) this.removeSheetPresence(sheetId, userId, socket.id)
         this.untrackSocketSheetMembership(socket.id, sheetId)
         this.logger.info(`Client ${socket.id} left ${room}`)
@@ -773,7 +774,7 @@ export class CollabService {
             if (!currentUserId || !socket.connected) return
             if (!this.sheetMembershipBySocket.get(socket.id)?.has(data.sheetId)) return
             this.broadcastCursor(socket, data.sheetId, currentUserId, data.recordId, data.fieldId)
-          })
+          }).catch(error => reportBackgroundFailure('WebSocket handler', error))
           return
         }
         const userId = this.getTrustedUserId(socket)
@@ -782,7 +783,7 @@ export class CollabService {
       })
 
       socket.on('join-comment-record', (payload: unknown) => {
-        void this.handleJoinCommentRecord(socket, payload)
+        observeSocketTask(this.handleJoinCommentRecord(socket, payload))
       })
 
       socket.on('leave-comment-record', (payload: unknown) => {
@@ -790,12 +791,12 @@ export class CollabService {
         if (!scope) return
         this.dropHeldJoin(socket, `comment-record:${scope.spreadsheetId}:${scope.rowId}`)
         const room = buildCommentRecordRoom(scope)
-        socket.leave(room)
+        observeSocketTask(socket.leave(room))
         this.logger.info(`Client ${socket.id} left ${room}`)
       })
 
       socket.on('join-comment-sheet', (payload: unknown) => {
-        void this.handleJoinCommentSheet(socket, payload)
+        observeSocketTask(this.handleJoinCommentSheet(socket, payload))
       })
 
       socket.on('leave-comment-sheet', (payload: unknown) => {
@@ -803,12 +804,12 @@ export class CollabService {
         if (!spreadsheetId) return
         this.dropHeldJoin(socket, `comment-sheet:${spreadsheetId}`)
         const room = buildCommentSheetRoom({ spreadsheetId })
-        socket.leave(room)
+        observeSocketTask(socket.leave(room))
         this.logger.info(`Client ${socket.id} left ${room}`)
       })
 
       socket.on('join-comment-inbox', () => {
-        void this.handleJoinCommentInbox(socket)
+        observeSocketTask(this.handleJoinCommentInbox(socket))
       })
 
       socket.on('leave-comment-inbox', () => {
@@ -816,7 +817,7 @@ export class CollabService {
         const userId = this.untrackCommentInboxMembership(socket.id) ?? this.getTrustedUserId(socket)
         if (!userId) return
         const room = buildCommentInboxRoom({ userId })
-        socket.leave(room)
+        observeSocketTask(socket.leave(room))
         this.logger.info(`Client ${socket.id} left ${room}`)
       })
 
@@ -897,7 +898,7 @@ export class CollabService {
     if (this.isProtected() && this.connections) {
       // Protected: only connections whose session is current right now are put into the room.
       await this.connections.deliver(this.localRoomSockets(target), (socket) => {
-        (socket as Socket).join(room)
+        observeSocketTask((socket as Socket).join(room))
       })
       this.logger.debug(`Joined ${target} to room ${room}`)
       return
@@ -925,9 +926,9 @@ export class CollabService {
     this.rawPluginSockets.add(socket)
     socket.once('disconnect', () => this.rawPluginSockets.delete(socket))
     try {
-      handler(socket)
+      observeSocketTask(handler(socket))
     } catch (error) {
-      this.logger.warn('Plugin connection handler failed', error instanceof Error ? error : undefined)
+      reportBackgroundFailure('Plugin connection handler', error)
     }
   }
 
@@ -937,7 +938,7 @@ export class CollabService {
       if (!this.isProtected() || !this.connections) {
         this.rawPluginSockets.add(socket)
         socket.once('disconnect', () => this.rawPluginSockets.delete(socket))
-        handler(socket)
+        observeSocketTask(handler(socket))
         return
       }
       // Protected: the handler never sees a connection that has not been admitted, and what it
@@ -957,9 +958,9 @@ export class CollabService {
           this.heldPluginHandlers.set(socket, [...(this.heldPluginHandlers.get(socket) ?? []), handler])
           return
         }
-        handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket)
+        return handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket)
       }).catch((error) => {
-        this.logger.warn('Plugin connection handler failed', error instanceof Error ? error : undefined)
+        reportBackgroundFailure('Plugin connection handler', error)
       })
     })
   }
@@ -983,8 +984,8 @@ export class CollabService {
         socket.on(event, (...args: unknown[]) => {
           void this.resolveTrustedUserId(socket).then((currentUserId) => {
             if (!currentUserId || currentUserId !== userId || !socket.connected) return
-            listener(...args)
-          })
+            return listener(...args)
+          }).catch(error => reportBackgroundFailure('WebSocket handler', error))
         })
         return constrained
       },
@@ -994,11 +995,11 @@ export class CollabService {
       },
       join: (room) => {
         deliverToSelf((target) => {
-          (target as Socket).join(room)
+          observeSocketTask((target as Socket).join(room))
         })
       },
       leave: (room) => {
-        socket.leave(room)
+        observeSocketTask(socket.leave(room))
       },
       to: (room) => ({
         emit: (event, payload) => {

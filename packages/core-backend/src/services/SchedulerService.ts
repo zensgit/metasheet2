@@ -12,6 +12,7 @@ import type {
   ScheduleEventType
 } from '../types/plugin'
 import { Logger } from '../core/logger'
+import { reportBackgroundFailure } from '../core/background-failure'
 // Roadmap §7.8 "Add timezone support": zoned wall-clock matching reuses the SAME primitives
 // the multitable automation cron trigger already ships (T2-5) rather than a second hand-rolled
 // implementation — see that module's docstring, which explicitly invites this reuse.
@@ -379,7 +380,7 @@ class JobScheduler extends EventEmitter {
 
       this.logger.debug(`Cron job ${jobName} scheduled for ${nextRun.toISOString()}`)
     } catch (error) {
-      this.logger.error(`Failed to schedule cron job ${job.name}`, error as Error)
+      reportBackgroundFailure('Cron scheduling', error)
       this.emit('job:error', job, error)
     }
   }
@@ -403,10 +404,10 @@ class JobScheduler extends EventEmitter {
       return
     }
 
-    const timeout = setTimeout(async () => {
-      await this.executeJob(job)
-      // 执行完成后重新调度下一次
-      this.scheduleCronJob(job)
+    const timeout = setTimeout(() => {
+      void this.executeJob(job)
+        .finally(() => this.scheduleCronJob(job))
+        .catch(error => reportBackgroundFailure('Cron timer', error))
     }, Math.max(remainingMs, 0))
 
     this.cronJobs.set(jobName, { expression, timeout })
@@ -416,9 +417,10 @@ class JobScheduler extends EventEmitter {
     if (!job.delay || job.isPaused) return
     const jobName = job.name || job.id || ''
 
-    const timeout = setTimeout(async () => {
-      await this.executeJob(job)
-      this.removeJob(jobName) // 延迟任务只执行一次
+    const timeout = setTimeout(() => {
+      void this.executeJob(job)
+        .finally(() => this.removeJob(jobName))
+        .catch(error => reportBackgroundFailure('Delayed timer', error))
     }, job.delay)
 
     this.timers.set(jobName, timeout)
@@ -436,10 +438,9 @@ class JobScheduler extends EventEmitter {
     job.lastRun = new Date()
     job.runCount++
 
-    this.emit('job:running', job)
-    this.logger.debug(`Executing job: ${jobName}`)
-
     try {
+      this.emit('job:running', job)
+      this.logger.debug(`Executing job: ${jobName}`)
       const result = await job.handler(job.options?.context)
 
       job.isRunning = false
@@ -449,7 +450,7 @@ class JobScheduler extends EventEmitter {
     } catch (error) {
       job.isRunning = false
       this.emit('job:failed', job, error)
-      this.logger.error(`Job failed: ${jobName}`, error as Error)
+      reportBackgroundFailure('Scheduled job', error)
     }
   }
 

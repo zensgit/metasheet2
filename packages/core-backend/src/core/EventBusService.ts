@@ -5,6 +5,7 @@
 
 import { EventEmitter } from 'eventemitter3'
 import { db } from '../db/db'
+import { reportBackgroundFailure } from './background-failure'
 import { sql } from 'kysely'
 import { Logger } from './logger'
 import * as Ajv from 'ajv'
@@ -446,7 +447,7 @@ export class EventBusService extends EventEmitter {
       .execute()
 
     // Start replay in background
-    this.startReplay(replayId, criteria)
+    void this.startReplay(replayId, criteria).catch(error => reportBackgroundFailure('Event replay', error))
 
     return replayId
   }
@@ -1129,7 +1130,7 @@ export class EventBusService extends EventEmitter {
         await this.processEvent(event, true)
       }
     } catch (error) {
-      this.logger.error('Replay failed', error instanceof Error ? error : undefined)
+      reportBackgroundFailure('Event replay', error)
     }
 
     await db

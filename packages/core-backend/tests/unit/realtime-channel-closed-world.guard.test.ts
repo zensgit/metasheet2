@@ -310,6 +310,7 @@ const EXPECTED: Record<string, Entry> = {
       'eventBus.on(<event>)',
       'process.on(\'SIGINT\')',
       'process.on(\'SIGTERM\')',
+      'this.httpServer.on(\'error\')',
       'this.httpServer.once(\'error\')',
       // MO-A2b: the fenced start binds the HTTP server on its own (listenHttp); a server event, not a connection.
       'this.httpServer.once(\'error\')',
