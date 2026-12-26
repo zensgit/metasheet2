@@ -1275,6 +1275,38 @@ async function testExternalSystemTestRequiresSavedSystem() {
   assert.equal(findCalls(calls, 'upsertExternalSystem').length, 0, 'request body drafts are not persisted by test route')
 }
 
+async function testExternalSystemTestOfASqlConnectionIsForItsOwner() {
+  const OWNER_KEYS = { 'data-source:sql-readonly': 'dataSourceOwnerId', http: 'connectionOwnerId' }
+  const test = async (user, kind, ownerId) => {
+    const row = { kind, config: ownerId ? { [OWNER_KEYS[kind]]: ownerId } : {} }
+    const { calls, services } = createMockServices({
+      externalSystemRegistry: {
+        async getExternalSystemAdapterConfig(input) { return { id: input.id, ...row } },
+        async getExternalSystemForAdapter(input) {
+          calls.push(['getExternalSystemForAdapter', input])
+          return { id: input.id, tenantId: input.tenantId, workspaceId: null, projectId: null, name: 'ERP', role: 'source', status: 'active', ...row }
+        },
+      },
+    })
+    const res = await invoke(mountRoutes(services).routes, 'POST', '/api/integration/external-systems/:id/test', { user, params: { id: 'sys_sql' } })
+    return { res, calls: calls.map(([name]) => name) }
+  }
+  const SQL = 'data-source:sql-readonly'
+  for (const user of [WRITE_USER, ADMIN_USER]) {
+    const { res, calls } = await test(user, SQL, 'user_other')
+    assertErrorResponse(res, [403])
+    assert.equal(res.body.error.code, 'CONNECTION_TEST_OWNER_ONLY')
+    for (const name of ['getExternalSystemForAdapter', 'createAdapter', 'upsertExternalSystem']) {
+      assert.ok(!calls.includes(name), `${name} must not run for ${user.id}`)
+    }
+  }
+  for (const [kind, ownerId] of [[SQL, WRITE_USER.id], [SQL, undefined], ['http', 'user_other']]) {
+    const { res, calls } = await test(WRITE_USER, kind, ownerId)
+    assertOkResponse(res, 200)
+    assert.ok(calls.includes('upsertExternalSystem'), `${kind} owned by ${ownerId}: the result is stored`)
+  }
+}
+
 async function testExternalSystemTestRedactsAdapterResultSecrets() {
   const { calls, services } = createMockServices({
     adapterRegistry: {
@@ -8498,17 +8530,23 @@ async function testReadSourceConfigRoutes() {
   assert.equal(missing.statusCode, 404)
   assert.equal(missing.body.error.code, 'READ_SOURCE_CONFIG_NOT_FOUND')
 
-  // status lifecycle fail-closed: retire a draft → 409; approve → 200; approve again → 409
-  const earlyRetire = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/retire', {
-    user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' },
+  // status lifecycle fail-closed: discard a draft → 200; approve → 200; approve again → 409
+  const discarded = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/retire', {
+    user: WRITE_USER, params: { id: second.body.data.id }, query: { workspaceId: 'workspace_1' }, body: { from: 'draft' },
   })
-  assert.equal(earlyRetire.statusCode, 409)
-  assert.equal(earlyRetire.body.error.code, 'READ_SOURCE_CONFIG_STATUS_CONFLICT')
+  assertOkResponse(discarded, 200)
+  assert.equal(discarded.body.data.status, 'retired')
   const approved = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/approve', {
     user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' },
   })
   assertOkResponse(approved, 200)
   assert.equal(approved.body.data.status, 'approved')
+  // whoever still sees the draft cannot retire what has been approved since
+  const staleDiscard = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/retire', {
+    user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' }, body: { from: 'draft' },
+  })
+  assert.equal(staleDiscard.statusCode, 409)
+  assert.equal(staleDiscard.body.error.code, 'READ_SOURCE_CONFIG_STATUS_CONFLICT')
   const reApprove = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/approve', {
     user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' },
   })
@@ -10756,6 +10794,7 @@ async function main() {
   await testSqlBindingUpsertRequiresVerifiedTenantClaimWhenFlagOn()
   await testSqlBindingUpsertDerivesTenantFromPrincipalOnly()
   await testExternalSystemTestRequiresSavedSystem()
+  await testExternalSystemTestOfASqlConnectionIsForItsOwner()
   await testExternalSystemTestRedactsAdapterResultSecrets()
   await testDiscoveryRoutes()
   await testDiscoveryObjectsRouteDoesNotDefaultTruncateAdapterObjects()

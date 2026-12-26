@@ -119,10 +119,10 @@
               >{{ stepErrorText(step) }}</div>
               <!-- F1: a recognised values-free reason code renders as a sentence, and is dropped from the JSON below. -->
               <div
-                v-if="stepOutputView(step).reason"
+                v-if="stepOutputView(step, idx).reason"
                 class="meta-log-viewer__step-reason"
                 data-field="step-reason"
-              >{{ stepOutputView(step).reason }}</div>
+              >{{ stepOutputView(step, idx).reason }}</div>
               <!-- R-69 1b-iii: one values-free line per project unit (configured project number, outcome, reason, counts). -->
               <ul v-if="rijStepView(step)?.units.length" class="meta-log-viewer__step-units" data-field="step-units">
                 <li
@@ -139,9 +139,9 @@
                 data-action="open-person-deliveries"
                 @click.stop="$emit('open-person-deliveries', ruleId)"
               >{{ automationLabel('log.openPersonDeliveries', isZh) }}</MtButton>
-              <ol v-if="conditionBranchView(step)?.steps.length" class="meta-log-viewer__branch-steps">
+              <ol v-if="conditionBranchView(step, idx)?.steps.length" class="meta-log-viewer__branch-steps">
                 <li
-                  v-for="(branchStep, branchIdx) in conditionBranchView(step)?.steps ?? []"
+                  v-for="(branchStep, branchIdx) in conditionBranchView(step, idx)?.steps ?? []"
                   :key="branchIdx"
                   class="meta-log-viewer__branch-step"
                   data-field="condition-branch-step"
@@ -156,10 +156,10 @@
                 </li>
               </ol>
               <div
-                v-if="stepOutputView(step).output"
+                v-if="stepOutputView(step, idx).output"
                 class="meta-log-viewer__step-output"
                 data-field="step-output"
-              >{{ summarizeStepOutput(stepOutputView(step).output) }}</div>
+              >{{ summarizeStepOutput(stepOutputView(step, idx).output) }}</div>
             </div>
           </div>
         </div>
@@ -172,7 +172,7 @@
 import { copyText } from '../../utils/clipboard'
 import { ref, computed, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
-import type { AutomationExecution, AutomationStats, AutomationStepResult } from '../types'
+import type { AutomationExecution, AutomationRule, AutomationStats, AutomationStepResult } from '../types'
 import { formatBusinessTimestamp } from '../utils/business-timezone'
 import type { MultitableApiClient } from '../api/client'
 import {
@@ -190,6 +190,7 @@ import { callConnectionStepText, isConnectionStepType } from '../callConnectionS
 import {
   conditionBranchStepErrorText,
   conditionBranchStepView,
+  type ConditionBranchName,
   type ConditionBranchStepView,
 } from '../conditionBranchStepView'
 import {
@@ -214,6 +215,8 @@ const props = defineProps<{
   ruleId: string
   visible: boolean
   client?: MultitableApiClient
+  /** The rule as it is now, so two branches with the same name can be told apart. */
+  rule?: Pick<AutomationRule, 'actions'> | null
 }>()
 
 defineEmits<{
@@ -245,16 +248,34 @@ function logStatusLabel(status: string): string {
   return status === 'skipped' ? automationLabel('log.statusSkipped', isZh.value) : automationStatusLabel(status, isZh.value)
 }
 
-function conditionBranchView(step: AutomationStepResult): ConditionBranchStepView | null {
-  return step.actionType === 'condition_branch' ? conditionBranchStepView(step.output, isZh.value) : null
+function branchNamesAt(stepIndex: number): ConditionBranchName[] | undefined {
+  const action = props.rule?.actions?.[stepIndex]
+  if (!action || action.type !== 'condition_branch' || !action.config || typeof action.config !== 'object') return undefined
+  const config = action.config as { branches?: unknown; defaultBranch?: unknown }
+  const names: ConditionBranchName[] = []
+  const push = (branch: unknown) => {
+    if (!branch || typeof branch !== 'object') return
+    const row = branch as { key?: unknown; label?: unknown }
+    if (typeof row.key !== 'string' || row.key.trim() === '') return
+    names.push({ key: row.key, label: typeof row.label === 'string' ? row.label : '' })
+  }
+  if (Array.isArray(config.branches)) config.branches.forEach(push)
+  push(config.defaultBranch)
+  return names.length > 0 ? names : undefined
 }
 
-function stepOutputView(step: AutomationStepResult): AutomationStepOutputView {
+/** Null for a branch that never ran: it stores no output, and there is nothing to say about it. */
+function conditionBranchView(step: AutomationStepResult, stepIndex: number): ConditionBranchStepView | null {
+  if (step.actionType !== 'condition_branch' || step.output === undefined || step.output === null) return null
+  return conditionBranchStepView(step.output, isZh.value, branchNamesAt(stepIndex))
+}
+
+function stepOutputView(step: AutomationStepResult, stepIndex = 0): AutomationStepOutputView {
   // R-69 1b-iii: run_integration_job reads as a values-free sentence (outcome + reason); its output JSON is never
   // rendered raw (each unit's scopeKey carries the tenant id). The per-project lines come from rijStepView().
   const rij = rijStepView(step)
   if (rij) return { reason: rij.text, output: null }
-  const branch = conditionBranchView(step)
+  const branch = conditionBranchView(step, stepIndex)
   if (branch) return { reason: branch.summary, output: null }
   if (isConnectionStepType(step.actionType)) return { reason: callConnectionStepText(step.output, isZh.value), output: null }
   return automationStepOutputView(step.output, isZh.value)

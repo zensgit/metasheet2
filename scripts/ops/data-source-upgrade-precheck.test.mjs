@@ -23,6 +23,7 @@ const FULL_SCHEMA = Object.freeze({
   integration_external_systems: { exists: true, columns: ['id', 'status', 'config', 'connection_id'] },
   integration_pipelines: { exists: true, columns: ['id', 'source_system_id', 'idempotency_key_fields'] },
   integration_stock_prep_source_binding: { exists: true, columns: ['id', 'action_id', 'external_system_id'] },
+  integration_read_source_configs: { exists: true, columns: ['id', 'system_id', 'status'] },
 })
 
 const ZERO_ROWS = Object.freeze({
@@ -36,6 +37,9 @@ const ZERO_ROWS = Object.freeze({
   'select.stock_prep_default.with_connection_id': [],
   'select.stock_prep_default.without_connection_id': [],
   'list.error_connections': [],
+  'list.inactive_sources': [],
+  'list.approved_read_sources': [],
+  'list.stock_prep_binding_sources': [],
 })
 
 function cloneSchema(overrides = {}) {
@@ -261,6 +265,37 @@ describe('report findings', () => {
     assert.match(renderHumanSummary(report), /connection id=system-error-1; status=error/)
   })
 
+  const inactiveRows = {
+    'list.inactive_sources': [{ id: 'system-bound' }, { id: 'system-default' }, { id: 'system-read' }, { id: 'system-unused' }],
+    'list.approved_read_sources': [{ id: 'system-active' }, { id: 'system-bound' }, { id: 'system-read' }],
+    'list.stock_prep_binding_sources': [{ id: 'system-active' }, { id: 'system-bound' }],
+  }
+
+  test('inactive sources are listed by id with what still uses them', async () => {
+    const report = await buildReport({
+      exec: createFakeExec({ rows: inactiveRows }),
+      env: { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: actionConfig(undefined, false) },
+    })
+    assert.deepEqual(report.checks.inactiveSources.sources, [
+      { id: 'system-bound', usedBy: ['APPROVED_READ', 'STOCK_PREP_BINDING'] },
+      { id: 'system-default', usedBy: ['STOCK_PREP_SETTINGS'] },
+      { id: 'system-read', usedBy: ['APPROVED_READ'] },
+    ])
+    assert.deepEqual([report.exitCode, report.manualItems], [1, [6]])
+    const summary = renderHumanSummary(report)
+    assert.match(summary, /source id=system-bound; status=inactive; used by=APPROVED_READ,STOCK_PREP_BINDING/)
+    assert.doesNotMatch(summary, /UNKNOWN/)
+  })
+
+  test('without the stock-preparation settings the other inactive sources are listed for a comparison by hand', async () => {
+    const report = await buildReport({ exec: createFakeExec({ rows: inactiveRows }), env: {} })
+    assert.deepEqual(report.checks.inactiveSources.sources.map(source => source.usedBy.join()), [
+      'APPROVED_READ,STOCK_PREP_BINDING', 'UNKNOWN', 'APPROVED_READ', 'UNKNOWN',
+    ])
+    assert.equal(report.exitCode, 1)
+    assert.match(renderHumanSummary(report), /marked UNKNOWN with source\.externalSystemId in the backend's INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON/)
+  })
+
   test('a non-UTC backend with affected source types needs review even without pipelines', async () => {
     const original = process.env.TZ
     try {
@@ -286,6 +321,7 @@ describe('incomplete coverage', () => {
     ['integration_pipelines', 3],
     ['integration_stock_prep_source_binding', 4],
     ['integration_external_systems', 5],
+    ['integration_external_systems', 6],
   ]
   for (const [table, item] of missing) {
     test(`a missing required table marks item ${item} incomplete`, async () => {
@@ -299,6 +335,24 @@ describe('incomplete coverage', () => {
       assert.match(renderHumanSummary(report), new RegExp(`${item}\\..*INCOMPLETE`))
     })
   }
+
+  test('an older installation without the tables that name a source still gets its inactive sources checked', async () => {
+    const gone = { exists: false, columns: [] }
+    const missing = () => { throw new Error('a missing table was read') }
+    const report = await buildReport({
+      exec: createFakeExec({
+        schema: cloneSchema({ integration_read_source_configs: gone, integration_stock_prep_source_binding: gone }),
+        rows: {
+          'list.inactive_sources': [{ id: 'system-default' }, { id: 'system-unused' }],
+          'list.approved_read_sources': missing,
+          'list.stock_prep_binding_sources': missing,
+        },
+      }),
+      env: { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: actionConfig(undefined, false) },
+    })
+    assert.deepEqual(report.incompleteItems, [4])
+    assert.deepEqual(report.checks.inactiveSources.sources, [{ id: 'system-default', usedBy: ['STOCK_PREP_SETTINGS'] }])
+  })
 
   test('the last of several actions counts, and one the backend refuses is incomplete', async () => {
     const [action] = JSON.parse(actionConfig())
@@ -383,6 +437,7 @@ describe('values-free output and failure closure', () => {
       'count.data_sources.with_deleted_at': [{ type: 'mysql', n: 1, own_timezone: 0, host: sentinels[0], password: sentinels[1] }],
       'select.stock_prep_default.with_connection_id': [{ source_type: 'POSTGRESQL_MYSQL', config: sentinels.join(':') }],
       'list.error_connections': [{ id: 'error-id', raw_config: sentinels.join(':') }],
+      'list.inactive_sources': [{ id: 'system-default', raw_config: sentinels.join(':') }],
     }
     const jsonRun = await runMain({ env: { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: config }, rows })
     const humanRun = await runMain({ argv: [], env: { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: config }, rows })

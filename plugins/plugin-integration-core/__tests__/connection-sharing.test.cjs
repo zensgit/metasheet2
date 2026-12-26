@@ -22,6 +22,7 @@ const SHEET = 'metasheet:staging'
 const SYSTEM = '/api/integration/external-systems/:id'
 const SHARE = SYSTEM + '/share'
 const READ = '/api/integration/read-source-configs/:id/read'
+const APPROVE = '/api/integration/read-source-configs/:id/approve'
 const tenantId = 'tenant-a'
 const workspaceId = 'same-label'
 const owner = { id: 'owner', tenantId, permissions: ['integration:write'] }
@@ -48,6 +49,7 @@ function mount() {
   const approved = {
     id: operation.configId, tenant_id: tenantId, workspace_id: workspaceId, system_id: system.id,
     object: config.object, mode: config.mode, status: 'approved', version: 1, content_key: operation.contentKey, config,
+    updated_by: owner.id,
   }
   db.rowsOf('integration_read_source_configs').push(approved)
   db.deleteRows = async () => assert.fail('revocation must preserve history')
@@ -64,6 +66,7 @@ function mount() {
       return trx.selectOneForUpdate(table, where)
     },
     async insertOne(table, row) {
+      if (table === 'integration_read_source_config_audit') return trx.insertOne(table, row)
       assert.equal(table, SHARES)
       assert.ok(!shares.some(s => s.system_id === row.system_id && s.tenant_id === row.tenant_id && !s.revoked_at))
       shares.push({ ...row })
@@ -129,7 +132,7 @@ function mount() {
   const port = createConnectionCallPort({ governedEntries, env })
   const context = user => ({ user, authUser: user, authenticatedTenantId: user.tenantId, body: {}, params: {}, query: {} })
   const route = (method, path, user, extra) => call(routes, method, path, {
-    ...context(user), ...(method === 'POST' && path === SHARE ? { body: { shared: true } } : {}), params: { id: path === READ ? approved.id : system.id }, query: { workspaceId }, ...extra,
+    ...context(user), ...(method === 'POST' && path === SHARE ? { body: { shared: true } } : {}), params: { id: path === READ || path === APPROVE ? approved.id : system.id }, query: { workspaceId }, ...extra,
   })
   const open = async () => {
     const response = await route('POST', SHARE, owner)
@@ -262,29 +265,31 @@ const tests = [
     assert.deepEqual(m.db.calls, [])
   }],
 
-  ['The automation view says whose connection a rule would read through, and nothing else', async () => {
+  ['The automation view says whose connection a rule would read through, names those it can use, and nothing else', async () => {
     const m = mount()
+    m.system.name = 'ERP'
     m.db.rowsOf(SYSTEMS).push(
-      { ...m.system, id: 'mine', config: { dataSourceOwnerId: reader.id } },
-      { ...m.system, id: 'http', kind: 'http', config: { connectionOwnerId: reader.id } },
+      { ...m.system, id: 'mine', name: 'Mine', config: { dataSourceOwnerId: reader.id } },
+      { ...m.system, id: 'http', name: 'Web', kind: 'http', config: { connectionOwnerId: reader.id } },
     )
     const list = async (user) => {
       const res = await m.route('GET', '/api/integration/external-systems', user, { query: { workspaceId, view: 'automation' } })
       return res.body.data
     }
+    const mine = { id: 'mine', access: 'own', name: 'Mine' }
     const http = { id: 'http', access: 'unsupported' }
-    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'none' }, mine, http])
     await m.open()
-    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'shared' }, { id: 'mine', access: 'own' }, http])
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'shared', name: 'ERP' }, mine, http])
     // An owner who may automate would find the share too: own comes first.
     for (const user of [owner, { ...owner, permissions: ['integration:read', 'workflow:execute'] }]) assert.equal((await list(user))[0].access, 'own')
     const noAutomation = { ...reader, permissions: ['integration:read'] }
-    assert.deepEqual(await list(noAutomation), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    assert.deepEqual(await list(noAutomation), [{ id: 'sys', access: 'none' }, mine, http])
     // A session without a tenant claim keeps its own connections and sees no share.
     const claimless = await m.route('GET', '/api/integration/external-systems', reader, { authenticatedTenantId: undefined, query: { workspaceId, view: 'automation' } })
-    assert.deepEqual(claimless.body.data, [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    assert.deepEqual(claimless.body.data, [{ id: 'sys', access: 'none' }, mine, http])
     m.system.status = 'inactive'
-    assert.equal((await list(reader))[0].access, 'inactive')
+    assert.deepEqual((await list(reader))[0], { id: 'sys', access: 'inactive' })
     m.system.status = 'active'
     delete m.env.INTEGRATION_CONNECTION_SHARING_ENABLED
     assert.equal((await list(reader))[0].access, 'none')
@@ -442,6 +447,26 @@ const tests = [
     assert.deepEqual(m.selects, [owner.id, owner.id])
   }],
 
+  ['Through a share only a read the owner approved may be used. The owner may use every one', async () => {
+    const m = mount()
+    const grantId = await m.open()
+    const approveAs = async (user) => {
+      m.approved.status = 'draft'
+      assert.equal((await m.route('POST', APPROVE, user)).statusCode, 200)
+    }
+    await approveAs(writer)
+    for (const user of [reader, writer]) {
+      assert.deepEqual(await m.describe(optIn, user), { ok: false, reason: 'operation_not_shared' })
+      assert.equal((await m.run({ ...optIn, grantId }, user)).reason, 'operation_not_shared')
+    }
+    assert.equal(m.loads.length, 0)
+    assert.equal(m.selects.length, 0)
+    assert.equal((await m.describe(optIn, owner)).ok, true)
+    assert.equal((await m.run(optIn, owner)).reason, 'ok')
+    await approveAs(owner)
+    assert.equal((await m.run({ ...optIn, grantId })).reason, 'ok')
+  }],
+
   ['The adapter of a shared read is told two people: whose connection it is, and who asked', async () => {
     const m = mount()
     const grantId = await m.open()
@@ -450,9 +475,9 @@ const tests = [
     assert.equal((await m.run(optIn, owner)).reason, 'ok')
     assert.equal((await m.route('POST', READ, owner)).statusCode, 200)
     assert.deepEqual(m.adapterDeps, [
-      { principal: owner.id, operatorId: reader.id },
-      { principal: owner.id, operatorId: writer.id },
-      { principal: owner.id, operatorId: owner.id },
+      { principal: owner.id, operatorId: reader.id, cellsAsShown: true },
+      { principal: owner.id, operatorId: writer.id, cellsAsShown: true },
+      { principal: owner.id, operatorId: owner.id, cellsAsShown: true },
       { principal: owner.id, operatorId: owner.id },
     ])
   }],
@@ -587,7 +612,6 @@ const tests = [
     m.db.calls.length = 0
     for (const [method, path, body] of [
       ['POST', READ, {}],
-      ['POST', SYSTEM + '/test', {}],
       ['POST', SYSTEM + '/read-source-probe', { config: m.approved.config, boundedSmoke: true, inputs: {} }],
       ['GET', SYSTEM + '/objects', {}],
       ['GET', SYSTEM + '/schema', {}],
@@ -596,7 +620,10 @@ const tests = [
       assert.equal(res.body.ok, false, path)
       assert.deepEqual(m.loads.shift(), { principal: writer.id, runAs: 'user' }, path)
     }
-    assert.ok(!m.db.calls.some(entry => entry.endsWith(SHARES)))
+    const tested = await m.route('POST', SYSTEM + '/test', writer, { body: extra })
+    assert.deepEqual([tested.statusCode, tested.body.error.code], [403, 'CONNECTION_TEST_OWNER_ONLY'])
+    assert.equal(m.loads.length, 0)
+    assert.ok(!m.db.calls.some(entry => entry.endsWith(SHARES) || entry.startsWith('updateRow:')))
     assert.equal(m.selects.length, 0)
     assert.equal((await m.route('POST', READ, owner)).statusCode, 200)
     assert.deepEqual(m.loads, [{ principal: owner.id, runAs: 'user' }])

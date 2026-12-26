@@ -210,6 +210,10 @@ export function sanitizeConnectionCallResult(raw: unknown): ConnectionCallResult
   if (!columns || !Array.isArray(data.rows)) return failed('source_error')
   const rows = rowsOf(data.rows, columns)
   if (!rows) return failed('output_not_scalar')
+  // Past 2^53 the last digits of a whole number are already wrong, and it may be somebody's ID.
+  if (rows.some((row) => Object.values(row).some((cell) => Number.isInteger(cell) && !Number.isSafeInteger(cell)))) {
+    return failed('output_not_scalar', 'CONNECTION_CALL_NUMBER_TOO_LONG')
+  }
   return { outcome: 'completed', reason: 'ok', capReached: false, complete: true, durationMs, data: { columns, rows } }
 }
 
