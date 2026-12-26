@@ -352,7 +352,7 @@ function resolveRequestSessionTenant(
   req: Request, userId: string, client?: Parameters<typeof authService.resolveSessionTenantId>[2],
 ): Promise<string | undefined> {
   const requested = resolveRequestTenantId(req)
-  if (isRequestStrict(req)) return authService.resolveSessionTenantId(userId, requested, client, true)
+  if (isRequestStrict(req)) return authService.resolveSessionTenantId(userId, requested, client, false)
   return client ? authService.resolveSessionTenantId(userId, requested, client) : authService.resolveSessionTenantId(userId, requested)
 }
 
