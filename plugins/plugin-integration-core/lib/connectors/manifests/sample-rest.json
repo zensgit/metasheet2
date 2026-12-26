@@ -1,0 +1,96 @@
+{
+  "manifestVersion": 1,
+  "id": "sample-rest",
+  "version": 1,
+  "label": {
+    "zh": "虚构订单接口",
+    "en": "Sample order API"
+  },
+  "sample": true,
+  "connection": {
+    "requireHttps": true,
+    "auth": {
+      "type": "bearer"
+    },
+    "healthPath": "/sample/health"
+  },
+  "rateLimit": {
+    "maxRetries": 1,
+    "maxWaitMs": 5000,
+    "minIntervalMs": 200
+  },
+  "operations": [
+    {
+      "id": "list_orders",
+      "label": {
+        "zh": "列出订单",
+        "en": "List orders"
+      },
+      "mode": "list_page",
+      "method": "GET",
+      "path": "/sample/orders",
+      "keyField": null,
+      "containerPath": "data.items",
+      "completeness": {
+        "nextCursorPath": "data.nextCursor",
+        "donePath": "data.done"
+      },
+      "fields": [
+        {
+          "source": "order_no",
+          "target": "order_no",
+          "label": {
+            "zh": "订单号",
+            "en": "Order number"
+          },
+          "type": "string"
+        },
+        {
+          "source": "customer_name",
+          "target": "customer_name",
+          "label": {
+            "zh": "客户名",
+            "en": "Customer name"
+          },
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "get_order",
+      "label": {
+        "zh": "读取订单",
+        "en": "Get order"
+      },
+      "mode": "single_record",
+      "method": "GET",
+      "path": "/sample/orders/detail",
+      "keyField": "order_no",
+      "containerPath": "data.item",
+      "completeness": {
+        "nextCursorPath": null,
+        "donePath": null
+      },
+      "fields": [
+        {
+          "source": "order_no",
+          "target": "order_no",
+          "label": {
+            "zh": "订单号",
+            "en": "Order number"
+          },
+          "type": "string"
+        },
+        {
+          "source": "customer_name",
+          "target": "customer_name",
+          "label": {
+            "zh": "客户名",
+            "en": "Customer name"
+          },
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}

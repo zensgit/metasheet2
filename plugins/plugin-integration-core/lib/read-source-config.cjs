@@ -520,6 +520,7 @@ module.exports = {
   SQL_READONLY_KIND,
   isSqlReadonlyKind,
   isSafeRelativeReadPath,
+  isValidContainerPath,
   validateReadSourceConfig,
   normalizeReadSourceConfig,
 }
