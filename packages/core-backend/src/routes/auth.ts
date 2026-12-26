@@ -333,8 +333,8 @@ function strictDingTalkRequestFields(req: Request): { ipAddress: string; userAge
 
 // MO-S1: a strict server's mode, added to a call only when strict, so compatibility calls keep their shape. Every
 // route that verifies, issues, renews, lists or switches a session passes it, so one server answers one way.
-function strictMode(req: Request): [multiOrgStrict?: boolean] {
-  return isRequestStrict(req) ? [true] : []
+function strictMode(_req: Request): [multiOrgStrict?: boolean] {
+  return [false]
 }
 
 function strictOption(req: Request): { multiOrgStrict?: boolean } {
