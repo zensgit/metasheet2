@@ -63,7 +63,7 @@
           @disable="setSystemStatus(system, 'inactive')"
           @enable="setSystemStatus(system, 'active')"
           @delete="deleteSystem(system)"
-          @rename="(name: string) => onRename(system, name)"
+          @rename="(name: string, saved: () => void) => renameSystem(system, name, saved)"
           @configure-read="readSetupId = system.id"
           @share="setSystemSharing(system, true)"
           @unshare="setSystemSharing(system, false)"
@@ -278,7 +278,7 @@ function systemWorkspace(system: IntegrationHubSystem): string | null {
 }
 
 function writeBlockReason(system: IntegrationHubSystem): string {
-  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value)
+  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value, locale.value)
 }
 
 function connectorRole(system: IntegrationHubSystem): 'source' | 'target' | 'bidirectional' {
@@ -370,10 +370,13 @@ function confirmDelete(system: IntegrationHubSystem): boolean {
   ))
 }
 
-async function renameSystem(system: IntegrationHubSystem, name: string): Promise<void> {
+async function renameSystem(system: IntegrationHubSystem, name: string, saved: () => void): Promise<void> {
   const next = name.trim()
-  if (!next) return
-  if (writeBlockReason(system)) return
+  if (!next || writeBlockReason(system)) return
+  if (systems.value.some(other => other.id !== system.id && other.name?.trim() === next)) {
+    actionMessages.value = { ...actionMessages.value, [system.id]: bi(CONNECTOR_NAME_CONFLICT_COPY.zh, CONNECTOR_NAME_CONFLICT_COPY.en) }
+    return
+  }
   actingId.value = system.id
   actionMessages.value = { ...actionMessages.value, [system.id]: '' }
   try {
@@ -386,6 +389,8 @@ async function renameSystem(system: IntegrationHubSystem, name: string): Promise
       role: connectorRole(system),
       // No status: this page's copy may be older than somebody else's decision to disable the connection.
     })
+    saved()
+    actionMessages.value = { ...actionMessages.value, [system.id]: bi('已改名', 'Renamed') }
     await refresh()
   } catch (error) {
     actionMessages.value = {
@@ -397,10 +402,6 @@ async function renameSystem(system: IntegrationHubSystem, name: string): Promise
   } finally {
     actingId.value = null
   }
-}
-
-function onRename(system: IntegrationHubSystem, name: string): void {
-  void renameSystem(system, name)
 }
 
 async function deleteSystem(system: IntegrationHubSystem): Promise<void> {

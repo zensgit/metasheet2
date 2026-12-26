@@ -88,8 +88,11 @@ async function world(run, { held = false } = {}) {
   }
   try {
     w.sheetId = h.seedRegistryRow(PROJECT).sheetId
+    const rowCount = async () => (await call('GET', '/api/integration/stock-preparation/projects/:projectNo/target', { params: w.parameters })).body.data.rowCount
+    assert.equal(await rowCount(), 0)
     const first = await w.apply((await w.preview()).dryRunToken)
     assert.equal(first.body.data.status, 'succeeded', JSON.stringify(first.body))
+    assert.equal(await rowCount(), (await w.rows()).length)
     // A person fills in the row, then PLM renames the part and changes its quantity.
     const [record] = await h.records.queryRecords({ sheetId: w.sheetId })
     const prefix = Object.keys(record.data).find((key) => key.endsWith('_componentName')).slice(0, -'componentName'.length)

@@ -781,6 +781,7 @@ import {
   stockPrepDirectoryEmptyState,
   stockPrepEnumPlain,
   stockPrepErrorCopyText,
+  stockPrepDirectoryErrorPlain,
   stockPrepErrorPlain,
   stockPrepHandoffOutcomePlain,
   stockPrepHandoffStepPlain,
@@ -892,7 +893,10 @@ function decisionActionLabel(action: string | null): string {
   return plain ? bi(plain.zh, plain.en) : (action ?? '—')
 }
 
-const errorPlain = stockPrepErrorPlain
+/** Only a failed read of the project list is not about a project number (see `loadDirectory`). */
+function errorPlain(code: string): StockPrepPlainEntry {
+  return failure.value?.projectNo === null ? stockPrepDirectoryErrorPlain(code) : stockPrepErrorPlain(code)
+}
 const reconcileButtonNote = STOCK_PREP_RECONCILE_BUTTON_NOTE
 const ledgerMissingActionLabel = STOCK_PREP_LEDGER_MISSING_ACTION
 /**
@@ -1218,6 +1222,8 @@ async function loadDirectory(when: 'opened' | 'asked' | 'decided' = 'asked'): Pr
     if (mine !== directoryRead) return
     directory.value = loaded
     directoryStale.value = false
+    // Its own earlier failure, not one of a project.
+    if (failure.value?.projectNo === null) failure.value = null
   } catch (error) {
     if (mine !== directoryRead) return
     // The decision itself was saved, so no error line; the old counts are wrong now and must not stay.

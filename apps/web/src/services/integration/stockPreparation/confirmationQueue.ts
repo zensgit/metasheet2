@@ -156,7 +156,8 @@ export interface StockPreparationConfirmResult {
 export interface StockPreparationExportResult {
   blob: Blob
   filename: string
-  activeRowCount: number
+  /** Null when the header cannot be read: not known, which is not the same as no row. */
+  activeRowCount: number | null
 }
 
 /**
@@ -212,6 +213,9 @@ export interface StockPreparationOperatorProject {
   archived?: boolean | null
   pulledRowCount?: number | null
   missingComponentsCount?: number | null
+  /** The registry's last pull (closed outcome and error-code shape); `null` for a project with batch refresh. */
+  lastPullOutcome?: string | null
+  lastPullCode?: string | null
   /**
    * Pre-pilot fix batch 8(c) (register R-91) — PRESENT ONLY on a registry row of a server whose refresh governance is
    * wired. `refreshBlocked` is the CLOSED token of the project's unfinished / unreadable refresh state (the server's
@@ -292,9 +296,10 @@ function parseExportFilename(header: string | null): string {
   return 'stock-preparation-export.xlsx'
 }
 
-function parseExportRowCount(header: string | null): number {
+/** null when the page cannot read the count (another origin, a proxy): an unknown count is not an empty workbook. */
+function parseExportRowCount(header: string | null): number | null {
   const parsed = header ? Number.parseInt(header, 10) : NaN
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
 }
 
 /**

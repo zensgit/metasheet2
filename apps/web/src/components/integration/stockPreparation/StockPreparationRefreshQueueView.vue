@@ -22,7 +22,7 @@
     <header class="sp-refresh__header">
       <h2>{{ bi('物料变更确认', 'Material Changes') }}</h2>
       <p class="sp-refresh__lead" data-testid="stock-prep-refresh-lead">
-        {{ bi('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。', 'For projects using batch refresh, a pull stops as a whole when materials do not match last time. Handle them here; until then the pull writes nothing new.') }}
+        {{ bi('开启了分批拉取的项目，遇到需要确认的物料变更时，整次拉取会停住，确认前不会写入新数据。请在这里处理。PLM 里已移除的行不会让拉取停下，系统会把这些行标成无效。', 'For projects using batch refresh, changes requiring confirmation pause the entire pull. Until you resolve them here, the pull writes nothing new. Rows removed in PLM are marked inactive without pausing the pull.') }}
       </p>
       <p class="sp-refresh__other" data-testid="stock-prep-refresh-other-page">
         {{ bi('先处理完这一页。再同步后，同一个物料出现好几行、系统拿不准的，到另一页处理：', 'Finish this page first. After the next sync, rows where one material appears several times are handled on the other page:') }}

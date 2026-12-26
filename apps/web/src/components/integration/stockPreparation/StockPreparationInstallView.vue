@@ -1605,6 +1605,12 @@ function fenceStateLabel(state: string): string {
   if (state === 'permanently_disabled') return bi('永久禁用', 'permanently off')
   if (state === 'dormant') return bi('未启用', 'not in use')
   if (state === 'unset') return bi('未配置', 'unset')
+  // Not what the line beside it promises, so say that this is what was found.
+  if (state === 'set' || state === 'configured') return bi('实际已配置', 'actually set')
+  if (state === 'armed') return bi('实际已启用', 'actually in use')
+  if (state === 'derived') return bi('一致', 'they match')
+  if (state === 'not_derived') return bi('不一致', 'they differ')
+  if (state === 'unknown') return bi('无法核对', 'could not be checked')
   return state
 }
 

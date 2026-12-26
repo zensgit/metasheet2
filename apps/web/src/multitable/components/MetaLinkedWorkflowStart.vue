@@ -80,7 +80,7 @@ import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue
 const props = defineProps<{
   client: MultitableApiClient; sheetId: string; selectedIds: string[]
   /** Columns this user can see and the rows the workbench has loaded. Only the project number is read from them. */
-  fields?: MetaField[]; rows?: MetaRecord[]
+  fields?: MetaField[]; rows?: MetaRecord[]; projectNoFieldId?: string
 }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
@@ -96,7 +96,7 @@ const batch = computed(() => source.value === 'selection' ? undefined : batches.
 const recordIds = computed(() => source.value === 'selection' ? selection.value : batch.value?.recordIds ?? [])
 // Taken on opening, so a grid refresh behind the dialog does not change the form.
 const loadedSheet = shallowRef<{ fields: MetaField[]; rows: Map<string, Record<string, unknown>> }>({ fields: [], rows: new Map() })
-const projectNo = computed(() => projectNoPrefill(loadedSheet.value.fields, recordIds.value.map(id => loadedSheet.value.rows.get(id))))
+const projectNo = computed(() => projectNoPrefill(loadedSheet.value.fields, recordIds.value.map(id => loadedSheet.value.rows.get(id)), props.projectNoFieldId))
 const templates = computed(() => (options.value?.links ?? []).filter(link => !link.unavailable).map(link => ({
   id: link.templateId, name: link.name, status: 'published',
 })))
@@ -134,8 +134,11 @@ async function open() {
     }
     source.value = 'selection'
     visible.value = true
-  } catch {
-    if (own === generation) notice.value = tr('无法读取本表可发起的流程，请重试。', 'Could not load available workflows. Try again.')
+  } catch (error) {
+    if (own !== generation) return
+    notice.value = (error as { status?: number } | null)?.status === 403
+      ? tr('您的账号现在不能从这里发起流程：可能没有审批权限，也可能不能再查看这张表。请联系管理员。', 'Your account cannot start workflows here: it may lack approval permission, or may no longer read this sheet. Ask an administrator.')
+      : tr('无法读取本表可发起的流程，请重试。', 'Could not load available workflows. Try again.')
   } finally {
     if (own === generation) loading.value = false
   }
