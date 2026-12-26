@@ -337,8 +337,8 @@ function strictMode(req: Request): [multiOrgStrict?: boolean] {
   return isRequestStrict(req) ? [true] : []
 }
 
-function strictOption(req: Request): { multiOrgStrict?: boolean } {
-  return isRequestStrict(req) ? { multiOrgStrict: true } : {}
+function strictOption(_req: Request): { multiOrgStrict?: boolean } {
+  return { multiOrgStrict: false }
 }
 
 /** The same for the strict DingTalk session calls, which take it under another name. */
