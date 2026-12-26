@@ -743,7 +743,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "66db5c4862e7c044ca46d23ad3119230713c61a3adcac4fb82ecabf8585bbbb2",
+      "sourceHash": "ac5a3f2fe7d21f52f090e080ee5631b912beafc8d4cc6bac93289393572922a4",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {

@@ -1065,8 +1065,11 @@ describe('IntegrationWorkbenchView', () => {
       expect(container.textContent, button).toContain('正在保存表单里的连接')
       expect(element<HTMLTextAreaElement>('connection-draft-config').value, button).toContain('second.example.test')
     }
+    // Nor can anything be typed meanwhile: the answer is written back into the fields.
+    expect(element<HTMLInputElement>('connection-draft-name').matches(':disabled')).toBe(true)
     finishSave()
     await flushUi(8)
+    expect(element<HTMLInputElement>('connection-draft-name').matches(':disabled')).toBe(false)
     expect(upsertBodies[2]).toMatchObject({ id: 'sys_2', name: 'Second' })
     expect(upsertBodies[2]).not.toHaveProperty('createOnly')
     await click('edit-connection-sys_1')
@@ -1362,12 +1365,12 @@ describe('IntegrationWorkbenchView', () => {
     const deactivate = container.querySelector('[data-testid="deactivate-connection-sys_tenant_wide"]') as HTMLButtonElement
     const remove = container.querySelector('[data-testid="delete-connection-sys_tenant_wide"]') as HTMLButtonElement
     const notice = container.querySelector('[data-testid="connection-scope-write-block-sys_tenant_wide"]')?.textContent || ''
-    expect(notice).toContain('租户级')
+    expect(notice).toContain('All workspaces share this connection')
     // 文案列出的就是被拦的那四个,而且必须说清测试连接不在内 —— 否则就是在屏幕上撒谎。
-    for (const action of ['编辑', '停用', '启用', '删除']) {
+    for (const action of ['edit', 'disable', 'enable', 'delete']) {
       expect(notice).toContain(action)
     }
-    expect(notice).toContain('测试连接')
+    expect(notice).toContain('Test connection')
     expect(notice).not.toContain('只读')
     expect(deactivate.disabled).toBe(true)
     expect(remove.disabled).toBe(true)
@@ -1523,8 +1526,8 @@ describe('IntegrationWorkbenchView', () => {
     expect(externalSystemBodies).toEqual([])
     expect(container.textContent).toContain('无法把 staging 多维表设为 Dry-run 来源')
     expect(container.textContent).toContain('固定 id「metasheet_staging_project_1」')
-    expect(container.textContent).toContain('租户级')
-    expect(container.textContent).toContain('请清空上方的工作区')
+    expect(container.textContent).toContain('All workspaces share this connection')
+    expect(container.textContent).toContain('Ask an implementer to change it')
     // 服务端那句英文原文不许落到屏幕上(这里根本没发请求;发了也会被下面那条兜底翻成中文)。
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
 
@@ -1651,9 +1654,9 @@ describe('IntegrationWorkbenchView', () => {
     })
     expect(container.textContent).toContain('无法把 staging 多维表设为 Dry-run 来源')
     // 文案与预检那条同源（externalSystemScopeWriteBlock），不另起第二套口径。
-    expect(container.textContent).toContain('租户级')
-    expect(container.textContent).toContain('请清空上方的工作区')
-    expect(container.textContent).toContain('测试连接')
+    expect(container.textContent).toContain('All workspaces share this connection')
+    expect(container.textContent).toContain('Ask an implementer to change it')
+    expect(container.textContent).toContain('Test connection')
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
 
     // 目标那一侧同理。
@@ -1686,7 +1689,7 @@ describe('IntegrationWorkbenchView', () => {
     ))
 
     expect(container.textContent).toContain('adapter kind metasheet:staging is not registered')
-    expect(container.textContent).not.toContain('请清空上方的工作区')
+    expect(container.textContent).not.toContain('Ask an implementer to change it')
   })
 
   it('does not mark error-state source or target systems as dry-run ready', async () => {
@@ -4019,6 +4022,49 @@ describe('IntegrationWorkbenchView', () => {
     expect(apiFetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/integration/external-systems/ds_bridge_1/objects'))).toBe(true)
     expect(statusText).not.toContain('当前账号无权')
     expect(statusText).not.toContain('ds-403-gone')
+  })
+
+  it('C4-4: says that a listing was cut short instead of counting the rest as one more dataset', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse([
+          { kind: 'data-source:sql-readonly', label: 'Read-only SQL data source', roles: ['source'], supports: ['testConnection', 'listObjects', 'getSchema', 'read'], advanced: false, guardrails: { write: { supported: false } } },
+        ])
+      }
+      if (url === '/api/integration/external-systems?tenantId=default') {
+        return jsonResponse([
+          { id: 'ds_bridge_1', tenantId: 'default', workspaceId: null, name: 'Warehouse bridge', kind: 'data-source:sql-readonly', role: 'source', status: 'active', config: { dataSourceId: 'ds-1' } },
+        ])
+      }
+      if (url === '/api/integration/staging/descriptors') return jsonResponse([])
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/objects')) {
+        return jsonResponse([{ name: 'dbo.items', label: 'dbo.items' }, { name: 'dbo.orders', label: 'dbo.orders' }, '[201 more items truncated]'])
+      }
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/schema')) {
+        return jsonResponse({ object: 'dbo.items', fields: [{ name: 'code', type: 'text' }] })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(View as Component)
+    app.component('ElCard', ElCard)
+    // eslint-disable-next-line vue/one-component-per-file
+    app.component('RouterLink', { props: { to: { type: [String, Object], required: false, default: '' } }, setup(_props, { slots }) { return () => h('a', slots.default?.()) } })
+    app.mount(container)
+    await flushUi()
+
+    const sourceSystemSelect = container.querySelector('[data-testid="source-system"]') as HTMLSelectElement
+    sourceSystemSelect.value = 'ds_bridge_1'
+    sourceSystemSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    ;(container.querySelector('[data-testid="load-source-objects"]') as HTMLButtonElement).click()
+    await flushUi(8)
+
+    const sourceObjectSelect = container.querySelector('[data-testid="source-object"]') as HTMLSelectElement
+    expect([...sourceObjectSelect.options].map((option) => option.value)).toEqual(['', 'dbo.items', 'dbo.orders'])
+    expect(container.textContent).toContain('来源数据集太多，只列出了前 2 个')
   })
 
   it('C4-4: does not echo unknown SQL bridge connection errors into the workbench status', async () => {

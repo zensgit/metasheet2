@@ -121,7 +121,7 @@ const SOURCE_RUN_BODY_KEYS = Object.freeze([
   'readSourceConfigId', 'syncRunId', 'snapshotBatchId', 'snapshotVersion',
 ])
 const STEP_BODY_KEYS = Object.freeze({
-  REGISTER_SYSTEM: Object.freeze(['id', 'name', 'kind', 'role', 'config']),
+  REGISTER_SYSTEM: Object.freeze(['id', 'name', 'kind', 'role', 'status', 'config']),
   SAVE_CONFIG: Object.freeze(['config']),
   APPROVE_CONFIG: Object.freeze([]),
   RUN_V1: SOURCE_RUN_BODY_KEYS,
@@ -479,6 +479,8 @@ export async function runReplay({ args, fetchImpl, reseed, fixture: injectedFixt
       name: 'scenario-b-synthetic-bom',
       kind: ADAPTER_KIND,
       role: 'source',
+      // 不写就登记成停用，停用的连接读不了
+      status: 'active',
       config: { dataSourceId: args.dataSourceId },
     },
     accept: [200, 201],

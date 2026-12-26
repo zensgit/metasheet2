@@ -80,6 +80,14 @@ beforeEach(() => { useLocale().setLocale('en'); fetchApi.mockReset(); signIn('us
 afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); localStorage.removeItem('auth_token') })
 
 describe('start a linked workflow', () => {
+  it.each([[403, '不能从这里发起流程：可能没有审批权限，也可能不能再查看这张表'], [500, '无法读取本表可发起的流程，请重试']])('says whether trying again can help (%i)', async (status, says) => {
+    useLocale().setLocale('zh-CN')
+    fetchApi.mockResolvedValue(new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_SUBMIT_FAILED' } }), { status }))
+    start()
+    await click('linked-workflow-start')
+    expect(document.body.textContent).toContain(says)
+    if (status === 403) expect(document.body.textContent).not.toContain('请重试')
+  })
   it('reviews project and material labels without showing a technical key or a post answer', async () => {
     fetchApi.mockResolvedValue(ok({ version: 1, links: [templates[0]] }))
     const client = start()

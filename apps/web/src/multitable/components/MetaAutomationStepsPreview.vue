@@ -240,7 +240,9 @@ function refusedText({ reason, fieldIds = [] }: { reason: string; fieldIds?: str
   if (reason === 'not_one_row') return t('notOneRow')
   if (reason !== 'wrong_kind') return t('notWritable')
   const names = fieldIds.map(fieldName).join(isZh.value ? '、' : ', ')
-  return isZh.value ? `读到的值和字段类型对不上，不能写回：${names}。请先在规则里加转换步骤。` : `These fields do not take the kind of value that was read: ${names}. Add a convert step to the rule.`
+  return isZh.value
+    ? `这些字段收不下读到的值，不能写回：${names}。请先在规则里加转换步骤；下拉字段只收它已有的选项。`
+    : `These fields do not take the value that was read: ${names}. Add a convert step to the rule; a select field takes only its own options.`
 }
 const fieldName = (id: string) => props.fields?.find((field) => field.id === id)?.name ?? id
 const display = (value: unknown): string => (value === null || value === undefined ? '' : String(value))

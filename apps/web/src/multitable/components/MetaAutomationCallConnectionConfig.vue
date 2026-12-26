@@ -24,6 +24,7 @@ import {
   callConnectionUnlistedText,
   callConnectionUnsharedText,
 } from '../utils/meta-automation-labels'
+import { isFieldReadOnlyForPeople } from '../utils/field-permissions'
 
 const props = defineProps<{
   config: Record<string, unknown>
@@ -35,7 +36,7 @@ const props = defineProps<{
   takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   isZh: boolean
-  fields: ReadonlyArray<{ id: string; name: string; type: string }>
+  fields: ReadonlyArray<{ id: string; name: string; type: string; property?: Record<string, unknown> }>
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
@@ -69,6 +70,8 @@ const unmatched = ref(0)
 const inactive = ref(0)
 /** Kept to name the chosen read when it can no longer be offered. */
 const approvedReads = ref<CallConnectionReadRow[]>([])
+/** Only of connections the author can use. */
+const connectionNames = ref(new Map<string, string | undefined>())
 const listed = computed(() => [...own.value, ...shared.value])
 const selectedShared = computed(() => shared.value.some((row) => row.id === cfg.ccConfigId))
 let loadTicket = 0
@@ -141,7 +144,22 @@ const showWriteBack = computed(() => props.isFirstRead && (writeBack.value.lengt
 const writeBackDisabled = computed(() => rowControlsDisabled.value || !props.writeBackOn)
 const writeBackColumns = (current: string) => (!current || props.resultColumns.includes(current) ? props.resultColumns : [current, ...props.resultColumns])
 /** A field can take one column only, so one that is already chosen on another line is left out. */
-const writeBackFields = (current: string) => rowFieldOptions(current).filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+function writeBackFields(current: string): Array<{ id: string; label: string }> {
+  const locked = automationLabel('callConnection.writeBackFieldLocked', props.isZh)
+  const options = props.fields
+    .filter((field) => PICKED_ROW_FIELD_TYPES.has(field.type))
+    .filter((field) => field.id === current || !isFieldReadOnlyForPeople(field))
+    .map((field) => ({
+      id: field.id,
+      label: isFieldReadOnlyForPeople(field)
+        ? (props.isZh ? `${field.name}（${locked}）` : `${field.name} (${locked})`)
+        : field.name,
+    }))
+  if (current && !options.some((option) => option.id === current)) {
+    options.unshift({ id: current, label: automationLabel('callConnection.rowFieldUnavailable', props.isZh) })
+  }
+  return options.filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+}
 function addWriteBack(): void {
   cfg.ccWriteBack = [...writeBack.value, { fieldId: '', column: '' }]
 }
@@ -187,7 +205,7 @@ function optionLabel(row: CallConnectionReadRow): string {
     ? automationLabel('callConnection.modeList', props.isZh)
     : automationLabel('callConnection.modeSingle', props.isZh)
   const name = row.object.trim() || automationLabel('callConnection.unnamedRead', props.isZh)
-  return `${name} · ${mode}`
+  return [connectionNames.value.get(row.systemId), name, mode, row.version && `v${row.version}`].filter(Boolean).join(' · ')
 }
 
 function isForbidden(error: unknown): boolean {
@@ -226,6 +244,7 @@ async function load(): Promise<void> {
   }
   const partitioned = partitionCallConnectionReads(readsResult.value, systemsResult.value)
   approvedReads.value = readsResult.value
+  connectionNames.value = new Map(systemsResult.value.map(({ id, name }) => [id, name]))
   own.value = partitioned.own
   shared.value = partitioned.shared
   unshared.value = partitioned.unshared
@@ -285,6 +304,9 @@ onMounted(() => {
   <div class="ms-cc" data-action-config="call_connection">
     <div v-if="readOnly" class="ms-cc__note" role="status" data-field="callConnectionDisabled">
       {{ automationLabel(branchDisabled ? 'conditionBranch.stepsOff' : 'callConnection.disabled', isZh) }}
+    </div>
+    <div v-else class="ms-cc__hint" data-field="callConnectionSheetHint">
+      {{ automationLabel('callConnection.sheetHint', isZh) }}
     </div>
     <div
       v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row' || rowColumns.length > 0)"
@@ -399,6 +421,7 @@ onMounted(() => {
         :model-value="cfg.ccKey"
         class="ms-cc__control"
         :disabled="controlsDisabled || !rowInputOn"
+        :placeholder="automationLabel('callConnection.choose', isZh)"
         data-field="callConnectionKeyRow"
         @update:model-value="cfg.ccKey = String($event ?? '')"
       >
@@ -415,6 +438,7 @@ onMounted(() => {
         :model-value="cfg.ccKey"
         class="ms-cc__control"
         :disabled="controlsDisabled || !stepOutputsOn"
+        :placeholder="automationLabel('callConnection.choose', isZh)"
         data-field="callConnectionKeyRef"
         @update:model-value="cfg.ccKey = String($event ?? '')"
       >
@@ -454,7 +478,7 @@ onMounted(() => {
     </template>
 
     <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">
-      {{ automationLabel('callConnection.scheduleOff', isZh) }}
+      {{ automationLabel(stepOutputsOn ? 'callConnection.scheduleOff' : 'callConnection.scheduleAndPreviewOff', isZh) }}
     </div>
 
     <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">
@@ -480,6 +504,7 @@ onMounted(() => {
           :model-value="column.fieldId"
           class="ms-cc__control"
           :disabled="rowControlsDisabled"
+          :placeholder="automationLabel('callConnection.choose', isZh)"
           data-field="callConnectionRowField"
           @update:model-value="(column as CallConnectionRowColumn).fieldId = String($event ?? '')"
         >
@@ -513,11 +538,11 @@ onMounted(() => {
       </div>
       <div v-for="(entry, index) in writeBack" :key="index" class="ms-cc__row" :data-write-back="index">
         <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackColumn', isZh) }}</label>
-        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackColumn">
+        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" :placeholder="automationLabel('callConnection.choose', isZh)" data-field="callConnectionWriteBackColumn">
           <el-option v-for="column in writeBackColumns(entry.column)" :key="column" :value="column" :data-value="column" :label="column" />
         </el-select>
         <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackField', isZh) }}</label>
-        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackField">
+        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" :placeholder="automationLabel('callConnection.choose', isZh)" data-field="callConnectionWriteBackField">
           <el-option v-for="field in writeBackFields(entry.fieldId)" :key="field.id" :value="field.id" :data-value="field.id" :label="field.label" />
         </el-select>
         <button type="button" class="ms-cc__retry" data-field="callConnectionWriteBackRemove" :disabled="controlsDisabled" @click="cfg.ccWriteBack?.splice(index, 1)">

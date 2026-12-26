@@ -2363,7 +2363,7 @@ function resetConnectionDraft(): void {
 // 作用域落库，对回退来的行是真的写得进去的（见 externalSystemScopeTestWriteNote）。所以那条路径保持可用，
 // 只在测完之后如实说明写到了哪一行——拿「只读」这种说法盖过去，才会让置灰的量和实际写不动的量对不上。
 function connectionScopeWriteBlock(system: WorkbenchExternalSystem): string {
-  return externalSystemScopeWriteBlock(system, currentScope())
+  return externalSystemScopeWriteBlock(system, currentScope(), locale.value)
 }
 
 function refuseScopeBlockedConnectionWrite(system: WorkbenchExternalSystem, action: string): boolean {
@@ -2402,7 +2402,7 @@ const EXTERNAL_SYSTEM_SCOPE_MISMATCH_CODE = 'EXTERNAL_SYSTEM_SCOPE_MISMATCH'
 
 function scopeMismatchWriteBlockFromError(error: unknown): string {
   if (integrationApiErrorCode(error) !== EXTERNAL_SYSTEM_SCOPE_MISMATCH_CODE) return ''
-  return externalSystemScopeWriteBlock({ workspaceId: null }, currentScope())
+  return externalSystemScopeWriteBlock({ workspaceId: null }, currentScope(), locale.value)
 }
 
 // 写动作 catch 的统一出口：认得的 code 给中文人话，其它一律照旧直出 message（不改既有行为）。
@@ -3087,7 +3087,9 @@ async function loadObjects(side: WorkbenchSide): Promise<void> {
   }
   const requestSystemKind = selectedSystemForSide(side)?.kind || ''
   try {
-    const objects = await listExternalSystemObjects(systemId, currentScope())
+    const listed = await listExternalSystemObjects(systemId, currentScope())
+    // A list the server cut short ends with a sentence instead of one more object.
+    const objects = listed.filter((object) => typeof object !== 'string')
     if (side === 'source') {
       sourceObjects.value = objects
       sourceObjectName.value = objects[0]?.name || ''
@@ -3096,7 +3098,10 @@ async function loadObjects(side: WorkbenchSide): Promise<void> {
       targetObjectName.value = objects[0]?.name || ''
     }
     if (objects.length > 0) await loadSchema(side)
-    setStatus(`已加载 ${objects.length} 个${side === 'source' ? '来源' : '目标'}数据集`, 'success')
+    const datasets = side === 'source' ? '来源数据集' : '目标数据集'
+    setStatus(objects.length < listed.length
+      ? `${datasets}太多，只列出了前 ${objects.length} 个`
+      : `已加载 ${objects.length} 个${datasets}`, 'success')
   } catch (error) {
     setStatus(formatSideConnectionError(error, 'objects', side, requestSystemKind), 'error')
   }

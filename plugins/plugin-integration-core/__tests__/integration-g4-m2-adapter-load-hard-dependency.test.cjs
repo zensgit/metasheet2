@@ -239,7 +239,7 @@ const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
   {
     exact: ": (typeof externalSystems.getExternalSystem === 'function'",
     count: 1,
-    why: 'peekTableActionSourceBinding second preference. A values-free, connection-free peek whose only consumer is the read-PRINCIPAL resolution; it builds no adapter and the field it reads (config.dataSourceOwnerId) survives the public projection.',
+    why: 'peekTableActionSourceBinding second preference. A values-free, connection-free peek for the read-PRINCIPAL resolution and for the owner check of the connection test; it builds no adapter and the field it reads (config.dataSourceOwnerId) survives the public projection.',
   },
   {
     exact: '? externalSystems.getExternalSystem.bind(externalSystems)',
@@ -284,7 +284,7 @@ const ROUTE_PUBLIC_PROJECTION_FORMS = Object.freeze([
   {
     exact: "const peek = typeof externalSystems.getExternalSystemAdapterConfig === 'function'",
     count: 1,
-    why: 'peekTableActionSourceBinding FIRST preference — the non-decrypting config accessor. Same peek as the two public-projection lines below it, same consumer (read-PRINCIPAL resolution), builds no adapter.',
+    why: 'peekTableActionSourceBinding FIRST preference — the non-decrypting config accessor. Same peek as the two public-projection lines below it, same consumers, builds no adapter.',
   },
   {
     exact: '? externalSystems.getExternalSystemAdapterConfig.bind(externalSystems)',
@@ -593,6 +593,10 @@ function recordingRegistry(rows) {
         calls.public.push(input.id)
         const row = systems.get(input.id)
         return row ? publicProjectionOf(row) : null
+      },
+      async getExternalSystemAdapterConfig(input = {}) {
+        const { id, kind, config } = systems.get(input.id)
+        return { id, kind, config }
       },
       async getExternalSystemForAdapter(input = {}) {
         calls.decrypting.push(input.id)
