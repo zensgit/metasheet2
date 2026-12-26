@@ -14,7 +14,7 @@
     </select>
     <span v-if="isNoValueOp(rule.operator)" class="meta-toolbar__filter-empty-hint">{{ l('toolbar.noValueNeeded') }}</span>
     <select
-      v-else-if="isArrayOp(rule.operator) && isSelectLikeField(rule.fieldId)"
+      v-else-if="isSetFilterOperator(rule.operator) && isSelectLikeField(rule.fieldId)"
       class="meta-toolbar__filter-value"
       multiple
       :aria-label="l('toolbar.filterValue')"
@@ -153,6 +153,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, useId, watc
 import type { MetaField } from '../types'
 import type { FilterRule } from '../composables/useMultitableGrid'
 import { FILTER_OPERATORS_BY_TYPE, effectiveFilterTypeKey } from '../composables/useMultitableGrid'
+import { filterSelectOptions, isSetFilterOperator } from '../utils/filter-condition-seed'
 import { useLocale } from '../../composables/useLocale'
 import { metaCoreLabel, fieldTypeLabel, filterValuePlaceholder, type MetaCoreLabelKey } from '../utils/meta-core-labels'
 import { formatDateOnlyValue, formatDateTimeInZone, parseDateTimeInput, resolveDateTimeTimezone } from '../utils/business-timezone'
@@ -202,8 +203,6 @@ function onRemove(): void {
 // --- value-mode predicates (mirror the backend operator families) ---
 const UNARY = new Set(['isEmpty', 'isNotEmpty'])
 const isUnaryOp = (op: string) => UNARY.has(op)
-const ARRAY_OPS = new Set(['isAnyOf', 'isNoneOf'])
-const isArrayOp = (op: string) => ARRAY_OPS.has(op)
 const isBetweenOp = (op: string) => op === 'between'
 const RELATIVE_DATE_NOVALUE_OPS = new Set(['isToday', 'isYesterday', 'isTomorrow', 'isThisWeek', 'isThisMonth', 'isOverdue'])
 const RELATIVE_DATE_NDAYS_OPS = new Set(['isLastNDays', 'isNextNDays'])
@@ -232,20 +231,7 @@ const getInputType = (id: string) => {
 }
 const getFilterFieldTypeLabel = (id: string) => fieldTypeLabel(String(getFieldType(id)), isZh.value)
 const getValuePlaceholder = (id: string) => filterValuePlaceholder(String(getFieldType(id)), isZh.value)
-function getSelectOptions(id: string): Array<{ value: string; label: string }> {
-  const field = getField(id)
-  const rawOptions = field?.options ?? (Array.isArray(field?.property?.options) ? field.property.options : [])
-  return rawOptions
-    .map((option) => {
-      if (typeof option === 'string') return { value: option, label: option }
-      if (option && typeof option === 'object' && 'value' in option) {
-        const value = String((option as { value?: unknown }).value ?? '')
-        return value ? { value, label: value } : null
-      }
-      return null
-    })
-    .filter((option): option is { value: string; label: string } => option !== null)
-}
+const getSelectOptions = (id: string) => filterSelectOptions(getField(id))
 function getDefaultFilterValue(fieldId: string): unknown {
   const type = getFieldType(fieldId)
   if (String(type) === 'select' || String(type) === 'multiSelect') return getSelectOptions(fieldId)[0]?.value ?? ''
@@ -272,7 +258,7 @@ function onOperatorChange(operator: string) {
     return
   }
   if (isNoValueOp(operator)) r.value = undefined
-  else if (isArrayOp(operator) || isBetweenOp(operator)) r.value = Array.isArray(r.value) ? r.value : []
+  else if (isSetFilterOperator(operator) || isBetweenOp(operator)) r.value = Array.isArray(r.value) ? r.value : []
   else if (isNDaysOp(operator)) r.value = isNDaysOp(previous) ? r.value : DEFAULT_RELATIVE_DAYS
   else if (isNDaysOp(previous) || r.value === undefined || Array.isArray(r.value)) r.value = getDefaultFilterValue(r.fieldId)
   reportInvalid(isNDaysOp(operator) && !validDayCount(r.value))
