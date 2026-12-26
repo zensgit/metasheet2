@@ -21,6 +21,8 @@ import {
 } from './BaseAdapter'
 import type { Transaction } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
+import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
+import { withoutPadding } from './shown-cells'
 
 // Dynamic pg import
 let pg: typeof import('pg') | null = null
@@ -29,6 +31,54 @@ try {
   pg = require('pg')
 } catch {
   // pg not installed
+}
+
+const PG_BPCHAR_OID = 1042
+const PG_DATE_OID = 1082
+const PG_TIMESTAMP_OID = 1114
+const PG_TIMESTAMPTZ_OID = 1184
+const PG_DATE_ARRAY_OID = 1182
+
+/**
+ * Type parsing for THIS adapter's external pool only — never `pg.types.setTypeParser`, which would
+ * change every pool in the process, the platform's own database included.
+ *
+ * pg reads a `date` as midnight in the server's timezone, so east of UTC its ISO text names the day
+ * before. Everything calendarDateToUtc does not recognise (infinity, BC) stays with pg.
+ */
+export const externalPgTypes = {
+  getTypeParser(oid: number, format?: 'text' | 'binary'): (value: never) => unknown {
+    const fallback = pg!.types.getTypeParser(oid, format as 'text') as (value: string) => unknown
+    if (format === 'binary') return fallback
+    if (oid === PG_DATE_OID) {
+      return (value: string) => calendarDateToUtc(value) ?? fallback(value)
+    }
+    if (oid === PG_DATE_ARRAY_OID) {
+      const parseDate = pg!.types.getTypeParser(PG_DATE_OID, 'text') as (value: string) => unknown
+      const parseTextArray = pg!.types.getTypeParser(1009 as number, 'text') as unknown as (value: string) => unknown
+      const convert = (entry: unknown): unknown => Array.isArray(entry)
+        ? entry.map(convert)
+        : typeof entry === 'string' ? calendarDateToUtc(entry) ?? parseDate(entry) : entry
+      return (value: string) => convert(parseTextArray(value))
+    }
+    return fallback
+  }
+}
+
+/** For one read that wants cells as the source shows them (shown-cells.ts): no zone is guessed, no padding is kept. */
+export const pgTypesAsShown: typeof externalPgTypes = {
+  getTypeParser(oid, format) {
+    if (format !== 'binary') {
+      if (oid === PG_BPCHAR_OID) return withoutPadding
+      if (oid === PG_DATE_OID || oid === PG_TIMESTAMP_OID) return (value: string) => value
+      if (oid === PG_TIMESTAMPTZ_OID) {
+        const read = externalPgTypes.getTypeParser(oid, format) as (value: string) => unknown
+        // pg makes null of a spelling it does not know (DateStyle), and that would look like an empty cell.
+        return (value: string) => { const moment = read(value); return moment instanceof Date ? moment : value }
+      }
+    }
+    return externalPgTypes.getTypeParser(oid, format)
+  }
 }
 
 interface PgColumnRow {
@@ -88,8 +138,15 @@ export class PostgresAdapter extends BaseDataAdapter {
         max: this.config.poolConfig?.max || 20,
         min: this.config.poolConfig?.min || 2,
         idleTimeoutMillis: this.config.poolConfig?.idleTimeout || 10000,
-        connectionTimeoutMillis: this.config.poolConfig?.acquireTimeout || 30000
+        connectionTimeoutMillis: this.config.poolConfig?.acquireTimeout || 30000,
+        types: externalPgTypes,
+        // Finds a source that went away without closing the connection; its query would otherwise never end.
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 10_000
       })
+      // The source may close an idle connection at any time (restart, failover, firewall). The pool has dropped it
+      // by the time it says so and later queries use another; without a listener Node would end this whole process.
+      this.pool.on('error', () => {})
 
       // Test connection
       await this.pool.query('SELECT 1')
@@ -140,13 +197,14 @@ export class PostgresAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[]): Promise<QueryResult<T>> {
+  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[], types?: typeof externalPgTypes): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
-      const result = await this.pool.query(sql, params)
+      const values = bindCalendarDates(params)
+      const result = await (types ? this.pool.query({ text: sql, values, types }) : this.pool.query(sql, values))
 
       return {
         data: result.rows as T[],
@@ -168,11 +226,14 @@ export class PostgresAdapter extends BaseDataAdapter {
   }
 
   async select<T = Record<string, DbValue>>(table: string, options: QueryOptions = {}): Promise<QueryResult<T>> {
+    const name = (identifier: string): string => (options.exactNames
+      ? this.sanitizeIdentifier(identifier).split('.').map(segment => `"${segment}"`).join('.')
+      : this.sanitizeIdentifier(identifier))
     const selectClause = options.select?.length
-      ? options.select.map(col => this.sanitizeIdentifier(col)).join(', ')
+      ? options.select.map(name).join(', ')
       : '*'
 
-    let sql = `SELECT ${selectClause} FROM ${this.sanitizeIdentifier(table)}`
+    let sql = `SELECT ${selectClause} FROM ${name(table)}`
     let params: DbValue[] = []
 
     // Add joins
@@ -185,7 +246,7 @@ export class PostgresAdapter extends BaseDataAdapter {
 
     // Add where clause
     if (options.where && Object.keys(options.where).length > 0) {
-      const whereClause = this.buildWhereClause(options.where)
+      const whereClause = this.buildWhereClause(options.where, name)
       sql += ` ${whereClause.sql}`
       params = whereClause.params
     }
@@ -193,7 +254,7 @@ export class PostgresAdapter extends BaseDataAdapter {
     // Add order by
     if (options.orderBy?.length) {
       const orderClauses = options.orderBy.map(
-        order => `${this.sanitizeIdentifier(order.column)} ${order.direction.toUpperCase()}`
+        order => `${name(order.column)} ${order.direction.toUpperCase()}`
       )
       sql += ` ORDER BY ${orderClauses.join(', ')}`
     }
@@ -206,7 +267,7 @@ export class PostgresAdapter extends BaseDataAdapter {
       sql += ` OFFSET ${options.offset}`
     }
 
-    return this.query<T>(sql, params)
+    return this.query<T>(sql, params, options.cellsAsShown ? pgTypesAsShown : undefined)
   }
 
   async insert<T = Record<string, DbValue>>(table: string, data: Record<string, DbValue> | Record<string, DbValue>[]): Promise<QueryResult<T>> {
@@ -308,21 +369,23 @@ export class PostgresAdapter extends BaseDataAdapter {
       this.query<{ table_name: string; table_schema: string }>(tablesQuery, [schema]),
       this.query<{ view_name: string; view_schema: string; view_definition: string }>(viewsQuery, [schema])
     ])
+    const tableRows = this.listed(tablesResult)
+    const viewRows = this.listed(viewsResult)
 
     const tables: TableInfo[] = []
     if (includeColumns) {
-      for (const row of tablesResult.data) {
-        budget?.assertWithinBudget(tables.length, tablesResult.data.length)
+      for (const row of tableRows) {
+        budget?.assertWithinBudget(tables.length, tableRows.length)
         const tableInfo = await this.getTableInfo(row.table_name, row.table_schema)
         tables.push(tableInfo)
       }
     } else {
-      for (const row of tablesResult.data) {
+      for (const row of tableRows) {
         tables.push({ name: row.table_name, schema: row.table_schema, columns: [], columnsLoaded: false })
       }
     }
 
-    const views = viewsResult.data.map(row => ({
+    const views = viewRows.map(row => ({
       name: row.view_name,
       schema: row.view_schema,
       definition: row.view_definition,
@@ -452,7 +515,7 @@ export class PostgresAdapter extends BaseDataAdapter {
 
     const result = await this.query<PgColumnRow>(query, [table, schema])
 
-    return result.data.map(row => ({
+    return this.listed(result).map(row => ({
       name: row.column_name,
       type: this.formatColumnType(row),
       nullable: row.is_nullable === 'YES',
@@ -529,7 +592,7 @@ export class PostgresAdapter extends BaseDataAdapter {
       // Execute query and yield results one by one
       // Note: pg doesn't support true streaming in standard mode
       // For true streaming, use pg-cursor or pg-query-stream
-      const result = await client.query(sql, params)
+      const result = await client.query(sql, bindCalendarDates(params))
 
       for (const row of result.rows) {
         yield row as T

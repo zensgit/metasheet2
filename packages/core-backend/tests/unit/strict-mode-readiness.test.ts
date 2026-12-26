@@ -139,6 +139,33 @@ describe('MO-S1 readiness: switches', () => {
     }
   })
 
+  it('reports a switch that must be on as unmet while it is off, and as met once it is on', async () => {
+    for (const key of ['MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED']) {
+      expect(await item(key), key).toEqual({ key, reading: 'off', requirement: 'on', met: false })
+      process.env[key] = 'true'
+      expect(await item(key), key).toEqual({ key, reading: 'exact-true', requirement: 'on', met: true })
+      delete process.env[key]
+    }
+  })
+
+  it('reports a switch that must be off as unmet while it is on, and as met once it is off', async () => {
+    for (const key of ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM']) {
+      process.env[key] = 'true'
+      expect(await item(key), key).toEqual({ key, reading: 'exact-true', requirement: 'off', met: false })
+      process.env[key] = 'false'
+      expect(await item(key), key).toEqual({ key, reading: 'off', requirement: 'off', met: true })
+      delete process.env[key]
+    }
+  })
+
+  it('reads the exact literal true as exact-true, for every switch', async () => {
+    for (const key of KEYS) {
+      process.env[key] = 'true'
+      expect((await item(key)).reading, key).toBe('exact-true')
+      delete process.env[key]
+    }
+  })
+
   it('RBAC_BYPASS must be unset, whatever it is set to', async () => {
     for (const value of ['true', 'false', '1']) {
       process.env.RBAC_BYPASS = value

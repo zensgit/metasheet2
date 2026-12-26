@@ -21,7 +21,12 @@ export interface EntryRow {
   readonly caseId: string
 }
 
-/** Slices whose work is in this branch's base: their rows are born sealed (ADR C.0, Codex v4 item 24). */
+/**
+ * Slices whose work is in this branch's base: their rows are born sealed (ADR C.0, Codex v4 item 24).
+ * MO-A3a is merged too and is left out on purpose: its one-home rule refuses only once `single_home` is enforcing, and it
+ * ships in shadow. Until then its rows (binding or creating a member of another organization) still cross, so they stay
+ * gaps and the matrix keeps showing it.
+ */
 export const MERGED_SLICES: readonly string[] = ['MO-A1a', 'MO-A1b', 'MO-A2a', 'MO-A2b', 'MO-S1']
 
 const HTTP_KEY = /^(?:(OVERRIDE|TOKEN|FORM) )?(GET|POST|PUT|PATCH|DELETE|_ALL) (\/\S*)(?: #\d+)?$/

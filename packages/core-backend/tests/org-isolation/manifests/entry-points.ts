@@ -229,6 +229,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/orgs/:orgId/resume',
     'POST /api/admin/orgs/:orgId/suspend',
     'POST /api/admin/orgs/registry/close',
+    ['POST /api/admin/orgs/rules/single-home', { owner: 'MO-A3a' }],
   ],
   // MX-08 用户、角色、权限管理
   'MX-08': [
@@ -272,6 +273,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/users/:id/activate',
     'GET /api/admin/users/:userId/access',
     'GET /api/admin/users/:userId/dingtalk-access',
+    ['GET /api/admin/users/:userId/home-org', { owner: 'MO-A3a' }],
+    ['POST /api/admin/users/:userId/home-org', { owner: 'MO-A3a' }],
     'PATCH /api/admin/users/:userId/dingtalk-grant',
     'GET /api/admin/users/:userId/member-admission',
     'PATCH /api/admin/users/:userId/namespaces/:namespace/admission',
@@ -824,6 +827,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/multitable/sheets/:sheetId/automations/:ruleId/logs',
     'GET /api/multitable/sheets/:sheetId/automations/:ruleId/stats',
     'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview',
+    'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview/write-back',
     'POST /api/multitable/sheets/:sheetId/automations/:ruleId/test',
     'POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status',
     'POST /api/multitable/sheets/:sheetId/automations/fwb/confirm',
@@ -1535,6 +1539,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/integration/stock-preparation/handoff',
     'POST /api/integration/stock-preparation/handoff/advance',
     'POST /api/integration/stock-preparation/managed-tables/relabel-zh',
+    'GET /api/integration/stock-preparation/material-change-rules/plans',
+    'POST /api/integration/stock-preparation/material-change-rules/plans',
+    'GET /api/integration/stock-preparation/material-change-rules/usage',
     'GET /api/integration/stock-preparation/material-mappings/candidates',
     'POST /api/integration/stock-preparation/material-mappings/candidates/sync',
     'POST /api/integration/stock-preparation/material-mappings/confirm',
@@ -1600,6 +1607,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/integration/stock-preparation/projects/:projectNo/target/manual-rows',
     'GET /api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     'POST /api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
+    'POST /api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
     'GET /api/integration/stock-preparation/projects/:projectNo/target/pilot',
     'POST /api/integration/stock-preparation/projects/:projectNo/target/pilot',
     'GET /api/integration/stock-preparation/projects/:projectNo/target/project-fields',
@@ -2242,6 +2250,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-70 基础设施：缓存、限流、指标、健康、锁续约、连接
   'MX-70': [
+    'delay plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs realLimitTimer setTimeout(fire)',
     'delay plugins/plugin-integration-core/lib/yida-delivery-runner.mjs createYidaDeliveryRunner.run setTimeout((function))',
     'delay plugins/plugin-integration-core/lib/yida-form-transport.cjs createYidaFormTransport.send setTimeout((function))',
     'delay plugins/plugin-integration-core/lib/yida-token-client.cjs createYidaTokenClient.startFlight setTimeout((function))',

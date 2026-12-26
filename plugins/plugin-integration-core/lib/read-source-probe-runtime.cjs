@@ -163,6 +163,11 @@ function buildReadSourceProbeOverlayPreset(plan) {
     readPath: plan.readPath,
     readMethod: plan.readMethod,
   }
+  // One answer, from one place: half of it from the config and half from the stored object could call a page the last.
+  if (plan.nextCursorPath !== undefined || plan.donePath !== undefined) {
+    objectOverlay.nextCursorPath = plan.nextCursorPath ?? null
+    objectOverlay.donePath = plan.donePath ?? null
+  }
   if (plan.mode === 'list_page') {
     objectOverlay.readMode = 'list'
     objectOverlay.maxListLimit = plan.rowCap
@@ -197,7 +202,8 @@ function buildReadSourceProbeRequest(plan, inputs, system) {
   if (isSqlTablePlan(plan)) {
     // Always bounded: without a limit the adapter falls back to its own 1000-row default. A declared key
     // column filters in BOTH modes — a caller who must supply a key never gets unfiltered rows back.
-    const request = { object: sqlObjectName(plan, system), limit: plan.rowCap }
+    // The names were picked from the source's own lists, so they are read exactly as spelled there.
+    const request = { object: sqlObjectName(plan, system), limit: plan.rowCap, exactNames: true }
     if (plan.keyField) request.filters = { [plan.keyField]: inputs.key }
     return request
   }

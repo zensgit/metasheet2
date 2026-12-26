@@ -40,9 +40,15 @@ afterEach(() => { vi.restoreAllMocks(); vi.resetModules() })
 
 it.each([
   ['CALL_CONNECTION_DISABLED', 403],
+  ['CALL_CONNECTION_SCHEDULE_DISABLED', 403],
   ['STEP_OUTPUTS_DISABLED', 403],
+  ['PROJECT_SHEETS_DISABLED', 403],
   ['CALL_CONNECTION_OPERATION_UNAVAILABLE', 400],
   ['CALL_CONNECTION_USER_UNAUTHORIZED', 400],
+  ['CALL_CONNECTION_RULE_OUTDATED', 400],
+  ['CALL_CONNECTION_SHEET_NOT_PROJECT', 400],
+  ['CALL_CONNECTION_CREATOR_ORG', 400],
+  ['CALL_CONNECTION_CHECK_UNAVAILABLE', 400],
   ['VALIDATION_ERROR', 400],
 ])('%s is answered %i on create and on update', async (code, status) => {
   await mount(code)

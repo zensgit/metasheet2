@@ -13,7 +13,7 @@
 
     <div class="meta-automation__body">
         <MetaBatchResultConfig :key="sheetId" :sheet-id="sheetId" :fields="fields" :client="client" :selected-ids="selectedRecordIds" />
-        <div v-if="error" class="meta-automation__error" role="alert">{{ error }}</div>
+        <div v-if="error" ref="managerErrorRef" class="meta-automation__error" role="alert" data-field="managerError">{{ error }}</div>
 
         <!-- Create / Edit form -->
         <section v-if="showForm" class="meta-automation__form">
@@ -869,7 +869,7 @@
             {{ ruleTestRunStates[rule.id].message }}
           </div>
           <div class="meta-automation__card-actions">
-            <el-button data-automation-edit="true" @click="openRuleEditor(rule)">{{ l('manager.edit') }}</el-button>
+            <el-button data-automation-edit="true" :disabled="isRuleBeingSaved(rule.id) || switchingRules.has(rule.id)" @click="openRuleEditor(rule)">{{ l(isRuleBeingSaved(rule.id) ? 'editor.saving' : 'manager.edit') }}</el-button>
             <el-button data-automation-logs="true" @click="openLogViewer(rule)">{{ l('manager.viewLogs') }}</el-button>
             <el-button data-automation-flow-view-open="true" @click="openFlowView(rule)">{{ l('manager.viewFlow') }}</el-button>
             <el-button
@@ -890,6 +890,7 @@
           </div>
         </div>
       </div>
+    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :fields="fields" :client="client" @records-changed="emit('records-changed')" />
     <MetaAutomationIntegrationPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
     <MetaAutomationRuleEditor
       :visible="showRuleEditor"
@@ -902,6 +903,7 @@
       :test-run-state="activeRuleTestRunState"
       :can-open-ding-talk-group-settings="props.canOpenDingTalkGroupSettings === true"
       :save-error="ruleEditorSaveError"
+      :save-pending="ruleEditorSaves.some((save) => save.opening === ruleEditorOpening)"
       @close="closeRuleEditor"
       @save="onRuleEditorSave"
       @test="onTestRule"
@@ -919,6 +921,7 @@
       :visible="showLogViewer"
       :sheet-id="sheetId"
       :rule-id="logViewerRuleId"
+      :rule="logViewerRule"
       :client="client"
       @close="showLogViewer = false"
       @open-person-deliveries="openPersonDeliveryViewerFromLog"
@@ -974,6 +977,7 @@ import MetaAutomationFlowView from './MetaAutomationFlowView.vue'
 import MetaAutomationGroupDeliveryViewer from './MetaAutomationGroupDeliveryViewer.vue'
 import MetaAutomationPersonDeliveryViewer from './MetaAutomationPersonDeliveryViewer.vue'
 import MetaAutomationIntegrationPreview from './MetaAutomationIntegrationPreview.vue'
+import MetaAutomationStepsPreview from './MetaAutomationStepsPreview.vue'
 import { applyDingTalkNotificationPreset, type DingTalkNotificationPreset } from '../utils/dingtalkNotificationPresets'
 import {
   appendTemplateToken,
@@ -1014,6 +1018,7 @@ import {
   automationDingTalkPersonSubjectLabel,
   automationDingTalkPresetLabel,
   automationLabel,
+  automationLeftSaveFailedMessage,
   automationLastRunChip,
   automationDingTalkRecipientOutcomeText,
   automationDingTalkSaveNotice,
@@ -1040,6 +1045,8 @@ import {
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
+import { callConnectionErrorText } from '../callConnectionStepView'
+import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
 
 const props = defineProps<{
   visible: boolean
@@ -1064,6 +1071,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updated'): void
+  (e: 'records-changed'): void
   (e: 'open-dingtalk-groups'): void
 }>()
 
@@ -1078,9 +1086,15 @@ type AutomationTestRunState = {
 
 const { rules, loading, error, loadRules, createRule, updateRule, deleteRule, toggleRule } =
   useMultitableAutomations(props.client)
+const managerErrorRef = ref<HTMLElement | null>(null)
+watch(error, (message) => {
+  if (!message) return
+  managerErrorRef.value?.scrollIntoView?.({ block: 'nearest' })
+}, { flush: 'post' })
 
 const showForm = ref(false)
 const editingRuleId = ref<string | null>(null)
+let quickRuleUpdatedAt: string | undefined
 
 interface DraftState {
   name: string
@@ -1929,6 +1943,17 @@ const showRuleEditor = ref(false)
 const editingRule = ref<AutomationRule | null>(null)
 // The editor drawer covers this panel's own error line, so a refused save is handed to the editor to show.
 const ruleEditorSaveError = ref<string | null>(null)
+// Which opening of the editor is on screen; 0 when none is. A save that ends after its editor was left must not touch the next one.
+const ruleEditorOpening = ref(0)
+let ruleEditorOpenings = 0
+// The saves still on their way: the opening each came from, and its rule (null: a new one).
+const ruleEditorSaves = ref<Array<{ opening: number; ruleId: string | null }>>([])
+onBeforeUnmount(() => { ruleEditorOpening.value = 0 })
+
+/** Its editor would start from the version before that save, and saving again would undo the change. */
+function isRuleBeingSaved(ruleId: string): boolean {
+  return ruleEditorSaves.value.some((save) => save.ruleId === ruleId)
+}
 const showLogViewer = ref(false)
 const logViewerRuleId = ref('')
 const showGroupDeliveryViewer = ref(false)
@@ -1954,12 +1979,16 @@ function openRuleEditor(rule?: AutomationRule) {
   editingRuleId.value = rule?.id ?? null
   ruleEditorSeed.value = null
   ruleEditorSaveError.value = null
+  ruleEditorOpening.value = ++ruleEditorOpenings
   showRuleEditor.value = true
   showForm.value = false
 }
 
 function closeRuleEditor() {
   showRuleEditor.value = false
+  ruleEditorOpening.value = 0
+  // The refusal was about the draft that is now gone; the list behind it has nothing wrong.
+  if (ruleEditorSaveError.value !== null) error.value = null
   ruleEditorSeed.value = null
 }
 
@@ -1980,6 +2009,7 @@ function openRuleEditorFromTemplate(offer: AutomationRuleTemplateOffer) {
   editingRuleId.value = null
   ruleEditorSeed.value = buildAutomationTemplateSeed(offer.template, isZh.value)
   ruleEditorSaveError.value = null
+  ruleEditorOpening.value = ++ruleEditorOpenings
   showTemplates.value = false
   showForm.value = false
   showRuleEditor.value = true
@@ -1989,6 +2019,8 @@ function openLogViewer(rule: AutomationRule) {
   logViewerRuleId.value = rule.id
   showLogViewer.value = true
 }
+
+const logViewerRule = computed(() => rules.value.find((rule) => rule.id === logViewerRuleId.value) ?? null)
 
 // Integration assistant stage 1a (register R-99 ③): read-only flow view of one rule.
 const showFlowView = ref(false)
@@ -2021,10 +2053,13 @@ function openPersonDeliveryViewerFromLog(ruleId: string) {
 }
 
 async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingtalkRecipientNotice?: string }) {
+  const opening = ruleEditorOpening.value
+  if (ruleEditorSaves.value.some((save) => save.opening === opening)) return
+  ruleEditorSaves.value.push({ opening, ruleId: editingRule.value?.id ?? null })
   ruleEditorSaveError.value = null
   try {
     if (editingRule.value?.id) {
-      await updateRule(props.sheetId, editingRule.value.id, payload)
+      await updateRule(props.sheetId, editingRule.value.id, payload, editingRule.value.updatedAt)
     } else {
       await createRule(props.sheetId, payload as Omit<AutomationRule, 'id' | 'sheetId' | 'enabled' | 'createdAt' | 'updatedAt' | 'createdBy'>)
     }
@@ -2032,13 +2067,20 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
     if (meta?.dingtalkRecipientNotice) {
       ElMessage({ type: 'warning', message: meta.dingtalkRecipientNotice, duration: 8000, showClose: true })
     }
-    showRuleEditor.value = false
-    editingRule.value = null
-    ruleEditorSeed.value = null
+    if (ruleEditorOpening.value === opening) {
+      showRuleEditor.value = false
+      ruleEditorOpening.value = 0
+      editingRule.value = null
+      ruleEditorSeed.value = null
+    }
     emit('updated')
   } catch {
     // error ref is set by composable (readable copy for a refused webhook target included)
-    ruleEditorSaveError.value = error.value
+    if (ruleEditorOpening.value === opening) ruleEditorSaveError.value = error.value
+    // The editor was left. The panel's error line names no rule, and another rule's editor may cover it.
+    else ElMessage({ type: 'error', message: automationLeftSaveFailedMessage(payload.name, error.value, isZh.value), duration: 8000, showClose: true })
+  } finally {
+    ruleEditorSaves.value = ruleEditorSaves.value.filter((save) => save.opening !== opening)
   }
 }
 
@@ -2142,14 +2184,31 @@ function isDingTalkActionType(actionType: AutomationActionType): boolean {
   return actionType === 'send_dingtalk_group_message' || actionType === 'send_dingtalk_person_message'
 }
 
+/** By what the run did, not by what the rule holds: a branch that was not taken simulated nothing. */
+function simulatedReads(execution: AutomationExecution): boolean {
+  const ran = (step: unknown) => {
+    const { actionType, status } = (step ?? {}) as { actionType?: unknown; status?: unknown }
+    return status === 'success' && (actionType === CALL_CONNECTION_ACTION_TYPE || actionType === TRANSFORM_RECORDS_ACTION_TYPE)
+  }
+  return (execution.steps ?? []).some((step) => {
+    const nested = step.actionType === 'condition_branch' ? (step.output as { branchSteps?: unknown } | null | undefined)?.branchSteps : null
+    return ran(step) || (Array.isArray(nested) && nested.some(ran))
+  })
+}
+
 function describeTestRunExecution(execution: AutomationExecution): AutomationTestRunState {
   const failedStep = execution.steps?.find((step) => step.status === 'failed')
   const durationMs = typeof execution.duration === 'number' ? execution.duration : undefined
   const duration = typeof durationMs === 'number' ? ` (${Math.round(durationMs)} ms)` : ''
   if (execution.status === 'failed' || failedStep) {
+    const raw = execution.error || failedStep?.error || ''
+    // The branch asks for the result of a read, and a test run reads nothing: that says nothing about the rule.
+    if (raw === 'not_started(input_unresolved)' && failedStep?.actionType === 'condition_branch' && simulatedReads(execution)) {
+      return { status: 'warning', message: l('manager.testRunBranchNeedsRead') }
+    }
     return {
       status: 'failed',
-      message: automationTestRunFailed(execution.error || failedStep?.error || '', isZh.value),
+      message: automationTestRunFailed(callConnectionErrorText(raw, isZh.value) ?? raw, isZh.value),
     }
   }
   // 客户反馈 2026-10-21 (a): a DingTalk person message that skipped recipients is never reported as a plain
@@ -2178,7 +2237,7 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
   const simulatedPersonMessage = (execution.steps ?? []).some(
     (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
   )
-  const succeeded = automationTestRunSucceeded(duration, isZh.value)
+  const succeeded = automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))
   return {
     status: 'success',
     message: simulatedPersonMessage
@@ -2318,6 +2377,7 @@ function openCreateForm() {
 // form stays coherent if it is ever wired back to a card.
 function openEditForm(rule: AutomationRule) {
   editingRuleId.value = rule.id
+  quickRuleUpdatedAt = rule.updatedAt
   const legacyFolded: AutomationActionType = rule.actionType === 'notify'
     ? 'send_notification'
     : rule.actionType === 'update_field'
@@ -2455,7 +2515,7 @@ async function onSave() {
     : ''
   try {
     if (editingRuleId.value) {
-      await updateRule(props.sheetId, editingRuleId.value, payload)
+      await updateRule(props.sheetId, editingRuleId.value, payload, quickRuleUpdatedAt)
     } else {
       await createRule(props.sheetId, payload)
     }
@@ -2472,8 +2532,9 @@ async function onSave() {
 // request fails the model value does not change, so nothing else would flip the input back.
 const toggleRenderEpoch = ref(0)
 
-// #6155: the rules whose switch-ON request is in flight — the notice below already applies to them.
-const pendingEnableRuleIds = ref(new Set<string>())
+// The rules whose switch is on its way, with what it will be. Switching one is a save too: an editor opened meanwhile
+// would have the version before it. #6155: to a rule being switched on, the notice below already applies.
+const switchingRules = ref(new Map<string, boolean>())
 
 /**
  * #6155: a NON-blocking notice for a rule that is on (or being switched on) while its trigger is record.deleted
@@ -2482,13 +2543,13 @@ const pendingEnableRuleIds = ref(new Set<string>())
  * editor's own save-block detector (automationSaveBlockReasons.ts), applied to the rule as listed.
  */
 function showsDeletedTriggerSkipNotice(rule: AutomationRule): boolean {
-  if (!rule.enabled && !pendingEnableRuleIds.value.has(rule.id)) return false
+  if (!rule.enabled && !switchingRules.value.get(rule.id)) return false
   return storedRuleHasDeletedTriggerSelfMutation(rule)
 }
 
 async function onToggle(rule: AutomationRule) {
   const enabling = !rule.enabled
-  if (enabling) pendingEnableRuleIds.value.add(rule.id)
+  switchingRules.value.set(rule.id, enabling)
   try {
     await toggleRule(props.sheetId, rule.id, enabling)
     emit('updated')
@@ -2496,7 +2557,7 @@ async function onToggle(rule: AutomationRule) {
     // error ref is set by composable (the server's sentence); the rules were re-read from the server there
     toggleRenderEpoch.value += 1
   } finally {
-    if (enabling) pendingEnableRuleIds.value.delete(rule.id)
+    switchingRules.value.delete(rule.id)
   }
 }
 
@@ -2546,6 +2607,8 @@ function describeTrigger(rule: AutomationRule): string {
     case 'approval.completed':
     case 'approval.task_created':
     case 'integration.run_finished':
+    case 'schedule.cron':
+    case 'schedule.interval':
       return automationTriggerTypeLabel(rule.triggerType, isZh.value)
     default:
       return String(rule.triggerType)
@@ -2584,6 +2647,10 @@ function describeActionType(actionType: AutomationActionType, actionConfig: Reco
     case 'send_dingtalk_group_message':
     case 'send_dingtalk_person_message':
       return `${automationCardActionSummary(actionType, '', isZh.value)}${describeDingTalkActionLinks(actionConfig)}`
+    case 'call_connection':
+    case 'transform_records':
+    case 'condition_branch':
+      return automationActionTypeLabel(actionType, isZh.value)
     default:
       return String(actionType)
   }

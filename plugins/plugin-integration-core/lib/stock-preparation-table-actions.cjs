@@ -45,6 +45,11 @@ const {
   PLM_STOCK_PREPARATION_BOM_READ_PLAN,
   ROW_ERROR_LIMIT_CEILING,
   STOCK_PREPARATION_BOM_SOURCE_KINDS,
+  // The expander's own error class, so the source check's bounded wait reports the SAME time-limit entry.
+  StockPreparationBomExpansionError,
+  // ... and its plan normalizer and record match, so that check counts the parts the expander would.
+  normalizeStockPreparationBomReadPlan,
+  matchesByField,
   expandPlmProjectBom,
   isLargeBomBoundedExpansion,
   summarizeBomExpansionForEvidence,
@@ -60,6 +65,8 @@ const {
   EXISTING_ROW_RECORD_REF,
   EXISTING_ROW_AMBIGUOUS_FIELDS,
   duplicateExpandedKeyDiagnosticsForRows,
+  heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
@@ -107,6 +114,7 @@ const {
   reconcileComputation,
   recoverySettlementFor,
   selfSettlementFor,
+  specSlotDeclaredFor,
 } = require('./stock-preparation-refresh-lanes.cjs')
 // Batch-refresh step 6a-1 (S6-1; R-91): the execution intent journal, built from the in-lease recompute.
 const { buildExecutionIntent } = require('./stock-preparation-execution-intent.cjs')
@@ -199,6 +207,13 @@ const DEFAULT_DRY_RUN_TOKEN_TTL_MS = 30 * 60 * 1000
 const DEFAULT_EXISTING_ROWS_PAGE_LIMIT = 1000
 const DEFAULT_EXISTING_ROWS_MAX_PAGES = 100
 const HARD_APPLY_BLOCKING_ROW_ERROR_TYPES = new Set(['missing_child_bom'])
+// THE FIRST PULL'S SOURCE CHECK ANSWERS INSIDE ONE REQUEST, behind a proxy that gives up after 60 s. A
+// full expansion is about 1,400 PLM reads for an ordinary project and up to 20,502 at the 10,000-row
+// cap, so on a large project or a slow PLM the check used to outlast the proxy: the browser got a 504,
+// nothing was created, and every retry started again from zero. 20 s leaves the rest of the minute to
+// the sheet's provisioning, pack install and grant, with slack. Counted from the moment the route's
+// gate began, so authorization and the adapter load come out of the same 20 s.
+const PROJECT_SOURCE_CHECK_BUDGET_MS = 20 * 1000
 
 class StockPreparationTableActionError extends Error {
   constructor(status, code, message, details = {}) {
@@ -2341,6 +2356,10 @@ function executionFinishFailedError(error, { attemptedWrites, written }) {
   })
 }
 
+function dryRunTokenGoneError() {
+  return new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is missing, expired, or already used')
+}
+
 async function consumeDryRunToken(tokenStore, token, expected) {
   const store = requireConsumableTokenStore(tokenStore)
   const dryRunToken = optionalString(token)
@@ -2351,12 +2370,12 @@ async function consumeDryRunToken(tokenStore, token, expected) {
   // ATOMIC CLAIM: read-and-remove in one store operation. Validation runs AFTER the claim, so a token
   // refused below (expired / mismatched) stays burned — the same single-use semantics as before.
   const stored = await store.consume(key)
-  if (!isPlainObject(stored)) {
-    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is missing, expired, or already used')
-  }
+  if (!isPlainObject(stored)) throw dryRunTokenGoneError()
   const expiresAt = Date.parse(stored.expiresAt)
   if (!Number.isNaN(expiresAt) && expiresAt < Date.now()) {
-    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is expired')
+    // The record was still there, so nobody had used this token: the page may say that nothing was written. A missing
+    // record (above) carries no reason, because an earlier copy of the same request may have used it and written.
+    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is expired', { reason: 'expired' })
   }
   if (stored.actionId !== expected.actionId || stored.parametersHash !== expected.parametersHash || (expected.revision && stored.revision !== expected.revision)) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH', 'dryRunToken does not match the current dry-run revision')
@@ -2600,7 +2619,7 @@ async function assertB2aReadHardeningBeforeExpansion({ b2aTrialRegistration, b2a
 // `extFieldMapping` with the strict inputs the handle reads (TD-22): a governed computation plans, verifies,
 // settles and writes with those only.
 function planRefreshConflicts({ action, parameters, expansion, existingRows, runId, plannedAt,
-  review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification }) {
+  review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification, acceptIdentityUpdates }) {
   return mapContinuationStraddle(planStockPreparationConflicts)({
     template: action.template,
     conflictStrategy: action.conflictStrategy,
@@ -2617,6 +2636,8 @@ function planRefreshConflicts({ action, parameters, expansion, existingRows, run
     carryPolicy: action.carryPolicy,
     preserveReparentedPrepFields: complete,
     ...(reopenProtectedSpecification ? { reopenProtectedSpecification: true } : {}),
+    ...(acceptIdentityUpdates === true ? { acceptIdentityUpdates: true } : {}),
+    specificationFromName: !specSlotDeclaredFor(action),
     ...(refresh?.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest }) } : {}),
   })
 }
@@ -2731,6 +2752,8 @@ function mayReopenProtectedSpecification(consult) {
 async function readProjectExpansion({
   action, parameters, sourceAdapter, extFieldMapping, b2aTrialRegistration, b2aClaimStore,
   b2aSourceObjects, b2aNow, governedEntry = null, refresh = null, requireCompleteBatch = false,
+  // The first pull's source check passes its own, shorter limit; every other caller reads on the action's.
+  maxElapsedMs = action.maxElapsedMs,
 }) {
   // R-69 1b-i — CHECKPOINT 1, BEFORE THE SOURCE READ: the signal, then `await checkpoint()`, ahead of the
   // first call that can touch the source (the armed B2a schema pin just below reads its schema). No-op
@@ -2755,7 +2778,7 @@ async function readProjectExpansion({
     pageLimit: action.pageLimit,
     maxPages: action.maxPages,
     maxReadCount: action.maxReadCount,
-    maxElapsedMs: action.maxElapsedMs,
+    maxElapsedMs,
     maxDepth: action.maxDepth,
     maxRows: action.maxRows,
     // D-C. Absent on every existing config => the expander's default cap, which is the whole point:
@@ -2798,7 +2821,99 @@ async function readProjectExpansion({
   return { expansion, b2aSchemaContract }
 }
 
+// THE SOURCE CHECK'S TIME LIMIT, AND A WAIT THAT CANNOT OUTLAST IT. The expander tests `maxElapsedMs`
+// only BETWEEN reads (`assertReadBudget`, before each page), so one read that never answers would hold
+// the request open whatever the limit says. This wraps the adapter for the check alone: at the limit
+// every read still waiting is answered with the expander's own `read_time_limit_exceeded`, and a read
+// asked for after it is refused without reaching the source.
+//
+// A read already at the source cannot be withdrawn (no adapter takes a cancel). It ends on the
+// driver's own request timeout and frees its pooled connection then; its late answer or failure lands
+// on a promise that has already settled, so nothing surfaces as an unhandled rejection. At most the
+// expansion's read width (`readConcurrency`, 8 at most) can be in that state.
+//
+// The limit is the check budget's remainder, or the action's own `maxElapsedMs` when that is shorter
+// (`ownLimit` then says so, and the verdict keeps what that limit always meant).
+//
+// `limitTimer(fire, ms) => cancel` is a test seam (a suite fires the limit itself instead of sleeping);
+// the route passes none and gets a real timer.
+const realLimitTimer = (fire, ms) => {
+  const timer = setTimeout(fire, ms)
+  return () => clearTimeout(timer)
+}
+function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limitTimer = realLimitTimer }) {
+  const spentMs = Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : 0
+  const leftMs = Math.floor(PROJECT_SOURCE_CHECK_BUDGET_MS - spentMs)
+  // The expander takes a positive integer, hence at least 1 ms.
+  const remainingMs = Math.max(1, leftMs)
+  const ownLimit = action.maxElapsedMs !== undefined && action.maxElapsedMs < remainingMs
+  const maxElapsedMs = ownLimit ? action.maxElapsedMs : remainingMs
+  const waiting = new Set()
+  // A budget already spent before the first read (a slow authorization or adapter load) sends nothing.
+  let expired = leftMs <= 0
+  // The expander reads the part of EVERY order line before it makes its first row, so a project with many
+  // lines can run out of time with hundreds of parts read and no row. A part that was read is material too:
+  // the one that was ASKED FOR, since a source may legally answer unfiltered (`filtersApplied: false`).
+  const { object: partObject, idField: partIdField } = normalizeStockPreparationBomReadPlan(action.source.readPlan).part
+  let partRead = false
+  const outOfTime = (input) => new StockPreparationBomExpansionError('PLM read exceeded maxElapsedMs', {
+    code: 'read_time_limit_exceeded', object: input && input.object, maxElapsedMs,
+  })
+  const cancelTimer = limitTimer(() => {
+    expired = true
+    for (const refuse of Array.from(waiting)) refuse()
+  }, maxElapsedMs)
+  return {
+    maxElapsedMs,
+    ownLimit,
+    partWasRead: () => partRead,
+    sourceAdapter: {
+      read(input) {
+        if (expired) return Promise.reject(outOfTime(input))
+        return new Promise((resolve, reject) => {
+          const refuse = () => reject(outOfTime(input))
+          const settled = (finish) => (value) => {
+            waiting.delete(refuse)
+            finish(value)
+          }
+          waiting.add(refuse)
+          let answer
+          try {
+            answer = Promise.resolve(sourceAdapter.read(input))
+          } catch (error) {
+            answer = Promise.reject(error)
+          }
+          answer.then(settled((page) => {
+            if (!expired && !partRead && input && input.object === partObject && Array.isArray(page && page.records)) {
+              partRead = matchesByField(page.records, partIdField, (input.filters || {})[partIdField]).length === 1
+            }
+            resolve(page)
+          }), settled(reject))
+        })
+      },
+    },
+    close() {
+      cancelTimer()
+      waiting.clear()
+    },
+  }
+}
+
 // Only a verdict leaves this read. Never return source rows or mint a write token for a missing target.
+//
+// THE VERDICTS, and what running out of time means. A project that is read to the end inside the limit
+// gets the full check, exactly as before. When the limit is the ONLY thing that stopped the read:
+//   * the project was matched and at least one of its parts was read => `ready`. The sheet is created
+//     and the trial that follows reads the whole BOM in the background lane
+//     (stock-preparation-dry-run-jobs.cjs) and reports its own findings there;
+//   * an active BOM without component rows was already seen => `incomplete`, as on a full read;
+//   * otherwise (the project not reached, or matched with no part yet) => `slow`: nothing is known that
+//     would justify a sheet. An action whose own `maxElapsedMs` is the shorter limit keeps `failed` here.
+// Any other read fault is `failed`, with or without the limit.
+//
+// AN ARMED B2a REGISTRATION IS NOT GIVEN THE LIMIT. A governed batch may not be truncated
+// (`requireCompleteBatch`, `assertB2aFullBatchComplete`) and its one-time claim is already spent when
+// the read starts, so that path reads on the action's own bounds and refuses as it always did.
 async function checkStockPreparationProjectSource(input) {
   const action = normalizeStockPreparationActionConfig(input.action)
   const parameters = normalizeActionParameters(input.parameters)
@@ -2811,12 +2926,30 @@ async function checkStockPreparationProjectSource(input) {
     tenantId: input.tenantId, action, parameters, runId: input.b2aRunId,
     purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION, now: input.now, sourceObjects: b2aSourceObjects,
   })
-  const { expansion } = await readProjectExpansion({
-    action, parameters, sourceAdapter: input.sourceAdapter, extFieldMapping: input.extFieldMapping,
-    b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
-    requireCompleteBatch: true,
-  })
+  const limit = b2aTrialRegistration
+    ? null
+    : openProjectSourceCheckLimit({
+      action, sourceAdapter: input.sourceAdapter, startedAtMs: input.startedAtMs,
+      ...(typeof input.limitTimer === 'function' ? { limitTimer: input.limitTimer } : {}),
+    })
+  let expansion
+  try {
+    ({ expansion } = await readProjectExpansion({
+      action, parameters, sourceAdapter: limit ? limit.sourceAdapter : input.sourceAdapter, extFieldMapping: input.extFieldMapping,
+      b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
+      requireCompleteBatch: true,
+      ...(limit ? { maxElapsedMs: limit.maxElapsedMs } : {}),
+    }))
+  } finally {
+    if (limit) limit.close()
+  }
   if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
+  if (limit && expansion.errors.length && expansion.errors.every(error => error.type === 'read_time_limit_exceeded')) {
+    if (expansion.summary.rootMatches > 0 && (expansion.rows.length > 0 || limit.partWasRead())) {
+      return hasHardApplyBlockingRowErrors(expansion) ? 'incomplete' : 'ready'
+    }
+    return limit.ownLimit ? 'failed' : 'slow'
+  }
   if (!(expansion.summary.rootMatches > 0)) return 'failed'
   // The regular preview can route a large BOM to background processing, or refer individual
   // rows for review. Neither is permission to write. A read fault or timeout is never a match.
@@ -2904,11 +3037,12 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     && mayReopenProtectedSpecification(refresh?.consult)
   // PR-3a: BOTH planner calls (the first plan and the re-plan after the ledger readback) carry the projection
   // for a governed project (P3-G10), and a straddling consult maps to a retryable 409 (P3-G9).
-  function planWithReview(review) {
+  function planWithReview(review, acceptIdentityUpdates = false) {
     return planRefreshConflicts({
       action, parameters, expansion, existingRows: reviewOnly?.comparisonRows ?? existingRows, runId, plannedAt, review, installedFieldProperties, complete, refresh,
       sourceContentDigest: refresh?.governed ? stockPreparationSourceContentDigest(sourceContentRevision) : null,
       reopenProtectedSpecification,
+      acceptIdentityUpdates,
     })
   }
   let plan = planWithReview(conflictPolicyReview)
@@ -2958,6 +3092,9 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     } : {}),
     canApply: !reviewOnly && !hasGlobalErrors && !hasHardRowErrors && plan.suspended !== true && !(refresh && refresh.governed && !complete),
     hasGlobalErrors,
+    // For the apply only, after the person's yes: this expansion and these rows once more, with the held identity
+    // changes as updates. `plan` and `revision` above stay the held ones that were shown.
+    planWithIdentityUpdates: () => planWithReview(conflictPolicyReview, true),
     conflictPolicyReview,
     confirmationDecision: confirmationDecisionEvidence(confirmationReview, confirmationInputRevision),
     // Returned so evidence can name WHICH mapping produced the `ext_` half of these rows. It is not
@@ -3734,6 +3871,11 @@ async function applyStockPreparationAction(input = {}) {
   // P1-a: every record write of this run is host-fenced. A records host that cannot honour the fence
   // refuses here (501), before the token is claimed; the writer re-checks on the scoped api it is handed.
   assertHostFencedWriteSupported(input.recordsApi, projectWriteGuard)
+  // A token that is already gone: a browser sends the same apply again when its connection drops, and the first copy may
+  // have written. Say so before the checks below, which can fail BECAUSE of what it wrote (too many rows now) and would
+  // then read as "refused, nothing written". Only a look: a live token goes through every check and the atomic claim.
+  const suppliedToken = optionalString(input.dryRunToken)
+  if (suppliedToken && !(await hasIssuedDryRunToken(input.tokenStore, suppliedToken))) throw dryRunTokenGoneError()
   // B2a: BEFORE the token is consumed and long before the re-expansion. Ahead of the token consume
   // on purpose — a refusal must not burn a single-use dry-run token, or an operator who is simply
   // outside their registered scope would also lose the artifact that proves what they planned.
@@ -3856,6 +3998,11 @@ async function applyStockPreparationAction(input = {}) {
   }
   if (!dryRun.canApply) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable')
+  }
+  // The yes to parts that were renamed in PLM (name, code, material, version). Only here, behind the token check: the
+  // same source and the same sheet as shown. Any other held row, and every governed project, keeps the held plan.
+  if (saysYesToIdentityUpdates(input, heldIdentityChangesOf(dryRun.plan))) {
+    dryRun.plan = dryRun.planWithIdentityUpdates()
   }
   if (dryRun.plan.counts[DECISIONS.MANUAL_CONFIRM] > 0 && input.acceptManualConfirmHold !== true) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_MANUAL_CONFIRM_REQUIRED', 'manual-confirm rows require acceptManualConfirmHold=true')
@@ -4343,6 +4490,7 @@ module.exports = {
   createTargetScopedRecordsApi,
   dryRunStockPreparationAction,
   checkStockPreparationProjectSource,
+  PROJECT_SOURCE_CHECK_BUDGET_MS,
   observeSelectedDispatchFromArchive,
   largeBomBackgroundExpansionCaps,
   prepareStockPreparationConfirmationDecisions,

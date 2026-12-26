@@ -383,8 +383,9 @@ ConnectionCallPort = {
 | `mode_not_admitted` | 插件：读模式不在准入表（§3.3） | `skipped` | `failed` | 否 |
 | `columns_not_admitted` | 插件：列名不是扁平标识符或是保留名（§3.3） | `skipped` | `failed` | 否 |
 | `system_unavailable` | 插件：系统不存在、种类不符，或 SQL 只读源的属主不符——故意不可区分 | `skipped` | `failed` | 否 |
-| `system_overrides_request` | 插件：`http` 系统的对象条目会改写请求，或 K3 系统的 `material` 条目选了具名档案（§3.2） | `skipped` | `failed` | 否 |
+| `system_overrides_request` | 插件：`http` 系统的对象条目会改写请求，或 K3 系统的 `material` 条目选了具名档案（§3.2）；SQL 连接带关联查询，或读取里的表名没写全（§15.7） | `skipped` | `failed` | 否 |
 | `read_authorization_required` | 插件：已武装部署上没有可用的 B2a 登记，或定时读在已武装部署上不可用（§3.2） | `skipped` | `failed` | 否 |
+| `operation_not_shared` | 插件：经共享使用，而这个读取不是由连接的所有者批准的（§15.7） | `skipped` | `failed` | 否 |
 | `write_gate_refused` | 插件：出站写门拒绝了一个 POST 形状的读（§3.2、§4.3） | `skipped` | `failed` | 否 |
 | `adapter_refused` | 插件：适配器在建立时拒绝了这个配置，一个请求都没发出（§3.2）；K3 的读路径命中写端点词表属此类 | `skipped` | `failed` | 否 |
 | `busy` | 插件：同一（租户, 系统）已有在途调用 | `skipped` | `failed` | 否 |
@@ -409,7 +410,7 @@ ConnectionCallPort = {
 
 `errorClass` 只取证据面已经钳进闭集的错误码（§3.2），从不取适配器的原始错误码、类名或消息文本。
 
-**v5 的两点说明。** 一，`parity_violation` 随 OQ6 的退路一起挪到 §11，不再产生。二，`system_overrides_request`、`write_gate_refused`、`redirect_refused`、`origin_refused`、`request_not_allowed` 这五个原因只在 HTTP 种类上出现；形态 B 的首片不准入 HTTP 种类，这五个原因在首片里永远不出现。它们留在词表里，等那些种类准入时用（§3.2）。
+**v5 的两点说明。** 一，`parity_violation` 随 OQ6 的退路一起挪到 §11，不再产生。二，`write_gate_refused`、`redirect_refused`、`origin_refused`、`request_not_allowed` 这四个原因只在 HTTP 种类上出现；形态 B 的首片不准入 HTTP 种类，这四个原因在首片里永远不出现。它们留在词表里，等那些种类准入时用（§3.2）。
 
 ### 4.9 登记点清单
 
@@ -543,7 +544,7 @@ ConnectionCallPort = {
 | 读路径按点号逐段取属性、不防原型链，`a[]` 表示取数组首元素（`transform-engine.cjs:34-52`）；`concat` 的 `fields` 参数走同一条读路径（`transform-engine.cjs:183`） | 三层，只限制 `sourceField` 一处是不够的：保存时把 `sourceField` 与转换参数里的字段名都限制为声明列的名字（无点号、无 `[]`）；声明列本身不会是保留名（§3.3）；交给引擎的行是空原型副本（§6.1） |
 | 目标路径可嵌套（`transform-engine.cjs:54-83`） | `targetField` 只许扁平标识符——运行内通道只装标量列 |
 | 错误的 `details` 带原值，消息是自由文本（`transform-engine.cjs:96,104,164,239-246`） | 步骤只保留 `code`、字段名与行号；`message` 与 `details` 不出步骤 |
-| `toDate` 对非 ISO 文本用运行时的 `Date` 解析（`transform-engine.cjs:158-167`） | 通用方言照常可用并在界面上注明；宜搭方言不走引擎（§6.3），不涉及 |
+| `toDate` 对非 ISO 文本用运行时的 `Date` 解析（`transform-engine.cjs:158-167`） | 已改（见 §15.8）：步骤按多维表自己的日期规则认日期，流水线不变；宜搭方言不走引擎（§6.3），不涉及 |
 | `concat` 默认把当前值拼在最前、静默丢掉空白片段、把布尔值转成文本（`transform-engine.cjs:172-190`） | 通用方言保持原样（管道在用，不改）；宜搭方言不走引擎，拼接语义只由规划器定（§6.3） |
 
 **v5：引擎文件不改。** 原稿给 `transformRecord` 加的可选扩展函数表参数，以及「扩展表泄漏进管道路径必红」的那条变异，随引擎表达一起挪到 §11（OQ6 的退路）。
@@ -708,7 +709,7 @@ v4 在这里写的是「编译到引擎 + 两个扩展函数 + 影子对拍，�
 | `INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED` | **本线不读**（写目标配置保存一律 400） | — | high | O ②③（§12 OQ2） |
 | `AUTOMATION_STEP_OUTPUTS_ENABLED` | core 保存校验（规则带 `stepKey`、步骤引用或 `transform_records`）；执行器每次触发 | 保存 403 `STEP_OUTPUTS_DISABLED`；触发记 `skipped(action_disabled)`（同上） | medium | T 层梯子（上机仍是 O ④） |
 | `INTEGRATION_AUTOMATION_TEST_COPY_DRAFT_ENABLED`（v5，落点） | S4-e 存草稿路由：入口一次、调用宜搭 owner 草稿入口之前再一次（§6.5） | 路由固定 404，零读、零草稿；编辑器不渲染「存为测试副本草稿」 | high | 打开属 O ④；打开之后它写宜搭本地草稿库，这一写属 O ②（§6.5、§7.9） |
-| `INTEGRATION_CONNECTION_SHARING_ENABLED`（C2a，独立于 S1–S4） | 插件开启共享、查询共享状态和自动化读取前核验授权。仅在调用方显式传入 `acceptShared: true` 时才允许按授权读取，现有 core 调用不传该项 | 开启共享返回 403，仍可撤销。跳过授权查询，自动化读取仍限所有者 | high | 打开属 O ④，真实系统读取属 O ①（§7.9） |
+| `INTEGRATION_CONNECTION_SHARING_ENABLED`（C2，独立于 S1–S4） | 插件允许所有者在租户内共享由其本人批准的 SQL 读取。core 的 `call_connection` 显式传 `acceptShared: true`，保存时记录 `connection.grantId`，运行时比对并随读取传入。保存和每次运行均核验共享所有者的租户成员资格。撤销后重开须重新保存规则 | 开启共享返回 403，仍可撤销。跳过授权查询，自动化读取仍限所有者 | high | 打开属 O ④，真实系统读取属 O ①（§7.9） |
 
 - S1–S4 的四个开关都是 `type: 'boolean'`、`activationValue: 'true'`、不修剪不折大小写（`'1'`、`'TRUE'`、`' true'` 都是关）、`dependsOn: []`、`conflictsWith: []`，登记在 `scripts/ops/global-history-flag-manifest.mjs` 里 R-69 四个开关之后（条目范例 `global-history-flag-manifest.mjs:1034-1043`）。四者互不联动：`call_connection` 不带 `stepKey` 时只报计数、不需要第三个开关；带了就需要。第四个开关**不**取代宜搭发送开关：S4-e 借用的草稿入口自己还要 `INTEGRATION_YIDA_OWNER_SEND_ENABLED` 为 `'true'`（`index.ts:673` @e0e4406bf），两者是「且」。这一层依赖不写成 manifest 里的 `dependsOn`，因为那是宜搭线自己的开关，它的读取点与登记都不归本线。
 - **S4-e 登记开关 ④**：它的第一个读取点就在 S4-e 的路由里。登记内容包括清单条目、显式读取点测试与 `.env.example` 的默认关示例行。若读取点落在缺省扫描面之外，或被一个精确列表断言抓到，照下一条的同一教训处理：加族扫描、更新列表，不能让它静默漏登。
@@ -1126,8 +1127,9 @@ C-a 只做了停用即停读。仍未解决的是：测试失败会把 `active` 
 - **入口的 `options` 多一个键 `readRun: { runId, attended }`，必须与 `readPurpose` 同时给。** 只给用途，入口拿不到 §3.2 要求的「每次触发、每个步骤唯一」的 `runId`，也分不出定时读与人点的读。
 - **`callRead` 不回 `evidence` 与 `status`。** 回的是闭合的 `reason`（`outcome` 由 core 按 §4.8 的表推出）、钳过的 `errorClass`、`capReached`、`complete`、`durationMs` 与成功时的 `data`。`step.output` 只用到这些，没有消费方的成员不出端口。
 - **B2a 的数据范围取已批准配置的 id**（§3.2 留给 S1-b 的那一格）。
-- **日期列以 ISO 文本出端口**，与 HTTP 路由的 JSON 响应相同。
-- `describeRead` 多拒三种形状：带业务键的旧形状 SQL 列表（它要键却不按键过滤，`mode_not_admitted`）；登记系统带 `lookupProjection`（`system_overrides_request`）；单条读带任何页号（`page_not_admitted`）。
+- **日期列以 ISO 文本出端口**，与 HTTP 路由的 JSON 响应相同。（SQL 连接已改，见 §15.8。）
+- `describeRead` 多拒四种形状：带业务键的旧形状 SQL 列表（它要键却不按键过滤，`mode_not_admitted`）；登记系统带 `lookupProjection`（`system_overrides_request`）；读取的表名没写 schema（或库名），改连接的设置就会换掉读的表（`system_overrides_request`）；单条读带任何页号（`page_not_admitted`）。
+- **经共享只能用所有者批准的读取。** 共享借出的是所有者的数据库账号，能读哪些表由所有者定。别人批准的读取答 `operation_not_shared`；所有者自己使用不受影响。
 - 在途槽位是进程级的，插件重载不清空。
 
 ### 15.8 S3、S4 实现与设计的差别（以本节为准）
@@ -1138,7 +1140,12 @@ C-a 只做了停用即停读。仍未解决的是：测试失败会把 `active` 
 - **预览会留一行执行记录**，只有原因和行列数，不计入规则统计，也不能重试。这一行写不进去，结果就不返回。
 - **转换只开放八个固定函数**，不能写表达式。宜搭方言没有做，首版不含宜搭草稿。
 - **定时执行另加一个开关** `INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED`（#7405），§7.8 的表里没有它。默认关：含读取步骤的规则只能存为停用、手动预览，到点也不读取（`schedule_disabled`）。§15.1 的「不含定时自动运行」由它保证。
-- **纯日期列**在服务器时区不是 UTC 时可能差一天，这是共用数据库适配器原有的问题，由 #7395 单独修，须备料线会签。
+- **纯日期列**在服务器时区不是 UTC 时差一天的问题已由 #7395 修好。
+- **SQL 连接只有所有者能测试。** 别人点「测试」答 403 `CONNECTION_TEST_OWNER_ONLY`，不建适配器，也不改上次的测试结果。
+- **草稿可以丢弃**：`draft` 也能直接到 `retired`（§1.4 只写了先批准的那条路）。停用或丢弃的版本不能恢复，内容相同的配置也不能再存。
+- **数据库的值按来源里看到的样子出端口。** 自动化读取建数据库适配器时给它 `cellsAsShown`（`data-adapters/shown-cells.ts`），请求里不能带这个选项：日期是 `2026-12-25`，不带时区的日期时间是 `2026-12-25 16:30:05`（SQL Server 最细到毫秒，另两种数据库有几位给几位），`char` 不带尾部空格，SQL Server 的小数去掉驱动算出来的尾数（保证 15 位有效数字）。带时区的列和 MySQL 的 `TIMESTAMP` 是确切时刻，仍是 ISO 文本；后者按数据源的 `timezone` 选项来读，要与数据库会话一致。PostgreSQL 改过 `DateStyle`、MySQL 开了 `PAD_CHAR_TO_FULL_LENGTH` 时，按数据库自己的写法。流水线、备料和 HTTP 路由不带，取值不变。
+- **超出 ±9007199254740991 的整数以数值给出时不出端口**：末几位可能已经不准，步骤以 `output_not_scalar`（`CONNECTION_CALL_NUMBER_TOO_LONG`）失败。以文字给出的不受影响：PostgreSQL 的 `numeric`、`bigint`，SQL Server 的 `bigint`，MySQL 过长的 `BIGINT`。「转成数字」得出这样的数时，这一行当场失败，不交给后面的函数；映射里写的默认值或对照表给出这样的数，也算这一行失败。
+- **「转成日期」按多维表的日期规则和业务时区**，另认连写的 `20261225`、`202612251630`、`20261225163005` 和 12 或 13 位的毫秒时间戳，文字或数字都行；以 19、20 开头的 12 位总是按年月日时分读。更短的数字不认，因为也可能是秒数或 Excel 的天数。空的还是空的，其余一律失败，不猜。「日期时间」：没写时区的保持原来的钟点，如 `2026-12-25 16:30:05`；确切时刻换成业务时区并带上偏移，如 `2026-12-25 16:30:05+08:00`，偏移不是整分钟的早年时刻保留 UTC 写法。
 
 ## 附注：未能核实的事项
 

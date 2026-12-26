@@ -20,9 +20,6 @@
       </span>
     </header>
 
-    <p v-if="system.status === 'inactive'" class="connector-card__tested" :data-testid="`connector-card-disabled-${system.id}`">
-      {{ bi('已停用', 'Disabled') }}
-    </p>
     <p v-if="testedAtText" class="connector-card__tested">{{ testedAtText }}</p>
     <p v-if="system.hasLastError" class="connector-card__tested-error">
       {{ bi('上次测试未通过', 'Last test did not pass') }}
@@ -76,6 +73,34 @@
       class="connector-card__write-block"
       :data-testid="`connector-card-write-block-${system.id}`"
     >{{ writeBlockReason }}</p>
+
+    <div
+      v-if="shared !== undefined"
+      class="connector-card__sharing"
+      :data-testid="`connector-card-sharing-${system.id}`"
+    >
+      <p
+        v-if="shared"
+        class="connector-card__sharing-status"
+        :data-testid="`connector-card-shared-${system.id}`"
+      >{{ bi('已共享：本租户内有集成读权限、又能编辑自动化规则的成员，可以在规则里使用所有者批准的读取', 'Shared: members of this tenant with integration read permission who can edit automation rules may use the reads its owner approved') }}</p>
+      <button
+        v-if="shared"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-unshare-${system.id}`"
+        :disabled="busy"
+        @click="emit('unshare')"
+      >{{ bi('取消共享', 'Stop sharing') }}</button>
+      <button
+        v-else-if="canWrite"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-share-${system.id}`"
+        :disabled="busy"
+        @click="emit('share')"
+      >{{ bi('共享', 'Share') }}</button>
+    </div>
 
     <p
       v-if="actionMessage"
@@ -156,8 +181,9 @@ import type {
   IntegrationHubConsumer,
   IntegrationHubSystem,
 } from '../../services/integration/workbench'
+import { formatLocalTimestamp } from '../../utils/networkErrors'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   system: IntegrationHubSystem
   operations: ReadSourceConfigRow[]
   flowCallable: boolean
@@ -167,17 +193,24 @@ const props = defineProps<{
   writeBlockReason?: string
   testing?: boolean
   acting?: boolean
+  canWrite?: boolean
+  shared?: boolean
   testMessage?: string
   actionMessage?: string
-}>()
+}>(), {
+  // Vue would turn an absent boolean into false, and false offers to share.
+  shared: undefined,
+})
 
 const emit = defineEmits<{
   test: []
   disable: []
   enable: []
   delete: []
-  rename: [name: string]
+  rename: [name: string, saved: () => void]
   configureRead: []
+  share: []
+  unshare: []
 }>()
 
 const busy = computed(() => Boolean(props.testing || props.acting))
@@ -204,13 +237,16 @@ const displayName = computed(() => {
 const kindText = computed(() => label(props.system.kindLabel))
 
 const connectionKey = computed(() => {
+  // Reads through a switched-off connection are refused, whatever its last test said.
+  if (props.system.status === 'inactive') return 'disabled'
   if (!props.system.lastTestedAt) return 'untested'
   if (props.system.hasLastError || props.system.status === 'error') return 'failed'
   return 'ok'
 })
 
 const connectionText = computed(() => {
-  if (connectionKey.value === 'untested') return bi('未测试', 'Not tested')
+  if (connectionKey.value === 'disabled') return bi('已停用', 'Disabled')
+  if (connectionKey.value === 'untested') return bi('未在这里测试过', 'Not tested here')
   if (connectionKey.value === 'failed') return bi('连不上', 'Does not connect')
   return bi('连得上', 'Connects')
 })
@@ -226,7 +262,7 @@ const operationsStateText = computed(() => {
 function formatTimestamp(value: string): string {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toISOString().slice(0, 16).replace('T', ' ')
+  return formatLocalTimestamp(parsed).slice(0, 16)
 }
 
 const testedAtText = computed(() => {
@@ -247,7 +283,7 @@ function submitRename(): void {
   if (writeBlocked.value) return
   const next = renameDraft.value.trim()
   if (!next) return
-  emit('rename', next)
+  emit('rename', next, () => { renameOpen.value = false })
 }
 
 function consumerText(consumer: IntegrationHubConsumer): string {
@@ -275,9 +311,17 @@ const isYidaKind = computed(() => kindToken.value.includes('yida'))
 // Whether a read can be set up is `readSetup`, not this.
 const isSqlKind = computed(() => kindToken.value.includes('sql'))
 
+/** The words of the rule editor, where these reads are chosen. */
+const READ_MODES: Record<string, IntegrationHubBilingualLabel> = {
+  single_record: { zh: '单条', en: 'one record' },
+  list_page: { zh: '列表', en: 'list' },
+  detail_with_lines: { zh: '主从明细', en: 'header with lines' },
+  resolver_lookup: { zh: '解析定位', en: 'resolver lookup' },
+}
+
 function operationLabel(op: ReadSourceConfigRow): string {
   const objectName = op.object || bi('未命名对象', 'Unnamed object')
-  const modeName = op.mode || bi('未知模式', 'unknown mode')
+  const modeName = label(READ_MODES[op.mode]) || op.mode || bi('未知模式', 'unknown mode')
   return bi(`读取 ${objectName}（${modeName}）`, `Read ${objectName} (${modeName})`)
 }
 </script>
@@ -358,6 +402,18 @@ function operationLabel(op: ReadSourceConfigRow): string {
 .connector-card__write-block {
   margin: 0;
   color: var(--ms-color-danger);
+}
+
+.connector-card__sharing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2);
+}
+
+.connector-card__sharing-status {
+  margin: 0;
+  color: var(--ms-text-2);
 }
 
 .connector-card__rename-form {

@@ -40,7 +40,9 @@ export type FilterOperator =
   | 'isEmpty' | 'isNotEmpty'
   | 'greater' | 'greaterEqual' | 'less' | 'lessEqual'
 
-export type GridLoadError = { kind: 'denied' | 'failed' }
+/** `batchRows`: the server would not narrow this read to the batch (or did not say it had), so no row is shown. */
+export type GridLoadError = { kind: 'denied' | 'failed'; batchRows?: true }
+const BATCH_ROWS_UNAVAILABLE = 'BATCH_ROWS_UNAVAILABLE'
 
 export type FilterConjunction = 'and' | 'or'
 
@@ -654,6 +656,8 @@ export function resolveCreateRecordContext(args: {
 export function useMultitableGrid(opts: {
   sheetId: Ref<string>
   viewId: Ref<string>
+  /** Show only this pushed batch's records (approval instance id, see useBatchRowsScope). Transient, never persisted. */
+  batchRows?: Readonly<Ref<string | undefined>>
   sessionEpoch?: Ref<number>
   client?: MultitableApiClient
   // Initial rows per server page. Taken as given (specs drive small/large pages through it); a viewer's own choice
@@ -669,6 +673,11 @@ export function useMultitableGrid(opts: {
   // this option set at all (usePersonalViewToggle.isPersonalMode is itself flag-gated), so a disabled
   // session never emits a personal-config request from here (G-FE-4).
   isPersonalMode?: (viewId: string) => boolean
+  // Owner decision 2026-12-24: true while the server would refuse a write to this view's SHARED settings (the member's
+  // grant on the view is read only). Such an edit is not sent; it fails here like the 403 it would get, so every
+  // caller's existing failure path runs (sort/filter: onSortFilterWriteFailed and the stored rules shown again).
+  // A personal-config write is never held back. Absent ⇒ unchanged.
+  isSharedViewConfigLocked?: (viewId: string) => boolean
   // #6075 round 3 (S2): called once for EVERY sort/filter write the server rejected — 403 for a viewer without
   // canManageViews, 400 for a hidden-filter mismatch, a network failure — whichever path sent it (应用, header click,
   // 清除筛选, or any reload that flushes staged edits). The load that sent it goes on to read the view and re-syncs the
@@ -676,7 +685,14 @@ export function useMultitableGrid(opts: {
   // rules or the server's message. A callback rather than `error`: the write can settle during any other grid call,
   // and `error` set then would read as THAT call's failure (e.g. a picker's patchCell), while every loadViewData
   // caller would have to check it. The workbench shows it as a toast.
-  onSortFilterWriteFailed?: (viewId: string) => void
+  // `facet` (owner decision 2026-12-24 follow-up): set when the write that failed was the hidden columns or the
+  // grouping (see canSaveViewState); absent for sort/filter, as before.
+  onSortFilterWriteFailed?: (viewId: string, facet?: 'hiddenFields' | 'group') => void
+  // true ⇒ this member's hide-column / grouping edits are saved to the view, so one the server refused or that failed
+  // (anything but a changed session) is reported through onSortFilterWriteFailed and undone — the last stored list is
+  // shown again, while the view the write was for is still the one shown. Not when a newer edit replaced it.
+  // false / absent ⇒ unchanged: the edit stays as a temporary local one, silently (a viewer without view management).
+  canSaveViewState?: () => boolean
   // 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.4, N12): which cells write through
   // PATCH /records/:recordId/manual-fields instead of /patch (the six fillable columns of a manual row; the workbench
   // decides from /context's block, never from the row mark alone). patchCell, undo, redo and the conflict retry all
@@ -716,6 +732,8 @@ export function useMultitableGrid(opts: {
   const attachmentSummaries = ref<Record<string, Record<string, MetaAttachment[]>>>({})
   const fieldPermissions = ref<Record<string, MetaFieldPermission>>({})
   const viewPermission = ref<MetaViewPermission | null>(null)
+  // The view `viewPermission` was read for: after a view switch it is still the previous view's until the load lands.
+  const viewPermissionViewId = ref<string | null>(null)
   const capabilityOrigin = ref<MetaCapabilityOrigin | null>(null)
   const rowActions = ref<MetaRowActions | null>(null)
   const rowActionOverrides = ref<Record<string, MetaRowActions>>({})
@@ -786,6 +804,9 @@ export function useMultitableGrid(opts: {
   let loadedRangeContextId = -1
   const manualRowsOnly = ref(false)
   const manualFilterResetCount = ref(0)
+  const batchRows = computed(() => opts.batchRows?.value)
+  // The batch size of the last read. null while unknown.
+  const batchRowsTotal = ref<number | null>(null)
 
   // Pagination
   const page = ref<MetaPage>({ offset: 0, limit: initialPageSize, total: 0, hasMore: false })
@@ -799,6 +820,12 @@ export function useMultitableGrid(opts: {
       resetManualRowsScope(false)
       manualFilterResetCount.value++
     }
+  }, { flush: 'sync' })
+  // Rows of the batch and of the whole table must not stand in for each other while the next read is on its way.
+  watch(batchRows, () => {
+    loadError.value = null
+    batchRowsTotal.value = null
+    clearRowScope()
   }, { flush: 'sync' })
 
   // Field visibility
@@ -855,6 +882,10 @@ export function useMultitableGrid(opts: {
   // faithful passthrough, and ANY edit clears it so the editable filterRules+filterGroups become the truth.
   const filterGroups = ref<FilterGroup[]>([])
   const sortFilterDirty = ref(false)
+  const filterInvalid = ref(false)
+  function setFilterInvalid(invalid: boolean) {
+    filterInvalid.value = invalid
+  }
   // Viewer filter (see ViewerFilterState): transient, never persisted. `viewerFilterParam` is the exact query value
   // every records read of this grid sends (loadViewData, loadMore) and the workbench's footer aggregate reuses.
   const viewerFilter = ref<ViewerFilterState | null>(null)
@@ -879,7 +910,7 @@ export function useMultitableGrid(opts: {
   // `identity` / `personal`: whose session read it, and whether it was the user's own (personal) config. Edits staged on
   // it stay with that account, and never move from a personal config to the shared view. A key of '' is not known (see
   // `overtook` in syncFromView): that facet counts as changed.
-  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; identity: GridWriteIdentity; personal: boolean }
+  type SortFilterBaseline = { viewId: string; sortKey: string; filterKey: string; identity: GridWriteIdentity; personal: boolean; filterChanged?: boolean }
   let sortFilterBaseline: SortFilterBaseline | null = null
   // An 应用 the server did not take: the next read of the view that lands puts the stored rules back over that edit.
   let refusedSortFilter: SortFilterBaseline | null = null
@@ -894,7 +925,8 @@ export function useMultitableGrid(opts: {
   // was meant for this user only, and from here on 应用 writes to the shared view.
   watch(() => [opts.viewId.value, isPersonalConfig(opts.viewId.value)] as const, ([viewId, personal], [previousId, wasPersonal]) => {
     if (viewId !== previousId || personal || !wasPersonal) return
-    if (sortFilterDirty.value) {
+    if (sortFilterDirty.value || filterInvalid.value) {
+      filterInvalid.value = false
       sortFilterDirty.value = false
       if (loadedSortFilter) showSortFilter(loadedSortFilter)
     }
@@ -907,8 +939,9 @@ export function useMultitableGrid(opts: {
   function dropOtherAccountsEdits() {
     if (sortFilterBaseline && !sameBinding(sortFilterBaseline.identity, readGridWriteIdentity())) resetSortFilterState()
   }
+  if (opts.sessionEpoch) watch(opts.sessionEpoch, dropOtherAccountsEdits, { flush: 'sync' })
   function stagedOn(viewId: string): SortFilterBaseline | null {
-    const baseline = sortFilterDirty.value ? sortFilterBaseline : null
+    const baseline = sortFilterDirty.value || filterInvalid.value ? sortFilterBaseline : null
     return baseline?.viewId === viewId && !(baseline.personal && !isPersonalConfig(viewId)) ? baseline : null
   }
   // Sort/filter writes still in flight, per view: the tail of that view's write chain (#6075 round 2). Writes to
@@ -933,6 +966,17 @@ export function useMultitableGrid(opts: {
   const groupFieldIds = ref<string[]>([])
   // The grouping of the most recent setGroupFields call — what every overlapping edit re-asserts once it settles.
   let newestGroupEdit: string[] = []
+  // What the view named here stores, as last read or last accepted by the server: a hide-column / grouping edit that
+  // was not saved goes back to it (canSaveViewState). Every load installs a NEW object, so an answer that arrives after
+  // one (another view, another account, personal mode, a plain reload) finds its own gone and leaves the screen alone.
+  // `hiddenEdit`: the number of the newest accepted hide-column edit. `hiddenOpen`: how many are not answered yet.
+  // `hiddenRefused`: the newest one was refused.
+  let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[]; hiddenEdit: number; hiddenOpen: number; hiddenRefused: boolean } | null = null
+  // The latest grouping / hide-column edit sent for each view: an older one that fails is not reported, because the
+  // newer one sends the whole list again. Per view, so an edit made after a switch is not taken for it.
+  const latestGroupEdits = new Map<string, string[]>()
+  const latestHiddenEdits = new Map<string, number>()
+  let hiddenEdits = 0
   const groupFieldId = computed<string | null>(() => groupFieldIds.value[0] ?? null)
   // Ordered, de-referenced group fields (drops ids that no longer resolve to a loaded field).
   const groupFields = computed(() =>
@@ -948,7 +992,7 @@ export function useMultitableGrid(opts: {
   // refresh. Consumers that send data elsewhere must only offer rows from this query.
   const rowQuery = computed(() => ({
     sheet: opts.sheetId.value, view: opts.viewId.value, session: opts.sessionEpoch?.value,
-    search: searchQuery.value, viewerFilter: viewerFilterParam.value, manual: manualRowsOnly.value,
+    search: searchQuery.value, viewerFilter: viewerFilterParam.value, manual: manualRowsOnly.value, batch: batchRows.value,
   }))
   const loadedRowQuery = shallowRef<typeof rowQuery.value | null>(null)
   const rowsMatchQuery = computed(() => !loading.value && !loadError.value && loadedRowQuery.value === rowQuery.value)
@@ -989,6 +1033,7 @@ export function useMultitableGrid(opts: {
     fields.value = []
     fieldPermissions.value = {}
     viewPermission.value = null
+    viewPermissionViewId.value = null
     capabilityOrigin.value = null
     rowActions.value = null
     rows.value = []
@@ -1017,8 +1062,9 @@ export function useMultitableGrid(opts: {
     const requestId = ++latestLoadRequestId
     const contextId = rangeContextId
     const onlyManual = manualRowsOnly.value
+    const batch = batchRows.value
     const isCurrentRequest = () => requestId === latestLoadRequestId && sid === opts.sheetId.value
-      && vid === opts.viewId.value && onlyManual === manualRowsOnly.value
+      && vid === opts.viewId.value && onlyManual === manualRowsOnly.value && batch === batchRows.value
     if (opts.resolvePageSize && pageSizeResolvedFor !== sid) {
       pageSizeResolvedFor = sid
       const resolved = clampGridPageSize(opts.resolvePageSize(sid) ?? DEFAULT_PAGE_SIZE)
@@ -1043,7 +1089,7 @@ export function useMultitableGrid(opts: {
       let ownWrite: Promise<void> | undefined
       if (sortFilterDirty.value && vid) {
         if (!stagedOn(vid)) resetSortFilterState()
-        else if (apply) ownWrite = persistSortFilter(vid)
+        else if (apply && !filterInvalid.value) ownWrite = persistSortFilter(vid)
       }
       // Read-after-write (#6075 round 2): do not read vid while a sort/filter write to it is in flight — a GET that
       // overtakes the PATCH returns the pre-write rules, and syncing from it would show (and baseline) a state the
@@ -1071,8 +1117,11 @@ export function useMultitableGrid(opts: {
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
         manualRowsOnly: onlyManual || undefined,
+        batchRows: batch,
       })
       if (!isCurrentRequest() || (reload && !current())) return
+      // A server that does not know the parameter answers with the whole table. Never show that as the batch.
+      if (batch !== undefined && !data.meta?.batchRows) throw Object.assign(new Error(fallback('grid.errorLoadViewData')), { code: BATCH_ROWS_UNAVAILABLE })
       if (!sameBinding(loadIdentity, readGridWriteIdentity())) {
         dropOtherAccountsEdits()
         discardPage(null)
@@ -1115,14 +1164,16 @@ export function useMultitableGrid(opts: {
         ? (data.meta?.permissions?.viewPermissions?.[data.view.id] ?? null)
         : null
       viewPermission.value = nextViewPermission
+      viewPermissionViewId.value = data.view?.id ?? null
       capabilityOrigin.value = data.meta?.capabilityOrigin ?? null
       rowActions.value = data.meta?.permissions?.rowActions ?? null
       rowActionOverrides.value = data.meta?.permissions?.rowActionOverrides ?? {}
       if (serverPage) page.value = serverPage
+      batchRowsTotal.value = data.meta?.batchRows?.total ?? null
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
-      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook)
+      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook, data.fields?.length === 0)
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
       return current
@@ -1137,12 +1188,14 @@ export function useMultitableGrid(opts: {
       const denied = e?.status === 403 && typeof code === 'string' && code.length > 0
         && code !== GATEWAY_INTERFERENCE && code !== 'PASSWORD_CHANGE_REQUIRED'
       const kind = denied ? 'denied' : 'failed'
-      loadError.value = { kind }
+      const batchRefused = batch !== undefined && code === BATCH_ROWS_UNAVAILABLE
+      loadError.value = { kind, ...(batchRefused ? { batchRows: true as const } : {}) }
       // Keep cached rows for a temporary failure within their original view.
-      const keepRows = loadedRangeContextId === contextId && kind === 'failed' && isWriteIdentityCurrent(loadIdentity)
+      const keepRows = loadedRangeContextId === contextId && kind === 'failed' && !batchRefused && isWriteIdentityCurrent(loadIdentity)
       if (!keepRows) {
         // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
         if (denied) {
+          resetSortFilterState()
           for (const [recordId, queue] of recordWriteQueues) {
             if (queue.sheetId === sid) retireRecordWrites(recordId)
           }
@@ -1205,6 +1258,7 @@ export function useMultitableGrid(opts: {
     const appendToken = appendGeneration
     const query = rowQuery.value
     const onlyManual = manualRowsOnly.value
+    const batch = batchRows.value
     loadingMore.value = true
     const startCount = rows.value.length
     try {
@@ -1217,13 +1271,14 @@ export function useMultitableGrid(opts: {
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
         manualRowsOnly: onlyManual || undefined,
+        batchRows: batch,
       })
       // A reset (filter/sort/search/view/sheet change, or a mutation reload) bumped the id while we were
       // in flight → DROP this page. Appending it would mix stale, cross-filter rows onto the fresh set,
       // breaking the "masked/filtered/sorted per fetch" contract. The reset already replaced rows.
       // A grouping change since (appendGeneration) drops it too: grouped page 1 is one page, not two.
       if (requestId !== latestLoadRequestId || appendToken !== appendGeneration || !isWriteIdentityCurrent(identity)
-        || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value) return
+        || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value || batch !== batchRows.value) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
 
@@ -1281,6 +1336,7 @@ export function useMultitableGrid(opts: {
   // It also forgets WHICH view the state came from (sortFilterBaseline = null): until a load establishes the
   // current view's real state, nothing may be persisted.
   function resetSortFilterState() {
+    filterInvalid.value = false
     sortRules.value = []
     filterRules.value = []
     filterGroups.value = []
@@ -1371,7 +1427,7 @@ export function useMultitableGrid(opts: {
   // `overtook`: the facets a write was still carrying when this read went out (SORT_FILTER_WRITE_WAIT_MS), so what was
   // read may be about to change. A staged edit of such a facet stays staged and is sent on 应用 whatever was read; else
   // undoing the write would look like no change.
-  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }) {
+  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }, emptyFieldList = false) {
     const loadedViewId = typeof view.id === 'string' && view.id ? view.id : (forViewId ?? opts.viewId.value)
     const staged = stagedOn(loadedViewId)
     const before = staged && sameBinding(staged.identity, identity) ? staged : null
@@ -1386,7 +1442,10 @@ export function useMultitableGrid(opts: {
     const stagedSort = before && isStaged(JSON.stringify(currentSortInfo()), before.sortKey, refused?.sortKey)
       && namesOnlyKnown(sortRules.value.map(rule => rule.fieldId), parseSortRules(view.sortInfo).map(rule => rule.fieldId))
       ? sortRules.value : null
-    const stagedFilter = before && isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey)
+    // Invalid date text can still have the stored key. Drop the draft if the last visible field is gone.
+    const stagedFilter = before && (filterInvalid.value
+      ? !emptyFieldList
+      : isStaged(JSON.stringify(currentFilterInfo()), before.filterKey, refused?.filterKey))
       && namesOnlyKnown([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds), storedNodes.flatMap(filterNodeFieldIds))
       ? { rules: filterRules.value, groups: filterGroups.value, conjunction: filterConjunction.value, nested: nestedFilterNodes.value }
       : null
@@ -1427,7 +1486,13 @@ export function useMultitableGrid(opts: {
       fieldIds: [...new Set([...filterRules.value, ...filterGroups.value].flatMap(filterNodeFieldIds))],
     }
     if (sortFilterBaseline && stagedSort && overtook.sort) sortFilterBaseline.sortKey = ''
-    if (sortFilterBaseline && stagedFilter && overtook.filter) sortFilterBaseline.filterKey = ''
+    if (sortFilterBaseline && stagedFilter && before) {
+      // A correction may be followed by another read before 应用. Keep the conflict until the edit is dropped.
+      sortFilterBaseline.filterChanged = before.filterChanged || (filterInvalid.value && (overtook.filter || before.filterKey !== sortFilterBaseline.filterKey))
+      if (overtook.filter) sortFilterBaseline.filterKey = ''
+    } else {
+      filterInvalid.value = false
+    }
     if (stagedSort) sortRules.value = stagedSort
     if (stagedFilter) {
       filterRules.value = stagedFilter.rules
@@ -1439,6 +1504,9 @@ export function useMultitableGrid(opts: {
       && (JSON.stringify(currentSortInfo()) !== sortFilterBaseline.sortKey || JSON.stringify(currentFilterInfo()) !== sortFilterBaseline.filterKey)
     // …and the column / grouping state now IS that view's too (the gate persistHiddenFields / setGroupFields use).
     viewStateLoadedFor = loadedViewId || null
+    storedViewState = loadedViewId
+      ? { viewId: loadedViewId, hiddenFieldIds: [...hiddenFieldIds.value], groupFieldIds: [...groupFieldIds.value], hiddenEdit: 0, hiddenOpen: 0, hiddenRefused: false }
+      : null
   }
 
   // Slice 3 G-FE-2 write-routing: the ONE switch every in-place config edit below funnels through. ON (for
@@ -1462,6 +1530,7 @@ export function useMultitableGrid(opts: {
         },
       }, vid, input)
     } else {
+      if (opts.isSharedViewConfigLocked?.(vid) === true) throw new Error('shared view settings are read-only for this member')
       await client.updateView(vid, input)
     }
   }
@@ -1499,11 +1568,17 @@ export function useMultitableGrid(opts: {
     // settles after a view switch must never clear the NEXT view's flag.
     sortFilterDirty.value = false
     if (!input.sortInfo && !input.filterInfo) return
+    if (baseline.filterChanged && input.filterInfo) {
+      // Stored filter moved during the invalid date. Report once; do not write the old rules.
+      appliedSortRules.value = parseSortRules(loadedSortFilter?.sortInfo)
+      opts.onSortFilterWriteFailed?.(viewId)
+      return
+    }
     // Record what is being sent BEFORE the await (#6075 round 2): from here on this client believes the view
     // stores `sent`, so a 应用 pressed while this write is in flight diffs against it — re-adding the rule this
     // write removes is a real change and is sent (last write wins), not "unchanged" against the stale pre-write
     // baseline and silently dropped.
-    const sent: SortFilterBaseline = { ...baseline, sortKey, filterKey, personal: isPersonalConfig(viewId) }
+    const sent: SortFilterBaseline = { ...baseline, sortKey, filterKey, personal: isPersonalConfig(viewId), filterChanged: false }
     sortFilterBaseline = sent
     const unsettled = { viewId, sort: !!input.sortInfo, filter: !!input.filterInfo }
     unsettledWrites.add(unsettled)
@@ -1530,6 +1605,7 @@ export function useMultitableGrid(opts: {
   }
 
   function applySortFilter() {
+    if (filterInvalid.value) return
     sortFilterDirty.value = true
     appliedSortRules.value = sortRules.value.map(rule => ({ ...rule }))
     page.value = { ...page.value, offset: 0 }
@@ -1539,6 +1615,11 @@ export function useMultitableGrid(opts: {
   // --- Pagination ---
 
   function goToPage(p: number) {
+    if (filterInvalid.value) {
+      // A locked shared toolbar cannot correct the draft. Paging only reads the saved view.
+      const vid = opts.viewId.value
+      if (!vid || isPersonalConfig(vid) || opts.isSharedViewConfigLocked?.(vid) !== true) return
+    }
     const safePage = Math.min(Math.max(1, p), totalPages.value)
     const offset = Math.max(0, (safePage - 1) * pageSize.value)
     if (offset === page.value.offset) return
@@ -1604,6 +1685,8 @@ export function useMultitableGrid(opts: {
     // failed, `next` is built on the reset (or another view's) levels and would replace the view's own grouping.
     if (viewStateLoadedFor !== vid) return
     const contextId = rangeContextId
+    const reportsFailure = opts.canSaveViewState?.() === true
+    latestGroupEdits.set(vid, next)
     // Queued behind the view's other writes in flight (enqueueSortFilterWrite): overlapping edits must reach the
     // server in the order they were made, or an older one committing last leaves stored != screen. Reads of this
     // view (loadViewData) wait for the queue, so a page-1 reload sees the last of them.
@@ -1612,8 +1695,19 @@ export function useMultitableGrid(opts: {
       await enqueueSortFilterWrite(vid, () => persistViewConfig(vid, {
         groupInfo: next.length ? ({ fieldIds: next, fieldId: next[0] } as Record<string, unknown>) : emptyGroupInfo(),
       }, checkSession, personal))
+      if (storedViewState?.viewId === vid) storedViewState.groupFieldIds = [...next]
     } catch (e) {
       if ((e as { code?: string })?.code === 'SESSION_CHANGED') return
+      // Not saved, and no newer edit is on its way: say so, and while this view is still shown go back to the stored
+      // grouping on the rows already held (they were read under it).
+      if (reportsFailure && latestGroupEdits.get(vid) === next) {
+        opts.onSortFilterWriteFailed?.(vid, 'group')
+        if (contextId === rangeContextId && opts.viewId.value === vid && storedViewState?.viewId === vid && newestGroupEdit === next) {
+          newestGroupEdit = [...storedViewState.groupFieldIds]
+          groupFieldIds.value = newestGroupEdit
+          return
+        }
+      }
     }
     if (contextId !== rangeContextId) return
     // Reload page 1 unless it is already held — and also when a load is still in flight: that read may have gone
@@ -1645,9 +1739,33 @@ export function useMultitableGrid(opts: {
     // Only into the view this hidden list was loaded from (#6075 round 2): the WHOLE list is sent, so toggling a
     // column while the view's load is in flight or has failed would replace its stored hidden columns.
     if (viewStateLoadedFor !== vid) return
+    const sent = [...hiddenFieldIds.value]
+    const edit = ++hiddenEdits
+    latestHiddenEdits.set(vid, edit)
+    const reportsFailure = opts.canSaveViewState?.() === true
+    const stored = storedViewState
+    if (stored) { stored.hiddenOpen++; stored.hiddenRefused = false }
     try {
-      await persistViewConfig(vid, { hiddenFieldIds: [...hiddenFieldIds.value] }, checkSession)
-    } catch { /* silent — will retry on next toggle */ }
+      await persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession)
+      if (stored && edit > stored.hiddenEdit) {
+        stored.hiddenEdit = edit
+        stored.hiddenFieldIds = sent
+      }
+    } catch (e) {
+      // Not saved. A viewer without view management keeps the local list (silent — will retry on next toggle), and a
+      // newer toggle sends the whole list again, this one included: nothing to undo or report for either.
+      if ((e as { code?: string })?.code !== 'SESSION_CHANGED' && reportsFailure && latestHiddenEdits.get(vid) === edit) {
+        if (stored) stored.hiddenRefused = true
+        opts.onSortFilterWriteFailed?.(vid, 'hiddenFields')
+      }
+    }
+    if (!stored) return
+    stored.hiddenOpen--
+    // The newest edit was refused. An older one may still be on its way, and the next toggle has to contain it, so the
+    // screen goes back only once every answer is in and the accepted list is known.
+    if (stored.hiddenRefused && stored.hiddenOpen === 0 && storedViewState === stored && opts.viewId.value === vid && viewStateLoadedFor === vid) {
+      hiddenFieldIds.value = [...stored.hiddenFieldIds]
+    }
   }
 
   // --- Sort ---
@@ -1691,6 +1809,7 @@ export function useMultitableGrid(opts: {
   }
 
   function clearFilters() {
+    filterInvalid.value = false
     filterRules.value = []
     filterGroups.value = []
     filterConjunction.value = 'and'
@@ -2862,8 +2981,11 @@ export function useMultitableGrid(opts: {
   }
 
   function resetManualRowsScope(enabled: boolean) {
-    // Reset the visible query immediately. A previous page or an append in flight belongs to the old scope.
     manualRowsOnly.value = enabled
+    clearRowScope()
+  }
+  function clearRowScope() {
+    // Reset the visible query immediately. A previous page or an append in flight belongs to the old scope.
     rows.value = []
     rowActionOverrides.value = {}
     page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
@@ -2878,10 +3000,11 @@ export function useMultitableGrid(opts: {
   // --- Watch sheet/view changes ---
 
   watch(
-    [opts.sheetId, opts.viewId, manualFilterResetCount],
+    [opts.sheetId, opts.viewId, manualFilterResetCount, batchRows],
     ([sheetId, viewId], [previousSheetId, previousViewId]) => {
       if (sheetId === previousSheetId && viewId === previousViewId) {
-        // A same-tick roundtrip only needs a read when it cleared manual-only mode. Keep this view's history.
+        // A same-tick roundtrip only needs a read when it cleared manual-only mode, and so does another batch or none.
+        // Keep this view's history.
         if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
         if (sheetId) void loadViewData(0)
         return
@@ -2905,12 +3028,12 @@ export function useMultitableGrid(opts: {
 
   return {
     // State
-    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
+    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, viewPermissionViewId, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
-    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, appliedSortRules, appliedFilter,
-    viewerFilter, viewerFilterParam, manualRowsOnly,
+    sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty, filterInvalid, setFilterInvalid, appliedSortRules, appliedFilter,
+    viewerFilter, viewerFilterParam, manualRowsOnly, batchRows, batchRowsTotal,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,
     searchQuery, rowsMatchQuery,

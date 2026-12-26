@@ -54,21 +54,26 @@
           :operations-status="approvedConfigsState"
           :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
-          :acting="actingId === system.id"
+          :acting="actingId === system.id || sharingIds.has(system.id)"
+          :shared="sharedBySystemId.get(system.id)"
+          :can-write="auth.hasPermission('integration:write')"
           :test-message="testMessages[system.id] || ''"
           :action-message="actionMessages[system.id] || ''"
           @test="testConnection(system.id)"
           @disable="setSystemStatus(system, 'inactive')"
           @enable="setSystemStatus(system, 'active')"
           @delete="deleteSystem(system)"
-          @rename="(name: string) => onRename(system, name)"
-          @configure-read="readSetupId = system.id"
+          @rename="(name: string, saved: () => void) => renameSystem(system, name, saved)"
+          @configure-read="openReadSetup(system.id)"
+          @share="setSystemSharing(system, true)"
+          @unshare="setSystemSharing(system, false)"
         />
       </div>
 
       <IntegrationSqlReadConfigPanel
         v-if="readSetupSystem"
         :key="readSetupSystem.id"
+        ref="readSetupForm"
         :system-id="readSetupSystem.id"
         :system-name="connectorName(readSetupSystem)"
         :workspace-id="scope.workspaceId"
@@ -78,6 +83,7 @@
       />
 
       <IntegrationConnectorWizard
+        ref="wizardForm"
         :open="wizardOpen"
         :initial-kind="wizardKind"
         @close="closeWizard"
@@ -89,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, type ComponentPublicInstance, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
@@ -108,8 +114,11 @@ import {
   fetchIntegrationHubOverview,
   getDefaultIntegrationScope,
   integrationApiErrorCode,
+  listConnectionSharing,
   listIntegrationAdapters,
+  shareWorkbenchExternalSystem,
   testExternalSystemConnection,
+  unshareWorkbenchExternalSystem,
   upsertWorkbenchExternalSystem,
   type IntegrationAdapterMetadata,
   type IntegrationHubSystem,
@@ -147,9 +156,14 @@ const loading = ref(false)
 const loadError = ref('')
 const wizardOpen = ref(false)
 const wizardKind = ref<ConnectorWizardKind | null>(null)
+const readSetupForm = ref<ComponentPublicInstance | null>(null)
+const wizardForm = ref<ComponentPublicInstance | null>(null)
 const testingId = ref<string | null>(null)
 const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
+/** Absent: this person has nothing to decide about sharing the system. */
+const sharedBySystemId = ref<ReadonlyMap<string, boolean>>(new Map())
+const sharingIds = ref<ReadonlySet<string>>(new Set())
 const actionMessages = ref<Record<string, string>>({})
 
 let requestId = 0
@@ -171,9 +185,23 @@ function parseConnectKind(value: unknown): ConnectorWizardKind | null {
   return (CONNECT_KINDS as readonly string[]).includes(raw) ? raw as ConnectorWizardKind : null
 }
 
+/** Both forms open below the cards, which can be out of sight. */
+async function showForm(form: Ref<ComponentPublicInstance | null>): Promise<void> {
+  await nextTick()
+  const element: HTMLElement | undefined = form.value?.$el
+  element?.scrollIntoView?.({ block: 'start' })
+  element?.querySelector?.<HTMLElement>('button')?.focus({ preventScroll: true })
+}
+
+function openReadSetup(systemId: string): void {
+  readSetupId.value = systemId
+  void showForm(readSetupForm)
+}
+
 function openWizard(kind: ConnectorWizardKind | null): void {
   wizardKind.value = kind
   wizardOpen.value = true
+  void showForm(wizardForm)
 }
 
 function closeWizard(): void {
@@ -214,6 +242,7 @@ async function refresh(): Promise<void> {
     return
   }
 
+  void loadSharing(ticket, currentScope)
   void loadAdapters(ticket)
   approvedConfigsState.value = 'loading'
   try {
@@ -228,6 +257,13 @@ async function refresh(): Promise<void> {
   } finally {
     if (ticket === requestId) loading.value = false
   }
+}
+
+// Only the sharing controls need this; the cards neither wait for it nor fail with it.
+async function loadSharing(ticket: number, currentScope: IntegrationScope): Promise<void> {
+  const listed = await listConnectionSharing(currentScope).catch(() => [])
+  if (ticket !== requestId) return
+  sharedBySystemId.value = new Map(listed.flatMap(({ id, shared }): [string, boolean][] => (typeof shared === 'boolean' ? [[id, shared]] : [])))
 }
 
 // Only what failed: the cards already shown stay.
@@ -260,7 +296,7 @@ function systemWorkspace(system: IntegrationHubSystem): string | null {
 }
 
 function writeBlockReason(system: IntegrationHubSystem): string {
-  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value)
+  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value, locale.value)
 }
 
 function connectorRole(system: IntegrationHubSystem): 'source' | 'target' | 'bidirectional' {
@@ -288,10 +324,12 @@ function approvedReadLabel(row: ReadSourceConfigRow): string {
 
 function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: string } {
   const name = connectorName(system)
+  const effectZh = '停用后，已批准的读取会被拒绝；备料的拉取仍会读它。'
+  const effectEn = 'After you disable it, approved reads will be rejected; stock preparation pulls still read from it.'
   if (approvedConfigsState.value !== 'ready') {
     return {
-      zh: `停用「${name}」？没能查到使用情况。停用后，已批准的读取会被拒绝。`,
-      en: `Disable "${name}"? Could not check what is using it. Approved reads will be rejected after you disable it.`,
+      zh: `停用「${name}」？没能查到使用情况。${effectZh}`,
+      en: `Disable "${name}"? Could not check what is using it. ${effectEn}`,
     }
   }
   const labels = (operationsBySystemId.value[system.id] ?? []).map(approvedReadLabel)
@@ -306,8 +344,8 @@ function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: str
     ? 'No approved reads use it right now.'
     : `Approved reads using it: ${shown.join(', ')}${moreEn}.`
   return {
-    zh: `停用「${name}」？${usageZh}停用后，经它的读取会被拒绝。`,
-    en: `Disable "${name}"? ${usageEn} Reads through it will be rejected after you disable it.`,
+    zh: `停用「${name}」？${usageZh}${effectZh}`,
+    en: `Disable "${name}"? ${usageEn} ${effectEn}`,
   }
 }
 
@@ -352,10 +390,13 @@ function confirmDelete(system: IntegrationHubSystem): boolean {
   ))
 }
 
-async function renameSystem(system: IntegrationHubSystem, name: string): Promise<void> {
+async function renameSystem(system: IntegrationHubSystem, name: string, saved: () => void): Promise<void> {
   const next = name.trim()
-  if (!next) return
-  if (writeBlockReason(system)) return
+  if (!next || writeBlockReason(system)) return
+  if (systems.value.some(other => other.id !== system.id && other.name?.trim() === next)) {
+    actionMessages.value = { ...actionMessages.value, [system.id]: bi(CONNECTOR_NAME_CONFLICT_COPY.zh, CONNECTOR_NAME_CONFLICT_COPY.en) }
+    return
+  }
   actingId.value = system.id
   actionMessages.value = { ...actionMessages.value, [system.id]: '' }
   try {
@@ -368,6 +409,8 @@ async function renameSystem(system: IntegrationHubSystem, name: string): Promise
       role: connectorRole(system),
       // No status: this page's copy may be older than somebody else's decision to disable the connection.
     })
+    saved()
+    actionMessages.value = { ...actionMessages.value, [system.id]: bi('已改名', 'Renamed') }
     await refresh()
   } catch (error) {
     actionMessages.value = {
@@ -379,10 +422,6 @@ async function renameSystem(system: IntegrationHubSystem, name: string): Promise
   } finally {
     actingId.value = null
   }
-}
-
-function onRename(system: IntegrationHubSystem, name: string): void {
-  void renameSystem(system, name)
 }
 
 async function deleteSystem(system: IntegrationHubSystem): Promise<void> {
@@ -405,6 +444,70 @@ async function deleteSystem(system: IntegrationHubSystem): Promise<void> {
   }
 }
 
+function confirmSharing(system: IntegrationHubSystem, shared: boolean): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
+  const name = connectorName(system)
+  return window.confirm(shared
+    ? bi(
+      `开启共享「${name}」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，但不能直接查询你的数据库。`,
+      `Share "${name}"? Members of this tenant who have integration read permission and can edit automation rules can use only the reads you approved, and only in rules. Reads use your database account; those members cannot query your database directly.`,
+    )
+    : bi(
+      `取消共享「${name}」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。`,
+      `Stop sharing "${name}"? Rules owned by other members that use this connection will stop. After you share it again, each of those rules must be saved again before it can continue.`,
+    ))
+}
+
+function sharingFailureCopy(error: unknown, shared: boolean): { zh: string; en: string } {
+  const code = integrationApiErrorCode(error)
+  if (code === 'CONNECTION_SHARING_DISABLED') {
+    return { zh: '共享功能未开启。', en: 'Connection sharing is not enabled.' }
+  }
+  if (code === 'FORBIDDEN') {
+    return shared
+      ? { zh: '只有连接的所有者可以开启共享。', en: 'Only the connection owner can enable sharing.' }
+      : {
+        zh: '只有连接的所有者或集成管理员可以取消共享。',
+        en: 'Only the connection owner or an integration administrator can stop sharing.',
+      }
+  }
+  return {
+    zh: '共享状态暂时不可用，请稍后重试。',
+    en: 'Connection sharing is temporarily unavailable. Please try again later.',
+  }
+}
+
+function sameIntegrationScope(left: IntegrationScope, right: IntegrationScope): boolean {
+  return left.tenantId === right.tenantId && (left.workspaceId ?? null) === (right.workspaceId ?? null)
+}
+
+async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): Promise<void> {
+  if (actingId.value === system.id || sharingIds.value.has(system.id)) return
+  if (shared && !auth.hasPermission('integration:write')) return
+  if (!confirmSharing(system, shared)) return
+  const requestScope = getDefaultIntegrationScope()
+  scope.value = requestScope
+  sharingIds.value = new Set([...sharingIds.value, system.id])
+  actionMessages.value = { ...actionMessages.value, [system.id]: '' }
+  const sameScope = () => sameIntegrationScope(requestScope, getDefaultIntegrationScope())
+  try {
+    if (shared) await shareWorkbenchExternalSystem(system.id, requestScope)
+    else await unshareWorkbenchExternalSystem(system.id, requestScope)
+    // The old state no longer holds. Offer nothing until the server has said what applies now.
+    sharedBySystemId.value = new Map([...sharedBySystemId.value].filter(([id]) => id !== system.id))
+    await refresh()
+  } catch (error) {
+    if (!sameScope()) return
+    const copy = sharingFailureCopy(error, shared)
+    actionMessages.value = {
+      ...actionMessages.value,
+      [system.id]: bi(copy.zh, copy.en),
+    }
+  } finally {
+    sharingIds.value = new Set([...sharingIds.value].filter((id) => id !== system.id))
+  }
+}
+
 async function testConnection(systemId: string): Promise<void> {
   testingId.value = systemId
   testMessages.value = { ...testMessages.value, [systemId]: '' }
@@ -423,10 +526,12 @@ async function testConnection(systemId: string): Promise<void> {
       [systemId]: bi('连接可用', 'Connection succeeded'),
     }
     await refresh()
-  } catch {
+  } catch (error) {
     testMessages.value = {
       ...testMessages.value,
-      [systemId]: bi('连接测试未通过', 'Connection test failed'),
+      [systemId]: integrationApiErrorCode(error) === 'CONNECTION_TEST_OWNER_ONLY'
+        ? bi('只有连接的所有者能测试这个连接', 'Only the owner of this connection can test it')
+        : bi('连接测试未通过', 'Connection test failed'),
     }
   } finally {
     testingId.value = null
@@ -441,9 +546,13 @@ async function onWizardSaved(): Promise<void> {
   closeWizard()
 }
 
-onMounted(() => {
+onMounted(async () => {
   applyConnectQuery()
-  void refresh()
+  await refresh()
+  await nextTick()
+  // The cards appear above a wizard that is already open and push it down. Somebody who has moved on is left alone.
+  const form: HTMLElement | undefined = wizardForm.value?.$el
+  if (wizardOpen.value && form?.contains(document.activeElement)) form.scrollIntoView?.({ block: 'start' })
 })
 
 watch(() => route.query.connect, () => {

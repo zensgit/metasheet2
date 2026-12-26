@@ -22,6 +22,8 @@ const WRITERS = [
   ['tableActionConfirmationDecisionsReconcile', 'action', 'admin'],
   ['tableActionMvpPersist', 'auth', 'admin', 'parameters'],
   ['stockPreparationMvpSyncPersist', 'auth', 'admin'],
+  // The project is only known once the sealed rows are decoded, after the source read.
+  ['stockPreparationSqlServerSealedSnapshotRun', 'auth', 'admin'],
   ['stockPreparationGenerationRun', 'auth', 'admin'],
   ['stockPreparationExceptionResolve', 'auth', 'admin'],
   ['stockPreparationExceptionBulkResolve', 'auth', 'admin'],

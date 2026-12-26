@@ -1,70 +1,7 @@
 <template>
   <div class="stock-prep-install" data-testid="stock-prep-install" :data-mode="props.mode">
-    <!-- P0-4: the「开始使用」向导, mounted FIRST. Every deployment fact it renders comes down as a
-         prop this view already owns; since P1-3 it additionally issues ONE read of its own, the
-         platform role catalog for step⑤「谁能用」(`onboardingReadiness.ts`, a preload that degrades
-         to 「? 看不到」 and never to a banner). It re-emits its three actions onto this view's own
-         existing functions — nothing below it changes order, testid, or behaviour.
-
-         P1-1: 向导现在在左栏里有自己的一项(「开始使用」),所以这个挂载点变成了 CONDITIONAL —
-         但条件化的是位置,不是实现。壳把 SAME COMPONENT 挂两次:`getting-started` 这一项传
-         `mode="wizard"`(只出向导),`install`(数据来源与体检)传 `mode="review"`(不出向导)。
-         两个 key 因此共用这一份数据加载与这一套 run 编排 —— 把向导单独提到壳里去挂,就得把
-         defaults / preflight / sourcePreflight / binding / report / busy 与两条 run 全部再实现一遍。
-         DEFAULT IS 'full' — 直接挂载这个组件的既有 spec 一个字节都不受影响。 -->
-    <StockPreparationGettingStarted
-      v-if="props.mode !== 'review'"
-      :defaults="defaults"
-      :preflight="preflight"
-      :preflight-error-status="preflightErrorStatus"
-      :source-preflight="sourcePreflight"
-      :source-preflight-error-status="sourcePreflightErrorStatus"
-      :binding="sourceBinding"
-      :report="report"
-      :can-run-install="canRun"
-      :busy="busy"
-      :source-check-control="wizardSourceCheckControl"
-      :can-open-data-factory="canOpenDataFactory"
-      @run-preflight-check="loadPreflight"
-      @run-source-preflight="loadSourcePreflight()"
-      @run-install="startInstall"
-      @navigate-stage="emit('navigate-stage', $event)"
-    />
-
-    <!-- 数据来源与体检 — everything the wizard is NOT. `mode="wizard"` renders the wizard alone, so
-         the rail's 「开始使用」 and 「数据来源与体检」 are two views of ONE component and one data
-         load rather than two implementations. A `<template>` wrapper is used rather than a v-if per
-         card because the alternative is fourteen conditions that can drift apart; nothing inside
-         moves, and every testid keeps its position in document order. -->
-    <template v-if="props.mode !== 'wizard'">
-    <p class="stock-prep-install__intro" data-testid="stock-prep-install-intro">
-      {{ bi(
-        '安装分三步:先看一遍这套部署还缺什么,再把该建的表建起来,最后回头再看一次确认建好了。这一页全是确认题,没有填空题 —— 下面列的都是默认值,您只要看一眼对不对。',
-        'Installing takes three steps: check what this deployment is missing, create what needs creating, then check again to confirm it worked. Everything on this page is something to confirm, not something to fill in — the defaults are laid out below for you to look over.',
-      ) }}
-    </p>
-    <p class="stock-prep-install__intro stock-prep-install__intro--muted" data-testid="stock-prep-install-edit-note">
-      {{ bi(
-        '表名和字段名是给人看的,装好之后管理员可以在多维表里改成贵司习惯的叫法 —— 系统内部不靠名字找东西,改名不会影响任何功能。所以本页不提供改名入口。',
-        'Table and field names are for people to read: once installed, an admin renames them in the multitable to whatever your team calls things. Nothing in the system finds anything by its display name, so renaming breaks nothing — which is why this page offers no rename control.',
-      ) }}
-    </p>
-
-    </template>
-    <!-- ===================================================================
-         读不到就说读不到 — IN EVERY MODE, which is why the `mode !== 'wizard'`
-         wrapper is cut in two around this paragraph as well.
-
-         `errorStatus` is the ONE report this component makes about its own
-         reads (manifest / preflight / source preflight). The wizard is driven
-         entirely by those same reads: with them refused or 500-ing it renders
-         「? 看不到」 on every step and offers nothing to press. Left inside the
-         review-only wrapper, the mode D2 lands a brand-new deployment's admin
-         on was the one mode that never said WHY — no HTTP code, no next step,
-         and no 复制这条报错 to paste to us. Same posture as
-         StockPreparationSourceBindingPanel below: an error bar is not part of
-         a mode's content, it is the page telling the truth about itself.
-         =================================================================== -->
+    <!-- Every mode reports this component's own failed reads, first: the wizard is driven by the same
+         reads and would otherwise show 「? 看不到」 without saying why. -->
     <p v-if="errorStatus !== null" class="stock-prep-install__error" data-testid="stock-prep-install-error">
       {{ bi(readFailed.zh, readFailed.en) }}
       <code class="stock-prep-install__token">HTTP {{ errorStatus }}</code>
@@ -75,62 +12,630 @@
         {{ readErrorCopyLabel === 'copy' ? bi('复制这条报错', 'Copy this error') : bi('已复制', 'Copied') }}
       </button>
     </p>
+
+    <!-- 「开始使用」 and 「数据来源与体检」 are two views of this one component and one data load:
+         `wizard` renders the steps alone, `review` everything but them. -->
+    <StockPreparationGettingStarted
+      v-if="props.mode !== 'review'"
+      :defaults="defaults"
+      :preflight="preflight"
+      :preflight-error-status="preflightErrorStatus"
+      :preflight-checking="preflightPending"
+      :installing="installing"
+      :source-preflight="sourcePreflight"
+      :source-preflight-error-status="sourcePreflightErrorStatus"
+      :binding="sourceBinding"
+      :report="report"
+      :can-run-install="canRun"
+      :busy="busy"
+      :source-check-control="wizardSourceCheckControl"
+      :can-open-data-factory="canOpenDataFactory"
+      :source-pending="sourceStatus === null || sourceStatus.state === 'loading'"
+      :source-needs-attention="sourceStatus?.needsAttention"
+      :source-preflight-error="wizardSourceError"
+      :install-failure="installFailure"
+      @run-preflight-check="loadPreflight"
+      @run-source-preflight="loadSourcePreflight()"
+      @run-install="startInstall"
+      @navigate-stage="emit('navigate-stage', $event)"
+    >
+      <!-- One panel per page: step ③ holds it here, 数据来源与体检 mounts it on its own below. -->
+      <template #source>
+        <StockPreparationSourceBindingPanel embedded :scope="scope" @binding-read="onBindingRead" @status="sourceStatus = $event" />
+      </template>
+    </StockPreparationGettingStarted>
+
     <template v-if="props.mode !== 'wizard'">
+    <header class="stock-prep-install__header">
+      <h2 class="stock-prep-install__title" data-testid="stock-prep-install-title">{{ bi('数据来源与体检', 'Sources & Health Check') }}</h2>
+      <p class="stock-prep-install__intro" data-testid="stock-prep-install-intro">
+        {{ bi(
+          '看备料读哪个库、这套部署还缺什么，再把表建好。跳过的步骤是留给人做的事，不是装失败了。',
+          'See which database stock prep reads and what this deployment still lacks, then create the tables. A skipped step is work left for a person, not a failed install.',
+        ) }}
+      </p>
+    </header>
+
+    <!-- Only what this page already knows. Anything not checked says so, and is never green. -->
+    <dl class="stock-prep-install__status-strip" data-testid="stock-prep-install-status">
+      <div
+        v-for="cell in statusCells"
+        :key="cell.id"
+        data-testid="stock-prep-install-status-cell"
+        :data-cell="cell.id"
+        :data-tone="cell.tone"
+      >
+        <dt>{{ cell.label }}</dt>
+        <dd><strong>{{ cell.value }}</strong><span v-if="cell.note">{{ cell.note }}</span></dd>
+      </div>
+    </dl>
+
+    <StockPreparationSourceBindingPanel v-if="props.mode === 'review'" :scope="scope" @binding-read="onBindingRead" @status="sourceStatus = $event" />
+
+    <section
+      class="stock-prep-install__section-group"
+      data-testid="stock-prep-install-review-section"
+      :aria-label="bi('体检与安装', 'Health check and install')"
+    >
+    <!-- ===================================================================
+         PREFLIGHT — 查. Read tier, provisions nothing, so it runs once by
+         itself when the page opens; the button repeats it. Every blocker now
+         leads with what is missing and what to do about it; the route's own
+         paste-able fix line stays VERBATIM inside the disclosure, because an
+         operator copies that line and a rewritten fix is a wrong fix.
+         =================================================================== -->
+    <section class="stock-prep-install__card" data-testid="stock-prep-install-preflight">
+      <h3 class="stock-prep-install__section-title">{{ bi('体检：这套部署缺什么', 'Health check: what this deployment is missing') }}</h3>
+      <p class="stock-prep-install__hint">
+        {{ bi(
+          '只看不动：不创建任何东西，不改任何设置。',
+          'This only looks: it creates nothing and changes no setting.',
+        ) }}
+      </p>
+      <button
+        type="button"
+        class="stock-prep-install__primary"
+        data-testid="stock-prep-install-preflight-run"
+        :disabled="busy"
+        @click="loadPreflight"
+      >
+        {{ preflightAnswered ? bi('重新检查', 'Check again') : bi('检查一下', 'Run the check') }}
+      </button>
+
+      <template v-if="preflight">
+        <p class="stock-prep-install__ready" data-testid="stock-prep-install-preflight-result">
+          <strong>{{ preflight.ready
+            ? bi('都齐了,可以安装。', 'Everything is in place — ready to install.')
+            : bi('还差 ' + preflight.blockers.length + ' 项,未就绪。下面逐条写了缺什么、怎么补。',
+                 preflight.blockers.length + ' thing(s) still missing — not ready yet. Each one below says what is missing and how to supply it.') }}</strong>
+        </p>
+
+        <!-- The env is POLLUTED and the server withheld what is in it. A count, never the content:
+             the whole point of the server-side filter is that a non-namespace allowlist entry has no
+             path to this page, so the page can only ever say how many there were. -->
+        <p
+          v-if="pollutedAllowlistCount > 0"
+          class="stock-prep-install__hint"
+          data-testid="stock-prep-install-allowlist-polluted"
+        >
+          {{ bi(
+            '服务器上「允许写入的表」这份清单里有 ' + pollutedAllowlistCount + ' 项不属于本应用的命名空间。它们没有传到本页(服务端已扣下),请到部署机上核对那一项配置。',
+            pollutedAllowlistCount + ' entr(y/ies) on the server\'s "tables that may be written" list do not belong to this application\'s namespace. They never reach this page — the server withholds them — so check that setting on the deployment machine.',
+          ) }}
+        </p>
+
+        <ul class="stock-prep-install__list stock-prep-install__list--plain">
+          <li
+            v-for="blocker in preflight.blockers"
+            :key="blocker.code"
+            data-testid="stock-prep-install-blocker"
+          >
+            <strong v-if="blockerPlain(blocker.code)">
+              {{ bi(blockerPlain(blocker.code)!.zh, blockerPlain(blocker.code)!.en) }}
+            </strong>
+            <strong v-else>{{ blocker.what }}</strong>
+            <small
+              v-if="blockerPlain(blocker.code)"
+              class="stock-prep-install__hint"
+              data-testid="stock-prep-install-blocker-next"
+            >{{ bi(blockerPlain(blocker.code)!.zhNext || '', blockerPlain(blocker.code)!.enNext || '') }}</small>
+            <!-- The code stays visible: it is what an implementer greps and what we ask for in a
+                 support thread. It is now subordinate to the sentence that explains it. -->
+            <code class="stock-prep-install__token">{{ blocker.code }}</code>
+          </li>
+        </ul>
+
+        <details class="stock-prep-install__more" data-testid="stock-prep-install-fences">
+          <summary>{{ bi('这套部署当前的边界状态', 'The boundaries, as this deployment reports them') }}</summary>
+        <ul class="stock-prep-install__list stock-prep-install__list--plain">
+          <li v-for="fence in postureRows" :key="fence.id" data-testid="stock-prep-install-fence">
+            <span v-if="posturePlain(fence.id)">{{ bi(posturePlain(fence.id)!.zh, posturePlain(fence.id)!.en) }}</span>
+            <span v-else><code>{{ fence.id }}</code></span>
+            <em class="stock-prep-install__tag stock-prep-install__tag--locked">{{ fenceStateLabel(fence.state) }}</em>
+          </li>
+        </ul>
+        </details>
+
+        <StockPrepTechnicalDetails testid="stock-prep-install-preflight-tech">
+          <dl>
+            <dt>{{ bi('预检路由', 'Preflight route') }}</dt>
+            <dd><code>{{ preflightRoute }}</code></dd>
+            <dt v-if="preflight.blockers.length > 0">{{ bi('阻断项与修复行(原样可粘)', 'Blockers and their paste-able fix lines') }}</dt>
+            <dd v-if="preflight.blockers.length > 0">
+              <ul>
+                <li v-for="blocker in preflight.blockers" :key="blocker.code">
+                  <code>{{ blocker.code }}</code> — {{ blocker.what }}
+                  <!-- VERBATIM. The operator copies this line; rewriting it would be rewriting the
+                       fix, so this element carries the route's own `run` string and nothing else. -->
+                  <pre v-if="blocker.fix" class="stock-prep-install__run" data-testid="stock-prep-install-blocker-fix"><code>{{ blocker.fix.run }}</code></pre>
+                </li>
+              </ul>
+            </dd>
+            <dt>{{ bi('围栏姿态(服务端读数)', 'Fence posture (server reading)') }}</dt>
+            <dd>
+              <ul>
+                <li
+                  v-for="fence in postureRows"
+                  :key="fence.id"
+                  data-testid="stock-prep-install-preflight-posture"
+                >
+                  <code>{{ fence.id }}</code> = <code>{{ fence.state }}</code>
+                  <span v-if="fence.envVar"> · <code>{{ fence.envVar }}</code></span>
+                </li>
+              </ul>
+            </dd>
+          </dl>
+        </StockPrepTechnicalDetails>
+      </template>
+    </section>
 
     <!-- ===================================================================
-         数据来源 — WHICH database 备料 reads, chosen here instead of in a
-         server env file.
-
-         It leads the page deliberately. Everything below is "confirm the
-         defaults we ship"; this is the ONE decision that is genuinely the
-         customer's, it is the thing an implementer previously needed a shell
-         and a `pm2 restart` to change, and every table and column the rest of
-         this page creates is worthless pointed at the wrong database. It
-         renders its own gate (platform admin to change, read-only for a
-         `stock-prep:admin` holder) and its own reads, so it neither depends on
-         nor blocks the manifest/preflight panels beneath it.
-
-         P1-7 KEPT IT HERE ON PURPOSE. An earlier draft of this wave moved it
-         into region ③ 「装完之后回来复查」on the strength of design-ops-overview
-         P-5, which lists 源绑定 among the things you come back to. P-5 assigns
-         this panel to this PAGE; it says nothing about where on the page. The
-         wizard's step ③「告诉备料用这条源」has no button, no anchor and no
-         scroll of its own — this panel IS its only execution site — so putting
-         it below ②'s ~240 template lines would leave the wizard pointing at
-         something the reader has to go hunting for. `P1-7b` pins the ordering.
-
-         P1-1 FIX — IT RENDERS IN EVERY MODE, and that is why the `mode !== 'wizard'` wrapper is cut
-         in two around it. This panel is the ONLY thing on the page that answers 「哪条源、有几条可
-         选」, and the wizard's steps ①③ are derived from its `binding-read` envelope and from nothing
-         else (`gettingStarted.ts`: `binding === null` ⇒ 「? 看不到」). The first cut of the rail put
-         the wizard on its own item and left this panel behind on 数据来源与体检 — so a brand-new
-         deployment's admin, whom D2 lands on 开始使用, was shown 「? 看不到」 on the two steps that
-         were in fact done, with no control on screen and no link to one. That is 「看不到」 being
-         mistaken for 「没完成」, manufactured by us, which is exactly what G4 forbids.
+         源就绪预检 + 拓扑自测 — the OTHER half of 体检.
+         The section above asks what THIS deployment is missing. This one asks
+         what the CUSTOMER'S source is, and measures the answer: reachable /
+         has real data / which schema shape / whose schema. Read-only.
+         It exists because two live failures were invisible without it — a plan
+         configured for one topology against a source shaped like another (the
+         run "succeeded" with zero rows), and an empty test database discovered
+         many steps too late.
          =================================================================== -->
-    </template>
-    <!-- @binding-read hands the wizard above THIS panel's server answer (which source 备料 will read,
-         how many the server considers eligible) so steps ①③ project it rather than re-deriving it. -->
-    <StockPreparationSourceBindingPanel :scope="scope" @binding-read="onBindingRead" />
-    <template v-if="props.mode !== 'wizard'">
+    <!-- I-11 (P0-7): said ONCE, and physically BETWEEN the two cards, because the sentence uses the
+         words 上面/下面 and therefore only means what it says from here. Inside the card below it,
+         「上面」 read as that card's own heading and the sentence taught the split backwards. The
+         wording follows THIS page's order (deployment preflight above, source readiness below); if
+         P1-7 ever reorders the two cards, this sentence moves with them. -->
+    <p class="stock-prep-install__hint" data-testid="stock-prep-install-preflight-relation">
+      {{ bi(twoPreflightRelation.zh, twoPreflightRelation.en) }}
+    </p>
+
+    <section class="stock-prep-install__card" data-testid="stock-prep-source-preflight">
+      <h3 class="stock-prep-install__section-title">{{ bi('源就绪预检：对方的库能不能接', 'Source readiness: can we connect to the customer’s database') }}</h3>
+      <p class="stock-prep-install__hint">
+        {{ bi(
+          '只读不写：每张表读一小页，看看能不能接。不改对方任何东西。',
+          'Read-only: one small page from each table, to see whether it will work. It changes nothing on their side.',
+        ) }}
+      </p>
+
+      <button
+        v-if="canCheckSource"
+        type="button"
+        data-testid="stock-prep-source-preflight-run"
+        :disabled="busy"
+        @click="loadSourcePreflight()"
+      >
+        {{ bi('检查这个源', 'Check this source') }}
+      </button>
+      <!-- I-12 (P0-7): it never runs on page load (D6) — said out loud beside the one button that
+           runs it.
+
+           R12: this new <p> sits between the button and the denied line, which USED to be a
+           `v-if`/`v-else` pair. Rather than leave a chain an unrelated later insert could break in
+           silence, the denied line is now an explicit `v-if="!canCheckSource"`. Same two states,
+           no adjacency requirement. -->
+      <p v-if="canCheckSource" class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-button-note">
+        {{ bi(sourcePreflightButtonNote.zh, sourcePreflightButtonNote.en) }}
+      </p>
+      <p v-if="!canCheckSource" class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-denied">
+        {{ bi(
+          '这一步要读对方的库,所以只有对接权限的人能点。装配置的人看得到结果,点不了按钮。',
+          'This reads the customer’s database, so only an integration role may run it. Everyone here can read the result; not everyone can press the button.',
+        ) }}
+      </p>
+
+      <p
+        v-if="sourcePreflightErrorStatus !== null"
+        class="stock-prep-install__hint"
+        data-testid="stock-prep-source-preflight-error"
+      >
+        {{ bi(sourcePreflightErrorText.zh, sourcePreflightErrorText.en) }}
+        <code class="stock-prep-install__token">{{ sourcePreflightErrorStatus }}</code>
+        <span v-if="sourcePreflightErrorText.zhNext" class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-error-next">
+          {{ bi(sourcePreflightErrorText.zhNext, sourcePreflightErrorText.enNext ?? '') }}
+        </span>
+        <button type="button" data-testid="stock-prep-source-preflight-error-copy" @click="copyReadError(sourcePreflightErrorStatus)">
+          {{ readErrorCopyLabel === 'copy' ? bi('复制这条报错', 'Copy this error') : bi('已复制', 'Copied') }}
+        </button>
+      </p>
+
+      <template v-if="sourcePreflight">
+        <p class="stock-prep-install__ready" data-testid="stock-prep-source-preflight-verdict">
+          <strong>{{ sourceVerdictText }}</strong>
+        </p>
+        <!-- I-10 (P0-7, G5): a `no-go` reading is a diagnosis, never a gate — this line is the whole
+             point of that guarantee being visible rather than merely true in the code. -->
+        <p
+          v-if="sourcePreflight.verdict === 'no-go'"
+          class="stock-prep-install__hint"
+          data-testid="stock-prep-source-preflight-no-go-disclaimer"
+        >
+          {{ bi(sourceNoGoDisclaimer.zh, sourceNoGoDisclaimer.en) }}
+        </p>
+
+        <!-- THE WAY OUT of a cap standoff. Rendered ONLY for that state: this is not a general
+             override, and offering it next to a decisive measurement would invite someone to wave
+             that measurement away. -->
+        <div
+          v-if="sourceUndecidableAtCap"
+          class="stock-prep-install__hint"
+          data-testid="stock-prep-source-preflight-declare"
+        >
+          <p>
+            {{ bi(
+              '两条路都超过了抽样上限,抽样分不出主次。如果对方已经确认过以哪条为准,在这里指定,本页会照那条继续检查:',
+              'Both routes exceed the sample limit, so the sample cannot rank them. If they have already confirmed which one is authoritative, declare it here and the check continues against that one:',
+            ) }}
+          </p>
+          <button
+            v-for="option in declarableBridges"
+            :key="option"
+            type="button"
+            data-testid="stock-prep-source-preflight-declare-option"
+            :data-bridge="option"
+            :disabled="busy"
+            @click="loadSourcePreflight(option)"
+          >
+            {{ bi('按「', 'Declare “') }}{{ sourceBridgeText(option) }}{{ bi('」继续', '”') }}
+          </button>
+        </div>
+
+        <ul class="stock-prep-install__list stock-prep-install__list--plain">
+          <li
+            v-for="blocker in sourcePreflight.blockers"
+            :key="blocker.code"
+            data-testid="stock-prep-source-preflight-blocker"
+          >
+            <strong v-if="sourceBlockerPlain(blocker.code)">
+              {{ bi(sourceBlockerPlain(blocker.code)!.zh, sourceBlockerPlain(blocker.code)!.en) }}
+            </strong>
+            <strong v-else>{{ blocker.code }}</strong>
+            <small
+              v-if="sourceBlockerPlain(blocker.code)"
+              class="stock-prep-install__hint"
+              data-testid="stock-prep-source-preflight-blocker-next"
+            >{{ bi(sourceBlockerPlain(blocker.code)!.zhNext || '', sourceBlockerPlain(blocker.code)!.enNext || '') }}</small>
+            <code v-if="sourceBlockerPlain(blocker.code)" class="stock-prep-install__token">{{ blocker.code }}</code>
+          </li>
+          <li
+            v-for="warning in sourcePreflight.warnings"
+            :key="warning.code"
+            data-testid="stock-prep-source-preflight-warning"
+          >
+            <span v-if="sourceWarningPlain(warning.code)">
+              {{ bi(sourceWarningPlain(warning.code)!.zh, sourceWarningPlain(warning.code)!.en) }}
+            </span>
+            <span v-else><code>{{ warning.code }}</code></span>
+            <small
+              v-if="sourceWarningPlain(warning.code)"
+              class="stock-prep-install__hint"
+            >{{ bi(sourceWarningPlain(warning.code)!.zhNext || '', sourceWarningPlain(warning.code)!.enNext || '') }}</small>
+            <code v-if="sourceWarningPlain(warning.code)" class="stock-prep-install__token">{{ warning.code }}</code>
+          </li>
+        </ul>
+
+        <details ref="measurementsFold" class="stock-prep-install__more" data-testid="stock-prep-source-preflight-measurements" :open="sourceMeasurementsMatter">
+          <summary>{{ bi('每一项检查的结果', 'The result of each check') }}</summary>
+        <!-- Each line a SERVER measurement rendered — never a judgement made here. -->
+        <ul class="stock-prep-install__list stock-prep-install__list--plain">
+          <li
+            v-for="row in sourceCheckRows"
+            :key="row.id"
+            data-testid="stock-prep-source-preflight-check"
+            :data-check="row.id"
+            :data-ok="row.ok ? 'yes' : 'no'"
+            :data-state="row.unknown ? 'unknown' : (row.ok ? 'yes' : 'no')"
+          >
+            <!-- Three states, not two: a check the SERVER did not evaluate renders as 未评估 rather
+                 than borrowing either verdict. `data-ok` keeps its two values so existing selectors
+                 read unchanged; `data-state` is where the third one lives. -->
+            <span
+              class="stock-prep-install__status"
+              :class="row.unknown
+                ? 'stock-prep-install__status--pending'
+                : (row.ok ? 'stock-prep-install__status--ok' : 'stock-prep-install__status--fail')"
+            >{{ row.unknown ? bi('未评估', 'not checked') : (row.ok ? bi('是', 'yes') : bi('否', 'no')) }}</span>
+            <span v-if="sourceCheckPlain(row.id)">{{ bi(sourceCheckPlain(row.id)!.zh, sourceCheckPlain(row.id)!.en) }}</span>
+            <span v-else><code>{{ row.id }}</code></span>
+            <code class="stock-prep-install__token">{{ row.token }}</code>
+          </li>
+        </ul>
+
+        <!-- The measured shape, in words. This sentence is the whole feature: an implementer used to
+             have to read someone else's schema for an afternoon to learn it.
+             The lead-in changes with PROVENANCE — 实测 vs 按指定 — so a declared bridge is never read
+             back as a measured one. -->
+        <p class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-shape">
+          {{ sourcePreflight.checks.topology.bridgeSource === 'declared'
+            ? bi('按你指定:这家的 BOM ', 'As you declared: this customer’s BOM hangs ')
+            : bi('实测:这家的 BOM ', 'Measured: this customer’s BOM hangs ') }}
+          <strong>{{ sourceBridgeText(sourcePreflight.checks.topology.detectedBridge) }}</strong>
+          {{ bi(';当前配置按 ', '; the current configuration assumes it hangs ') }}
+          <strong>{{ sourceBridgeText(sourcePreflight.checks.topology.configuredBridge) }}</strong>
+          {{ bi(' 走。', '.') }}
+          <template v-if="sourcePreflight.checks.quantityField.resolvedSlot">
+            {{ bi('数量实测在 ', 'The quantity was measured in ') }}
+            <code class="stock-prep-install__token">{{ sourcePreflight.checks.quantityField.resolvedSlot }}</code>
+            {{ bi('。', '.') }}
+          </template>
+          <template v-else-if="sourcePreflight.checks.quantityField.measuredAmbiguous">
+            {{ bi('数量有多列都像,没敢挑:', 'Several columns look like the quantity, so none was picked: ') }}
+            <code
+              v-for="slot in sourcePreflight.checks.quantityField.qualifyingSlots"
+              :key="slot"
+              class="stock-prep-install__token"
+              data-testid="stock-prep-source-preflight-quantity-candidate"
+            >{{ slot }}</code>
+          </template>
+        </p>
+        </details>
+
+        <StockPrepTechnicalDetails testid="stock-prep-source-preflight-tech">
+          <dl>
+            <dt>{{ bi('预检路由', 'Preflight route') }}</dt>
+            <dd><code>{{ sourcePreflightRoute }}</code></dd>
+            <dt>{{ bi('被检查的数据源 / 读取配置', 'Data source checked / read plan') }}</dt>
+            <dd>
+              <code>{{ sourcePreflight.externalSystemId }}</code> ·
+              <code>{{ sourcePreflight.readPlanId }}</code>
+            </dd>
+            <dt>{{ bi('每张表读了几行(上限)', 'Rows read per table (the cap)') }}</dt>
+            <dd><code>{{ sourcePreflight.rowCap }}</code></dd>
+            <!-- WHICH SIGNAL FAVOURS WHICH STORE. The refusal above is only useful if the reader can
+                 see the disagreement that produced it. -->
+            <dt>{{ bi('BOM 放在哪张表:每条线索指向', 'Which table holds the BOM: what each signal points at') }}</dt>
+            <dd>
+              <ul>
+                <li
+                  v-for="reading in sourcePreflight.checks.bomStore.signals"
+                  :key="reading.signal"
+                  data-testid="stock-prep-source-preflight-store-signal"
+                  :data-signal="reading.signal"
+                  :data-favours="reading.favours || 'none'"
+                >
+                  <code>{{ reading.signal }}</code>
+                  <template v-if="sourcePreflight.checks.bomStore.strongSignals.includes(reading.signal)">
+                    {{ bi('(强)', ' (strong)') }}
+                  </template>
+                  {{ bi(' → ', ' → ') }}
+                  <code>{{ reading.favours || bi('无判断', 'no opinion') }}</code>
+                </li>
+              </ul>
+              <small v-if="sourcePreflight.checks.bomStore.volumeUndecidableAtCap">
+                {{ bi(
+                  '两张表都超过了抽样上限,所以「行数」这条线索这次给不出方向 —— 也就无法排除「没被选中的那张其实大得多」。',
+                  'Both tables exceed the sample limit, so the row-count signal has no direction here — and cannot rule out that the table not chosen is far the bigger one.',
+                ) }}
+              </small>
+            </dd>
+            <dt>{{ bi('两张候选表的形态与行数', 'Shape and row count of each candidate store') }}</dt>
+            <dd>
+              <ul>
+                <li
+                  v-for="candidate in sourcePreflight.checks.bomStore.candidates"
+                  :key="candidate.store"
+                  data-testid="stock-prep-source-preflight-store-candidate"
+                  :data-store="candidate.store"
+                >
+                  <code>{{ candidate.store }}</code> ·
+                  <code>{{ candidate.object || '—' }}</code> =
+                  <code>{{ candidate.lines }}{{ candidate.exact ? '' : '+' }}</code> ·
+                  <code>{{ candidate.shape }}</code>
+                  <template v-if="candidate.jsonSlotColumn">
+                    · {{ bi('字段藏在 ', 'fields inside ') }}<code>{{ candidate.jsonSlotColumn }}</code>
+                    <code
+                      v-for="key in candidate.jsonFamilySlotKeys"
+                      :key="key"
+                      class="stock-prep-install__token"
+                    >{{ key }}</code>
+                  </template>
+                </li>
+              </ul>
+            </dd>
+            <dt>{{ bi('两条候选路的实测行数', 'Measured line counts on each candidate route') }}</dt>
+            <dd>
+              <ul>
+                <li
+                  v-for="candidate in sourcePreflight.checks.topology.candidates"
+                  :key="candidate.bridge"
+                  data-testid="stock-prep-source-preflight-candidate"
+                >
+                  <code>{{ candidate.bridge }}</code> ·
+                  <code>{{ candidate.lineObject || '—' }}</code> =
+                  <code>{{ candidate.lineRows }}{{ candidate.lineExact ? '' : '+' }}</code>
+                  <!-- When a role addressed more than one object, say which ones answered: the
+                       verdict rests on the largest, and that choice must be visible. -->
+                  <template v-if="candidate.contributingObjects && candidate.contributingObjects.length > 1">
+                    <br>
+                    <small data-testid="stock-prep-source-preflight-contributors">
+                      {{ bi('同名候选都在,取行数最多的那张:', 'Several objects answered here; the largest is used: ') }}
+                      <code
+                        v-for="contributor in candidate.contributingObjects"
+                        :key="contributor.object || ''"
+                      >{{ contributor.object }}={{ contributor.rowsObserved }}{{ contributor.exact ? '' : '+' }} </code>
+                    </small>
+                  </template>
+                </li>
+              </ul>
+            </dd>
+            <dt>{{ bi('数量列的两种读法', 'The two readings of the quantity column') }}</dt>
+            <dd>
+              {{ bi('对方字段字典:', 'Their field dictionary: ') }}
+              <code>{{ sourcePreflight.checks.quantityField.dictionarySlot || '—' }}</code> ·
+              {{ bi('数字密度实测:', 'measured numeric density: ') }}
+              <code>{{ sourcePreflight.checks.quantityField.measuredSlot || '—' }}</code> ·
+              {{ bi('当前配置:', 'configured: ') }}
+              <code>{{ sourcePreflight.checks.quantityField.configuredField }}</code>
+            </dd>
+            <dt v-if="sourcePreflight.checks.projectData.livenessSamples.length > 0">
+              {{ bi('取到的项目编号(最多两个,仅证明确实有数据)', 'Project numbers seen (at most two — only to prove the data is real)') }}
+            </dt>
+            <dd v-if="sourcePreflight.checks.projectData.livenessSamples.length > 0">
+              <code
+                v-for="sample in sourcePreflight.checks.projectData.livenessSamples"
+                :key="sample"
+                class="stock-prep-install__token"
+              >{{ sample }}</code>
+            </dd>
+            <dt>{{ bi('逐表读数', 'Per-table readings') }}</dt>
+            <dd>
+              <ul>
+                <li
+                  v-for="probe in sourcePreflight.probes"
+                  :key="`${probe.role}:${probe.object}`"
+                  data-testid="stock-prep-source-preflight-probe"
+                >
+                  <code>{{ probe.object }}</code> ·
+                  <code>{{ probe.present ? `${probe.rowsObserved}${probe.exact ? '' : '+'}` : (probe.errorCode || 'absent') }}</code>
+                </li>
+              </ul>
+            </dd>
+          </dl>
+        </StockPrepTechnicalDetails>
+      </template>
+    </section>
 
     <!-- ===================================================================
-         §14 DEFAULTS FOR CONFIRMATION — rendered FROM the served manifest.
-         Nothing below is typed here: an id this page restated would be an id
-         a deployment could disagree with, which is the incident the manifest
-         line exists to close.
-
-         PLAIN FIRST (this wave): every row now leads with what the thing IS
-         and what it MEANS for the reader; the identifier stays beside it,
-         subordinate, because an implementer greps for it and an admin types
-         it into a role editor. The bulk technical material — served notes,
-         ensure paths, the raw fence contract, the acceptance statements —
-         moved into the 技术详情 disclosure at the bottom of this panel.
+         INSTALL RUN — 补. Existing routes, existing gates, bootstrap order.
+         The panel now answers 「装好了吗?」 in one line before it shows a
+         single step, and every step's outcome is a word (成功 / 跳过 / 失败)
+         rather than a token — with the token kept beside it for grepping.
          =================================================================== -->
-    <section v-if="defaults" class="stock-prep-install__card" data-testid="stock-prep-install-defaults">
-      <h3 class="stock-prep-install__h3">
-        {{ bi('即将安装的内容(请您确认)', 'What will be installed (please confirm)') }}
-      </h3>
+    <section class="stock-prep-install__card" data-testid="stock-prep-install-run-panel">
+      <h3 class="stock-prep-install__section-title">{{ bi('安装 / 重装', 'Install or reinstall') }}</h3>
+
+      <button
+        v-if="canRun"
+        type="button"
+        data-testid="stock-prep-install-run"
+        :disabled="busy"
+        @click="startInstall"
+      >
+        {{ bi('开始安装(可以重复点,不会重复建)', 'Start install (safe to run again — it never creates twice)') }}
+      </button>
+      <p v-else class="stock-prep-install__hint" data-testid="stock-prep-install-run-denied">
+        {{ bi(
+          '建表这件事要由平台管理员来做。您可以看默认配置和检查结果,建表请找平台管理员执行。',
+          'Creating the tables is a platform administrator\'s job. You can read the defaults and the check result; ask a platform administrator to run it.',
+        ) }}
+      </p>
+
+      <p v-if="report" class="stock-prep-install__summary" data-testid="stock-prep-install-summary">
+        <strong data-testid="stock-prep-install-verdict">{{ verdictText }}</strong>
+        <span class="stock-prep-install__token">
+          OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount }}<template
+            v-if="!report.pass"
+          > · {{ bi('停在 ', 'stopped at ') }}{{ report.failedStepId }}</template>
+        </span>
+      </p>
+
+      <!-- Open as soon as there is an outcome: a skip's reason is what stops it reading as a failure. -->
+      <details ref="stepsFold" class="stock-prep-install__more" data-testid="stock-prep-install-steps-fold" :open="installing || results.length > 0">
+        <summary>{{ bi(`安装的 ${stepRows.length} 个步骤`, `The ${stepRows.length} install steps`) }}</summary>
+      <ol class="stock-prep-install__steps">
+        <li
+          v-for="row in stepRows"
+          :key="row.descriptor.id"
+          class="stock-prep-install__step"
+          data-testid="stock-prep-install-step"
+          :data-step="row.descriptor.id"
+          :data-status="row.status"
+        >
+          <span class="stock-prep-install__status" :class="`stock-prep-install__status--${row.status}`">
+            {{ statusLabel(row.status) }}
+          </span>
+          <span class="stock-prep-install__step-name">{{ bi(row.descriptor.zh, row.descriptor.en) }}</span>
+          <!-- The raw outcome token, subordinate. A SKIP that an implementer has to grep for in a
+               support thread must still BE the word SKIP somewhere on the line. -->
+          <code
+            v-if="row.result"
+            class="stock-prep-install__token"
+            data-testid="stock-prep-install-step-code"
+          >{{ row.status.toUpperCase() }}</code>
+
+          <!-- A SKIPPED step is human work outstanding, not a broken install. Its reason is rendered
+               with the same weight as a successful line — hiding it is how the outstanding work goes
+               unnoticed until acceptance mysteriously 409s. -->
+          <small
+            v-if="row.result"
+            class="stock-prep-install__reason"
+            data-testid="stock-prep-install-step-reason"
+          >{{ reasonText(row) }}</small>
+          <small v-else class="stock-prep-install__hint">{{ bi('尚未运行', 'not run yet') }}</small>
+
+          <span
+            v-for="(value, key) in (row.result ? row.result.detail : {})"
+            :key="key"
+            class="stock-prep-install__detail"
+            data-testid="stock-prep-install-step-detail"
+          >{{ key }}={{ value }}</span>
+        </li>
+      </ol>
+      </details>
+
+      <StockPrepTechnicalDetails v-if="report" testid="stock-prep-install-run-tech">
+        <dl>
+          <dt>{{ bi('每一步走的路由与修复行', 'The routes each step walks, and any fix lines') }}</dt>
+          <dd>
+            <ul>
+              <li v-for="row in stepRows" :key="row.descriptor.id">
+                <code>{{ row.descriptor.id }}</code>
+                <code>{{ row.status.toUpperCase() }}</code>
+                <code v-if="row.result">{{ row.result.reason }}</code>
+                <div><code>{{ routesOf(row.descriptor) }}</code></div>
+                <pre
+                  v-for="fix in (row.result ? row.result.fixes : [])"
+                  :key="fix"
+                  class="stock-prep-install__run"
+                  data-testid="stock-prep-install-step-fix"
+                ><code>{{ fix }}</code></pre>
+              </li>
+            </ul>
+          </dd>
+        </dl>
+      </StockPrepTechnicalDetails>
+    </section>
+
+    </section>
+
+    <StockPreparationYidaSetupEntry v-if="props.mode === 'review'" class="stock-prep-install__card" />
+
+    <!-- §14: the defaults are shown for the customer to confirm, straight from the served manifest and
+         with no control among them. Folded, because they are read once. -->
+    <details v-if="defaults" class="stock-prep-install__drawer" data-testid="stock-prep-install-defaults-drawer">
+      <summary>
+        <h3 class="stock-prep-install__section-title">{{ bi('会装哪些东西（请您确认）', 'What gets installed (please confirm)') }}</h3>
+        <span data-testid="stock-prep-install-defaults-summary">{{ bi(
+          `会建 ${defaults.objects.length} 张表 · 不写 ERP/K3 · 点开看清单`,
+          `${defaults.objects.length} tables · never writes ERP/K3 · open to see the list`,
+        ) }}</span>
+        <!-- A manifest that contradicts the design must not wait to be unfolded. -->
+        <strong
+          v-if="defaults.posture.installerMayModify"
+          class="stock-prep-install__warning"
+          data-testid="stock-prep-install-may-modify-warning"
+        >{{ bi(installerMayModifyWarning.zh, installerMayModifyWarning.en) }}</strong>
+      </summary>
+    <section class="stock-prep-install__drawer-body" data-testid="stock-prep-install-defaults">
       <p class="stock-prep-install__app" data-testid="stock-prep-install-app">
         <strong>{{ defaults.displayName }}</strong>
         <span v-if="defaults.version">v{{ defaults.version }}</span>
@@ -140,14 +645,7 @@
         {{ defaults.valueStatement }}
       </p>
 
-      <!-- P1-7: the five subsections below split into native <details>, default-collapsed except the
-           first — the "五段一次性铺开" A13 named as the page's own five-minute-op-turned-reading-
-           comprehension problem. Splitting changes NOTHING about what is asserted: every row a spec
-           reads by testid stays in the DOM (a closed <details> hides visually, never structurally —
-           `.textContent` and `querySelector` do not care), and V-02's "zero buttons in this section"
-           holds because `<summary>` is not a `<button>`. Each summary keeps the section's `<h4>`
-           INSIDE it rather than replacing it: a disclosure control that is also a heading stays in
-           the screen-reader outline, so heading navigation through these five still works. -->
+      <!-- Each <summary> keeps its <h4>, so heading navigation still reaches all five. -->
       <details class="stock-prep-install__fold" data-testid="stock-prep-install-fold" data-fold="objects" open>
         <summary><h4 class="stock-prep-install__h4">{{ bi('会建哪几张表', 'Which tables get created') }}</h4></summary>
       <table class="stock-prep-install__table">
@@ -161,18 +659,18 @@
         </thead>
         <tbody>
           <tr v-for="object in defaults.objects" :key="object.id" data-testid="stock-prep-install-object-row">
-            <td>
+            <td :data-label="bi('表名', 'Table')">
               <span data-testid="stock-prep-install-object-name">{{ object.zhName }}</span>
               <em class="stock-prep-install__tag">{{ postureLabel(object.namePosture) }}</em>
             </td>
-            <td class="stock-prep-install__purpose">
+            <td class="stock-prep-install__purpose" :data-label="bi('用来做什么', 'What it is for')">
               <template v-if="objectPlain(object.id)">
                 {{ bi(objectPlain(object.id)!.zhNext || '', objectPlain(object.id)!.enNext || '') }}
               </template>
               <template v-else>{{ object.note || '—' }}</template>
             </td>
-            <td>{{ object.columnCount ?? '—' }}</td>
-            <td>
+            <td :data-label="bi('列数', 'Columns')">{{ object.columnCount ?? '—' }}</td>
+            <td :data-label="bi('系统内部标识', 'Internal identifier')">
               <code v-if="object.objectId" data-testid="stock-prep-install-object-id">{{ object.objectId }}</code>
               <code v-else-if="object.objectIdNamespace" data-testid="stock-prep-install-object-namespace">
                 {{ object.objectIdNamespace }}*
@@ -356,590 +854,34 @@
         </dl>
       </StockPrepTechnicalDetails>
     </section>
+    </details>
 
-    <!-- ===================================================================
-         P1-7 REGION ③ — 「装完之后回来复查」. Everything below used to render as five loose cards
-         with no shared frame; grouped here under one heading because every one of them answers the
-         SAME question an admin has after the first install run finishes, or weeks later when
-         something needs rechecking: "come back here, not to 「即将安装的内容」above, which is a
-         one-time confirmation read". testids on every card inside are UNCHANGED — this is a wrapper,
-         not a rewrite.
-
-         ZERO CARDS MOVE. Every panel below renders in the order it rendered on main; this region is
-         a wrapper plus a heading, nothing else. (An earlier draft of this wave DID move the source-
-         binding panel down into here — see the comment above that panel for why it was put back.)
-         =================================================================== -->
-    <section class="stock-prep-install__section-group" data-testid="stock-prep-install-review-section">
-      <h3 class="stock-prep-install__section-title">{{ bi('装完之后回来复查', 'Come back here to review, after installing') }}</h3>
-      <p class="stock-prep-install__intro" data-testid="stock-prep-install-review-intro">
-        {{ bi(
-          '这几张卡是您装完之后、或者以后要重新体检 / 重装时会回来看的地方 —— 装之前只要确认一次默认值就行,不用先读完这里。',
-          'These cards are where you come back — right after installing, or later to run another health check or reinstall. Before installing you only confirm the defaults once; you do not need to read this section first.',
-        ) }}
-      </p>
-
-    <!-- ===================================================================
-         PREFLIGHT — 查. Read tier, provisions nothing. Every blocker now
-         leads with what is missing and what to do about it; the route's own
-         paste-able fix line stays VERBATIM inside the disclosure, because an
-         operator copies that line and a rewritten fix is a wrong fix.
-         =================================================================== -->
-    <section class="stock-prep-install__card" data-testid="stock-prep-install-preflight">
-      <h3 class="stock-prep-install__h3">{{ bi('先看看这套部署缺什么', 'First, see what this deployment is missing') }}</h3>
-      <p class="stock-prep-install__hint">
-        {{ bi(
-          '这一步只看不动:不会创建任何东西,也不会改动任何设置。',
-          'This only looks: it creates nothing and changes no setting.',
-        ) }}
-      </p>
-      <button
-        type="button"
-        data-testid="stock-prep-install-preflight-run"
-        :disabled="busy"
-        @click="loadPreflight"
-      >
-        {{ bi('检查一下', 'Run the check') }}
-      </button>
-
-      <template v-if="preflight">
-        <p class="stock-prep-install__ready" data-testid="stock-prep-install-preflight-result">
-          <strong>{{ preflight.ready
-            ? bi('都齐了,可以安装。', 'Everything is in place — ready to install.')
-            : bi('还差 ' + preflight.blockers.length + ' 项,未就绪。下面逐条写了缺什么、怎么补。',
-                 preflight.blockers.length + ' thing(s) still missing — not ready yet. Each one below says what is missing and how to supply it.') }}</strong>
-        </p>
-
-        <!-- The env is POLLUTED and the server withheld what is in it. A count, never the content:
-             the whole point of the server-side filter is that a non-namespace allowlist entry has no
-             path to this page, so the page can only ever say how many there were. -->
-        <p
-          v-if="pollutedAllowlistCount > 0"
-          class="stock-prep-install__hint"
-          data-testid="stock-prep-install-allowlist-polluted"
-        >
-          {{ bi(
-            '服务器上「允许写入的表」这份清单里有 ' + pollutedAllowlistCount + ' 项不属于本应用的命名空间。它们没有传到本页(服务端已扣下),请到部署机上核对那一项配置。',
-            pollutedAllowlistCount + ' entr(y/ies) on the server\'s "tables that may be written" list do not belong to this application\'s namespace. They never reach this page — the server withholds them — so check that setting on the deployment machine.',
-          ) }}
-        </p>
-
-        <ul class="stock-prep-install__list stock-prep-install__list--plain">
-          <li
-            v-for="blocker in preflight.blockers"
-            :key="blocker.code"
-            data-testid="stock-prep-install-blocker"
-          >
-            <strong v-if="blockerPlain(blocker.code)">
-              {{ bi(blockerPlain(blocker.code)!.zh, blockerPlain(blocker.code)!.en) }}
-            </strong>
-            <strong v-else>{{ blocker.what }}</strong>
-            <small
-              v-if="blockerPlain(blocker.code)"
-              class="stock-prep-install__hint"
-              data-testid="stock-prep-install-blocker-next"
-            >{{ bi(blockerPlain(blocker.code)!.zhNext || '', blockerPlain(blocker.code)!.enNext || '') }}</small>
-            <!-- The code stays visible: it is what an implementer greps and what we ask for in a
-                 support thread. It is now subordinate to the sentence that explains it. -->
-            <code class="stock-prep-install__token">{{ blocker.code }}</code>
-          </li>
-        </ul>
-
-        <h4 class="stock-prep-install__h4">{{ bi('这套部署当前的边界状态', 'The boundaries, as this deployment reports them') }}</h4>
-        <ul class="stock-prep-install__list stock-prep-install__list--plain">
-          <li v-for="fence in postureRows" :key="fence.id" data-testid="stock-prep-install-fence">
-            <span v-if="posturePlain(fence.id)">{{ bi(posturePlain(fence.id)!.zh, posturePlain(fence.id)!.en) }}</span>
-            <span v-else><code>{{ fence.id }}</code></span>
-            <em class="stock-prep-install__tag stock-prep-install__tag--locked">{{ fenceStateLabel(fence.state) }}</em>
-          </li>
-        </ul>
-
-        <StockPrepTechnicalDetails testid="stock-prep-install-preflight-tech">
-          <dl>
-            <dt>{{ bi('预检路由', 'Preflight route') }}</dt>
-            <dd><code>{{ preflightRoute }}</code></dd>
-            <dt v-if="preflight.blockers.length > 0">{{ bi('阻断项与修复行(原样可粘)', 'Blockers and their paste-able fix lines') }}</dt>
-            <dd v-if="preflight.blockers.length > 0">
-              <ul>
-                <li v-for="blocker in preflight.blockers" :key="blocker.code">
-                  <code>{{ blocker.code }}</code> — {{ blocker.what }}
-                  <!-- VERBATIM. The operator copies this line; rewriting it would be rewriting the
-                       fix, so this element carries the route's own `run` string and nothing else. -->
-                  <pre v-if="blocker.fix" class="stock-prep-install__run" data-testid="stock-prep-install-blocker-fix"><code>{{ blocker.fix.run }}</code></pre>
-                </li>
-              </ul>
-            </dd>
-            <dt>{{ bi('围栏姿态(服务端读数)', 'Fence posture (server reading)') }}</dt>
-            <dd>
-              <ul>
-                <li
-                  v-for="fence in postureRows"
-                  :key="fence.id"
-                  data-testid="stock-prep-install-preflight-posture"
-                >
-                  <code>{{ fence.id }}</code> = <code>{{ fence.state }}</code>
-                  <span v-if="fence.envVar"> · <code>{{ fence.envVar }}</code></span>
-                </li>
-              </ul>
-            </dd>
-          </dl>
-        </StockPrepTechnicalDetails>
-      </template>
-    </section>
-
-    <!-- ===================================================================
-         源就绪预检 + 拓扑自测 — the OTHER half of 体检.
-         The section above asks what THIS deployment is missing. This one asks
-         what the CUSTOMER'S source is, and measures the answer: reachable /
-         has real data / which schema shape / whose schema. Read-only.
-         It exists because two live failures were invisible without it — a plan
-         configured for one topology against a source shaped like another (the
-         run "succeeded" with zero rows), and an empty test database discovered
-         many steps too late.
-         =================================================================== -->
-    <!-- I-11 (P0-7): said ONCE, and physically BETWEEN the two cards, because the sentence uses the
-         words 上面/下面 and therefore only means what it says from here. Inside the card below it,
-         「上面」 read as that card's own heading and the sentence taught the split backwards. The
-         wording follows THIS page's order (deployment preflight above, source readiness below); if
-         P1-7 ever reorders the two cards, this sentence moves with them. -->
-    <p class="stock-prep-install__hint" data-testid="stock-prep-install-preflight-relation">
-      {{ bi(twoPreflightRelation.zh, twoPreflightRelation.en) }}
-    </p>
-
-    <section class="stock-prep-install__card" data-testid="stock-prep-source-preflight">
-      <h3 class="stock-prep-install__h3">{{ bi('源就绪预检:这家的库能不能接', 'Source readiness: can we connect to this customer’s database') }}</h3>
-      <p class="stock-prep-install__hint">
-        {{ bi(
-          '这一步只读不写:去对方库里各读一小页,数一数、看一看形状,然后告诉你行不行。不会改对方任何东西。',
-          'Read-only: it reads one small page from each table, counts what is there, looks at the shape, and tells you whether this will work. It changes nothing on their side.',
-        ) }}
-      </p>
-
-      <button
-        v-if="canCheckSource"
-        type="button"
-        data-testid="stock-prep-source-preflight-run"
-        :disabled="busy"
-        @click="loadSourcePreflight()"
-      >
-        {{ bi('检查这个源', 'Check this source') }}
-      </button>
-      <!-- I-12 (P0-7): it never runs on page load (D6) — said out loud beside the one button that
-           runs it.
-
-           R12: this new <p> sits between the button and the denied line, which USED to be a
-           `v-if`/`v-else` pair. Rather than leave a chain an unrelated later insert could break in
-           silence, the denied line is now an explicit `v-if="!canCheckSource"`. Same two states,
-           no adjacency requirement. -->
-      <p v-if="canCheckSource" class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-button-note">
-        {{ bi(sourcePreflightButtonNote.zh, sourcePreflightButtonNote.en) }}
-      </p>
-      <p v-if="!canCheckSource" class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-denied">
-        {{ bi(
-          '这一步要读对方的库,所以只有对接权限的人能点。装配置的人看得到结果,点不了按钮。',
-          'This reads the customer’s database, so only an integration role may run it. Everyone here can read the result; not everyone can press the button.',
-        ) }}
-      </p>
-
-      <p
-        v-if="sourcePreflightErrorStatus !== null"
-        class="stock-prep-install__hint"
-        data-testid="stock-prep-source-preflight-error"
-      >
-        {{ bi(sourcePreflightErrorText.zh, sourcePreflightErrorText.en) }}
-        <code class="stock-prep-install__token">{{ sourcePreflightErrorStatus }}</code>
-        <span v-if="sourcePreflightErrorText.zhNext" class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-error-next">
-          {{ bi(sourcePreflightErrorText.zhNext, sourcePreflightErrorText.enNext ?? '') }}
-        </span>
-        <button type="button" data-testid="stock-prep-source-preflight-error-copy" @click="copyReadError(sourcePreflightErrorStatus)">
-          {{ readErrorCopyLabel === 'copy' ? bi('复制这条报错', 'Copy this error') : bi('已复制', 'Copied') }}
-        </button>
-      </p>
-
-      <template v-if="sourcePreflight">
-        <p class="stock-prep-install__ready" data-testid="stock-prep-source-preflight-verdict">
-          <strong>{{ sourceVerdictText }}</strong>
-        </p>
-        <!-- I-10 (P0-7, G5): a `no-go` reading is a diagnosis, never a gate — this line is the whole
-             point of that guarantee being visible rather than merely true in the code. -->
-        <p
-          v-if="sourcePreflight.verdict === 'no-go'"
-          class="stock-prep-install__hint"
-          data-testid="stock-prep-source-preflight-no-go-disclaimer"
-        >
-          {{ bi(sourceNoGoDisclaimer.zh, sourceNoGoDisclaimer.en) }}
-        </p>
-
-        <!-- Each line a SERVER measurement rendered — never a judgement made here. -->
-        <ul class="stock-prep-install__list stock-prep-install__list--plain">
-          <li
-            v-for="row in sourceCheckRows"
-            :key="row.id"
-            data-testid="stock-prep-source-preflight-check"
-            :data-check="row.id"
-            :data-ok="row.ok ? 'yes' : 'no'"
-            :data-state="row.unknown ? 'unknown' : (row.ok ? 'yes' : 'no')"
-          >
-            <!-- Three states, not two: a check the SERVER did not evaluate renders as 未评估 rather
-                 than borrowing either verdict. `data-ok` keeps its two values so existing selectors
-                 read unchanged; `data-state` is where the third one lives. -->
-            <span
-              class="stock-prep-install__status"
-              :class="row.unknown
-                ? 'stock-prep-install__status--pending'
-                : (row.ok ? 'stock-prep-install__status--ok' : 'stock-prep-install__status--fail')"
-            >{{ row.unknown ? bi('未评估', 'not checked') : (row.ok ? bi('是', 'yes') : bi('否', 'no')) }}</span>
-            <span v-if="sourceCheckPlain(row.id)">{{ bi(sourceCheckPlain(row.id)!.zh, sourceCheckPlain(row.id)!.en) }}</span>
-            <span v-else><code>{{ row.id }}</code></span>
-            <code class="stock-prep-install__token">{{ row.token }}</code>
-          </li>
-        </ul>
-
-        <!-- The measured shape, in words. This sentence is the whole feature: an implementer used to
-             have to read someone else's schema for an afternoon to learn it.
-             The lead-in changes with PROVENANCE — 实测 vs 按指定 — so a declared bridge is never read
-             back as a measured one. -->
-        <p class="stock-prep-install__hint" data-testid="stock-prep-source-preflight-shape">
-          {{ sourcePreflight.checks.topology.bridgeSource === 'declared'
-            ? bi('按你指定:这家的 BOM ', 'As you declared: this customer’s BOM hangs ')
-            : bi('实测:这家的 BOM ', 'Measured: this customer’s BOM hangs ') }}
-          <strong>{{ sourceBridgeText(sourcePreflight.checks.topology.detectedBridge) }}</strong>
-          {{ bi(';当前配置按 ', '; the current configuration assumes it hangs ') }}
-          <strong>{{ sourceBridgeText(sourcePreflight.checks.topology.configuredBridge) }}</strong>
-          {{ bi(' 走。', '.') }}
-          <template v-if="sourcePreflight.checks.quantityField.resolvedSlot">
-            {{ bi('数量实测在 ', 'The quantity was measured in ') }}
-            <code class="stock-prep-install__token">{{ sourcePreflight.checks.quantityField.resolvedSlot }}</code>
-            {{ bi('。', '.') }}
-          </template>
-          <template v-else-if="sourcePreflight.checks.quantityField.measuredAmbiguous">
-            {{ bi('数量有多列都像,没敢挑:', 'Several columns look like the quantity, so none was picked: ') }}
-            <code
-              v-for="slot in sourcePreflight.checks.quantityField.qualifyingSlots"
-              :key="slot"
-              class="stock-prep-install__token"
-              data-testid="stock-prep-source-preflight-quantity-candidate"
-            >{{ slot }}</code>
-          </template>
-        </p>
-
-        <!-- THE WAY OUT of a cap standoff. Rendered ONLY for that state: this is not a general
-             override, and offering it next to a decisive measurement would invite someone to wave
-             that measurement away. -->
-        <div
-          v-if="sourceUndecidableAtCap"
-          class="stock-prep-install__hint"
-          data-testid="stock-prep-source-preflight-declare"
-        >
-          <p>
-            {{ bi(
-              '两条路都超过了抽样上限,抽样分不出主次。如果对方已经确认过以哪条为准,在这里指定,本页会照那条继续检查:',
-              'Both routes exceed the sample limit, so the sample cannot rank them. If they have already confirmed which one is authoritative, declare it here and the check continues against that one:',
-            ) }}
-          </p>
-          <button
-            v-for="option in declarableBridges"
-            :key="option"
-            type="button"
-            data-testid="stock-prep-source-preflight-declare-option"
-            :data-bridge="option"
-            :disabled="busy"
-            @click="loadSourcePreflight(option)"
-          >
-            {{ bi('按「', 'Declare “') }}{{ sourceBridgeText(option) }}{{ bi('」继续', '”') }}
-          </button>
-        </div>
-
-        <ul class="stock-prep-install__list stock-prep-install__list--plain">
-          <li
-            v-for="blocker in sourcePreflight.blockers"
-            :key="blocker.code"
-            data-testid="stock-prep-source-preflight-blocker"
-          >
-            <strong v-if="sourceBlockerPlain(blocker.code)">
-              {{ bi(sourceBlockerPlain(blocker.code)!.zh, sourceBlockerPlain(blocker.code)!.en) }}
-            </strong>
-            <strong v-else><code>{{ blocker.code }}</code></strong>
-            <small
-              v-if="sourceBlockerPlain(blocker.code)"
-              class="stock-prep-install__hint"
-              data-testid="stock-prep-source-preflight-blocker-next"
-            >{{ bi(sourceBlockerPlain(blocker.code)!.zhNext || '', sourceBlockerPlain(blocker.code)!.enNext || '') }}</small>
-            <code class="stock-prep-install__token">{{ blocker.code }}</code>
-          </li>
-          <li
-            v-for="warning in sourcePreflight.warnings"
-            :key="warning.code"
-            data-testid="stock-prep-source-preflight-warning"
-          >
-            <span v-if="sourceWarningPlain(warning.code)">
-              {{ bi(sourceWarningPlain(warning.code)!.zh, sourceWarningPlain(warning.code)!.en) }}
-            </span>
-            <span v-else><code>{{ warning.code }}</code></span>
-            <small
-              v-if="sourceWarningPlain(warning.code)"
-              class="stock-prep-install__hint"
-            >{{ bi(sourceWarningPlain(warning.code)!.zhNext || '', sourceWarningPlain(warning.code)!.enNext || '') }}</small>
-            <code class="stock-prep-install__token">{{ warning.code }}</code>
-          </li>
-        </ul>
-
-        <StockPrepTechnicalDetails testid="stock-prep-source-preflight-tech">
-          <dl>
-            <dt>{{ bi('预检路由', 'Preflight route') }}</dt>
-            <dd><code>{{ sourcePreflightRoute }}</code></dd>
-            <dt>{{ bi('被检查的数据源 / 读取配置', 'Data source checked / read plan') }}</dt>
-            <dd>
-              <code>{{ sourcePreflight.externalSystemId }}</code> ·
-              <code>{{ sourcePreflight.readPlanId }}</code>
-            </dd>
-            <dt>{{ bi('每张表读了几行(上限)', 'Rows read per table (the cap)') }}</dt>
-            <dd><code>{{ sourcePreflight.rowCap }}</code></dd>
-            <!-- WHICH SIGNAL FAVOURS WHICH STORE. The refusal above is only useful if the reader can
-                 see the disagreement that produced it. -->
-            <dt>{{ bi('BOM 放在哪张表:每条线索指向', 'Which table holds the BOM: what each signal points at') }}</dt>
-            <dd>
-              <ul>
-                <li
-                  v-for="reading in sourcePreflight.checks.bomStore.signals"
-                  :key="reading.signal"
-                  data-testid="stock-prep-source-preflight-store-signal"
-                  :data-signal="reading.signal"
-                  :data-favours="reading.favours || 'none'"
-                >
-                  <code>{{ reading.signal }}</code>
-                  <template v-if="sourcePreflight.checks.bomStore.strongSignals.includes(reading.signal)">
-                    {{ bi('(强)', ' (strong)') }}
-                  </template>
-                  {{ bi(' → ', ' → ') }}
-                  <code>{{ reading.favours || bi('无判断', 'no opinion') }}</code>
-                </li>
-              </ul>
-              <small v-if="sourcePreflight.checks.bomStore.volumeUndecidableAtCap">
-                {{ bi(
-                  '两张表都超过了抽样上限,所以「行数」这条线索这次给不出方向 —— 也就无法排除「没被选中的那张其实大得多」。',
-                  'Both tables exceed the sample limit, so the row-count signal has no direction here — and cannot rule out that the table not chosen is far the bigger one.',
-                ) }}
-              </small>
-            </dd>
-            <dt>{{ bi('两张候选表的形态与行数', 'Shape and row count of each candidate store') }}</dt>
-            <dd>
-              <ul>
-                <li
-                  v-for="candidate in sourcePreflight.checks.bomStore.candidates"
-                  :key="candidate.store"
-                  data-testid="stock-prep-source-preflight-store-candidate"
-                  :data-store="candidate.store"
-                >
-                  <code>{{ candidate.store }}</code> ·
-                  <code>{{ candidate.object || '—' }}</code> =
-                  <code>{{ candidate.lines }}{{ candidate.exact ? '' : '+' }}</code> ·
-                  <code>{{ candidate.shape }}</code>
-                  <template v-if="candidate.jsonSlotColumn">
-                    · {{ bi('字段藏在 ', 'fields inside ') }}<code>{{ candidate.jsonSlotColumn }}</code>
-                    <code
-                      v-for="key in candidate.jsonFamilySlotKeys"
-                      :key="key"
-                      class="stock-prep-install__token"
-                    >{{ key }}</code>
-                  </template>
-                </li>
-              </ul>
-            </dd>
-            <dt>{{ bi('两条候选路的实测行数', 'Measured line counts on each candidate route') }}</dt>
-            <dd>
-              <ul>
-                <li
-                  v-for="candidate in sourcePreflight.checks.topology.candidates"
-                  :key="candidate.bridge"
-                  data-testid="stock-prep-source-preflight-candidate"
-                >
-                  <code>{{ candidate.bridge }}</code> ·
-                  <code>{{ candidate.lineObject || '—' }}</code> =
-                  <code>{{ candidate.lineRows }}{{ candidate.lineExact ? '' : '+' }}</code>
-                  <!-- When a role addressed more than one object, say which ones answered: the
-                       verdict rests on the largest, and that choice must be visible. -->
-                  <template v-if="candidate.contributingObjects && candidate.contributingObjects.length > 1">
-                    <br>
-                    <small data-testid="stock-prep-source-preflight-contributors">
-                      {{ bi('同名候选都在,取行数最多的那张:', 'Several objects answered here; the largest is used: ') }}
-                      <code
-                        v-for="contributor in candidate.contributingObjects"
-                        :key="contributor.object || ''"
-                      >{{ contributor.object }}={{ contributor.rowsObserved }}{{ contributor.exact ? '' : '+' }} </code>
-                    </small>
-                  </template>
-                </li>
-              </ul>
-            </dd>
-            <dt>{{ bi('数量列的两种读法', 'The two readings of the quantity column') }}</dt>
-            <dd>
-              {{ bi('对方字段字典:', 'Their field dictionary: ') }}
-              <code>{{ sourcePreflight.checks.quantityField.dictionarySlot || '—' }}</code> ·
-              {{ bi('数字密度实测:', 'measured numeric density: ') }}
-              <code>{{ sourcePreflight.checks.quantityField.measuredSlot || '—' }}</code> ·
-              {{ bi('当前配置:', 'configured: ') }}
-              <code>{{ sourcePreflight.checks.quantityField.configuredField }}</code>
-            </dd>
-            <dt v-if="sourcePreflight.checks.projectData.livenessSamples.length > 0">
-              {{ bi('取到的项目编号(最多两个,仅证明确实有数据)', 'Project numbers seen (at most two — only to prove the data is real)') }}
-            </dt>
-            <dd v-if="sourcePreflight.checks.projectData.livenessSamples.length > 0">
-              <code
-                v-for="sample in sourcePreflight.checks.projectData.livenessSamples"
-                :key="sample"
-                class="stock-prep-install__token"
-              >{{ sample }}</code>
-            </dd>
-            <dt>{{ bi('逐表读数', 'Per-table readings') }}</dt>
-            <dd>
-              <ul>
-                <li
-                  v-for="probe in sourcePreflight.probes"
-                  :key="`${probe.role}:${probe.object}`"
-                  data-testid="stock-prep-source-preflight-probe"
-                >
-                  <code>{{ probe.object }}</code> ·
-                  <code>{{ probe.present ? `${probe.rowsObserved}${probe.exact ? '' : '+'}` : (probe.errorCode || 'absent') }}</code>
-                </li>
-              </ul>
-            </dd>
-          </dl>
-        </StockPrepTechnicalDetails>
-      </template>
-    </section>
-
-    <!-- ===================================================================
-         INSTALL RUN — 补. Existing routes, existing gates, bootstrap order.
-         The panel now answers 「装好了吗?」 in one line before it shows a
-         single step, and every step's outcome is a word (成功 / 跳过 / 失败)
-         rather than a token — with the token kept beside it for grepping.
-         =================================================================== -->
-    <section class="stock-prep-install__card" data-testid="stock-prep-install-run-panel">
-      <h3 class="stock-prep-install__h3">{{ bi('开始安装 / 再体检一次', 'Install, or run a health check') }}</h3>
-
-      <button
-        v-if="canRun"
-        type="button"
-        data-testid="stock-prep-install-run"
-        :disabled="busy"
-        @click="startInstall"
-      >
-        {{ bi('开始安装(可以重复点,不会重复建)', 'Start install (safe to run again — it never creates twice)') }}
-      </button>
-      <p v-else class="stock-prep-install__hint" data-testid="stock-prep-install-run-denied">
-        {{ bi(
-          '建表这件事要由平台管理员来做。您可以看默认配置和检查结果,建表请找平台管理员执行。',
-          'Creating the tables is a platform administrator\'s job. You can read the defaults and the check result; ask a platform administrator to run it.',
-        ) }}
-      </p>
-
-      <p v-if="report" class="stock-prep-install__summary" data-testid="stock-prep-install-summary">
-        <strong data-testid="stock-prep-install-verdict">{{ verdictText }}</strong>
-        <span class="stock-prep-install__token">
-          OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount }}<template
-            v-if="!report.pass"
-          > · {{ bi('停在 ', 'stopped at ') }}{{ report.failedStepId }}</template>
-        </span>
-      </p>
-
-      <ol class="stock-prep-install__steps">
-        <li
-          v-for="row in stepRows"
-          :key="row.descriptor.id"
-          class="stock-prep-install__step"
-          data-testid="stock-prep-install-step"
-          :data-step="row.descriptor.id"
-          :data-status="row.status"
-        >
-          <span class="stock-prep-install__status" :class="`stock-prep-install__status--${row.status}`">
-            {{ statusLabel(row.status) }}
-          </span>
-          <span class="stock-prep-install__step-name">{{ bi(row.descriptor.zh, row.descriptor.en) }}</span>
-          <!-- The raw outcome token, subordinate. A SKIP that an implementer has to grep for in a
-               support thread must still BE the word SKIP somewhere on the line. -->
-          <code
-            v-if="row.result"
-            class="stock-prep-install__token"
-            data-testid="stock-prep-install-step-code"
-          >{{ row.status.toUpperCase() }}</code>
-
-          <!-- A SKIPPED step is human work outstanding, not a broken install. Its reason is rendered
-               with the same weight as a successful line — hiding it is how the outstanding work goes
-               unnoticed until acceptance mysteriously 409s. -->
-          <small
-            v-if="row.result"
-            class="stock-prep-install__reason"
-            data-testid="stock-prep-install-step-reason"
-          >{{ reasonText(row) }}</small>
-          <small v-else class="stock-prep-install__hint">{{ bi('尚未运行', 'not run yet') }}</small>
-
-          <span
-            v-for="(value, key) in (row.result ? row.result.detail : {})"
-            :key="key"
-            class="stock-prep-install__detail"
-            data-testid="stock-prep-install-step-detail"
-          >{{ key }}={{ value }}</span>
-        </li>
-      </ol>
-
-      <StockPrepTechnicalDetails v-if="report" testid="stock-prep-install-run-tech">
-        <dl>
-          <dt>{{ bi('每一步走的路由与修复行', 'The routes each step walks, and any fix lines') }}</dt>
-          <dd>
-            <ul>
-              <li v-for="row in stepRows" :key="row.descriptor.id">
-                <code>{{ row.descriptor.id }}</code>
-                <code>{{ row.status.toUpperCase() }}</code>
-                <code v-if="row.result">{{ row.result.reason }}</code>
-                <div><code>{{ routesOf(row.descriptor) }}</code></div>
-                <pre
-                  v-for="fix in (row.result ? row.result.fixes : [])"
-                  :key="fix"
-                  class="stock-prep-install__run"
-                  data-testid="stock-prep-install-step-fix"
-                ><code>{{ fix }}</code></pre>
-              </li>
-            </ul>
-          </dd>
-        </dl>
-      </StockPrepTechnicalDetails>
-    </section>
-
-    <!-- 「把系统表的英文表头改成中文」(客户反馈 2026-09-24 #4a): tables installed before the Chinese
-         labels existed keep their English headers, because names are only chosen at creation. This
-         card previews, then (on confirm) renames the still-English columns — compare-and-set, audited
-         in each table's config history. Self-gated on the route's own tier (stock-prep:admin+); the
-         card class falls through onto the panel's own root, so a gated-off panel leaves no empty card. -->
+    <details class="stock-prep-install__drawer" data-testid="stock-prep-install-more">
+      <summary>
+        <h3 class="stock-prep-install__section-title">{{ bi('更多设置', 'More settings') }}</h3>
+        <!-- Names what is inside: nothing else on the page says these live here. -->
+        <span data-testid="stock-prep-install-more-contents">{{ moreSettings.join(' · ') }}</span>
+      </summary>
+      <div class="stock-prep-install__drawer-body">
     <StockPreparationManagedTableRelabelPanel class="stock-prep-install__card" />
 
-    <!-- 批次标识 BI-7 (register R-65; rulings C2 / C6 / C10): 「批次标识设置」 — the tenant default of the four
-         pull-batch settings (built-in = the 10-27 design), the facts that are not configurable, and the values each
-         project sheet captured. Self-gated on the routes' own tier (stock-prep:admin+) and INVISIBLE while the
-         pull-batch or the project-sheets switch is off (the read answers 404 and the panel renders nothing); the card
-         class falls through onto the panel's own root, so a hidden panel leaves no empty card. -->
+    <!-- Renders nothing while the pull-batch or project-sheets switch is off. -->
     <StockPreparationPullBatchSettingsPanel class="stock-prep-install__card" :scope="props.scope" />
 
-    <!-- 列映射副驾: the first AI feature on the governed AI boundary. It PROPOSES what each opaque
-         source column means; a human confirms; the confirmed result becomes a deterministic preset.
-         Advisory-only, fail-open, admin-gated server-side. Signals come from a source discovery. -->
-    <section v-if="canRun" class="stock-prep-install__section" data-testid="stock-prep-install-copilot">
+    <!-- Advisory only: it proposes, a person confirms. -->
+    <section v-if="canRun" class="stock-prep-install__card" data-testid="stock-prep-install-copilot">
       <SchemaMappingCopilotPanel :scope="props.scope" :signals="copilotSignals" />
     </section>
+      </div>
+    </details>
 
-      <!-- P1-6 / I-22: the error-code drawer's entry point THIS WAVE — a real, visible entry at the
-           foot of this region (NOT "暗装": the component is mounted AND reachable). It is a
-           self-contained, prop-free panel (codeHelp.ts's own contract), so mounting it here is the
-           whole feature — no wiring, no scope, no fetch. The next wave's 【帮助】rail group mounts
-           this SAME component rather than a second copy.
-
-           The panel renders its own collapsed `<details>`: it is a DRAWER (§2.4 P-7 / §6.2 P1-6 /
-           §4.1 I-22 all call it one), so it costs one line of page height until someone has a code to
-           look up. Folding ② and then unfolding 74 rows here would have made this page LONGER than
-           it was before P1-7, which is the exact A13 complaint the wave exists to answer. -->
-      <section class="stock-prep-install__card" data-testid="stock-prep-install-code-help">
-        <StockPreparationCodeHelpPanel />
-      </section>
-    </section>
+    <p class="stock-prep-install__pointer" data-testid="stock-prep-install-code-pointer">
+      {{ bi('看不懂报错码？', 'An error code you cannot read?') }}
+      <!-- Opens the help drawer in place: leaving this page would clear the result being looked up. -->
+      <button type="button" data-testid="stock-prep-install-code-pointer-go" @click="emit('open-code-help')">
+        {{ bi('在「帮助」里查错误码对照', 'Look it up in “Help”') }}
+      </button>
+    </p>
     </template>
   </div>
 </template>
@@ -979,18 +921,20 @@
 // reach it: the manifest is a committed file that names env VARS, and the preflight is the server's
 // own values-free evidence. The plain-language layer adds no new source of text — plainLanguage.ts
 // is a table of committed constants keyed by identifier.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
+import { getAuthPrincipalKey, onAuthSessionSwitch } from '../../../composables/authPrincipal'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationSourceBindingPanel from './StockPreparationSourceBindingPanel.vue'
 import type { StockPrepGettingStartedBinding } from '../../../services/integration/stockPreparation/gettingStarted'
+import type { StockPrepSourcePanelStatus } from '../../../services/integration/stockPreparation/sourceBinding'
 import StockPreparationGettingStarted from './StockPreparationGettingStarted.vue'
 import SchemaMappingCopilotPanel from './SchemaMappingCopilotPanel.vue'
-import StockPreparationCodeHelpPanel from './StockPreparationCodeHelpPanel.vue'
 import StockPreparationManagedTableRelabelPanel from './StockPreparationManagedTableRelabelPanel.vue'
 import StockPreparationPullBatchSettingsPanel from './StockPreparationPullBatchSettingsPanel.vue'
+import StockPreparationYidaSetupEntry from './StockPreparationYidaSetupEntry.vue'
 import type { SchemaMappingColumnInput, SchemaMappingSignalsInput } from '../../../services/integration/stockPreparation/schemaMappingCopilot'
 import {
   buildStockPreparationInstallDefaults,
@@ -1013,7 +957,11 @@ import {
   type StockPreparationInstallStepResult,
   type StockPreparationInstallStepStatus,
 } from '../../../services/integration/stockPreparation/installRun'
-import { canRunStockPrepInstall } from '../../../services/integration/stockPreparation/workbenchAccess'
+import {
+  STOCK_PREP_READ,
+  canRunStockPrepInstall,
+  satisfiesStockPrepAccess,
+} from '../../../services/integration/stockPreparation/workbenchAccess'
 // 源就绪预检 — the source half of 体检. Its permission predicate lives in ITS OWN service and not in
 // workbenchAccess.ts on purpose: the tier it needs is the integration read tier, deliberately outside
 // the R-11 stock-prep namespace (a source read against the customer's system is not a queue-operator
@@ -1078,7 +1026,10 @@ const props = withDefaults(defineProps<{
 // `StockPreparationWorkspace.vue` already listens to from the dashboard tab's own stepper
 // (`handleNavigateStage`) — reusing that existing, already-tested handler rather than inventing a
 // second tab-navigation path.
-const emit = defineEmits<{ (event: 'navigate-stage', viewKey: string): void }>()
+const emit = defineEmits<{
+  (event: 'navigate-stage', viewKey: string): void
+  (event: 'open-code-help'): void
+}>()
 
 const { locale } = useLocale()
 const auth = useAuth()
@@ -1095,6 +1046,12 @@ const defaults = ref<StockPreparationInstallDefaults | null>(null)
 const preflight = ref<StockPreparationPreflight | null>(null)
 const results = ref<StockPreparationInstallStepResult[]>([])
 const report = ref<StockPreparationInstallRunReport | null>(null)
+const installing = ref(false)
+
+// A new run reopens its own result. `:open` alone cannot: Vue leaves the element as the reader closed it
+// while the bound value stays true.
+const stepsFold = ref<HTMLDetailsElement | null>(null)
+const measurementsFold = ref<HTMLDetailsElement | null>(null)
 
 // The plain-language tables, exposed to the template under short names. Each returns null for an
 // identifier it does not know, and every call site falls back to the served text — a manifest that
@@ -1123,6 +1080,8 @@ const sourcePreflightButtonNote = STOCK_PREP_SOURCE_PREFLIGHT_BUTTON_NOTE
  * panel's `binding-read` note). `null` = no answer on this page — never 「没绑」.
  */
 const sourceBinding = ref<StockPrepGettingStartedBinding | null>(null)
+/** What the source panel shows right now; `null` until it is mounted. */
+const sourceStatus = ref<StockPrepSourcePanelStatus | null>(null)
 function onBindingRead(binding: StockPrepGettingStartedBinding | null): void {
   sourceBinding.value = binding
 }
@@ -1166,6 +1125,11 @@ const sourcePreflightErrorStatus = ref<number | null>(null)
 // server's code or text. `null` keeps the generic read-failure sentence (an outage, a proxy error).
 const sourcePreflightRefusal = ref<StockPrepPlainEntry | null>(null)
 const sourcePreflightErrorText = computed<StockPrepPlainEntry>(() => sourcePreflightRefusal.value ?? readFailed)
+const wizardSourceError = computed(() => (sourcePreflightErrorStatus.value === null ? null : {
+  status: sourcePreflightErrorStatus.value,
+  text: bi(sourcePreflightErrorText.value.zh, sourcePreflightErrorText.value.en),
+  next: bi(sourcePreflightErrorText.value.zhNext ?? '', sourcePreflightErrorText.value.enNext ?? ''),
+}))
 const sourcePreflightRoute = STOCK_PREPARATION_SOURCE_PREFLIGHT_ROUTE
 const canCheckSource = computed(() => canRunStockPrepSourcePreflight((permission) => auth.hasPermission(permission)))
 
@@ -1189,7 +1153,7 @@ const canOpenDataFactory = computed(() => auth.hasPermission('integration:write'
  * WHETHER THE WIZARD CARRIES STEP ②'s OWN RUN CONTROL — and it does so in `mode="wizard"` alone.
  *
  * 线框 B's step table says ②「证明它只能读」 is done 「本页」, and the only control that does it is the
- * 源就绪预检 card's 「检查这个源」 button — which lives inside region ③ 「装完之后回来复查」, i.e. on
+ * 源就绪预检 card's 「检查这个源」 button — which lives inside region ③ 「体检与安装」, i.e. on
  * 数据来源与体检, not on 开始使用. Rather than move that card (P1-7 pinned its position, and duplicating
  * it would put one action on screen twice), the wizard gets a one-button entry point into the SAME
  * `loadSourcePreflight()` this component already owns.
@@ -1269,6 +1233,7 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
     // whether a bridge was declared for THAT run, so a stale declaration cannot silently colour a
     // later check of a different source.
     sourcePreflight.value = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    if (measurementsFold.value && sourceMeasurementsMatter.value) measurementsFold.value.open = true
   } catch (error) {
     // Only a status reaches state, plus — when the status and code name one of the route's own
     // refusals — a constant sentence chosen from plainLanguage.ts. A server message could carry a
@@ -1282,15 +1247,19 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
   }
 }
 
+/** The banner is up because of the deployment check, so a newer check may take it down again. */
+let bannerFromPreflight = false
+
 /** Only an HTTP status reaches state — a server message could carry a value. */
-function recordError(error: unknown): void {
+function recordError(error: unknown, fromPreflight = false): void {
+  bannerFromPreflight = fromPreflight
   errorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
 }
 
 /**
  * THE DEPLOYMENT-PREFLIGHT READ'S OWN ERROR SLOT, separate from the page-wide `errorStatus` banner.
  *
- * `errorStatus` is shared by three actions (the manifest read on mount, the preflight read, the
+ * `errorStatus` is shared by three actions (the manifest read, the preflight read, the
  * install run), which is right for a banner that says 「这一页有一次读失败了」 — and wrong for the
  * wizard's ④ badge, which is a claim about the PREFLIGHT specifically. Feeding the shared slot to the
  * wizard meant a manifest 500 on first paint repainted 「建表 + 装列」, and an install-run refusal
@@ -1298,13 +1267,23 @@ function recordError(error: unknown): void {
  */
 const preflightErrorStatus = ref<number | null>(null)
 
-async function run(task: () => Promise<void>): Promise<void> {
+/** A deployment check is out: the automatic one, a pressed one, or the ones an install run makes. */
+const preflightChecking = ref(false)
+/** The last check answered. A failed one leaves an older result behind, but that is no longer current. */
+const preflightCurrent = computed(() => preflight.value !== null && preflightErrorStatus.value === null)
+/** ...and there is no current result to show meanwhile. A current one stays up until it is replaced. */
+const preflightPending = computed(() => preflightChecking.value && !preflightCurrent.value)
+const preflightAnswered = computed(() => preflight.value !== null || preflightErrorStatus.value !== null)
+/** Every check, install run, scope change, account change and unmount takes a number; only the latest may write. */
+let preflightTurn = 0
+
+async function run(task: () => Promise<void>, isPreflight = false): Promise<void> {
   busy.value = true
   errorStatus.value = null
   try {
     await task()
   } catch (error) {
-    recordError(error)
+    recordError(error, isPreflight)
   } finally {
     busy.value = false
   }
@@ -1316,23 +1295,84 @@ async function loadDefaults(): Promise<void> {
   })
 }
 
+/** Whose session this is. Unreadable session metadata is one constant, so it never equals a real one. */
+function accountKey(): string | null {
+  try {
+    return getAuthPrincipalKey()
+  } catch {
+    return 'invalid'
+  }
+}
+
+/** Takes down the check's own banner only: a manifest or install failure keeps its banner. */
+function clearPreflightBanner(): void {
+  if (bannerFromPreflight) errorStatus.value = null
+}
+
+async function readPreflight(): Promise<void> {
+  const turn = ++preflightTurn
+  const account = accountKey()
+  // Another tab can swap the account without notifying this one, so the answer re-checks it.
+  const superseded = () => turn !== preflightTurn || account !== accountKey()
+  preflightChecking.value = true
+  clearPreflightBanner()
+  try {
+    const answer = await readStockPreparationPreflight(props.scope)
+    if (superseded()) return
+    // Read unasked, so a gateway's page answering in the server's place must land as 「没读到」, not break the page.
+    if (!Array.isArray(answer.blockers)) throw new StockPreparationInstallReadError(0, STOCK_PREPARATION_PREFLIGHT_ROUTE)
+    preflight.value = answer
+    preflightErrorStatus.value = null
+  } catch (error) {
+    if (superseded()) return
+    // Recorded here as well as by the caller — same clamping rule (status only, never a message), so the
+    // wizard's ④ badge can distinguish 「这次预检没读到」 from 「这一页别的地方读失败了」.
+    preflightErrorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
+    throw error
+  } finally {
+    if (turn === preflightTurn) preflightChecking.value = false
+  }
+}
+
 async function loadPreflight(): Promise<void> {
+  await run(readPreflight, true)
+}
+
+/**
+ * The one check this page makes by itself. The route only looks things up in this system: it writes
+ * nothing and never contacts the customer's database. The SOURCE check does contact it, so that one
+ * must never be called from here (D6).
+ *
+ * It does not take `busy`, so every button stays usable, and a press simply supersedes it. A current
+ * result is not read again; a failed read is tried again only when a page is opened.
+ */
+async function autoCheckPreflight(): Promise<void> {
+  if (preflightCurrent.value || preflightChecking.value) return
+  if (!satisfiesStockPrepAccess(auth.getAccessSnapshot(), STOCK_PREP_READ)) return
+  try {
+    await readPreflight()
+  } catch (error) {
+    if (errorStatus.value === null) recordError(error, true)
+  }
+}
+
+/** Drop the result, and any answer still on its way: they belong to another scope or account. */
+function forgetPreflight(): void {
+  preflightTurn += 1
+  preflightChecking.value = false
+  preflight.value = null
+  clearPreflightBanner()
   preflightErrorStatus.value = null
-  await run(async () => {
-    try {
-      preflight.value = await readStockPreparationPreflight(props.scope)
-    } catch (error) {
-      // Recorded here as well as by `run` — same clamping rule (status only, never a message), so the
-      // wizard's ④ badge can distinguish 「这次预检没读到」 from 「这一页别的地方读失败了」.
-      preflightErrorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
-      throw error
-    }
-  })
 }
 
 async function startInstall(): Promise<void> {
   results.value = []
   report.value = null
+  installing.value = true
+  // The run makes its own checks, so an automatic answer still on its way is already out of date.
+  const turn = ++preflightTurn
+  preflightChecking.value = true
+  if (stepsFold.value) stepsFold.value.open = true
   await run(async () => {
     const api = createStockPreparationInstallApi(props.scope)
     report.value = await runStockPreparationInstall(api, (step) => {
@@ -1340,11 +1380,41 @@ async function startInstall(): Promise<void> {
       results.value = [...results.value, step]
     })
     // The run's own preflight reads are the freshest reading, so mirror the final one into the panel.
+    installing.value = false
     await loadPreflight()
   })
+  installing.value = false
+  if (turn === preflightTurn) preflightChecking.value = false
 }
 
-onMounted(() => { void loadDefaults() })
+onMounted(() => {
+  void loadDefaults()
+  void autoCheckPreflight()
+})
+// The shell keeps one instance for both pages, so changing page is also the retry for a failed first read.
+watch(() => props.mode, () => {
+  if (!defaults.value && !busy.value) void loadDefaults()
+  void autoCheckPreflight()
+})
+watch([() => props.scope.tenantId, () => props.scope.workspaceId], () => {
+  forgetPreflight()
+  void autoCheckPreflight()
+})
+
+// Another account must not see this one's result. Its permissions may not have loaded at this moment, so
+// nothing is sent for it here: the next page opening, or a press, does. A token refresh for the same
+// person is not a change.
+let shownAccount = accountKey()
+const stopWatchingAccount = onAuthSessionSwitch(() => {
+  const account = accountKey()
+  if (account === shownAccount) return
+  shownAccount = account
+  forgetPreflight()
+})
+onBeforeUnmount(() => {
+  stopWatchingAccount()
+  preflightTurn += 1
+})
 
 /**
  * How many configured sandbox write-allowlist entries the SERVER withheld for sitting outside the
@@ -1377,6 +1447,11 @@ const stepRows = computed(() => STOCK_PREPARATION_INSTALL_STEPS.map((descriptor)
   }
 }))
 
+function failedStepName(value: StockPreparationInstallRunReport): string {
+  const failed = STOCK_PREPARATION_INSTALL_STEPS.find((step) => step.id === value.failedStepId)
+  return failed ? bi(failed.zh, failed.en) : String(value.failedStepId)
+}
+
 /**
  * 「装好了吗?」 — answered in one sentence, before any step is read.
  *
@@ -1388,8 +1463,7 @@ const verdictText = computed<string>(() => {
   const value = report.value
   if (!value) return ''
   if (!value.pass) {
-    const failed = STOCK_PREPARATION_INSTALL_STEPS.find((step) => step.id === value.failedStepId)
-    const name = failed ? bi(failed.zh, failed.en) : String(value.failedStepId)
+    const name = failedStepName(value)
     return bi(
       `没装完:停在「${name}」这一步。下面那一行写了原因和下一步。`,
       `Not finished: it stopped at “${name}”. The line below says why, and what to do next.`,
@@ -1406,6 +1480,108 @@ const verdictText = computed<string>(() => {
     `Installed, with no failures. ${value.okCount} of ${value.completedSteps} steps are done and ${value.skipCount} were skipped — a skip is work still waiting for a person, not a broken install, and each one says what it is waiting for.`,
   )
 })
+
+/** These two reasons send the reader to 技术详情, which the wizard's page does not have. */
+const WIZARD_REASON_TEXT: Partial<Record<StockPreparationInstallReason, [string, string]>> = {
+  PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA: [
+    '缺的东西要在部署机上准备(文件或环境配置),在页面上补不了。准备好再重跑。',
+    'What is missing has to be supplied on the deployment machine (a file or an environment setting); no page can add it. Run again once it is there.',
+  ],
+  RECHECK_STILL_BLOCKED: [
+    '再检查一次:还有没补齐的项,剩下的都是要人来做的。',
+    'Checked again: some things are still missing. What remains needs a person.',
+  ],
+}
+
+/** Where a run stopped and why, in words that hold on the wizard's page: it has no step list. */
+const installFailure = computed(() => {
+  if (!report.value || report.value.pass) return null
+  const name = failedStepName(report.value)
+  const failed = stepRows.value.find((row) => row.status === 'fail')
+  const own = failed?.result && WIZARD_REASON_TEXT[failed.result.reason]
+  return {
+    verdict: bi(`没装完:停在「${name}」这一步。`, `Not finished: it stopped at “${name}”.`),
+    reason: own ? bi(...own) : failed ? reasonText(failed) : '',
+  }
+})
+
+// The batch panel shows itself only where that feature is on, and the mapping helper only to an installer.
+const moreSettings = computed(() => [
+  bi('表头改中文', 'Chinese table headers'),
+  bi('批次标识设置（开通后才显示）', 'Pull-batch settings (shown once enabled)'),
+  ...(canRun.value ? [bi('字段映射助手', 'Column mapping helper')] : []),
+])
+
+// Folded only when every line would say 「是」 about a MEASURED route; anything else is a caveat to read.
+const sourceMeasurementsMatter = computed(() => sourcePreflight.value !== null && (
+  sourcePreflight.value.verdict !== 'go'
+  || sourcePreflight.value.checks.topology.bridgeSource === 'declared'
+  || sourceCheckRows.value.some((row) => row.unknown || !row.ok)
+))
+
+interface StatusCell {
+  id: 'source' | 'preflight' | 'install'
+  label: string
+  value: string
+  note: string
+  tone: 'ok' | 'warning' | 'danger' | 'unknown'
+}
+
+function sourceCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
+  const status = sourceStatus.value
+  if (!status || status.state === 'loading') return { value: bi('正在读取…', 'Reading…'), note: '', tone: 'unknown' }
+  if (status.state === 'failed') return { value: bi('没读到', 'Could not be read'), note: '', tone: 'danger' }
+  if (status.state === 'ready' && !status.externalSystemId) return { value: bi('还没选', 'None chosen'), note: '', tone: 'warning' }
+  const value = status.state === 'admin-only' ? bi('这个账号看不到', 'Not visible to this account') : (status.name ?? '')
+  if (status.unreadable) return { value, note: bi('现在读不了', 'cannot be read now'), tone: 'danger' }
+  if (sourcePreflightErrorStatus.value !== null) return { value, note: bi('检查没成功', 'the check did not succeed'), tone: 'warning' }
+  // A verdict counts only for the connection it was measured on.
+  const verdict = sourcePreflight.value && (status.state === 'admin-only' || sourcePreflight.value.externalSystemId === status.externalSystemId)
+    ? sourcePreflight.value.verdict
+    : null
+  if (verdict === 'go') return { value, note: bi('读得到，可以接', 'readable, ready to connect'), tone: 'ok' }
+  if (verdict !== null) return { value, note: bi('现在还接不了', 'cannot be connected yet'), tone: 'danger' }
+  return { value, note: bi('未检查能不能读', 'not checked for reading'), tone: 'unknown' }
+}
+
+function preflightCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
+  if (preflightPending.value) return { value: bi('正在检查…', 'Checking…'), note: '', tone: 'unknown' }
+  if (preflightErrorStatus.value !== null) return { value: bi('没读到', 'Could not be read'), note: '', tone: 'danger' }
+  if (!preflight.value) {
+    return { value: bi('未检查', 'Not checked'), note: bi('点「检查一下」就能看到', 'press “Run the check” to see'), tone: 'unknown' }
+  }
+  return preflight.value.ready
+    ? { value: bi('都齐了', 'All in place'), note: '', tone: 'ok' }
+    : { value: bi(`还差 ${preflight.value.blockers.length} 项`, `${preflight.value.blockers.length} missing`), note: '', tone: 'warning' }
+}
+
+function installCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
+  if (installing.value) return { value: bi('正在安装…', 'Installing…'), note: '', tone: 'unknown' }
+  if (!report.value) {
+    return results.value.length > 0
+      ? { value: bi('没跑完', 'Did not finish'), note: '', tone: 'danger' }
+      : { value: bi('这次还没运行', 'Not run this time'), note: '', tone: 'unknown' }
+  }
+  if (!report.value.pass) {
+    const failed = STOCK_PREPARATION_INSTALL_STEPS.find((step) => step.id === report.value!.failedStepId)
+    return {
+      value: bi('没装完', 'Not finished'),
+      note: failed ? bi(`停在「${failed.zh}」`, `stopped at “${failed.en}”`) : '',
+      tone: 'danger',
+    }
+  }
+  return {
+    value: bi('没有失败', 'No failures'),
+    note: report.value.skipCount > 0 ? bi(`跳过 ${report.value.skipCount} 步，要人来做`, `${report.value.skipCount} skipped, left for a person`) : '',
+    tone: 'ok',
+  }
+}
+
+const statusCells = computed<StatusCell[]>(() => [
+  { id: 'source', label: bi('数据来源', 'Data source'), ...sourceCell() },
+  { id: 'preflight', label: bi('部署检查', 'Deployment check'), ...preflightCell() },
+  { id: 'install', label: bi('安装', 'Install'), ...installCell() },
+])
 
 function routesOf(descriptor: StockPreparationInstallStepDescriptor): string {
   return descriptor.routes.join(' · ')
@@ -1429,6 +1605,12 @@ function fenceStateLabel(state: string): string {
   if (state === 'permanently_disabled') return bi('永久禁用', 'permanently off')
   if (state === 'dormant') return bi('未启用', 'not in use')
   if (state === 'unset') return bi('未配置', 'unset')
+  // Not what the line beside it promises, so say that this is what was found.
+  if (state === 'set' || state === 'configured') return bi('实际已配置', 'actually set')
+  if (state === 'armed') return bi('实际已启用', 'actually in use')
+  if (state === 'derived') return bi('一致', 'they match')
+  if (state === 'not_derived') return bi('不一致', 'they differ')
+  if (state === 'unknown') return bi('无法核对', 'could not be checked')
   return state
 }
 
@@ -1448,6 +1630,10 @@ const REASON_TEXT: Record<StockPreparationInstallReason, [string, string]> = {
   PREFLIGHT_BLOCKERS_PROVISIONED_BELOW: [
     '缺的都是本次安装自己会建的表,继续往下走就补齐了。',
     'Everything missing is a table this very run creates — carry on and it gets filled in.',
+  ],
+  PREFLIGHT_BLOCKERS_PARTLY_BELOW: [
+    '服务器上备料主表的绑定要请部署人员核对,本次安装解决不了,办法在技术详情里。其余的接着往下走,每一步都会写明结果。',
+    'The stock-preparation table binding on the server has to be checked by the people who run it; this run cannot fix it — see the technical details. Carry on with the rest: every step says what it did.',
   ],
   PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA: [
     '缺的东西要在部署机上准备(文件或环境配置),本页没有、也不应该有输入框 —— 按技术详情里的修复行处理完再重跑。',
@@ -1511,86 +1697,244 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 </script>
 
 <style scoped>
-.stock-prep-install__intro {
-  margin: 0 0 var(--ms-space-3);
-  color: var(--ms-text-2);
-  font-size: 13px;
+.stock-prep-install {
+  --ink: var(--ms-text-1);
+  --sub: var(--ms-text-2);
+  --line: var(--ms-border-light);
+  --paper: var(--ms-bg-card);
+  --blue: var(--sp-accent, var(--ms-color-primary));
+  --inset: clamp(16px, 2.1vw, 30px);
+  --ok: light-dark(#067451, #72dfb0);
+  --warn: light-dark(#985300, #f8c36c);
+  --bad: light-dark(#b13435, #ff9a95);
+  container: install / inline-size;
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-.stock-prep-install__intro--muted {
-  color: var(--ms-text-3);
+.stock-prep-install > *,
+.stock-prep-install__section-group > * {
+  min-width: 0;
+}
+
+.stock-prep-install :is(p, h2, h3, h4, ul, ol, dl, dd) {
+  margin: 0;
+}
+
+.stock-prep-install__header {
+  display: grid;
+  gap: 8px;
+}
+
+.stock-prep-install__title {
+  font-size: clamp(22px, 2.1vw, 29px);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.stock-prep-install__intro {
+  color: var(--sub);
+  font-size: 15px;
 }
 
 .stock-prep-install__error {
-  margin: 0 0 var(--ms-space-3);
-  color: var(--el-color-danger, #c45656);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #e36c37 9%, var(--paper));
+  color: light-dark(#9f361a, #ffb196);
+}
+
+.stock-prep-install__error :is(span, code) {
+  color: inherit;
+}
+
+/* 状态条 */
+.stock-prep-install__status-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.stock-prep-install__status-strip > div {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 18px var(--inset);
+}
+
+.stock-prep-install__status-strip > div + div {
+  border-left: 1px solid var(--line);
+}
+
+.stock-prep-install__status-strip dt {
+  color: var(--sub);
   font-size: 13px;
+}
+
+.stock-prep-install__status-strip dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.stock-prep-install__status-strip strong {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.stock-prep-install__status-strip strong::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 9px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sub) 45%, var(--paper));
+  vertical-align: 2px;
+}
+
+.stock-prep-install__status-strip dd > span {
+  color: var(--sub);
+}
+
+.stock-prep-install__status-strip [data-tone='ok'] strong::before { background: var(--ok); }
+.stock-prep-install__status-strip [data-tone='warning'] strong::before { background: var(--warn); }
+.stock-prep-install__status-strip [data-tone='danger'] strong::before { background: var(--bad); }
+.stock-prep-install__status-strip [data-tone='ok'] dd > span { color: var(--ok); }
+.stock-prep-install__status-strip [data-tone='warning'] dd > span { color: var(--warn); }
+.stock-prep-install__status-strip [data-tone='danger'] dd > span { color: var(--bad); }
+
+/* 卡片 */
+.stock-prep-install__section-group {
+  display: grid;
+  gap: 14px;
+}
+
+.stock-prep-install__card,
+.stock-prep-install__drawer {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
 }
 
 .stock-prep-install__card {
-  margin-bottom: var(--ms-space-4);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 22px var(--inset);
 }
 
-.stock-prep-install__h3 {
-  margin: 0 0 var(--ms-space-2);
-  font-size: var(--ms-font-size-section-title);
-  color: var(--ms-text-1);
+.stock-prep-install__card > :not(button) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+.stock-prep-install__section-title {
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 650;
 }
 
 .stock-prep-install__h4 {
-  margin: var(--ms-space-3) 0 var(--ms-space-2);
-  font-size: 13px;
-  color: var(--ms-text-1);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
 }
 
-/* P1-7 region ③'s own heading. It is an `<h3>` in the DOM — the SAME level as ②'s card heading and
-   the wizard's, because the three regions are peers — and carries only extra visual weight here, so
-   the page reads as ①向导 → ②即将安装的内容 → ③装完之后回来复查 without an h3→h2 level jump. */
-.stock-prep-install__section-title {
-  margin: 0 0 var(--ms-space-2);
-  font-size: 16px;
-  font-weight: var(--ms-font-weight-title);
-  color: var(--ms-text-1);
+/* 整块收起的两段:会装哪些东西 / 更多设置 */
+.stock-prep-install__drawer > summary {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding: 18px calc(var(--inset) + 28px) 18px var(--inset);
+  color: var(--sub);
+  list-style: none;
+  cursor: pointer;
 }
 
-/* The wrapper for every "come back and recheck" card. A top border stands in for the page break a
-   heading alone would not give — without it, ②'s last card and ③'s first ran together visually. */
-.stock-prep-install__section-group {
-  padding-top: var(--ms-space-4);
-  border-top: 1px solid var(--ms-border-light);
+.stock-prep-install__drawer > summary::-webkit-details-marker {
+  display: none;
 }
 
-/* The five "即将安装的内容" subsections (P1-7). Each `<summary>` wraps the section's own `<h4>` — the
-   heading stays a heading (screen-reader outline intact) and the disclosure gains only what a
-   disclosure needs: pointer cursor, a caret, and a focus ring. Same idiom StockPrepTechnicalDetails
-   .vue already uses elsewhere on this page, restated locally because these five are native
-   `<details>` with no shared component (each one is a plain-language subsection of a single served
-   manifest, not a reusable disclosure).
-
-   CLOSE EVERY COMMENT IN THIS BLOCK THE CSS WAY — star-slash. The HTML terminator is not one: PostCSS
-   reads straight past it to the next real terminator and silently deletes every rule in between. It
-   cost 12 rules here once, six of them pre-existing. P1-7d in StockPreparationInstallView.spec.ts
-   parses this block and fails if a named selector stops resolving, because neither vue-tsc nor jsdom
-   can see CSS at all. (Which is also why neither sequence appears literally in this comment.) */
-.stock-prep-install__fold {
-  margin: 0 0 var(--ms-space-3);
+.stock-prep-install__drawer > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  position: absolute;
+  top: 28px;
+  right: var(--inset);
+  border-right: 1.5px solid var(--sub);
+  border-bottom: 1.5px solid var(--sub);
+  transform: translateY(-3px) rotate(45deg);
 }
 
+.stock-prep-install__drawer[open] > summary::after {
+  transform: rotate(225deg);
+}
+
+.stock-prep-install__drawer-body {
+  display: grid;
+  gap: 14px;
+  padding: 0 var(--inset) 22px;
+}
+
+.stock-prep-install__drawer-body > .stock-prep-install__card {
+  padding: 20px 0 0;
+  overflow-x: auto;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.stock-prep-install__drawer-body > .stock-prep-install__card :deep(h3) {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+/* 副驾面板自带一层边框和边距,放在这里只留内容。 */
+.stock-prep-install__card :deep(.copilot-panel) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.stock-prep-install__card :deep(.copilot-head) {
+  flex-wrap: wrap;
+}
+
+.stock-prep-install__warning {
+  flex-basis: 100%;
+  color: var(--bad);
+}
+
+/* 会装哪些东西:五段。注释一律用星号斜杠收尾 —— HTML 的收尾符会把后面的规则整段吞掉。 */
 .stock-prep-install__fold > summary {
   cursor: pointer;
   list-style: none;
   user-select: none;
 }
 
-/* The heading inside the summary sits on the caret's line rather than opening a block of its own. */
+.stock-prep-install__fold {
+  min-width: 0;
+}
+
 .stock-prep-install__fold > summary > .stock-prep-install__h4 {
   display: inline;
-  margin: 0;
 }
 
 .stock-prep-install__fold > summary::-webkit-details-marker {
@@ -1600,8 +1944,8 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 .stock-prep-install__fold > summary::before {
   content: '▸';
   display: inline-block;
-  width: 1em;
-  color: var(--ms-text-3);
+  width: 1.2em;
+  color: var(--sub);
   transition: transform 0.12s ease;
 }
 
@@ -1609,188 +1953,232 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   transform: rotate(90deg);
 }
 
+.stock-prep-install__fold > :not(summary) {
+  margin-top: 10px;
+}
+
 .stock-prep-install__fold > summary:focus-visible {
-  outline: 2px solid var(--ms-color-primary);
-  outline-offset: 1px;
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.stock-prep-install__more > summary {
+  width: fit-content;
+  padding: 2px 0;
+  color: var(--blue);
+  cursor: pointer;
+}
+
+.stock-prep-install__more > :not(summary) {
+  margin-top: 10px;
+}
+
+.stock-prep-install :is(summary, button):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* 按钮:这一页自己的,以及挂在这里的几个面板的 —— 面板里没有自己的按钮样式。 */
+.stock-prep-install__error > button,
+.stock-prep-install__card :deep(button) {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 6px 18px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.stock-prep-install__card :deep(button:enabled:hover) {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.stock-prep-install__card :deep(button:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 全页唯一的实心按钮:只读,这一页的人都能按。 */
+.stock-prep-install__card > button.stock-prep-install__primary,
+.stock-prep-install__card > button.stock-prep-install__primary:enabled:hover {
+  border-color: #245dce;
+  background: #245dce;
+  color: #fff;
+  font-weight: 600;
 }
 
 .stock-prep-install__app {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ms-space-2);
-  margin: 0 0 var(--ms-space-2);
+  align-items: baseline;
+  gap: 8px;
 }
 
 .stock-prep-install__value {
-  margin: 0 0 var(--ms-space-2);
-  color: var(--ms-text-2);
-  font-size: 13px;
-  line-height: 1.6;
+  color: var(--sub);
 }
 
 .stock-prep-install__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
 }
 
 .stock-prep-install__table th,
 .stock-prep-install__table td {
-  padding: var(--ms-space-2);
-  border-bottom: 1px solid var(--ms-border-light);
+  padding: 10px 14px 10px 0;
+  border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
 }
 
+.stock-prep-install__table th {
+  color: var(--sub);
+  font-size: 13px;
+  font-weight: 500;
+}
+
 .stock-prep-install__purpose {
-  color: var(--ms-text-2);
-  line-height: 1.6;
+  color: var(--sub);
 }
 
 .stock-prep-install__list {
-  margin: 0;
-  padding-left: var(--ms-space-4);
-  font-size: 13px;
-  line-height: 1.7;
+  display: grid;
+  gap: 10px;
+  padding-left: 1.2em;
 }
 
-/* The plain-language lists carry a sentence per row rather than a token per row, so they lose the
-   bullet and gain breathing room — a bulleted wall of prose reads as a spec, not as an answer. */
 .stock-prep-install__list--plain {
-  list-style: none;
   padding-left: 0;
-}
-
-.stock-prep-install__list--plain > li {
-  margin-bottom: var(--ms-space-2);
-}
-
-.stock-prep-install__list--plain > li > strong {
-  color: var(--ms-text-1);
+  list-style: none;
 }
 
 .stock-prep-install__hint {
   display: block;
-  color: var(--ms-text-3);
-  font-size: 12px;
-  line-height: 1.6;
+  color: var(--sub);
+  font-size: 13px;
 }
 
-/* A grep-able identifier that is no longer the point of the line: still selectable, still copyable,
-   visibly subordinate to the sentence above it. */
 .stock-prep-install__token {
-  color: var(--ms-text-3);
-  font-size: 11px;
-  word-break: break-all;
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.stock-prep-install :is(span, strong) + .stock-prep-install__token {
+  margin-left: 8px;
 }
 
 .stock-prep-install__token-line {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
-  gap: var(--ms-space-2);
+  gap: 8px;
 }
 
 .stock-prep-install__tag {
-  display: inline-flex;
-  align-items: center;
-  margin-left: var(--ms-space-2);
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--el-fill-color-light);
-  color: var(--ms-text-3);
-  font-size: 11px;
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--sub) 9%, var(--paper));
+  color: var(--sub);
+  font-size: 12px;
   font-style: normal;
 }
 
-.stock-prep-install__tag--locked {
-  color: var(--ms-text-2);
-}
-
-.stock-prep-install__tag--data {
-  color: var(--ms-text-2);
-}
-
 .stock-prep-install__envvar {
-  margin-left: var(--ms-space-2);
+  margin-left: 8px;
   font-size: 12px;
 }
 
 .stock-prep-install__run {
   margin: 4px 0 0;
-  padding: var(--ms-space-2);
+  padding: 8px;
   overflow-x: auto;
   border-radius: 6px;
-  background: var(--el-fill-color-light);
+  background: color-mix(in srgb, var(--sub) 9%, var(--paper));
   font-size: 12px;
 }
 
-.stock-prep-install__ready {
-  margin: var(--ms-space-2) 0;
-  font-size: 13px;
-  color: var(--ms-text-2);
-}
-
 .stock-prep-install__steps {
-  margin: var(--ms-space-3) 0 0;
-  padding-left: var(--ms-space-4);
-}
-
-.stock-prep-install__step {
-  margin-bottom: var(--ms-space-2);
-  font-size: 13px;
+  display: grid;
+  gap: 10px;
+  padding-left: 1.6em;
 }
 
 .stock-prep-install__status {
   display: inline-block;
   min-width: 56px;
-  font-weight: var(--ms-font-weight-title);
+  font-weight: 600;
 }
 
-.stock-prep-install__status--ok {
-  color: var(--el-color-success, #529b2e);
-}
-
-.stock-prep-install__status--skip {
-  color: var(--el-color-warning, #b88230);
-}
-
-.stock-prep-install__status--fail {
-  color: var(--el-color-danger, #c45656);
-}
-
-.stock-prep-install__status--pending {
-  color: var(--ms-text-3);
-}
+.stock-prep-install__status--ok { color: var(--ok); }
+.stock-prep-install__status--skip { color: var(--warn); }
+.stock-prep-install__status--fail { color: var(--bad); }
+.stock-prep-install__status--pending { color: var(--sub); }
 
 .stock-prep-install__step-name {
-  margin-right: var(--ms-space-2);
-  color: var(--ms-text-1);
+  margin-right: 8px;
 }
 
-/* A skipped step's reason carries the same weight as a successful step's line — it is the sentence
-   that stops a SKIP being misread as a failure, so it must not look like a footnote. */
+/* Same weight as a successful step's line: this sentence is what stops a skip reading as a failure. */
 .stock-prep-install__reason {
   display: block;
-  color: var(--ms-text-2);
-  font-size: 12px;
-  line-height: 1.6;
+  color: var(--sub);
+  font-size: 13px;
 }
 
 .stock-prep-install__detail {
   display: inline-block;
-  margin-right: var(--ms-space-2);
-  color: var(--ms-text-3);
-  font-size: 11px;
+  margin-right: 8px;
+  color: var(--sub);
+  font-size: 12px;
 }
 
 .stock-prep-install__summary {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--ms-space-2);
-  margin: var(--ms-space-3) 0 0;
-  font-size: 13px;
-  color: var(--ms-text-2);
+  gap: 4px 12px;
+}
+
+.stock-prep-install__pointer {
+  color: var(--sub);
+}
+
+.stock-prep-install__pointer > button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stock-prep-install__pointer > button:hover {
+  text-decoration: underline;
+}
+
+@container install (max-width: 640px) {
+  .stock-prep-install__title { font-size: 21px; }
+  .stock-prep-install__status-strip { grid-template-columns: minmax(0, 1fr); }
+  .stock-prep-install__status-strip > div { padding-block: 12px; }
+  .stock-prep-install__status-strip > div + div { border-top: 1px solid var(--line); border-left: 0; }
+
+  /* 窄屏:一张表一块,列名放到每格前面。 */
+  .stock-prep-install__table thead { display: none; }
+  .stock-prep-install__table :is(tbody, tr, td) { display: block; }
+  .stock-prep-install__table tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .stock-prep-install__table td { padding: 2px 0; border-bottom: 0; }
+  .stock-prep-install__table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--sub);
+    font-size: 12px;
+  }
 }
 </style>

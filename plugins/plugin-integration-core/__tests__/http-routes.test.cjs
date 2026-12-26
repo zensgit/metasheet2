@@ -1269,6 +1269,38 @@ async function testExternalSystemTestRequiresSavedSystem() {
   assert.equal(findCalls(calls, 'upsertExternalSystem').length, 0, 'request body drafts are not persisted by test route')
 }
 
+async function testExternalSystemTestOfASqlConnectionIsForItsOwner() {
+  const OWNER_KEYS = { 'data-source:sql-readonly': 'dataSourceOwnerId', http: 'connectionOwnerId' }
+  const test = async (user, kind, ownerId) => {
+    const row = { kind, config: ownerId ? { [OWNER_KEYS[kind]]: ownerId } : {} }
+    const { calls, services } = createMockServices({
+      externalSystemRegistry: {
+        async getExternalSystemAdapterConfig(input) { return { id: input.id, ...row } },
+        async getExternalSystemForAdapter(input) {
+          calls.push(['getExternalSystemForAdapter', input])
+          return { id: input.id, tenantId: input.tenantId, workspaceId: null, projectId: null, name: 'ERP', role: 'source', status: 'active', ...row }
+        },
+      },
+    })
+    const res = await invoke(mountRoutes(services).routes, 'POST', '/api/integration/external-systems/:id/test', { user, params: { id: 'sys_sql' } })
+    return { res, calls: calls.map(([name]) => name) }
+  }
+  const SQL = 'data-source:sql-readonly'
+  for (const user of [WRITE_USER, ADMIN_USER]) {
+    const { res, calls } = await test(user, SQL, 'user_other')
+    assertErrorResponse(res, [403])
+    assert.equal(res.body.error.code, 'CONNECTION_TEST_OWNER_ONLY')
+    for (const name of ['getExternalSystemForAdapter', 'createAdapter', 'upsertExternalSystem']) {
+      assert.ok(!calls.includes(name), `${name} must not run for ${user.id}`)
+    }
+  }
+  for (const [kind, ownerId] of [[SQL, WRITE_USER.id], [SQL, undefined], ['http', 'user_other']]) {
+    const { res, calls } = await test(WRITE_USER, kind, ownerId)
+    assertOkResponse(res, 200)
+    assert.ok(calls.includes('upsertExternalSystem'), `${kind} owned by ${ownerId}: the result is stored`)
+  }
+}
+
 async function testExternalSystemTestRedactsAdapterResultSecrets() {
   const { calls, services } = createMockServices({
     adapterRegistry: {
@@ -5752,7 +5784,18 @@ async function testTableActionMvpPersistRoute() {
   assert.equal(adapterCalls.length, 0, 'inactive source fails before adapter creation')
   assert.equal(sourceCalls.length, 0, 'inactive source performs no source read')
   assert.equal(store.writes.length, 0, 'inactive source performs no internal write')
-  sourceStatus = 'active'
+  sourceStatus = undefined
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409, 'a source with no status is not taken for an active one')
+  assert.equal(res.body.error.code, 'TABLE_ACTION_SOURCE_NOT_ACTIVE')
+  assertArchiveLog(res, 'fail')
+  assert.equal(adapterCalls.length, 0)
+  // Everything below runs on `error`: a failed connection test must not hold back the archive.
+  sourceStatus = 'error'
 
   provisioningApi.findObjectSheet = undefined
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
@@ -8172,17 +8215,23 @@ async function testReadSourceConfigRoutes() {
   assert.equal(missing.statusCode, 404)
   assert.equal(missing.body.error.code, 'READ_SOURCE_CONFIG_NOT_FOUND')
 
-  // status lifecycle fail-closed: retire a draft → 409; approve → 200; approve again → 409
-  const earlyRetire = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/retire', {
-    user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' },
+  // status lifecycle fail-closed: discard a draft → 200; approve → 200; approve again → 409
+  const discarded = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/retire', {
+    user: WRITE_USER, params: { id: second.body.data.id }, query: { workspaceId: 'workspace_1' }, body: { from: 'draft' },
   })
-  assert.equal(earlyRetire.statusCode, 409)
-  assert.equal(earlyRetire.body.error.code, 'READ_SOURCE_CONFIG_STATUS_CONFLICT')
+  assertOkResponse(discarded, 200)
+  assert.equal(discarded.body.data.status, 'retired')
   const approved = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/approve', {
     user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' },
   })
   assertOkResponse(approved, 200)
   assert.equal(approved.body.data.status, 'approved')
+  // whoever still sees the draft cannot retire what has been approved since
+  const staleDiscard = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/retire', {
+    user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' }, body: { from: 'draft' },
+  })
+  assert.equal(staleDiscard.statusCode, 409)
+  assert.equal(staleDiscard.body.error.code, 'READ_SOURCE_CONFIG_STATUS_CONFLICT')
   const reApprove = await invoke(routes, 'POST', '/api/integration/read-source-configs/:id/approve', {
     user: WRITE_USER, params: { id: configId }, query: { workspaceId: 'workspace_1' },
   })
@@ -8905,26 +8954,26 @@ async function testBridgeAgentChecklistRoutes() {
   console.log('  testBridgeAgentChecklistRoutes OK')
 }
 
+function normalizedSourceConfig(systemId, requiredKind, fieldMap) {
+  const validation = validateReadSourceConfig({
+    version: 1,
+    systemId,
+    requiredKind,
+    object: 'stock-preparation-source',
+    mode: 'list_page',
+    readPath: '/readonly/stock-preparation',
+    readMethod: 'POST',
+    operations: ['read'],
+    containerPaths: ['Rows'],
+    fieldMap,
+  })
+  assert.equal(validation.valid, true, JSON.stringify(validation.errors))
+  return validation.normalized
+}
+
 // #3889: route-level proof that only an approved config reference reaches the feeder, the response
 // stays values-free, no internal/external write surface runs, and raw payload controls are rejected.
 async function testStockPreparationReadonlySourceRunRoutes() {
-  function normalizedSourceConfig(systemId, requiredKind, fieldMap) {
-    const validation = validateReadSourceConfig({
-      version: 1,
-      systemId,
-      requiredKind,
-      object: 'stock-preparation-source',
-      mode: 'list_page',
-      readPath: '/readonly/stock-preparation',
-      readMethod: 'POST',
-      operations: ['read'],
-      containerPaths: ['Rows'],
-      fieldMap,
-    })
-    assert.equal(validation.valid, true, JSON.stringify(validation.errors))
-    return validation.normalized
-  }
-
   const PLM_CONFIG_ID = 'private_plm_config_3889'
   const ERP_CONFIG_ID = 'private_erp_config_3889'
   const PLM_SYSTEM_ID = 'private_plm_system_3889'
@@ -9253,6 +9302,78 @@ async function testStockPreparationSourceRunRejectsSystemKindMismatch() {
   assert.equal(res.body.error.code, 'STOCK_PREPARATION_SOURCE_KIND_MISMATCH')
   assert.equal(adapterCalls, 0, 'a kind mismatch fails before any adapter is built')
   console.log('  testStockPreparationSourceRunRejectsSystemKindMismatch OK')
+}
+
+// A source somebody switched off feeds neither run; `error` only records a failed connection test, so
+// the run goes on to the source, which answers for itself.
+async function testStockPreparationSourceRunHonoursSystemStatus() {
+  let status
+  let adapterCalls = 0
+  const { services } = createMockServices({
+    readSourceConfigStore: {
+      async getForRuntime(input) {
+        const erp = input.id === 'private_status_erp_config'
+        return {
+          id: input.id,
+          status: 'approved',
+          systemId: 'private_status_system',
+          config: normalizedSourceConfig('private_status_system', erp ? 'erp:k3-wise-webapi' : 'plm:yuantus-wrapper', erp
+            ? [
+                { source: 'FItemID', target: 'erpMaterialInternalId' },
+                { source: 'FNumber', target: 'erpMaterialCode' },
+                { source: 'FName', target: 'erpMaterialName' },
+              ]
+            : [
+                { source: 'path', target: 'bomLinePath' },
+                { source: 'childCode', target: 'childDrawingNo' },
+                { source: 'quantity', target: 'designQty' },
+              ]),
+        }
+      },
+    },
+    externalSystemRegistry: {
+      async getExternalSystemForAdapter(input) {
+        return { id: input.id, tenantId: input.tenantId, kind: currentKind, status, credentials: {}, config: {} }
+      },
+    },
+    adapterRegistry: {
+      createAdapter() {
+        adapterCalls += 1
+        throw new Error('stop at the adapter')
+      },
+    },
+  })
+  let currentKind
+  const { routes } = mountRoutes(services)
+  for (const [kind, route, body] of [
+    ['plm:yuantus-wrapper', '/api/integration/stock-preparation/mvp/source-runs/plm-bom', {
+      projectId: 'business_project_1',
+      sourceProjectNo: 'SOURCE-PROJECT-1',
+      readSourceConfigId: 'private_status_plm_config',
+      syncRunId: 'plm_source_run_status',
+      snapshotBatchId: 'plm_snapshot_status',
+      snapshotVersion: 1,
+    }],
+    ['erp:k3-wise-webapi', '/api/integration/stock-preparation/mvp/source-runs/erp-materials', {
+      readSourceConfigId: 'private_status_erp_config',
+      syncRunId: 'erp_source_run_status',
+    }],
+  ]) {
+    currentKind = kind
+    adapterCalls = 0
+    status = 'inactive'
+    const refused = await invoke(routes, 'POST', route, { user: ADMIN_USER, body })
+    assert.equal(refused.statusCode, 409, `${kind}: an inactive source is refused`)
+    assert.equal(refused.body.error.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+    assert.equal(adapterCalls, 0, `${kind}: no adapter is built for an inactive source`)
+    for (const readable of ['error', 'active']) {
+      adapterCalls = 0
+      status = readable
+      await invoke(routes, 'POST', route, { user: ADMIN_USER, body })
+      assert.equal(adapterCalls, 1, `${kind}: ${readable} goes on to the source`)
+    }
+  }
+  console.log('  testStockPreparationSourceRunHonoursSystemStatus OK')
 }
 
 // #3889: the approved-only gate lives in the config store, and the route must surrender to it. The happy
@@ -10203,6 +10324,29 @@ async function testStockPreparationSqlServerSealedSnapshotInternalRoute() {
     assert.equal(calls.length, before, 'invalid input never reaches runtime')
   }
 
+  // A deletion in progress excludes the run before it reads its source, and a run in progress
+  // holds the tenant activity lock (the project is unknown until decode) until it has persisted.
+  const lockEvents = []
+  let available = false
+  const writerActivity = { withConnection: work => work({ async query(sql, [, key]) {
+    const releasing = sql.includes('pg_advisory_unlock_shared')
+    lockEvents.push([releasing ? 'unlock' : 'lock', JSON.parse(key)])
+    return [releasing ? { released: true } : { locked: available }]
+  } }) }
+  const coordinated = createMockServices({
+    stockPreparationSqlServerRuntime: { async run() { lockEvents.push(['run']); return { status: 'COMPLETED' } } },
+  })
+  const fenced = mountRoutes(coordinated.services, { writerActivity })
+  const attempt = () => invoke(fenced.routes, 'POST', routePath, { body: { operationId: 'operation-4' }, user: admin, authenticatedTenantId: 'tenant-1' })
+  const busy = await attempt()
+  assert.equal(busy.statusCode, 409)
+  assert.equal(busy.body.error.code, 'STOCK_PREPARATION_PROJECT_DELETE_BUSY')
+  assert.deepEqual(lockEvents, [['lock', ['tenant-1', null]]])
+  available = true
+  lockEvents.length = 0
+  assertOkResponse(await attempt(), 200)
+  assert.deepEqual(lockEvents, [['lock', ['tenant-1', null]], ['run'], ['unlock', ['tenant-1', null]]])
+
   const nonAdmin = await invoke(routes, 'POST', routePath, {
     body: { operationId: 'operation-3' },
     user: {
@@ -10310,6 +10454,7 @@ async function main() {
   await testBridgeAgentChecklistRoutes()
   await testStockPreparationReadonlySourceRunRoutes()
   await testStockPreparationSourceRunRejectsUnapprovedConfig()
+  await testStockPreparationSourceRunHonoursSystemStatus()
   await testStockPreparationSourceRunRejectsSystemKindMismatch()
   await testStockPreparationErpSourceRunAutoPersistOn()
   await testStockPreparationErpSourceRunAutoPersistSteering()
@@ -10330,6 +10475,7 @@ async function main() {
   await testSqlBindingUpsertRequiresVerifiedTenantClaimWhenFlagOn()
   await testSqlBindingUpsertDerivesTenantFromPrincipalOnly()
   await testExternalSystemTestRequiresSavedSystem()
+  await testExternalSystemTestOfASqlConnectionIsForItsOwner()
   await testExternalSystemTestRedactsAdapterResultSecrets()
   await testDiscoveryRoutes()
   await testDiscoveryObjectsRouteDoesNotDefaultTruncateAdapterObjects()

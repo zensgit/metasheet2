@@ -101,7 +101,7 @@ const CONFIG_REDACTED_CODE = 'EXTERNAL_SYSTEM_CONFIG_REDACTED'
 const STOCK_PREP_SOURCE_BINDING_TABLE = 'integration_stock_prep_source_binding'
 const READ_SOURCE_CONFIG_TABLE = 'integration_read_source_configs'
 const SEALED_EXPORT_STOCK_PREP_BINDING_TABLE = 'integration_sealed_export_stock_prep_bindings'
-// 062's lifecycle is draft -> approved -> retired (`lib/read-source-config-store.cjs:24-29`).
+// 062's lifecycle is draft -> approved -> retired, or draft -> retired (`lib/read-source-config-store.cjs:24-29`).
 // `retired` is the terminal, deliberately non-consumable state: a retired version can never go back
 // to approved, so it is history, not a live pointer, and must NOT keep a system undeletable forever.
 //
@@ -1041,6 +1041,12 @@ function createExternalSystemRegistry({
         }
       }
       if (input.expectedStatus !== undefined) guard.status = input.expectedStatus
+      // `error` is a test's outcome, never a decision, and it is readable. An edit form opened before the
+      // system was disabled still submits it; that must not undo the disabling, now or while this runs.
+      if (normalized.status === 'error' && input.status !== undefined) {
+        if (existing.status === 'inactive' || guard.status === 'inactive') delete updateRow.status
+        else if (guard.status === undefined) guard.status = existing.status
+      }
       if (input.projectId === undefined) delete updateRow.project_id
       if (input.status === undefined) delete updateRow.status
       if (input.capabilities === undefined) delete updateRow.capabilities

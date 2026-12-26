@@ -384,6 +384,8 @@ async function install(pool: Pool, db: Kysely<unknown>, schema: string): Promise
       deleted_at timestamptz,
       purged_at timestamptz
     );
+    CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text);
+    CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text);
     CREATE TABLE user_orgs (
       user_id text NOT NULL,
       org_id text NOT NULL,

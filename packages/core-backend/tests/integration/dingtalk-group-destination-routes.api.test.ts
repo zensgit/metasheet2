@@ -1,4 +1,5 @@
 import express from 'express'
+import { membershipAtHomeSql } from '../../src/org/org-membership-at-home'
 import request from 'supertest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -35,6 +36,18 @@ function makeDelivery(overrides: Record<string, unknown> = {}) {
     ...overrides,
   }
 }
+
+/** What the route tells of `makeDelivery()`: never the text that was sent or the answer to it. */
+const DELIVERY_ITEM = {
+  id: 'dgd_route_1',
+  destinationId: DESTINATION_ID,
+  sourceType: 'manual_test',
+  success: true,
+  httpStatus: 200,
+  createdAt: '2026-04-22T00:01:00.000Z',
+  deliveredAt: '2026-04-22T00:01:01.000Z',
+}
+const DELIVERY_ITEM_FOR_MANAGER = { ...DELIVERY_ITEM, subject: 'MetaSheet DingTalk group test' }
 
 function isMembershipQuery(sql: unknown): boolean {
   return String(sql).includes('user_orgs')
@@ -286,6 +299,7 @@ describe('DingTalk group destination routes', () => {
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
       ['user_1', 'org_1'],
     )
@@ -367,8 +381,16 @@ describe('DingTalk group destination routes', () => {
     expect(service.listDeliveries).toHaveBeenCalledWith(DESTINATION_ID, 200)
     expect(response.body).toEqual({
       ok: true,
-      data: { deliveries: [makeDelivery()] },
+      data: { deliveries: [DELIVERY_ITEM_FOR_MANAGER] },
     })
+  })
+
+  it.each([['1.9', 1], ['0.5', 50], ['-3', 1], ['many', 50]])('asks for a whole number of deliveries when the limit is %s', async (limit, asked) => {
+    const { app, service } = await createApp()
+
+    await request(app).get(`/api/multitable/dingtalk-groups/${DESTINATION_ID}/deliveries`).query({ sheetId: SHEET_ID, limit }).expect(200)
+
+    expect(service.listDeliveries).toHaveBeenCalledWith(DESTINATION_ID, asked)
   })
 
   it('test-sends an authorized sheet-scoped destination', async () => {
@@ -410,6 +432,7 @@ describe('DingTalk group destination routes', () => {
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
       ['user_1', 'org_1'],
     )
@@ -491,14 +514,22 @@ describe('DingTalk group destination routes', () => {
       expect(service.listDeliveries).toHaveBeenCalledWith(DESTINATION_ID, 50)
     })
 
-    it('a member who is no administrator reads the list and the delivery records', async () => {
+    it('a member who is no administrator reads the list and how the sends went, but nothing that was sent', async () => {
       const { app } = await createApp({ memberOrgs: ['org_1'], serviceOverrides: orgServiceOverrides('org_1') })
 
       const list = await request(app).get('/api/multitable/dingtalk-groups').query({ orgId: 'org_1' }).expect(200)
       const deliveries = await request(app).get(`${DESTINATION_PATH}/deliveries`).query({ orgId: 'org_1' }).expect(200)
 
       expect(list.body.data.destinations).toHaveLength(1)
-      expect(deliveries.body.data.deliveries).toEqual([makeDelivery()])
+      expect(deliveries.body.data.deliveries).toEqual([DELIVERY_ITEM])
+    })
+
+    it('an administrator of the organization also reads the subject', async () => {
+      const { app } = await createApp({ authUser: ADMIN, memberOrgs: ['org_1'], serviceOverrides: orgServiceOverrides('org_1') })
+
+      const deliveries = await request(app).get(`${DESTINATION_PATH}/deliveries`).query({ orgId: 'org_1' }).expect(200)
+
+      expect(deliveries.body.data.deliveries).toEqual([DELIVERY_ITEM_FOR_MANAGER])
     })
 
     it.each(ORG_WRITES)('$name: a member who is no administrator is refused by role, before any membership query', async ({ method, send }) => {

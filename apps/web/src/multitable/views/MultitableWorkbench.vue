@@ -317,6 +317,7 @@
       :filter-groups="grid.filterGroups.value"
       :filter-conjunction="grid.filterConjunction.value"
       :sort-filter-dirty="grid.sortFilterDirty.value"
+      @filter-invalid="grid.setFilterInvalid"
       :can-create-record="canCreateRecordByHand" :can-export="caps.canExport.value" :can-undo="grid.canUndo.value" :can-redo="grid.canRedo.value"
       :export-closed-reason="gridExportClosedReason" :export-pending="capabilitiesStale"
       @toggle-field="grid.toggleFieldVisibility" @add-sort="grid.addSortRule" @remove-sort="grid.removeSortRule"
@@ -325,7 +326,7 @@
       @add-filter-group="grid.addFilterGroup" @update-filter-group="grid.updateFilterGroup" @remove-filter-group="grid.removeFilterGroup"
       :group-field-ids="grid.groupFieldIds.value"
       :search-text="searchText" :total-rows="grid.page.value.total" :row-density="rowDensity"
-      :can-reset-to-shared="canResetToShared"
+      :can-reset-to-shared="canResetToShared" :view-settings-locked-hint="toolbarViewSettingsLockedHint"
       :manual-row-create="manualRowsCreateAvailable" @add-manual-row="openManualRowDialog"
       :create-in-footer="activeViewType === 'grid' && !showDashboardView && !(viewLoadError && grid.rows.value.length === 0)"
       @apply-sort-filter="grid.applySortFilter" @add-record="onAddRecord" @undo="grid.undo" @redo="grid.redo"
@@ -338,7 +339,7 @@
           v-if="showYidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-          :sheet-id="workbench.activeSheetId.value" :fields="visiblePageFields" :views="visibleWorkbenchViews"
+          :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
           :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
         />
@@ -347,11 +348,12 @@
           class="meta-toolbar__view-action mt-workbench__batch-push"
         >
           <MetaBatchPush
+            :project-no-field-id="bomRelationsBlock?.projectNoFieldId"
             :link-revision="workflowLinkRevision"
             :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :sheet-fields="workbench.fields.value" :selected-ids="handoffSelection" :client="workbench.client"
           >
-            <MetaLinkedWorkflowStart :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" />
+            <MetaLinkedWorkflowStart :project-no-field-id="bomRelationsBlock?.projectNoFieldId" :sheet-id="workbench.activeSheetId.value" :selected-ids="handoffSelection" :client="workbench.client" :fields="twoLayerVisibleFields" :rows="grid.rows.value" />
           </MetaBatchPush>
         </div>
       </template>
@@ -388,6 +390,12 @@
         <MetaSheetViewRail v-show="!railCollapsed" :sheets="workbench.sheets.value" :views="visibleWorkbenchViews" :active-sheet-id="workbench.activeSheetId.value" :active-view-id="workbench.activeViewId.value" :can-create-sheet="canCreateBasesAndSheets" :can-manage-fields="caps.canManageFields.value" :can-delete-sheet="canDeleteSheet" :can-copy-sheet="canCopySheet" :personal-views-enabled="personalViewsEnabled" :is-personal-mode="personalView.isPersonalMode" @select-sheet="onSelectSheet" @select-view="onSelectView" @create-sheet="onCreateSheet" @toggle-personal="onTogglePersonalView" @rename-sheet="onRenameSheet" @delete-sheet="onDeleteSheet" @copy-sheet="onOpenCopySheet" />
       </aside>
       <div class="mt-workbench__main">
+        <MetaBatchRowsBanner
+          v-if="batchRows !== undefined && !showDashboardView && !assistantFollowUpActive"
+          :is-zh="isZh" :refused="batchRowsRefused" :total="grid.batchRowsTotal?.value ?? null"
+          :shown="grid.loading.value || viewLoadError ? null : grid.page.value.total"
+          @show-all="onShowWholeTable"
+        />
         <!-- 备料 「查看子件」 / 「查看所有使用位置」: the viewer filter the drawer set (utils/bom-relations.ts). Per-viewer and
              never stored; 清除 drops it and reloads the page the grid was on, with the view exactly as stored. -->
         <div
@@ -412,7 +420,7 @@
             :client="workbench.client" :sheet-id="workbench.activeSheetId.value" :sheet-name="activeSheetName"
             :fields="twoLayerVisibleFields.filter(field => !effectiveFieldPermissions[field.id]?.readOnly)"
             @close="showWorkflowLinks = false"
-            @saved="showWorkflowLinks = false; workflowLinkRevision++; showSuccess(isZh ? '已保存关联流程。' : 'Workflow links saved.')"
+            @saved="onWorkflowLinksSaved"
           />
           <StockPrepRowHandoffs
             v-if="canShowRowHandoffs"
@@ -424,7 +432,7 @@
           />
         </template>
         <div
-          v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
+          v-if="viewLoadError && !batchRowsRefused && !showDashboardView && activeViewType !== 'form'"
           class="mt-workbench__conflict"
           role="alert"
           data-testid="workbench-view-load-error"
@@ -496,6 +504,7 @@
           @select-record="onSelectRecord" @patch-cell="onPatchCell" @create-record="onKanbanCreateRecord"
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
+          :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           @update-view-config="onPersistActiveViewConfig"
         />
         <MetaGalleryView
@@ -510,6 +519,7 @@
           @select-record="onSelectRecord" @go-to-page="grid.goToPage" @create-record="onKanbanCreateRecord"
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
+          :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           @update-view-config="onPersistActiveViewConfig"
         />
         <MetaCalendarView
@@ -527,6 +537,7 @@
           @patch-cell="onPatchCell"
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
+          :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           @update-view-config="onPersistActiveViewConfig"
           @visible-range-change="onCalendarVisibleRangeChange"
         />
@@ -543,6 +554,7 @@
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
           @patch-dates="onTimelinePatchDates"
+          :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           @update-view-config="onPersistActiveViewConfig"
         />
         <MetaGanttView
@@ -556,6 +568,7 @@
           :can-create="canCreateRecordByHand" :can-edit="effectiveRowActions.canEdit"
           @select-record="onSelectRecord" @create-record="onKanbanCreateRecord"
           @patch-dates="onTimelinePatchDates"
+          :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           @update-view-config="onPersistActiveViewConfig"
         />
         <MetaHierarchyView
@@ -571,6 +584,7 @@
           @select-record="onSelectRecord" @create-record="onKanbanCreateRecord"
           @open-comments="onOpenRecordComments"
           @reparent-record="onHierarchyReparentRecord"
+          :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           @update-view-config="onPersistActiveViewConfig"
         />
         <!--
@@ -585,6 +599,7 @@
           ref="gridTableRef"
           :capture-realtime-owner="captureRealtimeOwner"
           :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="appliedSortRules"
+          :sort-locked="toolbarViewSettingsLockedHint !== null" :view-settings-locked-hint="sharedViewSettingsLockedHint"
           :loading="grid.loading.value" :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
           :can-delete="gridAllowsAnyDelete" :can-bulk-edit="effectiveRowActions.canEdit" :can-bulk-restore="effectiveRowActions.canEdit" :can-create="canCreateRecordByHand" :frozen-left-column-ids="activeFrozenLeftColumnIds" :frozen-top-row-count="activeFrozenTopRowCount" :aggregation-config="activeAggregationConfig" :aggregates="aggregateValues" :aggregate-too-large="aggregateTooLarge" :aggregate-groups="aggregateGroups" :field-read-only-ids="readOnlyFieldIds" :column-widths="activeColumnWidths" :collapsed-group-keys="activeCollapsedGroupKeys"
@@ -603,7 +618,7 @@
           :manual-rows-only="manualRowsOnly"
           :manual-row-filter-error="manualRowsOnly && Boolean(grid.error.value)"
           :commit-range="grid.patchRange"
-          :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, manualRowsOnly])"
+          :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, rowScopeKey])"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit || rowCopyRoute !== null"
           :group-fields="grid.groupFields.value"
@@ -787,7 +802,7 @@
       :prefill-values="manualRowDialog.preview?.values"
       :can-restore-prefill-focus="manualRowDialog.canRestorePrefillFocus"
       :parent-field-ids="manualRowParentFieldIds"
-      :destination="manualRowDialog.parent?.destination"
+      :destination="manualRowDialog.parent?.shown"
       :allow-unnumbered-parents="manualRowsBlock?.allowUnnumberedParents"
       :number-parent="manualRowsEditGate ? numberManualParent : undefined"
       :own-code-field-id="manualRowCodeFieldId"
@@ -926,6 +941,7 @@
       v-if="showViewManager || workbench.activeSheetId.value"
       :visible="showViewManager" :views="workbench.views.value" :fields="propertyVisibleWorkbenchFields" :sheet-id="workbench.activeSheetId.value"
       :active-view-id="workbench.activeViewId.value" :field-permissions="effectiveFieldPermissions"
+      :view-permissions="effectiveViewPermissions"
       @update:dirty="viewManagerDirty = $event"
       @close="showViewManager = false" @create-view="onCreateView" @update-view="onUpdateView" @delete-view="onDeleteView"
     />
@@ -955,6 +971,7 @@
       :client="workbench.client"
       :views="workbench.views.value"
       :can-open-ding-talk-group-settings="true"
+      @records-changed="grid.reloadCurrentPage()"
       @close="showAutomationManager = false"
       @open-dingtalk-groups="openApiTokenManager('dingtalk-groups')"
     />
@@ -964,6 +981,7 @@
       :sheet-id="workbench.activeSheetId.value"
       :view-id="workbench.activeViewId.value"
       :client="workbench.client"
+      :locked-hint="sharedViewSettingsLockedHint"
       @close="showFormShareManager = false"
       @updated="showFormShareManager = false"
     />
@@ -1007,6 +1025,7 @@
       :is-zh="isZh"
       :preview-revert="configRestorePreview"
       :execute-revert="configRestoreExecute"
+      :view-permissions="effectiveViewPermissions"
       @close="closeConfigHistory"
       @filter-change="onConfigHistoryFilter"
       @reverted="onConfigReverted"
@@ -1141,6 +1160,7 @@ import {
   isBlankManualRowValue,
   isManualRowSelfParent,
   isManualSupplementMarked,
+  manualChildParentName,
   manualRowCodeChangeNeedsDependentsCheck,
   manualRowDestination,
   manualRowParentCellText,
@@ -1166,6 +1186,7 @@ import {
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
 import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
+import { useBatchRowsScope } from '../composables/useBatchRowsScope'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
@@ -1185,6 +1206,7 @@ import { useMultitableCommentRealtime } from '../composables/useMultitableCommen
 import { useMultitableSheetPresence } from '../composables/useMultitableSheetPresence'
 import { useMultitableSheetRealtime } from '../composables/useMultitableSheetRealtime'
 import { subscribeToMultitableCommentSheetRealtime } from '../realtime/comments-realtime'
+import MetaBatchRowsBanner from '../components/MetaBatchRowsBanner.vue'
 import MetaSheetViewRail from '../components/MetaSheetViewRail.vue'
 import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
@@ -1354,9 +1376,10 @@ const ICON = {
   archiveRecovery: IconArchiveRecovery,
 } as const
 
-const props = defineProps<{ sheetId?: string; viewId?: string; baseId?: string; recordId?: string; commentId?: string; fieldId?: string; openComments?: boolean; mode?: string; role?: MultitableRole }>()
+const props = defineProps<{ sheetId?: string; viewId?: string; baseId?: string; batchRows?: string; recordId?: string; commentId?: string; fieldId?: string; openComments?: boolean; mode?: string; role?: MultitableRole }>()
 const emit = defineEmits<{
   (e: 'ready', payload: { baseId: string; sheetId: string; viewId: string }): void
+  (e: 'batch-rows-end'): void
   (e: 'external-context-result', payload: {
     status: 'applied' | 'failed' | 'superseded'
     context: { baseId: string; sheetId: string; viewId: string }
@@ -1481,16 +1504,29 @@ async function holdingHistory<T>(write: () => Promise<T>): Promise<T> {
 }
 // Editors can hold a draft even when the new page has the same record IDs.
 const rowsOwnerGeneration = ref(0)
+// 「打开来源表」 of a pushed batch (?batchRows=): declared before the grid so that its very first read is already narrowed.
+const { batchRows, endBatchRows } = useBatchRowsScope({
+  sheetId: workbench.activeSheetId,
+  viewId: workbench.activeViewId,
+  route: () => props,
+  opening: () => !workbenchReady.value,
+  onEnd: () => emit('batch-rows-end'),
+})
 const grid = useMultitableGrid({
   sheetId: workbench.activeSheetId,
   viewId: workbench.activeViewId,
+  batchRows,
   sessionEpoch: demandDateSessionEpoch,
   isPersonalMode: personalView.isPersonalMode,
+  isSharedViewConfigLocked: (viewId) => isSharedViewSettingsLocked(viewId),
   resolvePageSize: (sheetId) => readGridPageSize(gridPageSizeUserId.value, sheetId),
   // #6075 round 3 (S2): a rejected sort/filter write (403 for a viewer without canManageViews, 400 hidden-filter
   // mismatch, network) — the reload after it shows the view's stored rules again, so the edit would otherwise just
   // vanish. Shown with the toast the other grid write failures use; values-free copy (no rules, no server prose).
-  onSortFilterWriteFailed: () => showError(wb('toast.sortFilterSaveFailed', isZh.value)),
+  onSortFilterWriteFailed: (_viewId, facet) => showError(wb(facet ? 'toast.viewSettingSaveFailed' : 'toast.sortFilterSaveFailed', isZh.value)),
+  // A member with view management saves hidden columns / grouping to the view, so a refused or failed write is put
+  // back and reported. A viewer without it keeps the edit as a temporary local one, silently, as before.
+  canSaveViewState: () => caps.canManageViews.value,
   // An undo or redo that was not applied (someone else saved the cell since, the server refused it, the session
   // changed): undo and redo return nothing, so this toast is the only way the user learns of it.
   onHistoryReplayFailed: (message) => showError(message),
@@ -1873,6 +1909,15 @@ const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
 const showWorkflowLinks = ref(false)
 const workflowLinkRevision = ref(0)
+function onWorkflowLinksSaved(count: number) {
+  showWorkflowLinks.value = false
+  workflowLinkRevision.value++
+  showSuccess(count
+    ? isZh.value
+      ? `已关联 ${count} 个流程，${canSubmitApproval.value ? '请点击工具栏的「发起流程」发起。' : '有送审权限的人员可在工具栏发起。'}`
+      : `${count} workflow(s) linked. ${canSubmitApproval.value ? 'Use Start workflow in the toolbar.' : 'People with submit permission can start them from the toolbar.'}`
+    : isZh.value ? '已取消本表的全部关联流程。' : 'All workflow links were removed from this sheet.')
+}
 // UI-P2-2b (design docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md §3.1,
 // owner decision A pending -> recommended default applied): session-local only, default expanded,
 // NOT persisted (no localStorage/server write) — component remount resets to expanded.
@@ -2536,8 +2581,8 @@ function consumeYidaSettingsEntry(opened: boolean) {
   const { path, query, hash } = router.currentRoute.value
   void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
   if (!opened) showError(isZh.value
-    ? '暂时无法打开宜搭推送与配置，请在项目的「接入工具」核对首次接入和权限。'
-    : 'Yida settings unavailable. Check first-time setup and permissions in the project setup tools.')
+    ? '暂时无法打开宜搭推送与配置，请到备料工作台「数据来源与体检」里的「宜搭首次接入」核对首次接入和权限。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in “First-time Yida setup”, under “Sources & Health Check” in the stock preparation workbench.')
 }
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
@@ -2583,6 +2628,8 @@ function resetRecordCopies() {
   if (manualParentDialog.value.visible) {
     manualParentDialog.value = { visible: false, submitting: false, error: null, recordId: null, current: { code: null, name: null }, ownCode: null }
   }
+  // 「在此组件下新增子件」 shows a row's 图号 and 名称, read for the user before.
+  if (manualRowDialog.value.parent) resetManualRowDialog()
 }
 const manualRowsFilterAvailable = computed(() => (
   activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true
@@ -2596,6 +2643,13 @@ function onToggleManualRowsFilter() {
   onGridSelectionChange([])
   void grid.setManualRowsOnly(!manualRowsOnly.value)
 }
+const batchRowsRefused = computed(() => batchRows.value !== undefined && viewLoadError.value?.batchRows === true)
+// Which rows of the view are read. Totals and cell ranges of one scope never carry over to another.
+const rowScopeKey = computed(() => JSON.stringify([manualRowsOnly.value, batchRows.value ?? null]))
+function onShowWholeTable() {
+  onGridSelectionChange([])
+  endBatchRows()
+}
 const canCreateBasesAndSheets = computed(() => {
   const access = auth.getAccessSnapshot()
   return access.isAdmin || hasGrantedPermission(access.permissions, 'multitable:write')
@@ -2603,7 +2657,11 @@ const canCreateBasesAndSheets = computed(() => {
 const activeCapabilityOrigin = computed(() => grid.capabilityOrigin.value ?? workbench.capabilityOrigin.value ?? null)
 const effectiveViewPermissions = computed<Record<string, MetaViewPermission>>(() => {
   const merged: Record<string, MetaViewPermission> = { ...workbench.viewPermissions.value }
-  if (workbench.activeViewId.value && grid.viewPermission.value) {
+  // The grid's annotation is the view it last LOADED: until the active view's own data arrives it still describes the
+  // previous view, and the sheet context's annotation is the one to go by. (The grid names that view whenever it has
+  // an annotation; a grid that names none is taken as before.)
+  const annotatedViewId = grid.viewPermissionViewId?.value ?? workbench.activeViewId.value
+  if (workbench.activeViewId.value && grid.viewPermission.value && annotatedViewId === workbench.activeViewId.value) {
     merged[workbench.activeViewId.value] = grid.viewPermission.value
   }
   Object.assign(merged, standaloneFormViewPermissions.value)
@@ -2625,6 +2683,29 @@ const mentionDisplayFieldId = computed(() =>
   ?? null,
 )
 const canConfigureCurrentView = computed(() => currentViewPermission.value?.canConfigure ?? true)
+// Owner decision 2026-12-24: the server now refuses a write to a view's SHARED settings from a member whose grant on
+// that view is read only, so the client stops offering those edits as if they were saved. "Locked" is exactly that
+// member: view management on the sheet (`canManageViews`) but `canConfigure === false` on the view. A viewer without
+// `canManageViews` was refused before this change too and keeps the behaviour they had (the "not saved" toast).
+// GET /view takes no ad-hoc sort and only a three-condition equality viewer filter, so there is no temporary
+// filter/sort to offer instead: the controls stay visible, read-only, under one hint.
+function isSharedViewSettingsLocked(viewId: string | null | undefined): boolean {
+  return Boolean(viewId) && caps.canManageViews.value && effectiveViewPermissions.value[viewId as string]?.canConfigure === false
+}
+// Frozen columns / rows and the footer aggregation live only in the shared config, in personal mode too.
+const sharedViewSettingsLockedHint = computed(() => (
+  isSharedViewSettingsLocked(workbench.activeViewId.value) ? metaCoreLabel('view.settingsLocked', isZh.value) : null
+))
+// Filter / sort / group / hidden columns go to the member's own overlay in personal mode, so they are not locked there;
+// where personal views are on, the hint points to 「个人视图」.
+const toolbarViewSettingsLockedHint = computed(() => {
+  if (!sharedViewSettingsLockedHint.value || canResetToShared.value) return null
+  // 「个人视图」 is only named where the rail really offers its toggle for this view (it leaves out a view without access),
+  // and on a grid: the hint promises grouping, which the other view types do not take from the toolbar.
+  const personalToggleOffered = personalViewsEnabled.value && activeViewType.value === 'grid'
+    && visibleWorkbenchViews.value.some((view) => view.id === workbench.activeViewId.value)
+  return metaCoreLabel(personalToggleOffered ? 'view.settingsLockedPersonal' : 'view.settingsLocked', isZh.value)
+})
 const assistantCanReadSheet = computed(() =>
   Boolean(workbench.activeSheetId.value) && !capabilitiesStale.value && workbench.capabilities.value?.canRead === true,
 )
@@ -2849,6 +2930,7 @@ const gridUsesInfiniteScroll = computed(() => grid.groupFields.value.length === 
 const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canLoadMore.value)
 // Rows-per-page select (MetaGridTable footer): store the choice for this user + sheet, then reload page 1 at it.
 function onSetGridPageSize(size: number) {
+  if (grid.filterInvalid?.value && !toolbarViewSettingsLockedHint.value) return
   const next = clampGridPageSize(size)
   writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)
@@ -3804,6 +3886,7 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
+  if (grid.filterInvalid?.value || toolbarViewSettingsLockedHint.value) return
   // The next step from the arrow the header shows.
   const ex = appliedSortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
@@ -4252,12 +4335,15 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
 /** Also after leaving and coming back: the page shown may have been read before the rows were added. */
 async function refreshAfterPaste(isCurrent: () => boolean) {
   // A page the user has just asked for arrives first; reading the old one now would replace it.
-  if (grid.loading.value) {
-    await new Promise<void>((resolve) => {
-      const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
-    })
-  }
+  await gridLoadSettled()
   if (isCurrent()) await grid.loadViewData(grid.page.value.offset)
+}
+
+async function gridLoadSettled() {
+  if (!grid.loading.value) return
+  await new Promise<void>((resolve) => {
+    const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
+  })
 }
 
 async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {
@@ -4326,7 +4412,8 @@ const manualRowDialog = ref<{
   submitting: boolean
   error: string | null
   fieldErrors: Record<string, string>
-  parent?: { sheetId: string; recordId: string; destination: ManualRowDestination }
+  /** `destination` is the component's own pair, read again before the save; `shown` is what the dialog names and sends. */
+  parent?: { sheetId: string; recordId: string; destination: ManualRowDestination; shown: ManualRowDestination }
   preview?: ManualRowPreview
   canRestorePrefillFocus?: () => boolean
 }>({
@@ -4559,7 +4646,25 @@ function onAddManualChild(recordId: string): void {
   const decision = manualRowMenuApplicability(recordId).child
   if (!decision.applicable) return showError(manualRowLabel('parent.selectComponent', isZh.value))
   openManualRowDialog()
-  manualRowDialog.value.parent = { sheetId: decision.sheetId, recordId, destination: decision.destination }
+  const { sheetId, destination } = decision
+  manualRowDialog.value.parent = { sheetId, recordId, destination, shown: destination }
+  // A manual component's name is never split, and the server compares it with a linked parent's.
+  if (!isManualRowRecord(recordId)) void showUnsplitParentName(manualRowDialog.value.parent, manualRowDialog.value.identity ?? null)
+}
+
+/**
+ * Never holds the dialog up. A late answer reaches only the `parent` it was asked for, which a closed dialog has dropped,
+ * and only the user it was fetched for.
+ */
+async function showUnsplitParentName(
+  parent: NonNullable<typeof manualRowDialog.value.parent>, identity: ReturnType<typeof grid.captureWriteIdentity> | null,
+): Promise<void> {
+  const { sheetId, recordId, destination } = parent
+  try {
+    const options = await workbench.client.listManualRowParentOptions(sheetId, { component: recordId, limit: 1 })
+    if (manualRowDialog.value.submitting || workbench.activeSheetId.value !== sheetId || !grid.isWriteIdentityCurrent(identity)) return
+    parent.shown = { ...destination, name: manualChildParentName(options, destination) }
+  } catch { /* The component's own name stays. */ }
 }
 
 async function onManualSiblingCopy(recordId: string): Promise<void> {
@@ -5595,7 +5700,13 @@ async function onCreateField(input: { sheetId: string; name: string; type: MetaF
   } catch (e: any) { showError(e.message ?? wb('toast.fieldCreateFailed', isZh.value)) }
 }
 
-async function onUpdateField(fieldId: string, input: { name?: string; order?: number; type?: string; property?: Record<string, unknown> }) {
+async function onUpdateField(fieldId: string, input: { name?: string; takePlaceOf?: string; type?: string; property?: Record<string, unknown> }) {
+  if (input.takePlaceOf) {
+    await moveSharedField(workbench.fields.value, fieldId, input.takePlaceOf)
+    // Also overtakes a refresh of the open dialog that read the order before the move.
+    if (!openFieldMoves) await workbench.loadSheetMeta(workbench.activeSheetId.value)
+    return
+  }
   try {
     await workbench.client.updateField(fieldId, input)
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -5666,8 +5777,27 @@ async function onPersistActiveViewConfig(input: {
 }) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
-  await updateViewInternal(viewId, input, false)
+  const edits = viewConfigEdits.get(viewId) ?? { newest: 0, open: 0, refused: false, accepted: 0, read: 0 }
+  viewConfigEdits.set(viewId, edits)
+  const edit = ++edits.newest
+  edits.open++
+  edits.refused = false
+  const saved = await updateViewInternal(viewId, input, false)
+  edits.open--
+  if (saved) edits.accepted = Math.max(edits.accepted, edit)
+  else if (edit === edits.newest) edits.refused = true
+  if (saved === 'read') edits.read = Math.max(edits.read, edit)
+  if (!edits.refused || edits.open > 0 || edits.accepted > edits.read || viewId !== workbench.activeViewId.value) return
+  edits.refused = false
+  viewConfigRefusals.value += 1
 }
+// Counts the active view's settings writes that were refused or failed: the view components (gallery, kanban, …) show
+// the stored settings again instead of the value that was not saved (useViewConfigDraftGuard). Only a view's NEWEST
+// write counts, only while that view is shown, and only once its older writes are answered: every edit sends the whole
+// draft, so dropping it earlier would lose an edit still on its way. If the last accepted write could not
+// be read back, the stored settings are not known here and the draft stays, as it always did.
+const viewConfigRefusals = ref(0)
+const viewConfigEdits = new Map<string, { newest: number; open: number; refused: boolean; accepted: number; read: number }>()
 
 // frozen columns (left-prefix) — read via narrow helper; persist merges into view.config
 const activeFrozenLeftColumnIds = computed(() => parseFrozenIds(workbench.activeView.value?.config))
@@ -5692,13 +5822,34 @@ function onSetFrozenRows(frozenTopRowCount: number) {
 // sees this write) but NOT loadViewData (no flicker / no wasted page query). Best-effort + silent:
 // a non-canManageViews viewer's PATCH is rejected server-side; the optimistic local ref already gave
 // instant feedback, and a toast on every failed resize-drag would be noise (owner-deferred decision).
+// A member who has canManageViews is refused only when this view's grant was lowered while it was open: they are told,
+// the stored values come back, and both reads below fetch the grant again, so the view is locked from then on.
+const displayPrefRollbacks = new Map<string, number>()
 async function persistDisplayPref(config: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
+  // A locked view (see isSharedViewSettingsLocked): width / density / collapse stay local, the PATCH is not sent.
+  if (isSharedViewSettingsLocked(viewId)) return
+  const rollbacks = displayPrefRollbacks.get(viewId) ?? 0
   try {
     await workbench.client.updateView(viewId, { config })
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
-  } catch { /* best-effort: local ref already reflects the change */ }
+  } catch (e: any) {
+    if (e?.code !== 'FORBIDDEN' || !caps.canManageViews.value || viewId !== workbench.activeViewId.value) return
+    // Sent before a refusal that has already put the stored values back: what is on screen now is newer.
+    if ((displayPrefRollbacks.get(viewId) ?? 0) !== rollbacks) return
+    displayPrefRollbacks.set(viewId, rollbacks + 1)
+    // A form or a record opened earlier left its own copy of the grant, which would win over the one read below.
+    for (const held of [standaloneFormViewPermissions, deepLinkedRecordViewPermissions]) {
+      held.value = Object.fromEntries(Object.entries(held.value).filter(([id]) => id !== viewId))
+    }
+    showError(metaCoreLabel('view.settingsLocked', isZh.value))
+    columnWidthOverrides.value = {}
+    seededDisplayPrefs = null
+    seedDisplayPrefs()
+    await workbench.loadSheetMeta(workbench.activeSheetId.value)
+    await grid.loadViewData(grid.page.value.offset)
+  }
 }
 
 // Column widths: persisted set merged with the live in-drag overrides (overrides win so a column
@@ -5757,12 +5908,23 @@ function onToggleGroup(key: string) {
 // `immediate` would read an empty config on first mount and never re-seed. Re-seeding is a no-op
 // after our own round-trip (persisted === local). Density + collapse re-resolve whenever config or
 // the active groupField changes (collapse is scoped to the grouped field).
+// A choice that was not saved (a locked view, a viewer without view management) is local: it stays for the same view
+// while what the view STORES is unchanged. So the grouping is compared by value (every reload hands a fresh array) and
+// each pref is re-seeded only when its stored value moved or the view did.
+let seededDisplayPrefs: { viewId: string; density: RowDensity; collapsed: string } | null = null
+function seedDisplayPrefs() {
+  const viewId = workbench.activeViewId.value
+  const density = parseRowDensity(workbench.activeView.value?.config)
+  const collapsedKeys = resolveActiveCollapsedKeysForFields(workbench.activeView.value?.config, grid.groupFieldIds.value)
+  const collapsed = JSON.stringify([grid.groupFieldIds.value, collapsedKeys])
+  const sameView = seededDisplayPrefs?.viewId === viewId
+  if (!sameView || seededDisplayPrefs?.density !== density) rowDensity.value = density
+  if (!sameView || seededDisplayPrefs?.collapsed !== collapsed) collapsedGroupKeys.value = collapsedKeys
+  seededDisplayPrefs = { viewId, density, collapsed }
+}
 watch(
-  [() => workbench.activeViewId.value, () => workbench.activeView.value?.config, () => grid.groupFieldIds.value],
-  () => {
-    rowDensity.value = parseRowDensity(workbench.activeView.value?.config)
-    collapsedGroupKeys.value = resolveActiveCollapsedKeysForFields(workbench.activeView.value?.config, grid.groupFieldIds.value)
-  },
+  [() => workbench.activeViewId.value, () => workbench.activeView.value?.config, () => JSON.stringify(grid.groupFieldIds.value)],
+  seedDisplayPrefs,
   { immediate: true },
 )
 // Clear in-drag width overrides ONLY on a view switch (so view A's widths can't bleed into view B).
@@ -5825,6 +5987,7 @@ async function loadAggregates() {
       search: searchText.value || undefined,
       viewerFilter: grid.viewerFilterParam?.value,
       manualRowsOnly: manualRowsOnly.value || undefined,
+      batchRows: batchRows.value,
     })
     if (seq !== aggregateReqSeq) return // a newer request superseded this one
     aggregateValues.value = r.aggregates ?? {}
@@ -5838,9 +6001,9 @@ async function loadAggregates() {
   }
 }
 watch(
-  [manualRowsOnly, () => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
-  ([onlyManual], [previousOnlyManual]) => {
-    if (onlyManual !== previousOnlyManual) {
+  [rowScopeKey, () => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
+  ([rowScope], [previousRowScope]) => {
+    if (rowScope !== previousRowScope) {
       aggregateValues.value = {}
       aggregateGroups.value = []
       aggregateTooLarge.value = false
@@ -5881,6 +6044,7 @@ async function loadScaleStats() {
       search: searchText.value || undefined,
       viewerFilter: grid.viewerFilterParam?.value,
       manualRowsOnly: manualRowsOnly.value || undefined,
+      batchRows: batchRows.value,
       statsFields,
     })
     if (seq !== scaleStatsReqSeq) return // a newer request superseded this one
@@ -5905,7 +6069,7 @@ const scaleStatsKey = () => JSON.stringify([
   grid.appliedFilter?.value?.key ?? null,
   searchText.value,
   grid.viewerFilterParam?.value ?? null,
-  manualRowsOnly.value,
+  rowScopeKey.value,
   autoScaleStatsFieldIds.value,
 ])
 let lastScaleStatsKey = ''
@@ -5913,15 +6077,15 @@ watch(
   // Triggers = idle-safe signals only. Filter APPLY is captured by the grid.loading edge (every apply goes
   // through loadViewData); draft filter mutations are deliberately absent so they cannot trigger/dedup-advance.
   [
-    manualRowsOnly,
+    rowScopeKey,
     () => grid.loading.value,
     () => workbench.activeSheetId.value,
     () => workbench.activeViewId.value,
     () => searchText.value,
     () => autoScaleStatsFieldIds.value.join(','),
   ],
-  ([onlyManual], [previousOnlyManual]) => {
-    if (onlyManual !== previousOnlyManual) {
+  ([rowScope], [previousRowScope]) => {
+    if (rowScope !== previousRowScope) {
       scaleStatsReqSeq++
       scaleServerStats.value = {}
       lastScaleStatsKey = ''
@@ -5966,7 +6130,12 @@ async function updateViewInternal(
   },
   notify: boolean,
   options: { discardToolbarEdits?: boolean } = {},
-) {
+): Promise<false | 'read' | 'unread'> {
+  // A locked view (see isSharedViewSettingsLocked): say why instead of sending a PATCH the server refuses.
+  if (isSharedViewSettingsLocked(viewId)) {
+    showError(metaCoreLabel('view.settingsLocked', isZh.value))
+    return false
+  }
   // 客户反馈 2026-09-24 #5 / #6075 round 2: a 视图管理 save of the current view's sort/filter rewrites them behind the
   // toolbar. Staged, unapplied toolbar edits were made against the old rules — drop them, so the reload below
   // re-syncs the toolbar from the saved view instead of PATCHing them over it. Dropped BEFORE the PATCH is sent
@@ -5978,17 +6147,19 @@ async function updateViewInternal(
     await workbench.client.updateView(viewId, input)
   } catch (e: any) {
     restoreToolbarEdits?.()
-    showError(e.message ?? wb('toast.viewUpdateFailed', isZh.value))
-    return
+    showError(e.code === 'FORBIDDEN' ? wb('toast.viewSettingSaveFailed', isZh.value) : e.message ?? wb('toast.viewUpdateFailed', isZh.value))
+    return false
   }
   // …and again once it succeeded: an edit staged WHILE the PATCH was in flight (a realtime reload may have re-synced the
   // toolbar to the pre-save rules meanwhile) was made against those rules too — as onConfigReverted does for a revert.
   if (options.discardToolbarEdits) grid.discardUnappliedSortFilterEdits()
+  let read = false
   try {
-    await workbench.loadSheetMeta(workbench.activeSheetId.value)
+    read = await workbench.loadSheetMeta(workbench.activeSheetId.value) !== false
     await grid.loadViewData(grid.page.value.offset)
     if (notify) showSuccess(wb('toast.viewSettingsSaved', isZh.value))
   } catch (e: any) { showError(e.message ?? wb('toast.viewUpdateFailed', isZh.value)) }
+  return read ? 'read' : 'unread'
 }
 
 async function onDeleteView(viewId: string) {
@@ -5996,6 +6167,7 @@ async function onDeleteView(viewId: string) {
   // falls back to views[0] once the deleted view is gone), so checking `activeViewId.value ===
   // viewId` AFTER the reload never matches — the exit (and the fallback selectView) silently never
   // ran. Capture whether the deleted view was active BEFORE the reload.
+  if (isSharedViewSettingsLocked(viewId)) return showError(metaCoreLabel('view.settingsLocked', isZh.value))
   const wasActive = workbench.activeViewId.value === viewId
   if (wasActive && !canLeaveHandoff()) return
   try {
@@ -7038,25 +7210,117 @@ function onAutoFitColumns() {
 
 // --- Field reorder ---
 // Slice 3c: route by personal-vs-shared. Personal mode ON → write ONLY personal-config.fieldOrder (never the
-// shared field.order); OFF → the unchanged shared path. Logic + goldens live in utils/reorder-view-fields.ts.
+// shared field.order); OFF → the shared path. Logic + goldens live in utils/reorder-view-fields.ts.
 function onReorderField(fromId: string, toId: string) {
   const viewId = workbench.activeViewId.value
-  const isPersonal = personalViewsEnabled.value && personalView.isPersonalMode(viewId)
+  const inPersonalMode = () => personalViewsEnabled.value && personalView.isPersonalMode(viewId)
+  if (inPersonalMode()) void reorderPersonalFields(viewId, fromId, toId)
+  else void moveSharedField(grid.fields.value, fromId, toId, () => !inPersonalMode())
+}
+
+function reportFieldOrderFailure(error: unknown) {
+  showError(wb(isWriteRefused(error) ? 'toast.fieldOrderSaveFailed' : 'toast.fieldOrderUnconfirmed', isZh.value))
+}
+
+// A personal order that failed to save → the one shown before it.
+const failedPersonalOrders = new WeakMap<string[], string[]>()
+async function reorderPersonalFields(viewId: string, fromId: string, toId: string) {
   // 客户反馈 2026-09-24 #5 / #6075 round 2: a personal order is the WHOLE visible-column list, derived from the grid's
   // hidden / order state. While the view's load is in flight or has failed that state is not the view's own (it
   // was reset on the switch), so writing it would replace the view's stored personal order — drop the drag.
-  if (isPersonal && !grid.isViewStateLoadedFor(viewId)) return
-  void reorderViewFields({
+  if (!grid.isViewStateLoadedFor(viewId)) return
+  let before = grid.fieldOrder.value
+  let shown = before
+  try {
+    await reorderViewFields({
+      fromId,
+      toId,
+      isPersonal: true,
+      viewId,
+      sharedFields: grid.fields.value,
+      visibleFieldIds: grid.visibleFields.value.map((f) => f.id),
+      client: workbench.client,
+      onSharedOrder: () => {},
+      onPersonalOrder: (ids) => {
+        grid.fieldOrder.value = ids
+        shown = grid.fieldOrder.value
+      },
+    })
+  } catch (error) {
+    reportFieldOrderFailure(error)
+    failedPersonalOrders.set(shown, before)
+    if (grid.fieldOrder.value !== shown) return // a newer drag or a reload
+    while (failedPersonalOrders.has(before)) before = failedPersonalOrders.get(before)!
+    grid.fieldOrder.value = before
+  }
+}
+
+// The shared order. Every move is shown at once and sent after the ones before it; after the last one the stored order
+// is read and shown, since another member may have moved a field too.
+let newestFieldMove = 0
+let openFieldMoves = 0
+let sentFieldMoves: Promise<void> = Promise.resolve()
+let fieldsBeforeMoves: MetaField[] = []
+let fieldMoveFailed = false
+async function moveSharedField(fields: MetaField[], fromId: string, toId: string, isWanted = () => true) {
+  // Text dropped on a header is no move; it must not let the next drag overtake one that is still being sent.
+  if (![fromId, toId].every((id) => fields.some((field) => field.id === id))) return
+  const identity = beginRowEdit()
+  if (!identity) return
+  const sheetId = workbench.activeSheetId.value
+  const isCurrent = () => sheetId === workbench.activeSheetId.value && grid.isWriteIdentityCurrent(identity)
+  if (!openFieldMoves) {
+    fieldsBeforeMoves = fields
+    fieldMoveFailed = false
+  }
+  const move = ++newestFieldMove
+  openFieldMoves += 1
+  const previous = sentFieldMoves
+  sentFieldMoves = reorderViewFields({
     fromId,
     toId,
-    isPersonal,
-    viewId,
-    sharedFields: grid.fields.value,
-    visibleFieldIds: grid.visibleFields.value.map((f) => f.id),
-    client: workbench.client,
-    onSharedOrder: (arr) => { grid.fields.value = arr },
-    onPersonalOrder: (ids) => { grid.fieldOrder.value = ids },
-  })
+    isPersonal: false,
+    viewId: workbench.activeViewId.value,
+    sharedFields: fields,
+    visibleFieldIds: [],
+    client: {
+      getPersonalViewConfig: (id) => workbench.client.getPersonalViewConfig(id),
+      putPersonalViewConfig: (id, overlay) => workbench.client.putPersonalViewConfig(id, overlay),
+      updateField: async (id, input) => {
+        await previous
+        if (isCurrent() && isWanted()) await workbench.client.updateField(id, input)
+      },
+    },
+    onSharedOrder: showFieldOrder,
+    onPersonalOrder: () => {},
+  }).catch((error) => {
+    fieldMoveFailed = true
+    reportFieldOrderFailure(error)
+  }).then(() => { openFieldMoves -= 1 })
+  await sentFieldMoves
+
+  // Not "none is open": a newer move may be sent and stored while this one still waits for its list.
+  const isLast = () => move === newestFieldMove && isCurrent()
+  if (!isLast()) return
+  await gridLoadSettled() // it may have read the order before the move
+  if (!isLast()) return
+  let stored: MetaField[] | null = null
+  try {
+    stored = (await workbench.client.listFields(sheetId)).fields
+  } catch {
+    if (fieldMoveFailed) stored = fieldsBeforeMoves
+  }
+  if (stored && isLast()) showFieldOrder(stored)
+}
+
+/** The grid and the field manager hold a list each. Only the order is taken over; a field `ordered` lacks goes last. */
+function showFieldOrder(ordered: readonly MetaField[]) {
+  const places = new Map(ordered.map((field, index) => [field.id, index]))
+  const arrange = (fields: MetaField[]) => fields
+    .map((field) => ({ ...field, order: places.get(field.id) ?? places.size }))
+    .sort((a, b) => a.order - b.order)
+  grid.fields.value = arrange(grid.fields.value)
+  workbench.fields.value = arrange(workbench.fields.value)
 }
 
 // --- Bulk import ---
@@ -8236,7 +8500,7 @@ const selectedRecordResolved = computed<MetaRecord | null>(() => {
 // previous sheet). Pressing one sets the grid's VIEWER filter (useMultitableGrid setViewerFilter): GET /view narrows
 // this viewer's rows; nothing is written to the shared view or the personal overlay. 查看子件 closes the drawer first
 // (the open row is the parent and is not among its own children); 查看所有使用位置 keeps it open (the row is one of
-// the positions).
+// the positions). Both answer for the view, not for one pushed batch: they end the batch scope first.
 const bomRelationsBlock = computed(() => (capabilitiesStale.value ? null : readBomRelationsBlock(capabilitySource.value)))
 const inspectorBomRelations = computed<{ disabledReason: string | null } | null>(() => {
   const block = bomRelationsBlock.value
@@ -8255,6 +8519,19 @@ async function onBomRelations(kind: BomRelationKind) {
     onCloseDrawer()
     // A pending edit the user chose to keep (confirmDiscardRecordChanges declined) keeps the drawer — and the grid as it is.
     if (inspectorOpen.value) return
+  }
+  if (batchRows.value !== undefined) {
+    // Leaving the batch empties the grid at once. A drawer that stays open first takes its own copy of the record, so a
+    // running upload or a refused value in it is not lost.
+    if (inspectorOpen.value) {
+      if (await refreshSelectedCopy(record.id) !== true) {
+        if (selectedRecordId.value === record.id) {
+          showError(isZh.value ? '暂时无法读取这条记录，请重试。' : 'This record cannot be read right now. Try again.')
+        }
+        return
+      }
+    }
+    if (batchRows.value !== undefined) onShowWholeTable()
   }
   await grid.setViewerFilter(state)
 }

@@ -42,7 +42,12 @@
   MetaRecordInspector.vue's file header) — a link to the instance.
 
   VALUES-FREE: the only record-derived thing this dialog sends is `recordId` in the URL; the form values
-  are what the ACTOR typed. It never reads `record.data`.
+  are what the ACTOR typed. It never reads `record.data`. The batch callers may hand it ONE table value,
+  the shared 项目号 (`projectNo`): it is written into the box of that name, on screen and editable.
+
+  AUTO PREVIEW (`autoPreview`, batch callers only): the handlers are computed as soon as the form is ready.
+  The main button then means "confirm" from the start and stays disabled until a preview of exactly this
+  content exists, so it never turns into "send" under the pointer.
 -->
 <template>
   <!-- Rehearsal is hosted inside the automation drawer's focus and stacking context. -->
@@ -180,6 +185,7 @@
                 class="meta-approval__hint meta-approval__hint--warn"
                 :data-testid="`record-approval-field-unsupported-${field.id}`"
               >{{ field.type }}</span>
+              <p v-if="projectNo?.mixed && field.id === projectNoFieldId" class="meta-approval__hint meta-approval__hint--warn" data-testid="record-approval-project-mixed">{{ isZh ? '所选记录包含多个项目，项目号没有自动带出，请核对后填写。' : 'The records span several projects, so no project number was filled in. Check them and enter it.' }}</p>
             </div>
           </div>
 
@@ -215,10 +221,12 @@
           >{{ l('approval.requiredMissing') }}</p>
 
           <div v-if="(submitBatch || previewOnly) && batchRoutePreview" class="meta-approval__hint" :class="{ 'meta-approval__rehearsal': previewOnly }" data-testid="batch-route-preview">
+            <p v-for="notice in overlapNotices" :key="notice" role="status" class="meta-approval__hint--warn" data-testid="batch-pending-overlap">{{ notice }}</p>
             <slot name="preview-summary" />
             <strong>{{ previewOnly ? (isZh ? '试跑流转对象' : 'Rehearsal recipients') : (isZh ? '本批次的流转对象' : 'Workflow recipients for this batch') }}</strong>
             <p v-for="node in batchRoutePreview.route" :key="node.nodeKey">{{ node.nodeLabel }} · {{ routePreviewAssigneeSummary(node, isZh) }}</p>
-            <p v-if="batchRoutePreview.truncated">{{ isZh ? '这里只展示当前可确定的环节，后续按流程条件继续。' : 'Only currently resolved steps are shown; later steps follow workflow conditions.' }}</p>
+            <p v-if="autoPreview && !batchRoutePreview.route.length" role="alert" data-testid="batch-route-empty">{{ isZh ? '没有可展示的人工环节，不能确认。请核对所选流程。' : 'No human steps to display, so this cannot be confirmed. Check the selected workflow.' }}</p>
+            <p v-else-if="batchRoutePreview.truncated">{{ isZh ? '这里只展示当前可确定的环节，后续按流程条件继续。' : 'Only currently resolved steps are shown; later steps follow workflow conditions.' }}</p>
             <p v-else-if="!previewOnly && !batchRoutePreview.route.length">{{ isZh ? '没有可展示的人工环节，请核对所选流程。' : 'No human steps to display. Check the selected workflow.' }}</p>
           </div>
           <p
@@ -242,6 +250,10 @@
             role="alert"
             data-testid="record-approval-submit-error"
           >{{ submitError }}</p>
+          <p v-if="autoPreviewPending" class="meta-approval__hint" role="status" data-testid="batch-route-pending">{{ isZh ? '正在计算流转对象…' : 'Finding the recipients…' }}</p>
+          <div v-else-if="autoPreviewKey && !batchRoutePreview && submitError">
+            <MtButton size="sm" data-testid="batch-route-retry" @click="runAutoPreview">{{ isZh ? '重新计算流转对象' : 'Find the recipients again' }}</MtButton>
+          </div>
         </div>
 
         <div class="meta-approval__actions">
@@ -252,7 +264,7 @@
             :disabled="!canSubmit"
             data-testid="record-approval-submit"
             @click="onSubmit"
-          >{{ previewOnly ? (submitting ? (isZh ? '试跑中…' : 'Running…') : batchRoutePreview ? (isZh ? '重新试跑' : 'Run again') : (isZh ? '开始试跑' : 'Run rehearsal')) : submitting ? l('approval.submitting') : submitBatch ? (batchRoutePreview ? confirmLabel : (isZh ? '预览流转对象' : 'Preview recipients')) : l('approval.submit') }}</MtButton>
+          >{{ previewOnly ? (submitting ? (isZh ? '试跑中…' : 'Running…') : batchRoutePreview ? (isZh ? '重新试跑' : 'Run again') : (isZh ? '开始试跑' : 'Run rehearsal')) : submitting ? l('approval.submitting') : submitBatch ? (autoPreview || batchRoutePreview ? confirmLabel : (isZh ? '预览流转对象' : 'Preview recipients')) : l('approval.submit') }}</MtButton>
         </div>
       </div>
     </div>
@@ -260,7 +272,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { RouterLink, routerKey } from 'vue-router'
 import { useLocale } from '../../composables/useLocale'
 import {
@@ -269,6 +281,9 @@ import {
   recordLabel,
   type MetaRecordLabelKey,
 } from '../utils/meta-record-labels'
+import { PROJECT_NO_LABEL, type ProjectNoPrefill } from '../utils/project-no-prefill'
+import { formatBusinessTimestamp } from '../utils/business-timezone'
+import type { BatchRoutePreviewGroup } from '../api/batch-push'
 import { MtButton, MtIconButton } from '../ui'
 import { getVisibleFormFields, pruneHiddenFormData } from '../../approvals/fieldVisibility'
 import { useApprovalPermissions } from '../../approvals/permissions'
@@ -287,6 +302,8 @@ import type {
   MetaRecordApprovalSubmission,
 } from '../types'
 
+type RouteReview = ApprovalRoutePreview & { batchGroups?: Pick<BatchRoutePreviewGroup, 'position' | 'pendingOverlap'>[] }
+
 const props = defineProps<{
   visible: boolean
   sheetId: string
@@ -295,7 +312,7 @@ const props = defineProps<{
   client: MultitableApiClient
   title?: string
   submitBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<void>
-  previewBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<ApprovalRoutePreview>
+  previewBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<RouteReview>
   /** No creation path is reachable in this mode, including repeated clicks. */
   previewOnly?: boolean
   loadTemplate?: (templateId: string) => Promise<MetaApprovalTemplateDetail>
@@ -306,6 +323,10 @@ const props = defineProps<{
   linkedTemplates?: MetaApprovalTemplateSummary[]
   scopeKey?: string
   scopeInvalid?: boolean
+  /** Batch launches only: compute the recipients without a click. Sending still takes the confirm button. */
+  autoPreview?: boolean
+  /** First value for a text field labelled 项目号, taken by the caller from the records it will send. */
+  projectNo?: ProjectNoPrefill
 }>()
 
 const emit = defineEmits<{
@@ -343,8 +364,23 @@ const modalRef = ref<HTMLElement | null>(null)
 let previouslyFocused: HTMLElement | null = null
 const drafts = ref<Record<string, string | boolean>>({})
 const submitting = ref(false)
-const batchRoutePreview = ref<ApprovalRoutePreview | null>(null)
+const batchRoutePreview = ref<RouteReview | null>(null)
+// Keep the warning tied to the preview so changing the selection or form clears both.
+const overlapNotices = computed(() => {
+  const groups = batchRoutePreview.value?.batchGroups ?? []
+  return groups.flatMap(({ position, pendingOverlap }) => {
+    if (!pendingOverlap?.count) return []
+    const { count, latestSentAt } = pendingOverlap
+    const time = formatBusinessTimestamp(latestSentAt)?.slice(5)
+    if (isZh.value) return [`${groups.length > 1 ? `第 ${position + 1} 组` : '其中'}有 ${count} 条记录已在进行中的流程里${time ? `（最近一次 ${time} 发起）` : ''}。再次发起会给办理人多发一份。`]
+    return [`${groups.length > 1 ? `Group ${position + 1} · ` : ''}${count} ${count === 1 ? 'record is' : 'records are'} already in a pending workflow${time ? ` (last sent ${time})` : ''}. Starting again will send the handlers another copy.`]
+  })
+})
 const batchRoutePreviewKey = ref('')
+const autoPreviewing = ref(false)
+let autoPreviewRun = 0
+let autoPreviewTimer: ReturnType<typeof setTimeout> | undefined
+let filledProjectNo = ''
 const submitError = ref<string | null>(null)
 const inFlightNotice = ref<{ requestNo?: string; approvalInstanceId?: string } | null>(null)
 
@@ -493,7 +529,7 @@ const missingRequired = computed(() => visibleFormFields.value.some((field) => {
   return typeof value !== 'string' || value.trim().length === 0
 }))
 
-const canSubmit = computed(() => Boolean(
+const formReady = computed(() => Boolean(
   selectedTemplateId.value
   && !props.scopeInvalid
   && !templatesLoading.value
@@ -502,9 +538,20 @@ const canSubmit = computed(() => Boolean(
   && !formLoadFailed.value
   && !hasUnsupportedField.value
   && !missingRequired.value
-  && !requesterChoiceBlocked.value
-  && !submitting.value,
+  && !requesterChoiceBlocked.value,
 ))
+const autoPreviewConfirmable = computed(() => Boolean(batchRoutePreview.value?.route.length)
+  && batchRoutePreviewKey.value === JSON.stringify({ templateId: selectedTemplateId.value, formData: buildFormData() }))
+const canSubmit = computed(() => formReady.value && !submitting.value && (!props.autoPreview || autoPreviewConfirmable.value))
+// Empty while there is nothing to preview. Built from what clears a preview below, so a cleared one always comes back.
+const autoPreviewKey = computed(() => props.autoPreview && props.visible && formReady.value
+  ? JSON.stringify([selectedTemplateId.value, typedFormData.value, props.scopeKey]) : '')
+const autoPreviewPending = computed(() => Boolean(autoPreviewKey.value && !batchRoutePreview.value && !submitError.value && !submitting.value))
+
+const projectNoFieldId = computed(() => {
+  const named = formFields.value.filter((field) => field.label === PROJECT_NO_LABEL)
+  return named.length === 1 && ['text', 'textarea'].includes(renderKind(named[0])) ? named[0].id : undefined
+})
 
 function stringDraft(fieldId: string): string {
   const value = drafts.value[fieldId]
@@ -518,6 +565,15 @@ function booleanDraft(fieldId: string): boolean {
 function setDraft(fieldId: string, value: string | boolean): void {
   drafts.value = { ...drafts.value, [fieldId]: value }
 }
+
+/** Follows the chosen records until the actor changes the box. What the actor typed is never replaced. */
+function fillProjectNo(): void {
+  const fieldId = projectNoFieldId.value
+  if (!fieldId || submitting.value || stringDraft(fieldId) !== filledProjectNo) return
+  filledProjectNo = props.projectNo?.value ?? ''
+  if (stringDraft(fieldId) !== filledProjectNo) setDraft(fieldId, filledProjectNo)
+}
+watch(() => props.projectNo?.value, fillProjectNo)
 
 function resetFormState(): void {
   formFields.value = []
@@ -535,6 +591,7 @@ function resetFormState(): void {
 watch(() => props.visible, (open) => {
   activeLoadVersion += 1
   submitGeneration += 1
+  dropAutoPreview()
   if (!open) {
     submitting.value = false
     // Focus goes back where it came from (the kebab item), never to document.body.
@@ -609,6 +666,8 @@ async function loadTemplateForm(templateId: string): Promise<void> {
     formLatestVersionId.value = detail.servedVersionId ?? detail.latestVersionId
     formServedGraphRequiresRequesterChoice.value = detail.servedGraphRequiresRequesterChoice === true
     drafts.value = {}
+    filledProjectNo = ''
+    fillProjectNo()
   } catch {
     if (loadVersion !== activeLoadVersion) return
     formFields.value = []
@@ -625,6 +684,73 @@ function buildFormData(): Record<string, unknown> {
 }
 
 watch(() => JSON.stringify([props.visible, selectedTemplateId.value, typedFormData.value, props.scopeKey]), () => { batchRoutePreview.value = null; batchRoutePreviewKey.value = '' })
+
+function dropAutoPreview(): void {
+  clearTimeout(autoPreviewTimer)
+  autoPreviewRun += 1
+  autoPreviewing.value = false
+}
+onBeforeUnmount(dropAutoPreview)
+
+function scheduleAutoPreview(): void {
+  clearTimeout(autoPreviewTimer)
+  if (autoPreviewKey.value) autoPreviewTimer = setTimeout(runAutoPreview, 400)
+}
+watch(autoPreviewKey, () => {
+  submitError.value = null
+  scheduleAutoPreview()
+})
+
+// One at a time: the callers keep the state of their last preview, so a slow old one must not finish after a newer one.
+async function runAutoPreview(): Promise<void> {
+  const key = autoPreviewKey.value
+  if (!key || autoPreviewing.value || submitting.value) return
+  const body = { templateId: selectedTemplateId.value, formData: buildFormData() }
+  // An edit that was undone while its preview was running leaves a timer behind. That content is already on screen.
+  if (batchRoutePreview.value && batchRoutePreviewKey.value === JSON.stringify(body)) return
+  const run = ++autoPreviewRun
+  // The callers drop their state when a form is loaded again, also for the same workflow and content.
+  const loadVersion = activeLoadVersion
+  const current = () => run === autoPreviewRun && loadVersion === activeLoadVersion && key === autoPreviewKey.value
+  autoPreviewing.value = true
+  submitError.value = null
+  try {
+    const preview = await (props.previewBatch ?? previewApprovalRoute)(body)
+    if (!current()) return
+    batchRoutePreview.value = preview
+    batchRoutePreviewKey.value = JSON.stringify(body)
+  } catch (error) {
+    if (current()) showFailure(error)
+  } finally {
+    if (run === autoPreviewRun) {
+      autoPreviewing.value = false
+      if (!current()) scheduleAutoPreview()
+    }
+  }
+}
+
+function showFailure(error: unknown): void {
+  if (isRecordApprovalInFlightError(error)) {
+    inFlightNotice.value = {
+      ...(error.requestNo ? { requestNo: error.requestNo } : {}),
+      ...(error.approvalInstanceId ? { approvalInstanceId: error.approvalInstanceId } : {}),
+    }
+  } else if ((error as { code?: string })?.code === REQUESTER_CHOICE_REQUIRED_CODE) {
+    // Not a transient failure: resubmitting this template from here can never succeed, so the
+    // dedicated notice (with the approval-centre link) replaces the generic error and submit stays off.
+    requesterChoiceRefused.value = true
+    submitError.value = null
+  } else {
+    // The route's refusals are fixed ENGLISH sentences ('Insufficient permissions', 'Approval template
+    // is not published', …) which the shared client surfaces verbatim — render them by CODE instead. An
+    // UNKNOWN code still shows the server text (better than a generic sentence for an unexpected
+    // failure), and a codeless failure falls back to the generic one.
+    const code = (error as { code?: string })?.code
+    submitError.value = recordApprovalErrorLabel(code, isZh.value)
+      ?? (error as Error)?.message
+      ?? l('approval.submitFailed')
+  }
+}
 
 async function onSubmit(): Promise<void> {
   if (!canSubmit.value) return
@@ -670,28 +796,13 @@ async function onSubmit(): Promise<void> {
   } catch (error) {
     if (submitLoadVersion !== activeLoadVersion || !props.visible || selectedTemplateId.value !== submitTemplateId) {
       // Stale: the actor moved on (resetFormState already cleared the previous template's notices).
-    } else if (isRecordApprovalInFlightError(error)) {
-      inFlightNotice.value = {
-        ...(error.requestNo ? { requestNo: error.requestNo } : {}),
-        ...(error.approvalInstanceId ? { approvalInstanceId: error.approvalInstanceId } : {}),
-      }
-    } else if ((error as { code?: string })?.code === REQUESTER_CHOICE_REQUIRED_CODE) {
-      // Not a transient failure: resubmitting this template from here can never succeed, so the
-      // dedicated notice (with the approval-centre link) replaces the generic error and submit stays off.
-      requesterChoiceRefused.value = true
-      submitError.value = null
-    } else {
-      // The route's refusals are fixed ENGLISH sentences ('Insufficient permissions', 'Approval template
-      // is not published', …) which the shared client surfaces verbatim — render them by CODE instead. An
-      // UNKNOWN code still shows the server text (better than a generic sentence for an unexpected
-      // failure), and a codeless failure falls back to the generic one.
-      const code = (error as { code?: string })?.code
-      submitError.value = recordApprovalErrorLabel(code, isZh.value)
-        ?? (error as Error)?.message
-        ?? l('approval.submitFailed')
-    }
+    } else showFailure(error)
   } finally {
-    if (ownSubmit === submitGeneration) submitting.value = false
+    if (ownSubmit === submitGeneration) {
+      submitting.value = false
+      // The form can be edited while a send is running. That content still needs its own preview.
+      if (!batchRoutePreview.value) scheduleAutoPreview()
+    }
   }
 }
 

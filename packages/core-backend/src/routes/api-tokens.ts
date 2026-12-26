@@ -2,6 +2,7 @@
  * API Token, Webhook, and DingTalk group destination REST routes.
  */
 
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -15,7 +16,7 @@ import { authenticate } from '../middleware/auth'
 import { ApiTokenService } from '../multitable/api-token-service'
 import { ALL_API_TOKEN_SCOPES } from '../multitable/api-tokens'
 import { DingTalkGroupDestinationService } from '../multitable/dingtalk-group-destination-service'
-import { toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
+import { toDingTalkGroupDeliveryListItem, toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
 import { resolveSheetCapabilitiesForUser } from '../multitable/sheet-capabilities'
 import { loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
@@ -27,6 +28,7 @@ import {
   UpdateWebhookSchema,
   type WebhookDelivery,
 } from '../multitable/webhooks'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('ApiTokenRoutes')
 
@@ -82,8 +84,13 @@ function getSheetId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** A whole number: the database refuses any other LIMIT. */
+function historyLimit(value: unknown): number {
+  return Math.min(Math.max(Math.trunc(Number(value)) || 50, 1), 200)
+}
+
 function getOrgId(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
+  return namedOrgId(value) ?? ''
 }
 
 function isAdminRequest(req: Request): boolean {
@@ -260,6 +267,7 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
     [userId, orgId],
   )
@@ -611,7 +619,7 @@ export function apiTokensRouter(): Router {
       }
       return
     }
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    const limit = historyLimit(req.query.limit)
     const deliveries = await webhookService.listDeliveries(req.params.id, limit)
     res.json({ ok: true, data: { deliveries: deliveries.map(toDeliveryListItem) } })
   })
@@ -738,9 +746,11 @@ export function apiTokensRouter(): Router {
       res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
       return
     }
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    const limit = historyLimit(req.query.limit)
     const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
-    res.json({ ok: true, data: { deliveries } })
+    // A sheet's group was checked for automation rights above, a private one for its owner.
+    const managesGroup = !destination.orgId || isAdminRequest(req)
+    res.json({ ok: true, data: { deliveries: deliveries.map((delivery) => toDingTalkGroupDeliveryListItem(delivery, managesGroup)) } })
   })
 
   router.post('/api/multitable/dingtalk-groups/:id/test-send', async (req: Request, res: Response) => {

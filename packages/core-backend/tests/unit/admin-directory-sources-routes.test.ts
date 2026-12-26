@@ -56,6 +56,8 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
         : [rule('directory_sources', 'shadow')] }
     }
     if (/to_regclass\('public\.orgs'\)/.test(sql)) return { rows: [{ present: registry }] }
+    if (/to_regclass\('public\.user_home_org'\)/.test(sql)) return { rows: [{ present: registry }] }
+    if (/AS homeless/.test(sql)) return { rows: [{ dual: '1', outside: '2', homeless: '1', skipped: '3' }] }
     if (/AS only_business/.test(sql)) {
       return { rows: [{ malformed: '1', case_conflicts: '2', total: '5', backfill: '3', auto: '2', api: '0', active: '5', suspended: '0', closed: '0', only_business: '1' }] }
     }
@@ -111,7 +113,7 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(res.statusCode).toBe(200)
     expect(statements[0]).toMatch(/SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY/)
     const data = (res.body as { ok: boolean; data: Record<string, unknown> }).data
-    expect(Object.keys(data).sort()).toEqual(['blockers', 'isolation', 'mode', 'neverSyncedSources', 'organizationsWithSeveralEnterprises',
+    expect(Object.keys(data).sort()).toEqual(['blockers', 'home', 'isolation', 'mode', 'neverSyncedSources', 'organizationsWithSeveralEnterprises',
       'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
     expect(Object.keys(data.strictMode as object).sort()).toEqual(['loginSource', 'platformAdministratorsWithoutOrganization', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
@@ -141,13 +143,28 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(JSON.stringify(res.body)).not.toMatch(/admin:someone|changedBy|changedAt|2026-12-11/)
   })
 
+  it('/sources/readiness: the MO-A3a home section carries the mode and counts only', async () => {
+    fakeSnapshot()
+    const res = await call('/sources/readiness', PLATFORM_ADMIN)
+    const data = (res.body as { data: Record<string, unknown> }).data
+    expect(data.home).toEqual({
+      mode: 'shadow', ready: false, blockers: { activeInSeveralOrganizations: 1, activeOutsideHome: 2 },
+      usersWithoutHome: 1, syncMembersSkipped: 3,
+    })
+  })
+
   it('/sources/readiness: before the MO-A2a migration the two sections are null and nothing else is read', async () => {
     const { statements } = fakeSnapshot({ registry: false })
     const res = await call('/sources/readiness', PLATFORM_ADMIN)
     expect(res.statusCode).toBe(200)
     const data = (res.body as { data: Record<string, unknown> }).data
-    expect(data).toMatchObject({ registry: null, isolation: null, mode: 'shadow' })
-    expect(statements.some(sql => /FROM orgs|mo_scoped_table_blockers/.test(sql))).toBe(false)
+    expect(data).toMatchObject({ registry: null, isolation: null, home: null, mode: 'shadow' })
+    // The switches section (MO-S1) is reported on any database. Its one count, of platform administrators without an
+    // organization, reads the membership table, which is older than these sections; the registry it must not name.
+    const count = statements.filter(sql => /FROM users u/.test(sql))
+    expect(count).toHaveLength(1)
+    expect(count[0]).not.toMatch(/\borgs\b/)
+    expect(statements.filter(sql => sql !== count[0]).some(sql => /FROM orgs|mo_scoped_table_blockers|FROM user_orgs/.test(sql))).toBe(false)
   })
 
   it('/sources: a platform administrator gets the source rows and the switch mode, not who changed it', async () => {

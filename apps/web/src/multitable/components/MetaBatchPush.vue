@@ -42,6 +42,7 @@
                 <label v-for="field in groupableFields" :key="field.id"><input v-model="groupFieldIds" type="checkbox" :value="field.id" :disabled="!groupFieldIds.includes(field.id) && groupFieldIds.length >= 3" />{{ field.name }}</label>
               </div>
             </fieldset>
+            <p v-if="!busy && !settingsFailed && !linkedOnly && !defaultTemplateId" data-testid="batch-push-direct-hint">{{ tr('本表没有设置常用流程，不能直接下推。请表管理员在「自动化 → 批次下推与办理设置」里选择。', 'This sheet has no default workflow, so direct push is off. A sheet manager can choose one under Automations → Batch workflow settings.') }}</p>
           </template>
           <template v-else>
             <p data-testid="batch-push-summary">{{ tr(`共 ${plan.groups.length} 组，已下推 ${sentCount} 组。每组对应一个流程。`, `${plan.groups.length} groups; ${sentCount} sent. Each group has one workflow.`) }}</p>
@@ -63,12 +64,15 @@
         </div>
         <footer>
           <MtButton :disabled="busy" @click="close">{{ tr('关闭', 'Close') }}</MtButton>
-          <MtButton v-if="!plan && !historyVisible" variant="primary" :disabled="busy || settingsFailed || linkedOnly || !selection.length || selection.length > previewRecordLimit || (mode === 'grouped' && !groupFieldIds.length)" data-testid="batch-push-preview" @click="preview">{{ tr('预览批次', 'Preview batches') }}</MtButton>
+          <template v-if="!plan && !historyVisible">
+            <MtButton :variant="defaultTemplateId ? 'ghost' : 'primary'" :disabled="busy || previewBlocked" data-testid="batch-push-preview" @click="preview()">{{ tr('预览批次', 'Preview batches') }}</MtButton>
+            <MtButton variant="primary" :disabled="busy || previewBlocked || !defaultTemplateId" data-testid="batch-push-direct" @click="preview(true)">{{ tr('直接下推', 'Push directly') }}</MtButton>
+          </template>
           <template v-if="plan">
             <MtButton v-if="historyVisible" :disabled="busy" @click="backToHistory">{{ tr('返回批次记录', 'Back to batch history') }}</MtButton>
             <MtButton :disabled="busy" @click="loadPlan(plan.id)">{{ tr('刷新状态', 'Refresh status') }}</MtButton>
             <MtButton v-if="retryIds.length" :disabled="busy" @click="sendGroups(retryIds)">{{ tr(`重试已准备的组 (${retryIds.length})`, `Retry prepared groups (${retryIds.length})`) }}</MtButton>
-            <MtButton v-if="newIds.length" variant="primary" :disabled="busy" data-testid="batch-push-choose-flow" @click="formVisible = true">{{ tr(`选择流程并下推 (${newIds.length} 组)`, `Choose workflow and push (${newIds.length} groups)`) }}</MtButton>
+            <MtButton v-if="newIds.length" variant="primary" :disabled="busy" data-testid="batch-push-choose-flow" @click="openForm()">{{ tr(`选择流程并下推 (${newIds.length} 组)`, `Choose workflow and push (${newIds.length} groups)`) }}</MtButton>
           </template>
         </footer>
       </section>
@@ -78,7 +82,14 @@
     :visible="formVisible" :sheet-id="sheetId" record-id="" :client="client"
     :title="tr('为所选批次选择流程', 'Choose a workflow for selected batches')" :submit-batch="submitSelected" :preview-batch="previewSelected" :load-template="loadWorkflowForm"
     :initial-template-id="plan?.workflow?.templateId ?? undefined" :lock-template="!!plan?.workflow?.ownerFieldId || plan?.workflow?.resultConfigVersion !== undefined" :managed-field-ids="plan?.workflow?.ownerFieldId ? ['batch_handler_users'] : []"
-    @close="closeForm" @batch-submitted="closeForm" />
+    :auto-preview="direct" :project-no="formScope?.projectNo"
+    @close="closeForm" @batch-submitted="closeForm">
+    <template #scope>
+      <p v-if="formScope" class="batch-push-scope" data-testid="batch-push-scope">{{ formScope.groups === 1
+        ? tr(`本次共 ${formScope.records} 条记录，确认后发起一个流程。`, `${formScope.records} ${formScope.records === 1 ? 'record' : 'records'} in one workflow.`)
+        : tr(`本次共 ${formScope.records} 条记录，分 ${formScope.groups} 组，确认后每组发起一个流程。`, `${formScope.records} records in ${formScope.groups} groups, one workflow per group.`) }}</p>
+    </template>
+  </MetaRecordApprovalSubmitDialog>
 </template>
 
 <script setup lang="ts">
@@ -95,9 +106,10 @@ import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import type { BatchPushReviewField } from '../utils/batch-push-review'
+import { projectNoPrefill, type ProjectNoPrefill } from '../utils/project-no-prefill'
 import { dateTimeValueToUtcMs, formatDateTimeInZone, resolveDateTimeTimezone } from '../utils/business-timezone'
 
-const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
+const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number; projectNoFieldId?: string }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const previewRecordLimit = 500
@@ -107,6 +119,10 @@ const busy = ref(false); const error = ref(''); const failures = ref<Record<stri
 const deletedFailures = new Set<string>()
 const settingsFailed = ref(false)
 const linkedOnly = ref(false)
+const defaultTemplateId = ref('')
+const direct = ref(false)
+// What the open workflow form is about. Taken once: the plan is replaced while its groups are being sent.
+const formScope = ref<{ groups: number; records: number; projectNo: ProjectNoPrefill } | null>(null)
 // Pick one entry for new launches. Keep history accessible after changing the sheet setup.
 // An inconclusive read leaves both commands available, with fresh server checks on opening.
 const slots = useSlots()
@@ -128,6 +144,7 @@ const historyLoading = ref(false)
 const historyFailed = ref(false)
 let historyGeneration = 0
 const selection = ref<string[]>([]); const mode = ref('together'); const groupFieldIds = ref<string[]>([])
+const previewBlocked = computed(() => settingsFailed.value || linkedOnly.value || !selection.value.length || selection.value.length > previewRecordLimit || (mode.value === 'grouped' && !groupFieldIds.value.length))
 const selectedGroups = ref<string[]>([]); const panel = ref<HTMLElement | null>(null)
 let disposed = false; let operationId = ''; let previewFingerprint = ''; let opener: HTMLElement | null = null
 let formGeneration = 0
@@ -195,7 +212,7 @@ async function openNew() {
 }
 async function loadSettings() {
   if (busy.value) return
-  busy.value = true; settingsFailed.value = false; linkedOnly.value = false; error.value = ''
+  busy.value = true; settingsFailed.value = false; linkedOnly.value = false; error.value = ''; defaultTemplateId.value = ''
   try {
     const settings = await props.client.getBatchWorkflowSettings(props.sheetId)
     if (disposed) return
@@ -205,6 +222,7 @@ async function loadSettings() {
       error.value = tr('本表已关联流程，请关闭此窗口，点击「发起流程」。', 'This sheet has linked workflows. Close this window and choose Start workflow.')
       return
     }
+    defaultTemplateId.value = settings.templateId ?? ''
     groupFieldIds.value = [...(settings.groupFieldIds ?? [])]
     mode.value = groupFieldIds.value.length ? 'grouped' : 'together'
   } catch (e) { if (!disposed) { settingsFailed.value = true; error.value = e instanceof Error ? e.message : tr('读取下推设置失败，请重试', 'Unable to read push settings. Retry.') } }
@@ -268,16 +286,39 @@ function install(value: BatchPushPlan, select = false) {
   ]))
   selectedGroups.value = value.groups.filter(group => !group.instanceId && (select || selectedGroups.value.includes(group.id))).map(group => group.id)
 }
-async function preview() {
-  if (busy.value || settingsFailed.value || linkedOnly.value || selection.value.length > previewRecordLimit) return
+async function preview(skipReview = false) {
+  if (busy.value || previewBlocked.value) return
   const fields = mode.value === 'grouped' ? [...groupFieldIds.value] : []
   const fingerprint = JSON.stringify([selection.value, fields])
   // A lost preview response reuses its operation id; changing the draft starts a different plan.
   if (previewFingerprint && previewFingerprint !== fingerprint) operationId = randomUuid()
   previewFingerprint = fingerprint; busy.value = true; error.value = ''
-  try { install(await props.client.previewBatchPush(props.sheetId, { operationId, recordIds: [...selection.value], groupFieldIds: fields }), true) }
+  try {
+    install(await props.client.previewBatchPush(props.sheetId, { operationId, recordIds: [...selection.value], groupFieldIds: fields }), true)
+    if (skipReview && !disposed) {
+      error.value = directRefusal()
+      if (!error.value) openForm(true)
+    }
+  }
   catch (e) { error.value = e instanceof Error ? e.message : tr('预览失败', 'Preview failed') }
   finally { busy.value = false }
+}
+/** Why the saved batch needs a look at its groups first. Decided from that batch: the settings read earlier can be old. */
+function directRefusal() {
+  const saved = plan.value
+  if (!saved) return tr('预览失败', 'Preview failed')
+  if (saved.groups.some(group => group.records.some(record => record.changed || record.missing))) return tr('有记录已变化或被删除，没有直接下推。请先核对下面的分组。', 'Some records changed or were deleted, so nothing was sent. Check the groups below first.')
+  if (saved.workflow?.ownerFieldId && saved.groups.some(group => !group.ownerIds?.length)) return tr('有分组的负责人为空或不一致，没有直接下推。请补充负责人后重新建立批次。', 'Some groups have no owner or differing owners, so nothing was sent. Correct them and create a new batch.')
+  if (!saved.workflow?.templateId) return tr('本表已不再设置常用流程，没有直接下推。请核对分组后选择流程。', 'This sheet no longer has a default workflow, so nothing was sent. Check the groups and choose a workflow.')
+  if (!newIds.value.length || newIds.value.length !== saved.groups.length) return tr('部分分组已经处理过，没有直接下推。请先核对下面的分组。', 'Some groups were already handled, so nothing was sent. Check the groups below first.')
+  return ''
+}
+function openForm(skipReview = false) {
+  const groups = chosen.value.filter(group => !group.hasRequest)
+  const records = groups.flatMap(group => group.records)
+  formScope.value = { groups: groups.length, records: records.length, projectNo: projectNoPrefill(planFields.value, records.map(record => record.data), props.projectNoFieldId) }
+  direct.value = skipReview
+  formVisible.value = true
 }
 async function loadPlan(id: string) {
   if (busy.value) return
@@ -322,7 +363,10 @@ async function previewSelected(request: BatchPushForm) {
   const form = loadedForm
   const previews = await props.client.previewBatchRoute(plan.value.id, [...newIds.value], pinnedRequest(request))
   if (disposed || loadedForm !== form) throw new Error(tr('流程已变化，请重新预览', 'Workflow changed. Preview it again'))
-  return { truncated: previews.some(item => item.preview.truncated), route: previews.flatMap(item => item.preview.route.map(node => ({ ...node,
+  // The dialog sees one combined list, where a group without steps would go unnoticed.
+  const idle = direct.value ? plan.value?.groups.find(group => newIds.value.includes(group.id) && !previews.find(item => item.groupId === group.id)?.preview.route.length) : undefined
+  if (idle) throw new Error(tr(`第 ${idle.position + 1} 组没有可展示的人工环节，不能确认。请核对所选流程。`, `Group ${idle.position + 1} has no human steps to display, so this cannot be confirmed. Check the selected workflow.`))
+  return { batchGroups: previews, truncated: previews.some(item => item.preview.truncated), route: previews.flatMap(item => item.preview.route.map(node => ({ ...node,
     nodeKey: `${item.groupId}:${node.nodeKey}`,
     nodeLabel: `${tr(`第 ${item.position + 1} 组`, `Group ${item.position + 1}`)} · ${node.nodeLabel}${form?.independentNodeKeys?.includes(node.nodeKey) ? tr(' · 独立并行', ' · Independent parallel') : ''}`,
   }))) }
@@ -360,6 +404,7 @@ header { justify-content: space-between; border-bottom: 1px solid var(--ms-borde
 .batch-push-header-actions { display: flex; align-items: center; gap: var(--ms-space-1, 4px); flex: none; }
 h3 { margin: 0; font-size: 16px; min-width: 0; }.batch-push-body { padding: 16px; overflow: auto; min-height: 0; min-width: 0; max-width: 100%; }
 fieldset { border: 0; padding: 0; } fieldset > label { display: block; margin: 10px 0; }
+.batch-push-scope { margin: 0; }
 input { margin-inline-end: 6px; }.batch-push-fields { display: flex; flex-wrap: wrap; gap: 12px; }.batch-push-fields p { width: 100%; }
 .batch-push-group { margin-top: 12px; padding: 12px; border: 1px solid var(--ms-border); border-radius: 6px; min-width: 0; max-width: 100%; }.batch-push-group > span { display: block; margin: 6px 0; }
 .batch-push-history-item { display: block; width: 100%; text-align: start; padding: 12px; margin-block: 6px; border: 1px solid var(--ms-border); background: transparent; color: inherit; border-radius: 6px; }

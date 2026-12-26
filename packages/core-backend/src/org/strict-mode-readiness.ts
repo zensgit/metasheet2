@@ -64,14 +64,21 @@ export interface StrictModeReadiness {
   platformAdministratorsWithoutOrganization: number
 }
 
-/** The plugin's own reader of MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED (the one read of that variable). */
+/** The plugin's own reader of MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED (the one read of that variable). A package
+ *  that does not ship the plugin (attendance-only on-prem) has nothing that obeys the switch: it reads off, so the
+ *  requirement is reported unmet and the report is still answered. */
 function isStockPreparationTenantClaimRequired(): boolean {
   const root = resolve(__dirname, '../..')
   const workspace = resolve(root, basename(root) === 'dist' ? '../../..' : '../..')
-  const routes = createRequire(__filename)(resolve(workspace, 'plugins/plugin-integration-core/lib/http-routes.cjs')) as {
-    __internals: { stockPreparationTenantClaimRequired(): boolean }
+  try {
+    const routes = createRequire(__filename)(resolve(workspace, 'plugins/plugin-integration-core/lib/http-routes.cjs')) as {
+      __internals: { stockPreparationTenantClaimRequired(): boolean }
+    }
+    return routes.__internals.stockPreparationTenantClaimRequired()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return false
+    throw error
   }
-  return routes.__internals.stockPreparationTenantClaimRequired()
 }
 
 interface SwitchSpec {

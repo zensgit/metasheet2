@@ -80,11 +80,11 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     },
   }),
 }))
-let yidaProps: { openSettingsOnEntry?: boolean; availableRows?: unknown; labels?: unknown; selectedIds?: unknown }
+let yidaProps: { openSettingsOnEntry?: boolean; availableRows?: unknown; labels?: unknown; selectedIds?: unknown; fields?: unknown }
 vi.mock('../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue', () => ({
   default: defineComponent({
     inheritAttrs: false,
-    props: ['availableRows', 'selectedIds', 'labels', 'openSettingsOnEntry'],
+    props: ['availableRows', 'selectedIds', 'labels', 'openSettingsOnEntry', 'fields'],
     setup(props) {
       yidaProps = props
       return () => h('div', { 'data-test-yida': '' })
@@ -262,7 +262,7 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     await flushUi()
     expect(container!.querySelector('[data-test-yida]')).toBeNull()
     expect(replaceRoute).toHaveBeenCalledWith({ path: '/table', query: { stockPrepYida: undefined, keep: 'old' }, hash: '#tab' })
-    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/宜搭|Yida/))
+    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/「数据来源与体检」里的「宜搭首次接入」|“First-time Yida setup”, under “Sources & Health Check”/))
   })
 
   it('leaves an eligible project settings link for the mounted Yida dialog', async () => {
@@ -312,6 +312,8 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     gridMock.fieldPermissions.value = { fld_2: { visible: false } }
     await nextTick()
     expect(yidaProps.labels).toEqual({ visible: 'visible' })
+    // Hidden in this view, yet a form may need them. The dialog keeps only what the server lists for this account.
+    expect(yidaProps.fields).toBe(workbenchMock.fields.value)
     gridMock.rowsMatchQuery.value = false
     await nextTick()
     expect(yidaProps.availableRows).toEqual([])

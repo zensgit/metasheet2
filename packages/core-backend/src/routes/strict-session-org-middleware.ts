@@ -23,6 +23,7 @@ import { isPublicFormSession, isSessionJwtRequest, markSessionSetAside, type Set
 import { query as pgQuery } from '../db/pg'
 import { actingOrgOf, refuseWithoutSessionOrg } from '../org/acting-org'
 import { isRequestStrict } from '../org/multi-org-mode'
+import { namedOrgId } from '../org/org-membership-at-home'
 import { readSessionOrgState, type OrgQuery } from '../org/org-membership'
 import { jsonError } from '../util/response'
 import { MULTI_ORG_FENCE_EXEMPT_PREFIXES, MULTI_ORG_FENCE_EXEMPT_SESSION_ENDPOINTS } from './multi-org-fence-middleware'
@@ -55,8 +56,8 @@ function exempt(method: string, path: string): boolean {
 function tokenOrgClaim(req: Request): string | null {
   const header = req.headers.authorization || ''
   if (!header.startsWith('Bearer ')) return null
-  const claim: unknown = authService.readTokenPayload(header.slice(7))?.tenantId
-  return typeof claim === 'string' && claim.trim().length > 0 ? claim.trim() : null
+  // Read as every other organization id is (MO-A3a): as given.
+  return namedOrgId(authService.readTokenPayload(header.slice(7))?.tenantId) ?? null
 }
 
 // Only a refusal touches the response: routes before this one have their own caching headers.

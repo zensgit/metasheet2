@@ -135,6 +135,10 @@
 # too. The third stays explicit because the wiring contract matches roster specs to tokens case-sensitively;
 # vitest still runs that file once. The four .spec.ts files, and MetaMaterialChangeRules.vue (outside the
 # stockPreparation `/**` entries), are in the roster and on.push.paths.
+#
+# 公共方案库 note (2026-12-24): ONE token added, `materialRulePlans.spec.ts` — the service spec of the shared rule
+# plan library. It is a substring of exactly one spec path; the spec is in the roster and on.push.paths.
+# Its page added a second, `StockPreparationRulePlans` (the library, the apply panel and the rules view), on the same terms.
 set -euo pipefail
 
 #
@@ -196,6 +200,7 @@ pnpm --filter @metasheet/web exec vitest run \
   JsonAssist \
   k3-endpoint-vocab-mirror \
   materialChangeRules.spec.ts \
+  materialRulePlans.spec.ts \
   materialRulesHistoryContract.spec.ts \
   MetaIntegrationFieldRuleAuthoring \
   MetaMaterialChangeRules.spec.ts \
@@ -224,6 +229,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationProjectWorkspaceView \
   StockPreparationRouteFailedPlain \
   StockPreparationRuleMatrix \
+  StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -232,11 +238,15 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
   StockPreparationYidaConnectionReuse \
+  StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
+  StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
+  StockPreparationYidaTargetSettings \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-batch-clarification.spec.ts \

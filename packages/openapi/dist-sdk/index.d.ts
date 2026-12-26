@@ -9183,6 +9183,13 @@ export interface paths {
                     };
                 };
                 400: components["responses"]["ValidationError"];
+                /** @description Self-registration is disabled */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description Conflict */
                 409: {
                     headers: {
@@ -13114,7 +13121,7 @@ export interface paths {
         };
         /**
          * Read changes against the preceding received batch
-         * @description Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines.
+         * @description Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines. The details object compares every archived field and has its own page, with up to 100 changed lines and 100 review items for the same page number. A page number is valid while either page has it.
          */
         get: operations["readStockPreparationSnapshotChanges"];
         put?: never;
@@ -13143,6 +13150,70 @@ export interface paths {
          * @description Requires the stock preparation administrator role. Supply the expected registration and version. An identical document returns written=false and retains the current version.
          */
         post: operations["saveStockPreparationMaterialChangeRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/material-change-rules/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the registered project sheets and the material change plan each one uses
+         * @description Requires the pull role. Returns plan names and whether each plan was adjusted, never the rules themselves. A row whose rules cannot be read has readable=false and does not fail the list.
+         */
+        get: operations["listStockPreparationMaterialChangeRulesUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/material-change-rules/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the shared material change rule plans
+         * @description Requires the pull role. Retired plans are included.
+         */
+        get: operations["listStockPreparationMaterialRulePlans"];
+        put?: never;
+        /**
+         * Create, edit, retire or restore a shared material change rule plan
+         * @description Requires the stock preparation administrator role. No sheet changes. A save that changes nothing returns written=false.
+         */
+        post: operations["saveStockPreparationMaterialRulePlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules/apply-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy a shared plan into one project sheet
+         * @description Requires the stock preparation administrator role. Supply the expected registration, sheet version and plan version. The server reads the plan content itself. Accepted batches keep the rules recorded at receipt.
+         */
+        post: operations["applyStockPreparationMaterialRulePlan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14394,6 +14465,18 @@ export interface paths {
                                 /** Format: uuid */
                                 groupId: string;
                                 position: number;
+                                /** @description Present only for rows also in other pending approvals on this sheet. Does not prevent submission. */
+                                pendingOverlap?: {
+                                    /** @description Number of distinct overlapping records in this group. */
+                                    count: number;
+                                    /**
+                                     * Format: date-time
+                                     * @description Start time of the most recent overlapping pending approval.
+                                     */
+                                    latestSentAt: string;
+                                };
+                                /** @description When present, only these readable columns may contribute to row labels. Excludes fixed post results. */
+                                labelFieldIds?: string[];
                                 preview: components["schemas"]["MultitableBatchRoutePreview"];
                             }[];
                         };
@@ -16383,6 +16466,8 @@ export interface paths {
                             [key: string]: unknown;
                         };
                         order?: number;
+                        /** @description Id of another field of the same sheet. Moves this field to where that one stands: after it when moving down, before it when moving up. The fields of the sheet are renumbered from 0 in the order they are shown. Not together with order. */
+                        takePlaceOf?: string;
                     };
                 };
             };
@@ -16635,6 +16720,8 @@ export interface paths {
                     includeLinkSummaries?: boolean;
                     /** @description Restrict the authorized view to stock preparation manual supplementary rows before pagination. */
                     manualRowsOnly?: boolean;
+                    /** @description Approval instance id of a pushed batch. Narrows the authorized view to that batch's records before pagination; the view's own filter still applies. Session requests only. Every refusal is the same 404 with code `BATCH_ROWS_UNAVAILABLE`. */
+                    batchRows?: string;
                     /** @description Case-insensitive partial match across text/number fields */
                     search?: string;
                 };
@@ -16918,6 +17005,8 @@ export interface paths {
                 query?: {
                     q?: string;
                     limit?: number;
+                    /** @description Record id of the component a manual child is being added under; the answer may then carry childParent. */
+                    component?: string;
                 };
                 header?: never;
                 path: {
@@ -16938,6 +17027,11 @@ export interface paths {
                             data: {
                                 items: components["schemas"]["StockPreparationManualParentOption"][];
                                 truncated: boolean;
+                                /** @description Only with `component`, and only when the server is sure: the parent text a new manual child of that PLM component carries, as its PLM children store it, for this drawing number. Absent otherwise; the caller then keeps the component's own name. */
+                                childParent?: {
+                                    code: string;
+                                    name: string;
+                                };
                             };
                         };
                     };
@@ -25606,6 +25700,11 @@ export interface components {
             computedFilterSort?: boolean;
             ignoredSortFieldIds?: string[];
             ignoredFilterFieldIds?: string[];
+            /** @description Present only on a `batchRows` read. */
+            batchRows?: {
+                /** @description Number of records of the batch this reader can read. Hidden records are not counted. */
+                total: number;
+            };
             capabilityOrigin?: components["schemas"]["MultitableCapabilityOrigin"];
             permissions?: components["schemas"]["MultitableScopedPermissions"];
         };
@@ -26373,6 +26472,21 @@ export interface components {
             /** Format: uuid */
             groupId: string;
             sheetId: string;
+            /** @description Number of readable records deleted from this sheet. They are omitted from rows and require no result. Absent when zero. */
+            deletedCount?: number;
+            /** @description When present, only these readable columns may contribute to row labels. Excludes fixed post results. */
+            labelFieldIds?: string[];
+            /** @description View the source table opens in. Absent when the caller has no view of it to open. */
+            viewId?: string;
+            /** @description Returned columns that the stock preparation fill view hides. Absent when there are none. */
+            hiddenFieldIds?: string[];
+            /** @description Returned columns the batch was grouped by. Absent when there are none. */
+            groupFieldIds?: string[];
+            /**
+             * @description Present while a single approval step is current. Nothing can be filled in there.
+             * @enum {boolean}
+             */
+            approvalStep?: true;
             fields: components["schemas"]["MultitableBatchField"][];
             rows: {
                 id: string;
@@ -28648,6 +28762,8 @@ export interface components {
             updatedAt: string;
             actionable?: boolean;
             workflowKey?: string | null;
+            /** @description True when the item can only be handled on its details page. Absent otherwise. */
+            detailsOnly?: boolean;
         };
         TodoSources: {
             [key: string]: "ok" | "unavailable";
@@ -29204,6 +29320,87 @@ export interface components {
                 afterSpecification: string | null;
                 changes: ("added" | "removed" | "increased" | "decreased" | "specChanged")[];
             }[];
+            /** @description The full comparison of every archived field, with its own counts and page. An older server omits it. The older fields beside it keep their five kinds. */
+            details?: {
+                counts: {
+                    added: number;
+                    removed: number;
+                    increased: number;
+                    decreased: number;
+                    specChanged: number;
+                    unitChanged: number;
+                    positionChanged: number;
+                    levelChanged: number;
+                    parentChanged: number;
+                    versionChanged: number;
+                    materialChanged: number;
+                    nameChanged: number;
+                    perLevelChanged: number;
+                    statusChanged: number;
+                    contentChanged: number;
+                };
+                /** @description All review items, on every page. */
+                reviewCount: number;
+                /** @description Matched lines per field that could not be compared because the archived evidence is missing. */
+                notCompared: {
+                    [key: string]: number;
+                };
+                /** @description Covers rows and reviewItems together, and can have more pages than the older page beside it. */
+                page: {
+                    index: number;
+                    count: number;
+                    next: number | null;
+                };
+                rows: {
+                    snapshotLineId: string;
+                    componentCode: string | null;
+                    componentName: string | null;
+                    beforeUnit: string | null;
+                    afterUnit: string | null;
+                    beforeQuantity: number | null;
+                    afterQuantity: number | null;
+                    beforeSpecification: string | null;
+                    afterSpecification: string | null;
+                    /** @description positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. With it, a changed parent or level is among its fields. levelChanged is only for a line without a drawing number that is below another parent line at another BOM level. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. A total quantity is the exact decimal product of the archived quantities on the BOM path, so increased and decreased hold to the last digit. Where such a quantity is not archived, two totals that differ only by the binary rounding of a multiplication are one quantity. */
+                    changes: ("added" | "removed" | "increased" | "decreased" | "specChanged" | "unitChanged" | "positionChanged" | "levelChanged" | "parentChanged" | "versionChanged" | "materialChanged" | "nameChanged" | "perLevelChanged" | "statusChanged" | "contentChanged")[];
+                    /** @description Changed fields with their archived values. For an added or removed line, the identifying fields of its one side. */
+                    fields: {
+                        /** @enum {string} */
+                        field: "sourceVersion" | "material" | "componentName" | "parentCode" | "parentVersion" | "parentName" | "bomLevel" | "perLevelQuantity" | "lineStatus";
+                        before: (string | null) | number;
+                        after: (string | null) | number;
+                    }[];
+                }[];
+                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares their quantity or position. Where one PLM part has such lines in both batches, one row lists the changes of the part itself, which are its version, material, name and specification. It stands for all lines of that part that are held together, and its snapshotLineId names one of them. An item adds up all lines with one reason, drawing number, name and specification, so several such rows can belong to one item. Such a row has null quantities and units, and says nothing about them. With code_missing no row says positionChanged. Do not add the two counts together as a number of lines. */
+                reviewItems: {
+                    componentCode: string | null;
+                    componentName: string | null;
+                    /** @description The stored specification. An older server omits it. */
+                    specification?: string | null;
+                    /** @enum {string} */
+                    reason: "position_ambiguous" | "position_duplicate" | "position_missing" | "part_unclear" | "parent_unclear" | "code_missing" | "quantity_unreadable" | "unit_missing";
+                    beforeLines: number;
+                    afterLines: number;
+                }[];
+            };
+        };
+        StockPrepSnapshotChangeRefusal: {
+            /** @enum {boolean} */
+            ok: false;
+            error: {
+                code: string;
+                message: string;
+                /** @description Why the two batches cannot be compared. Codes only. Other refusals omit the reason. */
+                details?: {
+                    /** @enum {string} */
+                    reason?: "archive_unavailable" | "version_unclear" | "ambiguous" | "incomplete" | "base_missing" | "incomplete_lines" | "ambiguous_lines" | "receipt_missing";
+                    /**
+                     * @description The previous batch or the requested batch.
+                     * @enum {string}
+                     */
+                    target?: "base" | "current";
+                };
+            };
         };
         StockPrepSnapshotDispatchHistory: {
             snapshotBatchId: string;
@@ -29353,6 +29550,73 @@ export interface components {
                 set: boolean;
             };
             written: boolean;
+        };
+        /** @description Where a sheet stands against the shared plan last copied into it. Copies are never live-linked. */
+        StockPrepRulePlanOrigin: {
+            planId: string;
+            planVersion: number;
+            /** @description The plan in use on the sheet no longer matches the copy. */
+            sheetChanged: boolean;
+            /**
+             * @description What happened to the shared plan since the copy.
+             * @enum {string}
+             */
+            planState: "same" | "updated" | "retired" | "unreadable";
+        };
+        StockPrepRulePlan: {
+            id: string;
+            version: number;
+            /** @enum {string} */
+            status: "active" | "retired";
+            /** @description Null when the stored plan cannot be read. */
+            plan: components["schemas"]["StockPrepMaterialDispositionPlan"] | null;
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        StockPrepRulePlanList: {
+            count: number;
+            /** @enum {integer} */
+            limit: 100;
+            items: components["schemas"]["StockPrepRulePlan"][];
+            may: {
+                set: boolean;
+            };
+        };
+        /** @description Create: planId null, expectedVersion 0, status active and a plan. Edit: planId, its version, status active and a plan. Retire: status retired and plan null. Restore: status active and plan null. */
+        StockPrepRulePlanSaveRequest: {
+            planId: string | null;
+            expectedVersion: number;
+            /** @enum {string} */
+            status: "active" | "retired";
+            /** @description The name must not be a reserved preset name. */
+            plan: components["schemas"]["StockPrepMaterialDispositionPlan"] | null;
+        };
+        StockPrepRulePlanSaved: {
+            item: components["schemas"]["StockPrepRulePlan"];
+            written: boolean;
+        };
+        StockPrepRulePlanApplyRequest: {
+            expectedTargetId: string;
+            expectedVersion: number;
+            planId: string;
+            expectedPlanVersion: number;
+            /** @description Permit replacing this sheet's own changes or a same-named copy. */
+            replaceExisting: boolean;
+        };
+        StockPrepRulePlanApplied: {
+            projectNo: string;
+            targetId: string;
+            sheetId: string;
+            /** @enum {string} */
+            status: "active" | "archived";
+            version: number;
+            rules: components["schemas"]["StockPrepMaterialChangeRules"];
+            may: {
+                set: boolean;
+            };
+            written: boolean;
+            replaced: boolean;
+            origin: components["schemas"]["StockPrepRulePlanOrigin"] | null;
         };
         StockPrepMaterialChangeRulesHistory: {
             projectNo: string;
@@ -34888,8 +35152,24 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            /** @description The requested batch or its receipt cannot be verified. The reason receipt_missing means that only the preceding batch has no receipt in the current registration. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepSnapshotChangeRefusal"];
+                };
+            };
+            /** @description The registration changed, or the two batches cannot be compared. In the second case the details carry a reason code. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepSnapshotChangeRefusal"];
+                };
+            };
             /** @description Internal server error */
             500: {
                 headers: {
@@ -35003,6 +35283,280 @@ export interface operations {
                         /** @enum {boolean} */
                         ok: true;
                         data: components["schemas"]["StockPrepMaterialChangeRulesSaved"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listStockPreparationMaterialChangeRulesUsage: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            count: number;
+                            items: {
+                                projectNo: string;
+                                /** @description The registration, needed to apply a shared plan. */
+                                targetId: string | null;
+                                sheetId: string | null;
+                                /** @enum {string|null} */
+                                status: "active" | "archived" | null;
+                                /** @description More than one registered project names this sheet, so its rules cannot be edited by project. */
+                                shared: boolean;
+                                readable: boolean;
+                                /** @description 0 means the rules were never set and the default plan applies. Null when the row is not readable. */
+                                version: number | null;
+                                plan: {
+                                    name: string;
+                                    /** @enum {string} */
+                                    preset: "std" | "custom" | "spare";
+                                    /** @description The plan acts differently from the built-in it is based on. The differences themselves are not listed. */
+                                    adjusted: boolean;
+                                } | null;
+                                /** @description Names of the plans saved as copies with this sheet. The plan in use can be one of them. */
+                                copies: string[];
+                                /** @description Null when the plan on the sheet is its own, or the row is not readable. */
+                                origin: components["schemas"]["StockPrepRulePlanOrigin"] | null;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listStockPreparationMaterialRulePlans: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepRulePlanList"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    saveStockPreparationMaterialRulePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepRulePlanSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepRulePlanSaved"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    applyStockPreparationMaterialRulePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepRulePlanApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepRulePlanApplied"];
                     };
                 };
             };

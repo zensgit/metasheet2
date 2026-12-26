@@ -80,7 +80,8 @@ const SESSION_ENDPOINTS = [
   'POST /api/auth/password/change', 'POST /api/auth/session-org',
 ]
 const PLATFORM_COMMANDS = [
-  'GET /api/admin/orgs', 'POST /api/admin/orgs', 'POST /api/admin/orgs/registry/close', 'POST /api/admin/orgs/:orgId/suspend',
+  'GET /api/admin/orgs', 'POST /api/admin/orgs', 'POST /api/admin/orgs/registry/close', 'POST /api/admin/orgs/rules/single-home',
+  'POST /api/admin/orgs/:orgId/suspend',
   'POST /api/admin/orgs/:orgId/resume', 'POST /api/admin/orgs/:orgId/close', 'GET /api/admin/directory/sources',
   'GET /api/admin/directory/sources/readiness', 'POST /api/admin/directory/sources/enforcement',
   'POST /api/admin/directory/sources/:sourceId/unbind', 'POST /api/admin/directory/sources/:sourceId/rebind',

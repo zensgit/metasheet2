@@ -6,8 +6,11 @@
  * applied this test since M4 (services/task-org-members.ts); the SQL lives here and they import it.
  *
  * `readSessionOrgState` answers for the caller's own session, whose account the token verification already checked:
- * is the claimed organization one they are still a member of, and is it active.
+ * is the claimed organization one they are still a member of, and is it active. A membership is authority here, so it
+ * passes the home cross-check every such read makes (MO-A3a, org-membership-at-home.ts).
  */
+
+import { membershipAtHomeSql } from './org-membership-at-home'
 
 /** `FROM … WHERE` of the active members of any organization; append `AND uo.org_id = …`. */
 export const ACTIVE_ORG_MEMBERS = `FROM user_orgs uo
@@ -45,6 +48,7 @@ export async function readSessionOrgState(query: OrgQuery, userId: string, orgId
       JOIN users u ON u.id = uo.user_id
       LEFT JOIN orgs o ON o.org_id = uo.org_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`, [userId, orgId])
   const row = result.rows[0] as { status?: unknown } | undefined
   if (!row) return 'not_member'

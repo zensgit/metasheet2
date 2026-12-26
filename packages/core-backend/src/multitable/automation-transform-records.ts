@@ -1,11 +1,14 @@
 /**
  * iPaaS S4-a — `transform_records`: turns the rows an earlier step read into named columns (ADR
- * adr-ipaas-steps-s1-s4-20261116 §6.1, §6.2). The work is done by the pipelines' own `transformRecord`, injected and
- * unchanged; this module narrows what may be asked of it. No I/O, no expression, no nested path.
+ * adr-ipaas-steps-s1-s4-20261116 §6.1, §6.2). The work is done by the pipelines' own `transformRecord`, injected; this
+ * module narrows what may be asked of it and reads dates as the grid does. No I/O, no expression, no nested path.
  *
  * The only dialect of the first release is `field_mappings_v1`.
  */
 import { isUsableColumnName } from './automation-step-outputs'
+import { getZonedParts, utcMsFromParts } from './automation-timezone'
+import { resolveMultitableBusinessTimezone } from './business-timezone'
+import { isValidDateOnlyInput, normalizeDateTimeText, parseDateTimeText } from './date-time-wall-clock'
 
 export const TRANSFORM_RECORDS_ACTION_TYPE = 'transform_records'
 export const TRANSFORM_RECORDS_DIALECT = 'field_mappings_v1'
@@ -24,8 +27,14 @@ export interface TransformFieldMapping {
   transform?: TransformFunction[]
   defaultValue?: TransformLiteral
 }
+/** What a failed read or convert step does to the ones after it. */
+export type StepOnError = 'stop' | 'continue'
+export const ON_ERROR_MESSAGE = '.onError must be stop or continue'
+export const isStepOnError = (value: unknown): value is StepOnError => value === 'stop' || value === 'continue'
+
 export interface TransformRecordsConfig {
   stepKey: string
+  onError?: 'continue'
   /** `withRow`: the picked row's declared columns stand beside the source step's on every row (S4-d). */
   source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
@@ -33,7 +42,11 @@ export interface TransformRecordsConfig {
 }
 
 /** The engine's one function this step uses. */
-export type TransformRecordFn = (row: Record<string, unknown>, mappings: readonly TransformFieldMapping[]) => {
+export type TransformRecordFn = (
+  row: Record<string, unknown>,
+  mappings: readonly TransformFieldMapping[],
+  options?: { toDate: (value: unknown, format: unknown) => string; toNumber: (value: unknown) => unknown },
+) => {
   ok: boolean
   value: Record<string, unknown>
   errors: ReadonlyArray<{ field?: unknown }>
@@ -113,9 +126,10 @@ function mappingError(mapping: unknown): string | null {
 export function parseTransformRecordsConfig(config: unknown, path: string): { config: TransformRecordsConfig } | { error: string } {
   const refuse = (text: string) => ({ error: `${path}${text}` })
   if (!isRecord(config)) return refuse(' must be an object')
-  const extra = onlyKeys(config, ['stepKey', 'source', 'mapping', 'output'])
-  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping)`)
+  const extra = onlyKeys(config, ['stepKey', 'source', 'mapping', 'output', 'onError'])
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping, onError)`)
   if (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey)) return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
+  if (config.onError !== undefined && !isStepOnError(config.onError)) return refuse(ON_ERROR_MESSAGE)
   const { source, mapping } = config
   if (!isRecord(source) || onlyKeys(source, ['fromStep', 'withRow']) !== undefined || (source.withRow !== undefined && source.withRow !== true) || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
     return refuse('.source must be { fromStep: <name of an earlier step> }')
@@ -138,6 +152,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },
@@ -190,7 +205,8 @@ export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, un
         } else if (fn === 'dictMap') {
           length = Math.max(length, textLength(args.defaultValue), longest(Object.values(args.map as object)))
         }
-        work += length
+        // Reading a date takes far longer than its few characters suggest.
+        work += fn === 'toDate' ? 1000 : length
         if (work > TRANSFORM_MAX_WORK) return true
       }
       work += Math.max(length, textLength(defaultValue))
@@ -198,6 +214,63 @@ export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, un
     }
   }
   return false
+}
+
+/** Text for the grid's date rules, cut to the millisecond (they round, and 23:59:59.9999 would be the next day), with PostgreSQL's `+08` in full. */
+function dateText(value: unknown): string {
+  return normalizeDateTimeText(value).replace(/(\.\d{3})\d+/, '$1').replace(/(:\d{2}(?:\.\d+)?)([+-]\d{2})$/, '$1$2:00')
+}
+
+/** Counted from 1970 to `2026-12-25 16:30:05`, with milliseconds when there are any. */
+const clockText = (ms: number): string => new Date(ms).toISOString().replace('T', ' ').replace(/(?:\.000)?Z$/, '')
+
+function offsetText(minutes: number): string {
+  const part = (value: number) => String(Math.trunc(value)).padStart(2, '0')
+  return `${minutes < 0 ? '-' : '+'}${part(Math.abs(minutes) / 60)}:${part(Math.abs(minutes) % 60)}`
+}
+
+/**
+ * A day, or a day and its clock time, by the grid's own date rules, plus the ways programs keep one: 20261225, with
+ * 1630 or 163005 behind it, and milliseconds since 1970. A shorter number is no date: it may as well count seconds, or
+ * days as a spreadsheet does. The engine would read text in the server's own zone, and make a date of almost anything.
+ *
+ * A clock time that names no zone stays the one it is. An exact moment becomes the clock of the business timezone and
+ * keeps its offset, so it is still that moment.
+ */
+export function readDate(value: unknown, format: unknown, zone: string): string {
+  const given = dateText(value)
+  const text = given
+    .replace(/^(\d{8})(\d{2})(\d{2})(\d{2})$/, '$1 $2:$3:$4')
+    // Twelve digits can be milliseconds too, but with such a beginning only of 1976. They are never taken for those.
+    .replace(/^((?:19|20)\d{6})(\d{2})(\d{2})$/, '$1 $2:$3')
+    .replace(/^(\d{4})(\d{2})(\d{2})(?=$|[ T]\d)/, '$1-$2-$3')
+  let read = parseDateTimeText(text, 'UTC')
+  if (read.kind !== 'instant' && /^(?!(?:19|20)\d{10}$)-?\d{12,13}$/.test(given)) read = { kind: 'instant', ms: Number(given), hasZone: true }
+  else if (read.kind !== 'instant' || !isValidDateOnlyInput(text, 'UTC')) throw new Error('not a date')
+  let shown: string
+  if (read.hasZone) {
+    const { year, month, day, hour, minute, second } = getZonedParts(read.ms, zone)
+    const offset = utcMsFromParts(year, month, day, hour, minute, second) - Math.floor(read.ms / 1000) * 1000
+    // The parts do not say that a year is before Christ.
+    if (Math.abs(offset) > 86_400_000) throw new Error('not a date')
+    shown = clockText(read.ms + offset)
+    // Before standard time a zone could be seconds off, which an offset cannot say.
+    if (format !== 'date') shown = offset % 60_000 === 0 ? shown + offsetText(offset / 60_000) : new Date(read.ms).toISOString()
+  } else {
+    // The grid's rules read a clock time to the second.
+    shown = clockText(read.ms + Math.round(Number(`0${/:\d{2}(\.\d+)$/.exec(text)?.[1] ?? ''}`) * 1000))
+  }
+  if (!/^(?!0000)\d{4}-/.test(shown)) throw new Error('not a date')
+  return format === 'date' ? shown.slice(0, 10) : shown
+}
+
+/** A whole number past 2^53 has lost its last digits. */
+const isInexact = (value: unknown) => Number.isInteger(value) && !Number.isSafeInteger(value)
+
+/** Asked as soon as text becomes a number: the next function would go on with the wrong one. */
+function exactNumber(value: unknown): unknown {
+  if (isInexact(value)) throw new Error('not exact')
+  return value
 }
 
 /** All or nothing: one row that cannot be converted fails them all. */
@@ -209,12 +282,16 @@ export function transformRows(
   const { fieldMappings } = config.mapping
   const failedRows: number[] = []
   const failedFields = new Set<string>()
+  const zone = resolveMultitableBusinessTimezone()
+  const toDate = (value: unknown, format: unknown) => readDate(value, format, zone)
   const converted = rows.map((row, index) => {
     // No prototype: a column name can never reach an inherited member through the engine's path reader.
-    const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings)
-    if (!ok) {
+    const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings, { toDate, toNumber: exactNumber })
+    // A number that the mapping itself gives, as a default or out of a table, is asked here.
+    const tooLong = config.output.columns.filter((column) => isInexact(value[column]))
+    if (!ok || tooLong.length > 0) {
       failedRows.push(index + 1)
-      for (const { field } of errors) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
+      for (const field of [...errors.map((error) => error.field), ...tooLong]) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
     }
     return Object.fromEntries(config.output.columns.map((column) => [column, Object.is(value[column], -0) ? 0 : value[column] ?? null]))
   })

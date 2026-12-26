@@ -3106,6 +3106,8 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   assert.ok(scope.includes('recheckOperatorAccess'), 'G9: the header explains the additional resolver')
   assert.ok(scope.includes('Items 30 and 31 call recheckOperatorAccess'), 'G9: the header describes change confirmation and review')
   assert.ok(scope.includes('Items 25, 26 and 28 recheck the original'), 'G9: the header describes deferral and relationship access')
+  // The list of sheets and their plans (item 61) resolves the proven tenant and rechecks it after the read: the 43rd.
+  // The shared rule plans (items 62–64) add three: the list, the save and the copy into one sheet.
   const routes = read('lib', 'http-routes.cjs').replace(/\r\n/g, '\n')
   const assertRouteSteps = (name, steps, shared = '') => {
     const start = routes.indexOf('async ' + name + '(req, res) {')
@@ -3119,8 +3121,8 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
       offset = index + step.length
     }
   }
-  assert.equal((routes.match(/await recheckOperatorAccess\(/g) || []).length, 5,
-    'G9: both settings handlers, the common refresh reader, change decisions and confirmation history recheck membership')
+  assert.equal((routes.match(/await recheckOperatorAccess\(/g) || []).length, 9,
+    'G9: both settings handlers, the settings list, the three shared-plan handlers, the common refresh reader, change decisions and confirmation history recheck membership')
   const decisionGuard = routes.slice(routes.indexOf('async function recheckChangeDecisionAccess('),
     routes.indexOf('async function recheckDeferredAccess('))
   assert.match(decisionGuard, /await recheckOperatorAccess\(req, \{ tenantId: ctx\.scope\.tenantId, actorId: ctx\.actorId, tier: STOCK_PREP_PULL \}\)/,
@@ -3253,12 +3255,13 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   assertRouteSteps('stockPreparationSnapshotReceivedLines', ["return readRegisteredSnapshot(req, res, 'received')", ...receivedChecks], snapshotRead)
   const changesChecks = [...snapshotChecks]
   changesChecks.splice(changesChecks.indexOf('await lockDecisionRegistration(trx, scope, registrationId)'), 0,
-    'const comparison = changes ? await readSnapshotChangeBase(archive, batch) : null')
+    'const comparison = changes ? await readSnapshotChangeComparison(archive, batch) : null')
   changesChecks.splice(changesChecks.indexOf('await audit.appendWithin(trx, {'), 0,
     'for (const source of [batch, comparison?.base].filter(Boolean))',
     "const retained = await trx.countRows('integration_stock_prep_selected_source', {",
     'source_batch_id: snapshotBatchId, source_version: snapshotVersion,',
     'if (retained !== 1)',
+    'if (comparison?.refusal) throw new HttpRouteError(409,',
     'projectSnapshotChanges(batch, comparison.base, page)')
   assertRouteSteps('stockPreparationSnapshotChanges', ["return readRegisteredSnapshot(req, res, 'changes')", ...changesChecks], snapshotRead)
   assertRouteSteps('stockPreparationProjectSnapshotBatches', [
@@ -3273,8 +3276,8 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
     'await recheckChangeDecisionAccess(req, { scope, actorId })',
     'return sendOk(res, result)',
   ])
-  assert.equal(callSites, 42, 'G9: forty-two call sites — if this changes, the header list must too')
-  for (const marker of ['stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectMaterialChangeRulesGet', 'stockPreparationProjectMaterialChangeRulesSet', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
+  assert.equal(callSites, 46, 'G9: forty-six call sites — if this changes, the header list must too')
+  for (const marker of ['stockPreparationSheetCensusList', 'stockPreparationProjectSheetCensusGet', 'stockPreparationProjectRemnantAcknowledge', 'stockPreparationProjectRemnantAcknowledgementRevoke', 'stockPreparationHandoffStatus', 'stockPreparationHandoffAdvance', 'stockPreparationOperatorProjectBoard', 'tableActionDryRun', 'tableActionDryRunJobGet', 'stockPreparationProjectTargetArchive', 'stockPreparationProjectTargetRestore', 'stockPreparationProjectFieldsGet', 'stockPreparationProjectFieldsUpdate', 'stockPreparationProjectOverviewRefresh', 'stockPreparationMembersCustomRoleProjectTargets', 'repairProjectSheetContractOptions', 'stockPreparationProjectPilotGet', 'stockPreparationProjectPilotEnable', 'stockPreparationRefreshDecisionContext', 'stockPreparationRefreshContinuationConfirm', 'stockPreparationRefreshChangePlanConfirm', 'stockPreparationRefreshChangeReviewComplete', 'stockPreparationProjectManualRowsGet', 'stockPreparationProjectManualRowsSet', 'stockPreparationProjectMaterialChangeRulesGet', 'stockPreparationProjectMaterialChangeRulesSet', 'stockPreparationMaterialChangeRulesUsage', 'stockPreparationMaterialRulePlansList', 'stockPreparationMaterialRulePlanSave', 'stockPreparationProjectMaterialRulePlanApply', 'stockPreparationProjectPullBatchGet', 'stockPreparationPullBatchSettingsGet', 'stockPreparationPullBatchSettingsSet', 'stockPreparationProjectPullBatchSettingsSet', 'stockPreparationProjectPullBatchInstall', 'stockPreparationProjectSheetRepair', 'stockPreparationProjectSheetRepairFillsReport', 'stockPreparationProjectSheetRepairRuns']) {
     assert.ok(scope.includes(marker), `G9: the header enumerates ${marker}`)
   }
   // ...and the entry that went with the deleted call site is GONE from the header. Dropping a name

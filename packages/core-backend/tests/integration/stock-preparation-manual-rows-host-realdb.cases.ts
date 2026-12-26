@@ -56,6 +56,14 @@
  *   MR3-RD-12 rule P5 is no oracle: 修改 refuses (403) before it compares the request with a cell — or a row — the actor
  *             may not read (图号 hidden for a change of the parent, 父组件图号 hidden for a change of the 图号, a row the
  *             row policy denies), with ONE answer for every guess and every `expectedVersion`; nothing is written.
+ *   MR3-RD-13 the demand date of a manual row under a PLM component whose name has a space: a copied PLM child and a row
+ *             added with the picker's entry carry the unsplit name and are dated like the PLM child, with and without the
+ *             sheet's parent setting, and before that setting was ever written. So is a row added by 「在此组件下新增子件」
+ *             with the name the candidates route says for that component (`component=<record id>` → `childParent`).
+ *   MR3-RD-14 `childParent` is the date projection's own answer for the row asked about, never a candidate: a manual
+ *             component with the same 图号, a longer name and more children does not change it; nothing is said for a
+ *             component without PLM children, with two names among them, for unreadable rows or columns; `q` and
+ *             `limit` do not matter.
  * Values-free: every id is synthetic and per-run.
  */
 import { createRequire } from 'module'
@@ -85,6 +93,7 @@ const { syncStockPreparationContractOptionsForObject } = require(path.join(PLUGI
 const projectTargetStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-target-store.cjs')) as any
 const projectTargetsLib = require(path.join(PLUGIN_LIB, 'stock-preparation-project-targets.cjs')) as any
 const ownBaseLib = require(path.join(PLUGIN_LIB, 'stock-preparation-own-base.cjs')) as any
+const { splitNameAndSpec } = require(path.join(PLUGIN_LIB, 'stock-preparation-bom-expansion.cjs')).__internals as any
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -1472,6 +1481,162 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       const landed = await edit(id, parent(main, other, 'Synthetic parent'), { expectedVersion: before.version })
       expect(landed.status, JSON.stringify(landed.body)).toBe(200)
       expect((await row(id))!.version).toBe(before.version + 1)
+    })
+
+    const plmRow = (stack: Stack, path: string[], cells: Record<string, unknown>) => ({ projectNo: stack.projectNo, idempotencyKey: JSON.stringify({ path }),
+      componentSourceId: path.at(-1), path: JSON.stringify(path), totalQuantity: 1, active: true, ...cells })
+    const dated = async (stack: Stack, id: string) => {
+      const res = await http().post(`/api/multitable/sheets/${stack.sheetId}/stock-prep-effective-demand-dates`).send({ recordIds: [id] })
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      return res.body.data.dates.map((date: Record<string, unknown>) => [date.effectiveDemandDate, date.status])
+    }
+    const addUnder = async (stack: Stack, code: string, name: string | null) =>
+      idFromCreate(await create(stack, minimal(stack, { ...parent(stack, code, name), [phys(stack, 'leadTimeDays')]: 5 })))
+    /** What 「在此组件下新增子件」 on this row is told (the web sends the record id and reads only `childParent`). */
+    const childParentAnswer = async (stack: Stack, component: string, query: Record<string, string> = {}) => {
+      const res = await options(stack, { component, limit: '1', ...query })
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      return res.body.data as { items: Array<{ code: string; name: string | null }>; childParent?: { code: string; name: string } }
+    }
+    /** The dates route asks for a member of the sheet's tenant. */
+    async function asTenantMember(run: () => Promise<void>): Promise<void> {
+      await q("INSERT INTO orgs(org_id, origin, created_by) VALUES ($1, 'auto', 'test')", [tenantId])
+      await q('INSERT INTO user_orgs(user_id, org_id, is_active) VALUES ($1, $2, true)', [WRITER.id, tenantId])
+      try {
+        await run()
+      } finally {
+        await q('DELETE FROM user_orgs WHERE org_id = $1', [tenantId])
+        // MO-A3a: the first membership named this organization the member's home; that row goes before the organization.
+        await q('DELETE FROM user_home_org WHERE org_id = $1', [tenantId])
+        await q('DELETE FROM orgs WHERE org_id = $1', [tenantId])
+      }
+    }
+
+    test('MR3-RD-13 a manual row that carries the unsplit parent name of its PLM siblings is dated like them, with and without the parent setting', async () => {
+      actor = WRITER
+      const stack = await provision('unsplitname', { lock: true })
+      const [plmParent, plmChild] = ['p', 'c'].map(suffix => `rec_mrp1_us_${suffix}_${TOKEN}`)
+      const code = 'SYN-US'
+      const full = 'MOTOR Y2-90  B5 '
+      const own: string = splitNameAndSpec(full).componentName
+      await insertRow(stack, plmParent, plmRow(stack, ['A', 'P'], { componentCode: code, componentName: own, demandDate: '2027-03-31' }), null)
+      await insertRow(stack, plmChild, plmRow(stack, ['A', 'P', 'C'], { componentName: 'Bearing', parentComponentCode: code, parentComponentName: full, leadTimeDays: 5 }), null)
+      const add = (name: string | null) => addUnder(stack, code, name)
+      const calculated = [['2027-03-26', 'calculated']]
+      const keyProperty = async () => (await q('SELECT property FROM meta_fields WHERE id = $1', [phys(stack, 'idempotencyKey')])).rows[0].property
+      await asTenantMember(async () => {
+        expect(await dated(stack, plmChild)).toEqual(calculated)
+        // null: the setting was never written on this sheet.
+        for (const unnumbered of [null, false, true]) {
+          if (unnumbered === null) expect(await keyProperty() ?? {}).not.toHaveProperty('stockPreparationUnnumberedParents')
+          else await enableParentSetting(stack, unnumbered)
+          const copy = idFromCreate(await http().post(`/api/multitable/records/${plmChild}/manual-copy`).send({}))
+          expect((await row(copy))!.data[pair(stack).name]).toBe(full)
+          expect(await dated(stack, copy)).toEqual(calculated)
+          const offered = (await options(stack, { q: code, limit: '50' })).body.data
+          expect(offered.items[0]).toMatchObject({ code, name: full, kind: 'parent' })
+          expect(offered, 'nothing is named unless a component is asked about').not.toHaveProperty('childParent')
+          expect(await dated(stack, await add(offered.items[0].name))).toEqual(calculated)
+          // 「在此组件下新增子件」 on the PLM component's row, after the server answered and before
+          const childParentName = (await childParentAnswer(stack, plmParent)).childParent?.name
+          expect(childParentName).toBe(full)
+          expect(await dated(stack, await add(childParentName!))).toEqual(calculated)
+          expect(await dated(stack, await add(own))).toEqual(calculated)
+          expect(await dated(stack, await add('MOTOR Y2-100'))).toEqual([[null, 'needs_review']])
+        }
+      })
+    })
+
+    test('MR3-RD-14 the name of a new child is the projection’s answer for the row asked about, never a candidate', async () => {
+      actor = WRITER
+      const stack = await provision('childname', { lock: true })
+      const id = (suffix: string) => `rec_mrp1_cn_${suffix}_${TOKEN}`
+      const plm = (suffix: string, path: string[], cells: Record<string, unknown>) => insertRow(stack, id(suffix), plmRow(stack, path, cells), null)
+      const manual = (suffix: string, cells: Record<string, unknown>) => insertRow(stack, id(suffix),
+        { projectNo: stack.projectNo, idempotencyKey: `manual:v1:${id(suffix)}`, totalQuantity: 1, active: true, ...cells }, WRITER.id)
+      const under = (code: string, name: string) => ({ parentComponentCode: code, parentComponentName: name, leadTimeDays: 5 })
+      const said = async (suffix: string, query?: Record<string, string>) => (await childParentAnswer(stack, id(suffix), query)).childParent?.name
+      // MOTOR: the PLM component, and a manual component with the same 图号, a longer name and more children.
+      await plm('motor', ['A', 'M'], { componentCode: 'SYN-M', componentName: 'MOTOR', demandDate: '2027-03-31' })
+      await plm('motor_c', ['A', 'M', 'C'], under('SYN-M', 'MOTOR Y2-90'))
+      await manual('motor_long', { componentCode: 'SYN-M', componentName: 'MOTOR Y2-90 LONG', demandDate: '2027-06-30' })
+      for (const n of [1, 2, 3]) await manual(`motor_long_c${n}`, under('SYN-M', 'MOTOR Y2-90 LONG'))
+      // PUMP: no PLM children; a manual component with the same 图号 has a child.
+      await plm('pump', ['A', 'U'], { componentCode: 'SYN-U', componentName: 'PUMP', demandDate: '2027-03-31' })
+      await manual('pump_long', { componentCode: 'SYN-U', componentName: 'PUMP X1', demandDate: '2027-06-30' })
+      await manual('pump_long_c', under('SYN-U', 'PUMP X1'))
+      // VALVE: two names among its PLM children. GEAR: two children with one name, and a third that is not active.
+      await plm('valve', ['A', 'V'], { componentCode: 'SYN-V', componentName: 'VALVE', demandDate: '2027-03-31' })
+      await plm('valve_c1', ['A', 'V', 'C1'], under('SYN-V', 'VALVE DN50'))
+      await plm('valve_c2', ['A', 'V', 'C2'], under('SYN-V', 'VALVE DN65'))
+      await plm('gear', ['A', 'G'], { componentCode: 'SYN-G', componentName: 'GEAR', demandDate: '2027-03-31' })
+      await plm('gear_c1', ['A', 'G', 'C1'], under('SYN-G', 'GEAR Z20'))
+      await plm('gear_c2', ['A', 'G', 'C2'], under('SYN-G', 'GEAR Z20'))
+      await plm('gear_old', ['A', 'G', 'C3'], { ...under('SYN-G', 'GEAR Z18'), active: false })
+      await plm('retired', ['A', 'R'], { componentCode: 'SYN-R', componentName: 'RETIRED', active: false })
+      // FRAME: a name without a space is stored alike on the component and on its child.
+      await plm('frame', ['A', 'F'], { componentCode: 'SYN-F', componentName: 'FRAME', demandDate: '2027-03-31' })
+      await plm('frame_c', ['A', 'F', 'C'], under('SYN-F', 'FRAME'))
+      // HOOK: another component is stored under the text its child carries, so the projection would not read it back.
+      await plm('hook', ['A', 'H'], { componentCode: 'SYN-H', componentName: 'HOOK', demandDate: '2027-03-31' })
+      await plm('hook_c', ['A', 'H', 'C'], under('SYN-H', 'HOOK H5'))
+      await plm('hook_other', ['B', 'H5'], { componentCode: 'SYN-H', componentName: 'HOOK H5', demandDate: '2027-06-30' })
+      const deny = (...suffixes: string[]) => Promise.all(suffixes.map(suffix => q(
+        "INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [stack.sheetId, id(suffix), WRITER.id])))
+      const hide = (logical: string) => q(
+        "INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,false,true)", [stack.sheetId, phys(stack, logical), WRITER.id])
+      await asTenantMember(async () => {
+        // The candidates name SYN-M as most of its rows do: the manual component's name. Sent as the parent of a new
+        // row, that text is dated from the manual component, three months late.
+        const candidates = (await options(stack, { q: 'SYN-M', limit: '50' })).body.data
+        expect(candidates.items.filter((item: { code: string }) => item.code === 'SYN-M')).toEqual([expect.objectContaining({ name: 'MOTOR Y2-90 LONG', kind: 'parent', childCount: 4 })])
+        expect(await dated(stack, await addUnder(stack, 'SYN-M', 'MOTOR Y2-90 LONG'))).toEqual([['2027-06-25', 'calculated']])
+        expect(await said('motor')).toBe('MOTOR Y2-90')
+        expect(await dated(stack, await addUnder(stack, 'SYN-M', (await said('motor'))!))).toEqual([['2027-03-26', 'calculated']])
+        // Neither the search nor the cap decides it: nothing is listed here, and the name is the same.
+        const unlisted = await childParentAnswer(stack, id('motor'), { q: 'no candidate has this text', limit: '1' })
+        expect(unlisted).toMatchObject({ items: [], childParent: { code: 'SYN-M', name: 'MOTOR Y2-90' } })
+        expect((await childParentAnswer(stack, id('motor'), { q: 'SYN-U' })).childParent?.name).toBe('MOTOR Y2-90')
+
+        expect((await options(stack, { q: 'SYN-U' })).body.data.items[0]).toMatchObject({ code: 'SYN-U', name: 'PUMP X1' })
+        expect(await said('gear')).toBe('GEAR Z20')
+        expect(await said('frame')).toBe('FRAME')
+        for (const suffix of ['pump', 'valve', 'retired', 'hook', 'hook_other', 'motor_c', 'motor_long', 'motor_long_c1', 'absent']) {
+          expect(await childParentAnswer(stack, id(suffix)), suffix).not.toHaveProperty('childParent')
+        }
+        for (const component of [['a', 'b'], '', ' ', 'x'.repeat(256)]) {
+          expect((await http().get(`/api/multitable/sheets/${stack.sheetId}/manual-rows/parent-options`).query({ component })).status, JSON.stringify(component)).toBe(400)
+        }
+
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [stack.sheetId])
+        try {
+          await deny('gear_c1')
+          expect(await said('gear'), 'one readable child is enough').toBe('GEAR Z20')
+          await deny('gear_c2')
+          expect(await said('gear'), 'no readable child').toBeUndefined()
+          await q('DELETE FROM record_permissions WHERE sheet_id = $1', [stack.sheetId])
+          await deny('valve_c2')
+          expect(await said('valve'), 'the readable children carry one name').toBe('VALVE DN50')
+          await deny('motor', 'frame')
+          for (const suffix of ['motor', 'frame']) expect(await said(suffix), `${suffix} itself is not readable`).toBeUndefined()
+          actor = ADMIN
+          expect(await said('motor'), 'the row policy does not bind an admin').toBe('MOTOR Y2-90')
+          actor = WRITER
+          await q('DELETE FROM record_permissions WHERE sheet_id = $1', [stack.sheetId])
+          // 有效 decides which children count, so an answer would tell it.
+          for (const column of ['path', 'parentComponentName', 'componentCode', 'active']) {
+            await hide(column)
+            expect(await said('motor'), `${column} is hidden`).toBeUndefined()
+            await q('DELETE FROM field_permissions WHERE sheet_id = $1', [stack.sheetId])
+            expect(await said('motor')).toBe('MOTOR Y2-90')
+          }
+        } finally {
+          actor = WRITER
+          await q('DELETE FROM field_permissions WHERE sheet_id = $1', [stack.sheetId])
+          await q('DELETE FROM record_permissions WHERE sheet_id = $1', [stack.sheetId])
+          await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [stack.sheetId])
+        }
+      })
     })
   })
 }

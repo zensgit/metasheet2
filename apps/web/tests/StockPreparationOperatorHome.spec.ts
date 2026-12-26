@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h as vnode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
+import { createApp, defineComponent, h as vnode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
 
 // 任务首页 + 下一步条 + 状态徽标 (P0-2/P0-3/P0-6) — the claims 设计稿 §6.1's P0 acceptance list
 // requires this spec to pin:
@@ -198,13 +198,16 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(resync.key).toBe('resync')
     expect(resync.action).toBeNull()
     expect(resync.zh).toContain('请联系拉取人员')
-    // Rule 3 keeps its action (deciding is the floor's own step) but its trailing sync clause follows
-    // the flag too.
+    expect(resync.zh).toContain('由对方确认后写入')
+    // Rule 3 keeps its action (deciding is the floor's own step) but who to tell follows the flag too.
     const pending = operatorNextStep({ ...base, pendingDecisionCount: 2, canPull: false })
     expect(pending.action).toBe('go-confirm')
-    expect(pending.zh).toContain('告知拉取人员再同步一次')
-    expect(pending.zh).not.toContain('回来再同步一次')
-    expect(operatorNextStep({ ...base, pendingDecisionCount: 2 }).zh).toContain('回来再同步一次')
+    expect(pending.zh).toContain('没定完之前,新数据不会写进项目表。定完请告知拉取人员。')
+    const pullerPending = operatorNextStep({ ...base, pendingDecisionCount: 2 })
+    expect(pullerPending.zh).toContain('没定完之前,新数据不会写进项目表。')
+    expect(pullerPending.zh).not.toContain('拉取人员')
+    // Neither promises that a sync then writes: that depends on what was chosen.
+    for (const step of [pending, pullerPending]) expect(step.zh).not.toContain('再同步一次')
     // The other rules are untouched by the flag.
     expect(operatorNextStep({ ...base, missingComponentsCount: 3, canPull: false }).action).toBe('view-missing')
     // Absent reads as true — callers without a principal keep today's words.
@@ -223,9 +226,59 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.actionZh).toContain('2')
   })
 
-  it('4. 刚确认完(justConfirmed)→ 再同步一次', () => {
+  it('4. 刚确认完(justConfirmed)→ 说清三种选择各要等什么,按钮是「再同步一次」', () => {
     const result = operatorNextStep({ ...base, justConfirmed: true })
+    expect(result.key).toBe('resync')
     expect(result.action).toBe('resync')
+    expect(result.zh).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
+    expect(result.zh).toContain('要等源系统的数据改了再同步。同步后仍没写进去,请联系管理员。')
+  })
+
+  it('0. this page is driving a background pull → say so, with no button that would replace that pull', () => {
+    const result = operatorNextStep({ ...base, hasExported: false, pulledRowCount: 0, pullGap: 'unfinished', backgroundPullRunning: true })
+    expect(result.key).toBe('running')
+    expect(result.action).toBeNull()
+    expect(result.zh).toContain('写完之前请不要关闭、刷新或离开这一页')
+  })
+
+  it('3c. the last write did not finish → do not export, pull again; it never claims that everything is in the table', () => {
+    for (const extra of [{ hasExported: false }, { isCurrentHandler: true }, { justConfirmed: true }, {}]) {
+      const result = operatorNextStep({ ...base, ...extra, pullGap: 'unfinished' })
+      expect(result.key).toBe('pull-gap')
+      expect(result.action).toBe('resync')
+      expect(result.zh).toContain('上次拉取没有写完,表里可能只有一部分数据,请先不要导出。再拉取一次,会接着写完')
+    }
+    const asker = operatorNextStep({ ...base, pullGap: 'unfinished', canPull: false })
+    expect(asker.action).toBeNull()
+    expect(asker.zh).toContain('请先不要导出。请联系拉取人员再拉取一次')
+    // Decisions and missing parts still come first: a pull cannot finish before them.
+    expect(operatorNextStep({ ...base, pullGap: 'unfinished', pendingDecisionCount: 2 }).key).toBe('pending')
+    expect(operatorNextStep({ ...base, pullGap: 'partial' }).zh).toContain('上次拉取有些行没有写进表里')
+  })
+
+  it('4b. the last pull stopped at held rows → the table holds the earlier data; a decision just made on this page speaks first', () => {
+    const result = operatorNextStep({ ...base, hasExported: false, pullGap: 'held' })
+    expect(result.key).toBe('pull-gap')
+    expect(result.action).toBe('resync')
+    expect(result.zh).toContain('所以没有写入。表里还是之前拉取的数据')
+    expect(result.zh).not.toContain('都在多维表里')
+    expect(operatorNextStep({ ...base, pullGap: 'held', canPull: false }).action).toBeNull()
+    expect(operatorNextStep({ ...base, pullGap: 'held', justConfirmed: true }).key).toBe('resync')
+    // What a pull shows about held rows depends on the project's size; both ways it says why and what to do.
+    expect(result.zh).toContain('再拉取一次,结果里会写明原因和下一步。')
+    // No gap: the rules read as before.
+    expect(operatorNextStep({ ...base, hasExported: false, pullGap: null }).key).toBe('fill')
+  })
+
+  it.each([{ boardFound: false }, { pulledRowCount: 0 }])('a first pull that was stopped is not 「还没有数据,先拉进来」 (%o)', (empty) => {
+    const held = operatorNextStep({ ...base, hasExported: false, ...empty, pullGap: 'held' })
+    expect(held.key).toBe('pull-gap')
+    expect(held.zh).toBe('上次拉取有几行要先确认,所以没有写入,表里还没有数据。再拉取一次,结果里会写明原因和下一步。')
+    expect(operatorNextStep({ ...base, ...empty, pullGap: 'held', canPull: false }).zh).toBe('上次拉取有几行要先确认,所以没有写入,表里还没有数据。请联系拉取人员处理。')
+    for (const pullGap of ['unfinished', 'partial'] as const) expect(operatorNextStep({ ...base, ...empty, pullGap }).key).toBe('pull-gap')
+    expect(operatorNextStep({ ...base, ...empty, pullGap: null }).key).toBe('pull')
+    // A table that could not be read is neither empty nor full of earlier data.
+    expect(operatorNextStep({ ...base, ...empty, rowsUnread: true, pullGap: 'held' }).zh).toBe('上次拉取有几行要先确认,所以没有写入。再拉取一次,结果里会写明原因和下一步。')
   })
 
   it('5. 已写入且未导出 → 到多维表填写这个项目', () => {
@@ -245,17 +298,18 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.actionEn).toBe('')
   })
 
-  it('priority: 拉取 beats every other condition even when they are also true', () => {
+  it('priority: an empty board with open decisions goes to confirmation before pulling', () => {
     const result = operatorNextStep({
       ...base,
-      boardFound: false,
+      boardFound: true,
       pulledRowCount: 0,
-      missingComponentsCount: 5,
+      missingComponentsCount: 0,
       pendingDecisionCount: 5,
       justConfirmed: true,
       isCurrentHandler: true,
     })
-    expect(result.action).toBe('pull')
+    expect(result.action).toBe('go-confirm')
+    expect(result.zh).toContain('有 5 件')
   })
 
   it('priority: 缺件 beats pendingDecisionCount/justConfirmed/isCurrentHandler', () => {
@@ -458,6 +512,18 @@ describe('本机记忆 (D1=A 的本机那一半 / D8) — operatorHomeMemory.ts'
 })
 
 describe('目录 ∪ 本机记忆的合并方向 (D1=A) — operatorHomeCards.ts', () => {
+  it.each([
+    ['failed', 'SELECT_OPTION_NOT_FOUND', '有些行没有写进去'],
+    ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入'],
+  ])('a live %s pull without counts wins over a remembered ready badge', (lastPullOutcome, lastPullCode, word) => {
+    const [card] = buildOperatorHomeCards(
+      [directoryRow({ archived: false, pulledRowCount: null, lastPullOutcome, lastPullCode })],
+      [{ projectNo: PROJECT_NO, updatedAt: '2026-09-08T00:00:00.000Z', postureKey: 'ready' }],
+    )
+    expect(card.posture.zh).toBe(word)
+    expect(card.postureFromMemory).toBe(false)
+  })
+
   it('a directory row\'s LIVE pending count wins over anything remembered', () => {
     const cards = buildOperatorHomeCards(
       [directoryRow({ pendingDecisionCount: 2 })],
@@ -655,6 +721,62 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     expect(memoryCards[0].posture.tone).toBe(posture.tone)
   })
 
+  it.each([
+    ['failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', '上次没有写完', '表里可能只有一部分数据,请先不要导出'],
+    ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入', '表里还是之前拉取的数据'],
+    ['failed', 'SELECT_OPTION_NOT_FOUND', '有些行没有写进去', '上次拉取有些行没有写进表里'],
+  ])('the list says that the last pull is not in the table (%s, %s): neither 可以导出 nor 待填写', (lastPullOutcome, lastPullCode, badge, note) => {
+    const projectTargets = { count: 1, limit: 200, items: [{
+      projectNo: PROJECT_NO, sheetId: 'sheet_syn', status: 'active', activeRowCount: 100, rowCount: 100, countsBounded: false, procurementOpenCount: 5,
+    }] }
+    for (const canPull of [true, false]) {
+      const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
+        scope: SCOPE, canPull, directoryLoaded: true, projectTargets,
+        directory: directoryWith({ archived: false, pulledRowCount: 100, lastPullOutcome, lastPullCode }),
+      })
+      try {
+        expect(root.querySelector('[data-testid="stock-prep-operator-home-card-badge"]')?.textContent?.trim()).toBe(badge)
+        const text = root.querySelector('[data-testid="stock-prep-operator-home-pull-gap"]')?.textContent ?? ''
+        expect(text).toContain(note)
+        expect(text.includes('请联系拉取人员')).toBe(!canPull)
+        expect(root.querySelector('[data-testid="stock-prep-operator-home-card-action"]')).toBeNull()
+      } finally { unmount() }
+    }
+  })
+
+  it.each([[0, '所以没有写入,表里还没有数据'], [null, '所以没有写入。再拉取一次']])('a first pull that was stopped: the list says so instead of 「还没拉过」, and speaks of no earlier data (rows: %s)', (pulledRowCount, note) => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
+      scope: SCOPE, canPull: true, directoryLoaded: true,
+      directory: directoryWith({ archived: false, pulledRowCount, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' }),
+    })
+    try {
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-card-badge"]')?.textContent?.trim()).toBe('上次拉取未写入')
+      const text = root.querySelector('[data-testid="stock-prep-operator-home-pull-gap"]')?.textContent ?? ''
+      expect(text).toContain(note)
+      expect(text).not.toContain('之前拉取的数据')
+    } finally { unmount() }
+  })
+
+  it.each([
+    ['previewed', null, 100],
+    ['applied', null, 100],
+    [null, null, 100],
+    [undefined, undefined, 100],
+  ])('the list reads as before when nothing is missing (%s, %s)', (lastPullOutcome, lastPullCode, pulledRowCount) => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
+      scope: SCOPE, directoryLoaded: true, directory: directoryWith({ archived: false, pulledRowCount, lastPullOutcome, lastPullCode }),
+    })
+    try {
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-card-badge"]')?.textContent?.trim()).toBe('可以导出')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-pull-gap"]')).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('a remembered project keeps the state across a visit whose directory cannot be read', () => {
+    const [card] = buildOperatorHomeCards([], [{ projectNo: PROJECT_NO, updatedAt: '2026-09-08T00:00:00.000Z', postureKey: 'pull_incomplete' }])
+    expect(card.posture).toMatchObject({ key: 'pull_incomplete', zh: '上次拉取没有完成' })
+  })
+
   it('the home card badge says exactly what stockPrepPosture() says', () => {
     const root = mount(StockPreparationOperatorHome, {
       directory: directoryWith({ pendingDecisionCount: 2 }),
@@ -734,10 +856,11 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
 
   // ---- §4.2 rule 4 across the unmount that is the ONLY way to reach it ---------------------------
 
-  it('rule 4: 确认完回来 still says 再同步一次 after the tab unmounted and remounted', async () => {
+  it('rule 4: 确认完回来 still says what the decisions lead to after the tab unmounted and remounted', async () => {
     h.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes('/operator/projects')) return ok(emptyDirectory())
       if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 12 }))
+      if (path.includes('/target')) return new Response(JSON.stringify({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }), { status: 404 })
       if (path.includes('/handoff')) return new Response('', { status: 404 })
       return ok({})
     })
@@ -751,14 +874,15 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar).not.toBeNull()
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent)
-      .toContain('再同步一次')
+    expect(bar.textContent).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
   })
 
   it('rule 4 does NOT latch: a project this browser never saw held falls through to the later rules', async () => {
     h.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes('/operator/projects')) return ok(emptyDirectory())
       if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 12 }))
+      if (path.includes('/target')) return new Response(JSON.stringify({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }), { status: 404 })
       if (path.includes('/handoff')) return new Response('', { status: 404 })
       return ok({})
     })
@@ -803,11 +927,12 @@ describe('首页项目的表格入口和设置', () => {
     const readVerifiedTodo = vi.fn()
     const onOpenMultitable = vi.fn()
     const onOpenProject = vi.fn()
+    const onOpenProjectSettings = vi.fn()
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directoryLoaded: true,
       directory: directoryWith({ projectName, archived, pendingDecisionCount: pending, pulledRowCount: count }),
       projectTargets: targetList(count, unfilled, archived ? 'archived' : 'active'),
-      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject,
+      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject, onOpenProjectSettings,
     })
     try {
       expect(find(root, primary)?.textContent?.trim()).toBe('打开表格')
@@ -816,7 +941,7 @@ describe('首页项目的表格入口和设置', () => {
       if (unfilled) expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
       if (count === 0) expect(find(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('0 行')
       const settingsId = archived ? 'stock-prep-operator-home-archived-open' : settings
-      expect(find(root, settingsId)?.textContent?.trim()).toBe('此表设置')
+      expect(find(root, settingsId)?.textContent?.trim()).toBe('表设置')
       if (action) expect(find(root, secondary)?.textContent).toContain(action)
       else expect(find(root, secondary)).toBeNull()
       expect(root.textContent).not.toContain('继续填写')
@@ -829,9 +954,187 @@ describe('首页项目的表格入口和设置', () => {
       expect(onOpenMultitable.mock.calls).toEqual([[handle], [handle]])
       expect(onOpenProject).not.toHaveBeenCalled()
       expect(readVerifiedTodo).not.toHaveBeenCalled()
+      expect(onOpenProjectSettings).not.toHaveBeenCalled()
       await click(root, settingsId)
-      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProjectSettings.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProject).not.toHaveBeenCalled()
       expect(onOpenMultitable).toHaveBeenCalledTimes(2)
+    } finally { unmount() }
+  })
+
+  it.each([
+    ['什么都没变', 1], ['已离开列表', 1], ['换了账号', 0], ['换了工作区', 0], ['在别的标签页换了工作区', 0],
+  ] as const)('「导出预览」里点「导出 Excel」后，文件返回时%s：下载 %i 个文件', async (change, files) => {
+    let answer!: () => void
+    h.apiFetch.mockReset()
+    let refused = false
+    h.apiFetch.mockImplementation((_path: string, options?: { assertSession?: (headers: Headers) => void }) => new Promise<Response>((resolve, reject) => {
+      // The real call asks once more before it reads the answer, so that a late 401 cannot sign out the next person.
+      answer = () => {
+        try {
+          options!.assertSession!(new Headers())
+          resolve(new Response(new Blob(['synthetic']), { status: 200 }))
+        } catch (error) {
+          refused = true
+          reject(error)
+        }
+      }
+    }))
+    const saved = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    URL.createObjectURL = vi.fn(() => 'blob:synthetic')
+    URL.revokeObjectURL = vi.fn()
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const options = shallowReactive({
+      scope: { ...SCOPE }, directoryLoaded: true, directory: directoryWith({ projectName, archived: false, pulledRowCount: 3 }), projectTargets: targetList(),
+    })
+    const { root, unmount } = mountIsolated(() => vnode(StockPreparationOperatorHome as Component, { ...options }))
+    try {
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.sp-home__export-dialog')!
+      dialog.showModal = () => { dialog.open = true }
+      dialog.close = () => { dialog.open = false }
+      expect(find(root, secondary)?.textContent?.trim()).toBe('导出预览')
+      await click(root, secondary)
+      expect(dialog.open).toBe(true)
+      expect(h.apiFetch).not.toHaveBeenCalled()
+      await click(root, 'stock-prep-export-confirm')
+      expect(dialog.open).toBe(false)
+      expect(h.apiFetch).toHaveBeenCalledTimes(1)
+      expect(String(h.apiFetch.mock.calls[0][0])).toContain(PROJECT_NO)
+      if (change === '已离开列表') unmount()
+      if (change === '换了账号') localStorage.setItem('auth_token', 'synthetic-second-session')
+      if (change === '换了工作区') options.scope = { ...SCOPE, workspaceId: 'another-workspace' }
+      if (change === '在别的标签页换了工作区') localStorage.setItem('workspaceId', 'another-workspace')
+      await nextTick()
+      answer()
+      for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setTimeout(resolve, 0))
+      expect(download).toHaveBeenCalledTimes(files)
+      expect(refused).toBe(files === 0)
+      expect(root.textContent).not.toContain('文件没有下载成功')
+    } finally {
+      if (change === '换了账号') localStorage.removeItem('auth_token')
+      if (change === '在别的标签页换了工作区') localStorage.removeItem('workspaceId')
+      if (change !== '已离开列表') unmount()
+      download.mockRestore()
+      URL.createObjectURL = saved.create
+      URL.revokeObjectURL = saved.revoke
+    }
+  })
+
+  it('没有项目名时，「导出预览」只写项目号', async () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directoryLoaded: true, directory: directoryWith({ archived: false, pulledRowCount: 3 }), projectTargets: targetList(),
+    })
+    try {
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.sp-home__export-dialog')!
+      dialog.showModal = () => { dialog.open = true }
+      await click(root, secondary)
+      expect(dialog.querySelector('p')?.textContent?.trim()).toBe(PROJECT_NO)
+      // A close event that arrives late belongs to the previous preview.
+      dialog.dispatchEvent(new Event('close'))
+      await nextTick()
+      expect(find(root, 'stock-prep-export-confirm')).not.toBeNull()
+      dialog.open = false
+      dialog.dispatchEvent(new Event('close'))
+      await nextTick()
+      expect(find(root, 'stock-prep-export-confirm')).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('清单的计数更新后，状态随之变为可导出或待填写，并显示最近拉取时间', async () => {
+    const lists = [targetList(3, 1), targetList(3, 0), targetList(3, 1)]
+    for (const list of lists) Object.assign(list.items[0], { lastPullAt: '2026-12-25T04:05:00.000Z' })
+    const shown = ref(lists[0])
+    const directory = directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 3 })
+    const { root, unmount } = mountIsolated(defineComponent(() => () => vnode(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, directory, projectTargets: shown.value as never,
+    })), {})
+    const badge = () => find(root, 'stock-prep-operator-home-card-badge')?.textContent
+    try {
+      expect(badge()).toContain('待填写')
+      expect(find(root, secondary)).toBeNull()
+      const pulled = find(root, 'stock-prep-operator-home-card-updated')
+      expect(pulled?.textContent).toMatch(/\d{1,2}:05/)
+      expect(pulled?.title).toContain('最近一次拉取')
+      shown.value = lists[1]
+      await nextTick()
+      expect(badge()).toContain('可导出')
+      expect(find(root, secondary)?.textContent).toContain('导出')
+      shown.value = lists[2]
+      await nextTick()
+      expect(badge()).toContain('待填写')
+    } finally { unmount() }
+  })
+
+  it('项目清单读得比重新统计早时，以项目表清单里的行数为准', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, projectTargets: targetList(8, 8),
+      directory: directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 0 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
+    } finally { unmount() }
+  })
+
+  it('项目表清单读不到时，不凭这台电脑的记忆说可以导出', async () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, countsUnread: true,
+      memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+      directory: directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 8 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('看不到进度')
+      expect(find(root, secondary)).toBeNull()
+      // No zero for a number nobody has, and one sentence that says why.
+      for (const key of ['fill', 'ready']) expect(find(root, `stock-prep-operator-home-filter-${key}`)?.textContent).toContain('—')
+      expect(find(root, 'stock-prep-operator-home-filter-pending_decision')?.textContent).toContain('0')
+      expect(find(root, 'stock-prep-operator-home-counts-unread')?.textContent).toContain('现在还没有读到')
+      // The dates still come from the directory. Nothing says that no work is waiting, or that a group is empty.
+      expect(root.textContent).toContain('最近更新')
+      expect(root.textContent).not.toContain('今天没有等您的事')
+      ;(find(root, 'stock-prep-operator-home-filter-fill') as HTMLButtonElement).click()
+      await nextTick()
+      expect(find(root, 'stock-prep-operator-home-filter-empty')?.textContent).toContain('现在还没有读到')
+      expect(find(root, 'stock-prep-home-project-total')).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('所有项目共用一张表的环境没有项目表清单，不说没有读到', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, countsUnread: true,
+      memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+      directory: directoryWith({ projectName, pendingDecisionCount: 0, pulledRowCount: 8 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-counts-unread')).toBeNull()
+      for (const [key, count] of [['fill', '0'], ['ready', '1']]) {
+        expect(find(root, `stock-prep-operator-home-filter-${key}`)?.textContent).toContain(count)
+      }
+      expect(root.textContent).toContain('今天没有等您的事')
+    } finally { unmount() }
+  })
+
+  it('行数超过统计上限的项目，只要统计到没填的行，就是待填写', () => {
+    const list = targetList(8, 1)
+    Object.assign(list.items[0], { countsBounded: true })
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, projectTargets: list,
+      directory: directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 8 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
+    } finally { unmount() }
+  })
+
+  it('清单还没读完时，这台电脑记得的项目先不能导出', async () => {
+    const loaded = ref(false)
+    const { root, unmount } = mountIsolated(defineComponent(() => () => vnode(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: loaded.value, memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+    })), {})
+    try {
+      expect(find(root, secondary)?.disabled).toBe(true)
+      loaded.value = true
+      await nextTick()
+      expect(find(root, secondary)?.disabled).toBe(false)
     } finally { unmount() }
   })
 
@@ -953,6 +1256,7 @@ describe('工作台首页拉取', () => {
         await nextTick()
         expect(document.activeElement).toBe(search)
         expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('完整项目号')
+        expect(root.querySelector('[data-testid="stock-prep-home-use-typed-number"]') !== null).toBe(partial === 'P2026-')
         expect(onPullProject).not.toHaveBeenCalled()
       }
       await type('  SYN-NEW-001  ')
@@ -961,6 +1265,68 @@ describe('工作台首页拉取', () => {
       submit.click()
       expect(onPullProject.mock.calls).toEqual([['SYN-NEW-001']])
       expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it.each([
+    { canPull: true, label: '拉取「P2026-00」' },
+    { canPull: false, label: '打开「P2026-00」' },
+  ])('a complete number that is part of a listed one can still be used ($label)', async ({ canPull, label }) => {
+    const readVerifiedSheet = vi.fn().mockResolvedValue(null)
+    const { root, unmount, onPullProject, submit, type } = mountSearch({ canPull, targetApi: { readVerifiedSheet } })
+    const offer = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-use-typed-number"]')
+    try {
+      expect(offer()).toBeNull()
+      await type(' P2026-00 ')
+      expect(offer()).toBeNull()
+      submit.click()
+      await nextTick()
+      expect(offer()?.textContent).toContain(label)
+      expect(onPullProject).not.toHaveBeenCalled()
+      expect(readVerifiedSheet).not.toHaveBeenCalled()
+      await type('P2026-0')
+      expect(offer()).toBeNull()
+      await type('P2026-00')
+      submit.click()
+      await nextTick()
+      offer()!.click()
+      await nextTick()
+      expect(onPullProject.mock.calls).toEqual(canPull ? [['P2026-00']] : [])
+      expect(readVerifiedSheet.mock.calls.map(call => call[0])).toEqual(canPull ? [] : ['P2026-00'])
+      expect(offer()).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('asks before it takes a text for a project name when the text can also be a project number', async () => {
+    const { root, unmount, onPullProject, submit, type } = mountSearch({ directory: directoryWith({ projectName: 'P2026-00' }) })
+    try {
+      await type('P2026-00')
+      submit.click()
+      await nextTick()
+      expect(onPullProject).not.toHaveBeenCalled()
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-use-typed-number"]')!.click()
+      expect(onPullProject.mock.calls).toEqual([['P2026-00']])
+    } finally { unmount() }
+  })
+
+  it('does not offer the typed number again while its table is being checked', async () => {
+    let finish!: (result: null) => void
+    const readVerifiedSheet = vi.fn(() => new Promise<null>(resolve => { finish = resolve }))
+    const { root, unmount, submit, type } = mountSearch({ canPull: false, targetApi: { readVerifiedSheet } })
+    const offer = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-use-typed-number"]')
+    try {
+      await type('P2026-00')
+      submit.click()
+      await nextTick()
+      offer()!.click()
+      submit.click()
+      await nextTick()
+      expect(offer()).toBeNull()
+      finish(null)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('暂时无法打开表格')
+      expect(offer()).toBeNull()
+      expect(readVerifiedSheet).toHaveBeenCalledTimes(1)
     } finally { unmount() }
   })
 

@@ -430,6 +430,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/multitable/sheets/:sheetId/automations',
   'POST /api/multitable/sheets/:sheetId/automations/:ruleId/integration-preview',
   'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview',
+  'POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview/write-back',
   'POST /api/multitable/sheets/:sheetId/automations/:ruleId/test',
   'POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status',
   'POST /api/multitable/sheets/:sheetId/automations/fwb/confirm',
@@ -895,6 +896,10 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-40
   'DELETE /api/integration/external-systems/:id',
   'DELETE /api/integration/external-systems/:id/share',
+  'GET /api/integration/stock-preparation/material-change-rules/plans',
+  'POST /api/integration/stock-preparation/material-change-rules/plans',
+  'GET /api/integration/stock-preparation/material-change-rules/usage',
+  'POST /api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
   'DELETE /api/integration/table-actions/:actionId/conflict-policies',
   'DELETE /api/integration/templates/:id',
   'GET /api/integration/adapters',

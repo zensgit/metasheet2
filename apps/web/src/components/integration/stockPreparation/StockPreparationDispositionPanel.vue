@@ -15,14 +15,20 @@
       <p v-if="trialCopies.length">{{ trialCopySummary }}</p>
       <div v-if="latest" role="status" class="comparison">
         <h4>{{ bi('本单最新方案', 'Latest order plan') }} v{{ latest.version }} · {{ planLabel(latest.rules.active) }}</h4>
-        <p class="muted">{{ bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
-        <table v-if="fieldDifferences.length || optionDifferences.length">
+        <p class="muted">{{ hasUnsavedRuleEdit
+          ? bi('左边是您还没保存的，右边是最新保存的。这里不会合并。您可以照着重新填。', 'The left side is what you have not saved. The right side is the latest save. Nothing is merged. You can fill yours in again from this list.')
+          : bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
+        <table v-if="nameDifference || fieldDifferences.length || optionDifferences.length">
           <thead><tr>
             <th scope="col">{{ bi('变化', 'Change') }}</th>
-            <th scope="col">{{ bi('本地', 'Local') }}</th>
-            <th scope="col">{{ bi('最新', 'Latest') }}</th>
+            <th scope="col">{{ hasUnsavedRuleEdit ? bi('我的修改', 'My edit') : bi('本地', 'Local') }}</th>
+            <th scope="col">{{ hasUnsavedRuleEdit ? bi('最新保存', 'Latest saved') : bi('最新', 'Latest') }}</th>
           </tr></thead>
-          <tbody><tr v-for="diff in fieldDifferences" :key="diff.type">
+          <tbody><tr v-if="nameDifference">
+            <th scope="row">{{ bi('方案', 'Plan') }}</th>
+            <td>{{ nameDifference.local }}</td><td>{{ nameDifference.remote }}</td>
+          </tr>
+          <tr v-for="diff in fieldDifferences" :key="diff.type">
             <th scope="row">{{ changeLabel(diff.type) }}</th>
             <td>{{ levelLabel(diff.local) }}</td><td>{{ levelLabel(diff.remote) }}</td>
           </tr>
@@ -33,7 +39,7 @@
           </tr></tbody>
         </table>
         <p v-else>{{ bi('两个方案的字段处置方式相同。', 'The field settings are identical.') }}</p>
-        <p v-if="copiesDiffer" class="muted">{{ bi('两边的副本列表也有变化。重读后只保留本单最新副本。', 'Saved copies differ. Reloading keeps only the latest order copies.') }}</p>
+        <p v-if="copyDifference" class="muted">{{ copyDifference }}</p>
       </div>
     </div>
     <ul v-else-if="!settingsOnly && filterOptions.length" class="totals filters" :aria-label="bi('按分级筛选本页物料', 'Filter materials on this page by level')">
@@ -63,6 +69,11 @@
             :disabled="naming" @click="select(option)"
           >{{ planLabel(option) }}</button>
         </div>
+        <template v-if="settingsOnly">
+          <p v-for="plan in renamedBuiltins" :key="plan.preset" class="muted" data-testid="stock-prep-rule-renamed-builtin">
+            {{ bi(`「${plan.name}」基于${builtinName(plan.preset)}`, `“${plan.name}” is based on ${builtinName(plan.preset)}`) }}
+          </p>
+        </template>
       </fieldset>
       <StockPreparationDispositionHistory
         v-if="baseline && loadHistory"
@@ -70,6 +81,8 @@
         :is-zh="isZh"
         :plan-label="planLabel"
         :selected-version="historyVersion"
+        :settings-only="settingsOnly"
+        :can-save="writable"
         @choose="chooseHistory"
         @reload="emit('reloadOrder')"
       />
@@ -135,8 +148,21 @@
             {{ bi('方案名称', 'Plan name') }}
             <input
               type="text" data-testid="stock-prep-rule-name" maxlength="32" autocomplete="off"
+              :readonly="builtinSelected" :aria-describedby="builtinSelected && writable ? 'stock-prep-rule-builtin-name' : undefined"
               :value="displayName(candidate)" @input="rename">
           </label>
+          <p v-if="builtinSelected && writable" id="stock-prep-rule-builtin-name" class="muted">
+            {{ bi('内置方案不能直接改名。需要新名称时，请用「另存为」。', 'A built-in plan cannot be renamed here. Use “Save as” for a new name.') }}
+          </p>
+          <div v-if="builtinChanged" class="builtin" data-testid="stock-prep-rule-builtin">
+            <span>{{ bi(`基于${builtinName(candidate.preset)}`, `Based on ${builtinName(candidate.preset)}`) }}</span>
+            <button v-if="writable" type="button" data-testid="stock-prep-rule-restore" @click="restoreBuiltin">
+              {{ bi('恢复默认', 'Restore default') }}
+            </button>
+          </div>
+          <p v-else-if="builtinRestored" role="status" class="muted">
+            {{ bi('已恢复为默认内容，点「保存」后生效。', 'The default is restored. Select “Save” to apply it.') }}
+          </p>
           <StockPreparationRuleMatrix :plan="candidate" :is-zh="isZh" :manual-fields="manualFields" @change="editPreferences" />
         </fieldset>
         <div v-if="writable" class="settings-actions">
@@ -155,7 +181,7 @@
           </div>
           <div v-else class="actions">
             <span class="muted">{{ copyCount >= maxSaved ? bi('本订单已有 20 个副本。', 'This order has 20 saved copies.')
-              : bi('保存后，本订单的后续批次使用此方案。', 'This plan applies to future batches of this order.') }}</span>
+              : bi('保存后，本订单以后分批拉取时按此方案核对；系统核实不了规则的批次，仍需人工核对。', 'This plan is used when this order is pulled in batches from now on. Batches whose rules cannot be verified are still reviewed by hand.') }}</span>
             <button type="button" :disabled="saving || blocked" @click="cancelEditing">{{ bi('取消', 'Cancel') }}</button>
             <button
               ref="copyButton" type="button" data-testid="stock-prep-rule-save-as"
@@ -242,6 +268,7 @@ import StockPreparationDispositionHistory from './StockPreparationDispositionHis
 import StockPreparationRuleMatrix from './StockPreparationRuleMatrix.vue'
 import StockPreparationRulePreferences from './StockPreparationRulePreferences.vue'
 import { choiceNames, optionNames, preferenceDifferences } from '../../../services/integration/stockPreparation/materialRuleOptions'
+import { englishPresetNames as englishNames } from '../../../services/integration/stockPreparation/materialChangeRules'
 import type { MaterialChangeRules as Configuration, MaterialRulesHistoryEntry, MaterialRulesState } from '../../../services/integration/stockPreparation/materialChangeRules'
 import {
   allowedLevels, configuredLevel, defaultPlan, dispositionChangeTypes, evaluateDisposition, levels, parsePlan, presetIds, previewDispositionLevel,
@@ -278,9 +305,6 @@ const emit = defineEmits<{
 }>()
 
 const presets = presetIds.map(defaultPlan)
-const englishNames: Record<PresetId, string> = {
-  std: 'Standard equipment', custom: 'Custom equipment', spare: 'After-sales spares',
-}
 const bi = (zh: string, en: string) => props.isZh ? zh : en
 const levelLabel = (level: DispositionLevel) => bi(...dispositionLevelLabels[level])
 const changeLabel = (type: DispositionChangeType) => bi(...materialChangeLabels[type])
@@ -289,6 +313,9 @@ const visibleFields = dispositionChangeTypes
 function displayName(plan: DispositionPlan) {
   const builtin = presets.find(p => p.preset === plan.preset)!
   return plan.name === builtin.name ? bi(builtin.name, englishNames[plan.preset]) : plan.name
+}
+function builtinName(id: PresetId) {
+  return bi(defaultPlan(id).name, englishNames[id])
 }
 function planLabel(plan: DispositionPlan) {
   const name = displayName(plan) || bi('未命名方案', 'Unnamed plan')
@@ -310,8 +337,9 @@ function copy(plan: DispositionPlan): DispositionPlan {
     ...(plan.actions && { actions: { ...plan.actions } }), ...(plan.manual && { manual: { ...plan.manual } }) }
 }
 
+const naming = ref(false)
+const copyName = ref('')
 const current = ref(defaultPlan('std'))
-const optionDifferences = computed(() => props.latest ? preferenceDifferences(current.value, props.latest.rules.active) : [])
 const candidate = ref(defaultPlan('std'))
 const selected = ref(defaultPlan('std'))
 const historyVersion = ref<number | null>(null)
@@ -324,16 +352,35 @@ const maxSaved = 20
 const baseline = shallowRef<Configuration>()
 const writable = computed(() => !props.paused && props.canSave === true && Boolean(baseline.value))
 const localCopies = computed(() => saved.value.slice(baseline.value?.saved.length ?? 0).map(planLabel))
-const copiesDiffer = computed(() => {
+const copyDifference = computed(() => {
   const remote = props.latest?.rules.saved
-  return remote && (remote.length !== saved.value.length || saved.value.some((plan, index) => !samePlan(plan, remote[index])))
+  if (!remote || (remote.length === saved.value.length && saved.value.every((plan, index) => samePlan(plan, remote[index])))) return ''
+  const names = (plans: readonly DispositionPlan[]) => plans.map(planLabel).join(bi('、', ', ')) || bi('（没有）', '(none)')
+  const mine = names(saved.value), theirs = names(remote)
+  const what = mine === theirs
+    ? bi('两边的副本名称相同，但内容有变化。', 'The copies have the same names on both sides, but their settings differ. ')
+    : bi(`两边的副本列表也不一样：您这边是${mine}；最新保存的是${theirs}。`, `The lists of copies differ as well: yours has ${mine}; the latest saved one has ${theirs}. `)
+  return what + bi('重读后只保留最新保存的副本。', 'Reloading keeps only the latest saved copies.')
 })
+/** The name typed for “save as”. It is an edit of its own, also when the plan itself is unchanged. */
+const newCopyName = computed(() => props.settingsOnly && naming.value ? copyName.value.trim() : '')
+// `current` is already applied. An edit that is not saved yet stays on `candidate`
+// (`selected` is only which slot a save would replace; `trialCopies` are extra plans).
+// Reading `current` here would hide that edit after someone else saves.
+const hasUnsavedRuleEdit = computed(() => newCopyName.value !== '' || !samePlan(candidate.value, current.value))
+const planForComparison = computed(() => hasUnsavedRuleEdit.value ? candidate.value : current.value)
+const nameDifference = computed(() => {
+  const mine = planForComparison.value, latest = props.latest?.rules.active
+  if (!latest || (mine.preset === latest.preset && (newCopyName.value || displayName(mine)) === displayName(latest))) return null
+  return { local: newCopyName.value || planLabel(mine), remote: planLabel(latest) }
+})
+const optionDifferences = computed(() => props.latest ? preferenceDifferences(planForComparison.value, props.latest.rules.active) : [])
 const fieldDifferences = computed(() => {
   const latest = props.latest?.rules.active
   if (!latest) return []
   return dispositionChangeTypes.flatMap(type => {
     if (props.manualFields?.includes(type)) return []
-    const local = configuredLevel(current.value, type)
+    const local = configuredLevel(planForComparison.value, type)
     const remote = configuredLevel(latest, type)
     return local === remote ? [] : [{ type, local, remote }]
   })
@@ -348,7 +395,7 @@ const hasDraft = computed(() => dirty.value || hasUnappliedTrial.value)
 // Browsing a template or history is not itself an edit. Keep unapplied custom
 // fields separate so restoring a draft never applies it to the freshly read rows.
 const hasEdits = computed(() => dirty.value || trialCopies.value.length > 0
-  || (props.settingsOnly && naming.value && !!copyName.value.trim())
+  || newCopyName.value !== ''
   || (!samePlan(candidate.value, selected.value) && !samePlan(candidate.value, current.value)))
 function captureDraft(): RuleEditorDraft | null {
   if (!hasEdits.value) return null
@@ -361,7 +408,7 @@ function captureDraft(): RuleEditorDraft | null {
     ...(props.settingsOnly && naming.value && keepTrial ? { copyName: copyName.value } : {}),
   }
 }
-defineExpose({ hasDraft, hasEdits, captureDraft })
+defineExpose({ hasDraft, hasEdits, hasUnsavedRuleEdit, captureDraft })
 const canSubmit = computed(() => writable.value && dirty.value && !props.saving && !props.blocked && !hasUnappliedTrial.value)
 // Older orders stored a renamed template only in active. A named saved copy
 // has its own slot and must never replace its source preset.
@@ -378,8 +425,12 @@ const options = computed(() => [
 ])
 const selectedIndex = computed(() => options.value.findIndex(plan =>
   plan.preset === selected.value.preset && equalName(plan.name, selected.value.name)))
-const naming = ref(false)
-const copyName = ref('')
+// The name is how a built-in plan is found again. Renaming one in place made the original leave the list.
+const builtinSelected = computed(() => selectedIndex.value >= 0 && selectedIndex.value < presets.length)
+const builtinChanged = computed(() => builtinSelected.value && !samePlan(candidate.value, defaultPlan(candidate.value.preset)))
+const builtinRestored = computed(() => builtinSelected.value && !builtinChanged.value && !samePlan(selected.value, candidate.value))
+const renamedBuiltins = computed(() => options.value.slice(0, presets.length)
+  .filter(plan => !equalName(plan.name, defaultPlan(plan.preset).name) && !equalName(plan.name, englishNames[plan.preset])))
 const copyInput = ref<HTMLInputElement>()
 const copyButton = ref<HTMLButtonElement>()
 const open = ref(false)
@@ -497,6 +548,12 @@ function rename(event: Event) {
   candidate.value.name = (event.target as HTMLInputElement).value
   feedback.value = ''
 }
+function restoreBuiltin() {
+  if (!writable.value || props.saving || props.blocked || !builtinSelected.value) return
+  historyVersion.value = null
+  candidate.value = defaultPlan(candidate.value.preset)
+  feedback.value = ''
+}
 function editPreferences(plan: DispositionPlan) {
   historyVersion.value = null
   candidate.value = plan
@@ -606,7 +663,8 @@ function saveOrder() {
 watch(current, plan => emit('preview', copy(plan)))
 watch(hasDraft, pending => { if (pending) emit('edited') })
 watch(() => props.loadHistory, () => {
-  if (historyVersion.value !== null) select(current.value)
+  // On a settings page an earlier plan stays chosen after a refused save: it is what the person wanted to save.
+  if (historyVersion.value !== null && !(props.settingsOnly && props.paused)) select(current.value)
 })
 watch(
   [() => props.scopeKey, () => props.configuration],
@@ -675,17 +733,18 @@ button:disabled { opacity: .55; cursor: default; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 8px 16px; }
 .editor label { display: grid; gap: 4px; }
 .editor .name { max-width: 24rem; }
-.picker--settings { grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 16px; }
-.picker--settings > :not(fieldset:first-child, .history) { grid-column: 1 / -1; }
+.picker--settings { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .rule-editor { display: grid; gap: 14px; }
 .rule-name { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: .9rem; }
 .rule-name input { width: min(22rem, 100%); box-sizing: border-box; min-width: 0; }
 .settings-actions { position: sticky; bottom: 0; z-index: 1; background: var(--ms-bg-surface, white); padding: 12px 0 2px; border-top: 1px solid var(--ms-border-light); }
 .settings-actions .muted { margin-inline-end: auto; }
+.settings-actions .rule-name { flex: 1 1 16rem; flex-wrap: nowrap; white-space: nowrap; }
+.settings-actions .rule-name input { flex: 1 1 0; width: auto; max-width: 28rem; }
 .settings-actions .apply { background: var(--ms-color-primary, #245bdc); color: #fff; }
 .settings-actions [role="alert"] { color: var(--ms-color-danger, #b42318); margin-bottom: 8px; }
 @media (max-width: 760px) {
-  .picker--settings { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .picker--settings { gap: 12px; }
   .settings-actions .muted { flex-basis: 100%; }
 }
 .editor :is(select, input) { min-width: 0; max-width: 100%; }
@@ -693,4 +752,6 @@ button:disabled { opacity: .55; cursor: default; }
 .save-order { border-top: 1px solid var(--ms-border-light); padding-top: 10px; }
 .order-summary { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
 .picker [role="status"] { overflow-wrap: anywhere; }
+.builtin { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.choices + .muted { margin-top: 8px; }
 </style>

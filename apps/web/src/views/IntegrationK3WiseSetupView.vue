@@ -1573,12 +1573,15 @@ async function saveConfiguration(): Promise<void> {
     if (payloads.sqlServer) {
       const sql = await upsertIntegrationSystem(payloads.sqlServer)
       form.sqlSystemId = sql.id
+      form.sqlSystemStatus = sql.status
       form.sqlHasCredentials = sql.hasCredentials === true
       form.sqlUsername = ''
       form.sqlPassword = ''
     }
     await loadSystems(true)
-    setStatus('K3 WISE 预设配置已保存', 'success')
+    setStatus(webApi.status === 'inactive'
+      ? 'K3 WISE 预设配置已保存；WebAPI 连接仍为停用，需要使用时请到数据工厂启用'
+      : 'K3 WISE 预设配置已保存', 'success')
   } catch {
     setStatus('保存 K3 WISE 预设配置失败，详情见服务端日志。', 'error')
   } finally {

@@ -133,7 +133,7 @@ test('按登记表核对项目状态、有效明细、更新日期及导出前�
     await expect(card.getByTestId(home + '-card-rows')).toHaveText(count + ' 行')
     await expect(card.getByTestId(home + '-card-badge')).toHaveText(status)
     await expect(card.getByTestId('stock-prep-home-open-sheet')).toHaveText('打开表格')
-    await expect(card.getByTestId(home + '-card-open')).toHaveText('此表设置')
+    await expect(card.getByTestId(home + '-card-open')).toHaveText('表设置')
     await expect(card.getByTestId('stock-prep-home-pull-project')).toHaveText('拉取')
   }
   await expect(cardFor(page, 0).getByTestId(home + '-card-action')).toHaveText('去确认')
@@ -212,7 +212,7 @@ test('已归档项目可从折叠区打开表格，并保留独立设置入口',
   const { log, reads } = await openRegisteredProjects(page, { archived: 2 })
   await page.getByTestId(home + '-archived-summary').click()
   const card = page.getByTestId(home + '-archived-card')
-  await expect(card.getByTestId(home + '-archived-open')).toHaveText('此表设置')
+  await expect(card.getByTestId(home + '-archived-open')).toHaveText('表设置')
   await expect(card.getByTestId('stock-prep-home-project-sheet')).toContainText(samples[2].projectNo)
   await card.getByTestId('stock-prep-home-open-sheet').click()
   await expectProjectSheet(page, 2)
@@ -263,7 +263,7 @@ async function expectNoHorizontalOverflow(page: Page) {
   })).toBeLessThanOrEqual(1)
 }
 
-test('桌面项目列表按名称与状态筛选、清空，再由此表设置进入对应看板', async ({ page }, testInfo) => {
+test('桌面项目列表按名称与状态筛选、清空，再由表设置进入对应看板', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready' })
   const rows = page.getByTestId(home + '-card')
@@ -318,7 +318,7 @@ test('桌面项目列表按名称与状态筛选、清空，再由此表设置�
   await expect(b).toBeVisible()
   await expect(page.getByTestId(home + '-removed-notice')).toHaveCount(0)
   await expect(b.getByTestId(home + '-card-action')).toHaveCount(0)
-  await expect(b.getByTestId(home + '-card-open')).toHaveText('此表设置')
+  await expect(b.getByTestId(home + '-card-open')).toHaveText('表设置')
   // This deployment uses no project sheets: 「打开表格」 opens the project's page.
   await b.getByTestId('stock-prep-home-open-sheet').click()
   await expect(page.getByTestId(destination)).toHaveCount(0)
@@ -326,10 +326,9 @@ test('桌面项目列表按名称与状态筛选、清空，再由此表设置�
   await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
   await expect(page.getByTestId('stock-prep-project-board-title')).toContainText(SYN_PROJECT_B)
   await expect(page.getByTestId('stock-prep-project-board-status')).toBeVisible()
-  const yida = page.getByTestId('stock-prep-project-board-yida')
-  await expect(yida).toBeDisabled()
-  await expect(yida).toContainText('需管理员权限')
-  await expect(page.getByTestId('stock-prep-project-board-yida-preview-toggle')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-project-yida-admin-only')).toContainText('请联系平台管理员')
+  await expect(page.getByTestId('stock-prep-project-board-yida')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-project-yida-toggle')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('single-project-board.png') })
   const switchButton = page.getByTestId('stock-prep-project-board-switch')
   await switchButton.focus()

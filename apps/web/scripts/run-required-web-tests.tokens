@@ -4,6 +4,7 @@
 # scope (round 2, 2026-09-22): the union of the positional filter tokens of every gating
 # `vitest run` logical line in apps/web/scripts/run-required-web-tests.sh — not only its final `exec` line.
 # See docs/development/required-web-lane-token-manifest-guard-design-20260922.md §1.
+AcceptInviteView.spec.ts
 accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
@@ -286,6 +287,7 @@ LoginView.spec.ts
 managementRouteGuardFailClosed.spec.ts
 materialChangeRules.spec.ts
 materialDisposition.spec.ts
+materialRulePlans.spec.ts
 materialRulesHistoryContract.spec.ts
 meta-ai-bulk-labels
 meta-api-error-labels
@@ -340,6 +342,7 @@ multitable-automation-interval-minutes
 multitable-automation-manager
 multitable-automation-manager-roundtrip
 multitable-automation-rule-editor
+multitable-automation-steps-preview.spec.ts
 multitable-automation-trigger-time
 multitable-b4-field-always-readonly
 multitable-barcode-field
@@ -355,6 +358,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-editor.spec.ts
 multitable-call-connection-step-view.spec.ts
 multitable-capabilities
 multitable-cell-button
@@ -400,6 +404,7 @@ multitable-external-context-sync
 multitable-field-config-i18n
 multitable-field-config-panel
 multitable-field-display-i18n
+multitable-field-header-resize
 multitable-field-manager
 multitable-field-validation-panel
 multitable-field-visibility
@@ -508,6 +513,7 @@ multitable-template-center-view
 multitable-template-detail-view
 multitable-template-save-as
 multitable-timeline-view
+multitable-transform-records-editor.spec.ts
 multitable-trash-fe
 multitable-ui
 multitable-view-display-prefs-util
@@ -638,6 +644,7 @@ StockPreparationRefreshState
 StockPreparationReviewOriginContract.spec.ts
 StockPreparationRouteFailedPlain
 StockPreparationRuleMatrix
+StockPreparationRulePlans
 StockPreparationScenarioBAcceptance
 StockPreparationSnapshotDiffView
 StockPreparationSourceBinding
@@ -648,11 +655,15 @@ StockPreparationUnconfirmableHold
 StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaConnectionReuse
+StockPreparationYidaFieldValue
 StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaProjectSettings
 StockPreparationYidaPushHistory
+StockPreparationYidaSetupEntry
 StockPreparationYidaTargets
+StockPreparationYidaTargetSettings
 stockPrepDecisionSession.spec.ts
 StockPrepExecutionCheck.spec.ts
 stockPrepFollowup.spec.ts
@@ -787,6 +798,7 @@ useAutoSumTotal
 useDingTalkPersonRecipientStatus
 usePlmExportActions
 userManagementAtomicAuthorization
+userManagementHomeOrg
 userManagementRoleMembership
 userManagementView
 uuid-no-bare-randomuuid

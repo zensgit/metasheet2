@@ -12,7 +12,7 @@ interface MySQLConnection {
 
 interface MySQLPool {
   getConnection(): Promise<MySQLConnection>
-  execute(sql: string, params?: unknown[]): Promise<[unknown[], unknown[]]>
+  execute(sql: string | { sql: string }, params?: unknown[]): Promise<[unknown[], unknown[]]>
   end(): Promise<void>
 }
 
@@ -58,6 +58,48 @@ import {
   DataSourceConfig as _DataSourceConfig
 } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
+import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
+import { mysqlOptionsAsShown } from './shown-cells'
+
+interface MySQLTypeCastField {
+  type: string
+  string(): string | null | undefined
+}
+
+/**
+ * Options that mysql2 does not get. It knows none of this product's and prints a complaint about each one for every
+ * pool. `debug` is its own: it would print every packet to the log, and with them the password.
+ */
+const NOT_FOR_DRIVER = new Set([
+  'autoConnect', 'timeout', 'retryAttempts', 'readOnly', 'c6WriteTarget', 'genericQueryDisabled', 'k3Destination',
+  'apiMode', 'tenantId', 'orgId', 'itemType', 'debug',
+])
+
+function driverSettings<T extends object>(settings: T): T {
+  return Object.fromEntries(Object.entries(settings).filter(([name]) => !NOT_FOR_DRIVER.has(name))) as T
+}
+
+/**
+ * Whether the source's own options leave DATE to the driver's default reading. `dateStrings` (true, or a
+ * list of types) already gives the day as text, and `typeCast` other than true is the source's own.
+ */
+function readsDateByDefault(options: Record<string, unknown> | undefined): boolean {
+  const { dateStrings, typeCast } = options ?? {}
+  if (typeCast !== undefined && typeCast !== true) return false
+  return Array.isArray(dateStrings) ? !dateStrings.includes('DATE') : !dateStrings
+}
+
+/**
+ * mysql2 reads a DATE as midnight in the server's timezone, so east of UTC its ISO text names the day
+ * before. Only DATE is taken over; every other type goes to the driver untouched.
+ */
+export function castMySQLCalendarDate(field: MySQLTypeCastField, next: () => unknown): unknown {
+  if (field.type !== 'DATE') return next()
+  const text = field.string()
+  if (text === null) return null
+  // '0000-00-00' (sent as no text at all) and the like have no calendar day: an invalid Date.
+  return calendarDateToUtc(text ?? '') ?? new Date(NaN)
+}
 
 export class MySQLAdapter extends BaseDataAdapter {
   protected override pool: MySQLPool | null = null
@@ -198,7 +240,7 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
 
     try {
-      this.pool = mysql.createPool({
+      this.pool = mysql.createPool(driverSettings({
         host: this.config.connection.host,
         port: this.config.connection.port || 3306,
         database: this.config.connection.database,
@@ -209,9 +251,10 @@ export class MySQLAdapter extends BaseDataAdapter {
         waitForConnections: true,
         queueLimit: 0,
         enableKeepAlive: true,
-        keepAliveInitialDelay: 0,
-        ...this.config.options
-      })
+        keepAliveInitialDelay: 10_000,
+        ...this.config.options,
+        ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {})
+      }))
 
       // Test connection
       const connection = await this.pool.getConnection()
@@ -265,13 +308,13 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<QueryResult<T>> {
+  async query<T = Record<string, unknown>>(sql: string, params?: unknown[], options?: typeof mysqlOptionsAsShown): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
-      const [rows, fields] = await this.pool.execute(sql, params) as [unknown[], MySQLFieldPacket[]]
+      const [rows, fields] = await this.pool.execute(options ? { sql, ...options } : sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
 
       return {
         data: rows as T[],
@@ -337,7 +380,7 @@ export class MySQLAdapter extends BaseDataAdapter {
       }
     }
 
-    return this.query<T>(sql, params)
+    return this.query<T>(sql, params, options.cellsAsShown ? mysqlOptionsAsShown : undefined)
   }
 
   async insert<T = Record<string, unknown>>(table: string, data: Record<string, unknown> | Record<string, unknown>[]): Promise<QueryResult<T>> {
@@ -450,21 +493,23 @@ export class MySQLAdapter extends BaseDataAdapter {
       this.query<{ table_name: string; table_schema: string }>(tablesQuery, [database]),
       this.query<{ view_name: string; view_schema: string; view_definition: string }>(viewsQuery, [database])
     ])
+    const tableRows = this.listed(tablesResult)
+    const viewRows = this.listed(viewsResult)
 
     const tables: TableInfo[] = []
     if (includeColumns) {
-      for (const row of tablesResult.data) {
-        budget?.assertWithinBudget(tables.length, tablesResult.data.length)
+      for (const row of tableRows) {
+        budget?.assertWithinBudget(tables.length, tableRows.length)
         const tableInfo = await this.getTableInfo(row.table_name, row.table_schema)
         tables.push(tableInfo)
       }
     } else {
-      for (const row of tablesResult.data) {
+      for (const row of tableRows) {
         tables.push({ name: row.table_name, schema: row.table_schema, columns: [], columnsLoaded: false })
       }
     }
 
-    const views = viewsResult.data.map(row => ({
+    const views = viewRows.map(row => ({
       name: row.view_name,
       schema: row.view_schema,
       definition: row.view_definition,
@@ -585,7 +630,7 @@ export class MySQLAdapter extends BaseDataAdapter {
       extra_info: string
     }>(query, [database, table])
 
-    return result.data.map(row => ({
+    return this.listed(result).map(row => ({
       name: row.column_name,
       type: this.formatColumnType(row),
       nullable: row.is_nullable === 'YES',
@@ -659,7 +704,7 @@ export class MySQLAdapter extends BaseDataAdapter {
     const connection = await this.pool.getConnection()
 
     try {
-      const stream = connection.execute(sql, params).stream()
+      const stream = connection.execute(sql, bindCalendarDates(params)).stream()
 
       for await (const row of stream) {
         yield row as T

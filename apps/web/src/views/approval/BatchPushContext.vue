@@ -4,13 +4,22 @@
     <p v-if="loading" role="status">{{ tr('正在读取…', 'Loading…') }}</p>
     <p v-if="error" role="alert">{{ tr('无法读取本批记录，请核对表格权限后重试。', 'Unable to read this batch. Check table access and retry.') }} <button @click="load">{{ tr('重试', 'Retry') }}</button></p>
     <template v-if="context">
-      <p>{{ tr(`本批共 ${context.rows.length} 条记录。`, `This batch contains ${context.rows.length} records.`) }}</p>
+      <p>{{ tr(`本批共 ${recordCount} 条记录。`, `This batch contains ${recordCount} records.`) }}</p>
+      <p v-if="context.deletedCount" role="status">{{ batchDeletedLabel(context.deletedCount, isZh) }}</p>
       <p v-if="context.changedRecordIds.length && !context.postProgress">{{ tr('部分记录在下推后发生变化，以下展示当前可读取的内容。', 'Some records changed after submission. Current readable values are shown below.') }}</p>
-      <p v-if="context.postProgress">{{ tr('以下显示本批物料在原表中的当前值。', 'Current source values for this batch.') }}</p>
-      <div class="batch-context-scroll"><table><thead><tr><th>#</th><th v-for="field in context.fields" :key="field.id">{{ field.name }}</th></tr></thead>
-        <tbody><tr v-for="(row, index) in context.rows" :key="row.id"><td>{{ index + 1 }}</td><td v-for="field in context.fields" :key="field.id">{{ valueText(row.data[field.id], field.type) }}</td></tr></tbody>
+      <p v-if="context.postProgress && context.rows.length">{{ tr('以下显示本批物料在原表中的当前值。', 'Current source values for this batch.') }}</p>
+      <p v-if="context.approvalStep" data-testid="batch-approval-only">
+        {{ tr('本环节只需审批，不需要填写。', 'This step only needs approval. There is nothing to fill in.') }}
+        <template v-if="!context.handling">{{ tr('如需填写，请管理员在流程中加「办理」环节，在「批次下推与办理设置」中选好结果列，再重新下推。', 'To collect input, an administrator adds a handler step to the workflow, selects result columns in the batch settings, and sends a new batch.') }}</template>
+      </p>
+      <div v-if="context.rows.length" class="batch-context-scroll"><table><thead><tr><th>#</th><th v-for="field in shownFields" :key="field.id">{{ field.name }}</th></tr></thead>
+        <tbody><tr v-for="(row, index) in context.rows" :key="row.id"><td>{{ index + 1 }}</td><td v-for="field in shownFields" :key="field.id">{{ valueText(row.data[field.id], field.type) }}</td></tr></tbody>
       </table></div>
-      <a :href="`/multitable/${encodeURIComponent(context.sheetId)}`" target="_blank" rel="noopener">{{ tr('打开来源表', 'Open source table') }}</a>
+      <p v-if="context.rows.length && collapsedColumns.size">
+        <template v-if="!showAllFields">{{ tr(`已收起 ${collapsedColumns.size} 列系统列或空列。`, `${collapsedColumns.size} system or empty columns are collapsed.`) }} </template>
+        <button type="button" data-testid="batch-toggle-columns" @click="showAllFields = !showAllFields">{{ showAllFields ? tr('收起系统列和空列', 'Collapse system and empty columns') : tr('显示全部列', 'Show all columns') }}</button>
+      </p>
+      <a v-if="context.viewId" data-testid="batch-open-source" :href="`/multitable/${encodeURIComponent(context.sheetId)}/${encodeURIComponent(context.viewId)}?batchRows=${encodeURIComponent(instanceId)}`" target="_blank" rel="noopener">{{ tr('打开来源表（只看本批）', 'Open source table (this batch only)') }}</a>
       <section v-if="reports.length" class="batch-context-results" data-testid="batch-independent-results">
         <h4>{{ tr('已完成的逐条办理结果', 'Completed results by record') }}</h4>
         <details v-for="report in reports" :key="report.key" class="batch-context-report">
@@ -33,7 +42,7 @@
         </details>
       </section>
       <BatchResultEditor
-        v-if="context.handling && !context.handling.postLabel && (context.handling.round || (!context.postProgress && !reports.length))"
+        v-if="context.rows.length && context.handling && !context.handling.postLabel && (context.handling.round || (!context.postProgress && !reports.length))"
         :instance-id="instanceId" :context="context" :is-zh="isZh"
         :refreshing="loading" :context-generation="generation" @source-updated="updateSource"
       />
@@ -43,18 +52,34 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BatchResultEditor from './BatchResultEditor.vue'
+import { batchDeletedLabel } from './batchPost'
 import { multitableClient } from '../../multitable/api/client'
 import type { BatchPushContext } from '../../multitable/api/batch-push'
+import { isJsonObjectText } from '../../multitable/utils/batch-record-label'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 const props = defineProps<{ instanceId: string; isZh: boolean; version?: number }>()
 const context = ref<BatchPushContext | null>(null)
+const recordCount = computed(() => context.value ? context.value.rows.length + (context.value.deletedCount ?? 0) : 0)
 const loading = ref(false)
 const error = ref(false)
 const generation = ref(0)
 const tr = (zh: string, en: string) => props.isZh ? zh : en
 const isPerson = (type: string) => ['person', 'user', 'createdBy', 'modifiedBy'].includes(type)
+const showAllFields = ref(false)
+const isEmptyValue = (value: unknown) => value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length)
+/** Columns collapsed by default. Display only: the reader is allowed to read all of them. */
+const collapsedColumns = computed(() => {
+  const { fields = [], rows = [], hiddenFieldIds = [], groupFieldIds = [], handling, independentResults = [] } = context.value ?? {}
+  const filled = (id: string) => rows.map(row => row.data[id]).filter(value => !isEmptyValue(value))
+  const system = (id: string) => hiddenFieldIds.includes(id) || (filled(id).length > 0 && filled(id).every(isJsonObjectText))
+  // The title is the first column a person can read. A stock-preparation sheet starts with a system key instead.
+  const kept = new Set([fields.find(field => !system(field.id))?.id, ...groupFieldIds, ...(handling?.fields ?? []).map(field => field.id),
+    ...independentResults.flatMap(item => item.rows.flatMap(row => Object.keys(row.data)))])
+  return new Set(fields.map(field => field.id).filter(id => !kept.has(id) && (system(id) || (rows.length > 0 && !filled(id).length))))
+})
+const shownFields = computed(() => (context.value?.fields ?? []).filter(field => showAllFields.value || !collapsedColumns.value.has(field.id)))
 const recordNumbers = computed(() => new Map(context.value?.rows.map((row, index) => [row.id, index + 1])))
 const reports = computed(() => {
   const completed = context.value?.independentResults ?? []
