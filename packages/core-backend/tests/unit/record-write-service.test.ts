@@ -832,6 +832,20 @@ describe('RecordWriteService', () => {
         .rejects.toThrow(/Invalid select option/)
     })
 
+    it('accepts null as an empty select, and stores the empty string', async () => {
+      const fieldById = new Map([
+        ['fld_name', { type: 'select' as const, readOnly: false, hidden: false, options: ['a', 'b'] }],
+      ])
+      const changesByRecord = new Map([['rec1', [{ fieldId: 'fld_name', value: null }]]])
+      const db = createMockPool()
+      const service = new RecordWriteService(db, createMockEventBus() as any, createMockHelpers())
+      await expect(service.validateChanges({ sheetId: 's1', changesByRecord, fieldById })).resolves.not.toThrow()
+      await service.patchRecords(buildTestInput({ changesByRecord, fieldById: fieldById as any }))
+      const update = (db.query as ReturnType<typeof vi.fn>).mock.calls.find(([sql]) => String(sql).includes('UPDATE meta_records'))
+      expect(JSON.stringify(update?.[1])).toContain('fld_name')
+      expect(JSON.stringify(update?.[1])).not.toContain('null')
+    })
+
     it('rejects scalar or invalid multiSelect options', async () => {
       const service = new RecordWriteService(pool, eventBus as any, helpers)
       const fieldById = new Map([
