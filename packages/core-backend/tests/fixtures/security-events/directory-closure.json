@@ -536,6 +536,34 @@
       "3f1bc06b7aa1fc6120c8a2c07207639662a3728027d3bb89610af83a4bd32992"
     ],
     [
+      "packages/core-backend/src/org/acting-org.ts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/src/org/acting-org.ts",
+      "createRequire",
+      "loader-reference",
+      "sharedResolver",
+      "b4bac06206d13c5dd8e41d44bc903819bec69fdadd206146c8954f8562cc48ca"
+    ],
+    [
+      "packages/core-backend/src/org/strict-mode-readiness.ts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/src/org/strict-mode-readiness.ts",
+      "createRequire",
+      "loader-reference",
+      "routes",
+      "b4bac06206d13c5dd8e41d44bc903819bec69fdadd206146c8954f8562cc48ca"
+    ],
+    [
       "packages/core-backend/src/sandbox/SafeFunctions.ts",
       "Function",
       "loader-reference",

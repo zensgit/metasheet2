@@ -104,6 +104,7 @@
     "packages/core-backend/src/routes/spreadsheet-permissions.ts",
     "packages/core-backend/src/routes/spreadsheets.ts",
     "packages/core-backend/src/routes/stock-preparation-row-handoffs.ts",
+    "packages/core-backend/src/routes/strict-session-org-middleware.ts",
     "packages/core-backend/src/routes/task-group-order.ts",
     "packages/core-backend/src/routes/tasks-http.ts",
     "packages/core-backend/src/routes/tasks-lists.ts",
