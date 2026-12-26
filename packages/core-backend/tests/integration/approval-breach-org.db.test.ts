@@ -124,10 +124,12 @@ describe.skipIf(!baseUrl)('overdue reminders of several organizations', () => {
   })
 
   it('records a reminder without a channel as skipped, and sends it once there is one', async () => {
-    const approvals = { c: await overdue(C), none: await overdue(null) }
+    // What is left of the first one is a member's own group, and that is no channel.
+    await db.query(`UPDATE dingtalk_group_destinations SET enabled = false WHERE id = 'group-b'`)
+    const approvals = { b: await overdue(B), c: await overdue(C), none: await overdue(null) }
     await metrics.checkSlaBreaches(new Date('2026-06-01T00:00:00Z'))
     expect(await notifier.notifyBreaches(Object.values(approvals)))
-      .toMatchObject({ requested: 2, notified: 0, skipped: 2, sent: 0, failed: 0 })
+      .toMatchObject({ requested: 3, notified: 0, skipped: 3, sent: 0, failed: 0 })
     expect(warnings).toEqual([expect.stringContaining('no channel configured')])
     expect(await marked()).toEqual([])
     await db.query(`UPDATE dingtalk_group_destinations SET enabled = true WHERE id = 'group-c'`)

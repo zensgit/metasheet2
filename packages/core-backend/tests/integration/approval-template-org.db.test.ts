@@ -800,6 +800,25 @@ describe.skipIf(!url)('approval templates, starts and delegations of two organiz
     expect(await picture()).toEqual(before)
   })
 
+  it('makes no template and no delegation for a session without an organization', async () => {
+    const delegations = '/api/approval-delegations'
+    const delegation = {
+      delegatorUserId: fx.users.noOrg, delegateeUserId: fx.users.aMember, scope: 'all', startAt: '2020-01-01T00:00:00Z', endAt: '2099-01-01T00:00:00Z',
+    }
+    const requests: Array<[string, unknown]> = [
+      [root, { key: 'nobody', name: 'nobody', formSchema, approvalGraph: graph({ assigneeType: 'user', assigneeIds: [fx.users.noOrg] }) }],
+      [`${root}/${CANCEL_ROUND_TEMPLATE_ID}/clone`, {}], [delegations, delegation], [`${delegations}/mine`, delegation],
+    ]
+    const made = async () => (await fx.db.query(`SELECT (SELECT count(*)::int FROM approval_templates) AS templates,
+      (SELECT count(*)::int FROM approval_delegations) AS delegations`)).rows
+    const before = await made()
+    for (const [route, body] of requests) {
+      const { status, code } = await fx.call('noOrg', 'POST', route, { body })
+      expect.soft([status, code], route).toEqual([403, 'SESSION_ORG_REQUIRED'])
+    }
+    expect(await made()).toEqual(before)
+  })
+
   it('starts an approval in the acting organization, from its own templates only', async () => {
     const [mine, theirs] = [fx.objects.a.ids.approvalTemplate!, fx.objects.b.ids.approvalTemplate!]
     const before = [await stored(fx.orgs.a), await stored(fx.orgs.b)]
