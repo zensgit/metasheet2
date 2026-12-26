@@ -20,6 +20,8 @@
         </label>
       </header>
 
+      <p v-if="hasStoredToken" class="login-hint">{{ text.sessionUnavailable }}</p>
+
       <form class="login-form" @submit.prevent="onSubmit">
         <label class="login-field">
           <span>{{ text.identifier }}</span>
@@ -123,6 +125,7 @@ interface DingTalkRuntimeStatus {
 const router = useRouter()
 const route = useRoute()
 const { getToken, setToken, primeSession } = useAuth()
+const hasStoredToken = Boolean(getToken())
 const { locale, isZh, setLocale } = useLocale()
 const { loadProductFeatures, resolveHomePath } = useFeatureFlags()
 
@@ -153,6 +156,8 @@ const text = computed(() => {
       dingtalkSubmitting: '跳转到钉钉中...',
       dingtalkContainerLoggingIn: '正在通过钉钉登录…',
       failed: '登录失败，请检查账号或密码。',
+      authUnavailable: '系统暂时无法登录，请过一会儿再试。',
+      sessionUnavailable: '暂时无法确认您的登录。请过一会儿刷新页面；登录如果还有效，就不用重新输入密码。',
       networkError: '登录失败，请稍后再试。',
       dingtalkUnavailable: '钉钉登录暂不可用，请稍后重试。',
       dingtalkMissingUrl: '未获取到钉钉登录地址。',
@@ -177,6 +182,8 @@ const text = computed(() => {
     dingtalkSubmitting: 'Redirecting to DingTalk...',
     dingtalkContainerLoggingIn: 'Signing in with DingTalk…',
     failed: 'Sign-in failed. Check your account or password.',
+    authUnavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
+    sessionUnavailable: 'Your sign-in could not be checked right now. Refresh the page in a moment: if it is still valid, there is no need to enter your password again.',
     networkError: 'Sign-in failed. Please try again.',
     dingtalkUnavailable: 'DingTalk login is unavailable right now.',
     dingtalkMissingUrl: 'No DingTalk login URL was returned.',
@@ -295,11 +302,17 @@ async function onSubmit(): Promise<void> {
         identifier: identifier.value.trim(),
         password: password.value,
       }),
-    })
+    }).catch(() => null)
+    if (!response) {
+      errorMessage.value = text.value.networkError
+      return
+    }
 
     const payload = await response.json().catch(() => null)
     if (!response.ok || !payload?.success) {
-      errorMessage.value = payload?.error || text.value.failed
+      errorMessage.value = payload?.code === 'AUTH_UNAVAILABLE'
+        ? text.value.authUnavailable
+        : readErrorMessage(payload, response.status >= 500 ? text.value.networkError : text.value.failed)
       return
     }
 

@@ -33,6 +33,8 @@ import {
 } from '../auth/invite-accept-writes'
 import { INVITE_NOT_PENDING, isInviteTokenPending } from '../auth/invite-ledger'
 import { verifyInviteToken } from '../auth/invite-tokens'
+import { isAuthLoginAliasCutoverEnabled } from '../auth/login-alias-service'
+import { normalizeLoginIdentifier } from '../auth/login-identifier'
 import { validatePassword } from '../auth/password-policy'
 import { classifyRecoveryConflict, sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
@@ -387,8 +389,8 @@ function checkRateLimit(
     return { allowed: false, retryAfter: Math.ceil((entry.blockExpires - now) / 1000) }
   }
 
-  // Reset if window expired
-  if (!entry || entry.resetTime < now) {
+  // A fully refunded window must not shorten the next attempt's window.
+  if (!entry || entry.count === 0 || entry.resetTime < now) {
     rateLimitStore.set(key, {
       count: 1,
       resetTime: now + config.windowMs,
@@ -413,6 +415,12 @@ function resetRateLimit(key: string): void {
   rateLimitStore.delete(key)
 }
 
+// Spellings that find the same account count together: the lookup drops spaces, with aliases on also dashes and +86.
+function loginLimitKey(ip: string, identifier: string): string {
+  const spelling = (isAuthLoginAliasCutoverEnabled() && normalizeLoginIdentifier(identifier)) || identifier.replace(/\s+/g, '')
+  return `login:${ip}:${spelling.toLowerCase()}`
+}
+
 // Rate limit middleware for login
 const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
   const ip = getClientIP(req)
@@ -422,8 +430,8 @@ const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
       : typeof req.body?.email === 'string'
         ? req.body.email
         : '',
-  ).toLowerCase()
-  const key = `login:${ip}:${identifier}`
+  )
+  const key = loginLimitKey(ip, identifier)
 
   const config = getAuthRateLimitConfig()
   const result = checkRateLimit(key, config.maxLoginAttempts, config)
@@ -525,7 +533,13 @@ type DingTalkAccessSnapshot = {
   }
 }
 
-async function requireAuthenticatedUser(req: Request, res: Response): Promise<{ token: string; user: User } | null> {
+function sendAuthUnavailable(res: Response) {
+  return res.status(503).json({ success: false, error: 'Authentication is temporarily unavailable.', code: 'AUTH_UNAVAILABLE' })
+}
+
+async function requireAuthenticatedUser(
+  req: Request, res: Response, options: { reportRecoveryConflict?: boolean } = {},
+): Promise<{ token: string; user: User } | null> {
   const authHeader = req.headers.authorization
   const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
 
@@ -537,7 +551,14 @@ async function requireAuthenticatedUser(req: Request, res: Response): Promise<{ 
     return null
   }
 
-  const user = await authService.verifyToken(token, ...strictOptions(req))
+  let user: User | null
+  try {
+    user = await authService.verifyToken(token, { ...strictOption(req), throwOnReadFailure: true })
+  } catch (error) {
+    if (options.reportRecoveryConflict && sendIfRecoveryConflict(res, error)) return null
+    sendAuthUnavailable(res)
+    return null
+  }
   if (!user) {
     res.status(401).json({
       success: false,
@@ -934,6 +955,7 @@ function requiresPasswordChange(user: User | null | undefined): boolean {
  */
 authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
   const ip = getClientIP(req)
+  let attempt: RateLimitEntry | undefined
 
   try {
     const legacyEmail = typeof req.body?.email === 'string' ? req.body.email : ''
@@ -948,13 +970,20 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
         error: 'Account identifier and password are required'
       })
     }
+    // PostgreSQL refuses a text with a NUL character, and that is not an outage.
+    if (identifier.includes('\0')) {
+      return res.status(400).json({ success: false, error: 'Invalid account identifier' })
+    }
 
-    // 尝试登录
+    // Keep the charged window: a concurrent success or expiry can replace it while we wait.
+    const key = loginLimitKey(ip, identifier)
+    attempt = rateLimitStore.get(key)
     const result = await authService.login(identifier, password, {
       ipAddress: ip,
       userAgent: req.headers['user-agent'] || null,
       tenantId: resolveRequestTenantId(req),
       ...strictOption(req),
+      throwOnDatabaseFailure: true,
     })
 
     if (!result) {
@@ -966,7 +995,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
     }
 
     // Success - reset rate limit
-    resetRateLimit(`login:${ip}:${identifier.toLowerCase()}`)
+    resetRateLimit(key)
     logger.info(`Successful login for ${identifier} from ${ip}`)
 
     // 返回用户信息和token
@@ -980,6 +1009,10 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
       }
     })
   } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'AUTH_UNAVAILABLE') {
+      if (attempt && !attempt.blocked) attempt.count--
+      return sendAuthUnavailable(res)
+    }
     logger.error('Login error', error instanceof Error ? error : undefined)
     res.status(500).json({
       success: false,
@@ -1541,7 +1574,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
       }
     })
   } catch (error) {
-    if (isSessionRenewalBusyError(error)) {
+    if (isSessionRenewalBusyError(error) || (error as { code?: unknown } | null)?.code === 'AUTH_UNAVAILABLE') {
       res.set('Retry-After', '1')
       return res.status(503).json({ success: false, error: 'Token refresh unavailable', code: 'SESSION_REFRESH_UNAVAILABLE' })
     }
@@ -1558,24 +1591,9 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
  */
 authRouter.post('/logout', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    const user = await authService.verifyToken(token, ...strictOptions(req))
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
-
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
+    const { token, user } = authenticated
     const payload = authService.readTokenPayload(token)
     const sessionId = typeof payload?.sid === 'string' && payload.sid.trim().length > 0 ? payload.sid.trim() : null
     const sessionRevocation = sessionId
@@ -1602,10 +1620,7 @@ authRouter.post('/logout', async (req: Request, res: Response) => {
     })
   } catch (error) {
     logger.error('Logout error', error instanceof Error ? error : undefined)
-    res.status(500).json({
-      success: false,
-      error: 'Internal server error'
-    })
+    return sendAuthUnavailable(res)
   }
 })
 
@@ -1833,7 +1848,7 @@ authRouter.get('/dingtalk/access', async (req: Request, res: Response) => {
 
 authRouter.post('/dingtalk/unbind', async (req: Request, res: Response) => {
   try {
-    const authResult = await requireAuthenticatedUser(req, res)
+    const authResult = await requireAuthenticatedUser(req, res, { reportRecoveryConflict: true })
     if (!authResult) return
 
     return res.status(403).json({
@@ -1842,7 +1857,6 @@ authRouter.post('/dingtalk/unbind', async (req: Request, res: Response) => {
       code: 'self_service_disabled',
     })
   } catch (error) {
-    if (sendIfRecoveryConflict(res, error)) return
     logger.error('DingTalk self-unbind error', error instanceof Error ? error : undefined)
     return res.status(500).json({
       success: false,
@@ -2001,7 +2015,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
     }
 
     if (stateCheck.intent === 'bind') {
-      const authResult = await requireAuthenticatedUser(req, res)
+      const authResult = await requireAuthenticatedUser(req, res, { reportRecoveryConflict: true })
       if (!authResult) return
 
       const expectedUserId = stateCheck.bindUserId || ''
@@ -2362,29 +2376,12 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
  */
 authRouter.get('/verify', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    // 验证token
-    const user = await authService.verifyToken(token, ...strictOptions(req))
-
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
 
     res.json({
       success: true,
-      data: { user }
+      data: { user: authenticated.user }
     })
   } catch (error) {
     logger.error('Token verification error', error instanceof Error ? error : undefined)
@@ -2400,26 +2397,9 @@ authRouter.get('/verify', async (req: Request, res: Response) => {
  */
 authRouter.get('/me', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    const user = await authService.verifyToken(token, ...strictOptions(req))
-
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
-
-    const authUser = user as User
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
+    const authUser = authenticated.user
 
     res.json({
       success: true,
@@ -2442,23 +2422,9 @@ authRouter.get('/me', async (req: Request, res: Response) => {
  */
 authRouter.get('/users', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    const user = await authService.verifyToken(token, ...strictOptions(req))
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
+    const { user } = authenticated
     if (user.role !== 'admin') {
       return res.status(403).json({
         success: false,

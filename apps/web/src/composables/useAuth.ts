@@ -518,39 +518,29 @@ export function useAuth() {
       }
 
       if (!isCurrentSession(requestSession)) return staleResult()
-      if (!response) {
-        if (keepSessionOnFailure) return { ok: false, status: 0, payload: null }
-        sessionCache = {
-          ok: false,
-          status: 0,
-          payload: null,
-        }
-        sessionCacheOwner = requestSession
-        return sessionCache
-      }
-
       let payload: SessionBootstrapPayload | null = null
       try {
-        payload = await response.json() as SessionBootstrapPayload
+        if (response) payload = await response.json() as SessionBootstrapPayload
       } catch {
         payload = null
       }
 
       if (!isCurrentSession(requestSession)) return staleResult()
-      if (!response.ok) {
+      if (!response?.ok) {
+        const status = response?.status ?? 0
+        const failure = { ok: false, status, payload }
         // Reported, never acted on: no `clearToken()` (which would clear the token, the snapshot
         // and the tenant hint, and announce a principal change) and no `sessionCache` write
         // (which would make the next route guard redirect to the login page). The last good
         // session stays exactly as it was before this background request.
-        if (keepSessionOnFailure) return { ok: false, status: response.status, payload }
-        if (response.status === 401) {
-          clearToken()
+        if (keepSessionOnFailure) return failure
+        if (status === 0 || status >= 500) {
+          sessionCache = null
+          sessionCacheOwner = null
+          return failure
         }
-        sessionCache = {
-          ok: false,
-          status: response.status,
-          payload,
-        }
+        if (status === 401) clearToken()
+        sessionCache = failure
         sessionCacheOwner = requestSession
         return sessionCache
       }
@@ -642,7 +632,8 @@ export function useAuth() {
   }
 
   // Reuse a matching session or read the current user again without signing out on failure.
-  async function getCurrentUserId(force = false, options: { revalidate?: boolean } = {}): Promise<string | null> {
+  async function getCurrentUserId(force = false, options: { revalidate?: boolean; cacheOnly?: boolean } = {}): Promise<string | null> {
+    if (options.cacheOnly) return extractUserId(getCurrentUser())
     if (!force && options.revalidate === true) {
       if (sessionCache?.ok && sessionCacheOwner?.token && isCurrentSession(sessionCacheOwner)) {
         return extractUserId(extractSessionUser(sessionCache.payload))

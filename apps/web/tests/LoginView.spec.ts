@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   loadProductFeatures: vi.fn().mockResolvedValue(undefined),
   resolveHomePath: vi.fn(() => '/attendance'),
   routerReplace: vi.fn().mockResolvedValue(undefined),
+  clearStoredAuthState: vi.fn(),
   apiFetch: vi.fn(async (path: string) => {
     if (path === '/api/auth/dingtalk/launch?probe=1') {
       return {
@@ -88,7 +89,7 @@ vi.mock('../src/stores/featureFlags', () => ({
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: mocks.apiFetch,
-  clearStoredAuthState: vi.fn(),
+  clearStoredAuthState: mocks.clearStoredAuthState,
 }))
 
 async function flushUi(cycles = 4): Promise<void> {
@@ -128,6 +129,7 @@ describe('LoginView', () => {
     const switcher = container.querySelector('[data-testid="locale-switcher"]') as HTMLSelectElement | null
     expect(switcher).not.toBeNull()
     expect(switcher?.value).toBe('en')
+    expect(container.querySelector('.login-card > .login-hint')).toBeNull()
 
     if (switcher) {
       switcher.value = 'zh-CN'
@@ -137,6 +139,49 @@ describe('LoginView', () => {
 
     expect(window.localStorage.getItem('metasheet_locale')).toBe('zh-CN')
     expect(container.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.placeholder).toBe('邮箱、手机号或登录名')
+  })
+
+  it.each([
+    ['en',
+      'Your sign-in could not be checked right now. Refresh the page in a moment: if it is still valid, there is no need to enter your password again.',
+      'Sign-in is temporarily unavailable. Please try again in a moment.'],
+    ['zh-CN',
+      '暂时无法确认您的登录。请过一会儿刷新页面；登录如果还有效，就不用重新输入密码。',
+      '系统暂时无法登录，请过一会儿再试。'],
+  ])('explains the stored session and AUTH_UNAVAILABLE in %s', async (locale, note, message) => {
+    window.localStorage.setItem('auth_token', 'existing-token')
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(LoginViewComponent)
+    app.mount(container)
+    await flushUi()
+
+    const switcher = container.querySelector<HTMLSelectElement>('[data-testid="locale-switcher"]')!
+    switcher.value = locale
+    switcher.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    const form = container.querySelector('form')!
+    expect(container.querySelectorAll('.login-card > .login-hint')).toHaveLength(1)
+    expect(form.previousElementSibling?.textContent).toBe(note)
+
+    mocks.apiFetch.mockResolvedValueOnce(Response.json({
+      success: false, code: 'AUTH_UNAVAILABLE', error: 'Authentication unavailable',
+    }, { status: 503 }))
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushUi(8)
+    expect(form.querySelector('.login-error')?.textContent).toBe(message)
+    // The gateway answers by itself while the backend is away: that is no wrong password.
+    mocks.apiFetch.mockResolvedValueOnce(new Response('<html>Bad Gateway</html>', { status: 502 }))
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushUi(8)
+    expect(form.querySelector('.login-error')?.textContent).toBe(
+      locale === 'en' ? 'Sign-in failed. Please try again.' : '登录失败，请稍后再试。')
+    mocks.apiFetch.mockRejectedValueOnce(new TypeError('offline'))
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushUi()
+    expect(mocks.clearStoredAuthState).not.toHaveBeenCalled()
+    expect(window.localStorage.getItem('auth_token')).toBe('existing-token')
+    expect(mocks.routerReplace).not.toHaveBeenCalled()
   })
 
   it('hydrates from the login response and skips a separate auth/me probe', async () => {

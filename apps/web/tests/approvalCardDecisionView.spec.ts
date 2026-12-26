@@ -32,6 +32,7 @@ vi.mock('../src/utils/api', () => ({
 let mockUserId: string | null = 'user_a'
 let mockSessionToken: string | null = 'employee-session'
 const getCurrentUserId = vi.fn(async (): Promise<string | null> => mockUserId)
+const bootstrapSession = vi.fn(async () => ({ ok: false, status: 403, payload: null }))
 const clearToken = vi.fn(() => {
   mockSessionToken = null
   mockUserId = null
@@ -39,7 +40,7 @@ const clearToken = vi.fn(() => {
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
     getCurrentUserId,
-    bootstrapSession: vi.fn(async () => ({ ok: false, status: 403, payload: null })),
+    bootstrapSession,
     getCurrentUser: () => mockUserId ? { id: mockUserId } : null,
     getToken: () => mockSessionToken,
     clearToken,
@@ -921,6 +922,20 @@ describe('ApprovalCardDecisionView (A-3)', () => {
   })
 
   describe('cold card session lookup', () => {
+    it('opens the card when only the second check gets an answer', async () => {
+      mockUserId = null
+      getCurrentUserId.mockResolvedValueOnce(null)
+      bootstrapSession.mockImplementationOnce(async () => {
+        mockUserId = 'user_a'
+        return { ok: true, status: 200, payload: null }
+      })
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      await mountView()
+      await waitForElement('[data-testid="card-decision-title"]')
+      expect(container!.querySelector('[data-testid="card-decision-retry"]')).toBeNull()
+      expect(clearToken).not.toHaveBeenCalled()
+    })
+
     async function mountWithPendingIdentity() {
       mockUserId = null
       let finish!: (id: string | null) => void
@@ -976,6 +991,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     if (hasIdentity) {
       mockUserId = 'user_a'
       mockSessionToken = 'employee-session'
+      bootstrapSession.mockResolvedValueOnce({ ok: true, status: 200, payload: null })
       apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture() }))
     }
     window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }))
@@ -991,6 +1007,29 @@ describe('ApprovalCardDecisionView (A-3)', () => {
       [expect.stringContaining('/api/auth/dingtalk/launch?redirect='), 'GET'],
       ...(hasIdentity ? [['/api/approval-card-deliveries/del_1?t=' + route.query.t, 'GET']] : []),
     ])
+  })
+
+  it('offers a retry when the server is away while a signed-in reader returns', async () => {
+    mockUserId = null
+    mockSessionToken = null
+    stubWindowLocation('https://example.test/card')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: { url: '#launch' } }))
+    await mountView()
+    await waitForUi(() => expect(window.location.href).toBe('#launch'))
+    mockUserId = 'user_a'
+    mockSessionToken = 'employee-session'
+    bootstrapSession.mockResolvedValueOnce({ ok: false, status: 503, payload: null })
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    const retry = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-retry"]')
+    expect(bootstrapSession).toHaveBeenLastCalledWith(true)
+    expect(clearToken).not.toHaveBeenCalled()
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+
+    bootstrapSession.mockResolvedValueOnce({ ok: true, status: 200, payload: null })
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture() }))
+    retry.click()
+    await waitForElement('[data-testid="card-decision-title"]')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('does not start another login if the restored identity is no longer usable', async () => {
