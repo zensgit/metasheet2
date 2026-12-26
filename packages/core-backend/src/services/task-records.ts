@@ -80,7 +80,9 @@ export const TASK_LIST_ROW_COLUMNS = `id, title, status, completion_mode, create
 const PERSONAL_TASK_ROW_COLUMNS = `${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')}, EXISTS (
          SELECT 1 FROM task_assignees a
          WHERE a.task_id = tasks.id AND a.user_id = $1 AND a.completed_at IS NOT NULL
-       ) AS "viewerCompleted"`
+       ) AS "viewerCompleted", EXISTS (
+         SELECT 1 FROM task_assignees a WHERE a.task_id = tasks.id AND a.user_id = $1
+       ) AS "viewerAssigned"`
 
 export interface Db {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }>

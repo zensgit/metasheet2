@@ -149,6 +149,7 @@ function taskItem(over: Partial<{
   title: string
   status: 'open' | 'done'
   viewerCompleted: unknown
+  viewerAssigned: unknown
   completion_mode: 'all' | 'any'
   created_by: string
   due_at: string | null
@@ -655,6 +656,27 @@ describe('G2-core status switch — with the all-mode row link and the create du
     for (const id of ['a2', 'y2']) {
       expect(el.querySelector(`[data-task-id="${id}"] .tasks-view__item-status`)?.textContent).toBe('已完成')
     }
+  })
+
+  it.each([
+    ['u1', { mine: 'reopen', follow: 'none', made: 'complete', old: 'complete' }],
+    [null, { mine: 'reopen', follow: 'complete', made: 'complete', old: 'complete' }],
+  ])('viewerAssigned | a task only followed offers no complete or reopen (viewer %s)', async (viewer, want) => {
+    h.getCurrentUserId.mockResolvedValue(viewer)
+    const any = { completion_mode: 'any' as const, created_by: 'u9' }
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+      taskItem({ id: 'mine', ...any, status: 'done', viewerAssigned: true }),
+      taskItem({ id: 'follow', ...any, viewerAssigned: false }),
+      taskItem({ id: 'made', ...any, created_by: 'u1', viewerAssigned: false }),
+      taskItem({ id: 'old', ...any }),
+    ] })
+    const el = await mountReady()
+    await flush(12)
+    const offered = Object.fromEntries([...el.querySelectorAll<HTMLElement>('[data-task-id]')].map((row) => [
+      row.dataset.taskId, shown(row, 'tasks-complete-button') ? 'complete' : shown(row, 'tasks-reopen-button') ? 'reopen' : 'none',
+    ]))
+    expect(offered).toEqual(want)
+    expect(el.querySelector('[data-task-id="follow"] [data-testid="tasks-list-item-link"]')).not.toBeNull()
   })
 
   it.each([true, false])('viewerCompleted | reload decides whether to wait (%s) after inline completion', async (viewerCompleted) => {

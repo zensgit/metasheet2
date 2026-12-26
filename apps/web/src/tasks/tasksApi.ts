@@ -34,6 +34,8 @@ export interface TaskListItem {
   title: string
   status: TaskStatus
   readonly viewerCompleted?: boolean
+  /** Absent from an older server. */
+  readonly viewerAssigned?: boolean
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null

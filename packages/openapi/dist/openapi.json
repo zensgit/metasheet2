@@ -20124,7 +20124,8 @@
           "due_time",
           "time_zone",
           "subtask_progress",
-          "viewerCompleted"
+          "viewerCompleted",
+          "viewerAssigned"
         ],
         "properties": {
           "id": {
@@ -20190,6 +20191,11 @@
             "type": "boolean",
             "readOnly": true,
             "description": "True only when the viewer is an assignee who has completed their part, regardless of the task's status."
+          },
+          "viewerAssigned": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Whether the viewer is an assignee of the task."
           }
         }
       },

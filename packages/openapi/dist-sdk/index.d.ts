@@ -28815,6 +28815,8 @@ export interface components {
             };
             /** @description True only when the viewer is an assignee who has completed their part, regardless of the task's status. */
             readonly viewerCompleted: boolean;
+            /** @description Whether the viewer is an assignee of the task. */
+            readonly viewerAssigned: boolean;
         };
         TaskNamedListPage: {
             items: components["schemas"]["TaskNamedListRow"][];

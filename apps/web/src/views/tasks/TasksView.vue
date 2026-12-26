@@ -1032,7 +1032,7 @@
                 <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
                 <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
-                <template v-if="!waitingForOthers(task)">
+                <template v-if="offersRowActions(task)">
                   <router-link
                     v-if="task.completion_mode === 'all'"
                     :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -1073,7 +1073,7 @@
                   <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
                   <TaskSubtaskProgress :progress="task.subtask_progress" />
                   <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
-                  <template v-if="!waitingForOthers(task)">
+                  <template v-if="offersRowActions(task)">
                     <router-link
                       v-if="task.completion_mode === 'all'"
                       :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -1384,6 +1384,12 @@ const dueGroupLabels: Record<TaskDueGroup['key'], keyof TasksText> = {
 
 function waitingForOthers(task: TaskListItem): boolean {
   return task.status === 'open' && task.viewerCompleted === true
+}
+
+/** A follower cannot complete or reopen. Someone who can through a list still does it on the detail page. */
+function offersRowActions(task: TaskListItem): boolean {
+  const viewer = completionViewerId.value
+  return !waitingForOthers(task) && !(task.viewerAssigned === false && viewer !== null && task.created_by !== viewer)
 }
 
 function waitingStatusId(task: TaskListItem): string | undefined {

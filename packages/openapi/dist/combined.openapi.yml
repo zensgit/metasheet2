@@ -15374,6 +15374,7 @@ components:
         - time_zone
         - subtask_progress
         - viewerCompleted
+        - viewerAssigned
       properties:
         id:
           type: string
@@ -15424,6 +15425,10 @@ components:
           description: >-
             True only when the viewer is an assignee who has completed their
             part, regardless of the task's status.
+        viewerAssigned:
+          type: boolean
+          readOnly: true
+          description: Whether the viewer is an assignee of the task.
     TaskNamedListPage:
       type: object
       additionalProperties: false

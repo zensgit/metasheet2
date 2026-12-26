@@ -203,6 +203,7 @@ describe('G2-core status filter on GET /api/tasks', () => {
   ] as const)('viewerCompleted|%s: mixed assignments, follower and creator rows reflect only my completion', async (_label, query) => {
     const res = await app().get('/api/tasks').query({ view: 'any_role', ...query }).set(auth(me))
     const want = expected('any_role', 'all')
+    const assigned = expected('assigned', 'all')
     expect(res.status).toBe(200)
     expect(idsOf(res.body)).toEqual(want)
     expect(res.body.total).toBe(want.length)
@@ -210,7 +211,7 @@ describe('G2-core status filter on GET /api/tasks', () => {
       expect(res.body.items, label).toContainEqual({
         id, title: `g2 ${label}`, status, created_by: createdBy, completion_mode: 'all',
         due_at: null, due_date: null, due_time: null, time_zone: null, subtask_progress: { done: 0, total: 0 },
-        viewerCompleted: label === 'self-completed' || label === 'assignee-done',
+        viewerCompleted: label === 'self-completed' || label === 'assignee-done', viewerAssigned: assigned.includes(id),
       })
     }
   })
