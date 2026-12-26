@@ -190,6 +190,12 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     skip: { '$.memberGroupDefaultRoleIds[*]': roleCatalog },
   },
   'directory_sync_runs.meta': { paths: [['$.transferId', 'transfer']] },
+  // What one run did: history, so the people are `actor` (a deprovisioned one has left the organization).
+  'directory_sync_runs.stats': { paths: [
+    ['$.deprovisionAffected[*].directoryAccountId', 'account'], ['$.deprovisionAffected[*].localUserId', 'actor'],
+    ['$.deprovisionManualReviewPending[*].directoryAccountId', 'account'], ['$.deprovisionManualReviewPending[*].localUserId', 'actor'],
+    ['$.deprovisionManualReviewPending[*].orgId', 'org'],
+  ] },
   'directory_template_center_versions.snapshot': { open: 'any' },
   'directory_template_centers.import_history': { open: 'anyHistory' },
   'directory_template_centers.import_presets': { open: 'any' },
