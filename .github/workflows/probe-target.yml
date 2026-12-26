@@ -2,7 +2,7 @@ name: 探针目标
 on:
   push:
     branches:
-      - probe/7503-clean-ignore-counts
+      - probe/7503-clean2
 permissions:
   contents: read
 jobs:
@@ -45,4 +45,4 @@ jobs:
 
       - name: Run target
         run: |
-          DATABASE_URL=postgresql://postgres@localhost:5432/postgres EXPECT_DB=1 pnpm --filter @metasheet/core-backend exec vitest run tests/integration/org-hard-rule-scanner.db.test.ts -t 'the.schema.as.shipped|is.not.clean.when.a.check|runs.on.a.connection.of.its.own|limit.cut.short|total.budget' --reporter=verbose --testTimeout=180000
+          DATABASE_URL=postgresql://postgres@localhost:5432/postgres EXPECT_DB=1 pnpm --filter @metasheet/core-backend exec vitest run --config vitest.probe.config.ts -t 'the.schema.as.shipped|is.not.clean.when.a.check|runs.on.a.connection.of.its.own|limit.cut.short|total.budget' --reporter=verbose
