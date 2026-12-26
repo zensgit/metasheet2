@@ -1011,6 +1011,78 @@ async function testConfirmRefusesUnregisteredMalformedAndStale() {
   )
 }
 
+async function testConcurrentConfirmsKeepOneSubmission() {
+  for (const doubleClick of [false, true]) {
+    const env = ledgerEnv()
+    await reconcileConfirmationDecisions(scopedCall(env, {
+      projectNo: 'P-001', plan: planOf([duplicateHold('KEY-A')]), sourceRevision: 'rev-1',
+    }))
+    const { decisionId, inputFingerprint } = ledgerRows(env.records)[0].data
+    const base = scopedCall(env, { decisionId, inputFingerprint })
+    const first = {
+      ...base, confirmedBy: 'A', resolutionAction: RESOLUTION_ACTIONS.MANUAL_HOLD,
+      resolvedValue: '10', notes: 'STOP',
+    }
+    // The queue omits blank fields. Both calls read pending before either patch lands.
+    const second = doubleClick ? first : { ...base, confirmedBy: 'B', resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS }
+    const [saved, stale] = await Promise.allSettled([
+      confirmConfirmationDecision(first),
+      confirmConfirmationDecision(second),
+    ])
+    assert.deepEqual([saved.status, stale.status], ['fulfilled', 'rejected'])
+    assert.equal(saved.value.ok, true)
+    assert.ok(stale.reason instanceof StockPreparationConfirmationDecisionError)
+    assert.equal(stale.reason.status, 409)
+    assert.equal(stale.reason.code, 'CONFIRMATION_DECISION_NOT_PENDING')
+    assert.deepEqual(stale.reason.details, {})
+    assert.deepEqual(env.records.patchCalls.map((call) => call.expectedVersion), [1, 1])
+    assert.equal(env.records.rows(LEDGER_SHEET)[0].version, 2, 'only one confirmation was stamped')
+    assert.equal(ledgerRows(env.records)[0].data.confirmedBy, first.confirmedBy)
+    const read = await readConfirmationDecisionValueEntry(base)
+    assert.equal(read.status, STATUSES.CONFIRMED)
+    assert.equal(read.resolutionAction, first.resolutionAction)
+    assert.deepEqual(read.valueEntry, { resolvedValue: '10', resolvedAuxValue: null, notes: 'STOP' })
+  }
+}
+
+async function testConfirmAcrossReconcile() {
+  const env = ledgerEnv()
+  const refresh = (decisions) => reconcileConfirmationDecisions(scopedCall(env, {
+    projectNo: 'P-001', plan: planOf(decisions), sourceRevision: 'rev-1',
+  }))
+  const holds = [duplicateHold('KEY-A')]
+  await refresh(holds)
+  const { decisionId, inputFingerprint } = ledgerRows(env.records)[0].data
+  const request = scopedCall(env, {
+    decisionId, inputFingerprint, confirmedBy: 'A', resolutionAction: RESOLUTION_ACTIONS.KEEP_MULTIPLE_ROWS,
+  })
+  // The hook runs between the read and patch. A vanished then revived hold has the same
+  // fingerprint and pending status, but an old request must not answer the new question.
+  await rejectsWithCode(() => confirmConfirmationDecision({
+    ...request,
+    assertProjectWritable: async () => {
+      await refresh([])
+      await refresh(holds)
+    },
+  }), 'CONFIRMATION_DECISION_NOT_PENDING', 'stale confirmation after reopen')
+  assert.equal(ledgerRows(env.records)[0].data.status, STATUSES.PENDING)
+  const fresh = await confirmConfirmationDecision({ ...request, assertProjectWritable: () => refresh(holds) })
+  assert.equal(fresh.ok, true, 'an unchanged refresh must not invalidate a fresh confirmation')
+  assert.equal(env.records.patchCalls.at(-1).expectedVersion, 3)
+}
+
+async function testConfirmRequiresAUsableRecordVersion() {
+  const decision = { decisionId: 'decision', inputFingerprint: 'fingerprint' }
+  const row = seedLedgerRow({ ...decision, status: STATUSES.PENDING, conflictType: FIRST_CUT_CONFLICT_TYPE }, 'row')
+  for (const version of [undefined, 0, '1']) {
+    const env = ledgerEnv({ rows: [{ ...row, version }] })
+    await rejectsWithCode(() => confirmConfirmationDecision(scopedCall(env, {
+      ...decision, confirmedBy: 'A', resolutionAction: RESOLUTION_ACTIONS.MANUAL_HOLD,
+    })), 'CONFIRMATION_DECISION_RECORDS_API_INVALID', 'missing or invalid version')
+    assert.equal(env.records.patchCallCount, 0)
+  }
+}
+
 // ── G3 + G4: readback downgrades ONLY confirmed+matching keep_multiple_rows ──
 
 async function testReadbackDowngradesOnlyConfirmedMatchingKeepMultipleRows() {
@@ -1904,6 +1976,9 @@ async function main() {
     testW4cLeaseOverrunAbortsWithFixedCodeAndNoDuplicateActiveRows,
     testSoftProjectNoLookupNamesOneRowOrNothing,
     testConfirmRefusesUnregisteredMalformedAndStale,
+    testConcurrentConfirmsKeepOneSubmission,
+    testConfirmAcrossReconcile,
+    testConfirmRequiresAUsableRecordVersion,
     testReadbackDowngradesOnlyConfirmedMatchingKeepMultipleRows,
     testQueueEndpointEmitsNoCellValues,
     testV1ValueEntryStoredAndReadOnlyThroughOperatorSurface,
