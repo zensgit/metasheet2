@@ -721,6 +721,23 @@ describe('MetaAutomationManager', () => {
     container.remove()
   })
 
+  it.each([['on', false], ['off', true]])('a rule being switched %s cannot be opened until the server has answered', async (_name, enabled) => {
+    let releasePatch!: () => void
+    const patchGate = new Promise<void>((resolve) => { releasePatch = resolve })
+    const { client } = mockClient(['rule_1', 'rule_2'].map((id) => fakeRule({ id, name: id, enabled })), { patchGate })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const edit = (id: string) => container.querySelector(`[data-automation-rule="${id}"] [data-automation-edit="true"]`) as HTMLButtonElement
+    ;(container.querySelector('[data-automation-rule="rule_1"] [data-automation-toggle] input') as HTMLInputElement).click()
+    await flushPromises()
+    expect([edit('rule_1').disabled, edit('rule_2').disabled]).toEqual([true, false])
+    releasePatch()
+    await flushPromises()
+    expect(edit('rule_1').disabled).toBe(false)
+    app.unmount()
+    container.remove()
+  })
+
   it.each([
     ['advanced', 'en', 'This rule was changed after you opened it, so nothing was saved. Close it, open it again and repeat your change.'],
     ['quick', 'zh-CN', '这条规则在你打开之后被改过，这次没有保存。请关掉重新打开，再改一遍。'],

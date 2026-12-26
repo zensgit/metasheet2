@@ -869,7 +869,7 @@
             {{ ruleTestRunStates[rule.id].message }}
           </div>
           <div class="meta-automation__card-actions">
-            <el-button data-automation-edit="true" :disabled="isRuleBeingSaved(rule.id)" @click="openRuleEditor(rule)">{{ l(isRuleBeingSaved(rule.id) ? 'editor.saving' : 'manager.edit') }}</el-button>
+            <el-button data-automation-edit="true" :disabled="isRuleBeingSaved(rule.id) || switchingRules.has(rule.id)" @click="openRuleEditor(rule)">{{ l(isRuleBeingSaved(rule.id) ? 'editor.saving' : 'manager.edit') }}</el-button>
             <el-button data-automation-logs="true" @click="openLogViewer(rule)">{{ l('manager.viewLogs') }}</el-button>
             <el-button data-automation-flow-view-open="true" @click="openFlowView(rule)">{{ l('manager.viewFlow') }}</el-button>
             <el-button
@@ -2532,8 +2532,9 @@ async function onSave() {
 // request fails the model value does not change, so nothing else would flip the input back.
 const toggleRenderEpoch = ref(0)
 
-// #6155: the rules whose switch-ON request is in flight — the notice below already applies to them.
-const pendingEnableRuleIds = ref(new Set<string>())
+// The rules whose switch is on its way, with what it will be. Switching one is a save too: an editor opened meanwhile
+// would have the version before it. #6155: to a rule being switched on, the notice below already applies.
+const switchingRules = ref(new Map<string, boolean>())
 
 /**
  * #6155: a NON-blocking notice for a rule that is on (or being switched on) while its trigger is record.deleted
@@ -2542,13 +2543,13 @@ const pendingEnableRuleIds = ref(new Set<string>())
  * editor's own save-block detector (automationSaveBlockReasons.ts), applied to the rule as listed.
  */
 function showsDeletedTriggerSkipNotice(rule: AutomationRule): boolean {
-  if (!rule.enabled && !pendingEnableRuleIds.value.has(rule.id)) return false
+  if (!rule.enabled && !switchingRules.value.get(rule.id)) return false
   return storedRuleHasDeletedTriggerSelfMutation(rule)
 }
 
 async function onToggle(rule: AutomationRule) {
   const enabling = !rule.enabled
-  if (enabling) pendingEnableRuleIds.value.add(rule.id)
+  switchingRules.value.set(rule.id, enabling)
   try {
     await toggleRule(props.sheetId, rule.id, enabling)
     emit('updated')
@@ -2556,7 +2557,7 @@ async function onToggle(rule: AutomationRule) {
     // error ref is set by composable (the server's sentence); the rules were re-read from the server there
     toggleRenderEpoch.value += 1
   } finally {
-    if (enabling) pendingEnableRuleIds.value.delete(rule.id)
+    switchingRules.value.delete(rule.id)
   }
 }
 

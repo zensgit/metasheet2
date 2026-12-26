@@ -151,6 +151,7 @@ test('a restore under a name of its own is the same as the original', { skip }, 
   assert.equal(run.code, 0, run.text)
   assert.match(run.text, /恢复完成：site_old/)
   assert.match(run.text, /它有 2 项数据库升级，现在的 site 有 2 项/)
+  assert.match(run.text, /表里的内容没有和现在比较/)
   assert.equal(query('site_old', DIGEST), query('site', DIGEST))
   assert.equal(query('site_old', "SELECT count(*) FROM pg_proc, unnest(proconfig) c WHERE c LIKE '%restore_backup%'"), '0')
   assert.notEqual(query('site_old', "SELECT count(*) FROM pg_statistic WHERE starelid = 'runs'::regclass"), '0')
@@ -300,6 +301,34 @@ test('the password is asked for only when the server wants one', { skip }, () =>
   const nobody = restore({}, { env })
   assert.equal(nobody.code, 2, nobody.text)
   assert.doesNotMatch(right.text + wrong.text + nobody.text, /admin-pw|app-pw/)
+})
+
+test('the password of the site is on no command line, and one with a percent sign works', { skip }, () => {
+  const file = path.join(work, 'site', 'percent.env')
+  writeFileSync(file, `DATABASE_URL=postgres://site_app:50%ready@127.0.0.1:${port}/site\n`)
+  const args = { '-EnvFile': file }
+  const seen = path.join(work, 'arguments.txt')
+  if (!WINDOWS) {
+    // Stand-ins that write down what they are called with.
+    args['-PgBin'] = path.join(work, 'watched')
+    mkdirSync(args['-PgBin'])
+    for (const name of ['psql', 'pg_restore', 'createdb']) {
+      writeFileSync(path.join(args['-PgBin'], name), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${seen}'\nexec '${program(name)}' "$@"\n`)
+      chmodSync(path.join(args['-PgBin'], name), 0o755)
+    }
+  }
+  query('postgres', "ALTER ROLE site_app PASSWORD '50%ready'")
+  try {
+    const run = restore(args)
+    assert.equal(run.code, 0, run.text)
+    assert.doesNotMatch(run.text, /ready/)
+    if (!WINDOWS) {
+      assert.match(readFileSync(seen, 'utf8'), /postgres:\/\/127\.0\.0\.1/)
+      assert.doesNotMatch(readFileSync(seen, 'utf8'), /ready/)
+    }
+  } finally {
+    query('postgres', "ALTER ROLE site_app PASSWORD 'app-pw'")
+  }
 })
 
 test('programs of another version are refused', { skip: skip || (WINDOWS && 'needs a stand-in for a program') }, () => {

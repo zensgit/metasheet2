@@ -86,8 +86,15 @@ try {
   foreach ($name in $settings.Keys) { if ($name -ne 'DATABASE_URL') { [Environment]::SetEnvironmentVariable($name, $settings[$name]) } }
   $env:PGCLIENTENCODING = 'UTF8'; $env:LC_ALL = 'C'
   try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { $page = $null }
+  # The login goes through the environment: others can see a command line, and psql refuses a % that the program accepts.
+  $address = $settings['DATABASE_URL']
+  if ($address -match '^(\w+://)([^/?#:]*):?([^/?#]*)@(.*)$') {
+    $address = $Matches[1] + $Matches[4]
+    if ($Matches[2]) { $env:PGUSER = [Uri]::UnescapeDataString($Matches[2]) }
+    if ($Matches[3]) { $env:PGPASSWORD = [Uri]::UnescapeDataString($Matches[3]) }
+  }
   $global:LASTEXITCODE = 99
-  $server, $port, $live = "$(& $tool.psql -X -w -d $settings['DATABASE_URL'] -c '\echo :HOST :PORT :DBNAME')" -split ' ', 3
+  $server, $port, $live = "$(& $tool.psql -X -w -d $address -c '\echo :HOST :PORT :DBNAME')" -split ' ', 3
   if ($LASTEXITCODE -or !$live) { throw '连不上配置文件里写的那个数据库，原因在上面。' }
 
   # From here on as postgres on the same server. A password is only asked for when the server wants one.
@@ -141,6 +148,7 @@ try {
     if ($code) { Write-Host '上面这些要请开发人员在新的数据库上补好，再换过去用。' -ForegroundColor Yellow }
     Write-Host "恢复完成：$new，用了 $took。" -ForegroundColor Green
     Write-Host "它有 $upgrades 项数据库升级，现在的 $live 有 $(Psql $live $migrations) 项。"
+    Write-Host '表里的内容没有和现在比较：做备份以后改过的数据，它那里没有。'
   }
   elseif ($code) { Write-Host "试恢复做完了，用了 $took。上面 $($differ.Count) 项和现在的数据库不一样。" -ForegroundColor Yellow }
   else { Write-Host "试恢复成功，用了 $took。每张表的行数、函数、扩展和数据库的设置都和现在一样。" -ForegroundColor Green }
