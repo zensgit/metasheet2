@@ -143,7 +143,7 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
       req.authenticatedTenantId = authenticatedTenantId
     }
 
-    if (!strictOrgId && !strictMode) {
+    if (!strictOrgId) {
       const headerTenantId = extractTenantFromHeaders(req.headers as Record<string, unknown> | undefined)
       if (!user.tenantId && headerTenantId) {
         user.tenantId = headerTenantId
