@@ -1332,7 +1332,7 @@ function capturedSignInRequest(input: Omit<StrictDingTalkSignInInput, 'createTok
     env: input.env,
     ipAddress: input.ipAddress,
     userAgent: input.userAgent,
-    requireActiveOrg: input.requireActiveOrg,
+    requireActiveOrg: false,
     transport: transport
       ? {
           fetchFn: transport.fetchFn,
