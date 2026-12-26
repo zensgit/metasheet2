@@ -1,5 +1,5 @@
 import { captureAttendanceRecordTimezoneFixture } from '../utils/attendance-record-timezone-fixture'
-import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterEach, afterAll, vi } from 'vitest'
 import { createRequire } from 'module'
 import {
   snapshotAttendanceSettingsRow,
@@ -23,6 +23,8 @@ function resetAttendanceSettingsCacheAfterRestore(): void {
 let settingsRowSnapshot: AttendanceSettingsRowSnapshot | undefined
 
 import type { MetaSheetServer } from '../../src/index'
+import { resolveCompanyTimezone } from '../../src/attendance/company-timezone'
+import { resolveMultitableBusinessTimezone } from '../../src/multitable/business-timezone'
 import * as path from 'path'
 import net from 'net'
 import http from 'http'
@@ -167,9 +169,10 @@ describeDb('补卡规则 MP-2/MP-3 makeup punch policy (real DB, route-level)', 
     return requestJson(`${baseUrl}/api/attendance/anomalies?${params.toString()}`, { headers: authHeaders(token) })
   }
 
-  // Date helpers in UTC so the test's date math matches the policy (timezone:'UTC' below).
+  // "Today" is the date in the company timezone; read in beforeAll from the default rule of this organization.
+  let companyTimezone = ''
   const dayKey = (offset: number): string => {
-    const d = new Date()
+    const d = new Date(`${new Intl.DateTimeFormat('en-CA', { timeZone: companyTimezone }).format(new Date())}T00:00:00Z`)
     d.setUTCDate(d.getUTCDate() + offset)
     return d.toISOString().slice(0, 10)
   }
@@ -178,9 +181,8 @@ describeDb('补卡规则 MP-2/MP-3 makeup punch policy (real DB, route-level)', 
 
   // Full policy shape on every PUT so a previous test's array never leaks through mergeSettings; nested
   // objects are deep-merged with the supplied override so a partial quota/window keeps its siblings.
-  const makeupBase = (): Required<MakeupPolicy> => ({
+  const makeupBase = (): Required<Omit<MakeupPolicy, 'timezone'>> => ({
     enabled: false,
-    timezone: 'UTC',
     cycle: { type: 'calendar_month', startDay: 1 },
     quota: { maxRequestsPerCycle: 3, countStatuses: ['pending', 'approved'], principal: 'self_service_user' },
     submitWindow: { unit: 'calendar_day', days: 30 },
@@ -327,6 +329,8 @@ describeDb('补卡规则 MP-2/MP-3 makeup punch policy (real DB, route-level)', 
       [ruleId, ORG, `makeup-fixture-default-${ruleId}`],
     )
     ownedDefaultRuleId = insertedDefault.rows[0]?.id as string | undefined
+    const { rows: [rule] } = await pool.query('SELECT timezone FROM attendance_rules WHERE org_id = $1 AND is_default ORDER BY created_at DESC LIMIT 1', [ORG])
+    companyTimezone = resolveCompanyTimezone(rule?.timezone) ?? resolveMultitableBusinessTimezone()
     const before = await getSettings()
     originalMakeup = (before.body as { data?: { makeupPunchPolicy?: MakeupPolicy } } | undefined)?.data?.makeupPunchPolicy
   })
@@ -846,5 +850,57 @@ describeDb('补卡规则 MP-2/MP-3 makeup punch policy (real DB, route-level)', 
     } finally {
       await cleanupUser(u)
     }
+  })
+
+  describe('company timezone', () => {
+    async function withRuleTimezone(timezone: string, run: () => Promise<void>): Promise<void> {
+      const previous = (await pool.query('SELECT id, timezone FROM attendance_rules WHERE org_id = $1 AND is_default = true', [ORG])).rows
+      try {
+        await pool.query('UPDATE attendance_rules SET timezone = $2 WHERE org_id = $1 AND is_default = true', [ORG, timezone])
+        await run()
+      } finally {
+        vi.useRealTimers()
+        for (const row of previous) await pool.query('UPDATE attendance_rules SET timezone = $2 WHERE id = $1', [row.id, row.timezone])
+      }
+    }
+
+    it.each([
+      // 13:00 in New York on the 14th; already the 15th in Shanghai.
+      ['America/New_York', 'America/New_York', '2026-01-14T18:00:00Z', { future: '2026-01-15', today: '2026-01-14', tooOld: '2026-01-12' }],
+      ['America/New_York', 'America/New_York', '2026-07-14T17:00:00Z', { future: '2026-07-15', today: '2026-07-14', tooOld: '2026-07-12' }],
+      ['Asia/Shanghai', 'Asia/Shanghai', '2026-01-14T18:00:00Z', { future: '2026-01-16', today: '2026-01-15', tooOld: '2026-01-13' }],
+      ['UTC', 'Asia/Shanghai', '2026-07-14T17:00:00Z', { future: '2026-07-16', today: '2026-07-15', tooOld: '2026-07-13' }],
+    ])('rule zone %s: create and edit use %s at %s and the snapshot records it', async (ruleTimezone, used, now, days) => {
+      // An old client still sends a zone; it must have no effect.
+      await setMakeup({ enabled: true, timezone: ruleTimezone === 'Asia/Shanghai' ? 'America/New_York' : 'Asia/Shanghai', submitWindow: { days: 1 } })
+      const u = uid('zone')
+      const token = await mintToken(u, 'attendance:read,attendance:write')
+      const body = (workDate: string) => ({ requestType: 'missed_check_in', workDate, requestedInAt: at(workDate, '15:00'), reason: 'forgot' })
+      try {
+        await withRuleTimezone(ruleTimezone, async () => {
+          for (const workDate of Object.values(days)) {
+            await recordTimezoneFixture.seed(pool, { orgId: ORG, userId: u, workDate, timezone: ruleTimezone }, client => client.query(
+              `INSERT INTO attendance_records (id, user_id, org_id, work_date, timezone, last_out_at, work_minutes, status, is_workday, meta)
+               VALUES ($1, $2, $3, $4, $5, $6, 0, 'partial', true, '{}'::jsonb)`,
+              [randomUUID(), u, ORG, workDate, ruleTimezone, at(workDate, '20:00')],
+            ))
+          }
+          vi.useFakeTimers({ toFake: ['Date'] })
+          vi.setSystemTime(new Date(now))
+          expect(codeOf(await createReq(token, body(days.future)))).toBe('MAKEUP_PUNCH_FUTURE_DATE_UNSUPPORTED')
+          expect(codeOf(await createReq(token, body(days.tooOld)))).toBe('MAKEUP_PUNCH_WINDOW_EXPIRED')
+          const created = await createReq(token, body(days.today))
+          expect(created.status, created.raw).toBe(201)
+          const id = requestIdOf(created)
+          expect((await reqRow(id))?.metadata?.makeupPunchPolicySnapshot).toMatchObject({ timezone: used, matchedAnomalyTypes: ['missing_check_in'] })
+          expect(codeOf(await updateReq(token, id, body(days.future)))).toBe('MAKEUP_PUNCH_FUTURE_DATE_UNSUPPORTED')
+          const edited = await updateReq(token, id, { ...body(days.today), reason: 'edited' })
+          expect(edited.status, edited.raw).toBe(200)
+          expect((await reqRow(id))?.metadata?.makeupPunchPolicySnapshot).toMatchObject({ timezone: used })
+        })
+      } finally {
+        await cleanupUser(u)
+      }
+    }, 60_000)
   })
 })

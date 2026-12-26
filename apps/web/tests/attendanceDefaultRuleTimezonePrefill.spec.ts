@@ -367,6 +367,81 @@ describe('default rule timezone prefill', () => {
     await vi.waitFor(() => expect(putCalls()).toHaveLength(1))
     expect(JSON.parse(putCalls()[0]!.body || '{}')).toMatchObject({ timezone: 'UTC' })
   }, 30000)
+
+  describe('company timezone in the makeup-punch and report-digest forms', () => {
+    const forms = ['[data-makeup-punch="company-timezone"]', '[data-report-digest="company-timezone"]']
+    const texts = () => forms.map((selector) => {
+      const field = container!.querySelector<HTMLElement>(selector)!
+      expect(field.querySelector('input, select, button')).toBeNull()
+      return Array.from(field.children, child => child.textContent?.trim())
+    })
+    const both = (text: string[]) => [text, text]
+
+    beforeEach(() => {
+      // An older server still returns a zone in both policies. The forms neither show nor send it.
+      settingsGetData = {
+        makeupPunchPolicy: { enabled: true, timezone: 'Not/AZone' },
+        attendanceReportDigestPolicy: { enabled: true, timezone: '' },
+      }
+    })
+
+    it.each([
+      ['zh-CN', 'America/New_York', ['公司时区', '纽约', '按公司时区计算，在「默认规则」中修改。']],
+      ['zh-CN', 'Asia/Shanghai', ['公司时区', '+08:00 · 北京', '按公司时区计算，在「默认规则」中修改。']],
+      ['en', 'America/New_York', ['Company timezone', 'America/New_York', 'Calculated in the company timezone. Change it under Default rule.']],
+      ['en', 'Asia/Shanghai', ['Company timezone', '+08:00 · Asia/Shanghai', 'Calculated in the company timezone. Change it under Default rule.']],
+      ['zh-CN', 'UTC', ['公司时区', '公司时区尚未设置，请在「默认规则」选择时区并保存。设置之前按系统的业务时区计算。']],
+      ['en', 'UTC', ['Company timezone', "The company timezone is not set yet. Choose a timezone under Default rule and save. Until then the system's business timezone applies."]],
+    ] as const)('shows it as text in %s for a rule saved as %s', async (locale, timezone, expected) => {
+      window.localStorage.setItem('metasheet_locale', locale)
+      useLocale().setLocale(locale)
+      ruleGetData = loadedRule(timezone, true)
+      await mountAdmin()
+      expect(texts()).toEqual(both([...expected]))
+    }, 30000)
+
+    it('follows a newly saved default rule without a reload', async () => {
+      await mountAdmin()
+      expect(texts()[0]).toHaveLength(2)
+      saveButton().click()
+      await vi.waitFor(() => expect(texts()).toEqual(both(['公司时区', '+07:00 · 曼谷', '按公司时区计算，在「默认规则」中修改。'])))
+    }, 30000)
+
+    it('keeps the saved zone while another one is only picked in the default rule', async () => {
+      ruleGetData = loadedRule('America/New_York', true)
+      await mountAdmin()
+      const saved = both(['公司时区', '纽约', '按公司时区计算，在「默认规则」中修改。'])
+      expect(texts()).toEqual(saved)
+      const state = app!._instance!.setupState as unknown as { ruleForm: { timezone: string } }
+      state.ruleForm.timezone = 'Europe/London'
+      await flushUi()
+      expect(timezoneField().dataset.attendanceTimezoneValue).toBe('Europe/London')
+      expect(texts()).toEqual(saved)
+      expect(putCalls()).toHaveLength(0)
+    }, 30000)
+
+    it('does not say "not set" when the rule could not be read', async () => {
+      ruleGetStatus = 500
+      await mountAdmin()
+      expect(texts()).toEqual(both(['公司时区', '公司时区未能确认，请到「默认规则」查看。']))
+    }, 30000)
+
+    it('saves both policies without a zone, whatever zone the server returned', async () => {
+      ruleGetData = loadedRule('America/New_York', true)
+      await mountAdmin()
+      for (const [button, key] of [['[data-makeup-punch="save"]', 'makeupPunchPolicy'], ['[data-report-digest="save"]', 'attendanceReportDigestPolicy']]) {
+        const settingsPuts = () => calls.filter(call => call.method === 'PUT' && call.url.startsWith('/api/attendance/settings'))
+        const before = settingsPuts().length
+        await vi.waitFor(() => expect(container!.querySelector<HTMLButtonElement>(button)!.disabled).toBe(false))
+        container!.querySelector<HTMLButtonElement>(button)!.click()
+        await vi.waitFor(() => expect(settingsPuts()).toHaveLength(before + 1))
+        const body = JSON.parse(settingsPuts()[before]!.body!) as Record<string, Record<string, unknown>>
+        expect(Object.keys(body)).toEqual([key])
+        expect(body[key]!.enabled).toBe(true)
+        expect(body[key]).not.toHaveProperty('timezone')
+      }
+    }, 30000)
+  })
 })
 
 describe('default rule timezone prefill helpers', () => {

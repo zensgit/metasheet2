@@ -56,6 +56,7 @@
 import { checkCardConnectionBeforeDispatch } from '../../auth/dingtalk-legacy-resource-scope'
 import { createHmac } from 'crypto'
 
+import { loadApprovalCompanyTimezone } from '../../attendance/company-timezone'
 import { Logger } from '../../core/logger'
 
 import { findDingTalkApprovalCardDeliveryById } from './approval-card-deliveries'
@@ -458,7 +459,14 @@ export async function executeDingTalkApprovalCardCallback(
   payload: unknown,
 ): Promise<DingTalkApprovalCardCallbackResult> {
   const { result, operatorDisplayName, completionEvidence, integrationId } = await resolveDingTalkApprovalCardCallbackOutcome(deps, payload)
-  await applyDingTalkApprovalCardTerminalUpdate(result, { operatorDisplayName, integrationId }, deps.cardUpdateSender)
+  // Read only when the card will show a handled time; the decision is already committed. `deps.query` is
+  // the pool, and the read never throws and is time-bounded, so it can only cost the card its zone.
+  const showsHandledTime = result.outcome === 'executed'
+    || (result.outcome === 'stale' && result.summary.cardState === 'acted')
+  const companyTimezone = showsHandledTime
+    ? await loadApprovalCompanyTimezone(deps.query, result.summary.approval.instanceId)
+    : null
+  await applyDingTalkApprovalCardTerminalUpdate(result, { operatorDisplayName, integrationId, companyTimezone }, deps.cardUpdateSender)
   if (completionEvidence) {
     // One atomic, values-free record binds the corp-anchor result and terminal callback outcome to
     // the same completed invocation. UAT must consume this record instead of joining independent

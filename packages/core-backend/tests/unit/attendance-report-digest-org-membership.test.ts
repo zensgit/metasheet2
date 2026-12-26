@@ -31,7 +31,7 @@ async function register(people: Person[], enforce: boolean, afterScan?: (roster:
   const jobs = new Map<string, Job>()
   const calls: { sql: string; values: unknown[] }[] = []
   const deliveries = new Map<string, { recipient: string; role: string; status: string; payload: string }>()
-  const settings = { attendanceReportDigestPolicy: { enabled: true, timezone: 'UTC', channel: 'email_smtp',
+  const settings = { attendanceReportDigestPolicy: { enabled: true, channel: 'email_smtp',
     cadences: { daily: { enabled: true, sendAt: '00:00', recipients: ['self', 'owner', 'sub_owner'] } } } }
 
   const query: Query = async (sql, values = []) => {
@@ -136,8 +136,12 @@ describe('report digest org membership', () => {
     vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
     const result = await world.run()
     expect([...world.deliveries.values()].filter(row => row.recipient === 'moved').map(row => row.role)).toEqual(['owner', 'sub_owner'])
-    // Ordered trace captured by running the same fixture against 97f9ea83f.
-    const bytes = JSON.stringify([world.calls, [...world.deliveries], result])
+    // The company timezone is one read of the organization's own default rule, before any other query of the tick.
+    const zoneReads = world.calls.filter(call => call.sql.includes('FROM attendance_rules'))
+    expect(zoneReads.map(call => call.values)).toEqual([[org]])
+    expect(world.calls.indexOf(zoneReads[0])).toBe(0)
+    // Everything else: ordered trace captured by running the same fixture against 97f9ea83f.
+    const bytes = JSON.stringify([world.calls.filter(call => call !== zoneReads[0]), [...world.deliveries], result])
     expect(createHash('sha256').update(bytes).digest('hex')).toBe('8a372757551ba50453246c7445df2710099f38e34030581cd6afd1257a1fb845')
   })
 

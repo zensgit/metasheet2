@@ -19,6 +19,7 @@ import {
   getApprovalCardDeliverySummary,
   verifyApprovalCardLinkToken,
 } from '../../src/services/ApprovalCardDeliveryAction'
+import { loadApprovalCompanyTimezone } from '../../src/attendance/company-timezone'
 import { applyDingTalkApprovalCardWebTerminalUpdate } from '../../src/integrations/dingtalk/interactive-card-update'
 import {
   insertDingTalkApprovalCardDelivery,
@@ -1225,5 +1226,35 @@ describeIfDatabase('A-4 card-delivery wrapper (real DB)', () => {
     expect(outcome.status).toBe('stale')
     const approves = await q(`SELECT COUNT(*)::int AS c FROM approval_records WHERE instance_id = $1 AND action = 'approve'`, [instanceId])
     expect((approves.rows[0] as { c: number }).c).toBe(0)
+  })
+
+  test('company timezone for the handled time: the default rule of the approval organization, never another one', async () => {
+    const id = (name: string) => `cdw_zone_${name}_${TS}`
+    // [organization of the approval, its default rule zone, expected]
+    const cases: Array<[string, string | null, string | null]> = [
+      ['new_york', 'America/New_York', 'America/New_York'],
+      ['shanghai', 'Asia/Shanghai', 'Asia/Shanghai'],
+      ['placeholder', 'UTC', null],
+      ['no_rule', null, null],
+    ]
+    const instanceIds = [...cases.map(([name]) => id(name)), id('no_org')]
+    try {
+      for (const [name, zone] of cases) {
+        await q(`INSERT INTO approval_instances (id, status, org_id) VALUES ($1, 'approved', $1)`, [id(name)])
+        if (!zone) continue
+        await q(`INSERT INTO attendance_rules (name, org_id, timezone, is_default) VALUES ('default', $1, $2, TRUE)`, [id(name), zone])
+        await q(`INSERT INTO attendance_rules (name, org_id, timezone, is_default) VALUES ('other', $1, 'Europe/London', FALSE)`, [id(name)])
+      }
+      await q(`INSERT INTO approval_instances (id, status, org_id) VALUES ($1, 'approved', NULL)`, [id('no_org')])
+
+      // A generous limit: this case is about the rows, not about the time.
+      for (const [name, , expected] of cases) {
+        expect(await loadApprovalCompanyTimezone(q, id(name), 10_000), name).toBe(expected)
+      }
+      expect(await loadApprovalCompanyTimezone(q, id('no_org'), 10_000)).toBeNull()
+    } finally {
+      await q('DELETE FROM attendance_rules WHERE org_id = ANY($1::text[])', [instanceIds])
+      await q('DELETE FROM approval_instances WHERE id = ANY($1::text[])', [instanceIds])
+    }
   })
 })

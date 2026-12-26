@@ -30,6 +30,8 @@ import type {
   ApprovalCardActionOutcome,
   ApprovalCardDeliverySummary,
 } from '../../services/ApprovalCardDeliveryAction'
+import { resolveCompanyTimezone } from '../../attendance/company-timezone'
+import { resolveMultitableBusinessTimezone } from '../../multitable/business-timezone'
 import { CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE } from '../../approvals/approval-cancel-round-central-decision-gate'
 
 const logger = new Logger('DingTalkInteractiveCardUpdate')
@@ -69,6 +71,11 @@ export type DingTalkApprovalCardTerminalUpdateContext = {
    * Never sourced from callback payload display text (lock §B-4).
    */
   operatorDisplayName?: string | null
+  /**
+   * The company timezone of the approval's organization, read by the caller after the decision was
+   * committed (this module has no database access). Missing → the deployment's business timezone.
+   */
+  companyTimezone?: string | null
   /** Clock override for tests; production uses the ledger acted_at first, then now. */
   now?: Date
 }
@@ -79,22 +86,24 @@ export type DingTalkApprovalCardTerminalUpdateOutcome =
   /** `reason` is the error class name only — values-free by construction. */
   | { status: 'failed'; outTrackId: string; reason: string }
 
-// Card audience timezone: DingTalk corp deployments (Asia/Shanghai, same default as the
-// attendance delivery worker). The acted time is presentation-only; the ledger keeps the instant.
-const CARD_TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-
-function formatCardTime(value: Date | string | null | undefined): string | null {
+// The handled time is shown in the company timezone for every approval type: a card has no viewer
+// device to follow. The acted time is presentation-only; the ledger keeps the instant.
+function formatCardTime(
+  value: Date | string | null | undefined,
+  companyTimezone: string | null | undefined,
+): string | null {
   if (value === null || value === undefined) return null
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return null
+  const CARD_TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: resolveCompanyTimezone(companyTimezone) ?? resolveMultitableBusinessTimezone(),
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
   return CARD_TIME_FORMATTER.format(date)
 }
 
@@ -103,9 +112,9 @@ function formatCardTime(value: Date | string | null | undefined): string | null 
  * summary fields. Precedence: this card's own acted claim → the instance's terminal status → the
  * card's lifecycle state (expired/superseded/undelivered).
  */
-function staleStatusText(summary: ApprovalCardDeliverySummary): string {
+function staleStatusText(summary: ApprovalCardDeliverySummary, companyTimezone: string | null | undefined): string {
   if (summary.cardState === 'acted') {
-    const time = formatCardTime(summary.actedAt)
+    const time = formatCardTime(summary.actedAt, companyTimezone)
     const suffix = time ? ` · ${time}` : ''
     if (summary.actedAction === 'approve') return `已同意${suffix}`
     if (summary.actedAction === 'reject') return `已驳回${suffix}`
@@ -149,7 +158,8 @@ export function buildDingTalkApprovalCardTerminalUpdate(
       return { outTrackId: result.deliveryId, statusText: DINGTALK_APPROVAL_CARD_SYSTEM_UNAVAILABLE_TEXT }
     case 'executed': {
       const name = typeof context.operatorDisplayName === 'string' ? context.operatorDisplayName.trim() : ''
-      const time = formatCardTime(result.summary.actedAt) ?? formatCardTime(context.now ?? new Date())!
+      const time = formatCardTime(result.summary.actedAt, context.companyTimezone)
+        ?? formatCardTime(context.now ?? new Date(), context.companyTimezone)!
       return {
         outTrackId: result.deliveryId,
         statusText: name ? `已由 ${name} 同意 · ${time}` : `已同意 · ${time}`,
@@ -159,7 +169,7 @@ export function buildDingTalkApprovalCardTerminalUpdate(
     case 'stale':
       return {
         outTrackId: result.deliveryId,
-        statusText: staleStatusText(result.summary),
+        statusText: staleStatusText(result.summary, context.companyTimezone),
         actionsVisible: false,
       }
     case 'engine_rejected': {
@@ -193,6 +203,7 @@ export function buildDingTalkApprovalCardTerminalUpdate(
  */
 export function buildDingTalkApprovalCardWebTerminalUpdate(
   outcome: ApprovalCardActionOutcome,
+  companyTimezone?: string | null,
 ): DingTalkApprovalCardTerminalUpdate | null {
   if (outcome.status !== 'ok' && outcome.status !== 'stale') return null
 
@@ -208,7 +219,7 @@ export function buildDingTalkApprovalCardWebTerminalUpdate(
   }
   if (summary.approval.status !== 'rejected') return null
 
-  const actedAt = summary.actedAction === 'reject' ? formatCardTime(summary.actedAt) : null
+  const actedAt = summary.actedAction === 'reject' ? formatCardTime(summary.actedAt, companyTimezone) : null
   return {
     outTrackId: summary.deliveryId,
     statusText: actedAt ? `已驳回 · ${actedAt}` : '审批已拒绝',
@@ -269,13 +280,14 @@ async function applyBuiltDingTalkApprovalCardTerminalUpdate(
 export async function applyDingTalkApprovalCardWebTerminalUpdate(
   outcome: ApprovalCardActionOutcome,
   sender?: DingTalkApprovalCardUpdateSender,
+  companyTimezone?: string | null,
 ): Promise<DingTalkApprovalCardTerminalUpdateOutcome> {
   const outTrackId =
     outcome.status === 'ok' || outcome.status === 'stale' || outcome.status === 'engine_rejected'
       ? outcome.summary.deliveryId
       : 'unknown'
   return applyBuiltDingTalkApprovalCardTerminalUpdate(
-    () => buildDingTalkApprovalCardWebTerminalUpdate(outcome),
+    () => buildDingTalkApprovalCardWebTerminalUpdate(outcome, companyTimezone),
     outTrackId,
     sender,
     'summary' in outcome ? outcome.summary.integrationId : undefined,

@@ -596,7 +596,9 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     const firstTick = { date: '2040-02-13', target: '2040-02-14', period: '2040-02-12' }
     const failureTick = { date: '2040-03-01', target: '2040-03-02', period: '2040-02-29' }
     const capTick = { date: '2040-04-01', target: '2040-04-02', period: '2040-03-31' }
-    const committedTicks = [firstTick, failureTick, capTick]
+    const zoneTick = { date: '2040-06-01', target: '2040-06-02', period: '2040-05-31' }
+    const zoneTickNewYorkPeriod = { ...zoneTick, period: '2040-05-30' }
+    const committedTicks = [firstTick, failureTick, capTick, zoneTick, zoneTickNewYorkPeriod]
     const fixtureUsers: string[] = []
     const fixtureRules: string[] = []
     let second: Actor
@@ -617,7 +619,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       SELECT m.org_id,m.user_id AS recipient_user_id,'subject' AS recipient_role,'email_smtp' AS channel,'pending' AS status
         FROM user_orgs m JOIN users u ON u.id=m.user_id
         WHERE m.org_id=ANY($1::text[]) AND m.is_active AND u.is_active ORDER BY m.org_id,m.user_id`, [orgIds])).rows
-    async function tick(enforce: boolean, fanout: boolean, date: string) {
+    async function tick(enforce: boolean, fanout: boolean, date: string, time = '12:00:00') {
       const scheduler = await import('../../src/services/AttendanceScheduler')
       const register = vi.spyOn(scheduler, 'registerAttendanceSchedulerJob').mockReturnValue(null)
       try {
@@ -628,7 +630,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
           return job
         })
         vi.useFakeTimers({ toFake: ['Date'] })
-        vi.setSystemTime(new Date(date + 'T12:00:00Z'))
+        vi.setSystemTime(new Date(date + 'T' + time + 'Z'))
         return [await jobs[0].run(), await jobs[1].run()]
       } finally {
         vi.useRealTimers()
@@ -663,7 +665,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
           autoWrite: { enabled: true, lookaheadDays: 1, maxAssignmentsPerRun: 10, minConfidence: 'high' },
         },
         attendanceReportDigestPolicy: {
-          enabled: true, timezone: 'UTC', channel: 'email_smtp',
+          enabled: true, channel: 'email_smtp',
           cadences: { daily: { enabled: true, sendAt: '00:00', recipients: ['self'] } },
         },
       })
@@ -885,6 +887,22 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
         await pool.query('DROP FUNCTION IF EXISTS aoi4_fail_one_org()')
         await restoreAttendanceSettingsRow(pool, selfOnly)
         punchPlugin.resetAttendanceSettingsCacheForTests()
+      }
+    }, 60_000)
+
+    it('one registered digest tick uses the company timezone of each organization', async () => {
+      const setZone = (orgId: string, timezone: string) =>
+        pool.query('UPDATE attendance_rules SET timezone=$2 WHERE org_id=$1 AND is_default', [orgId, timezone])
+      try {
+        await setZone('default', 'Asia/Shanghai')
+        await setZone(second.orgId, 'America/New_York')
+        // 01:00Z on 1 June: the 1st in Shanghai, still 31 May in New York.
+        await tick(false, true, zoneTick.date, '01:00:00')
+        expect(await digests(zoneTick.period)).toEqual(expect.arrayContaining(await expectedDigests(['default'])))
+        expect((await digests(zoneTick.period)).some(row => row.org_id === second.orgId)).toBe(false)
+        expect(await digests(zoneTickNewYorkPeriod.period)).toEqual(await expectedDigests([second.orgId]))
+      } finally {
+        for (const orgId of ['default', second.orgId]) await setZone(orgId, 'UTC')
       }
     }, 60_000)
 

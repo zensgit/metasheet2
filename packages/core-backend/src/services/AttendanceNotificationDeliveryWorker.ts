@@ -1,3 +1,4 @@
+import { loadCompanyTimezones } from '../attendance/company-timezone'
 import { ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL, INACTIVE_RECIPIENT_ERROR } from '../attendance/notification-membership'
 import { DirectoryConnectionError } from '../directory/connection-disable'
 import { randomBytes } from 'crypto'
@@ -37,6 +38,7 @@ import {
   type WeComTextCardMessageInput,
   type WeComTextMessageInput,
 } from '../integrations/wecom/client'
+import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import nodemailer from 'nodemailer'
 import {
   resolveEmailSmtpTransportConfig,
@@ -264,27 +266,31 @@ export interface AttendanceNotificationQuietHoursConfig {
   start: string
   /** 24h "HH:MM", local to `timeZone`; may be < start (cross-midnight window, e.g. 22:00-08:00). */
   end: string
-  /** IANA zone name, e.g. "Asia/Shanghai". */
-  timeZone: string
+  /**
+   * IANA zone name of one window for the whole deployment, e.g. "America/New_York". null = no zone named:
+   * the window lies in each organization's own company timezone.
+   */
+  timeZone: string | null
 }
 
 const QUIET_HOURS_ENV_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/
-const DEFAULT_QUIET_HOURS_TZ = 'Asia/Shanghai'
 
 /**
- * R8 quiet-hours window (design decision: deployment-wide v1, consistent with every existing
- * ATTENDANCE_NOTIFICATION_* knob — per-org config is a named follow-up, not v1).
+ * R8 quiet-hours window (design decision: the hours are deployment-wide, consistent with every existing
+ * ATTENDANCE_NOTIFICATION_* knob — per-org hours are a named follow-up).
  *
  * ATTENDANCE_NOTIFICATION_QUIET_HOURS="HH:MM-HH:MM" — unset/empty = off (unchanged behavior).
- * ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ — IANA zone; defaults to Asia/Shanghai.
+ * ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ — IANA zone; set = one window for all organizations at the same
+ * moment. Unset = the same hours on each organization's own clock (company timezone, else the business
+ * timezone).
  *
  * Malformed input (bad "HH:MM-HH:MM" shape, or a TZ Intl does not recognize) never throws: it logs a
  * single warn and disables the gate (off), exactly like unset — a typo in ops config must not crash the
  * scheduler tick or start silently dropping notifications outside a window nobody intended.
  *
  * Channel-agnostic by construction: this config is consumed only by AttendanceNotificationDeliveryWorker
- * .runBatch()'s pre-claim gate (see the R8 comment there), which runs BEFORE claimDueDeliveries() and
- * therefore BEFORE any per-row channel dispatch. It applies to every channel this worker dispatches —
+ * .runBatch()'s pre-claim gates (see the R8 comments there), which run BEFORE claimDueDeliveries() and
+ * therefore BEFORE any per-row channel dispatch. They apply to every channel this worker dispatches —
  * DingTalk, WeCom, and email alike — with no per-channel opt-out; there is no separate claim/send path
  * for any registered channel that could bypass it (verified for WeCom's S4 adapter, which routes through
  * the same channelsByName / deliver() call site as DingTalk and email).
@@ -315,7 +321,8 @@ export function resolveAttendanceNotificationQuietHours(
     )
     return null
   }
-  const timeZone = (env.ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ ?? '').trim() || DEFAULT_QUIET_HOURS_TZ
+  const timeZone = (env.ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ ?? '').trim()
+  if (!timeZone) return { start, end, timeZone: null }
   try {
     // Throws RangeError for a zone Intl does not recognize; this is the validation, the format result
     // itself is discarded.
@@ -370,6 +377,17 @@ export function isAttendanceNotificationQuietHours(
     return current >= config.start && current <= config.end
   }
   return current >= config.start || current <= config.end
+}
+
+/**
+ * Which organizations a claim may take while the quiet window follows each organization's own clock.
+ * `exceptOrgIds` are the organizations whose state is the opposite of `businessQuiet`; every other
+ * organization, also one that is not known here, is judged by the business timezone.
+ */
+interface OrganizationQuietGate {
+  /** The business timezone is inside the window now. */
+  businessQuiet: boolean
+  exceptOrgIds: string[]
 }
 
 export class DeterministicFakeAttendanceDeliveryChannel implements AttendanceDeliveryChannel {
@@ -841,6 +859,7 @@ export class AttendanceNotificationDeliveryWorker {
   private readonly logger: Logger
   private readonly quietHours: AttendanceNotificationQuietHoursConfig | null
   private quietHoursLogged = false
+  private quietZonesLogged = ''
   private running = false
   private claimLeaseExpiresAtMs = 0
 
@@ -872,7 +891,7 @@ export class AttendanceNotificationDeliveryWorker {
     }
   }
 
-  async claimDueDeliveries(): Promise<DeliveryRow[]> {
+  async claimDueDeliveries(quietGate: OrganizationQuietGate | null = null): Promise<DeliveryRow[]> {
     const claimAt = this.now()
     const asOf = claimAt.toISOString()
     this.claimLeaseExpiresAtMs = claimAt.getTime() + this.leaseMs
@@ -880,14 +899,14 @@ export class AttendanceNotificationDeliveryWorker {
       `WITH claim AS (
          SELECT id
            FROM attendance_notification_deliveries
-          WHERE (
+          WHERE ${quietGate ? '(org_id = ANY($5::text[])) = $6::boolean AND (' : ''}(
                   status IN ('pending','retrying')
               AND next_attempt_at <= $1::timestamptz
             )
              OR (
                   status = 'sending'
               AND claim_expires_at <= $1::timestamptz
-            )
+            )${quietGate ? ')' : ''}
           ORDER BY COALESCE(next_attempt_at, claim_expires_at) ASC, created_at ASC
           LIMIT $2::int
           FOR UPDATE SKIP LOCKED
@@ -918,9 +937,42 @@ export class AttendanceNotificationDeliveryWorker {
        SELECT *
          FROM claimed
         ORDER BY id`,
-      [asOf, this.batchSize, this.leaseMs, this.workerId],
+      [
+        asOf, this.batchSize, this.leaseMs, this.workerId,
+        // Business timezone quiet: only the listed organizations. Not quiet: all but the listed ones.
+        ...(quietGate ? [quietGate.exceptOrgIds, quietGate.businessQuiet] : []),
+      ],
     )
     return rows
+  }
+
+  /**
+   * R8, no zone named: reads each organization's company timezone and decides who is inside the window now.
+   * Returns null, and reads nothing, in the other two modes. A zone that is not set or could not be read
+   * counts as the business timezone, so a failed read never stops the batch and never drops a delivery.
+   */
+  private async resolveOrganizationQuietGate(): Promise<OrganizationQuietGate | null> {
+    const window = this.quietHours
+    if (!window || window.timeZone) return null
+    const companyZones = await loadCompanyTimezones(this.query)
+    const now = this.now()
+    const quietByZone = new Map<string, boolean>()
+    const isQuiet = (timeZone: string): boolean => {
+      if (!quietByZone.has(timeZone)) {
+        quietByZone.set(timeZone, isAttendanceNotificationQuietHours(now, { ...window, timeZone }, this.logger))
+      }
+      return quietByZone.get(timeZone) === true
+    }
+    const businessQuiet = isQuiet(resolveMultitableBusinessTimezone())
+    const exceptOrgIds = [...companyZones].filter(([, timeZone]) => isQuiet(timeZone) !== businessQuiet).map(([orgId]) => orgId)
+    const quietZones = [...quietByZone].filter(([, quiet]) => quiet).map(([timeZone]) => timeZone).sort().join(', ')
+    if (quietZones && quietZones !== this.quietZonesLogged) {
+      this.logger.info(
+        `Attendance notification dispatch deferred for organizations in these timezones: quiet hours ${window.start}-${window.end} (${quietZones})`,
+      )
+    }
+    this.quietZonesLogged = quietZones
+    return { businessQuiet, exceptOrgIds }
   }
 
   async runBatch(): Promise<AttendanceNotificationDeliveryResult> {
@@ -941,7 +993,11 @@ export class AttendanceNotificationDeliveryWorker {
       // (S4), and email — is dispatched exclusively through that one claim -> deliver loop below, so
       // quiet hours applies to every channel this worker dispatches with no per-channel opt-out. Ratified
       // product decision (owner, 2026-07-10): "don't disturb at night" is channel-independent.
-      if (this.quietHours && isAttendanceNotificationQuietHours(this.now(), this.quietHours, this.logger)) {
+      //
+      // Without a named zone the window lies in each organization's own company timezone. The batch then
+      // goes on, and the claim statement leaves out the organizations that are inside their window: their
+      // rows stay as they are, exactly as above, and take no place in the batch of the others.
+      if (this.quietHours?.timeZone && isAttendanceNotificationQuietHours(this.now(), this.quietHours, this.logger)) {
         if (!this.quietHoursLogged) {
           this.logger.info(
             `Attendance notification dispatch deferred: quiet hours ${this.quietHours.start}-${this.quietHours.end} (${this.quietHours.timeZone})`,
@@ -951,7 +1007,7 @@ export class AttendanceNotificationDeliveryWorker {
         return result
       }
       this.quietHoursLogged = false
-      const rows = await this.claimDueDeliveries()
+      const rows = await this.claimDueDeliveries(await this.resolveOrganizationQuietGate())
       result.claimed = rows.length
       let lostLease = 0
       let outcomeUnknown = 0
