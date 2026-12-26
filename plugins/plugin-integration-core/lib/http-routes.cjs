@@ -5700,6 +5700,8 @@ function requireStockPreparationAudit() {
     const tenantId = operator.tenantId
     const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
       tenantId, projectNo, actionId: PLM_STOCK_PREPARATION_ACTION_ID, targetPurpose: 'read',
+      // Only received-line evidence verifies the archived PLM source binding.
+      ...(received ? { workspaceId: input.workspaceId } : {}),
     }))
     await assertResolvedProjectTargetTenancy(action, tenantId)
     const scope = { tenantId, projectNo, sheetId: action.target.sheetId }
@@ -5831,7 +5833,7 @@ function requireStockPreparationAudit() {
    */
   // Step 6a-2 (rebaseline (h)): `tier` — the operator-scope tier the route requires (default the PULL tier; close-unverified
   // asks for the ADMIN tier, so a puller's own scope proof is refused there as well as at its gate).
-  async function stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose, confirmTyped, auditAction, auditMigration, tier = STOCK_PREP_PULL, bindMaterialRules = false, pinActiveRegistration = false }) {
+  async function stockPreparationRefreshDecisionContext(req, { user, input, workspaceId, targetPurpose, confirmTyped, auditAction, auditMigration, tier = STOCK_PREP_PULL, bindMaterialRules = false, pinActiveRegistration = false }) {
     if (!user) throw new HttpRouteError(401, 'UNAUTHENTICATED', 'Authentication required')
     const audit = requireStockPreparationAudit()
     const projectNo = firstString(requestParams(req).projectNo)
@@ -5850,6 +5852,7 @@ function requireStockPreparationAudit() {
     const services = requireStockPreparationContinuationDecisions()
     const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
       tenantId: scope.tenantId,
+      workspaceId,
       actionId: PLM_STOCK_PREPARATION_ACTION_ID,
       projectNo,
       targetPurpose,
@@ -8175,7 +8178,7 @@ function requireStockPreparationAudit() {
    * registry row (ABSENT / ARCHIVED 409) -> the WRITE target, walled to the tenant, a project sheet and the registry's
    * own -> the ledger probe (503 without migration 108). Never echoes the project number.
    */
-  async function stockPreparationSheetRepairContext(req, user, { confirmProjectNo = null } = {}) {
+  async function stockPreparationSheetRepairContext(req, user, { confirmProjectNo = null, workspaceId = null } = {}) {
     const codes = stockPreparationSheetRepair.SHEET_REPAIR_ERROR_CODES
     const audits = stockPreparationSheetRepair.SHEET_REPAIR_AUDIT
     const projectNo = firstString(requestParams(req).projectNo)
@@ -8214,7 +8217,7 @@ function requireStockPreparationAudit() {
     }
     const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
       tenantId,
-      workspaceId: null,
+      workspaceId,
       actionId: PLM_STOCK_PREPARATION_ACTION_ID,
       projectNo,
       targetPurpose: 'write',
@@ -11119,6 +11122,7 @@ function requireStockPreparationAudit() {
       // above is the same body field, already shape-checked.
       const action = assertStockPreparationTargetReady(await tableActions.getTableAction({
         tenantId,
+        workspaceId: resolveWorkspaceId(req, {}),
         actionId,
         projectNo: reconcileProjectNo,
         targetPurpose: 'write',
@@ -14713,7 +14717,11 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_ADMIN)
       requireStockPreparationSheetRepairEnabled()
       const body = stockPreparationSheetRepair.normalizeSheetRepairBody(requestBody(req))
-      const ctx = await stockPreparationSheetRepairContext(req, user, { confirmProjectNo: body.confirmProjectNo })
+      const [retireRecipe] = stockPreparationSheetRepair.SHEET_REPAIR_RECIPES
+      const ctx = await stockPreparationSheetRepairContext(req, user, {
+        confirmProjectNo: body.confirmProjectNo,
+        workspaceId: body.recipe === retireRecipe ? resolveWorkspaceId(req, {}) : null,
+      })
       return sendOk(res, await stockPreparationSheetRepair.runSheetRepairRequest(sheetRepairDepsFor(req, ctx), requestBody(req)))
     },
     // The fills report: the sheet only (no source read, no lease, no write), audited `project_board_read` /
@@ -15637,22 +15645,9 @@ function requireStockPreparationAudit() {
         externalSystems.listExternalSystems({ ...listScope, limit: SOURCE_BINDING_CANDIDATE_LIMIT }),
       ])
       // `store.get()` may annotate a non-null return with `matchedWorkspaceId` / `scopeFallback`,
-      // internal resolution metadata for the null-workspace scope-fallback. TWO DIFFERENT things
-      // benefit from it, and they are not the same call sites:
-      //   * BINDING RESOLUTION — `getTableAction`/`store.get()` resolving the right `externalSystemId`
-      //     at all. reconcile, mvp-persist, carry, export, handoff and the project board all call the
-      //     registry with no workspace hint, so all six read the fallback-resolved binding.
-      //   * SOURCE LOADING (F3) — `loadTableActionSourceAdapter`'s OWN re-query, which uses
-      //     `matchedWorkspaceId` as the external-SYSTEM lookup hint so the row that id names is
-      //     actually reachable. Only the FIVE call sites of `loadTableActionSourceAdapter` benefit
-      //     from this half: dry-run, reconcile, mvp-persist, apply, and the large-BOM background run.
-      //     carry/export/handoff/the project board never call `loadTableActionSourceAdapter` at all —
-      //     they stop at knowing WHICH id is bound, never load it, so F3 is not theirs to benefit
-      //     from.
-      // (`stockPreparationSourcePreflight` benefits from NEITHER half: it calls
-      // `getTableAction({ actionId })` with no `tenantId` either, at :6163, so
-      // `applyPersistedSourceBinding` throws and the route's own `catch` swallows it before either
-      // fallback path is ever reached; that is a separate, pre-existing bug this line does not fix.)
+      // internal resolution metadata for the null-workspace fallback. Dry-run, reconcile and apply
+      // all pass the page's workspace hint. Without a hint, `loadTableActionSourceAdapter` can use
+      // `matchedWorkspaceId` to load a system resolved via the single-workspace fallback.
       // The picker's own wire contract is the 7-field shape the web client already types as
       // StockPreparationPersistedBinding; strip the two extra keys here so that contract stays
       // exactly what it always was rather than growing as a side effect of a store-internal
@@ -17428,6 +17423,7 @@ function requireStockPreparationAudit() {
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_KEEP_REQUEST_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const bound = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
       })
@@ -17439,6 +17435,7 @@ function requireStockPreparationAudit() {
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_CONFIRM_REQUEST_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const ctx = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
       })
@@ -17581,6 +17578,7 @@ function requireStockPreparationAudit() {
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_CHANGE_PLAN_CONFIRM_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const bound = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
       })
@@ -17605,6 +17603,7 @@ function requireStockPreparationAudit() {
       const input = normalizeSelectedDispatchRequest(requestBody(req), true)
       const ctx = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
       })
@@ -17664,6 +17663,7 @@ function requireStockPreparationAudit() {
       const input = normalizeReductionApplyRequest(requestBody(req))
       const ctx = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
       })
@@ -17683,6 +17683,7 @@ function requireStockPreparationAudit() {
       const input = normalizeSelectedDispatchRequest(requestBody(req))
       const ctx = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.decisionMigration,
       })
@@ -17702,6 +17703,7 @@ function requireStockPreparationAudit() {
       const input = normalizeStockPreparationConfirmBody(requestBody(req), VALID_STOCK_PREPARATION_REFRESH_SELECTION_CHECK_KEYS, 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID')
       const ctx = await stockPreparationRefreshDecisionContext(req, {
         user, input, targetPurpose: 'write', confirmTyped: true, pinActiveRegistration: 'if_project_target',
+        workspaceId: resolveWorkspaceId(req, {}),
         auditAction: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readAction,
         auditMigration: stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT.readMigration,
       })
@@ -17775,7 +17777,11 @@ function requireStockPreparationAudit() {
       const body = stockPreparationExecutionRecovery.normalizeRecoverBody(input)
       const audits = stockPreparationRefreshDecisions.REFRESH_DECISION_AUDIT
       const closing = body.mode === 'close'
-      const ctx = await stockPreparationRefreshDecisionContext(req, { user, input, targetPurpose: 'write', confirmTyped: true, auditAction: closing ? audits.decisionAction : audits.readAction, auditMigration: closing ? audits.decisionMigration : audits.readMigration })
+      const ctx = await stockPreparationRefreshDecisionContext(req, {
+        user, input, workspaceId: resolveWorkspaceId(req, {}), targetPurpose: 'write', confirmTyped: true,
+        auditAction: closing ? audits.decisionAction : audits.readAction,
+        auditMigration: closing ? audits.decisionMigration : audits.readMigration,
+      })
       return sendOk(res, await runStockPreparationRecovery(req, ctx, { operation: body.mode, executionId: firstString(requestParams(req).executionId), verifyDigest: body.verifyDigest, pageCursor: body.pageCursor }))
     },
     async stockPreparationRefreshExecutionCloseUnverified(req, res) {
