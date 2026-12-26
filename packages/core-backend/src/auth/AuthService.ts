@@ -478,8 +478,7 @@ export class AuthService {
   async resolveSessionTenantId(
     userId: string, requestedTenantId?: string, client?: SessionClient, multiOrgStrict: boolean = isMultiOrgStrict(),
   ): Promise<string | undefined> {
-    const activeOrg = multiOrgStrict ? `
-             AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = uo.org_id AND o.status = 'active')` : ''
+    const activeOrg = ''
     const requested = namedOrgId(requestedTenantId)
     try {
       const pool = client ?? poolManager.get()
