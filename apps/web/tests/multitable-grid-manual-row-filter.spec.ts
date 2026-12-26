@@ -268,7 +268,7 @@ describe('Batch rows (the source table link of a pushed batch)', () => {
         const offset = Number(url.searchParams.get('offset') ?? 0)
         const limit = Number(url.searchParams.get('limit'))
         return new Response(JSON.stringify({ ok: true, data: {
-          fields: [TITLE], rows: rows.slice(offset, offset + limit),
+          fields: [TITLE, { id: 'due', name: 'Due', type: 'date' }], rows: rows.slice(offset, offset + limit),
           view: { id: url.searchParams.get('viewId'), name: 'Grid', type: 'grid', groupInfo: {} },
           page: { offset, limit, total: rows.length, hasMore: offset + limit < rows.length },
           ...(batch === null ? {} : { meta: { batchRows: { total: batches[batch].length } } }),
@@ -314,6 +314,24 @@ describe('Batch rows (the source table link of a pushed batch)', () => {
     expect(grid.batchRowsTotal.value).toBeNull()
     expect(ended).toHaveBeenCalledOnce()
     // Only reads: neither the shared view nor a personal one was written.
+    expect(requests.every(({ method }) => method === 'GET')).toBe(true)
+  })
+
+  it('keeps an invalid date draft unsaved while apply and refresh stay within the batch', async () => {
+    const { grid, requests } = await openLink()
+    const draft = { fieldId: 'due', operator: 'is', value: '2027-02-29' }
+    grid.addFilterRule(draft)
+    grid.setFilterInvalid(true)
+    grid.applySortFilter()
+    await nextTick()
+    expect(requests).toHaveLength(1)
+    await grid.reloadCurrentPage()
+    expect(rowIds(grid)).toEqual(['row-2', 'row-3'])
+    expect(grid.batchRowsTotal.value).toBe(3)
+    expect(grid.page.value.total).toBe(3)
+    expect(grid.filterRules.value).toEqual([draft])
+    expect(grid.filterInvalid.value).toBe(true)
+    expect(asked(requests)).toEqual(['one', 'one'])
     expect(requests.every(({ method }) => method === 'GET')).toBe(true)
   })
 

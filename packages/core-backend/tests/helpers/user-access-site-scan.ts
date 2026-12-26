@@ -32,6 +32,8 @@ export const USER_AUTHORIZATION_FACT_TABLES = [
   'user_external_identities', 'directory_account_links', 'directory_accounts', 'directory_integrations',
   'roles', 'role_permissions', 'permissions', 'user_sessions',
   'delegated_role_admin_scopes', 'delegated_role_admin_member_groups', 'delegated_role_admin_activation',
+  // MO-A3a: decides which organization a session is issued for.
+  'user_home_org',
 ] as const
 
 /** Helpers that write those tables on the caller's transaction: a call of one is a write site of the caller. */
