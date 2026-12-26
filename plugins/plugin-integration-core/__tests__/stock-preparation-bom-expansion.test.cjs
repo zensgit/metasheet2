@@ -318,6 +318,45 @@ async function testFailClosedGuards() {
   }
 }
 
+async function testDecimalQuantitiesAtEveryLevel() {
+  for (const readConcurrency of [undefined, 3]) {
+    for (const [root, child, leaf, totals] of [
+      [' +1.00E-1 ', '.2000', '3e-1', [0.1, 0.02, 0.006]],
+      [100, 0.29, '1.200000', [100, 29, 34.8]],
+      ['-1e+2', '0.290000', '-0.1', [-100, -29, 2.9]],
+      ['1e-6', '1e-6', '1e-6', [1e-6, 1e-12, 1e-18]],
+      ['0.000', '0.29', 10, [0, 0, 0]],
+      ['9007199254740991', '1', '0', [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, 0]],
+      // A long fraction takes the nearest number. It is no reason to leave a part out.
+      [1.234567, 2.345678, 3.456789, [1.234567, 2.895896651426, 10.010503689786232]],
+      ['0.333333333333333333', 3n, '1', [0.3333333333333333, 0.9999999999999999, 0.9999999999999999]],
+      ['100000000000.000001', '1', '1', [1e11, 1e11, 1e11]],
+      // Losing whole units, or a real amount turning into zero, holds just that branch.
+      ['9007199254740993', '1', '1', []],
+      ['1', '9007199254740992', '1', [1]],
+      ['100000001', '100000001', '1', [100000001]],
+      ['1e-200', '1e-200', '1', [1e-200]],
+      ['1', '1e-9999', '1', [1]],
+    ]) {
+      const data = baseData()
+      data.DN_PDM_OrderDetailInfo[0].quantity = root
+      data.DN_PDM_BomDetailsInfo[0].Bom_ExAttr1 = child
+      data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: 'PART-C', IdentityNo: 'C-001', SysVer: 'V1' })
+      data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-B', bom_id: 'BOM-B', SysVer: 'V1', bom_able: true })
+      data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-B', part_id: 'PART-C', Bom_ExAttr1: leaf })
+      const { adapter, calls } = createAdapter(data)
+      const result = await expandPlmProjectBom({ projectNo: 'P-001', sourceAdapter: adapter, readConcurrency })
+      assert.deepEqual(result.errors, [])
+      assert.deepEqual(result.rows.map(row => row.totalQuantity), totals)
+      assert.equal(calls.filter(call => call.object === 'DN_PDM_PartLibraryInfo').length, totals.length)
+      assert.deepEqual(result.rowErrors, totals.length === 3 ? [] : [{
+        type: 'invalid_quantity', depth: totals.length, relation: totals.length ? 'child' : 'root',
+        field: totals.length ? 'Bom_ExAttr1' : 'quantity',
+      }])
+    }
+  }
+}
+
 // Hold-not-zero: a SQL NULL or blank Bom_ExAttr1 / order-detail quantity must
 // never silently coerce to 0 (Number(null) === 0 and Number('') === 0 are both
 // finite). Before this fix that zero multiplied down through every descendant
@@ -2158,6 +2197,7 @@ async function testSortColumnsLandInThePackColumns() {
 }
 
 async function main() {
+  await testDecimalQuantitiesAtEveryLevel()
   await testRowErrorCapBoundary()
   await testUnderTheCapIsByteIdenticalToAnUncappedExpansion()
   await testOverTheCapIsDeterministicAndDistinguishable()
