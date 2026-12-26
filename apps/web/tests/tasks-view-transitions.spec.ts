@@ -783,7 +783,7 @@ describe('TasksView return from a named task list', () => {
     expect(nav.currentRoute.value.path).toBe('/task-lists/tl_1')
   })
 
-  it('stops guarding a restored description even when the title is still edited', async () => {
+  it('keeps guarding a restored description when the title is still edited', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...taskDetail(), description: 'Original', version: 1 } })
     const nav = await openFromList()
     const edit = (field: string, value: string) => {
@@ -795,9 +795,14 @@ describe('TasksView return from a named task list', () => {
     edit('description', 'Changed')
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
     edit('description', 'Original')
-    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
-    await nav.push('/task-lists/tl_1')
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+    const leave = nav.push('/task-lists/tl_1')
+    await flush(30)
+    expect(nav.currentRoute.value.path).toBe('/tasks/t1')
+    shown(container!, 'tasks-description-discard')!.click()
+    await leave
     expect(nav.currentRoute.value.path).toBe('/task-lists/tl_1')
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
   })
 
   it('returns to the originating list after confirming delete', async () => {
@@ -809,6 +814,26 @@ describe('TasksView return from a named task list', () => {
     shown(container!, 'tasks-detail-delete-confirm-yes')!.click()
     await vi.waitFor(() => expect(nav.currentRoute.value.fullPath).toBe('/task-lists/tl_1'))
     expect(h_.deleteTask).toHaveBeenCalledWith('t1')
+  })
+
+  it.each([true, false])('removes the dirty form immediately after delete even if navigation is blocked (%s)', async (blocked) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...taskDetail(), description: null, version: 1 } })
+    h_.deleteTask.mockResolvedValue({ kind: 'ok', id: 't1', deleted: true })
+    const nav = await openFromList()
+    const input = shown(container!, 'tasks-detail-editor-description') as HTMLTextAreaElement
+    input.value = 'Draft'
+    input.dispatchEvent(new Event('input'))
+    if (blocked) nav.beforeEach(() => false)
+    shown(container!, 'tasks-detail-delete')!.click()
+    await flush()
+    shown(container!, 'tasks-detail-delete-confirm-yes')!.click()
+    await flush(30)
+    expect(h_.deleteTask).toHaveBeenCalledWith('t1')
+    expect(shown(container!, 'tasks-description-leave')).toBeNull()
+    expect(shown(container!, 'tasks-detail-editor')).toBeNull()
+    expect(shown(container!, 'tasks-detail-delete-section')).toBeNull()
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+    expect(nav.currentRoute.value.fullPath).toBe(blocked ? '/tasks/t1' : '/task-lists/tl_1')
   })
 
   it('keeps the existing return to My to-dos', async () => {

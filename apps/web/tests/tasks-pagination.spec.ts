@@ -671,6 +671,28 @@ describe('cursor task pagination', () => {
     expect(document.activeElement).toBe(link)
   })
 
+  it('skips automatic refresh beyond ten pages but still reloads ten after completion', async () => {
+    let index = 0
+    mocks.listTasks.mockImplementation(async () => page([row(String(++index))], `after-${index}`))
+    await mount()
+    for (let i = 1; i < 11; i += 1) await click('tasks-list-load-more')
+    const before = titles()
+    expect(before).toHaveLength(11)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    await flush()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(11)
+    expect(titles()).toEqual(before)
+    await click('tasks-complete-button')
+    await flush()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(21)
+    expect(titles()).toHaveLength(10)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    await flush()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(31)
+  })
+
   it('bounds refresh at ten pages and leaves the next cursor available', async () => {
     let index = 0
     mocks.listTasks.mockImplementation(async () => page([row(String(++index))], `after-${index}`))
@@ -1260,6 +1282,31 @@ describe('due filter and order across pages', () => {
     ])
   })
 
+  it.each(['stay', 'search', 'removed row'])('restores keyboard focus when a filtered board refresh is forbidden on page two (%s)', async (move) => {
+    const second = deferred<ListTasksResult>()
+    mocks.listTasks.mockResolvedValueOnce(page([], null))
+      .mockResolvedValueOnce(page([row('a')], 'old'))
+      .mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('c')], 'fresh'))
+      .mockReturnValueOnce(second.promise)
+    await mount()
+    await choose('tasks-due-filter', 'none')
+    await click('tasks-list-load-more')
+    const refresh = control('tasks-groups-refresh')
+    refresh.focus()
+    await click('tasks-groups-refresh')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', { cursor: 'fresh' }, 'open', '', { due: 'none', sort: null })
+    refresh.blur()
+    if (move === 'search') control('tasks-search-input').focus()
+    if (move === 'removed row') control('tasks-list-item-link').focus()
+    second.resolve({ kind: 'forbidden' })
+    await flush()
+    expect(query('tasks-groups-refresh')).toBeNull()
+    expect(control('tasks-list-error').textContent?.trim()).toBe(TASKS_ZH.listLoadFailed)
+    const retry = control('tasks-list-refresh')
+    expect(document.activeElement).toBe(move === 'stay' ? retry : move === 'search' ? control('tasks-search-input') : document.body)
+  })
+
   it('drops a late answer to the choice before', async () => {
     const slow = deferred<ListTasksResult>()
     mocks.listTasks.mockResolvedValueOnce(page([], null)).mockReturnValueOnce(slow.promise)
@@ -1439,6 +1486,19 @@ describe('due filter and order across pages', () => {
       await comeBack()
       await comeBack()
       expect(mocks.listTasks).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('skips the automatic day check refresh beyond ten pages', async () => {
+      await mount()
+      await click('tasks-view-switch-created')
+      let index = 0
+      mocks.listTasks.mockClear().mockImplementation(async () => page([row(String(++index))], `after-${index}`))
+      await choose('tasks-due-filter', 'today')
+      for (let i = 1; i < 11; i += 1) await click('tasks-list-load-more')
+      await vi.advanceTimersByTimeAsync(12 * 60_000)
+      await comeBack()
+      expect(mocks.listTasks).toHaveBeenCalledTimes(11)
+      expect(titles()).toHaveLength(11)
     })
 
     it('reads page one again within a minute of midnight on an open page', async () => {

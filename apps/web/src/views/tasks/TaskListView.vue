@@ -245,7 +245,7 @@
             @retry-cancelled="clearCreateRetryBanner"
             @org-missing="orgMissing = true"
           />
-          <p v-if="createdHidden" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
+          <p v-if="hiddenCreatedId" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
             {{ t.listCreatedHidden }}
           </p>
 
@@ -647,7 +647,7 @@ const searchInput = ref('')
 const searchTerm = computed(() => taskSearchTerm(searchInput.value))
 const statusFilter = ref<TaskStatusFilter>('all')
 const filtering = computed(() => statusFilter.value !== 'all' || searchTerm.value !== '')
-const createdHidden = ref(false)
+const hiddenCreatedId = ref<string | null>(null)
 const hiddenReopenId = ref<string | null>(null)
 
 function matchesFilters(item: Pick<TaskListItem, 'title' | 'status'>): boolean {
@@ -677,12 +677,13 @@ function clearFilters(): void {
 
 watch([searchTerm, statusFilter], () => {
   if (!actorNames.identityHolds()) return
-  createdHidden.value = false
+  hiddenCreatedId.value = null
   hiddenReopenId.value = null
 })
 
 watch(visibleItems, async (rows) => {
   if (!filtering.value) return
+  if (hiddenCreatedId.value && rows.some(item => item.id === hiddenCreatedId.value)) hiddenCreatedId.value = null
   const isHidden = (id: string) => !rows.some(item => item.id === id) && loadedItems.value.some(item => item.id === id)
   if (confirmingRemoveId.value && isHidden(confirmingRemoveId.value)) confirmingRemoveId.value = null
   const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
@@ -1210,7 +1211,7 @@ async function runListTaskCreation(
 ): Promise<void> {
   if (pending.value || !canCreateInList.value || !actorNames.identityHolds()) return
   const id = listId.value
-  createdHidden.value = false
+  hiddenCreatedId.value = null
   banner.value = null
   addTaskError.value = null
   const identity = actorNames.identitySwitches()
@@ -1224,7 +1225,7 @@ async function runListTaskCreation(
     await refreshListItems()
     if (!isCurrent()) return
     const added = loadedItems.value.find(item => item.id === taskId)
-    if (added) createdHidden.value = !matchesFilters(added)
+    if (added && !matchesFilters(added)) hiddenCreatedId.value = taskId
   } finally {
     if (token === writeToken) pending.value = false
   }

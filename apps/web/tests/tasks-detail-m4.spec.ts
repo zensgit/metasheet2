@@ -335,6 +335,13 @@ async function go(path: string): Promise<void> {
   await flush()
 }
 
+async function discardAndGo(el: HTMLElement, path: string): Promise<void> {
+  const leave = go(path)
+  await flush(30)
+  await click(el, 'tasks-description-discard')
+  await leave
+}
+
 function shown(el: HTMLElement, testid: string): HTMLElement | null {
   return el.querySelector(`[data-testid="${testid}"]`)
 }
@@ -1273,6 +1280,38 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(patchBodies()).toHaveLength(1)
   })
 
+  it('keeps a copyable draft after 409 then 503 and retries with the reloaded version', async () => {
+    conflictOnce(4)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await typeInto(el, 'description', 'First\nSecond')
+    h_.detailReply.mockReturnValueOnce(jsonResponse(503, {}))
+    await save(el)
+    must(el, 'tasks-detail-error')
+    expect(shown(el, 'tasks-detail-editor')).toBeNull()
+    const title = must(el, 'tasks-detail-draft-title') as HTMLInputElement
+    const description = must(el, 'tasks-detail-draft-description') as HTMLTextAreaElement
+    expect(title.value).toBe('Mine')
+    expect(description.value).toBe('First\nSecond')
+    for (const field of [title, description]) {
+      expect(field.readOnly).toBe(true)
+      expect(field.disabled).toBe(false)
+      field.select()
+      expect(field.selectionEnd).toBe(field.value.length)
+    }
+    expect(text(el, 'tasks-detail-retry')).toBe('重新读取任务详情')
+    expect(unloadPrevented()).toBe(true)
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ version: 5, title: 'Theirs' })))
+    await click(el, 'tasks-detail-retry')
+    expect(patchBodies()).toHaveLength(1)
+    expect(shown(el, 'tasks-detail-draft-title')).toBeNull()
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'description').value).toBe('First\nSecond')
+    expect(text(el, 'tasks-detail-editor-conflict')).toContain('当前版本 4')
+    await save(el)
+    expect(JSON.parse(patchBodies()[1])).toEqual({ expectedVersion: 5, title: 'Mine', description: 'First\nSecond' })
+  })
+
   it('"discard my changes" puts the task\'s current values back and leaves the conflict state', async () => {
     conflictOnce(4)
     let reads = 0
@@ -1683,7 +1722,7 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
   it('a route edge drops the draft: another task shows its own values, and coming back shows the server values', async () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
-    await go('/tasks/t2')
+    await discardAndGo(el, '/tasks/t2')
     expect(control(el, 'title').value).toBe('Title-t2')
     expect(shown(el, 'tasks-detail-editor-server-updated')).toBeNull()
     await go('/tasks/t1')
@@ -1697,13 +1736,13 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     await typeInto(el, 'title', 'Mine')
     await save(el)
     must(el, 'tasks-detail-editor-conflict')
-    await go('/tasks/t2')
+    await discardAndGo(el, '/tasks/t2')
     expect(shown(el, 'tasks-detail-editor-conflict')).toBeNull()
     expect(must(el, 'tasks-detail-editor').getAttribute('data-phase')).toBe('idle')
     await typeInto(el, 'title', '')
     await save(el)
     must(el, 'tasks-detail-editor-title-error')
-    await go('/tasks/t1')
+    await discardAndGo(el, '/tasks/t1')
     expect(editorErrors(el)).toEqual([])
   })
 })
@@ -1714,8 +1753,8 @@ function unloadPrevented(): boolean {
   return event.defaultPrevented
 }
 
-describe('description leave prompt', () => {
-  it('ignores an unchanged or reverted description, other edits and same-task query changes', async () => {
+describe('task leave prompt', () => {
+  it('guards a title edit but ignores reverted changes and same-task query changes', async () => {
     const el = await mountAt('/tasks/t1')
     expect(unloadPrevented()).toBe(false)
     await typeInto(el, 'description', ' ')
@@ -1723,10 +1762,91 @@ describe('description leave prompt', () => {
     await go('/tasks/t1?tab=details#top')
     expect(control(el, 'description').value).toBe(' ')
     await typeInto(el, 'description', '')
-    await typeInto(el, 'title', 'Title only')
     expect(unloadPrevented()).toBe(false)
-    await go('/tasks/t2')
+    await typeInto(el, 'title', 'Title only')
+    expect(unloadPrevented()).toBe(true)
+    const leave = go('/tasks/t2')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('任务有未保存的修改')
+    await click(el, 'tasks-description-discard')
+    await leave
     expect(control(el, 'title').value).toBe('Title-t2')
+  })
+
+  it('guards reminder edits in English', async () => {
+    h_.zh = false
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-editor-remind-none')
+    expect(unloadPrevented()).toBe(true)
+    const leave = go('/tasks')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('You have unsaved changes to this task.')
+    await click(el, 'tasks-description-continue')
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+  })
+
+  it.each(['continue', 'discard'])('keeps the address, editor and write together after two Back presses and %s', async (choice) => {
+    const el = await mountAt('/tasks/a')
+    await go('/tasks/b')
+    await go('/tasks/c')
+    await typeInto(el, 'description', 'From C')
+    router!.back()
+    await flush(30)
+    must(el, 'tasks-description-leave')
+    router!.back()
+    await flush(30)
+    expect(shownAll(el, 'tasks-description-leave')).toHaveLength(1)
+    await save(el)
+    expect(h_.patchReply).not.toHaveBeenCalled()
+    await click(el, `tasks-description-${choice}`)
+    await flush(30)
+    const id = choice === 'discard' ? 'a' : 'c'
+    expect(router!.options.history.location).toBe(`/tasks/${id}`)
+    expect(router!.currentRoute.value.fullPath).toBe(`/tasks/${id}`)
+    expect(text(el, 'tasks-detail-title')).toBe(`Title-${id}`)
+    expect(control(el, 'title').value).toBe(`Title-${id}`)
+    expect(control(el, 'description').value).toBe(choice === 'discard' ? '' : 'From C')
+    await typeInto(el, 'title', 'After navigation')
+    await save(el)
+    expect(h_.patchReply.mock.calls.map(([task]) => task)).toEqual([id])
+  })
+
+  it('restores all Back presses even when an intermediate navigation never reaches the prompt', async () => {
+    const el = await mountAt('/tasks/a')
+    await go('/tasks/b')
+    await go('/tasks/c')
+    await go('/tasks/d')
+    await typeInto(el, 'description', 'From D')
+    router!.back()
+    await flush(30)
+    must(el, 'tasks-description-leave')
+    router!.back()
+    router!.back()
+    await flush(30)
+    expect(router!.options.history.location).toBe('/tasks/a')
+    await click(el, 'tasks-description-continue')
+    await flush(30)
+    expect(router!.options.history.location).toBe('/tasks/d')
+    expect(router!.currentRoute.value.path).toBe('/tasks/d')
+    expect(control(el, 'description').value).toBe('From D')
+  })
+
+  it('stays on the task when the draft becomes clean while deciding', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Rewrite')
+    const leave = go('/tasks/t2')
+    await flush(30)
+    must(el, 'tasks-description-leave')
+    control(el, 'description').focus()
+    await typeInto(el, 'description', '')
+    await leave
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(router!.options.history.location).toBe('/tasks/t1')
+    expect(detailReads('t2')).toBe(0)
+    expect(document.activeElement).toBe(control(el, 'description'))
+    await typeInto(el, 'description', 'Replacement')
+    expect(unloadPrevented()).toBe(true)
   })
 
   it('guards child, parent and back links, ignores held Enter and restores focus on cancel', async () => {
@@ -1802,12 +1922,14 @@ describe('description leave prompt', () => {
     back.focus()
     back.click()
     await flush(30)
-    const discard = must(el, 'tasks-description-discard')
-    discard.focus()
-    discard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }))
+    const saving = must(el, 'tasks-description-saving')
+    expect(saving.textContent).toContain('正在保存')
+    expect(shown(el, 'tasks-description-discard')).toBeNull()
+    expect(document.activeElement).toBe(saving)
+    saving.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }))
     await flush()
     must(el, 'tasks-description-leave')
-    discard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    saving.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await flush()
     expect(document.activeElement).toBe(back)
     expect(shown(el, 'tasks-description-leave')).toBeNull()
@@ -1816,6 +1938,7 @@ describe('description leave prompt', () => {
     expect(unloadPrevented()).toBe(true)
     const leave = router!.push('/tasks/t2')
     await flush(30)
+    must(el, 'tasks-description-discard')
     await click(el, 'tasks-description-continue')
     await leave
     expect(router!.currentRoute.value.path).toBe('/tasks/t1')
@@ -1828,6 +1951,33 @@ describe('description leave prompt', () => {
     expect(router!.currentRoute.value.path).toBe('/tasks')
   })
 
+  it.each(['offline', 'validation'])('offers both choices only once the save fails (%s)', async (failure) => {
+    const pending = deferred<void>()
+    h_.patchReply.mockImplementationOnce(async () => {
+      await pending.promise
+      if (failure === 'offline') throw new Error('offline')
+      return jsonResponse(422, { error: { code: 'INVALID_TITLE' } })
+    })
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Saving')
+    await save(el)
+    const leave = go('/tasks/t2')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('正在保存')
+    expect(shown(el, 'tasks-description-discard')).toBeNull()
+    pending.resolve()
+    await flush(30)
+    expect(shown(el, 'tasks-description-saving')).toBeNull()
+    expect(text(el, 'tasks-description-leave').includes('修改可能已保存')).toBe(failure === 'offline')
+    expect(text(el, 'tasks-description-continue')).toBe('继续编辑')
+    expect(text(el, 'tasks-description-discard')).toBe('放弃修改')
+    expect(control(el, 'title').value).toBe('Saving')
+    expect(detailReads('t2')).toBe(0)
+    await click(el, 'tasks-description-discard')
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+  })
+
   it('releases a waiting navigation only after a successful save', async () => {
     const pending = deferred<Response>()
     h_.patchReply.mockReturnValueOnce(pending.promise)
@@ -1838,12 +1988,35 @@ describe('description leave prompt', () => {
     await flush(30)
     must(el, 'tasks-description-leave')
     expect(detailReads('t2')).toBe(0)
+    expect(shown(el, 'tasks-description-discard')).toBeNull()
     pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
     await flush(30)
     expect(shown(el, 'tasks-description-leave')).toBeNull()
     await leave
     expect(router!.currentRoute.value.path).toBe('/tasks/t2')
     expect(unloadPrevented()).toBe(false)
+  })
+
+  it('uses the last destination when another navigation interrupts a pending save', async () => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/a')
+    await go('/tasks/b')
+    await typeInto(el, 'title', 'Saving B')
+    await save(el)
+    router!.back()
+    await flush(30)
+    must(el, 'tasks-description-saving')
+    const leave = go('/tasks/c')
+    await flush(30)
+    expect(shown(el, 'tasks-description-discard')).toBeNull()
+    pending.resolve(jsonResponse(200, { id: 'b', version: 4 }))
+    await leave
+    expect(router!.options.history.location).toBe('/tasks/c')
+    expect(router!.currentRoute.value.path).toBe('/tasks/c')
+    expect(control(el, 'title').value).toBe('Title-c')
+    expect(detailReads('a')).toBe(1)
+    expect(h_.patchReply.mock.calls.map(([id]) => id)).toEqual(['b'])
   })
 })
 
@@ -1946,12 +2119,19 @@ describe('FE-4 — one detail action at a time', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('FE-4 — late results', () => {
+  // A login redirect can interrupt a save. Reuse the view to exercise its action token across routes.
+  async function redirectToLogin(): Promise<void> {
+    router!.addRoute({ path: '/login', component: TasksView })
+    await go('/login')
+  }
+
   it('a save answered after moving to another task touches nothing there; a due-date change still notifies the badge', async () => {
     const pending = deferred<Response>()
     h_.patchReply.mockImplementationOnce(() => pending.promise)
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-16')
     await save(el)
+    await redirectToLogin()
     await go('/tasks/t2')
     pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
     await flush()
@@ -1968,6 +2148,7 @@ describe('FE-4 — late results', () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
     await save(el)
+    await redirectToLogin()
     await go('/tasks/t2')
     pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
     await flush()
@@ -1980,6 +2161,7 @@ describe('FE-4 — late results', () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
     await save(el)
+    await redirectToLogin()
     await go('/tasks')
     await go('/tasks/t1')
     expect(detailReads()).toBe(2)
@@ -1996,6 +2178,7 @@ describe('FE-4 — late results', () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
     await save(el)
+    await redirectToLogin()
     await go('/tasks')
     await go('/tasks/t1')
     pending.resolve(jsonResponse(422, { error: { code: 'INVALID_TITLE' } }))
@@ -2015,7 +2198,7 @@ describe('FE-4 — late results', () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
     await save(el)
-    await go('/tasks')
+    await discardAndGo(el, '/tasks')
     await go('/tasks/t1')
     expect(must(el, 'tasks-detail-editor').getAttribute('data-phase')).toBe('idle')
     slowReload.resolve(jsonResponse(200, detailBody({ version: 4 })))
@@ -4003,6 +4186,25 @@ describe('package 1b — account switches on the detail page', () => {
 
   afterEach(() => {
     localStorage.removeItem('auth_token')
+  })
+
+  it('clears the copyable conflict draft on account switch', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Private title')
+    await typeInto(el, 'description', 'Private notes')
+    h_.patchReply.mockReturnValueOnce(jsonResponse(409, { error: { code: 'VERSION_CONFLICT' } }))
+    h_.detailReply.mockReturnValueOnce(jsonResponse(503, {}))
+    await save(el)
+    must(el, 'tasks-detail-draft-title')
+    must(el, 'tasks-detail-draft-description')
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    expect(shown(el, 'tasks-detail-draft-title')).toBeNull()
+    expect(shown(el, 'tasks-detail-draft-description')).toBeNull()
+    expect(shown(el, 'tasks-detail-retry')).toBeNull()
+    expect(control(el, 'title').value).toBe('Plan')
+    expect(control(el, 'description').value).toBe('')
+    expect(unloadPrevented()).toBe(false)
   })
 
   it('description leave prompt survives a token refresh and clears on account switch', async () => {

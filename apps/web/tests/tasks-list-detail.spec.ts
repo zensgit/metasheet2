@@ -941,6 +941,24 @@ describe('list page — local filters', () => {
     expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
   })
 
+  it('clears the creation notice when a refresh shows the new task', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    await chooseStatus(el, 'done')
+    await typeInto(el, 'list-create-title', 'Title-fresh-task')
+    await submit(el, 'list-create-form')
+    await flush()
+    expect(ids(el)).toEqual(['t2'])
+    must(el, 'tasks-list-detail-created-hidden')
+
+    await click(el, 'tasks-groups-refresh')
+    must(el, 'tasks-list-detail-created-hidden')
+    items.tl_1 = items.tl_1.map(row => row.id === 'fresh-task' ? { ...row, status: 'done' } : row)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(ids(el)).toEqual(['t2', 'fresh-task'])
+    expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
+  })
+
   it.each(['title', 'status', 'matching'])('reports a hidden creation only after a successful add retry (%s)', async (reason) => {
     const el = await mountAt('/task-lists/tl_1')
     await typeInto(el, 'tasks-list-detail-search', reason === 'title' ? 'Other' : 'plAn')

@@ -28,19 +28,25 @@
           @keydown.enter="ignoreHeldKey"
           @keydown.esc="continueDescription($event)"
         >
-          <div id="tasks-description-prompt">{{ t.descriptionLeavePrompt }}</div>
-          <button
-            type="button"
-            data-testid="tasks-description-continue"
-            aria-describedby="tasks-description-prompt"
-            @click="continueDescription()"
-          >{{ t.descriptionContinue }}</button>
-          <button
-            type="button"
-            data-testid="tasks-description-discard"
-            @click="settleDescriptionLeave(true)"
-          >{{ t.descriptionDiscard }}</button>
+          <div v-if="editorState.phase === 'pending'" id="tasks-description-prompt" data-testid="tasks-description-saving" tabindex="-1" role="status">
+            {{ t.editorSaving }}
+          </div>
+          <template v-else>
+            <div id="tasks-description-prompt">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
+            <button
+              type="button"
+              data-testid="tasks-description-continue"
+              aria-describedby="tasks-description-prompt"
+              @click="continueDescription()"
+            >{{ t.descriptionContinue }}</button>
+            <button
+              type="button"
+              data-testid="tasks-description-discard"
+              @click="settleDescriptionLeave(true)"
+            >{{ t.descriptionDiscard }}</button>
+          </template>
         </div>
+        <p v-else-if="editorState.saveUnknown && editorState.dirty" class="tasks-view__message" role="alert">{{ t.editorSaveUnknown }}</p>
 
         <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert">
           <strong>{{ batchReport.kind === 'assignee' ? t.addAssignee : t.addFollower }}</strong>
@@ -701,6 +707,16 @@
             data-testid="tasks-detail-error"
             role="alert"
           >{{ t.detailLoadFailed }}</p>
+          <template v-if="conflictDraft">
+            <label>
+              {{ t.editorTitleLabel }}
+              <input readonly :value="conflictDraft.title" data-testid="tasks-detail-draft-title" />
+            </label>
+            <label>
+              {{ t.editorDescriptionLabel }}
+              <textarea readonly :value="conflictDraft.description" data-testid="tasks-detail-draft-description"></textarea>
+            </label>
+          </template>
           <div v-if="childRefreshFailed" class="tasks-view__message" data-testid="tasks-detail-child-refresh-error" role="alert">
             {{ t[childRefreshFailed] }}
             <button
@@ -711,7 +727,7 @@
             >{{ t.childRetryRefresh }}</button>
           </div>
           <button
-            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (newCommentBody || commentPosts.size)"
+            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (conflictDraft || newCommentBody || commentPosts.size)"
             type="button"
             data-testid="tasks-detail-retry"
             :disabled="detailActionPending"
@@ -1818,7 +1834,7 @@ watch(currentDue, (due, _previous, onCleanup) => {
   if (!isRelativeDueFilter(due)) return
   const check = () => {
     if (document.visibilityState !== 'visible' || taskId.value || orgMissingFromAction.value) return
-    if (listResult.value.kind === 'loading' || refreshingList.value) return
+    if (listResult.value.kind === 'loading' || refreshingList.value || loadedPages > MAX_RELOAD_PAGES) return
     if (contextState.value?.state === 'ready' && viewerDayChanged()) void reloadListQuietly()
   }
   const timer = setInterval(check, 60_000)
@@ -1858,7 +1874,7 @@ async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promi
   const automatic = quiet?.isCurrent
   // Older servers only offer offsets. Keep their expanded rows until an explicit refresh.
   const expandedOffsets = loadedPages > 1 && listResult.value.kind === 'ok' && listResult.value.nextCursor === undefined
-  if (automatic && (loadingMore.value || expandedOffsets || refreshingList.value)) return
+  if (automatic && (loadingMore.value || expandedOffsets || refreshingList.value || loadedPages > MAX_RELOAD_PAGES)) return
   if (!peopleIdentityHolds() || automatic?.() === false) return
   const mine = ++listGeneration
   const current = () => mine === listGeneration && peopleIdentityHolds() && automatic?.() !== false
@@ -1887,7 +1903,10 @@ async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promi
     if (more.kind === 'org_missing' || (listQuery.value && more.kind === 'forbidden')) {
       refreshingList.value = false
       if (more.kind === 'org_missing') orgMissingFromAction.value = true
-      else listResult.value = failedListState(more)
+      else {
+        listResult.value = failedListState(more)
+        restoreBoardRefreshFocus(mine)
+      }
       return
     }
     if (more.kind !== 'ok' || more.nextCursor === undefined || (!more.items.length && more.nextCursor !== null)) {
@@ -1911,12 +1930,15 @@ async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promi
     return
   }
   listResult.value = result.kind === 'ok' ? { kind: 'empty' } : failedListState(result)
-  // An empty or failed read unmounts the board before it can restore focus.
+  restoreBoardRefreshFocus(mine)
+}
+
+// An empty or failed read unmounts the board before it can restore focus.
+function restoreBoardRefreshFocus(mine: number): void {
   if (boardRefreshFocus !== mine) return
-  await nextTick()
-  if (boardRefreshFocus !== mine || mine !== listGeneration || document.activeElement !== document.body) return
-  if (listRefreshRef.value) listRefreshRef.value.focus()
-  else focusCurrentStatus()
+  void nextTick(() => {
+    if (mine === listGeneration) focusAfterListRetry(listRefreshRef.value)
+  })
 }
 
 async function loadMoreTasks(): Promise<void> {
@@ -2486,6 +2508,8 @@ let detailActionToken = 0
 
 function currentActionTask(): string | undefined {
   if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok' || childRefreshFailed.value) return undefined
+  // Back changes the address before the navigation guard has an answer.
+  if (router.options.history.location !== route.fullPath || detailResult.value.task.id !== taskId.value) return undefined
   return taskId.value
 }
 
@@ -3592,6 +3616,10 @@ async function onDeleteConfirm(): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       deleteConfirmVisible.value = false
+      detailGeneration += 1
+      detailResult.value = { kind: 'not_found' }
+      settleDescriptionLeave(true)
+      editorState.value = createDetailEditorState()
       notifyTasksChanged()
       await router.push(backPath.value)
       return
@@ -3618,23 +3646,42 @@ async function onDeleteConfirm(): Promise<void> {
 interface DetailEditorState extends EditorState {
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
   base: TaskDraft | null
+  saveUnknown: boolean
   /** A reload replaced an explicit keep of the previous reminder. Cleared on discard, a new task, save, a clean draft, or a fresh reminder choice. */
   reminderReloaded: boolean
 }
 
 function createDetailEditorState(): DetailEditorState {
-  return { ...createEditorState(), base: null, reminderReloaded: false }
+  return { ...createEditorState(), base: null, reminderReloaded: false, saveUnknown: false }
 }
 
 const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
-const descriptionChanged = computed(() => editorState.value.draft?.description !== editorState.value.base?.description)
+const conflictDraft = computed(() => {
+  const state = editorState.value
+  const kind = detailResult.value.kind
+  return state.dirty && (state.phase === 'conflict' || state.phase === 'reloading') && (kind === 'error' || kind === 'loading')
+    ? state.draft : null
+})
 const descriptionLeave = shallowRef<{ resolve: (leave: boolean) => void; origin: HTMLElement | null } | null>(null)
+let historyDelta = 0
 
 function settleDescriptionLeave(leave: boolean): void {
   const pending = descriptionLeave.value
+  if (!pending) return
   descriptionLeave.value = null
-  pending?.resolve(leave)
+  const history = router.options.history
+  if (!leave && historyDelta && history.location !== route.fullPath) {
+    // Restore the whole move at once. The return navigation supersedes the guard,
+    // so Vue Router must not also undo the last Back on its own.
+    const stop = history.listen(() => {
+      stop()
+      pending.resolve(true)
+    })
+    router.go(-historyDelta)
+    return
+  }
+  pending.resolve(leave)
 }
 
 function continueDescription(event?: KeyboardEvent): void {
@@ -3657,29 +3704,40 @@ function warnBeforeUnload(event: BeforeUnloadEvent): void {
   event.returnValue = true
 }
 
-watch(descriptionChanged, (changed, _previous, onCleanup) => {
+watch(() => editorState.value.dirty, (changed, _previous, onCleanup) => {
   if (!changed) {
-    settleDescriptionLeave(true)
+    if (descriptionLeave.value) cancelledListId.value ??= taskListOrigin(route.fullPath)
+    settleDescriptionLeave(false)
     return
   }
+  // A fast second Back can cancel the first before it reaches beforeResolve.
+  historyDelta = 0
+  const unlisten = router.options.history.listen((_to, from, { delta }) => {
+    historyDelta = from === route.fullPath ? delta : historyDelta + delta
+  })
   // Run after the app's session check, including when the same view opens another task.
   const stop = router.beforeResolve((to, from) => {
     const origin = descriptionLeave.value?.origin ?? document.activeElement
-    settleDescriptionLeave(false)
-    if (!descriptionChanged.value || !peopleIdentityHolds()) return
+    // Let the router cancel the old guard without moving the address back.
+    settleDescriptionLeave(true)
+    if (!editorState.value.dirty || !peopleIdentityHolds()) return
     if (to.path === '/login' || to.path === '/force-password-change' || to.meta.requiresGuest) return
     if (to.matched[to.matched.length - 1] === from.matched[from.matched.length - 1] && to.params.id === from.params.id) return
     return new Promise<boolean>((resolve) => {
       descriptionLeave.value = { resolve, origin: origin instanceof HTMLElement ? origin : null }
-      void focusAfterSwap(() => viewRef.value, 'tasks-description-continue')
     })
   })
   window.addEventListener('beforeunload', warnBeforeUnload)
   onCleanup(() => {
     stop()
+    unlisten()
     window.removeEventListener('beforeunload', warnBeforeUnload)
   })
 }, { flush: 'sync' })
+
+watch(() => descriptionLeave.value && editorState.value.phase === 'pending', (saving) => {
+  if (saving !== null) void focusAfterSwap(() => viewRef.value, saving ? 'tasks-description-saving' : 'tasks-description-continue')
+})
 
 // The editor needs a backend with `PATCH /api/tasks/:id`. That route and the detail's four S4 keys
 // come from the same PR-3a slice, so the S4 group (read through `description`, as the read-only
@@ -3833,7 +3891,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     return
   }
   const touchesBadge = BADGE_PATCH_KEYS.some((key) => key in patch)
-  editorState.value = { ...state, phase: 'pending', conflictVersion: null, fieldErrors: {}, serverUpdated: false }
+  editorState.value = { ...state, phase: 'pending', saveUnknown: false, conflictVersion: null, fieldErrors: {}, serverUpdated: false }
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
@@ -3845,6 +3903,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
+      settleDescriptionLeave(true)
       editorState.value = createDetailEditorState()
       if (touchesBadge) notifyTasksChanged()
       await loadDetail(id)
@@ -3859,7 +3918,8 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
       if (detailActionHolds(token) && editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
       return
     }
-    editorState.value = { ...editorState.value, phase: 'idle' }
+    const saveUnknown = result.kind === 'error' && (!result.status || (result.status >= 200 && result.status < 300) || result.status >= 500)
+    editorState.value = { ...editorState.value, phase: 'idle', saveUnknown }
     const onCode = (code: string): void => {
       if (code === 'INVALID_VERSION') actionErrorKind.value = 'invalid_version'
       else setEditorError(editorSlotForCode(code, patch), code)
