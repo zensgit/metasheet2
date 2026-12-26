@@ -16055,6 +16055,13 @@ components:
           type: string
         version:
           type: integer
+        reminderMissed:
+          type: boolean
+          enum:
+            - true
+          description: >-
+            Present when the reminder time had already passed at creation, so no
+            reminder will be sent. A resend with the same createKey omits it.
     TaskCreatedWithSource:
       type: object
       additionalProperties: false

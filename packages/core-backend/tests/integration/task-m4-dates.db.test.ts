@@ -251,6 +251,26 @@ describe('POST /api/tasks dates', () => {
 })
 
 describe('create-time remind_at (lock §4.4 default)', () => {
+  it('m4dates|remind|a create says when its reminder time has already passed, and a resend does not repeat it', async () => {
+    const f = await fixture('rmissed')
+    const post = async (body: Record<string, unknown>) => {
+      const res = await f.server.post('/api/tasks').set(auth(f.me.bearer)).send({ title: '提醒', ...body })
+      expect(res.status).toBe(200)
+      return res.body
+    }
+    const past = { dueDate: '2020-01-02', dueTime: '10:00', timeZone: SHANGHAI, createKey: `missed-${f.stamp}` }
+    const first = await post(past)
+    expect(first).toEqual({ id: expect.any(String), version: 1, reminderMissed: true })
+    expect(await post(past)).toEqual({ id: first.id, version: 1 })
+    // Due in ten minutes: the default reminder, thirty minutes before, is gone; forty minutes away it is not.
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
+    const due = (minutes: number) => ({ dueDate: at(minutes).slice(0, 10), dueTime: at(minutes).slice(11, 16), timeZone: 'UTC' })
+    expect(await post(due(10))).toMatchObject({ reminderMissed: true })
+    expect(await post(due(40))).not.toHaveProperty('reminderMissed')
+    expect(await post({ ...due(10), remindAt: null })).not.toHaveProperty('reminderMissed')
+    expect(await post({})).not.toHaveProperty('reminderMissed')
+  })
+
   it('m4dates|remind|scheduled: due_at minus thirty minutes, and only a `created` event', async () => {
     const f = await fixture('rtimed', SCHEDULED)
     expect((await taskRow(f.id)).remind_at).toBe(SCHEDULED_REMIND_AT)

@@ -29009,6 +29009,11 @@ export interface components {
         TaskCreated: {
             id: string;
             version: number;
+            /**
+             * @description Present when the reminder time had already passed at creation, so no reminder will be sent. A resend with the same createKey omits it.
+             * @enum {boolean}
+             */
+            reminderMissed?: true;
         };
         TaskCreatedWithSource: {
             id: string;

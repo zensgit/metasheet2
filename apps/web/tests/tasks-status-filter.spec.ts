@@ -842,6 +842,19 @@ describe('G2-core status switch — a new task the filter leaves out', () => {
     return shown(el, 'tasks-create-hidden-notice')
   }
 
+  it('says when the reminder time of the new task had already passed, until the next create', async () => {
+    const el = await mountReady()
+    const live = shown(el, 'tasks-create-reminder-live')
+    expect(live?.getAttribute('role')).toBe('status')
+    expect(live?.textContent?.trim()).toBe('')
+    h.createTask.mockResolvedValueOnce({ kind: 'ok', id: 'late', reminderMissed: true })
+    await create(el, 'Late')
+    expect(live?.textContent).toContain('任务已创建，但提醒时间已过，不会发送提醒。')
+    expect(live?.querySelector('[to]')?.getAttribute('to')).toBe('/tasks/late')
+    await create(el, 'Next')
+    expect(live?.textContent?.trim()).toBe('')
+  })
+
   it('g2core|fe|hidden|under 已完成 a create shows the inline notice with its two ways to the task, and the list stays under 已完成', async () => {
     window.localStorage.setItem(KEY, 'done')
     const el = await mountReady()

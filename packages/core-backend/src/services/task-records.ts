@@ -67,6 +67,7 @@ import { newTaskEventId, newTaskId } from './task-ids-runtime'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
 import { assertActiveOrgMembers } from './task-org-members'
 import { assertTaskAccess } from './task-member-access'
+import { shouldEnqueueReminder } from '../tasks/task-reminders'
 import { loadBadgeScope, loadRemindPolicy } from './task-user-settings'
 
 export type Row = Record<string, unknown>
@@ -182,6 +183,8 @@ export interface CreatedTask {
   version: number
   reused?: true
   sourceLinked?: true
+  /** The new task's reminder time had already passed, so no reminder will be sent. Ordinary creates only. */
+  reminderMissed?: true
 }
 
 /**
@@ -349,8 +352,8 @@ export async function createTask(input: {
       )
     }
     const createdEventId = newTaskEventId()
-    await q(
-      `INSERT INTO task_events (id, task_id, actor_id, event_type) VALUES ($1, $2, $3, 'created')`,
+    const createdEvent = await db.query(
+      `INSERT INTO task_events (id, task_id, actor_id, event_type) VALUES ($1, $2, $3, 'created') RETURNING occurred_at`,
       [createdEventId, id, input.creatorId],
     )
     // Outbox rows for the `created` event, in this transaction, after the writes: one per assignee
@@ -366,7 +369,11 @@ export async function createTask(input: {
     // nothing. ASSUMPTION(task-m4): [own-3c-08] a creator who is the only assignee is a recipient.
     counts.note({ before: [], after: assignees })
     // A new row starts at the column default, version 1.
-    return source !== null ? { id, version: 1, sourceLinked: true } : { id, version: 1 }
+    if (source !== null) return { id, version: 1, sourceLinked: true }
+    // The scan sends nothing due before this event was written. A resend answered above does not say so again.
+    const writtenAt = createdEvent.rows[0]?.occurred_at
+    const missed = remindAt !== null && writtenAt !== undefined && !shouldEnqueueReminder(remindAt, new Date(writtenAt as string | Date))
+    return missed ? { id, version: 1, reminderMissed: true } : { id, version: 1 }
   })
   // RULED(2026-10-07): [R16] sent only once the transaction above committed.
   counts.publish()

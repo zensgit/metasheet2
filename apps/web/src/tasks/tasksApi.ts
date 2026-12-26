@@ -241,7 +241,7 @@ export type CreateTaskResult =
    *  task an earlier request under the same retry key made, and `sourceLinked` says whether the body
    *  confirmed the source link (`sourceLinked: true`); a service that does not store the link answers
    *  without it. A create without `source` carries neither key. */
-  | { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean }
+  | { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean; reminderMissed?: true }
   | { kind: 'invalid_title' }
   | { kind: 'validation'; code: CreateTaskValidationCode }
   | { kind: BaseResultKind; status?: number }
@@ -616,13 +616,14 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
 
   const okBody = await safeJson(response)
   if (okBody && typeof okBody === 'object' && typeof (okBody as Record<string, unknown>).id === 'string') {
-    const { id, version, reused, sourceLinked } = okBody as Record<string, unknown>
+    const { id, version, reused, sourceLinked, reminderMissed } = okBody as Record<string, unknown>
     if (input.createKey !== undefined && ((id as string).trim() === '' || !isPositiveInteger(version))) {
       return { kind: 'error', status: response.status }
     }
     if (version !== undefined && !isPositiveInteger(version)) return { kind: 'error', status: response.status }
-    const result: { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean } = { kind: 'ok', id: id as string }
+    const result: Extract<CreateTaskResult, { kind: 'ok' }> = { kind: 'ok', id: id as string }
     if (version !== undefined) result.version = version as number
+    if (reminderMissed === true) result.reminderMissed = true
     if (input.source !== undefined) {
       if (reused === true) result.reused = true
       result.sourceLinked = sourceLinked === true

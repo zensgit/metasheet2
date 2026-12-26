@@ -119,6 +119,13 @@ describe('listTasks', () => {
     })
   })
 
+  it('createTask passes on a missed reminder only when the server says true', async () => {
+    for (const reminderMissed of [true, 'true', undefined]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, reminderMissed }))
+      expect(await createTask({ title: 'A' })).toEqual({ kind: 'ok', id: 't1', version: 1, ...(reminderMissed === true ? { reminderMissed } : {}) })
+    }
+  })
+
   it('viewerCompleted | keeps a mixed page and treats non-booleans as false', async () => {
     const old = { id: 'old', title: 'Task', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
     const rows = [true, false, 'true', 1, null, {}, []].map((viewerCompleted, index) => ({

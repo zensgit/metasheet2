@@ -100,6 +100,7 @@ import type { TaskDetail } from '../src/tasks/tasksApi'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 import { isPlainSourceSegment, taskSourceRecordPath } from '../src/tasks/taskSourceLink'
 import type { TaskDetailSource } from '../src/tasks/tasksApi'
+import { TASKS_ZH } from '../src/tasks/labels'
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures and the fake backend
@@ -1566,11 +1567,22 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     const el = await mountAt('/tasks/t1')
     h_.detailReply.mockImplementation((id: string) => jsonResponse(200, detailBody({ id, completionMode: 'any' })))
     await click(el, 'tasks-detail-complete-button')
-    expect(text(el, 'tasks-action-error')).toBe('任务刚刚有变化，还没有完成。请核对最新内容后再操作')
+    expect(text(el, 'tasks-action-error')).toBe(TASKS_ZH.completeChanged)
     expect(detailReads()).toBe(2)
     await click(el, 'tasks-detail-complete-button')
     expect(JSON.parse(requests('POST', '/api/tasks/t1/complete')[1][1]!.body!)).toEqual({ pending: { version: 3, completionMode: 'any' } })
     expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
+  it('keeps unsaved text when the read after a refused completion fails', async () => {
+    h_.completeReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'PENDING_CHANGED' } }))
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Mine')
+    h_.detailReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(text(el, 'tasks-action-error')).toBe(TASKS_ZH.completeChanged)
+    expect(control(el, 'description').value).toBe('Mine')
   })
 
   it('a 409 body without a usable currentVersion shows the message without a version', async () => {

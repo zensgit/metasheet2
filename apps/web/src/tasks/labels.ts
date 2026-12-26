@@ -115,6 +115,8 @@ export const TASKS_ZH = {
   createDueDateLabel: '截止日期（可选）',
   createDueTimeLabel: '截止时间（可选）',
   createDueRemindNote: '将按任务设置中的「新任务的缺省提醒」生成提醒',
+  createReminderMissed: '任务已创建，但提醒时间已过，不会发送提醒。',
+  createReminderSet: '去设置其他提醒时间',
   createDueZoneUnavailable: '无法读取浏览器时区：请先不填截止日期创建，再到任务详情中设置',
 
   // context states and the org-guidance block (shared by every task page)
@@ -126,7 +128,7 @@ export const TASKS_ZH = {
   // action banner (list row actions and every detail action share it)
   actionForbidden: '您没有权限修改此任务',
   actionFailed: '操作失败，请稍后重试',
-  completeChanged: '任务刚刚有变化，还没有完成。请核对最新内容后再操作',
+  completeChanged: '任务刚刚有变化，这次没有执行完成操作。请核对最新内容',
 
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
@@ -605,6 +607,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   createDueDateLabel: 'Due date (optional)',
   createDueTimeLabel: 'Due time (optional)',
   createDueRemindNote: 'A reminder is set from "Default reminder for new tasks" in the task settings',
+  createReminderMissed: 'Task created, but its reminder time has already passed, so no reminder will be sent.',
+  createReminderSet: 'Set another reminder time',
   createDueZoneUnavailable: 'The browser time zone could not be read: create the task without a due date, then set it on the task page',
 
   orgMissing: 'Select an organization to view tasks',
@@ -614,7 +618,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 
   actionForbidden: 'You do not have permission to change this task',
   actionFailed: 'The action failed. Please try again later.',
-  completeChanged: 'The task has just changed and was not completed. Check the latest details, then try again.',
+  completeChanged: 'The task has just changed, so your completion was not applied. Check the latest details.',
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',

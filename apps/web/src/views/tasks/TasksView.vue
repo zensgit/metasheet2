@@ -989,6 +989,12 @@
                 >{{ t.createdHiddenOpenTask }}</router-link>
               </div>
             </div>
+            <div data-testid="tasks-create-reminder-live" role="status">
+              <div v-if="missedReminderId !== null" class="tasks-view__created-hidden" data-testid="tasks-create-reminder-missed">
+                <span>{{ t.createReminderMissed }}</span>
+                <router-link :to="`/tasks/${encodeURIComponent(missedReminderId)}`">{{ t.createReminderSet }}</router-link>
+              </div>
+            </div>
             <!-- Complete/reopen results other than ok/org_missing (forbidden / not_found / error) used
                  to be silently dropped — the click just did nothing, with no way to tell "it worked" from
                  "it failed". This surfaces the failure WITHOUT clearing the list, so the row the action
@@ -1516,6 +1522,8 @@ const createErrorMessage = computed(() => {
 // title does not hold the active search text. Each reason is fixed at create time; a search change
 // drops only `bySearch`.
 const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; byDue: boolean; bySearch: boolean } | null>(null)
+/** The task just created with a reminder time already past; cleared by the next create or a route change. */
+const missedReminderId = ref<string | null>(null)
 const createdHiddenText = computed(() => {
   const hidden = createdHidden.value
   if (!hidden) return ''
@@ -2356,6 +2364,7 @@ async function onCreate(): Promise<void> {
   untouchedPrefill = false
   pendingPrefill.value = null
   createdHidden.value = null
+  missedReminderId.value = null
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
   createErrorCode.value = null
@@ -2426,6 +2435,7 @@ async function onCreate(): Promise<void> {
     }
     if (!samePage) return
     if (result.kind === 'ok') {
+      if (result.reminderMissed) missedReminderId.value = result.id
       // Use what was submitted, even when the new row is outside the loaded page.
       const bySearch = activeSearch.value !== '' && !titleHoldsTaskSearch(title, activeSearch.value)
       const byStatus = statusFilterHidesNewTask(currentStatus.value)
@@ -2828,7 +2838,8 @@ async function onDetailComplete(): Promise<void> {
     }
     if (pending && result.kind === 'error' && result.status === 409) {
       actionErrorKind.value = 'changed'
-      await loadDetail(id)
+      // A failed read keeps the page, with any unsaved text on it; trying again checks and reads again.
+      await loadDetail(id, { token, assertSession: todoSessionGuard() })
       return
     }
     if (applyActionOutcome(result.kind) === 'ok') await loadDetail(id)
@@ -4191,6 +4202,7 @@ function resetPageState(): void {
   // as stale too.
   listPageToken += 1
   createdHidden.value = null
+  missedReminderId.value = null
   // Text still waiting on the debounce is taken as typed: no read now (the viewer left the list), and
   // the list this route edge or the way back loads reads under what the box shows.
   clearSearchTimer()
