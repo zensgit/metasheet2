@@ -582,6 +582,29 @@
                 @click="switchStatus(statusOption.value)"
               >{{ t[statusOption.labelKey] }}</button>
             </nav>
+            <div class="tasks-view__list-query">
+              <span class="tasks-view__list-choice">
+                <label for="tasks-due-filter">{{ t.dueFilterLabel }}</label>
+                <select id="tasks-due-filter" v-model="dueChoice" data-testid="tasks-due-filter">
+                  <option v-for="option in dueOptions" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+                </select>
+              </span>
+              <span class="tasks-view__list-choice">
+                <label for="tasks-sort">{{ t.sortLabel }}</label>
+                <select id="tasks-sort" v-model="sortChoice" data-testid="tasks-sort">
+                  <option v-for="option in TASK_SORTS" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+                </select>
+              </span>
+              <button
+                v-if="refreshOffered"
+                type="button"
+                data-testid="tasks-list-refresh"
+                :disabled="refreshingList || listResult.kind === 'loading'"
+                @click="reloadListQuietly()"
+              >{{ t.groupsRefresh }}</button>
+            </div>
+            <p v-if="currentDue === 'overdue'" class="tasks-view__note" data-testid="tasks-due-filter-note">{{ t.dueFilterOverdueNote }}</p>
+            <p v-if="currentSort === 'due_asc'" class="tasks-view__note" data-testid="tasks-sort-note">{{ t.sortDueNote }}</p>
             <div class="tasks-view__group-by">
               <label for="tasks-group-by">{{ t.groupByLabel }}</label>
               <select id="tasks-group-by" v-model="groupBy" data-testid="tasks-group-by">
@@ -699,10 +722,11 @@
             <!-- Explain why the new task is outside the current list without changing the viewer's
                  choices. Always offer its page. Offer 未完成 only when the submitted assignees make
                  the task belong to this view: 我委派的 includes it when another person was chosen,
-                 while 关注中 leaves it out. Name only the view when no status or search excludes it.
-                 Name the search alone only when the view and status otherwise include it.
-                 The next create, status or view switch, and route change clear the notice. A search
-                 change drops only the search reason, retaining any remaining view or status reason.
+                 while 关注中 leaves it out. Name only the view when no other filter excludes it.
+                 Name the due filter only when the view and status include it, and the search only
+                 when the due filter does too.
+                 The next create, route change, and any switch other than the search clear the notice.
+                 A search change drops only the search reason, retaining any remaining reason.
                  The role="status" region is always mounted and only its content comes and goes: a
                  polite live region that enters the page together with its text is not reliably
                  announced, while a change inside an existing one is. Empty, it takes no space. -->
@@ -712,12 +736,7 @@
                 class="tasks-view__created-hidden"
                 data-testid="tasks-create-hidden-notice"
               >
-                <span data-testid="tasks-create-hidden-text">{{
-                  createdHidden.bySearch && createdHidden.viewLists && !createdHidden.byStatus
-                    ? t.createdHiddenBySearch
-                    : createdHidden.viewLists ? t.createdHiddenByFilter
-                      : createdHidden.byStatus || createdHidden.bySearch ? t.createdHiddenByViewAndFilter : t.createdHiddenByView
-                }}</span>
+                <span data-testid="tasks-create-hidden-text">{{ createdHiddenText }}</span>
                 <button
                   v-if="createdHidden.viewLists && createdHidden.byStatus"
                   type="button"
@@ -753,10 +772,11 @@
               data-testid="tasks-list-truncated"
             >{{ fmt.listTruncated(listResult.items.length, listResult.total) }}</p>
             <TaskPersonalGroups
-              v-if="listResult.kind === 'ok' && currentView === 'assigned' && groupBy === 'default'"
+              v-if="listResult.kind === 'ok' && groupsPersonally"
               :items="listResult.items"
-              :rows-filtered="currentStatus !== 'all' || activeSearch !== ''"
+              :rows-filtered="currentStatus !== 'all' || activeSearch !== '' || currentDue !== 'any'"
               :rows-searched="activeSearch !== ''"
+              :rows-due-filtered="currentDue !== 'any'"
               :rows-truncated="listResult.truncated"
               :identity-holds="peopleIdentityHolds"
               :reload-items="reloadListQuietly"
@@ -835,7 +855,7 @@
               </template>
             </ul>
             <p v-else-if="listResult.kind === 'error'" class="tasks-view__message" data-testid="tasks-list-error" role="alert">
-              {{ listResult.invalidSearch === true ? t.searchInvalid : t.listLoadFailed }}
+              {{ t[listResult.labelKey] }}
             </p>
             <p v-else-if="listResult.kind === 'loading'" class="tasks-view__message" data-testid="tasks-list-loading">
               {{ t.loading }}
@@ -847,15 +867,15 @@
                 :disabled="loadingMore || refreshingList"
                 @click="loadMoreTasks"
               >{{ loadingMore ? t.loading : t.loadMore }}</button>
-              <p v-if="loadMoreFailed" class="tasks-view__message" data-testid="tasks-list-load-more-error" role="alert">
-                {{ t.listLoadMoreFailed }}
+              <p v-if="loadMoreError" class="tasks-view__message" data-testid="tasks-list-load-more-error" role="alert">
+                {{ t[loadMoreError] }}
               </p>
             </div>
             <!-- The empty line, including the search's no-match text, is said in an always-mounted
                  polite region, for the same reason as the created-task notice above. -->
             <div data-testid="tasks-list-empty-live" role="status">
               <p v-if="listResult.kind === 'empty'" class="tasks-view__message" data-testid="tasks-list-empty">
-                {{ activeSearch !== '' ? t.listEmptySearch : currentStatus === 'open' ? t.listEmptyOpen : currentStatus === 'done' ? t.listEmptyDone : t.listEmpty }}
+                {{ activeSearch !== '' ? t.listEmptySearch : currentDue !== 'any' ? t.listEmptyDue : currentStatus === 'open' ? t.listEmptyOpen : currentStatus === 'done' ? t.listEmptyDone : t.listEmpty }}
               </p>
             </div>
           </div>
@@ -919,12 +939,14 @@ import {
   removeFollower,
   removeTaskFromList,
   reopenTask,
+  resolveViewerTimeZone,
   setCompletionMode,
   setParent,
   type Comment,
   type CompletionMode,
   type ReopenScope,
   type TaskDetail,
+  type TaskDueFilter,
   type TaskListItem,
   type TaskPatch,
   type TaskPerson,
@@ -950,6 +972,15 @@ import {
   writeTaskStatusFilter,
 } from '../../tasks/tasksStatusFilter'
 import { TASK_SEARCH_DEBOUNCE_MS, TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
+import {
+  TASK_DUE_FILTERS,
+  TASK_SORTS,
+  dueFilterHidesNewTask,
+  isRelativeDueFilter,
+  taskListQuery,
+  viewerDayKey,
+  type TaskSortChoice,
+} from '../../tasks/tasksListQuery'
 import { completeNoopReason, offersReopenAll, reopenSelfIsNoop, type CompleteNoopReason } from '../../tasks/tasksCompletion'
 import {
   buildCreateDue,
@@ -1024,6 +1055,15 @@ const STATUS_FILTERS: Array<{ value: TaskStatusFilter; labelKey: keyof TasksText
 
 const currentStatus = ref<TaskStatusFilter>(readTaskStatusFilter())
 
+// The due filter and the order, kept like the view for as long as the page is open.
+const currentDue = ref<TaskDueFilter>('any')
+const currentSort = ref<TaskSortChoice>('default')
+const listQuery = computed(() => taskListQuery(currentDue.value, currentSort.value))
+const dueChoice = computed({ get: () => currentDue.value, set: switchDue })
+const sortChoice = computed({ get: () => currentSort.value, set: switchSort })
+// A completed task is never overdue, so the two are not offered together.
+const dueOptions = computed(() => TASK_DUE_FILTERS.filter(({ value }) => value !== 'overdue' || currentStatus.value !== 'done'))
+
 // Title search. `searchInput` is the box; `activeSearch` is its normalized text, the term the server
 // searches for, which the list reads under behind a debounce (see `watch(searchInput, ...)`). Kept across view and status switches and across
 // a visit to a task's page, like the view and status; not remembered per browser.
@@ -1042,14 +1082,20 @@ type ListRenderState =
   // More task pages remain; personal sorting stays off until they have loaded.
   | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number; nextCursor?: string | null }
   | { kind: 'empty' }
-  // `invalidSearch`: the server refused the search text (only text the box cannot rule out itself,
-  // such as a paste that normalizes to more than the limit), so the viewer can act on it unlike a
-  // failed read.
-  | { kind: 'error'; invalidSearch?: boolean }
+  | { kind: 'error'; labelKey: 'listLoadFailed' | 'searchInvalid' | 'listQueryUnsupported' }
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const groupBy = ref<'default' | 'due'>('default')
+// An order chosen by the viewer runs through the whole list, so the personal groups make way for it.
+const groupsPersonally = computed(() =>
+  currentView.value === 'assigned' && groupBy.value === 'default' && currentSort.value === 'default')
+// The personal groups come with their own refresh button.
+const refreshOffered = computed(() => listQuery.value !== undefined
+  && (!groupsPersonally.value || listResult.value.kind === 'empty' || listResult.value.kind === 'error'))
+watch(groupBy, (value) => {
+  if (value === 'due') switchSort('default')
+})
 const dueGroups = useTaskDueGroups(
   () => (groupBy.value === 'due' && listResult.value.kind === 'ok' ? listResult.value.items : []),
   () => overdueIds.value,
@@ -1084,7 +1130,7 @@ const listEntries = computed<ListEntry[]>(() => {
 
 const loadingMore = ref(false)
 const loadedMore = ref(false)
-const loadMoreFailed = ref(false)
+const loadMoreError = ref<'listLoadMoreFailed' | 'listQueryUnsupported' | null>(null)
 const refreshingList = ref(false)
 
 type DetailRenderState =
@@ -1164,13 +1210,23 @@ const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
 // Creation errors follow the current locale, including errors about the chosen people.
 const createErrorCode = ref<string | null>(null)
-// The task the last create made when its view, status or search leaves it out of the list, shown
+// The task the last create made when its view or a filter leaves it out of the list, shown
 // as an inline notice; `null` otherwise. `viewLists` is
 // whether the view it was made under lists it at all (`viewListsNewTask`), fixed at create time:
 // only then does switching the status filter reach it.
-// `byStatus`: the status filter leaves it out. `bySearch`: the new title does not hold the active
-// search text. Each reason is fixed at create time; a search change drops only `bySearch`.
-const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; bySearch: boolean } | null>(null)
+// `byStatus`: the status filter leaves it out. `byDue`: the due filter does. `bySearch`: the new
+// title does not hold the active search text. Each reason is fixed at create time; a search change
+// drops only `bySearch`.
+const createdHidden = ref<{ id: string; viewLists: boolean; byStatus: boolean; byDue: boolean; bySearch: boolean } | null>(null)
+const createdHiddenText = computed(() => {
+  const hidden = createdHidden.value
+  if (!hidden) return ''
+  if (!hidden.viewLists) {
+    return hidden.byStatus || hidden.byDue || hidden.bySearch ? t.value.createdHiddenByViewAndFilter : t.value.createdHiddenByView
+  }
+  if (hidden.byStatus) return t.value.createdHiddenByFilter
+  return hidden.byDue ? t.value.createdHiddenByDue : t.value.createdHiddenBySearch
+})
 // The status switch's nav, for moving focus after the notice's action removes the notice.
 const statusSwitcherRef = ref<HTMLElement | null>(null)
 
@@ -1438,24 +1494,54 @@ let listGeneration = 0
 // an await means the response belongs to a page the viewer isn't looking at anymore.
 let listPageToken = 0
 
-/** Every page uses the current view, status and title search. */
+/** The viewer's day when the first page was read; the server keeps later pages to that day. */
+let listDay = ''
+
+function viewerDayChanged(): boolean {
+  return isRelativeDueFilter(currentDue.value) && listDay !== viewerDayKey(resolveViewerTimeZone())
+}
+
+/** Every page uses the current view, status, title search, due filter and order. */
 function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
   const q = activeSearch.value
+  if (listQuery.value) {
+    if (page === undefined) listDay = viewerDayKey(resolveViewerTimeZone())
+    return listTasks(currentView.value, page, currentStatus.value, q, listQuery.value)
+  }
   return q === ''
     ? listTasks(currentView.value, page, currentStatus.value)
     : listTasks(currentView.value, page, currentStatus.value, q)
 }
 
-function failedListState(result: { kind: string; status?: number }): ListRenderState {
-  return { kind: 'error', invalidSearch: result.kind === 'error' && result.status === 422 && activeSearch.value !== '' }
+/** Refused search text (only text the box cannot rule out itself, such as a paste that normalizes to
+ *  more than the limit) and an unsupported due filter or order are for the viewer to change, unlike a
+ *  failed read. */
+function failedListState(result: { kind: string; code?: string }): ListRenderState {
+  if (result.kind === 'unsupported') return { kind: 'error', labelKey: 'listQueryUnsupported' }
+  return { kind: 'error', labelKey: result.code === 'INVALID_QUERY' ? 'searchInvalid' : 'listLoadFailed' }
 }
+
+// An open page must not go on showing yesterday's rows as today's.
+watch(currentDue, (due, _previous, onCleanup) => {
+  if (!isRelativeDueFilter(due)) return
+  const check = () => {
+    if (document.visibilityState !== 'visible' || taskId.value || orgMissingFromAction.value) return
+    if (contextState.value?.state === 'ready' && viewerDayChanged()) void reloadListQuietly()
+  }
+  const timer = setInterval(check, 60_000)
+  document.addEventListener('visibilitychange', check)
+  onCleanup(() => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', check)
+  })
+})
 
 async function loadList(): Promise<void> {
   if (!peopleIdentityHolds()) return
   const mine = ++listGeneration
   loadingMore.value = false
   loadedMore.value = false
-  loadMoreFailed.value = false
+  loadMoreError.value = null
   refreshingList.value = false
   listResult.value = { kind: 'loading' }
   const result = await readList()
@@ -1490,7 +1576,7 @@ async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
   if (!automatic) {
     loadingMore.value = false
     loadedMore.value = false
-    loadMoreFailed.value = false
+    loadMoreError.value = null
     refreshingList.value = true
   }
   const result = await readList()
@@ -1514,9 +1600,13 @@ async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
 async function loadMoreTasks(): Promise<void> {
   const state = listResult.value
   if (state.kind !== 'ok' || !state.truncated || loadingMore.value || refreshingList.value || taskId.value || orgMissingFromAction.value) return
+  if (viewerDayChanged()) {
+    await reloadListQuietly()
+    return
+  }
   const mine = ++listGeneration
   loadingMore.value = true
-  loadMoreFailed.value = false
+  loadMoreError.value = null
   try {
     if (!peopleIdentityHolds()) return
     const result = await readList(typeof state.nextCursor === 'string' ? { cursor: state.nextCursor } : { offset: state.nextOffset })
@@ -1525,8 +1615,18 @@ async function loadMoreTasks(): Promise<void> {
       orgMissingFromAction.value = true
       return
     }
+    // A server that was rolled back, or whose day is already the next one, refuses the cursor. The
+    // first page is read without one, so this cannot repeat.
+    if (listQuery.value && result.kind === 'error' && result.code === 'INVALID_CURSOR') {
+      await loadList()
+      return
+    }
+    if (listQuery.value && result.kind === 'forbidden') {
+      listResult.value = failedListState(result)
+      return
+    }
     if (result.kind !== 'ok') {
-      loadMoreFailed.value = true
+      loadMoreError.value = result.kind === 'unsupported' ? 'listQueryUnsupported' : 'listLoadMoreFailed'
       return
     }
     if (typeof state.nextCursor === 'string' && result.nextCursor === undefined) {
@@ -1534,7 +1634,11 @@ async function loadMoreTasks(): Promise<void> {
       return
     }
     const itemsById = new Map(state.items.map((item) => [item.id, item]))
-    for (const item of result.items) itemsById.set(item.id, item)
+    for (const item of result.items) {
+      // In a chosen order the newer page knows where the row belongs now.
+      if (currentSort.value !== 'default') itemsById.delete(item.id)
+      itemsById.set(item.id, item)
+    }
     const items = [...itemsById.values()]
     const total = result.total ?? state.total
     const truncated = result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total
@@ -1553,7 +1657,7 @@ async function loadMoreTasks(): Promise<void> {
     }
   } catch {
     if (mine !== listGeneration || !peopleIdentityHolds()) return
-    loadMoreFailed.value = true
+    loadMoreError.value = 'listLoadMoreFailed'
   } finally {
     if (mine === listGeneration) loadingMore.value = false
   }
@@ -1691,7 +1795,29 @@ function switchStatus(status: TaskStatusFilter): void {
   ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentStatus.value = status
+  if (status === 'done' && currentDue.value === 'overdue') currentDue.value = 'any'
   writeTaskStatusFilter(status)
+  void loadList()
+}
+
+/** Same page-moved-on discipline as `switchStatus`, here and in `switchSort`. */
+function switchDue(due: TaskDueFilter): void {
+  if (due === currentDue.value) return
+  listPageToken += 1
+  ordinaryCreateAttempt.reset()
+  createdHidden.value = null
+  currentDue.value = due
+  void loadList()
+}
+
+/** The order and the grouping by due date exclude each other: the later choice wins. */
+function switchSort(sort: TaskSortChoice): void {
+  if (sort === currentSort.value) return
+  listPageToken += 1
+  ordinaryCreateAttempt.reset()
+  createdHidden.value = null
+  currentSort.value = sort
+  if (sort !== 'default') groupBy.value = 'default'
   void loadList()
 }
 
@@ -1701,7 +1827,7 @@ function applySearch(q: string): void {
   if (q === activeSearch.value) return
   listPageToken += 1
   const hidden = createdHidden.value
-  createdHidden.value = hidden !== null && (hidden.byStatus || !hidden.viewLists) ? { ...hidden, bySearch: false } : null
+  createdHidden.value = hidden !== null && (hidden.byStatus || hidden.byDue || !hidden.viewLists) ? { ...hidden, bySearch: false } : null
   activeSearch.value = q
   void loadList()
 }
@@ -1844,11 +1970,12 @@ async function onCreate(): Promise<void> {
     }
     if (!samePage) return
     if (result.kind === 'ok') {
-      // Use the submitted people, status and search, even when the new row is outside the loaded page.
+      // Use what was submitted, even when the new row is outside the loaded page.
       const bySearch = activeSearch.value !== '' && !titleHoldsTaskSearch(title, activeSearch.value)
       const byStatus = statusFilterHidesNewTask(currentStatus.value)
-      if (bySearch || byStatus || !viewLists) {
-        createdHidden.value = { id: result.id, viewLists, byStatus, bySearch }
+      const byDue = dueFilterHidesNewTask(currentDue.value, due.keys, new Date())
+      if (bySearch || byStatus || byDue || !viewLists) {
+        createdHidden.value = { id: result.id, viewLists, byStatus, byDue, bySearch }
       }
       await loadList()
     } else if (result.kind === 'org_missing') {
@@ -3132,6 +3259,27 @@ onMounted(loadPageForReader)
   gap: 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--el-border-color-lighter, #eee);
+}
+
+.tasks-view__list-query {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 12px 0 0;
+}
+
+.tasks-view__list-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tasks-view__list-choice select {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tasks-view__group-by,

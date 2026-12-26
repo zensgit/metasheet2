@@ -537,6 +537,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   groupsColumnMovedTo: ['Group A', 2],
   groupsHiddenByFilter: [2],
   groupsHiddenBySearch: [2],
+  groupsHiddenByDueFilter: [2],
   listTruncated: [100, 250],
 }
 
@@ -788,6 +789,40 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('the due filter and the order, their notes, the empty line, the created notice and the unsupported line', async () => {
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [], total: 0, nextCursor: null })
+    h_.createTask.mockResolvedValue({ kind: 'ok', id: 'n1' })
+    const el = await mountViewAt('/tasks')
+    const choose = async (testid: string, value: string) => {
+      const select = must(el, testid) as HTMLSelectElement
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await flush()
+    }
+    const due = must(el, 'tasks-due-filter') as HTMLSelectElement
+    const sort = must(el, 'tasks-sort') as HTMLSelectElement
+    expect([due, sort].map((select) => select.labels?.[0]?.textContent)).toEqual(['Due date', 'Order'])
+    expect(Array.from(due.options, (option) => option.text)).toEqual(['Any', 'Overdue', 'Today', 'Tomorrow', 'This week', 'No due date'])
+    expect(Array.from(sort.options, (option) => option.text)).toEqual(['Default', 'Latest update', 'Newest', 'Earliest due'])
+
+    await choose('tasks-due-filter', 'overdue')
+    await choose('tasks-sort', 'due_asc')
+    must(el, 'tasks-due-filter-note')
+    must(el, 'tasks-sort-note')
+    expect(must(el, 'tasks-list-empty').textContent?.trim()).toBe('No tasks match the current filters')
+    typeInto(el, 'tasks-create-title', 'New one')
+    await submitForm(el, 'tasks-create-form')
+    expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe('Task created. The current due date filter does not show it.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+
+    h_.listTasks.mockResolvedValue({ kind: 'unsupported' })
+    await choose('tasks-due-filter', 'week')
+    expect(must(el, 'tasks-list-error').textContent?.trim()).toBe(
+      'The server does not support this due date filter or order yet. Please change your choice.',
+    )
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
   })
 
   it('empty state', async () => {

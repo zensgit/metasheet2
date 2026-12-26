@@ -39,6 +39,18 @@ export const TASKS_ZH = {
   dueGroupWeek: '本周内',
   dueGroupLater: '以后',
   dueGroupEarlier: '更早',
+  dueFilterLabel: '截止日期',
+  dueFilterAny: '不限',
+  // the whole week from Monday, unlike the group above, which holds only what is left of it
+  dueFilterWeek: '本周',
+  dueFilterOverdueNote: '「已逾期」以本次查询的时间为准。',
+  sortLabel: '排序方式',
+  sortDefault: '默认',
+  sortUpdated: '最近更新',
+  sortCreated: '最近创建',
+  sortDue: '截止最早',
+  sortDueNote: '按截止时刻排序，全天任务算到当天结束。',
+  listQueryUnsupported: '服务器暂不支持所选的截止日期筛选或排序方式，请更改选择。',
   // G2-core: the status switch beside the view switcher (default 未完成).
   statusFilterLabel: '任务状态',
   statusFilterOpen: '未完成',
@@ -60,6 +72,7 @@ export const TASKS_ZH = {
   createdHiddenOpenTask: '打开新任务',
   // the same, when the new task's title does not hold the search text
   createdHiddenBySearch: '任务已创建。当前搜索条件下，列表中不显示它。',
+  createdHiddenByDue: '任务已创建。当前截止日期筛选下，列表中不显示它。',
   // the list page's title search
   searchLabel: '按标题搜索任务',
   searchPlaceholder: '搜索任务标题',
@@ -69,6 +82,7 @@ export const TASKS_ZH = {
   // G2-core: the empty line names the status filter it was read under.
   listEmptyOpen: '暂无未完成任务',
   listEmptyDone: '暂无已完成任务',
+  listEmptyDue: '没有符合当前筛选的任务',
   listLoadFailed: '加载任务失败，请稍后重试',
   listLoadMoreFailed: '未能加载更多任务，已加载的任务仍保留。请重试「加载更多」。',
   loading: '加载中…',
@@ -462,6 +476,17 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   dueGroupWeek: 'This week',
   dueGroupLater: 'Later',
   dueGroupEarlier: 'Earlier',
+  dueFilterLabel: 'Due date',
+  dueFilterAny: 'Any',
+  dueFilterWeek: 'This week',
+  dueFilterOverdueNote: '"Overdue" is judged by the time of the last read.',
+  sortLabel: 'Order',
+  sortDefault: 'Default',
+  sortUpdated: 'Latest update',
+  sortCreated: 'Newest',
+  sortDue: 'Earliest due',
+  sortDueNote: 'Ordered by the moment a task is due. An all-day task is due at the end of its day.',
+  listQueryUnsupported: 'The server does not support this due date filter or order yet. Please change your choice.',
   statusFilterLabel: 'Task status',
   statusFilterOpen: 'Not completed',
   statusFilterDone: 'Completed',
@@ -479,6 +504,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   createdHiddenShowOpen: 'Show tasks not completed',
   createdHiddenOpenTask: 'Open the new task',
   createdHiddenBySearch: 'Task created. The current search does not show it.',
+  createdHiddenByDue: 'Task created. The current due date filter does not show it.',
   searchLabel: 'Search tasks by title',
   searchPlaceholder: 'Search task titles',
   searchInvalid: 'This search cannot be used. Please change it and try again.',
@@ -486,6 +512,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   listEmpty: 'No tasks yet',
   listEmptyOpen: 'No incomplete tasks',
   listEmptyDone: 'No completed tasks',
+  listEmptyDue: 'No tasks match the current filters',
   listLoadFailed: 'Could not load tasks. Please try again later.',
   listLoadMoreFailed: 'Could not load more tasks. Your loaded tasks are still here. Try Load more again.',
   loading: 'Loading…',
@@ -848,6 +875,7 @@ export const TASKS_FMT_ZH = {
   /** G2-core (design §4.1): placed tasks the status filter leaves out; moves still count them. */
   groupsHiddenByFilter: (count: number): string => `另有 ${count} 项已分组任务不在当前状态筛选中，未显示`,
   groupsHiddenBySearch: (count: number): string => `另有 ${count} 项已分组任务不在当前搜索结果中，未显示`,
+  groupsHiddenByDueFilter: (count: number): string => `另有 ${count} 项已分组任务不在当前筛选结果中，未显示`,
   /** Progress through the task list under the current filters. */
   listTruncated: (shown: number, total: number): string => `共 ${total} 条任务，已加载 ${shown} 条；可加载更多或按标题搜索`,
 }
@@ -894,6 +922,8 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   groupsColumnMovedTo: (name, place) => `Group "${name}" moved to place ${place}`,
   groupsHiddenBySearch: (count) =>
     count === 1 ? '1 more grouped task is not in the current search results and is not shown' : `${count} more grouped tasks are not in the current search results and are not shown`,
+  groupsHiddenByDueFilter: (count) =>
+    count === 1 ? '1 more grouped task is not in the current filter results and is not shown' : `${count} more grouped tasks are not in the current filter results and are not shown`,
   groupsHiddenByFilter: (count) =>
     count === 1
       ? '1 grouped task is outside the status filter and not shown'

@@ -5,23 +5,26 @@ import { addCivilDays, civilIso, civilWeekday, formatCivilDate, localTodayIso } 
 const TODO_DUE_FILTERS = ['all', 'today', 'tomorrow', 'week', 'overdue', 'date'] as const
 export type TodoDueFilter = typeof TODO_DUE_FILTERS[number]
 
+/** The fields the due rules read, so a task that is not a to-do row can be put to the same rules. */
+type DueFields = Pick<PendingItem, 'source' | 'dueAt' | 'dueDate' | 'dueTime'>
+
 export function isTodoDueFilter(value: string): value is TodoDueFilter {
   return (TODO_DUE_FILTERS as readonly string[]).includes(value)
 }
 
 /** All-day tasks keep their stored calendar day. A derived dueAt must not move that day. */
-export function isAllDayTodo(item: PendingItem): boolean {
+export function isAllDayTodo(item: DueFields): boolean {
   return item.source === 'task' && Boolean(item.dueDate) && !item.dueTime
 }
 
-function timedDueInstant(item: PendingItem): number | null {
+function timedDueInstant(item: DueFields): number | null {
   if (isAllDayTodo(item) || !item.dueAt) return null
   const instant = Date.parse(item.dueAt)
   return Number.isFinite(instant) ? instant : null
 }
 
 /** All-day: stored date. Timed: the viewer's local day of dueAt. Never updatedAt. */
-function todoDueDay(item: PendingItem): string | null {
+function todoDueDay(item: DueFields): string | null {
   if (isAllDayTodo(item)) return civilIso(item.dueDate ?? '')
   const instant = timedDueInstant(item)
   if (instant === null) return null
@@ -39,7 +42,7 @@ function mondayOf(today: string): string | null {
  * Overdue follows the task rules: a timed instant is strictly before now, and an all-day
  * date is strictly before the viewer's local day. Items with no due information never match.
  */
-export function matchesTodoDue(item: PendingItem, filter: TodoDueFilter, now: Date, selected: string | null): boolean {
+export function matchesTodoDue(item: DueFields, filter: TodoDueFilter, now: Date, selected: string | null): boolean {
   if (filter === 'all') return true
   // A missing specific day matches nothing. Callers must not fall back to the previous day.
   if (filter === 'date') return !!selected && todoDueDay(item) === selected

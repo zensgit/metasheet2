@@ -108,6 +108,7 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import TasksView from '../src/views/tasks/TasksView.vue'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
+import { dueFilterHidesNewTask } from '../src/tasks/tasksListQuery'
 import { TASK_SEARCH_DEBOUNCE_MS, TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../src/tasks/tasksSearch'
 
 let app: App | null = null
@@ -1148,11 +1149,18 @@ describe('title search on the list page', () => {
 
   it('search|fe|a refused text reads as such; any other failure keeps the generic line', async () => {
     const el = await mountReady()
-    h.listTasks.mockResolvedValue({ kind: 'error', status: 422 })
+    h.listTasks.mockResolvedValue({ kind: 'error', status: 422, code: 'INVALID_QUERY' })
     await search(el, 'refused')
     expect(shown(el, 'tasks-list-error')?.textContent?.trim()).toBe('搜索内容无效，请修改后重试')
     expect(shown(el, 'tasks-list-error')?.getAttribute('role')).toBe('alert')
     h.listTasks.mockResolvedValue({ kind: 'error', status: 500 })
+    await search(el, 'alpha')
+    expect(shown(el, 'tasks-list-error')?.textContent?.trim()).toBe('加载任务失败，请稍后重试')
+  })
+
+  it.each(['INVALID_CURSOR', undefined])('search|fe|a 422 about something else (%s) is not blamed on the text', async (code) => {
+    const el = await mountReady()
+    h.listTasks.mockResolvedValue({ kind: 'error', status: 422, code })
     await search(el, 'alpha')
     expect(shown(el, 'tasks-list-error')?.textContent?.trim()).toBe('加载任务失败，请稍后重试')
   })
@@ -1297,6 +1305,178 @@ describe('title search on the list page', () => {
       expect(titleHoldsTaskSearch('snakeXcase', '_')).toBe(false)
       expect(titleHoldsTaskSearch('\u200BAlpha plan', '\u200Balpha\u0085')).toBe(true)
       expect(taskSearchTerm(' \u200B\uFEFF\u0085 ')).toBe('')
+    })
+  })
+})
+
+describe('due filter and order beside the status switch', () => {
+  async function choose(el: HTMLElement, testid: string, value: string): Promise<void> {
+    const select = shown(el, testid) as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  const valueOf = (el: HTMLElement, testid: string) => (shown(el, testid) as HTMLSelectElement).value
+  const optionsOf = (el: HTMLElement, testid: string) =>
+    Array.from((shown(el, testid) as HTMLSelectElement).options, (option) => [option.value, option.text])
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [], total: 0, nextCursor: null })
+  })
+  afterEach(() => window.localStorage.clear())
+
+  it('both are labelled selects that start at the default, which sends nothing new', async () => {
+    const el = await mountReady()
+    expect((shown(el, 'tasks-due-filter') as HTMLSelectElement).labels?.[0]?.textContent).toBe('截止日期')
+    expect((shown(el, 'tasks-sort') as HTMLSelectElement).labels?.[0]?.textContent).toBe('排序方式')
+    expect(optionsOf(el, 'tasks-due-filter')).toEqual([
+      ['any', '不限'], ['overdue', '已逾期'], ['today', '今天'], ['tomorrow', '明天'], ['week', '本周'], ['none', '无截止日期'],
+    ])
+    expect(optionsOf(el, 'tasks-sort')).toEqual([
+      ['default', '默认'], ['updated_desc', '最近更新'], ['created_desc', '最近创建'], ['due_asc', '截止最早'],
+    ])
+    expect([valueOf(el, 'tasks-due-filter'), valueOf(el, 'tasks-sort')]).toEqual(['any', 'default'])
+    expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'open']])
+    expect(h.resolveViewerTimeZone).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+  })
+
+  it('each choice is one read from page one, and going back to the default is the plain read', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'week')
+    await choose(el, 'tasks-sort', 'due_asc')
+    await choose(el, 'tasks-due-filter', 'any')
+    await choose(el, 'tasks-sort', 'default')
+    expect(h.listTasks.mock.calls).toEqual([
+      ['assigned', undefined, 'open'],
+      ['assigned', undefined, 'open', '', { due: 'week', sort: null }],
+      ['assigned', undefined, 'open', '', { due: 'week', sort: 'due_asc' }],
+      ['assigned', undefined, 'open', '', { due: 'any', sort: 'due_asc' }],
+      ['assigned', undefined, 'open'],
+    ])
+  })
+
+  it('both stay across views and statuses, and a fresh page starts at the default', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'today')
+    await choose(el, 'tasks-sort', 'created_desc')
+    ;(shown(el, 'tasks-view-switch-created') as HTMLButtonElement).click()
+    await flush()
+    ;(shown(el, 'tasks-status-switch-all') as HTMLButtonElement).click()
+    await flush()
+    expect(h.listTasks).toHaveBeenLastCalledWith('created', undefined, 'all', '', { due: 'today', sort: 'created_desc' })
+    app?.unmount()
+    host?.remove()
+    h.listTasks.mockClear()
+    const fresh = await mountReady()
+    expect([valueOf(fresh, 'tasks-due-filter'), valueOf(fresh, 'tasks-sort')]).toEqual(['any', 'default'])
+    expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'all']])
+  })
+
+  it('已完成 does not offer 已逾期, and switching to it drops a chosen 已逾期 in one read', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'overdue')
+    expect(shown(el, 'tasks-due-filter-note')?.textContent).toBe('「已逾期」以本次查询的时间为准。')
+    h.listTasks.mockClear()
+    ;(shown(el, 'tasks-status-switch-done') as HTMLButtonElement).click()
+    await flush()
+    expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'done']])
+    expect(valueOf(el, 'tasks-due-filter')).toBe('any')
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toEqual(['any', 'today', 'tomorrow', 'week', 'none'])
+    expect(shown(el, 'tasks-due-filter-note')).toBeNull()
+    await choose(el, 'tasks-due-filter', 'week')
+    ;(shown(el, 'tasks-status-switch-open') as HTMLButtonElement).click()
+    await flush()
+    expect(valueOf(el, 'tasks-due-filter')).toBe('week')
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toContain('overdue')
+  })
+
+  it('an empty answer names the filters, and offers a refresh that keeps them', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'overdue')
+    expect(shown(el, 'tasks-list-empty')?.textContent?.trim()).toBe('没有符合当前筛选的任务')
+    ;(shown(el, 'tasks-list-refresh') as HTMLButtonElement).click()
+    await flush()
+    expect(h.listTasks.mock.calls.slice(1)).toEqual([
+      ['assigned', undefined, 'open', '', { due: 'overdue', sort: null }],
+      ['assigned', undefined, 'open', '', { due: 'overdue', sort: null }],
+    ])
+  })
+
+  it('says by what an order by due date goes', async () => {
+    const el = await mountReady()
+    expect(shown(el, 'tasks-sort-note')).toBeNull()
+    await choose(el, 'tasks-sort', 'due_asc')
+    expect(shown(el, 'tasks-sort-note')?.textContent).toBe('按截止时刻排序，全天任务算到当天结束。')
+  })
+
+  describe('a new task the due filter leaves out', () => {
+    async function create(el: HTMLElement): Promise<void> {
+      const input = shown(el, 'tasks-create-title') as HTMLInputElement
+      input.value = 'New one'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    }
+    const copy = (el: HTMLElement) => shown(el, 'tasks-create-hidden-text')?.textContent?.trim()
+
+    beforeEach(() => {
+      h.createTask.mockResolvedValue({ kind: 'ok', id: 'n1' })
+    })
+
+    it('is announced with a link to it until the filter changes', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'today')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。当前截止日期筛选下，列表中不显示它。')
+      expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
+      expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
+      await choose(el, 'tasks-due-filter', 'none')
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('is not announced when the filter includes it, or when only the order was chosen', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'none')
+      await create(el)
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+      await choose(el, 'tasks-due-filter', 'any')
+      await choose(el, 'tasks-sort', 'due_asc')
+      await create(el)
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('keeps the status copy under 已完成 and the view copy in 关注中', async () => {
+      const el = await mountReady()
+      ;(shown(el, 'tasks-status-switch-done') as HTMLButtonElement).click()
+      await flush()
+      await choose(el, 'tasks-due-filter', 'today')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。新任务尚未完成，当前筛选为「已完成」，所以列表中不显示它。')
+      ;(shown(el, 'tasks-status-switch-open') as HTMLButtonElement).click()
+      await flush()
+      ;(shown(el, 'tasks-view-switch-following') as HTMLButtonElement).click()
+      await flush()
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。当前视图和筛选下，列表中不显示它。')
+    })
+
+    it('goes by the same day and overdue rules as the to-do page', () => {
+      // A Wednesday, in the zone the tests run in.
+      const now = new Date(2026, 11, 23, 15)
+      const hides = (due: Parameters<typeof dueFilterHidesNewTask>[0], dueDate?: string, dueTime?: string) =>
+        dueFilterHidesNewTask(due, { ...(dueDate ? { dueDate } : {}), ...(dueTime ? { dueTime } : {}) }, now)
+      expect(hides('any')).toBe(false)
+      expect([hides('none'), hides('none', '2026-12-23')]).toEqual([false, true])
+      for (const due of ['overdue', 'today', 'tomorrow', 'week'] as const) expect(hides(due), due).toBe(true)
+      expect([hides('today', '2026-12-23'), hides('today', '2026-12-23', '09:00'), hides('today', '2026-12-24')]).toEqual([false, false, true])
+      expect([hides('tomorrow', '2026-12-24', '23:59'), hides('tomorrow', '2026-12-23')]).toEqual([false, true])
+      expect(['2026-12-20', '2026-12-21', '2026-12-27', '2026-12-28'].map((day) => hides('week', day))).toEqual([true, false, false, true])
+      expect([hides('overdue', '2026-12-22'), hides('overdue', '2026-12-23')]).toEqual([false, true])
+      expect([hides('overdue', '2026-12-23', '14:59'), hides('overdue', '2026-12-23', '15:00')]).toEqual([false, true])
     })
   })
 })

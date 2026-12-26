@@ -13,7 +13,10 @@
       {{ t.groupsReorderOff }}
     </p>
     <p v-if="hiddenCount > 0 && !truncated" class="tasks-group-board__message" data-testid="tasks-groups-hidden-by-filter" role="status">
-      {{ rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount) }}
+      {{
+        rowsDueFiltered === true ? fmt.groupsHiddenByDueFilter(hiddenCount)
+          : rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount)
+      }}
     </p>
     <div class="tasks-group-board__toolbar">
       <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
@@ -353,6 +356,9 @@ const props = defineProps<{
   /** The rows are also narrowed by the list page's title search, so the line about hidden entries
    *  names the search rather than the status filter. */
   rowsSearched?: boolean
+  /** The rows are also narrowed by the due filter: the line then names the filters as a whole, since
+   *  any of them may be what hides an entry. */
+  rowsDueFiltered?: boolean
   /** Group writes and moves are offered. */
   canManage: boolean
   /** Shared with the host through `v-model:pending`. */

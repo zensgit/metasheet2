@@ -308,7 +308,7 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
   let match: RegExpExecArray | null
   if (method === 'GET' && pathname === '/api/tasks') {
     const params = new URLSearchParams(query)
-    return h_.tasksReply(params.get('view'), params.get('status'))
+    return h_.tasksReply(params.get('view'), params.get('status'), params)
   }
   if (method === 'GET' && (match = /^\/api\/tasks\/([^/]+)$/.exec(pathname))) return jsonResponse(200, detailBody(decodeURIComponent(match[1])))
   if (method === 'GET' && /^\/api\/tasks\/[^/]+\/comments$/.test(pathname)) return jsonResponse(200, { items: [], total: 0 })
@@ -3569,5 +3569,106 @@ describe('/tasks — group loaded rows by due date', () => {
       ['overdue', '已逾期', '1 项'], next === 'open' ? 'Title-t1' : 'Title-t2',
       ['earlier', '更早', '1 项'], next === 'done' ? 'Title-t1' : 'Title-t2',
     ])
+  })
+})
+
+describe('/tasks — the due filter, the order and the board', () => {
+  const STATUS_KEY = 'metasheet.tasks.statusFilter'
+  type Server = 'current' | 'older, by offset' | 'older, by cursor'
+  let server: Server = 'current'
+
+  // Only the due filter `none` is applied here; the other values and the orders are named back.
+  function reply(_view: string | null, _status: string | null, params: URLSearchParams): Response {
+    const due = params.get('due') ?? 'any'
+    const items = server === 'current' && due === 'none' ? assigned.filter((item) => !item.due_date) : assigned
+    return jsonResponse(200, {
+      items,
+      total: items.length,
+      ...(server === 'older, by offset' ? {} : { nextCursor: null }),
+      ...(server === 'current' && (params.has('due') || params.has('sort')) ? { applied: { sort: params.get('sort'), due } } : {}),
+    })
+  }
+
+  beforeEach(() => {
+    server = 'current'
+    window.localStorage.setItem(STATUS_KEY, 'all')
+    seedGrouped()
+    assigned = assigned.map((item) => (item.id === 't2' ? { ...item, due_date: '2031-01-01', due_time: null, time_zone: 'UTC' } : item))
+    h_.tasksReply.mockImplementation(reply)
+  })
+  afterEach(() => window.localStorage.removeItem(STATUS_KEY))
+
+  async function choose(el: HTMLElement, testid: string, value: string): Promise<void> {
+    const select = must(el, testid) as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  const taskReads = () => calls().filter(([path]) => path.startsWith('/api/tasks?'))
+
+  it('sends each choice with the viewer zone, and the default without either', async () => {
+    const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Taipei' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'none')
+      await choose(el, 'tasks-sort', 'due_asc')
+      await choose(el, 'tasks-due-filter', 'any')
+      await choose(el, 'tasks-sort', 'default')
+    } finally {
+      zone.mockRestore()
+    }
+    const plain = ['/api/tasks?view=assigned&status=all', { assertSession: expect.any(Function) }]
+    const extended = { headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function) }
+    expect(taskReads()).toEqual([
+      plain,
+      ['/api/tasks?view=assigned&status=all&due=none', extended],
+      ['/api/tasks?view=assigned&status=all&due=none&sort=due_asc', extended],
+      ['/api/tasks?view=assigned&status=all&sort=due_asc', extended],
+      plain,
+    ])
+  })
+
+  it('a due filter keeps the board: the task it hides keeps its place, and the note does not blame the status', async () => {
+    const el = await mountAt('/tasks')
+    await choose(el, 'tasks-due-filter', 'none')
+    expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't6'], ['t3']])
+    expect(shown(el, 'tasks-groups-reorder-off')).toBeNull()
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 1 项已分组任务不在当前筛选结果中，未显示')
+    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+    await clickIn(el, 't6', 'tasks-group-move-up')
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0}'])
+    expect(userPlacements.filter((p) => p.groupId === 'tg_def').sort((a, b) => a.position - b.position).map((p) => p.taskId)).toEqual(['t6', 't5', 't2'])
+  })
+
+  it('a chosen order is one flat list that writes no positions; the default brings the board back', async () => {
+    const el = await mountAt('/tasks')
+    const before = layout(el)
+    await choose(el, 'tasks-sort', 'updated_desc')
+    expect(board(el)).toBeNull()
+    expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(assigned.map((item) => item.title))
+    expect(shown(el, 'tasks-group-drag-handle')).toBeNull()
+    must(el, 'tasks-list-refresh')
+    await choose(el, 'tasks-sort', 'default')
+    expect(layout(el)).toEqual(before)
+    expect(writes()).toEqual([])
+  })
+
+  it.each(['older, by offset', 'older, by cursor'] as const)('shows nothing of the wider answer of a server that is %s', async (kind) => {
+    server = kind
+    const el = await mountAt('/tasks')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    await choose(el, 'tasks-due-filter', 'today')
+    expect(shownAll(el, 'tasks-list-item')).toEqual([])
+    expect(text(el, 'tasks-list-error')).toBe('服务器暂不支持所选的截止日期筛选或排序方式，请更改选择。')
+    expect((must(el, 'tasks-due-filter') as HTMLSelectElement).value).toBe('today')
+    assigned = []
+    await choose(el, 'tasks-due-filter', 'week')
+    must(el, 'tasks-list-error')
+    expect(shown(el, 'tasks-list-empty')).toBeNull()
+    seedGrouped()
+    await choose(el, 'tasks-due-filter', 'any')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
   })
 })

@@ -1027,3 +1027,275 @@ describe('task rows grouped by due date', () => {
     })
   })
 })
+
+describe('due filter and order across pages', () => {
+  const page = (items: TaskListItem[], nextCursor: string | null, total = 9): ListTasksResult => ({ kind: 'ok', items, total, nextCursor })
+  const today = { due: 'today', sort: null }
+  const byDue = { due: 'any', sort: 'due_asc' }
+
+  async function choose(id: string, value: string): Promise<void> {
+    const select = control<HTMLSelectElement>(id)
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  const valueOf = (id: string) => control<HTMLSelectElement>(id).value
+
+  it('sends the same choice with the first page, a further page and a quiet refresh', async () => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('all')], null))
+      .mockResolvedValueOnce(page([row('a')], 'after-a'))
+      .mockResolvedValueOnce(page([row('b')], null))
+      .mockResolvedValueOnce(page([row('c')], null))
+    await mount()
+    await choose('tasks-due-filter', 'today')
+    await click('tasks-list-load-more')
+    expect(titles()).toEqual(['Task a', 'Task b'])
+    await click('tasks-groups-refresh')
+    expect(titles()).toEqual(['Task c'])
+    expect(mocks.listTasks.mock.calls.slice(1)).toEqual([
+      ['assigned', undefined, 'open', '', today],
+      ['assigned', { cursor: 'after-a' }, 'open', '', today],
+      ['assigned', undefined, 'open', '', today],
+    ])
+  })
+
+  it('drops a late answer to the choice before', async () => {
+    const slow = deferred<ListTasksResult>()
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(page([row('new')], null))
+    await mount()
+    await choose('tasks-due-filter', 'today')
+    await choose('tasks-due-filter', 'week')
+    slow.resolve(page([row('late')], null))
+    await flush()
+    expect(titles()).toEqual(['Task new'])
+  })
+
+  it('drops a late further page of the order before', async () => {
+    const slow = deferred<ListTasksResult>()
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'after-a')).mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(page([row('new')], null))
+    await mount()
+    await click('tasks-list-load-more')
+    await choose('tasks-sort', 'created_desc')
+    slow.resolve(page([row('late')], null))
+    await flush()
+    expect(titles()).toEqual(['Task new'])
+    expect(query('tasks-list-load-more')).toBeNull()
+  })
+
+  it.each([
+    ['tasks-due-filter', 'today'],
+    ['tasks-sort', 'due_asc'],
+  ])('says when the server does not support %s, keeps the choice and lets it be changed', async (id, value) => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('all')], null)).mockResolvedValueOnce({ kind: 'unsupported' })
+      .mockResolvedValueOnce(page([row('all')], null))
+    await mount()
+    await choose(id, value)
+    expect(control('tasks-list-error').textContent?.trim()).toBe(TASKS_ZH.listQueryUnsupported)
+    expect(control('tasks-list-error').getAttribute('role')).toBe('alert')
+    expect(titles()).toEqual([])
+    expect(valueOf(id)).toBe(value)
+    isZh.value = false
+    await flush()
+    expect(control('tasks-list-error').textContent?.trim()).toBe(TASKS_EN.listQueryUnsupported)
+    await choose(id, id === 'tasks-sort' ? 'default' : 'any')
+    expect(titles()).toEqual(['Task all'])
+  })
+
+  it('does not merge a further page the server did not filter, and says so', async () => {
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a')], 'after-a'))
+      .mockResolvedValueOnce({ kind: 'unsupported' })
+    await mount()
+    await choose('tasks-due-filter', 'today')
+    await click('tasks-list-load-more')
+    expect(titles()).toEqual(['Task a'])
+    expect(control('tasks-list-load-more-error').textContent?.trim()).toBe(TASKS_ZH.listQueryUnsupported)
+    expect(valueOf('tasks-due-filter')).toBe('today')
+  })
+
+  it.each(['by hand', 'by itself'])('replaces the rows with the message when a refresh %s is no longer filtered', async (how) => {
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a')], null))
+      .mockResolvedValue({ kind: 'unsupported' })
+    await mount()
+    await choose('tasks-due-filter', 'none')
+    if (how === 'by hand') await click('tasks-groups-refresh')
+    else {
+      window.dispatchEvent(new Event('focus'))
+      await flush()
+    }
+    expect(titles()).toEqual([])
+    expect(control('tasks-list-error').textContent?.trim()).toBe(TASKS_ZH.listQueryUnsupported)
+  })
+
+  const refused: ListTasksResult = { kind: 'error', status: 422, code: 'INVALID_CURSOR' }
+
+  it('reads page one again once when the cursor is refused', async () => {
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a')], 'after-a'))
+      .mockResolvedValueOnce(refused).mockResolvedValueOnce(page([row('fresh')], null))
+    await mount()
+    await choose('tasks-sort', 'due_asc')
+    await click('tasks-list-load-more')
+    expect(titles()).toEqual(['Task fresh'])
+    expect(mocks.listTasks.mock.calls.slice(2)).toEqual([
+      ['assigned', { cursor: 'after-a' }, 'open', '', byDue], ['assigned', undefined, 'open', '', byDue],
+    ])
+  })
+
+  it.each([
+    [refused, TASKS_ZH.listLoadFailed],
+    [{ kind: 'unsupported' } as const, TASKS_ZH.listQueryUnsupported],
+  ])('stops after that one read when it fails too (%j)', async (answer, message) => {
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a')], 'after-a'))
+      .mockResolvedValueOnce(refused).mockResolvedValue(answer)
+    await mount()
+    await choose('tasks-sort', 'due_asc')
+    await click('tasks-list-load-more')
+    await vi.advanceTimersByTimeAsync(120_000)
+    await flush()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(4)
+    expect(control('tasks-list-error').textContent?.trim()).toBe(message)
+  })
+
+  it('keeps the loaded rows and the retry when a plain cursor is refused', async () => {
+    mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'after-a')).mockResolvedValueOnce(refused)
+    await mount()
+    await click('tasks-list-load-more')
+    expect(titles()).toEqual(['Task a'])
+    expect(control('tasks-list-load-more-error').textContent?.trim()).toBe(TASKS_ZH.listLoadMoreFailed)
+    expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes the rows away when a further page is forbidden', async () => {
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a')], 'after-a'))
+      .mockResolvedValueOnce({ kind: 'forbidden' })
+    await mount()
+    await choose('tasks-due-filter', 'week')
+    await click('tasks-list-load-more')
+    expect(titles()).toEqual([])
+    expect(control('tasks-list-error').textContent?.trim()).toBe(TASKS_ZH.listLoadFailed)
+  })
+
+  it.each([
+    ['tasks-sort', 'updated_desc', ['Task b', 'Again', 'Task c']],
+    ['tasks-due-filter', 'week', ['Again', 'Task b', 'Task c']],
+  ])('puts a repeated task where %s=%s has it', async (id, value, expected) => {
+    mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a'), row('b')], 'after-b'))
+      .mockResolvedValueOnce(page([row('a', 'Again'), row('c')], null))
+    await mount()
+    await choose(id, value)
+    await click('tasks-list-load-more')
+    expect(titles()).toEqual(expected)
+  })
+
+  describe('when the viewer day or zone changes', () => {
+    let zone: MockInstance
+
+    beforeEach(() => {
+      vi.setSystemTime(new Date(2026, 11, 23, 23, 50))
+      zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      setZone('Asia/Taipei')
+      mocks.listTasks.mockResolvedValueOnce(page([], null)).mockResolvedValueOnce(page([row('a')], 'after-a'))
+        .mockResolvedValue(page([row('fresh')], 'after-fresh'))
+    })
+    afterEach(() => zone.mockRestore())
+
+    function setZone(timeZone: string): void {
+      zone.mockReturnValue({ timeZone })
+    }
+
+    async function comeBack(): Promise<void> {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+    }
+
+    it.each(['day', 'zone'])('reads page one again instead of the next page after a new %s', async (what) => {
+      await mount()
+      await click('tasks-view-switch-created')
+      mocks.listTasks.mockClear()
+      mocks.listTasks.mockResolvedValueOnce(page([row('a')], 'after-a'))
+      await choose('tasks-due-filter', 'today')
+      if (what === 'day') vi.setSystemTime(new Date(2026, 11, 24, 0, 1))
+      else setZone('America/New_York')
+      await click('tasks-list-load-more')
+      expect(titles()).toEqual(['Task fresh'])
+      await click('tasks-list-load-more')
+      expect(mocks.listTasks.mock.calls).toEqual([
+        ['created', undefined, 'open', '', today],
+        ['created', undefined, 'open', '', today],
+        ['created', { cursor: 'after-fresh' }, 'open', '', today],
+      ])
+    })
+
+    it('reads page one again on coming back to the page, once per change', async () => {
+      await mount()
+      await click('tasks-view-switch-created')
+      await choose('tasks-due-filter', 'overdue')
+      const before = mocks.listTasks.mock.calls.length
+      await comeBack()
+      expect(mocks.listTasks).toHaveBeenCalledTimes(before)
+      setZone('America/New_York')
+      await comeBack()
+      await comeBack()
+      expect(mocks.listTasks).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('reads page one again within a minute of midnight on an open page', async () => {
+      await mount()
+      await click('tasks-view-switch-created')
+      await choose('tasks-due-filter', 'tomorrow')
+      const before = mocks.listTasks.mock.calls.length
+      await vi.advanceTimersByTimeAsync(9 * 60_000)
+      expect(mocks.listTasks).toHaveBeenCalledTimes(before)
+      await vi.advanceTimersByTimeAsync(3 * 60_000)
+      expect(mocks.listTasks).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it.each([
+      ['tasks-due-filter', 'none'],
+      ['tasks-sort', 'due_asc'],
+    ])('goes on to the next page under %s=%s, which no day changes', async (id, value) => {
+      await mount()
+      await choose(id, value)
+      setZone('America/New_York')
+      await click('tasks-list-load-more')
+      expect(mocks.listTasks.mock.calls[2][1]).toEqual({ cursor: 'after-a' })
+    })
+
+    it('leaves the task page alone, and no timer behind', async () => {
+      await mount()
+      await choose('tasks-due-filter', 'today')
+      await router.push('/tasks/a')
+      await flush()
+      const before = mocks.listTasks.mock.calls.length
+      setZone('America/New_York')
+      await comeBack()
+      app!.unmount()
+      app = null
+      await comeBack()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(mocks.listTasks).toHaveBeenCalledTimes(before)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  it('a chosen order and the grouping by due date exclude each other, the later choice wins', async () => {
+    mocks.listTasks.mockResolvedValue(page([row('b'), row('a')], null))
+    await mount()
+    await choose('tasks-group-by', 'due')
+    expect(mocks.listTasks).toHaveBeenCalledTimes(1)
+    await choose('tasks-sort', 'due_asc')
+    expect(valueOf('tasks-group-by')).toBe('default')
+    expect(query('tasks-list-group')).toBeNull()
+    expect(titles()).toEqual(['Task b', 'Task a'])
+    expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+    await choose('tasks-group-by', 'due')
+    expect(valueOf('tasks-sort')).toBe('default')
+    expect(query('tasks-list-group')).not.toBeNull()
+    expect(mocks.listTasks).toHaveBeenCalledTimes(3)
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+    await choose('tasks-due-filter', 'none')
+    expect(valueOf('tasks-group-by')).toBe('due')
+  })
+})
