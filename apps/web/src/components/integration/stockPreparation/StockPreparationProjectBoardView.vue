@@ -158,7 +158,7 @@
     <!-- P0-3 「下一步」条 — the workspace's ONE filled primary button (G1). §4.2's seven rules,
          evaluated by the pure `operatorNextStep` — this bar never invents its own priority order. -->
     <section
-      v-if="nextStep"
+      v-if="nextStep && (nextStep.key !== 'clear' || handoffRefresh === 'idle')"
       class="sp-board__next-step"
       data-testid="stock-prep-project-board-next-step"
       :data-next-step="nextStep.key"
@@ -176,6 +176,7 @@
         class="sp-board__next-step-button"
         data-testid="stock-prep-project-board-next-step-action"
         data-primary-cta="stock-prep-project-board-next-step"
+        :disabled="nextStep.action === 'notify-next' && busy"
         @click="onNextStepAction"
       >
         {{ bi(nextStep.actionZh, nextStep.actionEn) }}
@@ -215,6 +216,12 @@
 
       <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
         {{ handoffNotice }}
+        <template v-if="handoffRefresh === 'failed'">
+          {{ bi('最新交接状态暂时读不到。', 'The latest handoff status is temporarily unavailable.') }}
+          <button type="button" class="sp-board__quiet" data-testid="stock-prep-project-board-handoff-retry" @click="refreshHandoff">
+            {{ bi('重新读取交接状态', 'Reload handoff status') }}
+          </button>
+        </template>
       </p>
       <p v-if="exportEmptyNotice" class="sp-board__notice" data-testid="stock-prep-project-board-export-empty">
         {{ bi(
@@ -1146,6 +1153,7 @@ let loadGeneration = 0
 const board = ref<StockPreparationProjectBoard | null>(null)
 const handoff = ref<StockPreparationHandoffCursor | null>(null)
 const handoffNotice = ref<string>('')
+const handoffRefresh = ref<'idle' | 'reading' | 'failed'>('idle')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
 const switchProjectEl = ref<HTMLButtonElement | null>(null)
@@ -1774,7 +1782,7 @@ const rowsTooltip: StockPrepPlainText = {
 
 const notifyTitle = computed<string>(() => {
   const cursor = handoff.value
-  if (!cursor) return ''
+  if (!cursor || handoffRefresh.value !== 'idle') return ''
   // An owed notice is this caller's to send even when the turn is somebody else's — the queue's own
   // invitation sentence, so the two surfaces say the same thing about the same state.
   if (stockPreparationHandoffResendableStepKey(cursor)) {
@@ -2208,6 +2216,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     board.value = null
     handoff.value = null
     handoffNotice.value = ''
+    handoffRefresh.value = 'idle'
     exportEmptyNotice.value = false
     projectTarget.value = null
     progressReadFor = ''
@@ -2224,6 +2233,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     try {
       const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
       if (stale()) return
+      const previousHandoff = handoff.value
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
       // The badge reads both answers: a new board beside the earlier sheet state could call an unfinished project ready.
       await sheetRead
@@ -2232,7 +2242,11 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       // looking at any more, and writing it would silently show them the wrong board.
       if (stale()) return
       board.value = next
-      handoff.value = nextHandoff
+      // A read started before an advance must not restore the old handler while the sheet loads.
+      if (handoff.value === previousHandoff) {
+        handoff.value = nextHandoff
+        handoffRefresh.value = 'idle'
+      }
     } catch {
       // A BACKGROUND re-read that fails says nothing. The operator did not ask for it, the numbers
       // on screen are still the ones that were correct a moment ago, and an error banner about a
@@ -2538,10 +2552,27 @@ function onNextStepAction(): void {
 /** Somebody else moved this step first; the server's compare-and-set refused the press (409). */
 const HANDOFF_STEP_MISMATCH_CODE = 'STOCK_PREPARATION_HANDOFF_STEP_MISMATCH'
 
+async function refreshHandoff(): Promise<void> {
+  const cursor = handoff.value
+  const projectNo = board.value?.projectNo
+  if (!cursor || !projectNo || handoffRefresh.value === 'reading' || checkBoardSession()) return
+  const generation = homeGeneration.value
+  const current = () => cursor === handoff.value && generation === homeGeneration.value && !checkBoardSession()
+  handoffRefresh.value = 'reading'
+  try {
+    const next = await readStockPreparationHandoff({ ...props.scope, projectNo })
+    if (!current()) return
+    handoff.value = next
+    handoffRefresh.value = 'idle'
+  } catch {
+    if (current()) handoffRefresh.value = 'failed'
+  }
+}
+
 async function notifyNext(): Promise<void> {
   const current = board.value
   const cursor = handoff.value
-  if (!current || !current.projectNo || !cursor || !notifyPressable.value) return
+  if (busy.value || !current || !current.projectNo || !cursor || !notifyPressable.value) return
   // THE STEP THIS PRESS COMPLETES, derived exactly as the confirmation queue derives it: the owed
   // resend first, then the current step. The route refuses a press without it (400
   // STOCK_PREPARATION_HANDOFF_REQUEST_INVALID) — which is what every press on this page got while it
@@ -2549,6 +2580,7 @@ async function notifyNext(): Promise<void> {
   const fromStepKey = stockPreparationHandoffFromStepKey(cursor)
   if (!fromStepKey) return
   const projectNo = current.projectNo
+  const generation = homeGeneration.value
   handoffNotice.value = ''
   // A WRITE: 「这一步没有保存成功」 is the right sentence when this one fails.
   await run(async () => {
@@ -2569,7 +2601,15 @@ async function notifyNext(): Promise<void> {
       }
       throw error
     }
-    handoff.value = await readStockPreparationHandoff({ ...props.scope, projectNo })
+    if (projectNo !== openedProjectNo.value || generation !== homeGeneration.value || checkBoardSession()) return
+    // The POST confirms the new step. Only a subsequent GET can grant handler or resend rights.
+    const { currentStepKey, stepIndex, stepCount } = result
+    handoff.value = {
+      configured: true, projectNo, currentStepKey, stepIndex, stepCount,
+      completed: currentStepKey === null,
+      terminal: stepIndex !== null && stepIndex === stepCount - 1,
+      isCurrentHandler: false,
+    }
     // WHAT HAPPENED TO THE MESSAGE decides the sentence — not whether the turn moved. This used to key
     // off `changed`, which told an operator whose message had just FAILED either 「这台系统没有配通知
     // 渠道」 (a fresh advance) or 「没有重复交」 (an owed resend). The at-most-once claim is spent by
@@ -2597,6 +2637,7 @@ async function notifyNext(): Promise<void> {
         'Handed to the next step. This system has no notification channel configured, so no alert was sent — tell them yourself.',
       )
     }
+    void refreshHandoff()
   }, 'write')
 }
 
