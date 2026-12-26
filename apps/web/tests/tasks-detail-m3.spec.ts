@@ -2389,7 +2389,7 @@ describe('TasksView detail — comment delivery', () => {
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
-  it('does not offer a resend from a read that began before the latest send', async () => {
+  it.each([['unknown', failed], ['refused', { kind: 'forbidden' }]])('does not offer a resend from a read that began before the latest send (%s)', async (_name, last) => {
     const pending = deferred<unknown>()
     const sending = deferred<unknown>()
     h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce({ kind: 'error' }).mockResolvedValueOnce({ kind: 'error' })
@@ -2400,9 +2400,9 @@ describe('TasksView detail — comment delivery', () => {
     await post(el, 'B')
     await post(el)
     await post(el, 'B')
-    pending.resolve(thread(old))
+    sending.resolve(last)
     await flush()
-    sending.resolve(failed)
+    pending.resolve(thread(old))
     await flush()
     expect(shown(el, missingId)).toBeNull()
     expect(shown(el, reloadId)).not.toBeNull()

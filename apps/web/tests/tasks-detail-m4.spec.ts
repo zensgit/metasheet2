@@ -514,6 +514,55 @@ describe('Create from task', () => {
     expect(bodies()).toEqual([])
   })
 
+  it('waits for a save in flight, so it offers the saved title', async () => {
+    const save = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(save.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Renamed')
+    await click(el, 'tasks-detail-editor-submit')
+    const disabled = () => (must(el, 'tasks-detail-create-from') as HTMLButtonElement).disabled
+    expect(disabled()).toBe(true)
+    h_.detailReply.mockImplementation((id: string) => jsonResponse(200, detailBody({ id, title: 'Renamed' })))
+    save.resolve(jsonResponse(200, { id: 't1', version: 4 }))
+    await flush(30)
+    expect(disabled()).toBe(false)
+    await start(el)
+    expectSelected(el, 'Renamed')
+  })
+
+  it('does not bring back the date that was being replaced when the draft is kept', async () => {
+    const el = await mountAt('/tasks')
+    const set = async (id: string, value: string) => {
+      const input = must(el, id) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+    }
+    await set('tasks-create-title', 'Draft')
+    await set('tasks-create-due-date', '2031-03-04')
+    await set('tasks-create-due-date', '2031-03-0')
+    expect((must(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+    await go('/tasks/t1')
+    await start(el)
+    await click(el, 'tasks-create-keep')
+    expect((must(el, 'tasks-create-due-date') as HTMLInputElement).value).toBe('')
+    await click(el, 'tasks-create-submit')
+    expect(bodies()).toEqual([{ title: 'Draft', completionMode: 'all', createKey: expect.any(String) }])
+  })
+
+  it('shows and sends a title with a line break as one line', async () => {
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ title: '10\n20' })))
+    const el = await mountAt('/tasks/t1')
+    await start(el)
+    expectSelected(el, '10 20')
+    const second = new MouseEvent('click', { detail: 2, bubbles: true, cancelable: true })
+    expect(must(el, 'tasks-create-submit').dispatchEvent(second)).toBe(false)
+    expect(bodies()).toEqual([])
+    await click(el, 'tasks-create-submit')
+    expect(bodies().map((body) => body.title)).toEqual(['10 20'])
+  })
+
   it('treats the mode retained after a successful create as an empty form', async () => {
     h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ completionMode: 'any' })))
     const el = await mountAt('/tasks/t1')
