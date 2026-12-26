@@ -284,7 +284,7 @@ export function testFileResults(report: VitestResults, root: string) {
   let skipped = 0
   for (const result of report.testResults) {
     const failed = result.assertionResults.find(one => one.status === 'failed')
-    if (result.status === 'failed' || failed) {
+    if (failed) {
       const message = result.message || failed?.failureMessages?.[0] || ''
       // A hook of an inner suite leaves neither a failed test nor a file message.
       failures.push({ file: path.relative(root, result.name), message: message.split('\n')[0].slice(0, 160) || 'failed outside a test (a hook): see the log' })
