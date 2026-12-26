@@ -12,6 +12,7 @@ const { createYidaReconciliationStore } = require('../lib/yida-reconciliation-st
 const planPromise = import(pathToFileURL(path.join(__dirname, '..', 'lib', 'yida-reconciliation-plan.mjs')).href)
 const LEDGER = 'integration_yida_delivery_ledger'
 const AUDIT = 'integration_yida_delivery_audit'
+const COUNT_DIGESTS = 'integration_yida_reconciliation_count_keys'
 const CONTEXT = { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner' }
 const TARGET = 'synthetic-target-ref'
 const digest = (label) => crypto.createHash('sha256').update(label).digest('hex')
@@ -134,6 +135,44 @@ test('RC7: count mode writes no ledger row and a second count after register see
   assert.equal(first.run.counts.duplicate_remote, 1)
   assert.equal(counting.memory.rows(LEDGER).length, 0)
   assert.equal(counting.memory.rows(AUDIT).length, 0)
+})
+
+test('RC7: count digest inserts and terminal cleanup roll back with the cursor', async () => {
+  const { memory, run, commit } = await harness('count', 1)
+  const entry = comparable('FINST-1', 'K1')
+  const failCursor = table => table === 'integration_yida_reconciliation_runs'
+  memory.state.failUpdate = failCursor
+  await assert.rejects(commit(1, [entry], 2), { code: 'YIDA_RECONCILE_STORE_UNAVAILABLE' })
+  assert.equal(memory.rows(COUNT_DIGESTS).length, 0)
+  assert.equal(memory.rows('integration_yida_reconciliation_pages').length, 0)
+  memory.state.failUpdate = null
+  const first = await commit(1, [entry], 2)
+  assert.equal(first.run.counts.would_register, 1)
+  const [key] = memory.rows(COUNT_DIGESTS)
+  assert.deepEqual(Object.keys(key).sort(), ['business_key_digest', 'run_id'])
+  assert.ok(key.run_id === run.id && key.business_key_digest === entry.businessKeyDigest)
+  assert.equal(JSON.stringify(first).includes(entry.businessKeyDigest), false)
+  memory.state.failUpdate = failCursor
+  await assert.rejects(commit(2, [entry], 2), { code: 'YIDA_RECONCILE_STORE_UNAVAILABLE' })
+  assert.equal(memory.rows(COUNT_DIGESTS).length, 1)
+  assert.equal(memory.rows('integration_yida_reconciliation_pages').length, 1)
+  memory.state.failUpdate = null
+  const last = await commit(2, [entry], 2)
+  assert.deepEqual([last.run.counts.would_register, last.run.counts.duplicate_remote], [1, 1])
+  assert.equal(memory.rows(COUNT_DIGESTS).length, 0)
+  assert.equal(memory.rows(LEDGER).length, 0)
+  assert.equal(memory.rows(AUDIT).length, 0)
+})
+
+test('RC7: register still uses only the ledger for cross-page duplicate and replay classifications', async () => {
+  const { memory, commit } = await harness('register', 1)
+  await commit(1, [comparable('FINST-1', 'K1')], 3)
+  await commit(2, [comparable('FINST-2', 'K1')], 3)
+  const { run: { counts } } = await commit(3, [comparable('FINST-1', 'K1')], 3)
+  assert.deepEqual([counts.registered, counts.duplicate_remote, counts.already_reconciled], [1, 1, 1])
+  assert.equal(memory.rows(LEDGER).length, 1)
+  assert.equal(memory.rows(AUDIT).length, 1)
+  assert.ok(memory.transactions.flat().every(({ table }) => table !== COUNT_DIGESTS))
 })
 
 test('RC7: total-count change at completion fails the run for good; a failed run resumes only when retryable', async () => {

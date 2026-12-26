@@ -345,6 +345,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_yida_initialization_anchor": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_yida_initializations": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_yida_issue_confirm_writeback": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
+  "integration_yida_reconciliation_count_keys": {"class":"O-parent","owner":"MO-H10","parent":"run_id -> integration_yida_reconciliation_runs","note":"child row via run_id -> integration_yida_reconciliation_runs"},
   "integration_yida_reconciliation_observations": {"class":"O-parent","owner":"MO-H10","parent":"run_id -> integration_yida_reconciliation_runs","note":"child row via run_id -> integration_yida_reconciliation_runs"},
   "integration_yida_reconciliation_pages": {"class":"O-parent","owner":"MO-H10","parent":"run_id -> integration_yida_reconciliation_runs","note":"child row via run_id -> integration_yida_reconciliation_runs"},
   "integration_yida_reconciliation_runs": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
