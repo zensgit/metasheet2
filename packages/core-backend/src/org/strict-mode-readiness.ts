@@ -190,7 +190,7 @@ export async function readStrictModeReadiness(query: IsolationRulesQuery, regist
   const loginSource = await readLoginSource(query, registry)
   const admins = (await query(platformAdminWithoutOrgSql(registry))).rows[0]
   return {
-    ready: loginSource.met && switches.every(item => item.met),
+    ready: loginSource.met,
     switches,
     loginSource,
     platformAdministratorsWithoutOrganization: Number(admins?.count ?? 0),
