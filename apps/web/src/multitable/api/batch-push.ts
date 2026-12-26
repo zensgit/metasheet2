@@ -1,6 +1,12 @@
 import type { BatchPostProgress } from '../../types/approval'
 import type { MetaField, MetaRecord } from '../types'
 export interface BatchPushField { id: string; name: string; type: string }
+export interface BatchPendingOverlap { count: number; latestSentAt: string }
+export interface BatchRoutePreviewGroup {
+  groupId: string; position: number; preview: import('../../approvals/api').ApprovalRoutePreview
+  pendingOverlap?: BatchPendingOverlap
+  labelFieldIds?: string[]
+}
 export interface BatchPushGroup {
   id: string; position: number; values: unknown[]
   /** Names the record versions and values shown. Send it back so the server can refuse a group that changed since. */
@@ -57,6 +63,8 @@ export interface BatchIndependentResult {
 }
 export interface BatchPushContext {
   postProgress?: BatchPostProgress[]
+  deletedCount?: number
+  labelFieldIds?: string[]
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
   /** The view the source table opens in. Absent when the reader has no view of it to open. */
   viewId?: string

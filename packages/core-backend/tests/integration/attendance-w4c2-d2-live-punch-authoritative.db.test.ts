@@ -28,6 +28,7 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import type { MetaSheetServer } from '../../src/index'
 import { up } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
+import { up as fixCheckFunctionPaths } from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 import type { AttendanceW4TransactionClientV1 } from '../../src/attendance/w4c0-identity'
 import {
   createAttendanceLiveScheduledBoundaryV1,
@@ -92,6 +93,8 @@ describeIfDatabase('W4C-2 Gate D2 — authoritative live_punch writer (real DB)'
       dialect: new PostgresDialect({ pool: new Pool({ connectionString: dbUrl }) }),
     })
     await up(migrationDb)
+    // up() replaces functions without their fixed search_path; later tests share this database.
+    await fixCheckFunctionPaths(migrationDb)
     priorAllowlistEnv = process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
 
     // The plugin's in-transaction W2 resolver reaches the canonical active-current helper port,

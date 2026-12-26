@@ -110,7 +110,7 @@ describe('adapter wiring', () => {
     const seen: Array<Record<string, unknown>> = []
     const spy = vi.spyOn(pg, 'Pool').mockImplementation(((config: Record<string, unknown>) => {
       seen.push(config)
-      return { query: async () => ({ rows: [] }), end: async () => undefined }
+      return { query: async () => ({ rows: [] }), end: async () => undefined, on: () => undefined }
     }) as never)
     await new PostgresAdapter(cfg('postgres')).connect()
     spy.mockRestore()

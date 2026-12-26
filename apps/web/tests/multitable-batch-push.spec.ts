@@ -78,6 +78,21 @@ describe('batch push selection and recovery', () => {
     await dialog.submitBatch(body)
     expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'A', { ...body, definitionId: 'published-definition' }, 'seen-A')
   })
+  it('passes each pending overlap to the confirmation dialog and still sends both groups', async () => {
+    const { client } = setup()
+    const pendingOverlap = { count: 1, latestSentAt: '2026-12-25T13:39:00Z' }
+    const preview = { truncated: false, route: [{ nodeKey: 'review', nodeLabel: 'Review' }] }
+    const previewBatchRoute = client.previewBatchRoute as unknown as ReturnType<typeof vi.fn>
+    previewBatchRoute.mockResolvedValue([{ groupId: 'A', position: 0, preview }, { groupId: 'B', position: 1, preview, pendingOverlap }])
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const dialog = dialogState.props!
+    const body = { templateId: 'template', formData: {} }
+    await dialog.loadTemplate('template')
+    expect((await dialog.previewBatch(body)).batchGroups).toMatchObject([{ position: 0 }, { position: 1, pendingOverlap }])
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+    await dialog.submitBatch(body)
+    expect(client.sendBatchPushGroup.mock.calls.map(call => call[1])).toEqual(['A', 'B'])
+  })
   it('rejects an unloaded form and discards late form loads instead of changing the submitted definition', async () => {
     const { client } = setup()
     await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
