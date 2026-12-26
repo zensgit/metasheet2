@@ -795,7 +795,7 @@ describe('read', () => {
     expect(personal.status).toBe(200)
     for (const row of expectedRows) {
       expect(all.body.items.find((item: { id: string }) => item.id === row.id)).toEqual(row)
-      expect(personal.body.items.find((item: { id: string }) => item.id === row.id)).toEqual(row)
+      expect(personal.body.items.find((item: { id: string }) => item.id === row.id)).toEqual({ ...row, viewerCompleted: false })
     }
     const past = await app().get(`/api/task-lists/${listId}/items`).query({ offset: '4' }).set(auth(reader.bearer))
     expect(past.body).toEqual({ items: [], total: 4, nextCursor: null })

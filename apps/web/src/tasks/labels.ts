@@ -93,6 +93,7 @@ export const TASKS_ZH = {
   loading: '加载中…',
   statusOpen: '进行中',
   statusDone: '已完成',
+  statusWaitingForOthers: '我的部分已完成，等待其他人',
   rowOverdue: '已逾期',
   complete: '完成',
   reopen: '重启',
@@ -105,8 +106,7 @@ export const TASKS_ZH = {
   // its inline confirmation: it reopens other assignees' finished parts too
   reopenAllConfirmPrompt: '确认重启全部负责人的部分？已完成的负责人需要重新完成。',
   reopenAllConfirm: '确认重启全部',
-  // a list row of an "all" mode task: the row has no assignee state, so complete / reopen happen
-  // on the task detail, which turns off a click that would change nothing
+  // The detail page can explain why an "all" mode action would change nothing.
   rowCompleteInDetail: '在任务详情中完成',
   rowReopenInDetail: '在任务详情中重启',
   modeAll: '全部负责人完成',
@@ -587,6 +587,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   loading: 'Loading…',
   statusOpen: 'In progress',
   statusDone: 'Completed',
+  statusWaitingForOthers: 'My part is complete. Waiting for others.',
   rowOverdue: 'Overdue',
   complete: 'Complete',
   reopen: 'Reopen',

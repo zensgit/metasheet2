@@ -33,6 +33,7 @@ export interface TaskListItem {
   id: string
   title: string
   status: TaskStatus
+  readonly viewerCompleted?: boolean
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
@@ -365,7 +366,11 @@ export async function listTasks(
   }
 
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
-  const items = record.items
+  const items = record.items.map((item) =>
+    item.viewerCompleted === undefined || typeof item.viewerCompleted === 'boolean'
+      ? item
+      : { ...item, viewerCompleted: false },
+  )
   const applied = record.applied as (Partial<TaskListQuery> & { searchIn?: unknown }) | null | undefined
   // Older replies omit the search scope. A declared scope must match the title search.
   if ((query !== undefined || q) && applied?.searchIn !== undefined && applied.searchIn !== 'title') return { kind: 'unsupported' }

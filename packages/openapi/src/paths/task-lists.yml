@@ -280,7 +280,7 @@ paths:
           description: Task page
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/TaskPage' }
+              schema: { $ref: '#/components/schemas/TaskNamedListPage' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': *taskForbidden
         '404': *taskNotFound

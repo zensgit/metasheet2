@@ -1000,9 +1000,7 @@
                  the group reads are out or failed, the board's root keeping `tasks-list` ([fe-16]).
                  The row content below is the same markup as the plain list's rows further down
                  (tasks-groups.spec.ts pins the two equal); the row actions stay this view's
-                 ([fe-33]). A row of an "all" mode task offers its complete / reopen on the task
-                 detail instead: a list row carries no assignee state, and in that mode a click
-                 can succeed and change nothing (the detail turns such a click off and says why). -->
+                 ([fe-33]). The detail page can explain why an "all" mode action would change nothing. -->
             <!-- Keep the loaded rows visible while another page is requested. -->
             <p
               v-if="listResult.kind === 'ok' && listResult.truncated && listResult.total !== null && listResult.items.length < listResult.total"
@@ -1026,49 +1024,13 @@
                 <router-link
                   class="tasks-view__item-title"
                   :to="`/tasks/${encodeURIComponent(task.id)}`"
+                  :aria-describedby="waitingStatusId(task)"
                   data-testid="tasks-list-item-link"
                 >{{ task.title }}</router-link>
-                <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
                 <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
-                <router-link
-                  v-if="task.completion_mode === 'all'"
-                  :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  data-testid="tasks-row-detail-action"
-                >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
-                <button
-                  v-else-if="task.status === 'open'"
-                  type="button"
-                  data-testid="tasks-complete-button"
-                  :disabled="rowActionPending.has(task.id)"
-                  :aria-label="fmt.rowCompleteNamed(task.title)"
-                  @click="$event.detail < 2 && onComplete(task.id)"
-                >{{ t.complete }}</button>
-                <button
-                  v-else
-                  type="button"
-                  data-testid="tasks-reopen-button"
-                  :disabled="rowActionPending.has(task.id)"
-                  :aria-label="fmt.rowReopenNamed(task.title)"
-                  @click="$event.detail < 2 && onReopen(task.id)"
-                >{{ t.reopen }}</button>
-              </template>
-            </TaskPersonalGroups>
-            <ul v-else-if="listResult.kind === 'ok'" class="tasks-view__list" data-testid="tasks-list">
-              <template v-for="{ heading, task } in listEntries" :key="heading ? heading.key : `task:${task.id}`">
-                <li v-if="heading" class="tasks-view__group-heading" data-testid="tasks-list-group" :data-group="heading.key">
-                  <h2 class="tasks-view__group-title">{{ t[dueGroupLabels[heading.key]] }}</h2>
-                  <span data-testid="tasks-list-group-count">{{ fmt.groupsItemCount(heading.items.length) }}</span>
-                </li>
-                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item" :data-task-id="task.id" :aria-label="task.title">
-                  <router-link
-                    class="tasks-view__item-title"
-                    :to="`/tasks/${encodeURIComponent(task.id)}`"
-                    data-testid="tasks-list-item-link"
-                  >{{ task.title }}</router-link>
-                  <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                  <TaskSubtaskProgress :progress="task.subtask_progress" />
-                  <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
+                <template v-if="!waitingForOthers(task)">
                   <router-link
                     v-if="task.completion_mode === 'all'"
                     :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -1090,6 +1052,48 @@
                     :aria-label="fmt.rowReopenNamed(task.title)"
                     @click="$event.detail < 2 && onReopen(task.id)"
                   >{{ t.reopen }}</button>
+                </template>
+              </template>
+            </TaskPersonalGroups>
+            <ul v-else-if="listResult.kind === 'ok'" class="tasks-view__list" data-testid="tasks-list">
+              <template v-for="{ heading, task } in listEntries" :key="heading ? heading.key : `task:${task.id}`">
+                <li v-if="heading" class="tasks-view__group-heading" data-testid="tasks-list-group" :data-group="heading.key">
+                  <h2 class="tasks-view__group-title">{{ t[dueGroupLabels[heading.key]] }}</h2>
+                  <span data-testid="tasks-list-group-count">{{ fmt.groupsItemCount(heading.items.length) }}</span>
+                </li>
+                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item" :data-task-id="task.id" :aria-label="task.title">
+                  <router-link
+                    class="tasks-view__item-title"
+                    :to="`/tasks/${encodeURIComponent(task.id)}`"
+                    :aria-describedby="waitingStatusId(task)"
+                    data-testid="tasks-list-item-link"
+                  >{{ task.title }}</router-link>
+                  <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
+                  <TaskSubtaskProgress :progress="task.subtask_progress" />
+                  <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
+                  <template v-if="!waitingForOthers(task)">
+                    <router-link
+                      v-if="task.completion_mode === 'all'"
+                      :to="`/tasks/${encodeURIComponent(task.id)}`"
+                      data-testid="tasks-row-detail-action"
+                    >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
+                    <button
+                      v-else-if="task.status === 'open'"
+                      type="button"
+                      data-testid="tasks-complete-button"
+                      :disabled="rowActionPending.has(task.id)"
+                      :aria-label="fmt.rowCompleteNamed(task.title)"
+                      @click="$event.detail < 2 && onComplete(task.id)"
+                    >{{ t.complete }}</button>
+                    <button
+                      v-else
+                      type="button"
+                      data-testid="tasks-reopen-button"
+                      :disabled="rowActionPending.has(task.id)"
+                      :aria-label="fmt.rowReopenNamed(task.title)"
+                      @click="$event.detail < 2 && onReopen(task.id)"
+                    >{{ t.reopen }}</button>
+                  </template>
                 </li>
               </template>
             </ul>
@@ -1374,6 +1378,19 @@ const dueGroupLabels: Record<TaskDueGroup['key'], keyof TasksText> = {
   later: 'dueGroupLater',
   earlier: 'dueGroupEarlier',
   none: 'noDueDate',
+}
+
+function waitingForOthers(task: TaskListItem): boolean {
+  return task.status === 'open' && task.viewerCompleted === true
+}
+
+function waitingStatusId(task: TaskListItem): string | undefined {
+  return waitingForOthers(task) ? `tasks-waiting-${encodeURIComponent(task.id)}` : undefined
+}
+
+function rowStatus(task: TaskListItem): string {
+  if (waitingForOthers(task)) return t.value.statusWaitingForOthers
+  return task.status === 'done' ? t.value.statusDone : t.value.statusOpen
 }
 
 type ListEntry = { heading: TaskDueGroup; task?: never } | { heading?: never; task: TaskListItem }
@@ -4527,6 +4544,12 @@ onMounted(loadPageForReader)
 
   .tasks-view__item {
     flex-wrap: wrap;
+  }
+
+  .tasks-view__item-status {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .tasks-view__item-title {

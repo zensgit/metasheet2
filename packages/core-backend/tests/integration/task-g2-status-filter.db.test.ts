@@ -186,12 +186,33 @@ describe('G2-core status filter on GET /api/tasks', () => {
     const done = await app().get('/api/tasks').query({ view: 'assigned', status: 'done' }).set(auth(me))
     expect(idsOf(open.body)).toContain(self?.id)
     expect(idsOf(done.body)).not.toContain(self?.id)
+    expect(open.body.items).toContainEqual(expect.objectContaining({ id: self?.id, status: 'open', viewerCompleted: true }))
+    const peer = await app().get('/api/tasks').query({ view: 'assigned', status: 'open' }).set(auth(other))
+    expect(peer.body.items).toContainEqual(expect.objectContaining({ id: self?.id, status: 'open', viewerCompleted: false }))
     const pending = await app().get('/api/tasks/pending').set(auth(me))
     expect(idsOf(pending.body)).not.toContain(self?.id)
     // /pending is not changed by G2-core: only the open assignee row I have not completed.
     const assigneeOpen = rows.find((row) => row.label === 'assignee-open')
     expect(idsOf(pending.body)).toEqual([assigneeOpen?.id])
     expect(await countPendingList({ orgId, actorId: me.userId })).toBe(1)
+  })
+
+  it.each([
+    ['default', {}],
+    ['sorted', { sort: 'created_desc', due: 'any' }],
+  ] as const)('viewerCompleted|%s: mixed assignments, follower and creator rows reflect only my completion', async (_label, query) => {
+    const res = await app().get('/api/tasks').query({ view: 'any_role', ...query }).set(auth(me))
+    const want = expected('any_role', 'all')
+    expect(res.status).toBe(200)
+    expect(idsOf(res.body)).toEqual(want)
+    expect(res.body.total).toBe(want.length)
+    for (const { id, label, status, createdBy } of rows.filter((row) => want.includes(row.id))) {
+      expect(res.body.items, label).toContainEqual({
+        id, title: `g2 ${label}`, status, created_by: createdBy, completion_mode: 'all',
+        due_at: null, due_date: null, due_time: null, time_zone: null, subtask_progress: { done: 0, total: 0 },
+        viewerCompleted: label === 'self-completed' || label === 'assignee-done',
+      })
+    }
   })
 
   it('g2core|invalid: an unknown, empty, repeated or wrongly cased status is answered like an unknown view', async () => {

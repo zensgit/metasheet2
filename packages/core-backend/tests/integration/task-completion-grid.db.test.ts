@@ -2,7 +2,7 @@ import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { completeTask, createTask, reopenTask } from '../../src/services/task-records'
+import { completeTask, createTask, listTasksPage, reopenTask } from '../../src/services/task-records'
 import { orgMemberSeeds } from '../helpers/task-m4-fixtures'
 
 if (process.env.EXPECT_DB !== '1') {
@@ -14,6 +14,10 @@ const ORG_PREFIX = 'org_g3_'
 // RULED(2026-10-07): [N2] an assignee other than the creator must be an active member of the
 // org (design §4.6), so a cell that names one seeds it here; afterAll drops exactly those rows.
 const orgMembers = orgMemberSeeds()
+
+async function assigned(orgId: string, actorId: string) {
+  return (await listTasksPage({ orgId, actorId, view: 'assigned' })).items
+}
 
 async function statusOf(id: string): Promise<string> {
   const result = await poolManager.get().query<{ status: string }>(
@@ -146,6 +150,10 @@ describe('gate 3 surviving completion cells', () => {
     expect(await statusOf(created.id)).toBe('open')
     await completeTask({ orgId, actorId: b, taskId: created.id })
     expect(await statusOf(created.id)).toBe('done')
+    expect(await assigned(orgId, a)).toMatchObject([{ id: created.id, status: 'done', viewerCompleted: true }])
+    await reopenTask({ orgId, actorId: a, taskId: created.id, scope: 'self' })
+    expect(await assigned(orgId, a)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: false }])
+    expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: true }])
   })
 
   it('any x n: one of two assignees finishes the task', async () => {
@@ -160,11 +168,14 @@ describe('gate 3 surviving completion cells', () => {
     })
     expect(await assigneeCount(created.id)).toBe('2')
     await assertAnyOpenInvariant(created.id)
+    expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: false }])
     await completeTask({ orgId, actorId: a, taskId: created.id })
     expect(await statusOf(created.id)).toBe('done')
     await assertAnyInvariant(created.id)
+    expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'done', viewerCompleted: true }])
     await reopenTask({ orgId, actorId: a, taskId: created.id, scope: 'self' })
     expect(await statusOf(created.id)).toBe('open')
     await assertAnyOpenInvariant(created.id)
+    expect(await assigned(orgId, b)).toMatchObject([{ id: created.id, status: 'open', viewerCompleted: false }])
   })
 })

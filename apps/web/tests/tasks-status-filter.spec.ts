@@ -148,6 +148,7 @@ function taskItem(over: Partial<{
   id: string
   title: string
   status: 'open' | 'done'
+  viewerCompleted: unknown
   completion_mode: 'all' | 'any'
   created_by: string
   due_at: string | null
@@ -619,6 +620,60 @@ describe('G2-core status switch — with the all-mode row link and the create du
       'Any Done': 'reopen',
     },
   } as const
+
+  it.each(['assigned', 'created'])('viewerCompleted | %s shows waiting only on open rows and keeps their titles accessible', async (view) => {
+    rows = [
+      ...rows.map((row) => ({ ...row, viewerCompleted: true })),
+      taskItem({ id: 'old', title: 'Old' }),
+      taskItem({ id: 'invalid', title: 'Invalid', completion_mode: 'any', viewerCompleted: 'true' }),
+      taskItem({ id: 'todo', title: 'Todo', viewerCompleted: false }),
+    ]
+    const el = await mountReady()
+    if (view === 'created') shown(el, 'tasks-view-switch-created')!.click()
+    await flush(12)
+    expect(onBoard(el)).toBe(view === 'assigned')
+    expect(pressed(el)).toEqual(['open'])
+    const openActions = {
+      'All Open': 'none', 'Any Open': 'none', Old: 'detail:在任务详情中完成', Invalid: 'complete', Todo: 'detail:在任务详情中完成',
+    }
+    expect(rowActions(el)).toEqual(openActions)
+    for (const id of ['a1', 'y1', 'old', 'invalid', 'todo']) {
+      const row = el.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!
+      const status = row.querySelector('.tasks-view__item-status')!
+      const title = shown(row, 'tasks-list-item-link')!
+      const waiting = id === 'a1' || id === 'y1'
+      expect(status.textContent).toBe(waiting ? '我的部分已完成，等待其他人' : '进行中')
+      if (waiting) {
+        expect(document.getElementById(title.getAttribute('aria-describedby')!)).toBe(status)
+        expect(row.textContent).not.toContain('在任务详情中完成')
+      }
+    }
+    statusButton(el, 'all').click()
+    await flush(12)
+    expect(h.listTasks).toHaveBeenLastCalledWith(view, undefined, 'all')
+    expect(rowActions(el)).toEqual({ ...openActions, ...EXPECTED.done })
+    for (const id of ['a2', 'y2']) {
+      expect(el.querySelector(`[data-task-id="${id}"] .tasks-view__item-status`)?.textContent).toBe('已完成')
+    }
+  })
+
+  it.each([true, false])('viewerCompleted | reload decides whether to wait (%s) after inline completion', async (viewerCompleted) => {
+    rows = [taskItem({ completion_mode: 'any' })]
+    h.completeTask.mockResolvedValue({ kind: 'ok', done: false })
+    const el = await mountReady()
+    const reload = deferred<{ kind: 'ok'; items: Row[] }>()
+    h.listTasks.mockReturnValueOnce(reload.promise)
+    shown(el, 'tasks-complete-button')!.click()
+    await flush()
+    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.listTasks).toHaveBeenCalledTimes(2)
+    expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+    expect(el.textContent).not.toContain('我的部分已完成，等待其他人')
+    reload.resolve({ kind: 'ok', items: [taskItem({ viewerCompleted })] })
+    await flush(12)
+    expect(el.querySelector('.tasks-view__item-status')?.textContent).toBe(viewerCompleted ? '我的部分已完成，等待其他人' : '进行中')
+    expect(rowActions(el)).toEqual({ 'Task One': viewerCompleted ? 'none' : 'detail:在任务详情中完成' })
+  })
 
   it('g2core|fe|6390|on the assigned view board, every status shows all-mode rows as a detail link and any-mode rows with their inline action', async () => {
     // The board mounts with the rows and then reads the groups and the placements: two more flushes.

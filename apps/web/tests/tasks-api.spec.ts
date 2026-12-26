@@ -119,6 +119,18 @@ describe('listTasks', () => {
     })
   })
 
+  it('viewerCompleted | keeps a mixed page and treats non-booleans as false', async () => {
+    const old = { id: 'old', title: 'Task', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+    const rows = [true, false, 'true', 1, null, {}, []].map((viewerCompleted, index) => ({
+      ...old, id: String(index), viewerCompleted,
+    }))
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [old, ...rows], total: 12, nextCursor: 'next' }))
+    await expect(listTasks('assigned')).resolves.toEqual({
+      kind: 'ok', total: 12, nextCursor: 'next',
+      items: [old, ...rows.map((row, index) => ({ ...row, viewerCompleted: index === 0 }))],
+    })
+  })
+
   it('resolves ok with an empty items array on a genuinely empty 200 (empty is not an error)', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [] }))
     await expect(listTasks('following')).resolves.toEqual({ kind: 'ok', items: [] })

@@ -10766,11 +10766,11 @@ components:
       properties:
         count: { type: integer }
         sources: { $ref: '#/components/schemas/TodoSources' }
-    TaskRow:
+    TaskNamedListRow:
       type: object
       additionalProperties: false
       required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress]
-      properties:
+      properties: &taskRowFields
         id: { type: string }
         title: { type: string }
         status: { type: string, enum: [open, done] }
@@ -10787,6 +10787,26 @@ components:
           properties:
             done: { type: integer, minimum: 0 }
             total: { type: integer, minimum: 0 }
+    TaskRow:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, completion_mode, created_by, due_at, due_date, due_time, time_zone, subtask_progress, viewerCompleted]
+      properties:
+        <<: *taskRowFields
+        viewerCompleted:
+          type: boolean
+          readOnly: true
+          description: True only when the viewer is an assignee who has completed their part, regardless of the task's status.
+    TaskNamedListPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskNamedListRow' }
+        total: { type: integer, minimum: 0 }
+        nextCursor: { type: string, nullable: true }
     TaskPage:
       type: object
       additionalProperties: false

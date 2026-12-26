@@ -1421,6 +1421,21 @@ describe('TasksTodoBadge', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('locale flip after mount — TasksView', () => {
+  it('viewerCompleted | the title describes the waiting status in both languages and the status can wrap', async () => {
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [{ ...listItem(), viewerCompleted: true }] })
+    const el = await mountViewAt('/tasks')
+    const link = must(el, 'tasks-list-item-link')
+    expect(link.getAttribute('href')).toBe('/tasks/t1')
+    const status = document.getElementById(link.getAttribute('aria-describedby')!)
+    expect(status?.textContent).toBe('我的部分已完成，等待其他人')
+    setLocale('en')
+    await flush()
+    expect(status?.textContent).toBe('My part is complete. Waiting for others.')
+    expect(status?.classList.contains('tasks-view__item-status')).toBe(true)
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/\.tasks-view__item-status\s*\{[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
   it('detail: chrome, the due display, and a stored inline error code all re-render', async () => {
     h_.setParent.mockResolvedValue({ kind: 'validation', code: 'INVALID_PARENT' })
     const el = await mountViewAt('/tasks/t1')
