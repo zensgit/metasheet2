@@ -126,7 +126,7 @@ const platformAdminWithoutOrgSql = (registry: boolean): string => `SELECT count(
       OR EXISTS (SELECT 1 FROM user_permissions up WHERE up.user_id = u.id AND up.permission_code = '*:*')
       OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
                   WHERE ur.user_id = u.id AND rp.permission_code = '*:*'))
-    AND NOT EXISTS (SELECT 1 FROM user_orgs uo${registry ? ` JOIN orgs o ON o.org_id = uo.org_id AND o.status = 'active'` : ''}
+    AND NOT EXISTS (SELECT 1 FROM user_orgs uo${registry ? ` JOIN orgs o ON o.org_id = uo.org_id` : ''}
                      WHERE uo.user_id = u.id AND uo.is_active = true)`
 
 /** A connection moved to strict DingTalk login is refused by this build's sign-in routes. A plain read: the report's
