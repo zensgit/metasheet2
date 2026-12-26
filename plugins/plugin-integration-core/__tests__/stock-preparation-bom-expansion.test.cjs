@@ -1749,6 +1749,66 @@ async function testSameDrawingDifferentStandardPartsSurvive() {
   assert.equal('duplicateSiblingsCollapsed' in result.summary, false)
 }
 
+async function testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared() {
+  const data = baseData()
+  const part = data.DN_PDM_PartLibraryInfo[1]
+  part.IdentityName = 'Bolt M8'
+  const details = data.DN_PDM_BomDetailsInfo
+  details.push({ ...details[0] })
+  const expand = (readPlan) => expandPlmProjectBom({
+    sourceAdapter: createAdapter(data).adapter, projectNo: 'P-001', readPlan,
+  })
+  const legacy = await expand()
+  assert.equal(legacy.summary.duplicateSiblingsCollapsed, 1)
+  const bytes = JSON.stringify(legacy)
+
+  const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  plan.part.specField = 'Specification'
+  part.Specification = 'M8'
+  assert.ok(JSON.stringify(await expand(plan)) === bytes, 'a true repeat keeps the same rows and summary')
+
+  const other = { ...part, OBJ_ID: 'PART-D', Specification: ' ' }
+  data.DN_PDM_PartLibraryInfo.push(other)
+  details[1].part_id = other.OBJ_ID
+  assert.ok(JSON.stringify(await expand(plan)) === bytes, 'a blank column falls back to the same name-derived spec')
+  other.Specification = 'M10'
+  const distinct = await expand(plan)
+  assert.equal(distinct.rows.length, 3, 'a declared spec overrides the name suffix for deduplication too')
+  assert.ok(distinct.rows[1].spec === 'M8' && distinct.rows[2].spec === 'M10')
+  assert.equal('duplicateSiblingsCollapsed' in distinct.summary, false)
+
+  // Without a spec column the old key trims the whole name, even if splitting first would differ.
+  other.IdentityName = ' Bolt M8'
+  assert.ok(JSON.stringify(await expand()) === bytes, 'undeclared columns leave the old result byte-identical')
+}
+
+// A changing source can answer two lookups of the same part differently. Keep both observations
+// under the original idempotency key so the planner holds the conflict for review.
+async function testChangedSpecOnTheSamePartIsHeld() {
+  const plan = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  plan.part.specField = 'Specification'
+  const data = baseData()
+  data.DN_PDM_BomDetailsInfo.push({ ...data.DN_PDM_BomDetailsInfo[0] })
+  const { adapter } = createAdapter(data)
+  const specs = ['M8', 'M10']
+  const sourceAdapter = {
+    async read(input) {
+      const result = await adapter.read(input)
+      if (input.object === plan.part.object && input.filters.OBJ_ID === 'PART-B') {
+        result.records[0].Specification = specs.shift()
+      }
+      return result
+    },
+  }
+  const expansion = await expandPlmProjectBom({ sourceAdapter, projectNo: 'P-001', readPlan: plan })
+  assert.equal(expansion.rows.length, 3)
+  assert.ok(expansion.rows[1].idempotencyKey === expansion.rows[2].idempotencyKey)
+  const conflicts = planStockPreparationConflicts({ expandedRows: expansion.rows, existingRows: [] })
+  assert.equal(conflicts.counts.add, 1, 'only the root can be added')
+  assert.equal(conflicts.counts.manual_confirm, 1)
+  assert.ok(conflicts.decisions.some((decision) => decision.conflictSummary?.type === 'duplicate_expanded_key'))
+}
+
 // ③ 同父同键但用量不同的两条明细:不合并,仍然两行 —— 这是对老系统的有意偏离,理由写在
 //    siblingDedupeKey 的注释里:合并会把 duplicate_expanded_key 的 fail-closed 挂起消掉。
 async function testSiblingsThatDisagreeOnQuantityAreNotCollapsed() {
@@ -2187,6 +2247,8 @@ async function main() {
   await testScaleLimitsRemainDiagnosableAndValuesFree()
   await testTwoActiveBomHeadsCollapseOneChild()
   await testSameDrawingDifferentStandardPartsSurvive()
+  await testChangedSpecOnTheSamePartIsHeld()
+  await testSiblingDedupeUsesTheEmittedSpecOnlyWhenDeclared()
   await testSiblingsThatDisagreeOnQuantityAreNotCollapsed()
   await testRootSelectionKeepsHighestMainDrawingAndSheetMetal()
   await testRootSelectionDropsDashDescendantsWhenNoMainDrawing()

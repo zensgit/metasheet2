@@ -491,8 +491,8 @@ const PLM_STOCK_PREPARATION_BOM_READ_PLAN = Object.freeze({
     // `partExAttr` slot (preset semanticExpectations `part-spec`). Pinning either here would encode
     // ONE customer's dictionary row — the same refusal the preset applies to bomDetail quantity.
     //
-    // So the plan DECLARES the two roles and defaults them to ABSENT. Undeclared => the expansion
-    // row simply carries no `spec` / `createTime` key (graceful absence), never a guessed column.
+    // Neither source column is guessed. Without specField the row can still derive its spec from
+    // the declared name, and sibling deduplication keeps using the original unsplit name.
   },
   bomHead: {
     object: 'DN_PDM_BomHeadInfo',
@@ -1266,7 +1266,8 @@ function isActiveBomHead(row, activeField) {
 //      413-450)。
 //   2. 同父去重 `iterHandle` 669-700 —— 同一父件之下,key =
 //      父组件图号 + 当前组件图号 + 名称及规格 + 材质,首条胜出。老系统的注释写明了为什么要带
-//      名称和材质:标准件图号一样,只按图号去重会把不同的标准件合并掉。
+//      名称和材质:标准件图号一样,只按图号去重会把不同的标准件合并掉。本实现还比较本层
+//      用量,部署声明了独立规格列时也比较展开行的实际规格(见 siblingDedupeKey)。
 //   3. 名称/规格切分 `fillBasicStockInfo` 762-770 —— identityName 按**第一个空格**切两段,
 //      前段是名称、后段是规格;切不开则名称=全串、规格空。
 //
@@ -1615,9 +1616,17 @@ function splitNameAndSpec(value) {
   return { componentName: value.slice(0, index), spec: value.slice(index + 1) }
 }
 
+// 声明的独立规格列优先。空值按老系统从名称及规格派生,不猜测其它源列。
+function resolvePartSpec(nameAndSpec, declaredSpec) {
+  if (!isBlank(declaredSpec)) return declaredSpec
+  const derivedSpec = splitNameAndSpec(nameAndSpec).spec
+  return isBlank(derivedSpec) ? undefined : derivedSpec
+}
+
 /**
  * 老系统 `iterHandle` 686-693 的同父去重键:父组件图号 + 当前组件图号 + 名称及规格 + 材质,
- * **外加一项老系统没有的:本层用量**。
+ * 另比本层用量。名称及规格保留未切分原串。若规格另列,还要比较实际规格,否则同图号的
+ * 不同标准件会连同子树被合并。未声明独立列时沿用原键,来源零件 ID 仍不参与同父去重。
  *
  * 用 JSON 数组而不是老系统的字符串拼接:拼接会让 ('AB','C') 和 ('A','BC') 撞成同一个键。
  * 这个键 **只在展开层用**,不进幂等键 —— 幂等键 {projectNo, componentSourceId, parentSourceId,
@@ -1627,17 +1636,19 @@ function splitNameAndSpec(value) {
  * 老系统那四样一致就合并,首条胜出 —— 同一父件下两条明细指着同一个零件、用量却一个 1 一个 2 时,
  * 它静悄悄取了第一条的用量。这条管线上,那种形状今天会走到 `duplicate_expanded_key` 的
  * manual_confirm(冲突规划器的 fail-closed 挂起,人来裁),而「按老系统合并」会把这个挂起
- * **消掉** —— 那是把一道已有的守卫放松。所以:四样一致 **且用量也一致** 才合并(真正的重复,
- * 例如两条 active bomHead 指着同一条明细);用量不一致的仍然两行入库,仍然被挂起给人看。
+ * **消掉** —— 那是把一道已有的守卫放松。所以:上述内容一致 **且用量也一致** 才合并(真正的重复,
+ * 例如两条 active bomHead 指着同一条明细);用量不一致的同键行仍交给规划器挂起。
  */
-function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, material, rawQuantity }) {
-  return JSON.stringify([
+function siblingDedupeKey({ parentComponentCode, componentCode, nameAndSpec, material, rawQuantity, spec }) {
+  const key = [
     toKey(parentComponentCode),
     toKey(componentCode),
     toKey(nameAndSpec),
     toKey(material),
     rawQuantity === undefined ? null : String(rawQuantity),
-  ])
+  ]
+  if (spec !== undefined) key.push(String(spec))
+  return JSON.stringify(key)
 }
 
 // These columns are an explicit source contract. Order, material and quantity cannot identify a mounting position.
@@ -1999,28 +2010,14 @@ function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQ
     totalQuantity,
     active,
   }
-  // DECLARED-OR-ABSENT (see PLM_STOCK_PREPARATION_BOM_READ_PLAN.part): 规格 and the material
-  // creation time are emitted ONLY when the deployment's read plan declared the slot AND the
-  // source row actually carried a value. Same conditional-key discipline as `sortLine`, so a plan
-  // that declares neither produces a byte-identical row to the pre-change one — no empty key.
-  const spec = readField(partRow, 'Spec')
   // F1c — 名称及规格, the customer's own column (老系统 StockInfo.nameAndStandard). Carried
   // VERBATIM and only when the source row had one, so a part library with no name still produces
   // no key. The planner maps it onto the customer pack's `ext_nameAndSpec` where that pack
   // declares the column; on a pack-less deployment it simply travels no further.
   const nameAndSpec = readField(partRow, 'IdentityName')
   if (!isBlank(nameAndSpec)) row.nameAndSpec = nameAndSpec
-  if (!isBlank(spec)) {
-    // A DECLARED 规格 column always wins: it is the deployment's own column, measured, while the
-    // split below is derived from the name cell.
-    row.spec = spec
-  } else {
-    // 老系统口径: 规格 is the tail of 名称及规格 after the first space. This is NOT a guessed
-    // COLUMN (the "declared or absent" rule for `readPlan.part.specField` is untouched) — it is a
-    // derivation from the DECLARED name column, and a name with no space still yields no key.
-    const derivedSpec = splitNameAndSpec(nameAndSpec).spec
-    if (!isBlank(derivedSpec)) row.spec = derivedSpec
-  }
+  const spec = resolvePartSpec(nameAndSpec, readField(partRow, 'Spec'))
+  if (spec !== undefined) row.spec = spec
   const createTime = readField(partRow, 'Createtime')
   if (!isBlank(createTime)) row.createTime = createTime
   const designUnit = readField(partRow, 'DesignUnit')
@@ -2299,6 +2296,18 @@ async function walkPlmProjectBom(input, run) {
     }
     return filters
   }
+  // 预读与正式遍历按同一组源列去重,本层用量均已过 parseQuantity('1' 与 1 相同)。
+  function siblingKeyForPart(parentComponentCode, partRow, rawQuantity) {
+    const nameAndSpec = readField(partRow, plan.part.nameField)
+    return siblingDedupeKey({
+      parentComponentCode,
+      componentCode: readField(partRow, plan.part.codeField),
+      nameAndSpec,
+      material: readField(partRow, plan.part.materialField),
+      rawQuantity,
+      spec: plan.part.specField ? resolvePartSpec(nameAndSpec, readField(partRow, plan.part.specField)) : undefined,
+    })
+  }
   // A node the walk is going to descend into, described by exactly what `expandChildren` reads off
   // its row: the component id and version (its bomHead filter), its 图号 (the parent half of its
   // children's dedupe key), its depth (the max_depth refusal) and its path (the cycle refusal).
@@ -2383,13 +2392,7 @@ async function walkPlmProjectBom(input, run) {
         const partRow = candidates[0]
         const relation = plan.bomDetail.relationshipIdField ? relationshipIdentity(detail, plan.bomDetail) : null
         if (plan.bomDetail.relationshipIdField && !relation) return null
-        const dedupeKey = relation ? relation.config : siblingDedupeKey({
-          parentComponentCode: info.componentCode,
-          componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
-          nameAndSpec: plan.part.nameField ? readField(partRow, plan.part.nameField) : undefined,
-          material: plan.part.materialField ? readField(partRow, plan.part.materialField) : undefined,
-          rawQuantity: qty.value,
-        })
+        const dedupeKey = relation ? relation.config : siblingKeyForPart(info.componentCode, partRow, qty.value)
         if (keys.has(dedupeKey)) return null
         keys.add(dedupeKey)
         const componentSourceId = toKey(readField(partRow, plan.part.idField))
@@ -2655,8 +2658,7 @@ async function walkPlmProjectBom(input, run) {
     // 自承): the second head's identical child now collapses into the first head's row instead of
     // producing a second row the conflict planner cannot even see as related.
     //
-    // 去重掉的子件连同它的子树一起不展开 —— 老系统也是这样(重复节点整个不进 `iterHandle`),
-    // 而且它的子树会在胜出的那条兄弟下面原样展开一遍。
+    // 老系统的重复节点整个不进 `iterHandle`。只展开首条的子树,因此要在去重前区分规格。
     const siblingKeys = new Set()
     const siblingRelationshipIds = new Set()
     const headFilters = bomHeadFiltersFor(parentSourceId, parentRow.sourceVersion)
@@ -2748,24 +2750,14 @@ async function walkPlmProjectBom(input, run) {
           path: makePath(childTokens),
         }, siblingAheads && siblingAheads.part(detailIndex))
         if (!partRow) continue
-        // 键取的是老系统那四样,读的是 PART 行(图号/名称及规格/材质)+ 父件图号 —— 和老系统
-        // `info.getParentComponentCode()+info.getComponentCode()+info.getNameAndStandard()+
-        // info.getMaterialId()` 同一组值。名称及规格用的是 **未切分** 的原串,所以两个同图号、
-        // 不同名称的标准件不会被合并(老系统那行注释说的就是这件事)。
-        const dedupeKey = siblingDedupeKey({
-          parentComponentCode: parentRow.componentCode,
-          componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
-          nameAndSpec: plan.part.nameField ? readField(partRow, plan.part.nameField) : undefined,
-          material: plan.part.materialField ? readField(partRow, plan.part.materialField) : undefined,
-          // 本层用量,已经过 parseQuantity(hold-not-zero),所以这里比的是解析后的数,而不是
-          // 驱动给的 '1' / 1 两种形状。
-          rawQuantity: qty.value,
-        })
-        if (!relation && siblingKeys.has(dedupeKey)) {
-          duplicateSiblingsCollapsed += 1
-          continue
+        if (!relation) {
+          const dedupeKey = siblingKeyForPart(parentRow.componentCode, partRow, qty.value)
+          if (siblingKeys.has(dedupeKey)) {
+            duplicateSiblingsCollapsed += 1
+            continue
+          }
+          siblingKeys.add(dedupeKey)
         }
-        if (!relation) siblingKeys.add(dedupeKey)
         const configs = relation ? [...parentRelationshipConfigs, relation.config] : undefined
         const rowResult = rowFromPart(plan, {
           projectNo,

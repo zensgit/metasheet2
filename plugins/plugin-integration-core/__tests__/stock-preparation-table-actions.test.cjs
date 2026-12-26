@@ -1849,6 +1849,7 @@ async function main() {
   testExtensionFieldIdsEnforceNamespaceShapeAndPackMembershipIsOneLayerOut()
   await testRootSelectionIsReachableFromTheActionConfig()
   await testCollapsedSiblingCountReachesDryRunEvidence()
+  await testSeparateSiblingSpecsSurvivePullAndRepair()
   await testRetiredParentPackColumnsDoNotReachTheInteractiveChain()
   // X4 — canonical order for the hashed arrays (222/r34 revision churn -> apply 409).
   await testDryRunRevisionIsBlindToExpandedRowOrder()
@@ -2473,6 +2474,66 @@ async function testCollapsedSiblingCountReachesDryRunEvidence() {
     plannedAt: '2026-09-11T09:00:00.000Z',
   })
   assert.equal('duplicateSiblingsCollapsed' in clean.evidence.expansion, false)
+}
+
+async function testSeparateSiblingSpecsSurvivePullAndRepair() {
+  const action = baseAction()
+  const plan = PLM_STOCK_PREPARATION_BOM_READ_PLAN
+  action.source.readPlan = { ...plan, part: { ...plan.part, specField: 'Specification' } }
+  const data = childBomPlmData()
+  const bolt = data.DN_PDM_PartLibraryInfo[1]
+  bolt.Specification = 'M8'
+  data.DN_PDM_PartLibraryInfo.push(
+    { ...bolt, OBJ_ID: 'PART-D', Specification: 'M10' },
+    { OBJ_ID: 'PART-C', IdentityNo: 'C-001', IdentityName: 'Nut', SysVer: 'V1' },
+  )
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-B', bom_id: 'BOM-B', SysVer: 'V1', bom_able: true })
+  const details = data.DN_PDM_BomDetailsInfo
+  details.unshift({ ...details[0], part_id: 'PART-D' })
+  details.push({ bom_pid: 'BOM-B', part_id: 'PART-C', Bom_ExAttr1: '4' })
+
+  async function pull(existing) {
+    const records = createRecordsApi({ existing })
+    const input = {
+      action, parameters: { projectNo: 'P-001' }, sourceAdapter: createSourceAdapter(data).adapter,
+      recordsApi: records.recordsApi, tokenStore: createMemoryStorage(),
+    }
+    const preview = await dryRunStockPreparationAction(input)
+    assert.equal(preview.status, 'ready')
+    assert.equal(preview.counts.add, 4 - existing.length)
+    assert.equal(preview.counts.skip, existing.length)
+    assert.equal(preview.counts.manual_confirm, 0)
+    const result = await applyStockPreparationAction({
+      ...input, dryRunToken: preview.dryRunToken, sandboxPolicy: SANDBOX_POLICY, permission: 'write',
+    })
+    assert.equal(result.status, 'succeeded')
+    assert.equal(result.apply.counts.created, preview.counts.add)
+    assert.equal(result.apply.counts.held, 0)
+    const rows = records.rows.map((record) => record.data)
+    assert.equal(rows.length, 4)
+    assert.equal(new Set(rows.map((row) => row.idempotencyKey)).size, 4)
+    for (const [id, spec] of [[bolt.OBJ_ID, 'M8'], ['PART-D', 'M10']]) {
+      const row = rows.find((entry) => entry.componentSourceId === id)
+      assert.ok(row && row.componentSpec === spec && row.rawQuantity === 3 && row.totalQuantity === 6)
+    }
+    assert.ok(rows.some((row) => row.parentSourceId === bolt.OBJ_ID && row.rawQuantity === 4 && row.totalQuantity === 24))
+    return records
+  }
+
+  for (const previousSize of [2, 3]) {
+    const fresh = await pull([])
+    // The old walk kept only the first sibling and its descendants.
+    const previous = fresh.rows.filter(({ data: row }) => previousSize === 2
+      ? !row.parentSourceId || row.componentSpec === 'M10'
+      : row.componentSpec !== 'M10')
+    assert.equal(previous.length, previousSize)
+    const repaired = await pull(previous)
+    const again = await x4DryRun({ action, plmData: data, recordsApi: repaired.recordsApi })
+    assert.equal(again.counts.skip, 4)
+    assert.equal(again.counts.add, 0)
+    assert.equal(again.counts.manual_confirm, 0)
+    details.reverse()
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
