@@ -9,6 +9,7 @@
 -- 最后一个数是 1900 到 2100 年间偏移不为 0 的天数。只有它是 0，#7395 才不改变任何现有数据，第 1、2 项才可以跳过。
 -- 只看今天的偏移不够：伦敦冬天是 0，夏天的日期照样会变。
 
+\encoding UTF8
 \set ON_ERROR_STOP on
 BEGIN TRANSACTION READ ONLY;
 

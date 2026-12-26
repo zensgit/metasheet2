@@ -94,9 +94,10 @@ jobs:
           echo "SQL Server never became ready within timeout"
           exit 1
 
-      - name: SQL Server real-wire smoke (connect / param / introspection / tableInfo / TOP + OFFSET-FETCH)
+      - name: SQL Server real-wire smoke (connect / param / introspection / tableInfo / TOP + OFFSET-FETCH / cells as shown)
         env:
           MSSQL_DATABASE: smoke_db
           MSSQL_SCHEMA: dbo
           MSSQL_TABLE: smoke_probe
+          MSSQL_SHOWN_TABLE: dbo.smoke_shown
         run: pnpm --filter @metasheet/core-backend smoke:sqlserver

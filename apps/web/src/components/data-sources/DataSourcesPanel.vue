@@ -541,7 +541,8 @@ const canDraftTest = computed(() => {
   if (formMode.value === 'edit') return false
   // Re-seal: the client holds no connection for a load-failed source, so a draft test could only
   // false-fail. The server rebuilds the connection from its own row.
-  if (formMode.value === 'credentials') return !resealing.value && credentialFieldsFilled.value
+  // An address shown as https://***@… has lost its login, so testing it could only false-fail too.
+  if (formMode.value === 'credentials') return !resealing.value && credentialFieldsFilled.value && !form.baseURL.includes('***')
   return true
 })
 

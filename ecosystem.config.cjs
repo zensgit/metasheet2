@@ -26,6 +26,8 @@ function loadOnPremEnvFile(filePath) {
   try {
     if (!fs.existsSync(filePath)) return
     const content = fs.readFileSync(filePath, 'utf8')
+    let settings = 0
+    let inEffect = 0
     for (const rawLine of content.split(/\r?\n/)) {
       const line = rawLine.trim()
       if (!line || line.startsWith('#')) continue
@@ -42,6 +44,16 @@ function loadOnPremEnvFile(filePath) {
       if (!(key in process.env)) {
         process.env[key] = value
       }
+      settings += 1
+      if (process.env[key] === value) inEffect += 1
+    }
+    // Record which file the settings come from, as attendance-onprem-start-pm2.ps1 does. After a
+    // reboot of a Windows server a scheduled task starts this config without that script, and both
+    // the check of an installation and the rollback of the YiDa switches ask for this record. Only
+    // a file whose settings are all in effect counts: a shell may have loaded another one before.
+    if (process.platform === 'win32' && settings && inEffect === settings &&
+        !process.env.METASHEET_ONPREM_ENV_FILE) {
+      process.env.METASHEET_ONPREM_ENV_FILE = filePath
     }
   } catch {
     // Best effort: if reading/parsing fails, fall back to the shell-sourced

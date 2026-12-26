@@ -602,8 +602,8 @@ const views: StockPreparationViewTab[] = [
     pullOnly: true,
     zh: '物料变更规则',
     en: 'Material change rules',
-    zhDesc: '按项目调整物料变更的处理方式。保存的规则用于本表后续的变更确认。',
-    enDesc: 'Set how future material changes are reviewed for this project table.',
+    zhDesc: '按项目调整物料变更的处理方式。启用了分批拉取的项目，以后确认物料变更时按保存的规则核对；系统核实不了规则的批次，仍需人工核对。',
+    enDesc: 'Set how material changes are reviewed, project by project. Projects that use batched pulls are checked by the saved rules from then on; batches whose rules cannot be verified are still reviewed by hand.',
     endpoint: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     confirmWrites: true,
   },
@@ -1084,12 +1084,14 @@ const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string'
  * Links of the retired 项目查询 page (`?tab=project-query&q=&status=&source=&sel=`) open the list with
  * the same filters; see `stockPrepListQueryFromRoute`.
  */
-const listQuery = computed(() => stockPrepListQueryFromRoute(route.query ?? {}))
+const listQuery = ref(stockPrepListQueryFromRoute(route.query ?? {}))
+let returnList: StockPrepListQuery | null = null
 /** The project whose summary is open on the list, known here before the query string catches up. */
 const listSelection = ref(listQuery.value.selection)
 
 function onListQueryChange(next: StockPrepListQuery): void {
   if (!sessionCurrent() || effectiveKey.value !== 'home') return
+  listQuery.value = next
   listSelection.value = next.selection
   const query: LocationQueryRaw = { ...shellQueryBase(), tab: 'home' }
   for (const [key, value] of Object.entries(stockPrepListUrlState(next))) {
@@ -1141,13 +1143,7 @@ function dropStaleListState(): void {
  * stale link should land somewhere sensible, and `activeView` folds any key this principal cannot
  * see back to their landing anyway.
  *
- * IT IS NOT MIRRORED BACK. Switching tabs does not write `?tab=` into the URL, deliberately: the
- * shell's `router.replace` calls are part of its contract with the project-number specs (which read
- * `replace.mock.calls[0]`), and a landing-time replace would insert a call ahead of every one of
- * them. Deep links in, no URL churn out — see the PR body's 「没做/偏离」.
- *
- * Two pages are the exception, both written by the shell: the rules tab with its project number, and
- * the list with its filters (`onListQueryChange` above). The retired 项目查询 key opens the list.
+ * Only a rail click mirrors the chosen tab. Landing must never replace a deep link.
  */
 function tabFromQuery(): StockPreparationViewKey | null {
   const raw = route.query?.tab
@@ -1237,20 +1233,20 @@ function handleRailSelect(key: string): void {
     handleProjectNoSelect(no)
     return
   }
-  if (stockReviewKey.value) void router.replace({ query: { ...shellQueryBase(), tab: key } })
-  activeKey.value = key as StockPreparationViewKey
-  // 项目列表 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
-  // Without this the URL keeps `?projectNo=` while the panel shows the task list, and the next
-  // reload (which now honours the number — see `deepLinkedProjectBoard`) would reopen the project
-  // the reader just navigated away from. The board's own 「返回项目列表」 already goes through
-  // `handleProjectNoSelect('')`; this puts the rail on the same path rather than a second one.
-  if (key === 'home' && selectedProjectNo.value.length > 0) {
-    // `handleProjectNoSelect` already rebuilds the query through `shellQueryBase()`, so letting it
-    // make the ONE replace keeps this path at exactly one navigation, as it has always been.
-    handleProjectNoSelect('')
+  if (key === 'home' && effectiveKey.value === 'home' && !stockReviewKey.value) {
+    void router.replace({ query: { ...shellQueryBase(), tab: key } })
     return
   }
-  dropStaleListState()
+  activeKey.value = key as StockPreparationViewKey
+  const query = shellQueryBase()
+  if (key === 'home') {
+    returnList = null
+    listQuery.value = stockPrepListQueryFromRoute({})
+    for (const name of STOCK_PREP_LIST_URL_KEYS) delete query[name]
+    if (applyProjectNo('')) delete query.projectId
+    delete query.projectNo
+  }
+  void router.replace({ query: { ...query, tab: key } })
 }
 
 /** Select a project number on screen. Returns whether it changed; the URL is the caller's. */
@@ -1282,6 +1278,9 @@ function applyProjectNo(projectNo: string): boolean {
 
 function handleProjectNoSelect(projectNo: string): void {
   if (!sessionCurrent()) return
+  const fromList = effectiveKey.value === 'home' && !stockReviewKey.value
+  if (fromList && projectNo) returnList = listQuery.value
+  const back = !projectNo && effectiveKey.value === 'project-board' ? returnList : null
   const changed = applyProjectNo(projectNo)
   // Replace, not push: opening a project is not a history step.
   //
@@ -1295,7 +1294,17 @@ function handleProjectNoSelect(projectNo: string): void {
     query.projectNo = projectNo
     // A tab left over from the incoming link would override the newly opened project on reload.
     if (effectiveKey.value === 'project-board' && query.tab !== 'project-board') delete query.tab
-  } else delete query.projectNo
+  } else {
+    delete query.projectNo
+    if (back) {
+      listQuery.value = back
+      listSelection.value = back.selection
+      for (const [name, value] of Object.entries(stockPrepListUrlState(back))) {
+        if (value !== undefined) query[name] = value
+      }
+      returnList = null
+    }
+  }
   void router.replace({ query })
 }
 
@@ -1373,6 +1382,8 @@ let workspaceFillTargetGeneration = 0
 watch(expired, closed => {
   if (!closed) return
   closeHelp()
+  returnList = null
+  listQuery.value = stockPrepListQueryFromRoute({})
   workspaceFillTargetGeneration++
   workspaceFillTarget.value = null
   selectedProjectNo.value = ''

@@ -494,6 +494,7 @@ async function main() {
     assert.equal(view.statusCode, 200)
     assert.equal(view.body.data.persistedBinding, null)
     assert.equal(view.body.data.origin, 'deploy_default')
+    assert.equal(typeof view.body.data.projectSheetsEnabled, 'boolean')
     assert.equal(view.body.data.effectiveExternalSystemId, ENV_DEFAULT_SOURCE)
     assert.equal(view.body.data.effectiveSourceKind, 'data-source:sql-readonly')
     assert.equal(await sourceUsedByNextDryRun(mounted), ENV_DEFAULT_SOURCE)
