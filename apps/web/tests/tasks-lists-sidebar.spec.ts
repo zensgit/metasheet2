@@ -495,6 +495,23 @@ describe('task page width', () => {
     expect(must(el, toggles[0]).getAttribute('aria-expanded')).toBe('true')
     expect(document.activeElement).toBe(must(el, fields[0]))
   })
+
+  it('leaves the focus in an open people picker when a list creation fails late', async () => {
+    viewport(390)
+    const pending = deferred<Response>()
+    h_.createReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks')
+    await click(el, toggles[0])
+    await typeName(el, '白班')
+    await submitCreate(el)
+    await click(el, toggles[0])
+    await click(el, toggles[2])
+    await click(el, 'tasks-create-pick-assignees')
+    pending.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(must(el, toggles[0]).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(must(el, 'task-people-picker-search'))
+  })
 })
 
 describe('lists sidebar — placement on the /tasks list page', () => {

@@ -1680,6 +1680,11 @@ function useDisclosure(id: string, keepOpen?: () => boolean) {
   function reveal(field: string): void {
     if (!collapsed.value) return
     expanded.value = true
+    // A failure can arrive after the user has moved on: open the panel, but leave the focus alone.
+    const focused = document.activeElement
+    const content = viewRef.value?.querySelector(`#${id}`)
+    if (focused && focused !== document.body && focused.getAttribute('aria-controls') !== id
+      && !focused.closest('form')?.contains(content ?? null)) return
     void focusAfterSwap(() => viewRef.value, field)
   }
   return reactive({ expanded, collapsed, panel, button, reveal })
