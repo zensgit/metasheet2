@@ -305,7 +305,8 @@
     </nav>
     <!-- CI trigger: lockfile update -->
     <main class="app-main">
-      <router-view />
+      <!-- Epoch counts identity changes only. The token and session signature are not part of the key. -->
+      <router-view :key="route.name === 'approval-create' ? approvalCreateIdentityEpoch + ':' + route.path : undefined" />
     </main>
   </div>
 </template>
@@ -314,6 +315,7 @@
 import { computed, onMounted, onScopeDispose, provide, ref, watch } from 'vue'
 import DirectoryQuickSearch from './components/directory/DirectoryQuickSearch.vue'
 import { useRoute } from 'vue-router'
+import { readAuthSessionSignature } from './composables/authPrincipal'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { useAuth } from './composables/useAuth'
 import { useLocale } from './composables/useLocale'
@@ -423,7 +425,18 @@ const canUseStockPreparation = computed(() => {
 })
 // A different account needs fresh per-user sockets even on the same route.
 const workSession = ref(0)
-onScopeDispose(onTodoSessionChange(() => { workSession.value++ }))
+const approvalCreateIdentityEpoch = ref(0)
+let approvalSession = readAuthSessionSignature()
+onScopeDispose(onTodoSessionChange(() => {
+  workSession.value++
+  // setToken notifies before writing. Keep drafts on permission-only refreshes.
+  queueMicrotask(() => {
+    const next = readAuthSessionSignature()
+    if (next === approvalSession) return
+    approvalSession = next
+    approvalCreateIdentityEpoch.value++
+  })
+}))
 const canUseApprovals = computed(() => {
   void workSession.value
   void route.fullPath

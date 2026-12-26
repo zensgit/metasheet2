@@ -314,6 +314,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
       CREATE TABLE user_orgs(user_id text,org_id text,is_active boolean);
+      CREATE TABLE org_isolation_rules(rule text,mode text);
+      CREATE TABLE user_home_org(user_id text,org_id text);
       CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean)`)
     await admin.query(ddl)
     for (const actor of [owner, secondAdmin]) {
