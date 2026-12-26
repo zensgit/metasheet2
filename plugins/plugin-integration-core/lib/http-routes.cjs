@@ -933,6 +933,7 @@ const { loadPackInstalledFieldProperties } = require('./stock-preparation-pack-i
 // builder every planning lane is handed, the source-binding check, the large-lane verdict and the carry's
 // rows-based refusals.
 const {
+  REFRESH_LANE_ERROR_CODES,
   StockPreparationRefreshLaneError,
   assertNoRunbookOnlyHold,
   assertNoUnfinishedExecution,
@@ -978,7 +979,7 @@ const {
   runHandoffTerminalGate,
 } = require('./stock-preparation-export-gate.cjs')
 const { machineBandFieldIds, sheetMachineDigest } = require('./stock-preparation-continuation-pairing.cjs')
-const { StockPreparationRefreshGovernanceError } = require('./stock-preparation-refresh-governance.cjs')
+const { REFRESH_GOVERNANCE_ERROR_CODES, StockPreparationRefreshGovernanceError } = require('./stock-preparation-refresh-governance.cjs')
 // The OTHER half of the pack line: a pack says WHICH tenant `ext_` columns exist, this says WHERE
 // their values come from. Server-held and built once at registration, exactly like the catalog
 // above. Absent config -> null -> the refresh path is byte-identical to one that never heard of it.
@@ -991,6 +992,7 @@ const {
 const {
   readPlanSourceObjects,
   B2A_ERROR_CODES,
+  B2A_REGISTRY_INVALID,
   B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION,
   B2A_PURPOSE_STOCK_PREPARATION_MVP_PERSIST,
   B2A_PURPOSE_C6_EXTERNAL_WRITE_DRY_RUN,
@@ -1035,7 +1037,7 @@ const { planBomSnapshotSyncRun } = require('./stock-preparation-sync-run-plan.cj
 // #3751 MVP: COMMIT step for a previewed sync-run plan. Recomputes the deterministic plan and persists
 // its batch + line + run rows into the internal MVP tables via a target-scoped records API — the FIRST
 // business-row write. Internal-only (structural), idempotent, immutable, admin-gated, values-free.
-const { persistStockPreparationSyncRun } = require('./stock-preparation-sync-run-persist.cjs')
+const { persistStockPreparationSyncRun, StockPreparationSyncRunPersistError } = require('./stock-preparation-sync-run-persist.cjs')
 // T3b-1c: the pure intake→persist bridge (OD-3) + the pre-I/O structural config guard (OD-3 amendment).
 // Both are pure — the route stays the only place that sequences them against real I/O.
 const {
@@ -2535,17 +2537,32 @@ function toValuesFreeS3RouteError(error) {
 const STOCK_PREPARATION_ROUTE_FAILED_CODE = 'STOCK_PREPARATION_ROUTE_FAILED'
 const STOCK_PREPARATION_ROUTE_FAILED_MESSAGE = 'the request could not be completed; this response does not describe the failure'
 
-// The archive log admits exact response codes from this list. Adapter codes can carry arbitrary text.
+// The two explicit snapshot commits share one code vocabulary for the response and the log.
+// Adapter codes can carry arbitrary text, even behind a familiar prefix.
 const MVP_PERSIST_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED'
 const MVP_PERSIST_LOGGABLE_CODES = new Set([
   ...ROUTE_FAILURE_LOGGABLE_CODES,
   ...B2A_ERROR_CODES,
+  B2A_REGISTRY_INVALID,
+  ...Object.values(REFRESH_GOVERNANCE_ERROR_CODES),
+  ...Object.values(REFRESH_LANE_ERROR_CODES),
   STOCK_PREPARATION_ROUTE_FAILED_CODE,
   MVP_PERSIST_DISABLED_CODE,
   STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
   'UNAUTHENTICATED',
   'FORBIDDEN',
   'TENANT_REQUIRED',
+  'OPERATOR_SCOPE_TENANT_REQUIRED',
+  'OPERATOR_SCOPE_TENANT_CONTRADICTED',
+  'OPERATOR_SCOPE_TENANT_MISMATCH',
+  'STOCK_PREPARATION_PROJECT_ABSENT',
+  'STOCK_PREPARATION_PROJECT_DELETE_BUSY',
+  'STOCK_PREPARATION_PROJECT_DELETE_UNAVAILABLE',
+  'STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID',
+  'SYNC_RUN_PLAN_CONFIG_INVALID',
+  'SYNC_RUN_PLAN_FIELD_NOT_GROUNDED',
+  'SYNC_RUN_PLAN_PERMISSION_DENIED',
+  'SYNC_RUN_PLAN_TEMPLATE_MISSING',
   'STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_STEERING_NOT_ALLOWED',
   'STOCK_PREPARATION_BATCH_IDENTITY_MODE_INVALID',
   'STOCK_PREPARATION_MVP_SOURCE_PROJECT_NOT_FOUND',
@@ -2590,7 +2607,44 @@ const MVP_PERSIST_LOGGABLE_CODES = new Set([
   'PERSIST_VERSION_NOT_MONOTONIC',
 ])
 
-function logMvpPersistOutcome(logger, status, code = null) {
+function isPublicMvpPersistRefusal(error, code) {
+  if (error instanceof StockPreparationSyncRunPersistError || error instanceof B2aReadAuthorizationError
+    || error instanceof StockPreparationRefreshGovernanceError || error instanceof StockPreparationRefreshLaneError) return true
+  if (error instanceof StockPreparationProjectTargetError) {
+    return code === 'STOCK_PREPARATION_PROJECT_ABSENT' || code === 'STOCK_PREPARATION_PROJECT_ARCHIVED'
+  }
+  if (error instanceof StockPreparationTableActionError) {
+    return ['TARGET_SCHEMA_INCOMPLETE', 'TARGET_SCHEMA_UNAVAILABLE',
+      'STOCK_PREPARATION_MVP_SYNC_PARITY_MISMATCH', 'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY'].includes(code)
+  }
+  return error instanceof HttpRouteError && [
+    MVP_PERSIST_DISABLED_CODE, STOCK_PREPARATION_MVP_SOURCE_BINDING_SPLIT_CODE,
+    'UNAUTHENTICATED', 'FORBIDDEN', 'TENANT_REQUIRED', REFRESH_GOVERNANCE_ERROR_CODES.STORE_UNAVAILABLE,
+  ].includes(code)
+}
+
+function mvpPersistErrorResponse(error) {
+  // The general mapper already replaces untyped failures. A host can also throw with a status,
+  // a real code and arbitrary message/details. Preserve only the plugin's own safe refusals.
+  let status = 500
+  try {
+    status = Number.isInteger(error.status) ? error.status : inferHttpStatus(error)
+    const code = inferErrorCode(error)
+    if (MVP_PERSIST_LOGGABLE_CODES.has(code)) {
+      if (isPublicMvpPersistRefusal(error, code)) return errorResponse(error)
+      // Unsupported request keys are user-controlled. Only the two fixed digest fields are public.
+      const details = error instanceof HttpRouteError && code === 'TABLE_ACTION_REQUEST_INVALID'
+        && ['sourceScopeDigest', 'sourceContentDigest'].includes(error.details?.field)
+        ? { field: error.details.field } : {}
+      return { status, error: { code, message: STOCK_PREPARATION_ROUTE_FAILED_MESSAGE, details } }
+    }
+  } catch {
+    // Unreadable host properties cannot prevent the response and its diagnostic.
+  }
+  return { status, error: { code: ROUTE_FAILURE_UNLISTED_CODE, message: STOCK_PREPARATION_ROUTE_FAILED_MESSAGE, details: {} } }
+}
+
+function logMvpPersistOutcome(logger, path, status, code = null) {
   // Keep the skip cases aligned with classifyArchiveFailure in the workbench.
   let outcome = 'ok'
   if (status >= 400) {
@@ -2599,7 +2653,7 @@ function logMvpPersistOutcome(logger, status, code = null) {
     outcome = skipped ? 'skip' : 'fail'
   }
   const level = outcome === 'fail' ? 'warn' : 'info'
-  const message = '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist'
+  const message = `[plugin-integration-core] archive completed: POST ${path}`
   writeStockPrepDiagnostic(logger, level, message, () => ({
     outcome,
     status,
@@ -11386,8 +11440,7 @@ function requireStockPreparationAudit() {
       // The legacy hour fallback can replay with a kept run of another identity.
       const registeredIntakeAvailable = !replayedUnderKeptRun
         && await captureOriginalArchive(req, originalBinding, prepared, originalProof, writtenSourceContentDigest, persistInput, result)
-      const status = result.persisted ? 201 : 200
-      const response = sendOk(res, {
+      return sendOk(res, {
         status: result.persisted ? 'created' : 'skipped_existing',
         persisted: result.persisted === true,
         created: result.created,
@@ -11400,9 +11453,7 @@ function requireStockPreparationAudit() {
         ...(replayedUnderKeptRun && result.persisted === false ? { replayedUnderKeptRun: true } : {}),
         ...(registeredIntakeAvailable === true ? { registeredIntakeAvailable: true } : {}),
         evidence: result.evidence,
-      }, status)
-      logMvpPersistOutcome(routeLogger, status)
-      return response
+      }, result.persisted ? 201 : 200)
     },
 
     // 拉取人员拉数据: same split as the dry run above — the legacy `integration:write` tier is
@@ -18420,14 +18471,17 @@ function registerIntegrationRoutes({ context, services, logger } = {}) {
     const handler = handlers[handlerName]
     // Resolved once per route at registration: the S3 set, the stock-prep / table-action set, or none.
     const toValuesFree = valuesFreeRouteErrorMapperFor(handlerName)
+    const archive = handlerName === 'tableActionMvpPersist' || handlerName === 'stockPreparationMvpSyncPersist'
     context.api.http.addRoute(method, path, async (req, res) => {
       try {
-        return await handler(req, res)
+        const response = await handler(req, res)
+        if (archive) logMvpPersistOutcome(logger || context.logger, path, res.statusCode)
+        return response
       } catch (error) {
-        if (handlerName === 'tableActionMvpPersist') {
-          const { status, error: body } = errorResponse(toValuesFree(error))
+        if (archive) {
+          const { status, error: body } = mvpPersistErrorResponse(toValuesFree(error))
           const response = sendJson(res, status, { ok: false, error: body })
-          logMvpPersistOutcome(logger || context.logger, status, body.code)
+          logMvpPersistOutcome(logger || context.logger, path, status, body.code)
           return response
         }
         // Fix round 1: a failure its handler already logged with a typed line is not logged twice.
