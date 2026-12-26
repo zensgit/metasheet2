@@ -292,6 +292,17 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     expect((await blockers(q)).approval_instances).toEqual([true, 0, 1, 2])
   }))
 
+  it('counts an approval outside the organization of the attendance request it is about', inTransaction(async (q) => {
+    await secondOrg(q)
+    for (const [id, org] of [['same', 'other'], ['elsewhere', 'default'], ['nowhere', null]] as const) {
+      await approval(q, id, org)
+      await q(`UPDATE approval_instances SET workflow_key = 'attendance.request' WHERE id = $1`, [id])
+      await q(`INSERT INTO attendance_requests (org_id, user_id, work_date, request_type, approval_instance_id, approval_workflow_key)
+        VALUES ('other', 'u', '2026-01-01', 'time_correction', $1, 'attendance.request')`, [id])
+    }
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 2])
+  }))
+
   it('refuses to enforce isolation while an organization is missing, unsettled, outdated or contradicted', inTransaction(async (q) => {
     await secondOrg(q)
     await prepareEnforcing(q)

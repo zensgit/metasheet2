@@ -199,8 +199,9 @@ END $$`,
     FOR EACH ROW EXECUTE FUNCTION mo.mo_org_immutable()`,
   `ALTER TABLE approval_instances ADD CONSTRAINT approval_instances_org_fk FOREIGN KEY (org_id) REFERENCES orgs (org_id)`,
 
-  // An approval outside the organization of its template or of the document it cancels counts as drift: the switch guard
-  // and the readiness report both read this function, so a report without blockers is still one the guard lets through.
+  // An approval outside the organization of its template, of the document it cancels, or of the attendance request it is
+  // about counts as drift: the switch guard and the readiness report both read this function, so a report without
+  // blockers is still one the guard lets through.
   `ALTER FUNCTION mo.mo_scoped_table_blockers() RENAME TO mo_scoped_table_blockers_before_approvals`,
   `CREATE FUNCTION mo.mo_scoped_table_blockers()
    RETURNS TABLE (table_name text, checked boolean, unattributed bigint, unresolved bigint, drift bigint)
@@ -212,7 +213,10 @@ END $$`,
               UNION
               SELECT i.id FROM public.approval_rounds r JOIN public.approval_instances d ON d.id = r.document_id
                 JOIN public.approval_instances i ON i.id = r.engine_instance_id
-               WHERE i.org_id IS DISTINCT FROM d.org_id) x) ELSE 0 END
+               WHERE i.org_id IS DISTINCT FROM d.org_id
+              UNION
+              SELECT i.id FROM public.attendance_requests a JOIN public.approval_instances i ON i.id = a.approval_instance_id
+               WHERE i.org_id IS DISTINCT FROM a.org_id) x) ELSE 0 END
        FROM mo.mo_scoped_table_blockers_before_approvals() b
       WHERE b.table_name NOT IN ('approval_templates', 'approval_delegations')
      UNION ALL
