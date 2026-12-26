@@ -67,7 +67,6 @@ import { newTaskEventId, newTaskId } from './task-ids-runtime'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
 import { assertActiveOrgMembers } from './task-org-members'
 import { assertTaskAccess } from './task-member-access'
-import { shouldEnqueueReminder } from '../tasks/task-reminders'
 import { loadBadgeScope, loadRemindPolicy } from './task-user-settings'
 
 export type Row = Record<string, unknown>
@@ -372,7 +371,7 @@ export async function createTask(input: {
     if (source !== null) return { id, version: 1, sourceLinked: true }
     // The scan sends nothing due before this event was written. A resend answered above does not say so again.
     const writtenAt = createdEvent.rows[0]?.occurred_at
-    const missed = remindAt !== null && writtenAt !== undefined && !shouldEnqueueReminder(remindAt, new Date(writtenAt as string | Date))
+    const missed = remindAt !== null && writtenAt !== undefined && remindAt.getTime() < new Date(writtenAt as string | Date).getTime()
     return missed ? { id, version: 1, reminderMissed: true } : { id, version: 1 }
   })
   // RULED(2026-10-07): [R16] sent only once the transaction above committed.

@@ -2203,6 +2203,7 @@ function switchView(view: TaskView): void {
   if (view === currentView.value) return
   listPageToken += 1
   createdHidden.value = null
+  missedReminderId.value = null
   currentView.value = view
   void loadList()
 }
@@ -2213,6 +2214,7 @@ function switchStatus(status: TaskStatusFilter): void {
   if (status === currentStatus.value) return
   listPageToken += 1
   createdHidden.value = null
+  missedReminderId.value = null
   currentStatus.value = status
   if (status === 'done' && currentDue.value === 'overdue') currentDue.value = 'any'
   writeTaskStatusFilter(status)

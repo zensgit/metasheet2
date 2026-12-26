@@ -853,6 +853,12 @@ describe('G2-core status switch — a new task the filter leaves out', () => {
     expect(live?.querySelector('[to]')?.getAttribute('to')).toBe('/tasks/late')
     await create(el, 'Next')
     expect(live?.textContent?.trim()).toBe('')
+    h.createTask.mockResolvedValueOnce({ kind: 'ok', id: 'late', reminderMissed: true })
+    await create(el, 'Late again')
+    expect(live?.textContent?.trim()).not.toBe('')
+    ;(shown(el, 'tasks-status-done') as HTMLButtonElement).click()
+    await flush()
+    expect(live?.textContent?.trim()).toBe('')
   })
 
   it('g2core|fe|hidden|under 已完成 a create shows the inline notice with its two ways to the task, and the list stays under 已完成', async () => {
