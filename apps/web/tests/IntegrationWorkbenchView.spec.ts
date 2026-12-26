@@ -1065,8 +1065,11 @@ describe('IntegrationWorkbenchView', () => {
       expect(container.textContent, button).toContain('正在保存表单里的连接')
       expect(element<HTMLTextAreaElement>('connection-draft-config').value, button).toContain('second.example.test')
     }
+    // Nor can anything be typed meanwhile: the answer is written back into the fields.
+    expect(element<HTMLInputElement>('connection-draft-name').matches(':disabled')).toBe(true)
     finishSave()
     await flushUi(8)
+    expect(element<HTMLInputElement>('connection-draft-name').matches(':disabled')).toBe(false)
     expect(upsertBodies[2]).toMatchObject({ id: 'sys_2', name: 'Second' })
     expect(upsertBodies[2]).not.toHaveProperty('createOnly')
     await click('edit-connection-sys_1')
@@ -1362,12 +1365,12 @@ describe('IntegrationWorkbenchView', () => {
     const deactivate = container.querySelector('[data-testid="deactivate-connection-sys_tenant_wide"]') as HTMLButtonElement
     const remove = container.querySelector('[data-testid="delete-connection-sys_tenant_wide"]') as HTMLButtonElement
     const notice = container.querySelector('[data-testid="connection-scope-write-block-sys_tenant_wide"]')?.textContent || ''
-    expect(notice).toContain('租户级')
+    expect(notice).toContain('All workspaces share this connection')
     // 文案列出的就是被拦的那四个,而且必须说清测试连接不在内 —— 否则就是在屏幕上撒谎。
-    for (const action of ['编辑', '停用', '启用', '删除']) {
+    for (const action of ['edit', 'disable', 'enable', 'delete']) {
       expect(notice).toContain(action)
     }
-    expect(notice).toContain('测试连接')
+    expect(notice).toContain('Test connection')
     expect(notice).not.toContain('只读')
     expect(deactivate.disabled).toBe(true)
     expect(remove.disabled).toBe(true)
@@ -1523,8 +1526,8 @@ describe('IntegrationWorkbenchView', () => {
     expect(externalSystemBodies).toEqual([])
     expect(container.textContent).toContain('无法把 staging 多维表设为 Dry-run 来源')
     expect(container.textContent).toContain('固定 id「metasheet_staging_project_1」')
-    expect(container.textContent).toContain('租户级')
-    expect(container.textContent).toContain('请清空上方的工作区')
+    expect(container.textContent).toContain('All workspaces share this connection')
+    expect(container.textContent).toContain('Ask an implementer to change it')
     // 服务端那句英文原文不许落到屏幕上(这里根本没发请求;发了也会被下面那条兜底翻成中文)。
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
 
@@ -1651,9 +1654,9 @@ describe('IntegrationWorkbenchView', () => {
     })
     expect(container.textContent).toContain('无法把 staging 多维表设为 Dry-run 来源')
     // 文案与预检那条同源（externalSystemScopeWriteBlock），不另起第二套口径。
-    expect(container.textContent).toContain('租户级')
-    expect(container.textContent).toContain('请清空上方的工作区')
-    expect(container.textContent).toContain('测试连接')
+    expect(container.textContent).toContain('All workspaces share this connection')
+    expect(container.textContent).toContain('Ask an implementer to change it')
+    expect(container.textContent).toContain('Test connection')
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
 
     // 目标那一侧同理。
@@ -1686,7 +1689,7 @@ describe('IntegrationWorkbenchView', () => {
     ))
 
     expect(container.textContent).toContain('adapter kind metasheet:staging is not registered')
-    expect(container.textContent).not.toContain('请清空上方的工作区')
+    expect(container.textContent).not.toContain('Ask an implementer to change it')
   })
 
   it('does not mark error-state source or target systems as dry-run ready', async () => {
