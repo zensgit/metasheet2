@@ -13,6 +13,7 @@
  *   npx tsx scripts/phase5-metrics-percentiles.ts http://localhost:8900/metrics/prom /tmp/percentiles.json
  */
 
+import { correlateCacheScrapes } from './phase5-cache-producer.mjs';
 import * as fs from 'fs';
 import * as https from 'https';
 import * as http from 'http';
@@ -41,6 +42,7 @@ interface PercentileResult {
 }
 
 interface MetricsOutput {
+  cache_scrapes?: ReturnType<typeof correlateCacheScrapes>;
   timestamp: string;
   metrics: Record<string, PercentileResult>;
   raw_data: {
@@ -82,7 +84,7 @@ async function fetchMetrics(url: string): Promise<string> {
 
       res.on('end', () => {
         if (res.statusCode !== 200) {
-          reject(new Error(`HTTP ${res.statusCode}: ${data}`));
+          reject(new Error(`HTTP ${res.statusCode}`));
         } else {
           resolve(data);
         }
@@ -92,7 +94,7 @@ async function fetchMetrics(url: string): Promise<string> {
     // Add timeout protection (15 seconds)
     req.setTimeout(15000, () => {
       req.destroy();
-      reject(new Error(`Request timeout after 15s: ${url}`));
+      reject(new Error('Request timeout after 15s'));
     });
 
     req.on('error', (err) => {
@@ -279,8 +281,10 @@ async function main() {
   const outputPath = args[1];
 
   try {
-    console.error(`[INFO] Fetching metrics from ${metricsUrl}...`);
-    const metricsText = await fetchMetrics(metricsUrl);
+    console.error('[INFO] Fetching metrics...');
+    const metricsText = await fetchMetrics(metricsUrl).catch(() => {
+      throw new Error('Metrics request failed');
+    });
 
     console.error(`[INFO] Parsing Prometheus metrics...`);
     const allHistograms = parsePrometheusMetrics(metricsText);
@@ -330,6 +334,10 @@ async function main() {
         histograms: relevantHistograms
       }
     };
+
+    if (args[2] === '--cache-scrape') {
+      output.cache_scrapes = correlateCacheScrapes(fs.readFileSync(args[3], 'utf8'), metricsText);
+    }
 
     const jsonOutput = JSON.stringify(output, null, 2);
 
