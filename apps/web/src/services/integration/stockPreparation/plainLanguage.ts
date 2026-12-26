@@ -287,7 +287,7 @@ export function stockPrepAcceptancePlain(id: string): StockPrepPlainEntry | null
 // ---------------------------------------------------------------------------
 
 /**
- * The seven codes from `PREFLIGHT_BLOCKER_CODES` (plugin-integration-core/lib/
+ * The codes from `PREFLIGHT_BLOCKER_CODES` (plugin-integration-core/lib/
  * stock-preparation-preflight.cjs). Each carries WHAT is missing and WHAT TO DO — the code and the
  * route's own paste-able `fix.run` line still render, verbatim, in the disclosure beside it.
  */
@@ -317,10 +317,10 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
     enNext: 'Start install fills them in; running it again is safe.',
   }),
   STOCK_PREP_EXT_FIELD_MAPPING_NOT_CONFIGURED: Object.freeze({
-    zh: '还没说源系统的字段对应到哪一列',
-    en: 'Nothing says which source field lands in which column',
-    zhNext: '同样是部署机上的一份文件。缺它不会装坏,只是拉不到数据。',
-    enNext: 'Another file on the deployment machine. Missing it breaks nothing — it just means no data arrives.',
+    zh: '还没说明附加列的内容从源系统的哪个字段取',
+    en: 'Nothing says which source fields fill the additional columns',
+    zhNext: '同样是部署机上的一份文件。没有它照样能拉取数据,只是要靠它取值的附加列会空着。',
+    enNext: 'Another file on the deployment machine. Data can be pulled without it; only the additional columns that take their value through it stay empty.',
   }),
   STOCK_PREP_SANDBOX_MODE_NOT_ENABLED: Object.freeze({
     zh: '试运行模式没打开',
@@ -333,6 +333,19 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
     en: 'The target table is not on the list of tables that may be written',
     zhNext: '把这张表加进允许清单 —— 否则列装得上,数据写不进。',
     enNext: 'Add the table to the allowlist, or the columns install but no row can be written.',
+  }),
+  // Neither is reported on a site with one table per project, as long as the binding names the table of the column list.
+  STOCK_PREP_CARRY_TARGET_NOT_OWNED: Object.freeze({
+    zh: '系统没法确认服务器上绑定的备料主表属于您的工厂',
+    en: 'The system cannot confirm that the stock-preparation table bound on the server belongs to your factory',
+    zhNext: '所有项目共用这张主表时,结转、导出和通知下一步都会被拒绝。每个项目有自己的备料表时,这一条不影响这三项,但新建项目表和写入数据可能失败,新表也可能缺少客户自己的列。拉取不做这项检查,已有数据没有变化。请让部署人员核对服务器上备料主表的绑定,在本页点「开始安装」解决不了。',
+    enNext: 'Where all projects share this table, carry-over, export and notifying the next person are refused. Where every project has its own sheet this does not affect these three, but creating a project sheet or writing to it may fail, and a new sheet may lack the customer’s own columns. A pull does not make this check, and existing data has not changed. Ask the people who run the server to check the table binding there — “Start install” on this page cannot fix it.',
+  }),
+  STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND: Object.freeze({
+    zh: '有些人工填写的列,在服务器的配置里没有对应到备料主表',
+    en: 'Some columns that people fill in are not matched to the stock-preparation table in the server configuration',
+    zhNext: '拉取照常进行,已有数据没有变化。所有项目共用这张主表时,零件换了位置、变成新的一行,这些列里填好的内容就带不过去,结转也会被拒绝;每个项目有自己的备料表时不受影响。请先让部署人员在服务器的配置里补全这些列。',
+    enNext: 'Pulls still run and existing data has not changed. Where all projects share this table, a part that moves and becomes a new row leaves behind what was filled into these columns, and carrying it over is refused; projects with their own sheets are not affected. Ask the people who run the server to add these columns to the configuration first.',
   }),
 })
 
@@ -1425,8 +1438,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   PREP_LINE_EXPORT_PROJECT_NOT_FOUND: Object.freeze({
     zh: '这个项目还没有写入过备料行,所以没有可导出的清单。',
     en: 'This project has never had a stock-preparation row written to it, so there is nothing to export yet.',
-    zhNext: '先把「数据冲突确认」里待确认的行处理完,再回「项目接入」同步一次写入,然后再导出。',
-    enNext: 'Clear the pending rows in “Data Conflicts” first, then go back to project onboarding and sync once to write the rows, and export again.',
+    zhNext: '先把「数据冲突确认」里待确认的行处理完,再请拉取人员从「项目列表」打开这个项目,点「从PLM拉取数据」把行写入,然后再导出。',
+    enNext: 'Clear the pending rows in “Data Conflicts” first, then ask a puller to open this project from “Projects” and press “Pull data from PLM” to write the rows, and export again.',
   }),
   // The SAME 404, read off the status line instead of the body — raised by the export client when a
   // 404 comes back with no readable `error.code` (a proxy's own HTML 404, a stripped body). It cannot
@@ -1436,8 +1449,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   STOCK_PREPARATION_EXPORT_NOT_FOUND: Object.freeze({
     zh: '没有找到可以导出的清单,文件没有下载,数据也没有变化。',
     en: 'There was no list to export; no file was downloaded and nothing in your data changed.',
-    zhNext: '最常见的原因是这个项目还没有写入过备料行:先把「数据冲突确认」里待确认的行处理完,再回「项目接入」同步一次写入,然后再导出。如果这个项目确实已经写入过行,请把这条报错给管理员(可能是服务地址没通),重复点击不会有变化。',
-    enNext: 'The usual cause is that this project has never had stock-preparation rows written to it: clear the pending rows in “Data Conflicts”, sync once from project onboarding, then export again. If this project definitely has rows already, give an administrator this error — the export address may not be reachable — and note that pressing the button again will not change the answer.',
+    zhNext: '最常见的原因是这个项目还没有写入过备料行:先把「数据冲突确认」里待确认的行处理完,再请拉取人员从「项目列表」打开这个项目,点「从PLM拉取数据」把行写入,然后再导出。如果这个项目确实已经写入过行,请把这条报错给管理员(可能是服务地址没通),重复点击不会有变化。',
+    enNext: 'The usual cause is that this project has never had stock-preparation rows written to it: clear the pending rows in “Data Conflicts”, ask a puller to open this project from “Projects” and press “Pull data from PLM”, then export again. If this project definitely has rows already, give an administrator this error — the export address may not be reachable — and note that pressing the button again will not change the answer.',
   }),
   // THE EXPORT'S TENANT WALL. The export now checks, before reading a single row, that the 备料主表
   // this deployment is bound to belongs to the caller's own factory (the same check 结转 runs). None
@@ -1495,21 +1508,21 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   // deployment configuration. Without a row here they fell through to the generic write sentence and
   // its 「过一会儿再点一次」, which is the one instruction that is wrong for all three. Each says what
   // happened to the CHAIN — the turn did not move, nobody was told — and that no prep row changed.
-  // The admin's first step is 「看看还缺什么」 (the preflight on 数据来源与体检): the preflight asks the
+  // The admin's first step is 「体检：这套部署缺什么」 (the preflight on 数据来源与体检): it asks the
   // same ownership question (blocker STOCK_PREP_CARRY_TARGET_NOT_OWNED, whose detail quotes this
   // route's code), so the admin checks the fact the operator was refused on.
   // Values-free: no table id, no factory id.
   STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH: Object.freeze({
     zh: '这台系统绑定的备料主表不属于您的工厂,为保护数据没有通知下一步;交接没有发生,备料数据也没有变化。',
     en: 'The stock-preparation table this system is bound to does not belong to your factory, so the next person was not notified, to protect the data; the turn did not move and nothing in your prep data changed.',
-    zhNext: '这不是您操作的问题,再点也一样 —— 请把这条报错代码给管理员,请他们核对备料主表的绑定(先在「数据来源与体检」里跑一次「看看还缺什么」)。',
-    enNext: 'This is not something you did, and pressing again will not change it — give an administrator this error code and ask them to check the stock-preparation table binding (run "See what is missing" under Sources & Health Check first).',
+    zhNext: '这不是您操作的问题,再点也一样 —— 请把这条报错代码给管理员,请他们核对备料主表的绑定(先打开「数据来源与体检」,看「体检：这套部署缺什么」这一栏)。',
+    enNext: 'This is not something you did, and pressing again will not change it — give an administrator this error code and ask them to check the stock-preparation table binding (first look at "Health check: what this deployment is missing" under Sources & Health Check).',
   }),
   STOCK_PREPARATION_HANDOFF_TARGET_OWNER_UNKNOWN: Object.freeze({
     zh: '系统没法确认这台系统绑定的备料主表属于哪家工厂,为保护数据没有通知下一步;交接没有发生,备料数据也没有变化。',
     en: 'The system could not establish which factory the bound stock-preparation table belongs to, so the next person was not notified, to protect the data; the turn did not move and nothing in your prep data changed.',
-    zhNext: '再点也一样 —— 请把这条报错代码给管理员,请他们重新核对并登记备料主表的归属(先在「数据来源与体检」里跑一次「看看还缺什么」)。',
-    enNext: 'Pressing again will not change it — give an administrator this error code and ask them to re-check and register who owns the stock-preparation table (run "See what is missing" under Sources & Health Check first).',
+    zhNext: '再点也一样 —— 请把这条报错代码给管理员,请他们重新核对并登记备料主表的归属(先打开「数据来源与体检」,看「体检：这套部署缺什么」这一栏)。',
+    enNext: 'Pressing again will not change it — give an administrator this error code and ask them to re-check and register who owns the stock-preparation table (first look at "Health check: what this deployment is missing" under Sources & Health Check).',
   }),
   STOCK_PREPARATION_HANDOFF_PROVISIONING_UNAVAILABLE: Object.freeze({
     zh: '这台服务器缺少核对备料主表归属的功能,为保护数据没有通知下一步;交接没有发生,备料数据也没有变化。',
