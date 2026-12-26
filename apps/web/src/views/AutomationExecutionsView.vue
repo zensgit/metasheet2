@@ -203,6 +203,7 @@ import { automationActionTypeLabel, automationLabel, automationStatusLabel, auto
 import { redactString, redactValue, summarizeStepError, summarizeStepOutput } from '../multitable/utils/automation-log-redact'
 import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
 import { CALL_CONNECTION_ACTION_TYPE, callConnectionStepText, isConnectionStepType, looksLikeCallConnectionOutput } from '../multitable/callConnectionStepView'
+import { conditionBranchStepErrorText } from '../multitable/conditionBranchStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView, type RunIntegrationJobStepView } from '../multitable/runIntegrationJobAuthoring'
 import StatusTag from '../components/status/StatusTag.vue'
 import EmptyState from '../components/status/EmptyState.vue'
@@ -293,6 +294,11 @@ function stepOutputView(step: AutomationRunStepView): AutomationStepOutputView {
 function stepErrorText(step: AutomationRunStepView): string {
   // R-69 1b-iii: the executor's error line repeats the outcome/reason codes in English; the sentence says it.
   if (rijStepView(step) || (isCallConnectionStep(step) && callConnectionStepText(step.result, isZh.value))) return ''
+  if (isConditionBranchStep(step)) {
+    // Its steps are rows of their own here, and only when their records can be read, so the reason stays on this one too.
+    const text = conditionBranchStepErrorText(step.error, null, isZh.value)
+    if (text !== null) return summarizeStepError(text)
+  }
   return summarizeStepError(automationStepErrorText(step.error, step.result, isZh.value))
 }
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -316,6 +322,9 @@ function snapshotActionType(step: AutomationRunStepView): unknown {
 function isCallConnectionStep(step: AutomationRunStepView): boolean {
   return isConnectionStepType(snapshotActionType(step)) || looksLikeCallConnectionOutput(step.result)
 }
+function isConditionBranchStep(step: AutomationRunStepView): boolean {
+  return snapshotActionType(step) === 'condition_branch' || conditionBranchSelection(step) !== null
+}
 function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | null {
   if (!isRunIntegrationJobStep(step)) return null
   return runIntegrationJobStepView(step.result, isZh.value)
@@ -326,17 +335,22 @@ function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | n
  */
 function ruleSnapshotForDisplay(snapshot: unknown): unknown {
   const rule = asRecord(snapshot)
-  if (!rule || !Array.isArray(rule.actions)) return snapshot
-  return {
-    ...rule,
-    actions: rule.actions.map((entry) => {
-      const action = asRecord(entry)
-      const config = asRecord(action?.config)
-      const bound = action?.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action?.type === CALL_CONNECTION_ACTION_TYPE
-      if (!action || !bound || !config || !('binding' in config)) return entry
-      return { ...action, config: { ...config, binding: RUN_INTEGRATION_JOB_BINDING_MARKER } }
-    }),
-  }
+  return rule && Array.isArray(rule.actions) ? { ...rule, actions: rule.actions.map(actionForDisplay) } : snapshot
+}
+function actionForDisplay(entry: unknown): unknown {
+  const action = asRecord(entry)
+  const config = asRecord(action?.config)
+  if (!action || !config) return entry
+  const shown = { ...config }
+  const bound = action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE
+  if (bound && 'binding' in shown) shown.binding = RUN_INTEGRATION_JOB_BINDING_MARKER
+  if (Array.isArray(shown.branches)) shown.branches = shown.branches.map(branchForDisplay)
+  if ('defaultBranch' in shown) shown.defaultBranch = branchForDisplay(shown.defaultBranch)
+  return { ...action, config: shown }
+}
+function branchForDisplay(entry: unknown): unknown {
+  const branch = asRecord(entry)
+  return branch && Array.isArray(branch.actions) ? { ...branch, actions: branch.actions.map(actionForDisplay) } : entry
 }
 function branchChildStep(stepKey: string): { branchKey: string; actionIndex: string } | null {
   const m = /\.branch\.([A-Za-z0-9_-]+)\.(\d+)$/.exec(stepKey)

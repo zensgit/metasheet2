@@ -53,6 +53,11 @@ describe('the sentence', () => {
     [{ ...done, counts: { rows: SENTINEL } }, '读取完成', 'Read finished'],
     [stopped, '执行失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）', 'Failed: the source returned an error (READ_SOURCE_PROBE_FAILED)'],
     [{ ...stopped, errorClass: `x ${SENTINEL}` }, '执行失败：数据来源返回错误', 'Failed: the source returned an error'],
+    [{ ...stopped, errorClass: 'CONNECTION_CALL_COLUMN_MISSING' }, '执行失败：来源里找不到选用的列，可能改过名，请重新设置这个读取', 'Failed: a chosen column is no longer in the source; it may have been renamed, so set the read up again'],
+    [{ ...stopped, errorClass: 'READ_SOURCE_PROBE_SHAPE_MISMATCH' }, '执行失败：按编号查到了不止一条数据。请在读取设置里换一个能唯一确定一条的编号列。', 'Failed: The ID matched more than one record. In the read settings, choose an ID column that identifies one record.'],
+    [{ ...stopped, errorClass: 'READ_SOURCE_PROBE_AUTH_FAILED' }, '执行失败：数据库拒绝了登录。请检查这个连接的账号和密码。', "Failed: The database refused the login. Check this connection's account and password."],
+    [{ ...stopped, errorClass: 'READ_SOURCE_PROBE_NETWORK_FAILED' }, '执行失败：连不上数据库。请检查数据库是否开着、网络是否通。', 'Failed: The database could not be reached. Check that it is running and that the network is open.'],
+    [{ ...stopped, errorClass: undefined, reason: 'row_cap_reached' }, '执行失败：数据太多，超过一次读取的上限。请换成更小的视图，或改成按编号查一条。', 'Failed: too many rows for one read. Use a smaller view, or find one record by ID.'],
     [{ outcome: 'skipped', reason: SENTINEL }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ outcome: 'skipped', reason: 'constructor' }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ dryRun: true, dispatched: false, plan: {} }, '试运行：不会真正读取', 'Trial run: nothing is read'],
@@ -67,6 +72,8 @@ describe('the sentence', () => {
 
   it('reads the error of a stopped run, and only that shape', () => {
     expect(callConnectionErrorText('skipped(system_inactive)', true)).toBe('没有执行：连接已停用')
+    expect(callConnectionErrorText('failed(row_cap_reached)', true)).toBe('执行失败：数据太多，超过一次读取的上限。请换成更小的视图，或改成按编号查一条。')
+    expect(callConnectionErrorText('failed(row_cap_reached)', false)).toBe('Failed: too many rows for one read. Use a smaller view, or find one record by ID.')
     for (const other of ['skipped(nothing_known)', 'skipped(system_inactive) more', 'boom', undefined]) expect(callConnectionErrorText(other, true)).toBeNull()
   })
 })

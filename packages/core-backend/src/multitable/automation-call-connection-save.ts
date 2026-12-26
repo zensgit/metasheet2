@@ -41,6 +41,7 @@ import {
 } from './automation-call-connection'
 import { checkRunIntegrationJobRuleSheet, type RunIntegrationJobRuleSheetVerdict } from './automation-run-integration-job-rule-sheet'
 import { YIDA_SHEET_SOURCE_FIELD_TYPES as PICKED_ROW_FIELD_TYPES } from '../integration/yida-sheet-source'
+import { isFieldReadOnlyForPeople } from './permission-derivation'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 import { isStepConditionsEnabled, stepConditionIds } from './automation-step-condition-values'
 import { isRunValueStoreError, type RunValueStoreErrorCode } from './automation-run-values'
@@ -53,6 +54,10 @@ export type CallConnectionRefusalCode =
   | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
   | 'CALL_CONNECTION_USER_UNAUTHORIZED'
   | 'CALL_CONNECTION_RULE_OUTDATED'
+  | 'PROJECT_SHEETS_DISABLED'
+  | 'CALL_CONNECTION_SHEET_NOT_PROJECT'
+  | 'CALL_CONNECTION_CREATOR_ORG'
+  | 'CALL_CONNECTION_CHECK_UNAVAILABLE'
   | 'ROW_INPUT_PREVIEW_ONLY'
   | 'ROW_WRITEBACK_DISABLED'
   | 'STEP_ON_ERROR_DISABLED'
@@ -62,7 +67,7 @@ export type CallConnectionRefusalCode =
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
 /** A switch that is off is a 403; every other refusal of a save is a 400. */
-export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED', 'BRANCH_STEPS_DISABLED'])
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED', 'BRANCH_STEPS_DISABLED', 'PROJECT_SHEETS_DISABLED'])
 
 export interface CallConnectionReadDeps {
   /** Each check commits its own transaction before the next port call. */
@@ -101,7 +106,7 @@ const BRANCH_STEPS_DISABLED: CallConnectionRefusal = Object.freeze({
   code: 'BRANCH_STEPS_DISABLED',
   message: "reads and conversions in branches are disabled on this deployment (INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED is not 'true')",
 })
-const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
+export const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
   code: 'CALL_CONNECTION_USER_UNAUTHORIZED',
   message: "you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run",
 })
@@ -137,6 +142,17 @@ const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVer
   project_mismatch: 'call_connection rules must live on an active registered project sheet; the rule was not saved',
   unreadable: 'call_connection: the project-sheet registration could not be read; the rule was not saved',
 })
+const wrongSheet = (refusal: keyof typeof RULE_SHEET_MESSAGES): CallConnectionRefusal => {
+  const message = RULE_SHEET_MESSAGES[refusal]
+  if (refusal === 'switch_off') return { code: 'PROJECT_SHEETS_DISABLED', message }
+  return refusal === 'unreadable' ? { code: 'CALL_CONNECTION_CHECK_UNAVAILABLE', message } : { code: 'CALL_CONNECTION_SHEET_NOT_PROJECT', message }
+}
+
+/** For the lookup of the creator's tenant: the other rule kinds that share it keep the generic code. */
+export const CREATOR_ORG_REFUSALS = Object.freeze({
+  notOne: { code: 'CALL_CONNECTION_CREATOR_ORG' },
+  unreadable: { code: 'CALL_CONNECTION_CHECK_UNAVAILABLE' },
+} as const)
 
 const PLAN_MESSAGES: Partial<Record<RunValueStoreErrorCode, string>> = {
   RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection or transform_records step can carry a stepKey',
@@ -207,12 +223,15 @@ async function rowInputError(
   }
   const targets = Object.keys(first.request.rowInput?.writeBack ?? {})
   const fieldIds = [...new Set([...Object.values(columns), ...targets])]
-  const { rows } = await query('SELECT id, type FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, fieldIds])
-  const types = new Map((rows as Array<{ id: string; type: string }>).map(({ id, type }) => [id, type]))
+  const { rows } = await query('SELECT id, type, property FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, fieldIds])
+  const fields = rows as Array<{ id: string; type: string; property?: Record<string, unknown> }>
+  const types = new Map(fields.map(({ id, type }) => [id, type]))
   const wrong = Object.entries(columns).find(([, fieldId]) => !PICKED_ROW_FIELD_TYPES.has(types.get(fieldId) ?? ''))
   if (wrong) return `${first.path}.rowInput.columns.${wrong[0]} must be a plain text, number, date or choice field of this sheet`
   const target = targets.find((fieldId) => !PICKED_ROW_FIELD_TYPES.has(types.get(fieldId) ?? ''))
   if (target !== undefined) return `${first.path}.rowInput.writeBack.${target} must be a plain text, number, date or choice field of this sheet`
+  const readOnly = fields.find((field) => targets.includes(field.id) && isFieldReadOnlyForPeople(field))
+  if (readOnly) return `${first.path}.rowInput.writeBack.${readOnly.id} must be a field people may edit`
   const ticked = requests.find(({ request: { inputs: { key } } }) => {
     const column = key === undefined ? null : rowReferenceColumn(key)
     return column !== null && types.get(columns[column]) === 'boolean'
@@ -279,7 +298,7 @@ export async function gateCallConnectionSave(
 
   const binding = await deps.resolveBinding()
   const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })
-  if (sheet.ok === false) return { refusal: invalid(RULE_SHEET_MESSAGES[sheet.refusal]) }
+  if (sheet.ok === false) return { refusal: wrongSheet(sheet.refusal) }
 
   const rowError = await rowInputError(input.sheetId, [...requests.values()], [...transforms.values()], deps.query)
   if (rowError) return { refusal: invalid(rowError) }
@@ -362,12 +381,13 @@ export async function gateCallConnectionEnable(
   if (!isAutomationStepOutputsEnabled() && (configs.some(usesStepOutputs) || (branched && steps.some((step) => step.type === TRANSFORM_RECORDS_ACTION_TYPE)))) return STEP_OUTPUTS_DISABLED
   if (!isStepConditionsEnabled() && steps.some((step) => stepConditionIds(step).length > 0)) return STEP_CONDITIONS_DISABLED
   const sheet = await checkRunIntegrationJobRuleSheet(query, { sheetId: input.sheetId, tenantId: configs[0].binding.tenantId })
-  return sheet.ok === false ? invalid(RULE_SHEET_MESSAGES[sheet.refusal]) : null
+  return sheet.ok === false ? wrongSheet(sheet.refusal) : null
 }
 
 /**
  * May the acting user leave this rule enabled, or re-run it? `shape` is the STORED one (bindings stamped). Null:
- * yes, or the rule has no such action.
+ * yes, or the rule has no such action. Only the creator is told why a read cannot be used: nobody else may learn the
+ * state of a connection they cannot use.
  */
 export async function gateCallConnectionActor(
   actorId: string | null | undefined,
@@ -375,16 +395,15 @@ export async function gateCallConnectionActor(
   deps: CallConnectionReadDeps,
   createdBy?: string | null,
 ): Promise<CallConnectionRefusal | null> {
-  const steps = scopedSteps(topLevelSteps(shape))
+  const steps = scopedSteps(topLevelSteps(shape), Boolean(shape.actions?.length))
   const branched = steps.some((step) => step.scope)
   if (branched && !isBranchStepsEnabled()) return BRANCH_STEPS_DISABLED
   if (!ruleCarriesCallConnection(shape)) return branched ? USER_UNAUTHORIZED : null
   if (!isCallConnectionActionEnabled()) return DISABLED
   if (typeof actorId !== 'string' || actorId.trim() === '') return USER_UNAUTHORIZED
   if (validateCallConnectionPlacement(shape)) return USER_UNAUTHORIZED
-  const configs = steps
-    .filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
-    .map((step) => parsePersistedCallConnectionConfig(step.config))
+  const reads = steps.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+  const configs = reads.map((step) => parsePersistedCallConnectionConfig(step.config))
   const tenants = new Set(configs.map((config) => config?.binding.tenantId))
   const [tenantId] = tenants
   if (tenants.size !== 1 || tenantId === undefined) return USER_UNAUTHORIZED
@@ -401,10 +420,10 @@ export async function gateCallConnectionActor(
   const principals = branched && actorId !== createdBy ? [createdBy, actorId] : [actorId]
   for (const principalId of principals) {
     const describe = await describeAs({ principalId, tenantId }, deps)
-    for (const config of configs) {
+    for (const [index, config] of configs.entries()) {
       if (!config) return USER_UNAUTHORIZED
       const described = await describe(config)
-      if (described.ok === false) return USER_UNAUTHORIZED
+      if (described.ok === false) return actorId === createdBy ? unavailable(reads[index].configPath, described.reason) : USER_UNAUTHORIZED
       if (branched) {
         const current = stampCallConnectionConfig(config, described, config.binding, 'config')
         const now = 'error' in current ? null : parsePersistedCallConnectionConfig(current.config)

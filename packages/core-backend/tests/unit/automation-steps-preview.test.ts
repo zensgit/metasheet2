@@ -239,6 +239,7 @@ describe('a preview', () => {
       expect(result.steps.map((step) => step.stepPath ?? step.index)).toEqual([0, '1.branch.some.1', '1.branch.some.3'])
       expect(reads.map((read) => read.automation.stepPath)).toEqual(['0', '1.branch.some.1'])
       expect(describeRead.mock.calls.map(([input]) => input.operation.configId)).toEqual(['cfg', 'local_read', 'cfg', 'local_read'])
+      expect(recorded[0].steps).toEqual(result.steps)
       expect(JSON.stringify(recorded)).not.toContain('SENTINEL')
     })
 
@@ -265,7 +266,8 @@ describe('a preview', () => {
       })
       expect(reads).toHaveLength(2)
       expect(result).toEqual({ outcome: 'skipped', reason: 'principal_unauthorized', steps: [] })
-      expect(JSON.stringify(recorded)).not.toContain('SENTINEL')
+      expect(recorded).toHaveLength(1)
+      expect(recorded[0]).toMatchObject({ ruleId: 'atr_1', actorId: 'u_owner', error: 'skipped(principal_unauthorized)', steps: [] })
     })
 
     it.each(['authority', 'the branch switch'])('says nothing of a conversion that failed in the branch once %s is gone', async (what) => {
@@ -286,6 +288,18 @@ describe('a preview', () => {
       expect(result.steps).toEqual([])
       expect(result).not.toHaveProperty('failed')
       expect(result).not.toHaveProperty('branches')
+      expect(recorded.map(({ steps }) => steps.length), 'the first one was shown').toEqual([3, 0])
+    })
+
+    it('records who, when and why, and no step, when it is stopped after a branch was taken', async () => {
+      actions = [found, branch([lookup])]
+      admission.answer = (count) => (count >= 4 ? 'DENIED' : null)
+      expect(await refusal(preview())).toBe('STEPS_PREVIEW_DENIED')
+      expect(reads).toHaveLength(2)
+      expect(recorded).toEqual([{
+        executionId: expect.stringMatching(/^atp_/), ruleId: 'atr_1', sheetId: scope.sheetId, actorId: 'u_owner',
+        triggeredAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number), error: 'STEPS_PREVIEW_DENIED', steps: [],
+      }])
     })
 
     it('never sends a read with the branch switch off, including earlier top-level reads', async () => {
