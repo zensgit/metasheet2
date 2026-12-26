@@ -68,6 +68,15 @@ const FILL_INSTANCES = [
     LEFT JOIN orgs o ON i.template_id IS NULL AND i.id LIKE 'afs:%' AND o.shape_ok
                     AND o.org_id = substring(i.subject_snapshot ->> 'projectId' FROM '^(.+):after-sales$')
    WHERE i.org_id IS NULL AND (t.org_id IS NOT NULL OR o.org_id IS NOT NULL)`),
+  // Its requester never belonged to the organization of the template: somebody has to say whose the approval is. Read
+  // anew each time, because memberships change and a template can get another organization.
+  `DELETE FROM org_backfill_evidence WHERE table_name = 'approval_instances' AND source = 'requester_org'`,
+  evidence('approval_instances', `
+  SELECT e.row_id AS id, m.org_id, 'requester_org' AS source
+    FROM org_backfill_evidence e JOIN approval_instances i ON i.id = e.row_id
+    JOIN user_orgs m ON m.user_id = i.requester_snapshot ->> 'id'
+   WHERE (SELECT count(*) FROM orgs) > 1 AND e.table_name = 'approval_instances' AND e.source = 'template_org'
+     AND NOT EXISTS (SELECT 1 FROM user_orgs own WHERE own.user_id = m.user_id AND own.org_id = e.org_id)`),
   `UPDATE approval_instances i SET org_id = v.org_id FROM org_backfill_verdict v
     WHERE v.table_name = 'approval_instances' AND v.row_id = i.id AND v.verdict = 'assigned'
       AND i.org_id IS DISTINCT FROM v.org_id`,

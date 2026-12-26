@@ -260,6 +260,38 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 2])
   }))
 
+  it('leaves an approval open whose requester only ever belonged to another organization than its template', inTransaction(async (q, trx) => {
+    await takeBackLater(trx)
+    await approvals.down(trx)
+    await secondOrg(q)
+    await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('stays', 'default', false), ('left', 'other', false),
+      ('joins', 'other', false), ('moved', 'default', false), ('moved', 'other', true)`)
+    const used = await template(q, 'used')
+    await approval(q, 'named', 'default', used)
+    for (const requester of ['stays', 'left', 'joins', 'moved', 'unknown']) {
+      await approval(q, requester, null, used)
+      await q(`UPDATE approval_instances SET requester_snapshot = jsonb_build_object('id', id) WHERE id = $1`, [requester])
+    }
+    await approvals.up(trx)
+    const orgs = async () => Object.fromEntries((await q('SELECT id, org_id FROM approval_instances')).map(row => [row.id, row.org_id]))
+    const filled = { named: 'default', stays: 'default', moved: 'default', unknown: 'default' }
+    expect(await orgs()).toEqual({ ...filled, left: null, joins: null })
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 2, 2])
+
+    // Somebody says whose it is. Under a template of the other organization it stays counted.
+    await dispose(q, 'approval_instances', 'left', 'other')
+    await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ('joins', 'default', true)`)
+    await repeat(q)
+    expect(await orgs()).toEqual({ ...filled, left: 'other', joins: 'default' })
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 1])
+
+    // A decision about the template does not take the approval of somebody who only belonged to the first one with it.
+    await dispose(q, 'approval_templates', used, 'other')
+    await repeat(q)
+    expect(await orgs()).toEqual({ named: 'default', stays: 'default', moved: 'other', unknown: 'other', left: 'other', joins: 'other' })
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 1, 2])
+  }))
+
   it('refuses to enforce isolation while an organization is missing, unsettled, outdated or contradicted', inTransaction(async (q) => {
     await secondOrg(q)
     await prepareEnforcing(q)
