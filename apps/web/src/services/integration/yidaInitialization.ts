@@ -151,6 +151,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_INITIALIZATION_INPUT: [400], YIDA_INITIALIZATION_DENIED: [403], YIDA_INITIALIZATION_CONFLICT: [409],
   YIDA_INITIALIZATION_INACTIVE: [503], YIDA_INITIALIZATION_CANCELLED: [409], YIDA_INITIALIZATION_UNAVAILABLE: [503],
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: [503], YIDA_INITIALIZATION_FORM_READ_REQUIRED: [409],
+  YIDA_INITIALIZATION_IDENTITY_ALTERED: [400], YIDA_INITIALIZATION_REQUIRED_FIELD: [409],
   // Issue #7066: a saved connection of another application / revoked, unknown or another tenant's.
   YIDA_INITIALIZATION_APP_MISMATCH: [409], YIDA_INITIALIZATION_CONNECTION_REVOKED: [409],
   YIDA_CONNECTION_TEST_APP_MISMATCH: [409], YIDA_CONNECTION_TEST_CONNECTION_REVOKED: [409],
@@ -166,7 +167,11 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
 const connectionTestOutcomes: readonly string[] = ['ok', 'upstream_rejected', 'unreachable', 'timeout']
 export class YidaInitializationClientError extends Error {
   readonly code: string
-  constructor(code: string) { super(code); this.name = 'YidaInitializationClientError'; this.code = code }
+  readonly fieldIndex?: number
+  constructor(code: string, fieldIndex?: number) {
+    super(code); this.name = 'YidaInitializationClientError'; this.code = code
+    if (fieldIndex !== undefined) this.fieldIndex = fieldIndex
+  }
 }
 type Row = Record<string, unknown>
 function invalid(): never { throw new YidaInitializationClientError('YIDA_INITIALIZATION_RESPONSE_INVALID') }
@@ -558,6 +563,12 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED'
           || error.code === 'YIDA_CONNECTION_TEST_DENIED' || error.code === 'YIDA_SETUP_DRAFT_DENIED'
           || error.code === 'YIDA_SAVED_CONNECTION_DENIED') invalidate(error.code)
+        if (error.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED' || error.code === 'YIDA_INITIALIZATION_REQUIRED_FIELD') {
+          const index = response.headers.get('X-Yida-Field-Index')
+          if (index !== null && /^(0|[1-9]\d{0,2})$/u.test(index) && Number(index) < 256) {
+            throw new YidaInitializationClientError(error.code, Number(index))
+          }
+        }
         throw new YidaInitializationClientError(error.code)
       }
       if (response.status !== expectedStatus) invalid()

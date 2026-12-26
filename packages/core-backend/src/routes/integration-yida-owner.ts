@@ -3,7 +3,8 @@ import { types } from 'node:util'
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
 import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-service'
-import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
+import { YIDA_FIELD_INDEX_HEADER, yidaInitializationErrorCode, yidaInitializationFieldIndex,
+  type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
@@ -600,11 +601,13 @@ function sendError(res: Response, error: unknown) {
   // not a conflict with the slot's state.
   const initializationStatus: Readonly<Record<string, number>> = { INPUT: 400, DENIED: 403, CONFLICT: 409, CANCELLED: 409,
     INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403, FORM_READ_REQUIRED: 409,
-    APP_MISMATCH: 409, CONNECTION_REVOKED: 409 }
+    IDENTITY_ALTERED: 400, REQUIRED_FIELD: 409, APP_MISMATCH: 409, CONNECTION_REVOKED: 409 }
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
   const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
   const settingReason = yidaSettingConflictReason(error)
+  const fieldIndex = yidaInitializationFieldIndex(error)
+  if (fieldIndex !== undefined && !res.headersSent && !res.destroyed) res.setHeader(YIDA_FIELD_INDEX_HEADER, String(fieldIndex))
   if (settingReason && !res.headersSent && !res.destroyed) res.setHeader(YIDA_SETTING_REASON_HEADER, settingReason)
   if (!res.writableEnded && !res.destroyed) res.status(isInitialization ? initializationStatus[initialSuffix!] : statuses[safe]).json({ ok: false, error: { code: safe } })
 }

@@ -380,6 +380,31 @@ describe('initialization host control and exact persistence query contracts', ()
     await rejected(f.runtime.initialize(actor, input()), 'DENIED')
     expect(f.initialize).not.toHaveBeenCalled()
   })
+  it.each([
+    { control: 'multiSelect' }, { control: 'checkbox' },
+    { control: 'select', selection: { mode: 'fixed', values: ['A'] } },
+    { control: 'radio', selection: { mode: 'map', entries: [{ from: 'A', values: ['B'] }] } },
+  ])('rejects altered identity ($control) before creating a producer even without a form read', async field => {
+    const { f } = await active(), supplied = input()
+    const config = { businessKey: ['material'], fieldMap: [{ source: 'material', target: 'choice' }],
+      fieldCatalog: [{ id: 'choice', ...field, options: ['A', 'B'] }] }
+    await rejected(f.runtime.initialize(actor, { ...supplied, draft: { ...(supplied.draft as Row), config } }), 'IDENTITY_ALTERED')
+    expect(f.createProducer).not.toHaveBeenCalled()
+    expect(f.commits).toBe(0)
+  })
+  it('preserves a required field position through the closed boundary without invoking a writer', async () => {
+    const f = fixture()
+    const runtime = createYidaInitializationRuntime({ database: f.database, security: f.security,
+      readFormFieldsEnablement: () => 'true',
+      hasVerifiedFormRead: (_actor, _input, missing) => { missing(6); return false },
+    })
+    await runtime.createPluginCapability().activate(f.binding)
+    const error = await runtime.initialize(actor, input()).catch((failure: unknown) => failure)
+    expect(yidaInitializationErrorCode(error)).toBe('YIDA_INITIALIZATION_REQUIRED_FIELD')
+    expect(bootstrap.yidaInitializationFieldIndex(error)).toBe(6)
+    expect(f.createProducer).not.toHaveBeenCalled()
+    expect(f.commits).toBe(0)
+  })
   it('rejects missing POST input, extra identity, accessors and absent allocation before any DB', async () => {
     const { f } = await active(), original = input()
     const getter = vi.fn(() => commandId)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { checkYidaMappings, yidaMappingFlagText } from '../src/services/integration/yidaMappingCheck'
-import { blankMappingRow, type YidaSetupMappingRow } from '../src/services/integration/yidaSetupMapping'
+import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, type YidaSetupMappingRow } from '../src/services/integration/yidaSetupMapping'
+import { buildTargetMapping, targetMappingRows } from '../src/services/integration/yidaTargetSettings'
 
 // Issue #7092: is each chosen YiDa field ID the column the operator means? Synthetic titles and IDs only.
 const field = (fieldId: string, label: string, componentName = 'TextField', parentId: string | null = null) => ({ fieldId, label, componentName, parentId })
@@ -8,6 +9,62 @@ const row = (source: string, target: string): YidaSetupMappingRow => ({ ...blank
 const codes = (checks: ReturnType<typeof checkYidaMappings>, source: string) => checks.find(check => check.source === source)?.flags.map(flag => flag.code)
 
 describe('checkYidaMappings (issue #7092)', () => {
+  const columns = STOCK_PREP_YIDA_SOURCE_FIELDS.slice(0, 8).map(({ source: id, label: name, type }) => ({ id, name, type }))
+  const fields = columns.map(({ id, name, type }) => field(id, name, type === 'number' ? 'NumberField' : 'TextField'))
+  const target = { appType: 'APP', formUuid: 'FORM', connectionId: 'synthetic' }
+
+  it.each(['multiSelect', 'checkbox'] as const)('rejects %s for identity fields even with a valid option and manual confirmation', control => {
+    const componentName = control === 'multiSelect' ? 'MultiSelectField' : 'CheckboxField'
+    const catalog = fields.map(item => item.fieldId === 'material' ? { ...item, componentName } : item)
+    const rows = defaultMappingRows(catalog).slice(0, 8)
+    expect(rows[4].target).toBe('')
+    expect(checkYidaMappings(rows, catalog).find(check => check.source === 'material')?.level).toBe('blocked')
+    Object.assign(rows[4], { target: 'material', control, optionsText: 'MAT-1' })
+    for (const directory of [catalog, null]) {
+      const check = checkYidaMappings(rows, directory)[4]
+      expect(check.level).toBe('blocked')
+      expect(check.flags[0].code).toBe('YIDA_INITIALIZATION_IDENTITY_ALTERED')
+      expect(yidaMappingFlagText(check, check.flags[0])).toMatch(/材质.*文本.*单选/u)
+    }
+    expect(buildYidaSetupConfig({ ...target, rows })).toMatchObject({
+      ok: false, issues: [{ row: 4, code: 'YIDA_INITIALIZATION_IDENTITY_ALTERED' }],
+    })
+    const priority = { ...rows[4], source: 'priority', target: 'priority' }
+    expect(checkYidaMappings([priority], [field('priority', '优先级', componentName)])[0].level).toBe('ok')
+  })
+
+  it('only allows a single selection that preserves every identity value', () => {
+    const rows = defaultMappingRows(fields).slice(0, 8)
+    const original = { mode: 'map' as const, entries: [{ from: 'A', values: ['A'] }] }
+    for (const selection of [original, { mode: 'fixed' as const, values: ['A'] },
+      { mode: 'map' as const, entries: [...original.entries, { from: 'B', values: ['A'] }] }]) {
+      Object.assign(rows[4], { control: 'select', optionsText: 'A', selection })
+      expect(buildYidaSetupConfig({ ...target, rows }).ok).toBe(selection === original)
+      expect(checkYidaMappings(rows, null)[4].level === 'blocked').toBe(selection !== original)
+    }
+  })
+
+  it('uses the same required parent definition as the subsequent sheet mapping and rejects a downgraded or omitted field', () => {
+    const catalog = { ...target, fields: fields.map(item => item.fieldId === 'parentCode' ? { ...item, required: true as const } : item) }
+    const rows = defaultMappingRows(catalog.fields).slice(0, 8)
+    expect(rows[6].yidaRequired).toBe(true)
+    const built = buildYidaSetupConfig({ ...catalog, rows })
+    const next = buildTargetMapping(catalog, targetMappingRows(catalog, columns, true), columns, true)
+    expect(built.ok && built.config.emptyKeyFields).toEqual([])
+    expect(built.ok && built.config.fieldMap).toEqual(next.config.fieldMap)
+    rows[6].yidaRequired = false
+    expect(checkYidaMappings(rows, catalog.fields)[6]).toMatchObject({
+      level: 'blocked', flags: [{ code: 'YIDA_INITIALIZATION_REQUIRED_FIELD' }],
+    })
+    for (const input of [rows, rows.filter(row => row.source !== 'parentCode')]) {
+      const result = buildYidaSetupConfig({ ...catalog, rows: input })
+      expect(!result.ok && result.issues.some(issue => issue.code === 'YIDA_INITIALIZATION_REQUIRED_FIELD'
+        && issue.message.includes('父组件图号'))).toBe(true)
+    }
+    expect(defaultMappingRows(fields)[6].yidaRequired).toBe(false)
+    expect(buildYidaSetupConfig({ ...target, fields, rows })).toMatchObject({ ok: true, config: { emptyKeyFields: ['parentCode'] } })
+  })
+
   it('without the current form directory nothing is checked, and each mapped row says so', () => {
     const checks = checkYidaMappings([row('quantity', 'numberField_a'), row('projectNo', '')], null)
     expect(checks).toHaveLength(1)

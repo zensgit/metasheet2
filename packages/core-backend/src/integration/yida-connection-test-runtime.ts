@@ -318,7 +318,10 @@ const writableComponents = new Map<string, string>([
   ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
   ['SelectField', 'select'], ['RadioField', 'radio'], ['MultiSelectField', 'multiSelect'], ['CheckboxField', 'checkbox'],
 ])
-type VerifiedFormRead = { at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>; settingsOnly: boolean }
+type VerifiedFormRead = {
+  at: number; requiredFields: readonly { id: string; index: number }[]; fingerprint: string
+  controlsByFieldId: ReadonlyMap<string, string>; settingsOnly: boolean
+}
 type VerifiedConnection = { fingerprint: string; at: number; addCommandId?: string }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
@@ -567,7 +570,8 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               // Bind the controls to the material resolved for this form, including saved connections.
               state.verifiedFormRead = {
                 settingsOnly: adding,
-                requiredIds: formRead.fields.filter(f => f.required && f.parentId === null).map(f => f.fieldId),
+                requiredFields: formRead.fields.flatMap((field, index) =>
+                  field.required === true && field.parentId === null ? [{ id: field.fieldId, index }] : []),
                 at: Date.now(), fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
                 controlsByFieldId,
               }
@@ -622,24 +626,21 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
     test(actor: YidaConnectionTestActor, input: YidaConnectionTestInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options) },
     // Host-only check against an already captured initialization input. Nothing from the
     // browser claims that its fields were read, and sealing performs no additional probe.
-    hasVerifiedFormRead(actor: YidaConnectionTestActor, input: YidaInitializationInput, forSettings = false): boolean {
+    hasVerifiedFormRead(actor: YidaConnectionTestActor, input: YidaInitializationInput, forSettings = false,
+      onMissingRequired?: (index: number) => void): boolean {
       const verified = active?.verifiedFormRead
       if (!verified || terminal || active?.closed || (verified.settingsOnly && !forSettings)) return false
       try {
         const material = record(input.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
-          fieldMap?: Array<{ target?: unknown; type?: unknown }>
+          fieldMap?: Array<{ target?: unknown; type?: unknown; required?: unknown }>
           fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown }>
         } }).config
         if (forSettings) {
           // A settings save needs the full current text/number catalogue, including unmapped components.
-          // Absence of a required flag still needs an explicit review. A known required field cannot be dropped.
           const age = Date.now() - verified.at
           if (readEnablement() !== 'true' || !formFieldsEnabled() || !savedEnabled() || age < 0 || age > 15 * 60 * 1000 || !Array.isArray(config?.fieldCatalog)) return false
-          for (const id of verified.requiredIds) {
-            if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)) return false
-          }
           for (const [key, control] of verified.controlsByFieldId) {
             if ((control === 'text' || control === 'number') && !config.fieldCatalog.some(field => field?.id === key)) return false
           }
@@ -648,14 +649,23 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },
         })
-        return candidate.mode === 'candidate' && candidate.form !== undefined && verified.fingerprint === formReadFingerprint(actor, candidate, candidate.form)
-          && Array.isArray(config?.fieldMap) && config.fieldMap.every(field => {
-            if (typeof field?.target !== 'string') return false
-            const control = verified.controlsByFieldId.get(field.target)
-            return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
-          })
-          && Array.isArray(config?.fieldCatalog) && config.fieldCatalog.every(field =>
-            typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
+        if (candidate.mode !== 'candidate' || !candidate.form || verified.fingerprint !== formReadFingerprint(actor, candidate, candidate.form)
+          || !Array.isArray(config?.fieldMap) || !Array.isArray(config.fieldCatalog)) return false
+        // Only an affirmative declaration is authoritative. Verify both sides before sealing slot 1
+        // or saving settings, without imposing the settings-only full catalogue on initialization.
+        for (const { id, index } of verified.requiredFields) {
+          if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)
+            || !config.fieldMap.some(field => field?.target === id && field.required === true)) {
+            onMissingRequired?.(index)
+            return false
+          }
+        }
+        return config.fieldMap.every(field => {
+          if (typeof field?.target !== 'string') return false
+          const control = verified.controlsByFieldId.get(field.target)
+          return control !== undefined && field.type === (control === 'number' ? 'number' : 'string')
+        }) && config.fieldCatalog.every(field =>
+          typeof field?.id === 'string' && typeof field.control === 'string' && verified.controlsByFieldId.get(field.id) === field.control)
       } catch { return false }
     },
     // Issue #7066, host only: did this owner's latest successful candidate test (pair + form read), within the

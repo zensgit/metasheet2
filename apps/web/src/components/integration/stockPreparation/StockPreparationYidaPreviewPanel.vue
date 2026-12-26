@@ -131,10 +131,10 @@
         <label v-if="!manualTargets">宜搭字段<select :value="row.target" :data-testid="`sp-yida-map-target-${index}`" @change="targetChanged(row, $event)"><option value="">请选择</option><option v-for="field in targetOptions(index)" :key="field.fieldId" :value="field.fieldId">{{ field.label || field.fieldId }} · {{ componentLabel(field.componentName) }} · {{ field.fieldId }}</option></select></label>
         <template v-else>
           <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off"></label>
-          <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
+          <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect" :disabled="stockPrepYidaSourceField(row.source)?.identity">下拉多选</option><option value="checkbox" :disabled="stockPrepYidaSourceField(row.source)?.identity">多选</option></select></label>
         </template>
         <label v-if="row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
-        <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
+        <label><input v-model="row.yidaRequired" type="checkbox" :disabled="requiredByForm.has(row.target)" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
         <div v-if="checkFor(index)" class="sp-yida-setup__map-check" :data-level="checkFor(index)!.level" :data-testid="`sp-yida-map-check-${index}`">
           <p v-if="checkFor(index)!.title !== null" :data-testid="`sp-yida-map-name-${index}`">对应宜搭字段：「{{ checkFor(index)!.title || '（无标题）' }}」 · {{ checkFor(index)!.componentLabel }} · {{ checkFor(index)!.target }}<span v-if="checkFor(index)!.level === 'ok'">（已核对）</span></p>
@@ -142,7 +142,7 @@
         </div>
       </div>
       <button v-if="mappingRows.length < sourceFields.length" type="button" data-testid="sp-yida-map-add" @click="mappingRows.push(blankMappingRow())">添加映射行</button>
-      <ul v-if="mappingIssues.length > 0" data-testid="sp-yida-map-issues"><li v-for="(issue, index) in mappingIssues" :key="index">{{ issue.row === null ? '' : `第 ${issue.row + 1} 行：` }}{{ issue.message }}</li></ul>
+      <ul v-if="mappingIssues.length > 0" data-testid="sp-yida-map-issues"><li v-for="(issue, index) in mappingIssues" :key="index" :data-code="issue.code">{{ issue.row === null ? '' : `第 ${issue.row + 1} 行：` }}{{ issue.message }}</li></ul>
     </fieldset>
 
     <!-- ── 第 3 步：预演 ── -->
@@ -187,7 +187,7 @@
       </label>
       <section v-if="keyChecks.length > 0" data-testid="sp-yida-key-check">
         <h4>主要字段核对（保存后不能修改）</h4>
-        <ul><li v-for="check in keyChecks" :key="check.source" :data-level="check.level" :data-testid="`sp-yida-key-check-${check.source}`">{{ check.sourceLabel }} → {{ check.title === null ? '' : `「${check.title || '（无标题）'}」` }}{{ check.target }}：{{ check.level === 'ok' ? '已核对' : check.level === 'review' ? '请核对（见第 2 步提示）' : '未读表，无法自动核对' }}</li></ul>
+        <ul><li v-for="check in keyChecks" :key="check.source" :data-level="check.level" :data-testid="`sp-yida-key-check-${check.source}`">{{ check.sourceLabel }} → {{ check.title === null ? '' : `「${check.title || '（无标题）'}」` }}{{ check.target }}：{{ check.level === 'ok' ? '已核对' : check.level === 'blocked' ? '请返回第 2 步修改映射' : check.level === 'review' ? '请核对（见第 2 步提示）' : '未读表，无法自动核对' }}</li></ul>
         <label v-if="keyCheckNeedsAck"><input :checked="keyCheckAck" type="checkbox" data-testid="sp-yida-key-check-ack" @change="setKeyCheckAck">{{ keyChecks.some(check => check.level === 'review') ? '我已逐项核对标「请核对」的主要字段，ID 对应的就是要写入的那一列' : '我已对照宜搭表单逐项确认以上组件 ID' }}</label>
       </section>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
@@ -231,8 +231,8 @@ import { createYidaInitializationClient, YidaInitializationClientError, yidaCred
   type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
   type YidaSavedConnection, type YidaSetupDraftContent } from '../../../services/integration/yidaInitialization'
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
-import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
-  stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
+import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, fitsYidaSetupControl, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
+  stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, yidaIdentityHint, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
 import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
 
 /** What the server last said about the setup, for the page around this panel. */
@@ -398,8 +398,13 @@ const saveHints: Readonly<Record<string, string>> = Object.freeze({
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: '本次保存未写入数据：服务器的 ENCRYPTION_KEY / ENCRYPTION_SALT 未正确配置（为空、相同或用了默认值）。请服务器操作员按安装手册配置并重启后端，然后重新填写并保存。',
   YIDA_INITIALIZATION_FORM_READ_REQUIRED: '服务器未确认当前凭据和映射对应的字段读取结果。请重新填写凭据、读取字段并预演后保存。',
 })
+const refusedField = ref('')
 const errorHint = computed(() => {
   if (errorCode.value === '') return ''
+  if (errorCode.value === 'YIDA_INITIALIZATION_IDENTITY_ALTERED') return yidaIdentityHint(refusedField.value || '第 2 步的业务键字段')
+  if (errorCode.value === 'YIDA_INITIALIZATION_REQUIRED_FIELD') {
+    return `「${refusedField.value || '宜搭要求的字段'}」必填。请重新读取表单，在第 2 步保留必填映射，补齐预演数据后再保存。`
+  }
   if (errorCode.value.startsWith('YIDA_CONNECTION_TEST_') || errorCode.value === probeErrorCode.value) return refusalHints[errorCode.value] ?? ''
   // The server gives a missing owner registration and a passing fault the same code.
   if (errorCode.value === 'YIDA_INITIALIZATION_UNAVAILABLE' && !state.value) return '可能是网络或服务器暂时故障，也可能是服务器还没有登记接入负责人。重新读取后仍是这样，请实施人员先在服务器上核对登记。'
@@ -553,6 +558,7 @@ watch(
   { flush: 'sync' },
 )
 const mappable = computed(() => mappableYidaFields(yidaFields.value))
+const requiredByForm = computed(() => new Set(mappable.value.filter(field => field.required === true).map(field => field.fieldId)))
 function componentLabel(name: string): string { return yidaComponentLabel(name) }
 // A fresh field list fills in only the rows the operator has not chosen yet, and drops a choice that is not on this form.
 function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
@@ -563,11 +569,8 @@ function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
     if (!row.target) {
       const match = defaults.find(candidate => candidate.source === row.source && candidate.target && !mappingRows.some(other => other.target === candidate.target))
       if (match) { row.target = match.target; row.control = match.control }
-    } else {
-      const field = fields.find(candidate => candidate.fieldId === row.target)
-      const control = field ? yidaControlOf(field.componentName) : null
-      if (control) row.control = control
     }
+    applyTarget(row)
   }
 }
 function sourceOptions(index: number) {
@@ -578,7 +581,7 @@ function targetOptions(index: number) {
   const source = own ? stockPrepYidaSourceField(own.source) : undefined
   return mappable.value.filter(field => {
     const control = yidaControlOf(field.componentName)
-    if (source && (control === 'number') !== (source.type === 'number')) return false
+    if (source && (!control || !fitsYidaSetupControl(source, control))) return false
     return field.fieldId === own?.target || !mappingRows.some(row => row.target === field.fieldId)
   })
 }
@@ -588,12 +591,17 @@ function sourceChanged(row: YidaSetupMappingRow): void {
   if (manualTargets.value && field) row.control = field.type === 'number' ? 'number' : row.control === 'number' ? 'text' : row.control
 }
 function targetChanged(row: YidaSetupMappingRow, event: Event): void {
+  if (requiredByForm.value.has(row.target)) row.yidaRequired = stockPrepYidaSourceField(row.source)?.required ?? false
   row.target = (event.target as HTMLSelectElement).value
+  applyTarget(row)
+}
+function applyTarget(row: YidaSetupMappingRow): void {
   const field = yidaFields.value.find(candidate => candidate.fieldId === row.target)
   const control = field ? yidaControlOf(field.componentName) : null
   if (control) row.control = control
+  if (field?.required === true) row.yidaRequired = true
 }
-const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows }))
+const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows, fields: yidaFields.value }))
 const mappingIssues = computed(() => buildResult.value.ok ? [] : buildResult.value.issues)
 // Issue #7092: is each chosen ID the column the operator means? Checked against the directory of the CURRENT form only
 // (a change of application, form or reading credentials drops the read), and always by ID, never by title.
@@ -603,7 +611,8 @@ function checkFor(index: number): YidaMappingCheck | undefined { return mappingC
 function flagText(check: YidaMappingCheck, flag: YidaMappingCheckFlag): string { return yidaMappingFlagText(check, flag) }
 const keyChecks = computed(() => mappingChecks.value.filter(check => check.key))
 // A slot is permanent: a key field that is flagged, or that could not be checked, is confirmed by hand before saving.
-const keyCheckNeedsAck = computed(() => keyChecks.value.some(check => check.level !== 'ok'))
+const keyCheckNeedsAck = computed(() => !keyChecks.value.some(check => check.level === 'blocked')
+  && keyChecks.value.some(check => check.level !== 'ok'))
 const keyCheckAck = ref(false)
 // Any change of the mapping (any row, any setting) or of what the checks say withdraws the confirmation.
 watch(() => JSON.stringify([mappingRows, keyChecks.value.map(check => [check.source, check.target, check.level, check.flags.map(flag => flag.code)])]),
@@ -627,7 +636,7 @@ watch([appType, formUuid, mappingRows, rowsText, allocationMode, allocationProje
 function loadExample(): void { rowsText.value = createYidaProtocolExample('primary').text }
 function rowIssueReason(issue: YidaStaticRowIssue): string {
   const labels: Record<string, string> = {
-    KEY_MISSING: '业务键缺失', FIELD_REQUIRED: '必填字段缺失', FIELD_TYPE: '字段类型不符', DUPLICATE_LOCAL_KEY: '本地业务键重复',
+    KEY_MISSING: '业务键缺失，请在预演数据中补齐', FIELD_REQUIRED: '必填字段缺失，请在预演数据中补齐', FIELD_TYPE: '字段类型不符', DUPLICATE_LOCAL_KEY: '本地业务键重复',
     FIELD_OPTION_INVALID: '选项不在宜搭选项里', FIELD_NUMBER_INVALID: '数字无效',
   }
   const fields = (issue.fields ?? []).map(field => stockPrepYidaSourceField(field.source ?? '')?.label ?? field.source ?? field.target)
@@ -733,6 +742,9 @@ async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
   const active = generation, hadDrafts = draftsOn.value
   const draft = JSON.parse(JSON.stringify(persistentInput.value)) as YidaOwnerDraftInput
+  const submittedFields = yidaFields.value
+  const submittedSources = mappingRows.map(row => stockPrepYidaSourceField(row.source)?.label)
+  refusedField.value = ''
   archiveRuleDraft(draft)
   busy.value = true; uncertain.value = true; errorCode.value = ''; probeErrorCode.value = ''
   try {
@@ -753,6 +765,13 @@ async function save(): Promise<void> {
   } catch (error) {
     if (active === generation) {
       errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+      if (error instanceof YidaInitializationClientError && error.fieldIndex !== undefined) {
+        const index = error.fieldIndex
+        // Identity errors point into the submitted rows. A missing required field may have no row at all.
+        refusedField.value = error.code === 'YIDA_INITIALIZATION_IDENTITY_ALTERED'
+          ? submittedSources[index] || `第 ${index + 1} 行`
+          : submittedFields[index]?.label || `宜搭字段目录第 ${index + 1} 项`
+      }
       // Unknown outcome: never retried as a POST; the status is re-read until it is known.
       retriesLeft.value = RETRY_DELAYS.length
     }
@@ -1088,7 +1107,7 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 .sp-yida-setup__primary { border-color: var(--ms-color-primary); font-weight: 600; }
 .sp-yida-setup__req { color: var(--ms-color-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
-.sp-yida-setup__error { color: var(--ms-color-danger); }
+.sp-yida-setup__error, .sp-yida-setup [data-level="blocked"] { color: var(--ms-color-danger); }
 .sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
 .sp-yida-setup__map-check { flex-basis: 100%; display: grid; gap: var(--ms-space-1); color: var(--ms-text-2); }
