@@ -1368,6 +1368,7 @@ function createReparentedPullFixture(configureUpperBom) {
   }
   return {
     records,
+    source: data,
     preview: () => dryRunStockPreparationAction(options),
     apply: (dryRun, extra = {}) => applyStockPreparationAction({
       ...options,
@@ -1571,6 +1572,9 @@ async function testReparentedPullHoldsChangedBom() {
 
 async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
   for (const [label, change] of [
+    ['child rename', (data) => {
+      data.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B').IdentityName = 'Valve'
+    }],
     ['child quantity', (data) => {
       data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').Bom_ExAttr1 = '99'
     }],
@@ -1592,7 +1596,8 @@ async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
     assert.equal(dryRun.status, 'manual_confirm_required', label)
     assert.equal(dryRun.counts.manual_confirm, 2, label)
     assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'), label)
-    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    await assert.rejects(() => fixture.apply(dryRun), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'), label)
+    await fixture.apply(await fixture.preview(), { acceptManualConfirmHold: true })
 
     for (const original of [assembly, bolts]) {
       const positions = fixture.records.rows.filter((row) => row.data.componentSourceId === original.data.componentSourceId)
@@ -1600,6 +1605,8 @@ async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
     }
     assert.equal(assembly.data.stockPreparationStatus, 'synthetic-assembly-ready', label)
     assert.equal(bolts.data.stockPreparationStatus, 'synthetic-ready', label)
+    assert.equal(bolts.data.demandDate, '2028-02-29', label)
+    assert.equal(bolts.data.leadTimeDays, 4, label)
     const successor = fixture.records.rows.find((row) => row.id !== nuts.id && row.data.componentSourceId === 'PART-C')
     assert.equal(nuts.data.active, false, label)
     assert.equal(successor.data.blankType, 'synthetic-sheet', label)
@@ -1608,6 +1615,46 @@ async function testReparentedPullHoldsAssemblyWhenChildContentChanges() {
     const retry = await fixture.preview()
     assert.equal(retry.counts.manual_confirm, 2, label)
     assert.equal(retry.counts.add, 0, label)
+  }
+}
+
+async function testReparentedPullUsesSameNameRuleAsInPlaceRefresh() {
+  for (const [label, before, after, changed] of [
+    ['case only', 'Bolt', 'bolt', true],
+    ['whitespace in name', 'Bolt', 'Bolt\t', true],
+    ['space after name', 'Bolt', 'Bolt ', false],
+    ['specification only', 'Bolt M8', 'Bolt M10', false],
+    ['rename with same specification', 'Bolt M8', 'Valve M8', true],
+    ['empty historical name', '', 'Bolt', true],
+    ['missing historical name', undefined, 'Bolt', true],
+    ['omitted incoming name', 'Bolt', undefined, false],
+    ['explicit null', 'Bolt', null, true],
+    ['both names empty', '', '', false],
+    ['string template', '2002', 2002, false],
+  ]) {
+    const fixture = createReparentedPullFixture()
+    // Make the renamed part a grandchild so both levels of the subtree check must agree.
+    fixture.source.DN_PDM_BomHeadInfo.push({ part_id: 'PART-C', bom_id: 'BOM-C', SysVer: 'V1', bom_able: true })
+    fixture.source.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').bom_pid = 'BOM-C'
+    const part = fixture.source.DN_PDM_PartLibraryInfo.find((row) => row.OBJ_ID === 'PART-B')
+    part.IdentityName = before
+    const { bolts } = await fillChildAssembly(fixture)
+    part.IdentityName = after
+    const inPlace = await fixture.preview()
+    assert.equal(inPlace.evidence.plan.identityChanges?.changedFieldCounts.componentName ?? 0, changed ? 1 : 0, label)
+
+    fixture.pullFromUpperAssembly()
+    const moved = await fixture.preview()
+    assert.equal(moved.status, changed ? 'manual_confirm_required' : 'ready', label)
+    assert.equal(moved.counts.manual_confirm, changed ? 3 : 0, label)
+    assert.equal(moved.counts.inactive, changed ? 0 : 3, label)
+    if (!changed) {
+      await fixture.apply(moved)
+      const successor = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+      assert.equal(successor.data.stockPreparationStatus, 'synthetic-ready', label)
+      assert.equal(successor.data.demandDate, '2028-02-29', label)
+      assert.equal(successor.data.leadTimeDays, 4, label)
+    }
   }
 }
 
@@ -1808,6 +1855,7 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 async function main() {
   await testExistingInactiveRowsRequireSeparateRepair()
   await testReparentedPullHoldsAssemblyWhenChildContentChanges()
+  await testReparentedPullUsesSameNameRuleAsInPlaceRefresh()
   await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()
   await testReparentedPullKeepsRemovedPreparedChildWhenAssemblyVersionChanges()
   await testReparentedPullHoldsChangedBom()
