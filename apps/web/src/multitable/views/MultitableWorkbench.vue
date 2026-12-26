@@ -738,7 +738,7 @@
         @ai-preview="onAiPreviewField" @ai-run="onAiRunField"
         @run-button="onRunButton"
         @approval-submitted="onRecordApprovalSubmitted"
-        @records-changed="grid.reloadCurrentPage()"
+        @records-changed="onRowFilled"
         @comment-submit="onSubmitComment" @comment-resolve="onResolveComment" @comment-reply="onReplyToComment" @comment-edit="onEditComment" @comment-delete="onDeleteComment" @comment-cancel-reply="onCancelCommentReply" @comment-cancel-edit="onCancelCommentEdit" @update:comment-draft="commentDraft = $event" @comment-react="onReactToComment" @comment-unreact="onUnreactToComment"
       />
     </div>
@@ -1416,6 +1416,7 @@ const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBas
   demandDateSessionEpoch.value += 1
   bases.value = []
   installingTemplateId.value = null
+  refreshRowFills()
   void loadBases({ force: true })
 })
 const workbench = useMultitableWorkbench({
@@ -8408,6 +8409,12 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || denial !== recordDenials.get(recordId)
       || left !== sheetsLeft || !grid.isWriteIdentityCurrent(readIdentity)
   }
+}
+
+// As a change by someone else, in place: with a page reload a row the view no longer shows would close the drawer, and
+// the dialog in it, before the person has read the answer.
+async function onRowFilled(recordId: string): Promise<void> {
+  if (!await mergeRemoteRecordContext(recordId)) await grid.reloadCurrentPage()
 }
 
 async function applyRemoteRecordPatchContext(payload: {

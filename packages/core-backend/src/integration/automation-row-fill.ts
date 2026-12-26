@@ -136,6 +136,13 @@ const FILL_STOP = {
   draft_refused: 'unavailable',
 } as const satisfies Record<Exclude<StepOutputReason, 'ok'> | 'not_one_row', 'row_unavailable' | 'busy' | 'nothing_found' | 'unavailable'>
 
+/** Several records for one key come back as a source error; to the editor that is the same as none. */
+function stopOf({ reason, steps }: StepsPreviewResult) {
+  if (reason === 'ok') return null
+  const several = steps.find(({ output }) => output.reason === reason)?.output.errorClass === 'READ_SOURCE_PROBE_SHAPE_MISMATCH'
+  return several ? 'nothing_found' : FILL_STOP[reason]
+}
+
 export async function runRowFill(
   scope: StepsPreviewScope,
   input: RowFillInput,
@@ -170,12 +177,14 @@ export async function runRowFill(
   })
   if (clientSignal.aborted) throw new StepsPreviewError('CANCELLED')
   if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
+  const stop = stopOf(result)
   if ('digest' in input) {
     if (!writable) throw new RowWriteBackError('FORBIDDEN')
+    if (stop === 'nothing_found') throw new RowWriteBackError('NOT_ONE_ROW')
     return { written: await writeRowBack(req, scope, input, result, writeBack) }
   }
   if (!writable) return { fill: { ready: false, reason: 'not_writable' } }
-  if (result.reason !== 'ok') return { fill: { ready: false, reason: FILL_STOP[result.reason] } }
+  if (stop) return { fill: { ready: false, reason: stop } }
   const row = await readRowState(writeBack.query, sheetId, input.recordId)
   if (!row) return { fill: { ready: false, reason: 'row_unavailable' } }
   if (row.version !== pickedVersion) return { fill: { ready: false, reason: 'unavailable' } }

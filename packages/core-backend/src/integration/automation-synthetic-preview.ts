@@ -34,8 +34,9 @@
  *   then the flag, the fixed catalog entry and the run budget.
  * LOCK ORDER: automation_rules -> meta_sheets -> user_roles -> role_permissions -> user_permissions ->
  *   users -> user_orgs -> user_namespace_admissions -> platform_member_group_members -> spreadsheet_permissions.
- *   Only shared row locks are taken, and only the rows that carry this actor's authority; no global
- *   metadata table is locked and nothing is held across a provider page.
+ *   Only shared row locks are taken, and only the rows that carry this actor's authority (a row fill: those of
+ *   the person who fills, then those of the rule's creator, in the same transaction); no global metadata table is
+ *   locked and nothing is held across a provider page.
  * LINEARIZATION POINT: the return of the last locking read (L5) of the checkpoint transaction. Every
  *   positive authority row that contributed is then held FOR SHARE until that transaction COMMITs, so a
  *   concurrent revocation (DELETE/UPDATE of any of those rows) waits for the COMMIT and is seen by the
@@ -70,7 +71,7 @@ import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { executeSyntheticPreviewPlan, type SyntheticPreviewStepSummary } from '../multitable/automation-executor'
 import { createRunValueStore, isRunValueStoreError, type RunValueRef, type RunValueStore } from '../multitable/automation-run-values'
-import { applySheetPermissionScope, summarizeSheetPermissionCodes } from '../multitable/permission-service'
+import { applyContextSheetRecordWriteGrant, applySheetPermissionScope, summarizeSheetPermissionCodes } from '../multitable/permission-service'
 import { deriveCapabilities } from '../multitable/sheet-capabilities'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
 import { checkConnectionOwnerMembershipOnTransaction } from './automation-run-authority'
@@ -357,6 +358,7 @@ export async function admitPreviewOnTransaction(
   // L2
   const sheets = (await trx.query('SELECT id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL FOR SHARE', [scope.sheetId])).rows
   if (sheets.length !== 1 || sheets[0]?.id !== scope.sheetId) fail('NOT_FOUND')
+  if (checkRowFill) await admitRowFillEditorOnTransaction(trx, scope)
   // L3
   const owner = checkRowFill ? { ...scope, actorId: String(rules[0].created_by) } : scope
   const actorRefusal = await refuseActor(trx, owner)
@@ -364,11 +366,14 @@ export async function admitPreviewOnTransaction(
   if (actorRefusal) fail(checkRowFill ? 'UNAVAILABLE' : actorRefusal)
   const scoped = await lockPreviewSheetCapabilities(trx, owner.sheetId, owner.actorId)
   if (!scoped.canManageAutomation) fail(checkRowFill ? 'UNAVAILABLE' : 'DENIED')
-  if (checkRowFill) await admitRowFillEditorOnTransaction(trx, scope)
   return rules[0]
 }
 
 export async function admitRowFillEditorOnTransaction(trx: Queryable, { sheetId, actorId, tenantId }: Omit<SyntheticPreviewScope, 'ruleId'>) {
+  // Every opened sheet and every fill comes here. While a directory sync holds these people they give up and say so,
+  // instead of keeping a connection; and as they do it before PostgreSQL looks for a deadlock (after 1 s), the sync,
+  // which locks the same people in another order, is not the one that is cancelled.
+  await trx.query("SET LOCAL lock_timeout = '500ms'")
   const scoped = await lockPreviewSheetCapabilities(trx, sheetId, actorId, tenantId)
   if (!scoped.canEditRecord) fail('DENIED')
 }
@@ -379,7 +384,9 @@ async function lockPreviewSheetCapabilities(trx: Queryable, sheetId: string, act
   if (editorTenantId !== undefined && await checkConnectionOwnerMembershipOnTransaction(trx, { principalId: actorId, tenantId: editorTenantId })) fail('DENIED')
   // L5 — linearization point is the return of this read.
   const sheetScope = await lockSheetScope(trx, sheetId, actorId, capability.roleIds)
-  return applySheetPermissionScope(deriveCapabilities(capability.permissions, capability.isAdminRole), sheetScope, capability.isAdminRole)
+  // As the grid: a grant on the sheet makes an editor of someone without the global right.
+  const apply = editorTenantId === undefined ? applySheetPermissionScope : applyContextSheetRecordWriteGrant
+  return apply(deriveCapabilities(capability.permissions, capability.isAdminRole), sheetScope, capability.isAdminRole)
 }
 
 export type SyntheticPreviewRuntime = Readonly<{

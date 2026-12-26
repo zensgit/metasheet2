@@ -504,6 +504,12 @@ describe('the picked row', () => {
     expect(await read({ a: 'f1', b: 'f2' })).toEqual({ a: 'A', b: null })
   })
 
+  it('for a fill the person needs no export right of their own', async () => {
+    const fill = (extra: Row) => readPickedRow({} as never, { sheetId: 's', recordId: 'rec_1', columns: { a: 'f1' }, fill: true }, allow(access(extra)))
+    expect(await fill({ canExport: false })).toEqual({ a: 'A' })
+    expect(await fill({ canExport: false, canRead: false })).toBeNull()
+  })
+
   it.each<[string, Record<string, string>, Partial<PickedRowDependencies> | undefined]>([
     ['no read right', { a: 'f1' }, access({ canRead: false })],
     ['no export right', { a: 'f1' }, access({ canExport: false })],

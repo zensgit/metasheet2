@@ -104,6 +104,10 @@ const ROW_FILL_DISABLED: CallConnectionRefusal = Object.freeze({
   code: 'ROW_FILL_DISABLED',
   message: "row fill is disabled on this deployment (INTEGRATION_AUTOMATION_ROW_FILL_ENABLED is not 'true'): remove rowInput.forEditors",
 })
+export const ROW_FILL_CREATOR_ONLY: CallConnectionRefusal = Object.freeze({
+  code: 'ROW_FILL_CREATOR_ONLY',
+  message: 'only the creator can change the actions of a rule that fills rows for editors',
+})
 const ROW_FILL_SHARED_CONNECTION: CallConnectionRefusal = Object.freeze({
   code: 'ROW_FILL_SHARED_CONNECTION',
   message: 'a rule that fills rows for editors cannot use a shared connection',

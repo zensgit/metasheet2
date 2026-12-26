@@ -2,13 +2,11 @@
   <Teleport to="body">
     <dialog ref="panel" class="meta-row-fill" data-testid="row-fill-dialog" :aria-label="title" @cancel.prevent="emit('close')" @keydown.stop>
       <strong>{{ title }}</strong>
-      <label v-if="rules.length > 1 && !ruleId">
+      <p v-if="ruleId && ruleName(ruleId)" data-testid="row-fill-rule">{{ ruleName(ruleId) }}</p>
+      <div v-if="rules.length > 1 && !ruleId" class="meta-row-fill__rules">
         {{ tr('选择规则', 'Choose a rule') }}
-        <select value="" @change="read(($event.target as HTMLSelectElement).value)">
-          <option value="" disabled>{{ tr('请选择', 'Choose') }}</option>
-          <option v-for="rule in rules" :key="rule.id" :value="rule.id">{{ rule.name || tr('未命名规则', 'Unnamed rule') }}</option>
-        </select>
-      </label>
+        <MtButton v-for="rule in rules" :key="rule.id" :data-row-fill-rule="rule.id" @click="read(rule.id)">{{ ruleName(rule.id) }}</MtButton>
+      </div>
       <p v-else-if="reading" role="status">{{ tr('正在读取…', 'Reading…') }}</p>
       <p v-else-if="writing" role="status">{{ tr('正在重新读取并填入…', 'Reading again and filling the row…') }}</p>
       <p v-else-if="written" role="status">{{ tr('已填入。', 'Row filled.') }}</p>
@@ -39,7 +37,8 @@ const props = defineProps<{
   rules: RowFillRule[]
   fields: ReadonlyArray<{ id: string; name: string }>
   client: MultitableApiClient
-  reloadRecords: () => void
+  /** Whatever the answer to a confirmation was, this row may hold other values now. */
+  rowChanged: (recordId: string) => void
 }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const { isZh } = useLocale()
@@ -53,6 +52,8 @@ const written = ref(false)
 const errorText = ref('')
 const offer = shallowRef<Extract<RowFillResult, { ready: true }>>()
 const controller = new AbortController()
+
+const ruleName = (id: string) => props.rules.find((rule) => rule.id === id)?.name || (props.rules.length > 1 ? tr('未命名规则', 'Unnamed rule') : '')
 
 const unavailable = () => tr('现在读不了，请稍后再试。一直这样，请告诉建这条规则的人。', 'Cannot read right now. Try again later. If this continues, tell the rule creator.')
 
@@ -114,17 +115,18 @@ async function read(id: string) {
 async function confirm() {
   if (!offer.value) return
   const { recordVersion, digest } = offer.value
+  const { recordId } = props
   offer.value = undefined
   writing.value = true
   try {
-    await props.client.confirmRowFill(props.sheetId, ruleId.value, { recordId: props.recordId, recordVersion, digest })
+    await props.client.confirmRowFill(props.sheetId, ruleId.value, { recordId, recordVersion, digest })
     if (!controller.signal.aborted) written.value = true
   } catch (error) {
     if (!controller.signal.aborted) errorText.value = requestError(error)
   } finally {
     writing.value = false
     // A write can finish after this dialog unmounts, when a Vue event would be lost.
-    props.reloadRecords()
+    props.rowChanged(recordId)
   }
 }
 
@@ -143,8 +145,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .meta-row-fill { margin: auto; width: min(520px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--ms-border); border-radius: 10px; background: var(--ms-bg-card); color: var(--ms-text-1); overflow-wrap: anywhere; }
 .meta-row-fill::backdrop { background: rgb(0 0 0 / 32%); }
-.meta-row-fill label { display: grid; gap: 6px; margin-top: 16px; }
-.meta-row-fill select { min-width: 0; padding: 6px; }
+.meta-row-fill__rules { display: grid; gap: 8px; margin-top: 16px; }
 .meta-row-fill table { width: 100%; }
 .meta-row-fill footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 </style>

@@ -45,6 +45,7 @@ const el = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${
 const entry = () => el('record-inspector-row-fill')
 const dialog = () => el('row-fill-dialog')
 const confirm = () => el('row-fill-confirm')
+const choices = () => [...dialog()!.querySelectorAll<HTMLElement>('[data-row-fill-rule]')]
 const flush = async () => { await new Promise((resolve) => setTimeout(resolve, 1)); await nextTick() }
 
 function delayNextAnswer() {
@@ -130,7 +131,7 @@ describe('the record menu', () => {
     state.canEdit = true
     state.locked = true
     await nextTick()
-    expect(entry()).toBeNull()
+    expect(entry(), 'the server says who may still edit a locked row').not.toBeNull()
     expect(request).toHaveBeenCalledTimes(1)
   })
 
@@ -161,7 +162,8 @@ describe('reading and confirming', () => {
     const storage = vi.spyOn(Storage.prototype, 'setItem')
     await open()
     expect(request).toHaveBeenCalledTimes(2)
-    expect(dialog()!.querySelector('select')).toBeNull()
+    expect(choices()).toEqual([])
+    expect(el('row-fill-rule')!.textContent).toBe(rule.name)
     expect(dialog()!.textContent).toContain('编号：CODE-1')
     const rows = [...dialog()!.querySelectorAll('tr')].map((tr) => [...tr.cells].map((cell) => cell.textContent))
     expect(rows).toEqual([
@@ -181,7 +183,7 @@ describe('reading and confirming', () => {
     expect(dialog()!.textContent).toContain('已填入。')
     expect(document.body.textContent).not.toContain('READ-VALUE')
     expect(confirm()).toBeNull()
-    expect(reload).toHaveBeenCalledTimes(1)
+    expect(reload.mock.calls).toEqual([['rec_1']])
     expect(storage).not.toHaveBeenCalled()
   })
 
@@ -190,12 +192,13 @@ describe('reading and confirming', () => {
     await mount()
     await open()
     expect(request).toHaveBeenCalledTimes(1)
-    const select = dialog()!.querySelector('select')!
-    expect([...select.options].map((option) => option.text)).toEqual(['请选择', '未命名规则', rule.name])
-    select.value = rule.id
-    select.dispatchEvent(new Event('change'))
+    expect(choices().map((choice) => choice.textContent)).toEqual(['未命名规则', rule.name])
+    expect(el('row-fill-rule')).toBeNull()
+    choices()[1].click()
     await flush()
     expect(request.mock.calls[1][0]).toMatch(/\/row-fills\/rule%2F1$/)
+    expect(el('row-fill-rule')!.textContent, 'the rule the values came from').toBe(rule.name)
+    expect(choices()).toEqual([])
     expect(confirm()).not.toBeNull()
   })
 
@@ -299,6 +302,21 @@ describe('leaving the dialog', () => {
     expect(confirm()).toBeNull()
   })
 
+  it('stays open to say how a fill ended when the row can no longer be edited', async () => {
+    await mount()
+    await open()
+    const late = delayNextAnswer()
+    confirm()!.click()
+    state.rowCanEdit = false
+    await flush()
+    await late(refused('ROW_WRITEBACK_FORBIDDEN', 403))
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(dialog()!.textContent).not.toContain('SERVER-DETAIL')
+    el('row-fill-close')!.click()
+    await menu()
+    expect(entry()).toBeNull()
+  })
+
   it.each(['dialog', 'inspector', 'row', 'sheet'])('discards the offer on leaving the %s', async (which) => {
     await mount()
     await open()
@@ -326,7 +344,7 @@ describe('leaving the dialog', () => {
     await flush()
     await open()
     await late(written())
-    expect(reload).toHaveBeenCalledTimes(1)
+    expect(reload.mock.calls, 'the row that was filled').toEqual([['rec_1']])
     expect(dialog()!.textContent).not.toContain('已填入。')
     expect(confirm()).not.toBeNull()
   })

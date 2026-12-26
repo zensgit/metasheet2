@@ -1480,8 +1480,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.writeBackOff': { en: 'Writing back is turned off on this deployment. Remove these fields to save the rule.', zh: '本部署没有开启写回。去掉这些字段才能保存规则。' },
   'callConnection.forEditors': { zh: '让能改这张表的同事也能用', en: 'Let colleagues who can edit this sheet use this rule' },
   'callConnection.forEditorsNote': {
-    zh: '勾选后，能改某一行的同事，可以在那一行的菜单里点“从外部填入”。读取用的是你的账号和连接；同事只看得到要写入的这几列，写入按同事自己的权限。编号取自那一行，改了编号就能查到别的编号的这几列。规则显示为停用时也能用，取消勾选才停止。',
-    en: 'Colleagues can choose “Fill from external source” on rows they can edit. The read uses your account and connection. Colleagues see only the fields to fill and write with their own permissions. Changing the ID in the row lets them look up those fields for another ID. This works even when the rule says Disabled. Clear this box to stop it.',
+    zh: '勾选后，能改某一行的同事，可以在那一行的菜单里点“从外部填入”。读取用的是建规则的人的账号和连接；同事只看得到规则名称和要写入的这几列，写入按同事自己的权限。编号取自那一行，改了编号就能查到别的编号的这几列。规则显示为停用时也能用；要停止，由建规则的人取消勾选，或者删除规则。',
+    en: 'Colleagues can choose “Fill from external source” on rows they can edit. The read uses the account and connection of the person who made the rule. Colleagues see only the rule name and the fields to fill, and write with their own permissions. Changing the ID in the row lets them look up those fields for another ID. This works even when the rule says Disabled. To stop it, the person who made the rule clears this box, or someone deletes the rule.',
   },
   'callConnection.continueOnError': { en: 'If this step fails, keep reading', zh: '这一步失败后，继续后面的读取' },
   'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too. The rule still stops when a connection is disabled, unshared or busy. After a timeout the same connection may still be busy, so a later read on it can stop the rule.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。连接被停用、取消共享或正忙时，规则仍会停下。超时之后，同一个连接可能还在忙，后面用它的读取可能让规则停下。' },

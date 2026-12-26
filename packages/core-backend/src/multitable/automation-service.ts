@@ -189,6 +189,7 @@ import {
 import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
 import {
   CREATOR_ORG_REFUSALS,
+  ROW_FILL_CREATOR_ONLY,
   USER_UNAUTHORIZED as CALL_CONNECTION_USER_UNAUTHORIZED,
   gateCallConnectionActor,
   gateCallConnectionEnable,
@@ -2848,7 +2849,7 @@ export class AutomationService {
       if (firstRead && parsePersistedCallConnectionConfig(firstRead.config)?.rowInput?.forEditors
         && (resultingShape.actionType !== boundRule.action_type || !isDeepStrictEqual(resultingShape.actionConfig, boundRule.action_config)
           || !isDeepStrictEqual(resultingShape.actions, boundRule.actions))) {
-        throw new AutomationRuleValidationError('only the creator can change the actions of a rule that fills rows for editors', 'ROW_FILL_CREATOR_ONLY')
+        throw new AutomationRuleValidationError(ROW_FILL_CREATOR_ONLY.message, ROW_FILL_CREATOR_ONLY.code)
       }
     }
     if (nextActionShapeForConditions || enabledAfterWrite) {

@@ -1249,8 +1249,8 @@ export function createAutomationRoutes(
     return { sheetId, ruleId, signal: controller.signal }
   }
 
-  const rowReader = (req: Request, sheetId: string): RowWriteBackDeps['readRow'] => (recordId, columns) => (
-    readPickedRow(req, { sheetId, recordId, columns }, createYidaSheetSourceHostDependencies())
+  const rowReader = (req: Request, sheetId: string, fill = false): RowWriteBackDeps['readRow'] => (recordId, columns) => (
+    readPickedRow(req, { sheetId, recordId, columns, ...(fill ? { fill } : {}) }, createYidaSheetSourceHostDependencies())
   )
 
   /** Runs the preview for an authorized request and answers with what `finish` returns. */
@@ -1294,7 +1294,7 @@ export function createAutomationRoutes(
     UNAVAILABLE: { status: 503, message: 'The result of the write is not known; look at the row before trying again' },
   }
 
-  const rowWriteBackDeps = async (req: Request, sheetId: string): Promise<RowWriteBackDeps> => {
+  const rowWriteBackDeps = async (req: Request, sheetId: string, fill = false): Promise<RowWriteBackDeps> => {
     // Loaded when used: univer-meta is large and nothing else here needs it.
     const { buildRecordPatchContext, createManualRecordWriter } = await import('./univer-meta')
     const pool = poolManager.get()
@@ -1302,7 +1302,7 @@ export function createAutomationRoutes(
       query: pool.query.bind(pool),
       buildPatchContext: buildRecordPatchContext,
       writer: createManualRecordWriter,
-      readRow: rowReader(req, sheetId),
+      readRow: rowReader(req, sheetId, fill),
     }
   }
 
@@ -1397,7 +1397,7 @@ export function createAutomationRoutes(
       const svc = resolve()
       if (!svc) throw new StepsPreviewError('UNAVAILABLE')
       const scope = { actorId, tenantId, sheetId }
-      const options = { req, writeBack: await rowWriteBackDeps(req, sheetId), clientSignal: controller.signal }
+      const options = { req, writeBack: await rowWriteBackDeps(req, sheetId, true), clientSignal: controller.signal }
       if (controller.signal.aborted) return
       if (action === 'list') return res.json({ ok: true, rules: await svc.listRowFills(scope, options) })
       let input: RowFillInput

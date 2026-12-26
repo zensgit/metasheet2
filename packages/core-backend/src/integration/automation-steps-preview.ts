@@ -300,7 +300,8 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   return {
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
     reason,
-    steps: told,
+    // A fill shows no step to anyone; it needs the cause of a stop.
+    steps: deps.checkRowFill ? steps : told,
     ...(released && branches.length > 0 ? { branches } : {}),
     ...(delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed && (!hasBranchSteps || released) ? { failed } : {}),

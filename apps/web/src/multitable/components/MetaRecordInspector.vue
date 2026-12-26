@@ -604,13 +604,13 @@
       @submitted="onApprovalSubmitted"
     />
     <MetaRowFillDialog
-      v-if="showRowFill && canFillRow && record && sheetId && apiClient && rowFills"
+      v-if="showRowFill && record && sheetId && apiClient && rowFills?.length"
       :sheet-id="sheetId"
       :record-id="record.id"
       :client="apiClient"
       :rules="rowFills"
       :fields="fields"
-      :reload-records="() => emit('records-changed')"
+      :row-changed="(recordId: string) => emit('records-changed', recordId)"
       @close="showRowFill = false"
     />
     <!-- 派发任务 dialog: a child with its own local open state, like the 送审 dialog above. Keyed by
@@ -923,7 +923,7 @@ const emit = defineEmits<{
   (e: 'comments-visible', visible: boolean): void
   (e: 'comment-field', field: MetaField): void
   (e: 'open-automation'): void
-  (e: 'records-changed'): void
+  (e: 'records-changed', recordId: string): void
   (e: 'open-link-picker', field: MetaField): void
   (e: 'open-person-picker', field: MetaField): void
   (e: 'navigate', recordId: string): void
@@ -982,8 +982,9 @@ const showApprovalSubmit = ref(false)
 const approvalRefreshToken = ref(0)
 const showRowFill = ref(false)
 const canFillRow = computed(() => !!(props.rowFills?.length && props.apiClient && props.sheetId && props.record?.id
-  && !props.record.locked && props.canEdit && props.rowActions?.canEdit !== false))
-watch([() => props.visible, () => props.record?.id, () => props.sheetId, () => props.apiClient, canFillRow], () => {
+  && props.canEdit && props.rowActions?.canEdit !== false))
+// Not on canFillRow: an open dialog still has to say how a fill ended.
+watch([() => props.visible, () => props.record?.id, () => props.sheetId, () => props.apiClient, () => props.rowFills], () => {
   showRowFill.value = false
 })
 // 派发任务 (R-45 step 1): local open state for the child dispatch dialog.

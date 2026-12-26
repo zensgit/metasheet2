@@ -1158,7 +1158,7 @@ describe('call_connection rule editor', () => {
       const { container, saved } = await open({ columns, writeBack })
       expect(checkbox(container).checked).toBe(false)
       expect(panel(container).textContent).toContain('让能改这张表的同事也能用')
-      expect(panel(container).textContent).toContain('改了编号就能查到别的编号的这几列。规则显示为停用时也能用，取消勾选才停止。')
+      expect(panel(container).textContent).toContain('改了编号就能查到别的编号的这几列。规则显示为停用时也能用；要停止，由建规则的人取消勾选，或者删除规则。')
       checkbox(container).click()
       await flush()
       const payload = await save(container, saved)

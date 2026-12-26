@@ -47,7 +47,7 @@ function fixture(actorId = editor) {
     rules: [rule()],
     row: { version: 7, created_by: 'u_other', locked: false, locked_by: 'u_other' },
     inactive: '', readOnly: '', noPermission: '', memberships: 1, wrongOrg: false,
-    ownOnly: false, hidden: false, lockedField: false, unsupported: false,
+    ownOnly: false, hidden: false, lockedField: false, unsupported: false, grant: '',
     onAdmission: (_index: number) => {},
   }
   const logs: StepsPreviewLogEntry[] = []
@@ -79,9 +79,11 @@ function fixture(actorId = editor) {
         } else if (sql.includes('FROM users')) {
           rows = [{ id, is_active: id !== state.inactive, activation_status: 'activated', permissions }]
         } else if (sql.includes('FROM user_roles')) rows = [{ role_id: 'member' }]
-        else if (sql.includes('FROM spreadsheet_permissions') && org === state.readOnly) {
-          rows = [{ subject_type: 'user', perm_code: 'spreadsheet:read' }]
+        else if (sql.includes('FROM spreadsheet_permissions')) {
+          if (org === state.readOnly) rows = [{ subject_type: 'user', perm_code: 'spreadsheet:read' }]
+          else if (org === editor && state.grant) rows = [{ subject_type: 'role', perm_code: state.grant }]
         }
+        if (sql.startsWith('SET LOCAL lock_timeout')) held.push('short waits')
         const table = /FROM (\w+)/.exec(sql)?.[1]
         if (table && sql.includes('FOR SHARE')) held.push(`${table}:${table === 'spreadsheet_permissions' ? org : id}`)
         return { rows: structuredClone(rows), rowCount: rows.length }
@@ -160,6 +162,7 @@ describe('who reads and who edits', () => {
     await h.run()
     expect(h.events).toEqual(['admit', 'admit', 'read', 'admit', 'read', 'admit'])
     for (const held of h.locks) {
+      expect(held.slice(0, 4)).toEqual(['automation_rules:rule_1', 'meta_sheets:sheet_1', 'short waits', `user_roles:${editor}`])
       for (const id of [creator, editor]) {
         expect(held).toEqual(expect.arrayContaining([
           `user_roles:${id}`, `user_permissions:${id}`, `users:${id}`, `user_orgs:${id}`,
@@ -187,6 +190,18 @@ describe('who reads and who edits', () => {
     await expect(h.list()).rejects.toThrow(/DENIED/)
     await expect(h.run()).rejects.toMatchObject({ previewCode: 'DENIED' })
     expect(h.describeRead).not.toHaveBeenCalled()
+  })
+
+  it.each([['spreadsheet:write', true], ['spreadsheet:write-own', true], ['spreadsheet:read', false], ['', false]])('without a global right, a grant of "%s" on the sheet lets a person fill: %s', async (grant, allowed) => {
+    const h = fixture()
+    Object.assign(h.state, { noPermission: editor, grant })
+    if (allowed) {
+      expect(await h.list()).toHaveLength(1)
+      expect(await h.run()).toMatchObject({ fill: { ready: true } })
+    } else {
+      await expect(h.list()).rejects.toThrow(/DENIED/)
+      await expect(h.run()).rejects.toMatchObject({ previewCode: 'DENIED' })
+    }
   })
 
   it('reads again, compares the digest and writes with the editor and the offered version', async () => {
@@ -354,6 +369,24 @@ describe('what the editor may see', () => {
     const h = fixture()
     h.callRead.mockResolvedValueOnce(output)
     expect(await h.run()).toEqual({ fill: { ready: false, reason } })
+  })
+
+  it('no record, several records and a missing key on the way are one answer, on confirmation too', async () => {
+    const several = { reason: 'source_error', errorClass: 'READ_SOURCE_PROBE_SHAPE_MISMATCH' }
+    const second = read({ inputs: { key: '{{steps.found.output.first.unmapped}}' } })
+    for (const [actions, outputs] of [
+      [[first(), second], [answer([])]], [[first(), second], [several]], [[first(), second], [answer(), answer([])]], [[first(), second], [answer(), several]],
+      [[first(), branch(read()), read()], [answer(), several]],
+    ] as const) {
+      const h = fixture()
+      h.state.rules = [rule([...actions])]
+      const respond = () => { for (const output of outputs) h.callRead.mockResolvedValueOnce(output) }
+      respond()
+      expect(await h.run()).toEqual({ fill: { ready: false, reason: 'nothing_found' } })
+      respond()
+      await expect(h.run({ ...picked, recordVersion: 7, digest: '0'.repeat(64) })).rejects.toMatchObject({ writeBackCode: 'NOT_ONE_ROW' })
+      expect(h.callRead).toHaveBeenCalledTimes(outputs.length * 2)
+    }
   })
 
   it('a conversion mismatch names only the sheet field', async () => {

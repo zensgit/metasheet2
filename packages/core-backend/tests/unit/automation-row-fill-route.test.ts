@@ -81,7 +81,7 @@ describe('row fills', () => {
     const { req, writeBack } = runRowFill.mock.calls[0][2]
     const columns = { item: 'fld_item' }
     expect(await writeBack.readRow(picked.recordId, columns)).toEqual({ item: 'A' })
-    expect(readPickedRow).toHaveBeenCalledWith(req, { ...picked, sheetId: 'sheet_a', columns }, expect.anything())
+    expect(readPickedRow).toHaveBeenCalledWith(req, { ...picked, sheetId: 'sheet_a', columns, fill: true }, expect.anything())
     expect((await preview()).status).toBe(403)
     expect(previewSteps).not.toHaveBeenCalled()
   })

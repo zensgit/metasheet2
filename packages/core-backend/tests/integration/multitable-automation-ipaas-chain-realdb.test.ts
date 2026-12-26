@@ -45,7 +45,8 @@ const OWNER_ROLE = `role_e2e_owner_${RUN}`
 const PEOPLE = [
   [OWNER, OWNER_ROLE, ['workflow:write', 'integration:read', 'integration:write', 'data_sources:read', 'data_sources:write', 'multitable:write']],
   [COLLEAGUE, `role_e2e_colleague_${RUN}`, ['workflow:write', 'integration:read', 'multitable:read', 'multitable:write']],
-  [EDITOR, `role_e2e_editor_${RUN}`, ['multitable:write']],
+  // As a member of a project sheet: the role holds a grant on the sheet and no platform code.
+  [EDITOR, `role_e2e_editor_${RUN}`, []],
   [READER, `role_e2e_reader_${RUN}`, ['multitable:write']],
   [OUTSIDER, `role_e2e_outsider_${RUN}`, ['multitable:write']],
 ] as const
@@ -200,7 +201,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     // Two tables, and two columns, that differ only in case: PostgreSQL reads a bare name in lower case.
     await q(`CREATE TABLE ${EXTERNAL}.details ("Code" text, code text, note text, weight integer)`)
     await q(`CREATE TABLE ${EXTERNAL}."Details" (
-      "Code" text PRIMARY KEY, code text, note text NOT NULL, weight integer NOT NULL,
+      "Code" text NOT NULL, code text, note text NOT NULL, weight integer NOT NULL,
       made_on date DEFAULT '2026-12-25', made_at timestamp DEFAULT '2026-12-25 23:30:05', kind char(8) DEFAULT 'A-1', ratio real DEFAULT 2.3
     )`)
     await q(`INSERT INTO ${EXTERNAL}.items VALUES ($1, $2, 3)`, [`  ${CODE}  `, NAME])
@@ -227,7 +228,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
         await q(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled) SELECT $1, n, true FROM unnest($2::text[]) n`, [user, ['integration', 'data_sources']])
       }
     }
-    await q(`INSERT INTO spreadsheet_permissions (sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1, $2, 'user', $2, 'spreadsheet:read')`, [SHEET, READER])
+    await q(`INSERT INTO spreadsheet_permissions (sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1, $2, 'user', $2, 'spreadsheet:read'), ($1, NULL, 'role', $3, 'spreadsheet:write')`, [SHEET, READER, `role_e2e_editor_${RUN}`])
 
     await initializeDataSourceManager(db)
     selects = vi.spyOn(getDataSourceManager(), 'select')
@@ -571,6 +572,30 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
       expect(logs).toMatchObject([{ initiated_by: EDITOR }, { initiated_by: EDITOR }])
       for (const value of [WB_KEY, WB_NOTE]) expect(JSON.stringify(logs)).not.toContain(value)
 
+      // No such record outside, and two of them: one answer, from the reading and from a confirmation.
+      await q(`INSERT INTO ${EXTERNAL}."Details" VALUES ($1, 'other', 'one', 1), ($1, 'other', 'two', 1)`, [`twice${RUN}`])
+      for (const key of [`none${RUN}`, `twice${RUN}`]) {
+        await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [`rec_${key}`, SHEET, JSON.stringify({ [FIELD_ITEM]: key })])
+        const target = { recordId: `rec_${key}` }
+        const read = await supertest(app).post(`${fills}/${rule.id}`).set(as(EDITOR)).send(target)
+        expect(read.body, key).toEqual({ ok: true, fill: { ready: false, reason: 'nothing_found' } })
+        const blind = said(await supertest(app).post(`${fills}/${rule.id}/confirm`).set(as(EDITOR)).send({ ...target, recordVersion: 1, digest: '0'.repeat(64) }))
+        expect([blind.status, blind.body.error?.code], key).toEqual([409, 'ROW_WRITEBACK_NOT_ONE_ROW'])
+      }
+
+      // A directory sync locks the same people one by one, in its own order: the fill and the list give way, it goes on.
+      await poolManager.get().transaction(async (sync) => {
+        await sync.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [OWNER])
+        const filling = fill(EDITOR).then((answer) => answer)
+        await vi.waitFor(async () => {
+          expect((await q(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM users%FOR SHARE'`)).rows).toHaveLength(1)
+        }, { timeout: 5_000, interval: 10 })
+        await sync.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [EDITOR])
+        for (const answer of [await filling, await list(EDITOR)]) {
+          expect([said(answer).status, answer.body.error?.code]).toEqual([503, 'ROW_FILL_UNAVAILABLE'])
+        }
+      })
+
       expect((await list(OUTSIDER)).body).toEqual({ ok: true, rules: [] })
       const outside = said(await fill(OUTSIDER))
       expect([outside.status, outside.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
@@ -587,7 +612,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
       expect((await list(EDITOR)).body).toEqual({ ok: true, rules: [{ id: unnamed.id, name: '' }, { id: sameName.id, name: 'fill' }] })
       const unticked = said(await fill(EDITOR))
       expect([unticked.status, unticked.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
-      expect(selects.mock.calls).toHaveLength(before + 2)
+      expect(selects.mock.calls).toHaveLength(before + 6)
     })
   })
 
