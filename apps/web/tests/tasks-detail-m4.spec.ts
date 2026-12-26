@@ -1517,6 +1517,67 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     expect(control(el, 'title').value).toBe('Mine')
   })
 
+  it.each([
+    ['2031-03-18', false, false],
+    ['2031-03', true, false],
+    ['2031-03', true, true],
+  ] as const)('completing a subtask preserves the parent draft, date text %s and unsent comment (incomplete: %s, retry: %s)', async (date, incomplete, retry) => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    const reload = deferred<Response>()
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(reload.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', date)
+    const comment = must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    comment.value = 'Still typing'
+    comment.dispatchEvent(new Event('input'))
+    await click(el, 'tasks-detail-child-toggle')
+    expect(requests('POST', '/api/tasks/t2/complete')).toHaveLength(1)
+    expect(detailReads()).toBe(2)
+    if (incomplete) {
+      const toggle = must(el, 'tasks-detail-child-toggle') as HTMLInputElement
+      expect(toggle.disabled).toBe(true)
+      expect(toggle.checked).toBe(false)
+    }
+    const refreshed = jsonResponse(200, detailBody({ description: 'Updated', children: [{ ...child, status: 'done' }] }))
+    reload.resolve(retry ? jsonResponse(503, {}) : refreshed)
+    await flush()
+    if (retry) {
+      expect(must(el, 'tasks-detail-error').getAttribute('role')).toBe('alert')
+      expect(must(el, 'tasks-detail').style.display).toBe('none')
+      h_.detailReply.mockReturnValueOnce(refreshed)
+      await click(el, 'tasks-detail-child-retry')
+      expect(detailReads()).toBe(3)
+      expect(requests('POST', '/api/tasks/t2/complete')).toHaveLength(1)
+      expect(must(el, 'tasks-detail').style.display).not.toBe('none')
+    }
+    expect(disabled(el, 'tasks-detail-child-toggle')).toBe(false)
+    expect(control(el, 'description').value).toBe('Updated')
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'due-date').value).toBe(date)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(incomplete)
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('Still typing')
+    expect(patchBodies()).toEqual([])
+  })
+
+  it.each([403, 404])('drops even an unfinished editor when a subtask refresh loses access (%s)', async (status) => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(jsonResponse(status, {}))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03')
+    await click(el, 'tasks-detail-child-toggle')
+    expect(shown(el, 'tasks-detail')).toBeNull()
+    expect(shown(el, status === 403 ? 'tasks-detail-forbidden' : 'tasks-detail-not-found')).toBeTruthy()
+    // Reading again cannot help here, so no retry is offered.
+    expect(shown(el, 'tasks-detail-child-refresh-error')).toBeNull()
+  })
+
   it('an unsaved draft survives an M3 action\'s reload, and the viewer is told the server changed', async () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')

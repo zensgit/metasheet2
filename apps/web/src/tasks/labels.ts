@@ -116,6 +116,23 @@ export const TASKS_ZH = {
   depthLabel: '层级深度：',
   parentLabel: '父任务：',
   noChildren: '暂无子任务',
+  childCompletePrompt: '这会完成所有负责人的部分。确认完成吗？',
+  childReopenPrompt: '这会重启所有负责人的部分。确认重启吗？',
+  childConfirmComplete: '确认完成',
+  childConfirmReopen: '确认重启',
+  childChanged: '子任务已变更，请重新核对',
+  childUnavailable: '子任务已不可用',
+  childNotAllowed: '你没有权限修改此子任务',
+  childReadForbidden: '你没有权限查看此子任务',
+  childReadFailed: '未能读取子任务，请稍后重试',
+  childCompleted: '子任务已完成',
+  childReopened: '子任务已重启',
+  childWaiting: '你的部分已完成，正在等待其他负责人',
+  childStillOpen: '子任务仍在进行中',
+  childUnknown: '结果未知，请核对',
+  childAcceptedRefreshFailed: '操作已受理，刷新失败',
+  childUnknownRefreshFailed: '结果未知，刷新失败，请核对',
+  childRetryRefresh: '重新读取父任务',
   setParentPlaceholder: '设为子任务（填写父任务ID）',
   setParent: '设置父任务',
   makeIndependent: '取消父任务',
@@ -516,6 +533,23 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   depthLabel: 'Depth: ',
   parentLabel: 'Parent task:',
   noChildren: 'No subtasks yet',
+  childCompletePrompt: "This will complete every assignee's part. Continue?",
+  childReopenPrompt: "This will reopen every assignee's part. Continue?",
+  childConfirmComplete: 'Confirm completion',
+  childConfirmReopen: 'Confirm reopen',
+  childChanged: 'The subtask has changed. Please check it again.',
+  childUnavailable: 'This subtask is no longer available.',
+  childNotAllowed: 'You do not have permission to change this subtask.',
+  childReadForbidden: 'You do not have permission to view this subtask.',
+  childReadFailed: 'Could not read the subtask. Please try again later.',
+  childCompleted: 'Subtask completed',
+  childReopened: 'Subtask reopened',
+  childWaiting: 'Your part is complete. Waiting for the other assignees.',
+  childStillOpen: 'The subtask is still in progress.',
+  childUnknown: 'The result is unknown. Please check the subtask.',
+  childAcceptedRefreshFailed: 'The action was accepted, but the refresh failed.',
+  childUnknownRefreshFailed: 'The result is unknown and the refresh failed. Please check the subtask.',
+  childRetryRefresh: 'Reload parent task',
   setParentPlaceholder: 'Make this a subtask (parent task ID)',
   setParent: 'Set parent task',
   makeIndependent: 'Remove parent task',
@@ -781,6 +815,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 // (`${label}${count}`) is not here: it is a prop and a number with no copy of its own.
 export const TASKS_FMT_ZH = {
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
+  childToggleNamed: (title: string, done: boolean, position?: number): string =>
+    `${done ? '重启' : '完成'}子任务「${title}」${position === undefined ? '' : `（第 ${position} 项）`}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
   /** Accessible name of the assignee remove button using the displayed person label. */
@@ -838,6 +874,8 @@ export type TasksFmt = typeof TASKS_FMT_ZH
 
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
+  childToggleNamed: (title, done, position) =>
+    `${done ? 'Reopen' : 'Complete'} subtask "${title}"${position === undefined ? '' : ` (item ${position})`}`,
   completedAt: (when) => `Completed at ${when}`,
   /** Accessible name of the assignee remove button using the displayed person label. */
   assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,

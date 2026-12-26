@@ -24,7 +24,7 @@
             {{ actionErrorMessage }}
           </p>
 
-          <div v-if="detailResult.kind === 'ok'" class="tasks-view__detail" data-testid="tasks-detail">
+          <div v-if="detailResult.kind === 'ok'" v-show="!childRefreshFailed" class="tasks-view__detail" data-testid="tasks-detail">
             <h2 class="tasks-view__detail-title" data-testid="tasks-detail-title">{{ detailResult.task.title }}</h2>
             <p class="tasks-view__detail-status" data-testid="tasks-detail-status">
               {{ detailResult.task.status === 'done' ? t.statusDone : t.statusOpen }}
@@ -246,24 +246,59 @@
                  `isTaskDetail`'s real validation) by an M2 spec predating this section would
                  otherwise throw on `.length`/`.children`. The real `getTask` parser still requires
                  both fields; this fallback only protects rendering against a caller that skips it. -->
-            <section class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
-              <h3>{{ t.subtasksHeading }}</h3>
+            <section ref="subtasksRef" class="tasks-view__subtasks" data-testid="tasks-detail-subtasks-section">
+              <h3 tabindex="-1">{{ t.subtasksHeading }}</h3>
               <TaskSubtaskProgress :progress="detailSubtaskProgress" show-empty />
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
                 <TaskParentLink :parent-id="detailResult.task.parentId" :before-request="peopleIdentityHolds" />
               </p>
-              <ul data-testid="tasks-detail-children">
+              <ul data-testid="tasks-detail-children" @keydown.esc="cancelChildConfirm($event)">
                 <li
                   v-for="child in detailResult.task.children ?? []"
                   :key="child.id"
+                  class="tasks-view__child"
                   data-testid="tasks-detail-child"
                 >
+                  <input
+                    ref="childToggles"
+                    type="checkbox"
+                    data-testid="tasks-detail-child-toggle"
+                    :value="child.id"
+                    :aria-label="childToggleNames.get(child.id)"
+                    :checked="child.status === 'done'"
+                    :disabled="detailActionPending"
+                    @click.prevent="onChildToggle(child)"
+                  />
                   <router-link :to="`/tasks/${encodeURIComponent(child.id)}`">{{ child.title }}</router-link>
                   <span>{{ child.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                  <span v-if="childConfirm?.id === child.id" class="tasks-view__child-confirm">
+                    <span id="tasks-detail-child-prompt">{{ childConfirm.status === 'done' ? t.childReopenPrompt : t.childCompletePrompt }}</span>
+                    <button
+                      type="button"
+                      data-testid="tasks-detail-child-confirm"
+                      aria-describedby="tasks-detail-child-prompt"
+                      :disabled="detailActionPending"
+                      @click="onChildToggle(child, true)"
+                    >{{ childConfirm.status === 'done' ? t.childConfirmReopen : t.childConfirmComplete }}</button>
+                    <button
+                      type="button"
+                      data-testid="tasks-detail-child-cancel"
+                      :disabled="detailActionPending"
+                      @click="cancelChildConfirm()"
+                    >{{ t.cancel }}</button>
+                  </span>
+                  <p v-if="childMessage?.id === child.id" class="tasks-view__note" data-testid="tasks-detail-child-message" :role="childMessage.role">
+                    {{ t[childMessage.key] }}
+                  </p>
                 </li>
               </ul>
+              <p
+                v-if="childMessage && !childToggleNames.has(childMessage.id)"
+                data-testid="tasks-detail-child-message"
+                :role="childMessage.role"
+              >{{ t[childMessage.key] }}</p>
               <p
                 v-if="(detailResult.task.children ?? []).length === 0"
                 class="tasks-view__message"
@@ -517,15 +552,24 @@
             data-testid="tasks-detail-forbidden"
             role="status"
           >{{ t.detailForbidden }}</p>
+          <p v-else-if="detailResult.kind === 'loading'" class="tasks-view__message" data-testid="tasks-detail-loading">
+            {{ t.loading }}
+          </p>
           <p
-            v-else-if="detailResult.kind === 'error'"
+            v-if="detailResult.kind === 'error' || (detailResult.kind === 'ok' && childRefreshFailed)"
             class="tasks-view__message"
             data-testid="tasks-detail-error"
             role="alert"
           >{{ t.detailLoadFailed }}</p>
-          <p v-else class="tasks-view__message" data-testid="tasks-detail-loading">
-            {{ t.loading }}
-          </p>
+          <div v-if="childRefreshFailed" class="tasks-view__message" data-testid="tasks-detail-child-refresh-error" role="alert">
+            {{ t[childRefreshFailed] }}
+            <button
+              type="button"
+              data-testid="tasks-detail-child-retry"
+              :disabled="detailActionPending"
+              @click="retryChildRefresh"
+            >{{ t.childRetryRefresh }}</button>
+          </div>
         </template>
       </template>
 
@@ -903,6 +947,7 @@ import {
   type Comment,
   type CompletionMode,
   type ReopenScope,
+  type TaskChild,
   type TaskDetail,
   type TaskListItem,
   type TaskPatch,
@@ -921,6 +966,7 @@ import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../..
 import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import { onListsChanged } from '../../tasks/tasksListsBus'
 import {
   readTaskStatusFilter,
@@ -929,7 +975,7 @@ import {
   writeTaskStatusFilter,
 } from '../../tasks/tasksStatusFilter'
 import { TASK_SEARCH_DEBOUNCE_MS, TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
-import { completeNoopReason, offersReopenAll, reopenSelfIsNoop, type CompleteNoopReason } from '../../tasks/tasksCompletion'
+import { completeNoopReason, decideChildToggle, offersReopenAll, reopenSelfIsNoop, type ChildToggleRefusal, type CompleteNoopReason } from '../../tasks/tasksCompletion'
 import {
   buildCreateDue,
   buildTaskPatch,
@@ -958,6 +1004,7 @@ import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
+import { todoSessionGuard } from '../../todo/session'
 
 const route = useRoute()
 const router = useRouter()
@@ -1508,19 +1555,25 @@ async function loadMoreTasks(): Promise<void> {
 // must never overwrite the currently-displayed task.
 let detailGeneration = 0
 
-async function loadDetail(id: string): Promise<void> {
-  if (!peopleIdentityHolds()) return
+async function loadDetail(id: string, childAction?: { token: number; assertSession: () => void }): Promise<boolean> {
+  if (!peopleIdentityHolds()) return false
   const mine = ++detailGeneration
+  childConfirm.value = null
   // A secondary action can refresh this same task while the editor still has invalid text.
-  // Keep it mounted only for that read. Any failure or lost access still replaces it below.
   if (!detailEditor.value?.entryInvalid || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
     detailResult.value = { kind: 'loading' }
   }
-  const result = await getTask(id)
-  if (mine !== detailGeneration || !peopleIdentityHolds()) return
+  const result = await (childAction ? getTask(id, childAction.assertSession) : getTask(id))
+  if (mine !== detailGeneration || !peopleIdentityHolds()) return false
+  if (childAction) {
+    if (!detailActionHolds(childAction.token)) return false
+    // Only the picker holds unfinished text. Hide it until the retry, but still drop it on lost access.
+    if (result.kind === 'error' && detailResult.value.kind === 'ok') return false
+  }
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
   if (result.kind === 'ok' && result.task.followers !== undefined) followersState.value = result.task.followers
   if (result.kind === 'ok') void loadTaskPeople(id)
+  return result.kind === 'ok'
 }
 
 /** Package 1b: the names on the task. Read after every detail read; only an `ok` answer for the
@@ -1871,12 +1924,145 @@ const detailActionPending = ref(false)
 let detailActionToken = 0
 
 function currentActionTask(): string | undefined {
-  if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok') return undefined
+  if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok' || childRefreshFailed.value) return undefined
   return taskId.value
 }
 
 function detailActionHolds(token: number): boolean {
   return token === detailActionToken && peopleIdentityHolds()
+}
+
+const subtasksRef = ref<HTMLElement | null>(null)
+const childToggles = ref<HTMLInputElement[]>([])
+const childConfirm = shallowRef<TaskChild | null>(null)
+const childMessage = shallowRef<{ id: string; key: keyof TasksText; role: 'status' | 'alert' } | null>(null)
+const childRefreshFailed = ref<keyof TasksText | null>(null)
+const childRefusals: Record<ChildToggleRefusal, keyof TasksText> = {
+  changed: 'childChanged',
+  not_allowed: 'childNotAllowed',
+  not_assignee: 'completeNoopNotAssignee',
+  own_part_done: 'completeNoopOwnPartDone',
+  reopen_noop: 'reopenSelfNoop',
+}
+const childToggleNames = computed(() => {
+  const children = detailResult.value.kind === 'ok' ? detailResult.value.task.children ?? [] : []
+  const counts = new Map<string, number>()
+  for (const child of children) counts.set(child.title, (counts.get(child.title) ?? 0) + 1)
+  return new Map(children.map((child, index) => [
+    child.id,
+    fmt.value.childToggleNamed(child.title, child.status === 'done', counts.get(child.title) === 1 ? undefined : index + 1),
+  ]))
+})
+
+function focusChild(id: string): void {
+  const toggle = childToggles.value.find((input) => input.value === id)
+  const target = toggle ?? subtasksRef.value?.querySelector('h3')
+  target?.focus()
+}
+
+function cancelChildConfirm(event?: KeyboardEvent): void {
+  if (!childConfirm.value || (event && isInputMethodKey(event))) return
+  event?.preventDefault()
+  event?.stopPropagation()
+  const { id } = childConfirm.value
+  childConfirm.value = null
+  focusChild(id)
+}
+
+function finishChildAction(token: number, id: string, confirmation?: TaskChild): void {
+  if (token !== detailActionToken) return
+  detailActionPending.value = false
+  if (confirmation) childConfirm.value = confirmation
+  // The checkbox may be disabled until this render, or replaced by the parent read.
+  void nextTick(() => {
+    if (!detailActionHolds(token) || childRefreshFailed.value) return
+    if (childConfirm.value?.id === id) {
+      subtasksRef.value?.querySelector<HTMLElement>('[data-testid="tasks-detail-child-confirm"]')?.focus()
+    } else if (document.activeElement === document.body) {
+      focusChild(id)
+    }
+  })
+}
+
+function parentGone(): boolean {
+  return detailResult.value.kind === 'forbidden' || detailResult.value.kind === 'not_found'
+}
+
+async function onChildToggle(child: TaskChild, confirmed = false): Promise<void> {
+  const parentId = currentActionTask()
+  if (!parentId || detailActionPending.value) return
+  // Confirm the original row, even if the second read sees a different action.
+  const shown = confirmed ? childConfirm.value : { ...child }
+  if (!shown || shown.id !== child.id) return
+  const { id } = shown
+  const token = ++detailActionToken
+  const assertSession = todoSessionGuard()
+  let confirmation: TaskChild | undefined
+  detailActionPending.value = true
+  actionErrorKind.value = null
+  childConfirm.value = null
+  childMessage.value = null
+  try {
+    const read = await getTask(id, assertSession)
+    if (!detailActionHolds(token)) return
+    const decision = read.kind === 'ok' ? decideChildToggle(shown, parentId, read.task, completionViewerId.value) : null
+    if (!decision) {
+      const key = read.kind === 'not_found' ? 'childUnavailable' : read.kind === 'forbidden' ? 'childReadForbidden' : 'childReadFailed'
+      childMessage.value = { id, key, role: 'alert' }
+      if (read.kind !== 'not_found') return
+    } else if (decision.kind === 'refuse') {
+      childMessage.value = { id, key: childRefusals[decision.reason], role: 'alert' }
+      if (decision.reason !== 'changed') return
+    } else if (decision.affectsOthers && !confirmed) {
+      confirmation = shown
+      return
+    } else {
+      const result = shown.status === 'done'
+        ? await reopenTask(id, 'self', assertSession)
+        : await completeTask(id, { pending: decision.pending, assertSession })
+      if (!detailActionHolds(token)) {
+        if (result.kind === 'ok') notifyTasksChanged()
+        return
+      }
+      if (result.kind === 'ok') {
+        applyActionOutcome(result.kind)
+        const key = !('done' in result) ? 'childReopened' : result.done ? 'childCompleted'
+          : decision.pending ? 'childWaiting' : 'childStillOpen'
+        childMessage.value = { id, key, role: 'status' }
+      } else if (result.kind === 'error') {
+        childMessage.value = { id, key: result.status === 409 ? 'childChanged' : 'childUnknown', role: 'alert' }
+      } else {
+        applyActionOutcome(result.kind)
+        if (result.kind !== 'not_found') return
+        childMessage.value = { id, key: 'childUnavailable', role: 'alert' }
+      }
+    }
+    const loaded = await loadDetail(parentId, { token, assertSession })
+    if (!detailActionHolds(token)) return
+    // Lost access has its own page state, and reading again cannot help.
+    if (!loaded && !parentGone()) {
+      const { role, key } = childMessage.value
+      childRefreshFailed.value = role === 'status' ? 'childAcceptedRefreshFailed'
+        : key === 'childUnknown' ? 'childUnknownRefreshFailed' : key
+    }
+  } finally {
+    finishChildAction(token, id, confirmation)
+  }
+}
+
+async function retryChildRefresh(): Promise<void> {
+  const id = taskId.value
+  if (!id || !childRefreshFailed.value || !childMessage.value || detailActionPending.value || !peopleIdentityHolds()) return
+  const childId = childMessage.value.id
+  const token = ++detailActionToken
+  detailActionPending.value = true
+  try {
+    const loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
+    if (!detailActionHolds(token)) return
+    if (loaded || parentGone()) childRefreshFailed.value = null
+  } finally {
+    finishChildAction(token, childId)
+  }
 }
 
 async function onDetailComplete(): Promise<void> {
@@ -2799,6 +2985,9 @@ function resetPageState(): void {
   // viewer just navigated to (there is no still-in-flight request FOR that page yet).
   detailActionToken += 1
   detailActionPending.value = false
+  childConfirm.value = null
+  childMessage.value = null
+  childRefreshFailed.value = null
   // Same idea for the LIST page's own row actions / create form (see `listPageToken` above) — any
   // route change away from (or between) `/tasks/:id` routes also means "the list" is no longer
   // what's showing, so a list action still in flight from before this navigation must be treated
@@ -2885,6 +3074,15 @@ onMounted(loadPageForReader)
 </script>
 
 <style scoped>
+.tasks-view__child,
+.tasks-view__child-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
 .tasks-view__member-pick,
 .tasks-view__parent-pick {
   display: flex;
