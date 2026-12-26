@@ -2,7 +2,7 @@ import { onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import type { PendingItem } from './api'
 import { addCivilDays, civilIso, civilWeekday, formatCivilDate, localTodayIso } from '../shared/date/calendarDate'
 
-const TODO_DUE_FILTERS = ['all', 'today', 'tomorrow', 'week', 'overdue', 'date'] as const
+const TODO_DUE_FILTERS = ['all', 'today', 'tomorrow', 'week', 'overdue', 'due_now', 'date'] as const
 export type TodoDueFilter = typeof TODO_DUE_FILTERS[number]
 
 /** The fields the due rules read, so a task that is not a to-do row can be put to the same rules. */
@@ -46,6 +46,8 @@ export function matchesTodoDue(item: DueFields, filter: TodoDueFilter, now: Date
   if (filter === 'all') return true
   // A missing specific day matches nothing. Callers must not fall back to the previous day.
   if (filter === 'date') return !!selected && todoDueDay(item) === selected
+  // The same set the task badge counts as overdue or due today: earlier today has passed, so both parts are needed.
+  if (filter === 'due_now') return matchesTodoDue(item, 'overdue', now, null) || matchesTodoDue(item, 'today', now, null)
   if (filter === 'overdue') {
     if (isAllDayTodo(item)) {
       const day = civilIso(item.dueDate ?? '')
