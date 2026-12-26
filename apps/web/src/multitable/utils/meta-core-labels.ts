@@ -89,7 +89,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
   | 'grid.copyUnconfirmed' | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
-  | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
+  | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorRequiredField' | 'grid.errorSessionChanged'
   | 'grid.errorReplayChangedElsewhere' | 'grid.errorReplayNotDone'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
@@ -321,6 +321,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
     zh: '该单元格已在别处更新。请重新加载后重试。',
   },
   'grid.errorPatchCell': { en: 'Failed to patch cell', zh: '更新单元格失败' },
+  'grid.errorRequiredField': { en: 'Required fields cannot be cleared.', zh: '必填字段不能清空。' },
   'grid.errorSessionChanged': { en: 'You switched accounts, so this change was not saved. Refresh the page and try again.', zh: '账号已切换，这次修改没有保存。请刷新页面后再改。' },
   // An undo or redo that was not applied (the grid's `onHistoryReplayFailed`).
   'grid.errorReplayChangedElsewhere': {

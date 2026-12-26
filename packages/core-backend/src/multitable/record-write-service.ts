@@ -29,6 +29,7 @@ import {
 } from './post-commit-hooks'
 import { BATCH1_FIELD_TYPES, classifySelectCellValue, coerceBatch1Value, isPersonSingleRecord, normalizeMultiSelectValue, validateLongTextValue, validatePersonValue } from './field-codecs'
 import { cellInputError, normalizeCheckboxInput } from './cell-input'
+import { validateRequired } from './field-validation-engine'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { fieldHumanWriteLockKind, humanWriteLockRefusalCode } from './human-write-lock'
 import {
@@ -250,6 +251,7 @@ export type AccessInfo = {
 
 export type FieldMutationGuard = {
   type: UniverMetaField['type']
+  required?: boolean
   options?: string[]
   readOnly: boolean
   hidden: boolean
@@ -1113,6 +1115,20 @@ export class RecordWriteService {
         }
 
         if (applied === 0) continue
+
+        // Only the interactive /patch route explicitly supplies 'rest'. An absent source also
+        // occurs on system writes. Compare the final normalized patch with the row held above.
+        if (source === 'rest' && !input.oapiAudit) {
+          for (const [id, value] of Object.entries(patch)) {
+            if (value === undefined || validateRequired(value) || !validateRequired(previousData[id])) continue
+            const field = fieldById.get(id)
+            const rules = field?.property?.validation
+            if (field?.required === true || field?.property?.required === true
+              || (Array.isArray(rules) && rules.some(rule => rule?.type === 'required'))) {
+              throw new RecordValidationError('Required fields cannot be cleared.', 'REQUIRED_FIELD')
+            }
+          }
+        }
 
         // Validate link targets exist
         for (const [fieldId, { ids, cfg }] of linkUpdates.entries()) {

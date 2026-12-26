@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import {
   RangeOperationError, parseClipboardMatrix, serializeClipboardMatrix,
-  planRangeFill, planRangePaste, rangeContains, rangeFromPoints, rangeSize,
+  planRangeFill, planRangeFillWithSkips, planRangePaste, planRangePasteWithSkips, rangeContains, rangeFromPoints, rangeSize,
   cloneRangeValue, isRangeWritableFieldType, normalizeRangeValue, type CellRange,
 } from '../src/multitable/utils/grid-range-fill'
 
@@ -31,6 +31,46 @@ function series(values: unknown[], type: MetaField['type'], source: CellRange, t
 function paste(matrix: string[][], targetField = field()) {
   return planRangePaste({ rows: records([[null], [null]]), fields: [targetField], target: cell(), matrix, canWrite: writable })
 }
+
+describe('required destinations', () => {
+  const managed = { property: { validation: [{ type: 'maxLength' }, { type: 'required' }] } }
+  const pair = [field('string', managed), field('string', { id: 'f1' })]
+
+  it('keeps a populated note and pastes the adjacent reply in its original column', () => {
+    const args = { rows: records([['keep', '']]), fields: pair, target: cell(),
+      matrix: parseClipboardMatrix('\tOK\r\n'), canWrite: writable }
+    const expected = [{ recordId: 'r0', fieldId: 'f1', value: 'OK', expectedVersion: 1 }]
+    expect(planRangePaste(args)).toEqual(expected)
+    expect(planRangePasteWithSkips(args)).toEqual({ changes: expected, skippedLockedCells: 0, skippedRequiredCells: 1 })
+  })
+
+  it.each([managed, { required: true }, { property: { required: true } }])('skips only empty required copies', required => {
+    const fields = [field('string', required), pair[1]]
+    const plan = planRangeFillWithSkips({ fields, rows: records([['  ', 'new'], ['keep', 'old']]),
+      source: { ...cell(), right: 1 }, target: { ...cell(), right: 1, bottom: 1 }, mode: 'copy', canWrite: writable })
+    expect(plan.skippedRequiredCells).toBe(1)
+    expect(plan.changes).toEqual([{ recordId: 'r1', fieldId: 'f1', value: 'new', expectedVersion: 2 }])
+  })
+
+  it('keeps required-only refusal, normalized empty arrays and other validation errors distinct', () => {
+    expectCode(() => paste([['']], pair[0]), 'INVALID_VALUE')
+    expectCode(() => paste([['[" "]']], field('multiSelect', managed)), 'INVALID_VALUE')
+    const args = { rows: records([['keep', 1]]), fields: [pair[0], field('number', { id: 'f1' })],
+      target: cell(), matrix: [['', 'invalid']], canWrite: writable }
+    expectCode(() => planRangePasteWithSkips(args), 'INVALID_VALUE')
+    expectCode(() => planRangePasteWithSkips({ ...args, canWrite: () => false }), 'READ_ONLY')
+    expect(paste([['false']], field('boolean', managed))[0].value).toBe(false)
+    expect(paste([['0']], field('number', managed))[0].value).toBe(0)
+  })
+
+  it('treats a whitespace-only numeric source as empty before checking the required destination type', () => {
+    const plan = planRangeFillWithSkips({ fields: [field('number', managed), pair[1]],
+      rows: records([['  ', 'new'], [3, 'old']]), source: { ...cell(), right: 1 },
+      target: { ...cell(), right: 1, bottom: 1 }, mode: 'copy', canWrite: writable })
+    expect(plan.skippedRequiredCells).toBe(1)
+    expect(plan.changes).toEqual([{ recordId: 'r1', fieldId: 'f1', value: 'new', expectedVersion: 2 }])
+  })
+})
 
 describe('range geometry and strict clipboard contract', () => {
   it('normalizes points, includes boundaries, and counts all cells', () => {

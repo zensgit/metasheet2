@@ -751,6 +751,22 @@ describe('grid paste without the async Clipboard API (plain-HTTP deployment)', (
     expect(grid.get('[data-test="range-status"]').textContent).toBe('Range saved (range undo is unavailable).')
   })
 
+  it('reports skipped required cells and submits only the other columns', async () => {
+    const visibleFields = fields()
+    visibleFields[0].property = { validation: [{ type: 'required' }] }
+    const grid = await mountGrid({ visibleFields })
+    await rectangle(grid, 0, 0, 0, 1)
+    await nativePaste(grid.get('.meta-grid'), '\tOK\r\n')
+    await settled(grid)
+    expect(grid.commitRange).toHaveBeenCalledWith([{ recordId: 'r1', fieldId: 'other', value: 'OK', expectedVersion: 5 }])
+    expect(grid.get('[data-test="range-status"]').textContent).toContain('Required fields cannot be cleared')
+    await rectangle(grid, 0, 0, 1, 0)
+    await nativePaste(grid.get('.meta-grid'), '""')
+    await settled(grid)
+    expect(grid.commitRange).toHaveBeenCalledTimes(1)
+    expect(grid.get('[data-test="range-status"]').textContent).toContain('Required fields cannot be cleared')
+  })
+
   it('range: Ctrl+V on a focused cell with no selection expands from that cell, like the old shortcut', async () => {
     removeClipboardApi()
     const grid = await mountGrid()

@@ -25,6 +25,7 @@
           </template>
           <template v-else>
             <p data-testid="bulk-fill-summary">{{ tr(`将修改 ${plan.recordIds.length} 条记录、${plan.cells.length} 个单元格；跳过 ${plan.skipped.length} 条记录。`, `Change ${plan.recordIds.length} records and ${plan.cells.length} cells; skip ${plan.skipped.length} records.`) }}</p>
+            <p v-if="plan.skippedRequiredFields" role="status" class="bulk-fill__hint">{{ tr('必填字段不能为空，已跳过这些空值。', 'Skipped blank entries for required fields.') }}</p>
             <div class="bulk-fill__preview"><table>
               <thead><tr><th>{{ tr('记录', 'Record') }}</th><th>{{ tr('字段', 'Field') }}</th><th>{{ tr('修改前', 'Before') }}</th><th>{{ tr('修改后', 'After') }}</th></tr></thead>
               <tbody><tr v-for="cell in plan.cells" :key="`${cell.recordId}:${cell.fieldId}`"><td>{{ labelFor(cell.recordId) }}</td><td>{{ fieldFor(cell.fieldId)?.name }}</td><td>{{ display(cell.before, cell.fieldId, cell.recordId) }}</td><td>{{ display(cell.value, cell.fieldId) }}</td></tr></tbody>

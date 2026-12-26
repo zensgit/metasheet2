@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import type { MetaField, MetaRecord } from '../types'
 import {
   parseClipboardMatrix, planRangeFillWithSkips, planRangePasteWithSkips, rangeContains, rangeFromPoints,
-  serializeClipboardMatrix, cloneRangeValue, type CellPoint, type CellRange, type FillMode, type RangeChange,
+  serializeClipboardMatrix, cloneRangeValue, type CellPoint, type CellRange, type FillMode, type RangeChange, type RangePlan,
 } from '../utils/grid-range-fill'
 
 interface Options {
@@ -143,14 +143,14 @@ export function useGridRangeSelection(options: Options) {
     const code = error && typeof error === 'object' && 'code' in error
       ? String(error.code) : error instanceof Error ? error.message : ''
     status.value = ['INVALID_RANGE', 'TOO_LARGE', 'INVALID_CLIPBOARD', 'PASTE_SIZE_MISMATCH', 'OUT_OF_BOUNDS', 'READ_ONLY',
-      'INVALID_VALUE', 'INCOMPATIBLE_TYPE', 'INVALID_SERIES', 'RANGE_STALE', 'RANGE_READ_ONLY', 'RANGE_BUSY'].includes(code)
+      'INVALID_VALUE', 'REQUIRED_FIELD', 'INCOMPATIBLE_TYPE', 'INVALID_SERIES', 'RANGE_STALE', 'RANGE_READ_ONLY', 'RANGE_BUSY'].includes(code)
       ? code : 'FAILED'
   }
-  // `skippedLockedCells`: destination cells in human-write-locked (PLM-system) columns the planner left alone.
-  // Nothing else to write → say so (READ_ONLY_PLM_SYSTEM); a write that also skipped some → DONE_PLM_SKIPPED.
-  async function commit(changes: RangeChange[], context: string, skippedLockedCells = 0) {
+  async function commit({ changes, skippedLockedCells, skippedRequiredCells }: RangePlan, context: string) {
     if (!changes.length) {
-      if (skippedLockedCells > 0 && options.contextKey() === context) status.value = 'READ_ONLY_PLM_SYSTEM'
+      if (options.contextKey() !== context) return
+      if (skippedRequiredCells) status.value = skippedLockedCells ? 'REQUIRED_AND_PLM' : 'REQUIRED_FIELD'
+      else if (skippedLockedCells) status.value = 'READ_ONLY_PLM_SYSTEM'
       return
     }
     try {
@@ -164,7 +164,9 @@ export function useGridRangeSelection(options: Options) {
       throw error
     }
     // A successful projection can change row versions and clear selection; do not label it stale.
-    if (options.contextKey() === context) status.value = skippedLockedCells > 0 ? 'DONE_PLM_SKIPPED' : 'DONE'
+    if (options.contextKey() !== context) return
+    if (skippedRequiredCells) status.value = skippedLockedCells ? 'DONE_REQUIRED_AND_PLM_SKIPPED' : 'DONE_REQUIRED_SKIPPED'
+    else status.value = skippedLockedCells ? 'DONE_PLM_SKIPPED' : 'DONE'
   }
   async function pointerUp(event: MouseEvent) {
     if (event.button !== 0) return
@@ -184,7 +186,7 @@ export function useGridRangeSelection(options: Options) {
     try {
       const plan = planRangeFillWithSkips({ rows: pending.rows, fields: options.fields(), source: pending.source,
         target, mode: pending.mode, canWrite: options.canWrite })
-      await commit(plan.changes, options.contextKey(), plan.skippedLockedCells)
+      await commit(plan, options.contextKey())
     } catch (error) {
       if (pending.signature === signature.value) reportError(error)
     } finally { busy.value = false }
@@ -306,7 +308,7 @@ export function useGridRangeSelection(options: Options) {
       // The signature still matches, and the paste planner uses only row IDs, versions and locks.
       const plan = planRangePasteWithSkips({ rows: options.rows(), fields: options.fields(), target: target.range,
         matrix: parseClipboardMatrix(text), canWrite: options.canWrite })
-      await commit(plan.changes, target.context, plan.skippedLockedCells)
+      await commit(plan, target.context)
     } catch (error) {
       if (canPasteInto(target)) reportError(error)
     } finally { busy.value = false }

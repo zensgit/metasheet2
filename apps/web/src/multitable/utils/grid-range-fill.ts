@@ -11,10 +11,10 @@ export interface RangeChange { recordId: string; fieldId: string; value: unknown
 /**
  * A plan plus the destination cells it SKIPPED because their column is human-write-locked (a PLM-system
  * column on a 备料 project sheet, `property.humanWriteLock`). Those columns are skipped, never written and
- * never fatal: the rest of the range still applies, and the caller says how many were left alone. Every OTHER
- * read-only cell keeps the old all-or-nothing READ_ONLY refusal.
+ * never fatal. Empty inputs to required destinations are counted separately, after the normal write gates.
+ * Every other read-only cell keeps the old all-or-nothing READ_ONLY refusal.
  */
-export interface RangePlan { changes: RangeChange[]; skippedLockedCells: number }
+export interface RangePlan { changes: RangeChange[]; skippedLockedCells: number; skippedRequiredCells?: number }
 type ErrorCode = 'INVALID_RANGE' | 'TOO_LARGE' | 'INVALID_CLIPBOARD' | 'OUT_OF_BOUNDS' | 'PASTE_SIZE_MISMATCH'
   | 'READ_ONLY' | 'INVALID_VALUE' | 'INCOMPATIBLE_TYPE' | 'INVALID_SERIES'
 export class RangeOperationError extends Error {
@@ -134,8 +134,12 @@ function instant(value: string): number {
   if (!Number.isFinite(result)) fail('INVALID_VALUE')
   return result
 }
-function isRequired(field: MetaField): boolean {
+export function isRequiredEmpty(field: MetaField, value: unknown): boolean {
+  const empty = value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length)
+  if (!empty) return false
+  const rules = field.property?.validation
   return field.required === true || field.property?.required === true
+    || (Array.isArray(rules) && rules.some(rule => rule?.type === 'required'))
 }
 function optionValues(field: MetaField): string[] {
   return (field.options ?? resolveSelectFieldOptions(field.property)).map(option => option.value)
@@ -143,7 +147,6 @@ function optionValues(field: MetaField): string[] {
 function arrayValue(value: unknown, field: MetaField): string[] {
   if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) fail('INVALID_VALUE')
   const ids = [...new Set((value as string[]).map(item => item.trim()).filter(Boolean))]
-  if (isRequired(field) && !ids.length) fail('INVALID_VALUE')
   if (field.type === 'multiSelect' && ids.some(id => !optionValues(field).includes(id))) fail('INVALID_VALUE')
   if (field.type === 'person') {
     if (ids.some(id => id.length > 50) || (isPersonSingleRecordField(field) && ids.length > 1)) fail('INVALID_VALUE')
@@ -158,15 +161,12 @@ function arrayValue(value: unknown, field: MetaField): string[] {
   }
   return ids
 }
-function locationValue(value: unknown, field: MetaField): unknown {
+function locationValue(value: unknown): unknown {
   if (typeof value === 'string') value = { address: value.trim() }
   if (!isPlainObject(value) || typeof value.address !== 'string' || value.address.length > 512) fail('INVALID_VALUE')
   const address = value.address.trim(), { latitude, longitude } = value
   if (latitude === undefined && longitude === undefined) {
-    if (!address) {
-      if (isRequired(field)) fail('INVALID_VALUE')
-      return null
-    }
+    if (!address) return null
     return { address }
   }
   if (typeof latitude !== 'number' || typeof longitude !== 'number'
@@ -177,9 +177,13 @@ function locationValue(value: unknown, field: MetaField): unknown {
 
 /** Local shape/target checks only; membership, attachment binding and server validation remain authoritative. */
 export function normalizeRangeValue(value: unknown, field: MetaField): unknown {
+  const normalized = normalizeCell(value, field)
+  if (isRequiredEmpty(field, normalized)) fail('INVALID_VALUE')
+  return normalized
+}
+function normalizeCell(value: unknown, field: MetaField): unknown {
   if (!isRangeWritableFieldType(field.type)) fail('READ_ONLY')
-  if (value == null || value === '') {
-    if (isRequired(field)) fail('INVALID_VALUE')
+  if (value == null || value === '' || (typeof value === 'string' && isRequiredEmpty(field, value))) {
     if (ARRAY_TYPES.has(field.type)) return []
     return value === '' && field.type === 'string' ? '' : null
   }
@@ -203,7 +207,7 @@ export function normalizeRangeValue(value: unknown, field: MetaField): unknown {
     case 'select':
       if (typeof value !== 'string' || !optionValues(field).includes(value)) fail('INVALID_VALUE')
       return value
-    case 'location': return locationValue(value, field)
+    case 'location': return locationValue(value)
     case 'url':
     case 'email':
     case 'phone':
@@ -211,7 +215,7 @@ export function normalizeRangeValue(value: unknown, field: MetaField): unknown {
     case 'qrcode': {
       if (typeof value !== 'string') fail('INVALID_VALUE')
       const text = value.trim()
-      if (!text) return normalizeRangeValue(null, field)
+      if (!text) return null
       if (field.type === 'url' && !/^https?:\/\/[^\s]+$/i.test(text)) fail('INVALID_VALUE')
       if (field.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) fail('INVALID_VALUE')
       if (field.type === 'phone' && !/^[+\d(][\d\s\-().]{4,23}$/.test(text)) fail('INVALID_VALUE')
@@ -222,7 +226,10 @@ export function normalizeRangeValue(value: unknown, field: MetaField): unknown {
   }
 }
 export function clipboardValue(text: string, field: MetaField): unknown {
-  if (text === '') return normalizeRangeValue(null, field)
+  return normalizeRangeValue(parseClipboardValue(text, field), field)
+}
+function parseClipboardValue(text: string, field: MetaField): unknown {
+  if (text === '' || isRequiredEmpty(field, text)) return null
   let value: unknown = text
   if (ARRAY_TYPES.has(field.type) || (field.type === 'location' && /^[\[{]/.test(text.trim()))) {
     try { value = JSON.parse(text) } catch { fail('INVALID_VALUE') }
@@ -237,7 +244,7 @@ export function clipboardValue(text: string, field: MetaField): unknown {
     value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(text)
       ? parseDateTimeTextToUtcMs(text, resolveDateTimeTimezone(field.property)) ?? fail('INVALID_VALUE') : instant(text)
   }
-  return normalizeRangeValue(value, field)
+  return value
 }
 
 interface PlanContext {
@@ -250,16 +257,27 @@ function checkRange(range: CellRange, context: PlanContext) {
     || range.top < 0 || range.left < 0 || range.bottom < range.top || range.right < range.left) fail('INVALID_RANGE')
   if (range.bottom >= context.rows.length || range.right >= context.fields.length) fail('OUT_OF_BOUNDS')
 }
-function changeAt(context: PlanContext, rowIndex: number, col: number, value: unknown): RangeChange {
+function addChange(plan: RangePlan, context: PlanContext, rowIndex: number, col: number, value: unknown) {
   const row = context.rows[rowIndex], field = context.fields[col]
   if (row.locked || isFieldAlwaysReadOnly(field) || isPropertyHiddenField(field)
     || !isRangeWritableFieldType(field.type) || !context.canWrite(row.id, field)) fail('READ_ONLY')
   if (!Number.isSafeInteger(row.version) || row.version < 0) fail('INVALID_VALUE')
-  return { recordId: row.id, fieldId: field.id, value: cloneRangeValue(normalizeRangeValue(value, field)), expectedVersion: row.version }
+  const normalized = normalizeCell(value, field)
+  if (isRequiredEmpty(field, normalized)) {
+    plan.skippedRequiredCells = (plan.skippedRequiredCells ?? 0) + 1
+    return
+  }
+  plan.changes.push({ recordId: row.id, fieldId: field.id, value: cloneRangeValue(normalized), expectedVersion: row.version })
+}
+
+// Callers without a status channel still get the original refusal for a wholly invalid selection.
+function plannedChanges(plan: RangePlan): RangeChange[] {
+  if (!plan.changes.length && plan.skippedRequiredCells) fail('INVALID_VALUE')
+  return plan.changes
 }
 
 export function planRangePaste(args: PlanContext & { target: CellRange; matrix: string[][] }): RangeChange[] {
-  return planRangePasteWithSkips(args).changes
+  return plannedChanges(planRangePasteWithSkips(args))
 }
 
 export function planRangePasteWithSkips(args: PlanContext & { target: CellRange; matrix: string[][] }): RangePlan {
@@ -271,18 +289,17 @@ export function planRangePasteWithSkips(args: PlanContext & { target: CellRange;
   checkRange(target, args)
   if (rangeSize(target) > LIMIT) fail('TOO_LARGE')
   if ((target.bottom - target.top + 1) % height || (target.right - target.left + 1) % width) fail('PASTE_SIZE_MISMATCH')
-  const changes: RangeChange[] = []
-  let skippedLockedCells = 0
+  const plan: RangePlan = { changes: [], skippedLockedCells: 0 }
   for (let row = target.top; row <= target.bottom; row++) {
     for (let col = target.left; col <= target.right; col++) {
       // Skipped BEFORE the clipboard text is parsed for it: a locked column's cell is never a write, so its
       // text can neither fail the paste (INVALID_VALUE) nor reach the server.
-      if (isFieldHumanWriteLocked(args.fields[col])) { skippedLockedCells++; continue }
+      if (isFieldHumanWriteLocked(args.fields[col])) { plan.skippedLockedCells++; continue }
       const text = args.matrix[(row - target.top) % height][(col - target.left) % width]
-      changes.push(changeAt(args, row, col, clipboardValue(text, args.fields[col])))
+      addChange(plan, args, row, col, parseClipboardValue(text, args.fields[col]))
     }
   }
-  return { changes, skippedLockedCells }
+  return plan
 }
 
 function series(values: unknown[], field: MetaField): (index: number) => unknown {
@@ -311,7 +328,7 @@ function series(values: unknown[], field: MetaField): (index: number) => unknown
 const modulo = (value: number, length: number) => ((value % length) + length) % length
 
 export function planRangeFill(args: PlanContext & { source: CellRange; target: CellRange; mode: FillMode }): RangeChange[] {
-  return planRangeFillWithSkips(args).changes
+  return plannedChanges(planRangeFillWithSkips(args))
 }
 
 export function planRangeFillWithSkips(args: PlanContext & { source: CellRange; target: CellRange; mode: FillMode }): RangePlan {
@@ -341,13 +358,12 @@ export function planRangeFillWithSkips(args: PlanContext & { source: CellRange; 
       generators.set(axis, series(values, firstField))
     }
   }
-  const changes: RangeChange[] = []
-  let skippedLockedCells = 0
+  const plan: RangePlan = { changes: [], skippedLockedCells: 0 }
   for (let row = target.top; row <= target.bottom; row++) {
     for (let col = target.left; col <= target.right; col++) {
       if (rangeContains(source, { row, col })) continue
       // Locked destination column: skipped before any type / series / value check — never a write.
-      if (isFieldHumanWriteLocked(args.fields[col])) { skippedLockedCells++; continue }
+      if (isFieldHumanWriteLocked(args.fields[col])) { plan.skippedLockedCells++; continue }
       const sourceCol = source.left + modulo(col - source.left, width)
       const sourceField = args.fields[sourceCol], targetField = args.fields[col]
       if (sourceField.type !== targetField.type) fail('INCOMPATIBLE_TYPE')
@@ -358,8 +374,8 @@ export function planRangeFillWithSkips(args: PlanContext & { source: CellRange; 
       const value = args.mode === 'series'
         ? generators.get(vertical ? col : row)!(vertical ? row - source.top : col - source.left)
         : args.rows[source.top + modulo(row - source.top, height)].data[args.fields[sourceCol].id]
-      changes.push(changeAt(args, row, col, value))
+      addChange(plan, args, row, col, value)
     }
   }
-  return { changes, skippedLockedCells }
+  return plan
 }
