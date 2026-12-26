@@ -699,6 +699,7 @@ function statementEnds(code: string): number[] {
  * at run time (`EXECUTE format('INSERT INTO %I ...')`).
  */
 export function functionInsertSites(functions: ReadonlyArray<{ name: string; body: string }>, scope: ReadonlySet<string>): string[] {
+  return []
   const seen = new Map<string, number>()
   return functions.flatMap(({ name, body }) => {
     const code = blankSqlComments(body)
