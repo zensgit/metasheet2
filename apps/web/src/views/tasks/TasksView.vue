@@ -1227,6 +1227,10 @@ const createdHiddenText = computed(() => {
   if (hidden.byStatus) return t.value.createdHiddenByFilter
   return hidden.byDue ? t.value.createdHiddenByDue : t.value.createdHiddenBySearch
 })
+// Time passing can bring the task into the filter after all.
+watch(listResult, (list) => {
+  if (list.kind === 'ok' && list.items.some((item) => item.id === createdHidden.value?.id)) createdHidden.value = null
+})
 // The status switch's nav, for moving focus after the notice's action removes the notice.
 const statusSwitcherRef = ref<HTMLElement | null>(null)
 
@@ -1494,20 +1498,23 @@ let listGeneration = 0
 // an await means the response belongs to a page the viewer isn't looking at anymore.
 let listPageToken = 0
 
-/** The viewer's day when the first page was read; the server keeps later pages to that day. */
+/** The viewer's day of the first page on screen, taken when it was asked for; the server keeps later
+ *  pages to that day. A read whose answer is not shown leaves it alone, so the next check tries again. */
 let listDay = ''
 
+/** Empty when the due filter does not depend on the day. */
+function viewerDay(): string {
+  return isRelativeDueFilter(currentDue.value) ? viewerDayKey(resolveViewerTimeZone()) : ''
+}
+
 function viewerDayChanged(): boolean {
-  return isRelativeDueFilter(currentDue.value) && listDay !== viewerDayKey(resolveViewerTimeZone())
+  return listDay !== viewerDay()
 }
 
 /** Every page uses the current view, status, title search, due filter and order. */
 function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
   const q = activeSearch.value
-  if (listQuery.value) {
-    if (page === undefined) listDay = viewerDayKey(resolveViewerTimeZone())
-    return listTasks(currentView.value, page, currentStatus.value, q, listQuery.value)
-  }
+  if (listQuery.value) return listTasks(currentView.value, page, currentStatus.value, q, listQuery.value)
   return q === ''
     ? listTasks(currentView.value, page, currentStatus.value)
     : listTasks(currentView.value, page, currentStatus.value, q)
@@ -1526,6 +1533,7 @@ watch(currentDue, (due, _previous, onCleanup) => {
   if (!isRelativeDueFilter(due)) return
   const check = () => {
     if (document.visibilityState !== 'visible' || taskId.value || orgMissingFromAction.value) return
+    if (listResult.value.kind === 'loading' || refreshingList.value) return
     if (contextState.value?.state === 'ready' && viewerDayChanged()) void reloadListQuietly()
   }
   const timer = setInterval(check, 60_000)
@@ -1544,8 +1552,10 @@ async function loadList(): Promise<void> {
   loadMoreError.value = null
   refreshingList.value = false
   listResult.value = { kind: 'loading' }
+  const day = viewerDay()
   const result = await readList()
   if (mine !== listGeneration || !peopleIdentityHolds()) return
+  listDay = day
 
   if (result.kind === 'ok') {
     listResult.value =
@@ -1579,10 +1589,12 @@ async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
     loadMoreError.value = null
     refreshingList.value = true
   }
+  const day = viewerDay()
   const result = await readList()
   if (mine !== listGeneration || !peopleIdentityHolds()) return
   if (!automatic) refreshingList.value = false
   if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
+  listDay = day
   if (result.kind === 'ok') {
     listResult.value =
       result.items.length === 0
@@ -1800,11 +1812,11 @@ function switchStatus(status: TaskStatusFilter): void {
   void loadList()
 }
 
-/** Same page-moved-on discipline as `switchStatus`, here and in `switchSort`. */
+/** Same page-moved-on discipline as `switchStatus`, here and in `switchSort`. The create attempt goes on:
+ *  a viewer looking for a task whose create got no answer changes these, then submits the same draft. */
 function switchDue(due: TaskDueFilter): void {
   if (due === currentDue.value) return
   listPageToken += 1
-  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentDue.value = due
   void loadList()
@@ -1814,7 +1826,6 @@ function switchDue(due: TaskDueFilter): void {
 function switchSort(sort: TaskSortChoice): void {
   if (sort === currentSort.value) return
   listPageToken += 1
-  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentSort.value = sort
   if (sort !== 'default') groupBy.value = 'default'

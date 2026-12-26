@@ -1412,6 +1412,70 @@ describe('due filter and order beside the status switch', () => {
     expect(shown(el, 'tasks-sort-note')?.textContent).toBe('按截止时刻排序，全天任务算到当天结束。')
   })
 
+  describe('when the day of the viewer changes', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+      vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    })
+    afterEach(() => vi.useRealTimers())
+
+    const reads = () => h.listTasks.mock.calls.length
+    async function wait(ms: number): Promise<void> {
+      vi.advanceTimersByTime(ms)
+      await flush()
+    }
+
+    it('reads the relative filter again, one read at a time and once a day', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'today')
+      const before = reads()
+      let finish!: (value: unknown) => void
+      h.listTasks.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      await wait(60_000)
+      expect(reads()).toBe(before + 1)
+      // Still being read: the next check does not start a second one.
+      await wait(60_000)
+      expect(reads()).toBe(before + 1)
+      finish({ kind: 'ok', items: [], total: 0, nextCursor: null })
+      await flush()
+      await wait(120_000)
+      expect(reads()).toBe(before + 1)
+    })
+
+    it('leaves a filter that does not depend on the day alone', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'none')
+      const before = reads()
+      await wait(180_000)
+      expect(reads()).toBe(before)
+    })
+  })
+
+  it('keeps the create key when only the due filter or the order changes, and not when the status does', async () => {
+    const el = await mountReady()
+    h.createTask.mockResolvedValue({ kind: 'error', status: 0 })
+    const input = shown(el, 'tasks-create-title') as HTMLInputElement
+    input.value = 'Same draft'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    const submit = async () => {
+      ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    }
+    await submit()
+    await choose(el, 'tasks-due-filter', 'today')
+    await submit()
+    await choose(el, 'tasks-sort', 'created_desc')
+    await submit()
+    ;(shown(el, 'tasks-status-switch-all') as HTMLButtonElement).click()
+    await flush()
+    await submit()
+    const keys = h.createTask.mock.calls.map(([body]) => body.createKey)
+    expect(keys).toHaveLength(4)
+    expect([keys[1], keys[2]]).toEqual([keys[0], keys[0]])
+    expect(keys[3]).not.toBe(keys[0])
+  })
+
   describe('a new task the due filter leaves out', () => {
     async function create(el: HTMLElement): Promise<void> {
       const input = shown(el, 'tasks-create-title') as HTMLInputElement
@@ -1435,6 +1499,18 @@ describe('due filter and order beside the status switch', () => {
       expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
       expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
       await choose(el, 'tasks-due-filter', 'none')
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('is no longer announced once the list shows it', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'overdue')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。当前截止日期筛选下，列表中不显示它。')
+      const item = { id: 'n1', title: 'New one', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [item], total: 1, nextCursor: null })
+      ;(shown(el, 'tasks-list-refresh') as HTMLButtonElement).click()
+      await flush()
       expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
     })
 

@@ -811,6 +811,7 @@ describe('listTasks — due filter and order', () => {
     ['another due', { due: 'any', sort: null }],
     ['another order', { due: 'today', sort: 'due_asc' }],
     ['no order', { due: 'today' }],
+    ['a wider search', { due: 'today', sort: null, searchIn: 'text' }],
   ])('refuses a full or an empty page whose answer names %s', async (_label, applied) => {
     h.apiFetch.mockResolvedValue(answer(applied))
     await expect(listTasks('assigned', undefined, 'open', '', today)).resolves.toEqual({ kind: 'unsupported' })
