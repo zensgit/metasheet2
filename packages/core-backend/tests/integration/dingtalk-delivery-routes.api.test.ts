@@ -192,7 +192,7 @@ describe('DingTalk automation delivery routes', () => {
     expect(listPersonDeliveries).not.toHaveBeenCalled()
   })
 
-  it('lists group delivery history and clamps large limits to 200', async () => {
+  it('lists group delivery history for the authenticated caller and clamps large limits to 200', async () => {
     const groupDeliveries = [{ id: 'group_delivery_1', success: true }]
     const { app, listGroupDeliveries } = await createApp({ groupDeliveries })
 
@@ -205,7 +205,7 @@ describe('DingTalk automation delivery routes', () => {
       ok: true,
       data: { deliveries: groupDeliveries },
     })
-    expect(listGroupDeliveries).toHaveBeenCalledWith(expect.any(Function), RULE_ID, 200)
+    expect(listGroupDeliveries).toHaveBeenCalledWith(expect.any(Function), RULE_ID, 'admin_1', 200)
   })
 
   it('rejects delivery history reads when the user cannot manage automations', async () => {
