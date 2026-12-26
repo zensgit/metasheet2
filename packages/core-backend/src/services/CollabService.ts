@@ -2,6 +2,7 @@ import type { Socket } from 'socket.io';
 import { Server as SocketServer } from 'socket.io'
 import type { Server as HttpServer } from 'http'
 import type { ILogger } from '../di/identifiers'
+import { observeSocketTask, reportBackgroundFailure } from '../core/background-failure'
 import type { EventBus } from '../integration/events/event-bus'
 import { buildCommentInboxRoom, buildCommentRecordRoom, buildCommentSheetRoom } from './commentRooms'
 import { baselineRealtimeProtection, type ProtectionEvent, type RealtimeProtection } from '../realtime-authz/protection'
@@ -203,7 +204,7 @@ export class CollabService {
     const pluginHandlers = [...this.heldPluginHandlers]
     this.heldPluginHandlers.clear()
     for (const socket of unjoined) {
-      if (socket.connected) void this.joinAuthenticatedUserRoom(socket)
+      if (socket.connected) observeSocketTask(this.joinAuthenticatedUserRoom(socket))
     }
     for (const [socket, handlers] of pluginHandlers) {
       if (!socket.connected) continue
@@ -571,7 +572,7 @@ export class CollabService {
     const { userId, held } = await this.resolveIdentity(socket)
     if (!socket.connected) return
     if (!userId) {
-      if (held && this.holdJoin(socket, `sheet:${sheetId}`, () => void this.handleJoinSheet(socket, payload))) return
+      if (held && this.holdJoin(socket, `sheet:${sheetId}`, () => observeSocketTask(this.handleJoinSheet(socket, payload)))) return
       this.denySheetJoin(socket, sheetId, held ? 'unavailable' : this.isProtected() ? this.protectedDenyReason(socket) : 'unauthorized')
       return
     }
@@ -642,7 +643,7 @@ export class CollabService {
     if (!scope) return
     const whenHeld = {
       key: `comment-record:${scope.spreadsheetId}:${scope.rowId}`,
-      replay: () => void this.handleJoinCommentRecord(socket, payload),
+      replay: () => observeSocketTask(this.handleJoinCommentRecord(socket, payload)),
     }
     if (!(await this.authorizeCommentRoomAccess(socket, scope.spreadsheetId, scope.rowId, whenHeld))) return
     if (!socket.connected) return
@@ -656,7 +657,7 @@ export class CollabService {
   private async handleJoinCommentSheet(socket: Socket, payload: unknown): Promise<void> {
     const spreadsheetId = this.parseSheetScope(payload)
     if (!spreadsheetId) return
-    const whenHeld = { key: `comment-sheet:${spreadsheetId}`, replay: () => void this.handleJoinCommentSheet(socket, payload) }
+    const whenHeld = { key: `comment-sheet:${spreadsheetId}`, replay: () => observeSocketTask(this.handleJoinCommentSheet(socket, payload)) }
     if (!(await this.authorizeCommentRoomAccess(socket, spreadsheetId, undefined, whenHeld))) return
     if (!socket.connected) return
     const room = buildCommentSheetRoom({ spreadsheetId })
@@ -671,7 +672,7 @@ export class CollabService {
     const { userId, held } = await this.resolveIdentity(socket)
     if (!socket.connected) return
     if (!userId) {
-      if (held && this.holdJoin(socket, 'comment-inbox', () => void this.handleJoinCommentInbox(socket))) return
+      if (held && this.holdJoin(socket, 'comment-inbox', () => observeSocketTask(this.handleJoinCommentInbox(socket)))) return
       this.denyCommentJoin(socket, 'comment-inbox', held ? 'unavailable' : this.isProtected() ? this.protectedDenyReason(socket) : 'unauthorized')
       return
     }
@@ -719,9 +720,9 @@ export class CollabService {
         // Protected: registered first, served only after its session has been read as current.
         this.unjoinedSockets.add(socket)
         this.adoptSocket(socket)
-        void this.connections.admit(socket)
+        observeSocketTask(this.connections.admit(socket))
       } else {
-        void this.joinAuthenticatedUserRoom(socket)
+        observeSocketTask(this.joinAuthenticatedUserRoom(socket))
       }
 
       socket.on('disconnect', () => {
@@ -744,7 +745,7 @@ export class CollabService {
       })
 
       socket.on('join-sheet', (payload: unknown) => {
-        void this.handleJoinSheet(socket, payload)
+        observeSocketTask(this.handleJoinSheet(socket, payload))
       })
 
       socket.on('leave-sheet', (payload: unknown) => {
@@ -773,7 +774,7 @@ export class CollabService {
             if (!currentUserId || !socket.connected) return
             if (!this.sheetMembershipBySocket.get(socket.id)?.has(data.sheetId)) return
             this.broadcastCursor(socket, data.sheetId, currentUserId, data.recordId, data.fieldId)
-          })
+          }).catch(error => reportBackgroundFailure('WebSocket handler', error))
           return
         }
         const userId = this.getTrustedUserId(socket)
@@ -782,7 +783,7 @@ export class CollabService {
       })
 
       socket.on('join-comment-record', (payload: unknown) => {
-        void this.handleJoinCommentRecord(socket, payload)
+        observeSocketTask(this.handleJoinCommentRecord(socket, payload))
       })
 
       socket.on('leave-comment-record', (payload: unknown) => {
@@ -795,7 +796,7 @@ export class CollabService {
       })
 
       socket.on('join-comment-sheet', (payload: unknown) => {
-        void this.handleJoinCommentSheet(socket, payload)
+        observeSocketTask(this.handleJoinCommentSheet(socket, payload))
       })
 
       socket.on('leave-comment-sheet', (payload: unknown) => {
@@ -808,7 +809,7 @@ export class CollabService {
       })
 
       socket.on('join-comment-inbox', () => {
-        void this.handleJoinCommentInbox(socket)
+        observeSocketTask(this.handleJoinCommentInbox(socket))
       })
 
       socket.on('leave-comment-inbox', () => {
@@ -925,7 +926,7 @@ export class CollabService {
     this.rawPluginSockets.add(socket)
     socket.once('disconnect', () => this.rawPluginSockets.delete(socket))
     try {
-      handler(socket)
+      observeSocketTask(handler(socket))
     } catch (error) {
       this.logger.warn('Plugin connection handler failed', error instanceof Error ? error : undefined)
     }
@@ -935,9 +936,7 @@ export class CollabService {
     if (!this.io) return
     this.io.on('connection', (socket: Socket) => {
       if (!this.isProtected() || !this.connections) {
-        this.rawPluginSockets.add(socket)
-        socket.once('disconnect', () => this.rawPluginSockets.delete(socket))
-        handler(socket)
+        this.runPluginHandlerAtBaseline(socket, handler)
         return
       }
       // Protected: the handler never sees a connection that has not been admitted, and what it
@@ -957,7 +956,7 @@ export class CollabService {
           this.heldPluginHandlers.set(socket, [...(this.heldPluginHandlers.get(socket) ?? []), handler])
           return
         }
-        handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket)
+        observeSocketTask(handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket))
       }).catch((error) => {
         this.logger.warn('Plugin connection handler failed', error instanceof Error ? error : undefined)
       })
@@ -983,8 +982,8 @@ export class CollabService {
         socket.on(event, (...args: unknown[]) => {
           void this.resolveTrustedUserId(socket).then((currentUserId) => {
             if (!currentUserId || currentUserId !== userId || !socket.connected) return
-            listener(...args)
-          })
+            return listener(...args)
+          }).catch(error => reportBackgroundFailure('WebSocket handler', error))
         })
         return constrained
       },

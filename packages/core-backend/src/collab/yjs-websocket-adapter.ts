@@ -12,6 +12,21 @@ import { bindingKey, type RealtimeSessionBinding } from '../realtime-authz/sessi
 import { cellInputError } from '../multitable/cell-input'
 import { canEditWhileLocked } from '../multitable/record-lock'
 import { mergeVisibilityOf, type YjsMergeVisibility } from './yjs-merge-visibility'
+import { reportBackgroundFailure } from '../core/background-failure'
+
+function guarded<Payload>(handler: (payload: Payload) => Promise<void>) {
+  return (payload: Payload) => handler(payload).catch(error => reportBackgroundFailure('Yjs handler', error))
+}
+
+function isRecordPayload(payload: unknown): payload is { recordId: string; data?: unknown; fieldId?: unknown } {
+  return typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+    && 'recordId' in payload && typeof payload.recordId === 'string' && payload.recordId.length > 0
+}
+
+function isByteArray(data: unknown): data is number[] | Uint8Array {
+  if (data instanceof Uint8Array) return data.length > 0
+  return Array.isArray(data) && data.length > 0 && data.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+}
 
 // Message types
 const MSG_SYNC = 0
@@ -557,7 +572,7 @@ export class YjsWebSocketAdapter {
         if (served.has(member) || !member.connected || !member.rooms.has(room)) continue
         member.emit('yjs:invalidated', { recordId, reason: 'resync' } satisfies YjsInvalidatedPayload)
       }
-    })
+    }).catch(error => reportBackgroundFailure('Yjs delivery', error))
   }
 
   private retireContributor(socketId: string): void {
@@ -1170,12 +1185,12 @@ export class YjsWebSocketAdapter {
     this.namespace = nsp
 
     // Verify JWT at connection time — reject unauthenticated sockets immediately
-    nsp.use(async (socket, next) => {
-      const transient = (): Error & { data?: unknown } => {
-        const error = new Error('UNAVAILABLE: realtime unavailable') as Error & { data?: unknown }
-        error.data = { code: 'REALTIME_UNAVAILABLE', retry: true }
-        return error
-      }
+    const transient = (): Error & { data?: unknown } => {
+      const error = new Error('UNAVAILABLE: realtime unavailable') as Error & { data?: unknown }
+      error.data = { code: 'REALTIME_UNAVAILABLE', retry: true }
+      return error
+    }
+    const authenticate = async (socket: Socket, next: (error?: Error) => void) => {
       if (this.handshakesHeld()) {
         // Held: the handshake waits, unserved, and is judged by whatever is decided next.
         this.connections?.noteHeldHandshake()
@@ -1215,10 +1230,14 @@ export class YjsWebSocketAdapter {
 
       this.socketUserId.set(socket.id, userId)
       next()
-    })
+    }
+    nsp.use((socket, next) => authenticate(socket, next).catch(error => {
+      reportBackgroundFailure('Yjs handshake', error)
+      next(transient())
+    }))
 
     nsp.on('connection', (socket) => {
-      socket.on('yjs:subscribe', async (payload: Partial<YjsSubscribePayload> | null | undefined) => {
+      socket.on('yjs:subscribe', guarded(async (payload: Partial<YjsSubscribePayload> | null | undefined) => {
         // The process is stopping: no new subscription is taken, and none is answered.
         if (this.closing || this.stopping) return
         const recordId = payload?.recordId
@@ -1354,12 +1373,14 @@ export class YjsWebSocketAdapter {
           return Array.from(encoding.toUint8Array(encoder))
         })
         this.emitPresence(recordId)
-      })
+      }))
 
       socket.on(
         'yjs:message',
-        async ({ recordId, data }: { recordId: string; data: number[] }) => {
-          if (!recordId || !data) return
+        guarded(async (payload: unknown) => {
+          if (!isRecordPayload(payload)) return
+          const { recordId, data } = payload
+          if (!isByteArray(data)) return
           if (this.stopping) {
             this.answerAfterTheCut(socket, recordId)
             return
@@ -1447,13 +1468,15 @@ export class YjsWebSocketAdapter {
           }
 
           socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'Message not understood' })
-        },
+        }),
       )
 
       socket.on(
         'yjs:update',
-        async ({ recordId, data }: { recordId: string; data: number[] }) => {
-          if (!recordId || !data) return
+        guarded(async (payload: unknown) => {
+          if (!isRecordPayload(payload)) return
+          const { recordId, data } = payload
+          if (!isByteArray(data)) return
           if (this.stopping) {
             this.answerAfterTheCut(socket, recordId)
             return
@@ -1472,14 +1495,16 @@ export class YjsWebSocketAdapter {
           }
           // Applied to the shared document, and relayed to the other clients of the room, only
           // after the sender was checked for the fields this update touches.
-          this.acceptIncomingUpdate(socket, recordId, update, data)
-        },
+          this.acceptIncomingUpdate(socket, recordId, update, Array.isArray(data) ? data : Array.from(data))
+        }),
       )
 
       socket.on(
         'yjs:presence',
-        async ({ recordId, fieldId }: { recordId: string; fieldId?: string | null }) => {
-          if (!recordId || typeof recordId !== 'string') return
+        guarded(async (payload: unknown) => {
+          if (!isRecordPayload(payload)) return
+          const { recordId, fieldId } = payload
+          if (fieldId !== undefined && fieldId !== null && typeof fieldId !== 'string') return
 
           const userId = (await this.currentUser(socket))?.userId
           if (!userId) {
@@ -1495,11 +1520,12 @@ export class YjsWebSocketAdapter {
 
           this.upsertPresence(recordId, socket.id, userId, this.normalizeFieldId(fieldId))
           this.emitPresence(recordId)
-        },
+        }),
       )
 
-      socket.on('yjs:unsubscribe', ({ recordId }: { recordId: string }) => {
-        if (!recordId) return
+      socket.on('yjs:unsubscribe', (payload: unknown) => {
+        if (!isRecordPayload(payload)) return
+        const { recordId } = payload
         this.leaveRecordRooms(socket, recordId)
         // Clean up cached permission for this record
         const perms = this.socketPermissions.get(socket.id)

@@ -17,6 +17,7 @@ import { createContainer } from './di/container'
 import { IConfigService, ILogger, ICollabService, ICoreAPI, IPluginLoader, ICollectionManager, IPLMAdapter, IAthenaAdapter, IDedupCADAdapter, ICADMLAdapter, IVisionAdapter, IFormulaService, ICommentService } from './di/identifiers'
 import { PluginLoader, type LoadedPlugin } from './core/plugin-loader'
 import { Logger, runWithLogContext, runWithRootTraceContext, setLogContext } from './core/logger'
+import { reportBackgroundFailure } from './core/background-failure'
 import { getRequestContextStorage } from './context/request-context'
 import { createClientConnectionShutdown, type ClientConnectionShutdown, type ClientConnectionStop } from './lifecycle/client-connection-shutdown'
 import { dispatchElearningNotification, isElearningNotificationDispatchEnabled } from './services/elearning-notification-dispatch'
@@ -1681,8 +1682,8 @@ export class MetaSheetServer {
         once: (evt: string, handler: MessageHandler) => {
           const subscriptionId: { value: string } = { value: '' }
           const wrappedHandler = (data: unknown) => {
-            handler(data, evt)
             eventBus.unsubscribe(subscriptionId.value)
+            return handler(data, evt)
           }
           subscriptionId.value = eventBus.subscribe(evt, wrappedHandler)
           return subscriptionId.value
@@ -5917,6 +5918,7 @@ export class MetaSheetServer {
       this.httpServer.once('error', onError)
       const onListening = () => {
         this.httpServer.off('error', onError)
+        this.observeHttpErrors()
         try { this.assertStartupNotCancelled() } catch (error) { reject(error); return }
 
         // If port=0, update port to actual assigned port
@@ -5969,6 +5971,10 @@ export class MetaSheetServer {
     }
   }
 
+  private observeHttpErrors(): void {
+    this.httpServer.on('error', error => reportBackgroundFailure('HTTP server', error))
+  }
+
   /**
    * Binds the HTTP server for the fenced start (MO-A2b). The normal start binds it inline in startOnce, where
    * scripts/ops/elearning-media-ci-wiring.test.mjs pins its position between the media-route mount and the worker start.
@@ -5991,6 +5997,7 @@ export class MetaSheetServer {
       this.httpServer.once('error', onError)
       const onListening = () => {
         this.httpServer.off('error', onError)
+        this.observeHttpErrors()
         try { this.assertStartupNotCancelled() } catch (error) { reject(error); return }
 
         // If port=0, update port to actual assigned port

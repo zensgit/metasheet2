@@ -1,5 +1,6 @@
 import { EventEmitter } from 'eventemitter3'
 import { coreMetrics } from '../metrics/metrics'
+import { reportBackgroundFailure } from '../../core/background-failure'
 import { Logger } from '../../core/logger'
 
 const logger = new Logger('EventBus')
@@ -31,7 +32,8 @@ export class EventBus {
     for (const meta of this.listeners.values()) {
       if (meta.pattern instanceof RegExp && meta.pattern.test(type)) {
         try {
-          meta.handler(payload)
+          const pending = meta.handler(payload)
+          if (pending) void Promise.resolve(pending).catch(error => reportBackgroundFailure('Event subscriber', error))
         } catch (err) {
           logger.error(`Regex handler error for pattern ${meta.pattern.toString()} (plugin: ${meta.plugin})`, err instanceof Error ? err : undefined)
         }
@@ -44,7 +46,8 @@ export class EventBus {
     // Type assertion needed here as we're storing generic handlers
     const wrapper = (data: unknown) => {
       try {
-        handler(data as T)
+        const pending = handler(data as T)
+        if (pending) void Promise.resolve(pending).catch(error => reportBackgroundFailure('Event subscriber', error))
       } catch (e) {
         logger.error(`Handler error for pattern ${String(pattern)} (id: ${id})`, e instanceof Error ? e : undefined)
       }
