@@ -54,4 +54,4 @@ jobs:
           EXPECT_DB: "1"
         run: |
           # beforeAll is allowed 600s. The shared integration config stops hooks at 15s.
-          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/strict-session.db.test.ts --reporter=dot --hookTimeout 300000 --testTimeout 120000
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/strict-dingtalk-entry.db.test.ts --reporter=dot --hookTimeout 300000 --testTimeout 120000
