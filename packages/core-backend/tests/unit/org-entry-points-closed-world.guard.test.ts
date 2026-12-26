@@ -105,7 +105,7 @@ const NO_TICKET: Readonly<Record<string, readonly [status: number, reason: strin
   'POST /api/auth/login/dingtalk/container': [400, 'Missing required parameter: authCode'],
   'POST /api/auth/invite/accept': [400, 'Invite token and password are required'],
   'GET /api/auth/invite/preview': [400, 'Invite token is required'],
-  'POST /api/auth/refresh-token': [400, 'Token is required'],
+  'POST /api/auth/refresh-token': [400, 'Token is optional'],
   'GET /api/elearning/media/playback': [400, 'invalid_input'],
   'GET /api/plm-embed/bom-review/context': [401, 'EMBED_TOKEN_REQUIRED'],
   'GET /api/plm-embed/discussion/threads': [401, 'EMBED_TOKEN_REQUIRED'],
