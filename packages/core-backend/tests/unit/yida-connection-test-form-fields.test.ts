@@ -132,13 +132,21 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect((await f.runtime.test(actor, input())).formRead?.outcome).toBe('ok')
 
     const { appType, formUuid, systemToken, userId } = form()
+    const missing = vi.fn()
     const verify = (fieldMap: Row[], fieldCatalog: Row[], settings = false) => f.runtime.hasVerifiedFormRead(actor, {
       commandId, material: { ...input().material, systemToken, userId },
       draft: { config: { target: { appType, formUuid }, fieldMap, fieldCatalog } }, attestation: {},
-    }, settings)
-    const fieldMap = supported.map(([target, , control]) => ({ target, type: control === 'number' ? 'number' : 'string' }))
+    }, settings, missing)
+    const fieldMap = supported.map(([target, , control]) => ({ target, type: control === 'number' ? 'number' : 'string', required: target === 'boxes' }))
     const fieldCatalog = supported.map(([id, , control]) => ({ id, control, required: id === 'boxes' }))
     expect(verify(fieldMap, fieldCatalog)).toBe(true)
+    expect(verify(fieldMap.slice(-1), fieldCatalog.slice(-1))).toBe(true)
+    expect(missing).not.toHaveBeenCalled()
+    expect(verify(fieldMap.slice(0, -1), fieldCatalog.slice(0, -1))).toBe(false)
+    expect(missing).toHaveBeenCalledWith(6)
+    expect(verify(fieldMap, fieldCatalog.map(field => ({ ...field, required: false })))).toBe(false)
+    expect(verify(fieldMap.map(field => ({ ...field, required: false })), fieldCatalog)).toBe(false)
+    expect(verify(fieldMap.slice(0, -1), fieldCatalog)).toBe(false)
     expect(verify(fieldMap, fieldCatalog, true)).toBe(true)
     expect(verify(fieldMap, fieldCatalog.filter(field => field.id !== 'boxes'), true)).toBe(false)
     expect(verify(fieldMap, fieldCatalog.map(field => ({ ...field, required: false })), true)).toBe(false)

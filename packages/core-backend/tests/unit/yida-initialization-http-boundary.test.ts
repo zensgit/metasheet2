@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware,
   type YidaInitializationHttpPort, type YidaOwnerHttpPort } from '../../src/routes/integration-yida-owner'
 import { YidaInitializationError } from '../../src/integration/yida-initialization-runtime'
+import { YidaInitializationMappingError } from '../../src/integration/yida-initialization-bootstrap'
 import { draftInput, syntheticMaterial } from '../utils/stock-preparation-yida-owner-http-fixture'
 
 const commandId = '11111111-1111-4111-8111-111111111111'
@@ -59,7 +60,8 @@ async function dispatch(method: string, body: unknown, value?: YidaInitializatio
   await Promise.resolve()
   expect(req.listenerCount('aborted')).toBe(0); expect(res.listenerCount('close')).toBe(0)
   expect(headers['cache-control']).toBe('no-store'); expect(headers['x-content-type-options']).toBe('nosniff')
-  return { status, result }
+  const fieldIndex = headers['x-yida-field-index']
+  return { status, result, ...(fieldIndex === undefined ? {} : { fieldIndex }) }
 }
 function actualInputBoundary(removeIdentityGuard = false): (value: unknown) => unknown {
   const source = ts.createSourceFile('integration-yida-owner.ts', readFileSync(new URL('../../src/routes/integration-yida-owner.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -148,6 +150,12 @@ describe('YiDa initialization HTTP contract — no IO fake host port', () => {
     expect(await dispatch('GET', undefined, denied, { owner: owner(true) }))
       .toEqual({ status: 403, result: { ok: false, error: { code: 'YIDA_INITIALIZATION_DENIED' } } })
     expect(reads).toEqual([])
+  })
+  it.each([['IDENTITY_ALTERED', 400], ['REQUIRED_FIELD', 409]] as const)('projects only a fixed %s code and a field position', async (reason, status) => {
+    const refused = { ...port().value, async initialize() { throw new YidaInitializationMappingError(reason, 4) } }
+    expect(await dispatch('POST', input(), refused)).toEqual({
+      status, fieldIndex: '4', result: { ok: false, error: { code: `YIDA_INITIALIZATION_${reason}` } },
+    })
   })
   it('ENCRYPTION_NOT_READY from the host is its own closed 503 code; a forged code string is not', async () => {
     const f = port()
