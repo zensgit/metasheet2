@@ -24,12 +24,19 @@ function fingerprint(input: CreateTaskInput): string {
 export interface TaskCreateAttempt {
   keyFor(input: CreateTaskInput): string
   settle(key: string, result: CreateTaskResult): void
+  /** Give up a key the server will never accept again, so the same draft can be created anew. */
+  release(key: string): void
   reset(): void
 }
 
 export function createTaskAttempt(mint: () => string = randomUuid): TaskCreateAttempt {
   // A different draft can succeed while an earlier submission is still unconfirmed.
   const pending = new Map<string, string>()
+  function release(key: string): void {
+    for (const [id, pendingKey] of pending) {
+      if (pendingKey === key) pending.delete(id)
+    }
+  }
   return {
     keyFor(input) {
       const id = fingerprint(input)
@@ -40,14 +47,9 @@ export function createTaskAttempt(mint: () => string = randomUuid): TaskCreateAt
       return key
     },
     settle(key, result) {
-      if (result.kind !== 'ok') return
-      for (const [id, pendingKey] of pending) {
-        if (pendingKey === key) {
-          pending.delete(id)
-          return
-        }
-      }
+      if (result.kind === 'ok') release(key)
     },
+    release,
     reset() {
       pending.clear()
     },

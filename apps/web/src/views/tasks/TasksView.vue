@@ -2303,6 +2303,8 @@ async function onCreate(): Promise<void> {
     const createKey = ordinaryCreateAttempt.keyFor(input)
     const result = await createTask({ ...input, createKey })
     ordinaryCreateAttempt.settle(createKey, result)
+    // The message asks for a check first; submitting again after it is a new task.
+    if (result.kind === 'error' && result.status === 409) ordinaryCreateAttempt.release(createKey)
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.

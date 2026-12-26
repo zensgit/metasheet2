@@ -671,7 +671,7 @@ describe('C3 ordinary create retry identity', () => {
     expect(host!.textContent).not.toContain('The task may already exist')
   })
 
-  it('asks for verification on 409 and keeps the key', async () => {
+  it('asks for verification on 409, then creates anew with a new key', async () => {
     mocks.createTask.mockResolvedValueOnce({ kind: 'error', status: 409 })
     await mount()
     await submit()
@@ -681,16 +681,17 @@ describe('C3 ordinary create retry identity', () => {
     await flush()
     expect(control('tasks-create-error').textContent).toContain('Check "Created by me" first')
     await submit()
-    expect(mocks.createTask.mock.calls[1][0]).toEqual(mocks.createTask.mock.calls[0][0])
+    const [[first], [second]] = mocks.createTask.mock.calls
+    expect(second).toEqual({ ...first, createKey: expect.stringMatching(CREATE_KEY) })
+    expect(second.createKey).not.toBe(first.createKey)
   })
 
-  it('keeps one key through lost responses, revocation, conflicts and transient errors until confirmed success', async () => {
+  it('keeps one key through lost responses, revocation and transient errors until confirmed success', async () => {
     mocks.createTask
       .mockResolvedValueOnce({ kind: 'error', status: 0 })
       .mockResolvedValueOnce({ kind: 'validation', code: 'INACTIVE_ORG_MEMBER' })
       .mockResolvedValueOnce({ kind: 'error', status: 503 })
       .mockResolvedValueOnce({ kind: 'error', status: 429 })
-      .mockResolvedValueOnce({ kind: 'error', status: 409 })
       .mockResolvedValueOnce({ kind: 'error', status: 200 })
       .mockResolvedValueOnce({ kind: 'ok', id: 'replayed-task' })
       .mockResolvedValueOnce({ kind: 'ok', id: 'next-task' })
@@ -698,11 +699,11 @@ describe('C3 ordinary create retry identity', () => {
     await submit()
     const firstKey = mocks.createTask.mock.calls[0][0].createKey as string
     expect(firstKey).toMatch(CREATE_KEY)
-    for (let i = 1; i < 7; i++) await submit()
-    expect(mocks.createTask.mock.calls.map(([input]) => input.createKey)).toEqual(Array(7).fill(firstKey))
+    for (let i = 1; i < 6; i++) await submit()
+    expect(mocks.createTask.mock.calls.map(([input]) => input.createKey)).toEqual(Array(6).fill(firstKey))
     await submit()
-    expect(mocks.createTask.mock.calls[7][0].createKey).toMatch(CREATE_KEY)
-    expect(mocks.createTask.mock.calls[7][0].createKey).not.toBe(firstKey)
+    expect(mocks.createTask.mock.calls[6][0].createKey).toMatch(CREATE_KEY)
+    expect(mocks.createTask.mock.calls[6][0].createKey).not.toBe(firstKey)
   })
 
   it('uses a fresh key after the payload changes', async () => {
