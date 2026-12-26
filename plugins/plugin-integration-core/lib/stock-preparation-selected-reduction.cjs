@@ -5,11 +5,16 @@ const { isDeepStrictEqual } = require('node:util')
 const { isPlainObject } = require('./stock-preparation-common.cjs')
 const { indexSelectedAppendReceipts, planSelectedDispatch } = require('./stock-preparation-selected-dispatch-plan.cjs')
 
+// Reduction receipts must include the original held record. Independent groups have their own rows.
+function isIndependentDemand(demandId) {
+  return typeof demandId === 'string' && demandId.startsWith('demand:v1:')
+}
+
 // The public fingerprint detects replaced determinations, including a withdrawal
 // followed by a new check for the same amount. Only fresh server proofs confer a limit.
 function reductionPreflight(candidate, evidence, detail) {
-  if (evidence.reviewOnlyHold || !detail.ok || detail.maxReduction !== detail.requestedReduction
-    || !detail.records.length || detail.requestedReduction < 1) return null
+  if (isIndependentDemand(candidate.demandId) || evidence.reviewOnlyHold || !detail.ok
+    || detail.maxReduction !== detail.requestedReduction || !detail.records.length || detail.requestedReduction < 1) return null
   const group = evidence.demands.find(d => d.demandId === candidate.demandId)
   const bindings = new Map(group.rows.map(row => [row.recordId, row]))
   const rows = detail.records.map(({ recordId, recordVersion, model, quantity, maxReduction }) =>
@@ -33,7 +38,8 @@ function verifyReduction(disposition, candidates, evidence) {
   if (mode !== 'reduce' || treatment !== 'keep' || !Array.isArray(allocations)) return null
   const candidate = candidates.find(item => isDeepStrictEqual(item.selection, comparisonSelection))
   const preview = candidate?.reduction?.preflight
-  if (!preview || preview.fingerprint !== fingerprint || allocations.length !== preview.rows.length) return null
+  if (!preview || isIndependentDemand(candidate.demandId)
+    || preview.fingerprint !== fingerprint || allocations.length !== preview.rows.length) return null
   const references = []
   for (const [index, row] of preview.rows.entries()) {
     const { recordId, recordVersion } = row
@@ -124,5 +130,6 @@ function recoveredReduction(receipt, scope, request, digest) {
 }
 
 module.exports = {
-  recoveredReduction, reductionPreflight, verifyReduction, reductionRequestDigest, reductionWriteInput, matchesReductionReceipt, publicReductionReceipt,
+  isIndependentDemand, recoveredReduction, reductionPreflight, verifyReduction, reductionRequestDigest,
+  reductionWriteInput, matchesReductionReceipt, publicReductionReceipt,
 }
