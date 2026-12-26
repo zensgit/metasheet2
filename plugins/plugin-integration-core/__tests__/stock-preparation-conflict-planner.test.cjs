@@ -10,8 +10,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const {
+  CONFIRMED_IDENTITY_UPDATE_TYPE,
   DECISIONS,
   DENORMALIZED_PLM_FIELD_IDS,
+  IDENTITY_FIELD_IDS,
   StockPreparationConflictPlannerError,
   __internals,
   planStockPreparationConflicts,
@@ -161,6 +163,114 @@ function testDuplicatesAndConflictsFailClosed() {
   ])
   assert.equal(plan.counts.add, 0, 'duplicates/conflicts do not fall through to add')
   assert.equal(plan.counts.update, 0, 'duplicates/conflicts do not fall through to update')
+}
+
+// A part that keeps its place and PLM id while its name, code, material or version changes: held, counted for the
+// question, and an update only under the explicit yes.
+function testConfirmedIdentityUpdates() {
+  const renamed = row({ componentSourceId: 'PART-REN', pathTokens: ['PART-REN'], componentName: 'New name', sourceVersion: 'V2', rawQuantity: 7, totalQuantity: 7 })
+  const recoded = row({ componentSourceId: 'PART-COD', pathTokens: ['PART-COD'], componentName: 'New name 2' })
+  const moreOfIt = row({ componentSourceId: 'PART-QTY', pathTokens: ['PART-QTY'], totalQuantity: 9 })
+  const gone = row({ componentSourceId: 'PART-GONE', pathTokens: ['PART-GONE'] })
+  const existingRows = [
+    { ...renamed, componentName: 'Old name', sourceVersion: 'V1', rawQuantity: 2, totalQuantity: 2, notes: 'typed by a person', demandDate: '2026-12-31' },
+    { ...recoded, componentName: 'Old name 2' },
+    { ...moreOfIt, totalQuantity: 2 },
+    gone,
+  ]
+  const input = { expandedRows: [renamed, recoded, moreOfIt], existingRows, runId: 'run-id', plannedAt: '2026-06-04T09:00:00.000Z' }
+
+  const held = planStockPreparationConflicts(input)
+  assert.equal(held.valid, false)
+  assert.deepEqual(held.counts, { add: 0, update: 1, skip: 0, inactive: 1, manual_confirm: 2 })
+  assert.deepEqual(planStockPreparationConflicts({ ...input, acceptIdentityUpdates: false }), held)
+  for (const notYes of ['true', 1, null]) {
+    assert.deepEqual(planStockPreparationConflicts({ ...input, acceptIdentityUpdates: notYes }), held, `${notYes} is not a yes`)
+  }
+  const evidence = summarizeConflictPlanForEvidence(held)
+  assert.deepEqual(evidence.identityChanges, { rowCount: 2, changedFieldCounts: { componentName: 2, sourceVersion: 1 }, onlyHolds: true })
+  assert.equal('acceptedIdentityUpdates' in evidence, false)
+  assert.equal(/Old name|New name|PART-/.test(JSON.stringify(evidence.identityChanges)), false, 'counts and field ids only')
+
+  // The strategy that leaves PLM changes of a row alone does not turn a yes into half a row.
+  for (const conflictStrategy of [undefined, { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.conflictStrategy, refreshPlmSystemFields: false }]) {
+    const accepted = planStockPreparationConflicts({ ...input, conflictStrategy, acceptIdentityUpdates: true })
+    const refreshes = !conflictStrategy
+    assert.equal(accepted.valid, true)
+    assert.deepEqual(accepted.counts, { add: 0, update: refreshes ? 3 : 2, skip: refreshes ? 0 : 1, inactive: 1, manual_confirm: 0 })
+    const update = byDecision(accepted, DECISIONS.UPDATE).find((entry) => entry.idempotencyKey === renamed.idempotencyKey)
+    assert.deepEqual(update.changedFields.slice().sort(), ['componentName', 'rawQuantity', 'sourceVersion', 'totalQuantity'])
+    assert.deepEqual([update.patch.componentName, update.patch.sourceVersion, update.patch.totalQuantity], ['New name', 'V2', 7])
+    assertNoHumanFields(update.patch, 'confirmed identity update')
+    assert.deepEqual(update.conflictSummary, { type: CONFIRMED_IDENTITY_UPDATE_TYPE, changedFieldCount: 4 })
+    assert.deepEqual(JSON.parse(update.patch.lastPlmConflictSummary), { type: 'confirmed_identity_update', changedFields: update.changedFields })
+    const acceptedEvidence = summarizeConflictPlanForEvidence(accepted)
+    assert.equal(acceptedEvidence.acceptedIdentityUpdates, 2)
+    assert.equal('identityChanges' in acceptedEvidence, false)
+    if (!refreshes) continue
+    // Apart from what the row says about itself, it is the patch an ordinary refresh of a changed row writes.
+    const ordinary = byDecision(planStockPreparationConflicts({
+      ...input, existingRows: [{ ...renamed, rawQuantity: 2, totalQuantity: 2 }, recoded, existingRows[2], gone],
+    }), DECISIONS.UPDATE).find((entry) => entry.idempotencyKey === renamed.idempotencyKey)
+    const stampless = ({ lastPlmConflictSummary, ...patch }) => patch
+    assert.deepEqual(stampless(update.patch), stampless(ordinary.patch))
+    const written = existingRows.slice(0, 3).map((existing) => ({ ...existing, ...byDecision(accepted, DECISIONS.UPDATE).find((entry) => entry.idempotencyKey === existing.idempotencyKey).patch }))
+    assert.equal(written[0].notes, 'typed by a person')
+    const next = planStockPreparationConflicts({ ...input, existingRows: written })
+    assert.deepEqual([next.valid, next.counts.skip, next.counts.update], [true, 3, 0], 'the next pull has nothing left to do')
+  }
+
+  // Each of the four fields is counted under its own id.
+  for (const field of IDENTITY_FIELD_IDS) {
+    const next = row({ [field]: 'changed' })
+    const plan = planStockPreparationConflicts({ expandedRows: [next], existingRows: [row()], runId: 'run-one', plannedAt: '2026-06-04T09:00:00.000Z' })
+    assert.deepEqual(summarizeConflictPlanForEvidence(plan).identityChanges, { rowCount: 1, changedFieldCounts: { [field]: 1 }, onlyHolds: true })
+  }
+
+  // 规格 that came with the old name goes with it. One that came from anywhere else, or that cannot be told, stays.
+  const nut = row({ componentSourceId: 'PART-NUT', pathTokens: ['PART-NUT'], componentName: 'Nut', nameAndSpec: 'Nut' })
+  const bolt = { ...nut, componentName: 'Bolt', componentSpec: 'M8 x 20', ext_nameAndSpec: 'Bolt M8 x 20' }
+  const planOf = (existing, next, extra) => planStockPreparationConflicts({ ...input, expandedRows: [next], existingRows: [existing], specificationFromName: true, ...extra })
+  const clearedOf = (existing, next = nut, extra = {}) => {
+    const { identityChanges } = summarizeConflictPlanForEvidence(planOf(existing, next, extra))
+    const [update] = byDecision(planOf(existing, next, { ...extra, acceptIdentityUpdates: true }), DECISIONS.UPDATE)
+    const cleared = update.patch.componentSpec === null
+    assert.equal(identityChanges.clearedSpecCount, cleared ? 1 : undefined, 'the question says exactly what a yes does')
+    return { cleared, changed: update.changedFields.slice().sort(), spec: update.patch.componentSpec }
+  }
+  assert.deepEqual(clearedOf(bolt), { cleared: true, changed: ['componentName', 'componentSpec'], spec: null })
+  // A sheet without the column 名称及规格, or a row that nobody pulled since it was added.
+  for (const full of [undefined, null, '']) {
+    assert.deepEqual(clearedOf({ ...bolt, ext_nameAndSpec: full }), { cleared: true, changed: ['componentName', 'componentSpec'], spec: null })
+    assert.equal(clearedOf({ ...bolt, ext_nameAndSpec: full, componentSpec: undefined }).cleared, false, 'there is nothing to empty')
+  }
+  for (const [why, existing, next, extra] of [
+    ['typed by a person', { ...bolt, componentSpec: 'typed by a person' }],
+    ['no full name on the sheet, and the name stays the same', { ...bolt, ext_nameAndSpec: undefined }, { ...nut, componentName: 'Bolt', nameAndSpec: 'Bolt', sourceVersion: 'V9' }],
+    ['no full name on the sheet, and PLM sent none', { ...bolt, ext_nameAndSpec: undefined }, { ...nut, nameAndSpec: undefined }],
+    ['the old full name had no such tail', { ...bolt, ext_nameAndSpec: 'Bolt' }],
+    ['the deployment has a specification column of its own', bolt, nut, { specificationFromName: false }],
+    ['nobody said where the specification comes from', bolt, nut, { specificationFromName: undefined }],
+    ['a table without the column', bolt, nut, { template: { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, fields: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter((field) => field.id !== 'componentSpec') } }],
+    ['another version under the same full name', bolt, { ...nut, componentName: 'Bolt', nameAndSpec: 'Bolt M8 x 20', sourceVersion: 'V9' }],
+    ['another version, and PLM sent no name', bolt, { ...nut, componentName: undefined, nameAndSpec: undefined, sourceVersion: 'V9' }],
+  ]) assert.deepEqual([clearedOf(existing, next, extra).cleared, clearedOf(existing, next, extra).spec], [false, undefined], why)
+  assert.equal(clearedOf(bolt, { ...nut, nameAndSpec: 'Nut M10', spec: 'M10' }).spec, 'M10')
+  // An update nobody was asked about never empties the column.
+  const [unasked] = byDecision(planOf({ ...bolt, componentName: 'Nut' }, { ...nut, totalQuantity: 9 }), DECISIONS.UPDATE)
+  assert.equal('componentSpec' in unasked.patch, false)
+
+  // Next to any other held row the page must not ask, and that other row stays held whatever the flag says.
+  const duplicate = row({ componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
+  const mixedInput = { ...input, expandedRows: [...input.expandedRows, duplicate, { ...duplicate }] }
+  assert.equal(summarizeConflictPlanForEvidence(planStockPreparationConflicts(mixedInput)).identityChanges.onlyHolds, false)
+  assert.equal(planStockPreparationConflicts({ ...mixedInput, acceptIdentityUpdates: true }).counts.manual_confirm, 1)
+  const lineage = planStockPreparationConflicts({
+    ...input, existingRows: [{ ...existingRows[0], parentSourceId: 'OTHER' }], expandedRows: [renamed], acceptIdentityUpdates: true,
+  })
+  assert.deepEqual([lineage.counts.manual_confirm, lineage.counts.update], [1, 0], 'another place is not a rename')
+  const plain = summarizeConflictPlanForEvidence(planStockPreparationConflicts({ ...input, existingRows: [] }))
+  assert.equal('identityChanges' in plain || 'acceptedIdentityUpdates' in plain, false, 'no such row, no new key')
 }
 
 function testMissingKeysAndStrategyGuards() {
@@ -599,6 +709,105 @@ function testKeepMultipleRowsCleanToCollisionHolds() {
   const resolution = summarizeConflictPlanForEvidence(plan).duplicateExpandedKeyResolution
   assert.equal(resolution.heldGroupCount, 1)
   assert.equal(resolution.heldReasonCounts.clean_to_collision_requires_review, 1)
+}
+
+function testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain() {
+  const duplicateKey = 'DUP-KEPT-APART'
+  const duplicateA = row({ idempotencyKey: duplicateKey, componentSourceId: 'PART-DUP-A', parentSourceId: 'PARENT-A', pathTokens: ['ROOT', 'PARENT-A', 'PART-DUP'] })
+  const duplicateB = row({ ...duplicateA, componentSourceId: 'PART-DUP-B', parentSourceId: 'PARENT-B', pathTokens: ['ROOT', 'PARENT-B', 'PART-DUP'] })
+  const gone = row({ componentSourceId: 'PART-GONE', pathTokens: ['PART-GONE'] })
+  const pull = (extra) => planStockPreparationConflicts({
+    expandedRows: [duplicateA, duplicateB],
+    runId: 'run-kept-apart',
+    plannedAt: '2026-06-07T09:00:00.000Z',
+    ...extra,
+  })
+  const keep = duplicatePolicyReviewFor(duplicateKey, 'keep_multiple_rows', 'run_only')
+  const written = byDecision(pull({ existingRows: [], duplicatePolicyReview: keep }), DECISIONS.ADD).map((entry) => entry.record)
+  assert.equal(written.length, 2)
+
+  // The answer was bound to the earlier rows, so the group is asked about again. Its rows are still in PLM.
+  const held = pull({ existingRows: [...written, gone] })
+  assert.equal(held.counts.manual_confirm, 1)
+  assert.deepEqual(byDecision(held, DECISIONS.INACTIVE).map((entry) => entry.idempotencyKey), [gone.idempotencyKey], 'only the row that really left PLM')
+
+  // Nor do they hand their entries to a new row of the same part, as a row that left PLM does.
+  const elsewhere = row({ componentSourceId: 'PART-DUP-A', parentSourceId: 'PARENT-C', pathTokens: ['ROOT', 'PARENT-C', 'PART-DUP'] })
+  const carrying = pull({
+    expandedRows: [duplicateA, duplicateB, elsewhere],
+    existingRows: written.map((entry) => ({ ...entry, notes: 'filled in by a person' })),
+    carryPolicy: { carryKey: 'component_source_id' },
+  })
+  assert.equal(carrying.summary.carry.counts.noCarry, 1)
+  assert.equal(carrying.summary.carry.counts.carryViaConfirm, 0)
+
+  const keptAgain = pull({ existingRows: [...written, gone], duplicatePolicyReview: keep })
+  assert.equal(keptAgain.counts.skip, 2)
+  assert.equal(keptAgain.counts.inactive, 1)
+
+  const corrected = pull({ expandedRows: [duplicateA], existingRows: written })
+  assert.equal(corrected.counts.inactive, 2, 'once PLM has one row again, the two kept ones are gone')
+}
+
+// While a group is held, the rows that PLM still has stay and only the one that left goes.
+function testARowThatLeftAHeldGroupIsGone() {
+  const cases = [
+    ['PART-DUP', {}],
+    // The part's own number holds the text that separates the group's key from its suffix.
+    ['part::duplicate:detail', {}],
+    // Each line below another parent: after one is gone the rest is told apart by the same means as before.
+    ['PART-DUP', { parents: true }],
+  ]
+  for (const [componentSourceId, { parents }] of cases) {
+    const base = row({ componentSourceId, parentSourceId: 'PARENT-A', pathTokens: ['ROOT', 'PARENT-A', componentSourceId] })
+    const lines = [10, 20, 30].map((sortLine) => ({
+      ...base, sortLine, rawQuantity: sortLine, totalQuantity: sortLine, ...(parents ? { parentSourceId: `PARENT-${sortLine}` } : {}),
+    }))
+    const pull = (expandedRows, existingRows, policy) => planStockPreparationConflicts({
+      expandedRows,
+      existingRows,
+      runId: 'run-shrinking-group',
+      plannedAt: '2026-06-07T09:00:00.000Z',
+      ...(policy ? { duplicatePolicyReview: duplicatePolicyReviewFor(base.idempotencyKey, policy, 'run_only') } : {}),
+      carryPolicy: { carryKey: 'component_source_id' },
+    })
+    const written = byDecision(pull(lines, [], 'keep_multiple_rows'), DECISIONS.ADD).map((entry) => entry.record)
+    assert.equal(written.length, 3)
+    const lineOf = (key) => written.find((entry) => entry.idempotencyKey === key).totalQuantity
+    const goneIn = (plan) => byDecision(plan, DECISIONS.INACTIVE).map((entry) => lineOf(entry.idempotencyKey)).sort()
+    for (const policy of [null, 'hold', 'keep_multiple_rows']) {
+      assert.deepEqual(goneIn(pull(lines, written, policy)), [], `${componentSourceId}: nothing left PLM (${policy})`)
+      assert.deepEqual(goneIn(pull(lines.slice(0, 2), written, policy)), [30], `${componentSourceId}: line 30 left PLM (${policy})`)
+    }
+    // A row that carries the entries of a person and left PLM is offered to a new row of the same part; the others are not.
+    const elsewhere = row({ componentSourceId, parentSourceId: 'PARENT-NEW', pathTokens: ['ROOT', 'PARENT-NEW', componentSourceId] })
+    const filled = written.map((entry) => ({ ...entry, notes: 'filled in by a person' }))
+    const carried = (expandedRows, existingRows) => pull([...expandedRows, elsewhere], existingRows).summary.carry.counts
+    assert.equal(carried(lines, filled).carryViaConfirm, 0)
+    assert.equal(carried(lines.slice(0, 2), filled).carryViaConfirm, 1)
+    assert.equal(carried(lines.slice(0, 2), filled.map((entry) => ({ ...entry, active: entry.totalQuantity !== 30 }))).carryViaConfirm, 1)
+  }
+
+  // The rows of today no longer say which line they are: nobody can tell which one left, so none goes before the answer.
+  const base = row({ componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
+  const plan = (expandedRows, existingRows, duplicatePolicyReview) => planStockPreparationConflicts({
+    expandedRows, existingRows, duplicatePolicyReview, runId: 'run-unreadable-lines', plannedAt: '2026-06-07T09:00:00.000Z',
+  })
+  const written = byDecision(plan([10, 20, 30].map((sortLine) => ({ ...base, sortLine })), [],
+    duplicatePolicyReviewFor(base.idempotencyKey, 'keep_multiple_rows', 'run_only')), DECISIONS.ADD).map((entry) => entry.record)
+  assert.equal(written.length, 3)
+  const inactive = (sortLines) => plan(sortLines.map((sortLine) => ({ ...base, ...(sortLine ? { sortLine } : {}) })), written).counts.inactive
+  assert.equal(inactive([null, null]), 0, 'no line numbers')
+  assert.equal(inactive([10, null]), 0, 'one without a line number')
+  assert.equal(inactive([10, 10]), 0, 'the same line number twice')
+  assert.equal(inactive([10, 20]), 1)
+  assert.equal(inactive([10, 20, 30, 40]), 0, 'a new line takes nothing away')
+
+  // Told apart by the line number then; after one is gone the source's own numbers would do as well. The two left stay.
+  const byDetail = [['A', 10], ['A', 20], ['B', 30]].map(([sourceDetailId, sortLine]) => ({ ...base, sourceDetailId, sortLine }))
+  const first = byDecision(plan(byDetail, [], duplicatePolicyReviewFor(base.idempotencyKey, 'keep_multiple_rows', 'run_only')), DECISIONS.ADD).map((entry) => entry.record)
+  assert.deepEqual(first.map((entry) => entry.idempotencyKey.includes('::duplicate:sortLine:')), [true, true, true])
+  assert.equal(plan([byDetail[0], byDetail[2]], first).counts.inactive, 1)
 }
 
 function testKeepMultipleRowsWithoutStableDiscriminatorHolds() {
@@ -1903,6 +2112,7 @@ function main() {
   testAddUpdateSkipInactive()
   testRowErrorsDoNotAbortGoodRows()
   testDuplicatesAndConflictsFailClosed()
+  testConfirmedIdentityUpdates()
   testMissingKeysAndStrategyGuards()
   testHumanFieldWhitelistOrderIndependent()
   testPrimitiveValueComparisonFastPath()
@@ -1913,6 +2123,8 @@ function main() {
   testKeepMultipleRowsResolvesSurgically()
   testDuplicateResolutionEvidenceValuesFree()
   testKeepMultipleRowsCleanToCollisionHolds()
+  testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain()
+  testARowThatLeftAHeldGroupIsGone()
   testKeepMultipleRowsWithoutStableDiscriminatorHolds()
   testSourceCorrectionRequiredHoldsWithExplicitReason()
   testUnimplementedDuplicatePoliciesRemainHeldAsUnsupported()

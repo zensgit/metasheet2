@@ -26,7 +26,7 @@ import {
   serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
-import { cellInputError } from './cell-input'
+import { cellInputError, normalizeCheckboxInput } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import {
@@ -948,7 +948,7 @@ export class RecordService {
           continue
         }
 
-        patch[fieldId] = value
+        patch[fieldId] = copy ? value : normalizeCheckboxInput(field.type, value)
       }
 
       // 人工补充行 stamps (ADR §3.2 盖章): 项目号 from the plugin registry row, the key `manual:v1:<this id>` (the id the

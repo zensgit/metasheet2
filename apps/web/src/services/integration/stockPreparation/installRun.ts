@@ -34,7 +34,7 @@
 // path to the DOM.
 import { apiFetch } from '../../../utils/api'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
-import type { StockPreparationPreflight } from './installPlan'
+import type { StockPreparationPreflight, StockPreparationPreflightBlocker } from './installPlan'
 import { STOCK_PREPARATION_PREFLIGHT_ROUTE } from './installPlan'
 
 // ---------------------------------------------------------------------------
@@ -60,6 +60,7 @@ export type StockPreparationInstallReason =
   | 'PREFLIGHT_READY'
   | 'PREFLIGHT_ROUTE_ABSENT'
   | 'PREFLIGHT_BLOCKERS_PROVISIONED_BELOW'
+  | 'PREFLIGHT_BLOCKERS_PARTLY_BELOW'
   | 'PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA'
   | 'PREFLIGHT_READ_FAILED'
   | 'LEDGER_ENSURE_FAILED'
@@ -278,6 +279,11 @@ export function heldStepResult(
   return result(index, descriptor.id, 'skip', 'HELD_FOR_OPERATOR')
 }
 
+/** An HTTP fix whose answer still has to be written into the server's configuration, so no install run clears it. */
+export function installRunCannotClear(blocker: StockPreparationPreflightBlocker): boolean {
+  return blocker.code === 'STOCK_PREP_CARRY_TARGET_NOT_OWNED'
+}
+
 /**
  * THE PREFLIGHT CLASSIFICATION, and the one judgement call in this file — made from the route's OWN
  * data model rather than from a list of blocker codes typed here.
@@ -294,6 +300,9 @@ export function heldStepResult(
  *                                    The install page has no env field and must never grow one, so
  *                                    there is nothing further for the run to do.
  *   a blocker with no fix at all  -> FAIL, on the same reading: nothing here can clear it.
+ *
+ * One code stands between the first two (`installRunCannotClear`): the run still creates its tables, so it goes on,
+ * but it must not say that everything missing is about to be filled in.
  *
  * The fix lines are carried through VERBATIM so the operator copies exactly what the route composed.
  */
@@ -335,7 +344,8 @@ export function classifyPreflightStep(
   const needsDeploymentData = blockers.some((blocker) => blocker.fix?.kind !== 'http')
   return needsDeploymentData
     ? result(index, id, 'fail', 'PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA', { blockerCount: blockers.length, codes }, fixes)
-    : result(index, id, 'skip', 'PREFLIGHT_BLOCKERS_PROVISIONED_BELOW', { blockerCount: blockers.length, codes }, fixes)
+    : result(index, id, 'skip', blockers.some(installRunCannotClear) ? 'PREFLIGHT_BLOCKERS_PARTLY_BELOW' : 'PREFLIGHT_BLOCKERS_PROVISIONED_BELOW',
+      { blockerCount: blockers.length, codes }, fixes)
 }
 
 /** The tally. A run of nothing but SKIPs passes — that is the whole point of SKIP. */

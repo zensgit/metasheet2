@@ -28,6 +28,12 @@ function sameText(left, right) {
   return normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
 }
 
+function normalizeCompletionFlag(value) {
+  if (value === 'true') return true
+  if (value === 'false') return false
+  return value
+}
+
 function firstValue(row, keys) {
   if (!isPlainObject(row)) return null
   for (const key of keys) {
@@ -70,6 +76,7 @@ module.exports = {
   firstValue,
   isPlainObject,
   isValidStockPrepProjectNo,
+  normalizeCompletionFlag,
   optionalString,
   sameText,
   STOCK_PREP_PROJECT_NO_MAX_LENGTH,

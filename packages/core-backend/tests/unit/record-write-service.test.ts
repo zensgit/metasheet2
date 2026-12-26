@@ -202,6 +202,22 @@ describe('RecordWriteService', () => {
     expect(result.updated[0]).toEqual({ recordId: 'rec1', version: 2 })
   })
 
+  it('converts only exact checkbox literals in the patch sent to storage', async () => {
+    const service = new RecordWriteService(pool, eventBus as never, helpers)
+    const data = { done: 'true', pending: 'false', upper: 'FALSE', padded: ' true ', other: 1, blank: null, text: 'true' }
+    const input = buildTestInput()
+    for (const id of Object.keys(data)) {
+      input.fieldById.set(id, { type: id === 'text' ? 'string' : 'boolean', readOnly: false, hidden: false })
+    }
+    input.changesByRecord.set('rec1', Object.entries(data).map(([fieldId, value]) => ({ fieldId, value })))
+    await service.patchRecords(input)
+    const expected = { ...data, done: true, pending: false }
+    expect(pool.query).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE meta_records'),
+      expect.arrayContaining([JSON.stringify(expected)]),
+    )
+  })
+
   it('should call eventBus.emit with correct payload', async () => {
     const service = new RecordWriteService(pool, eventBus as any, helpers)
     const input = buildTestInput()
