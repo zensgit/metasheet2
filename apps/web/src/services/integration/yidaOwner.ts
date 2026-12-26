@@ -195,6 +195,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_SETUP_DRAFT_CONFLICT: [409], YIDA_SETUP_DRAFT_UNAVAILABLE: [503],
   YIDA_SHEET_SOURCE_INPUT: [400], YIDA_SHEET_SOURCE_DENIED: [403], YIDA_SHEET_SOURCE_NOT_FOUND: [404],
   YIDA_SHEET_SOURCE_LIMIT: [422], YIDA_SHEET_SOURCE_UNSUPPORTED: [422], YIDA_SHEET_SOURCE_UNAVAILABLE: [503],
+  YIDA_SHEET_SOURCE_DATE_MAPPING: [422],
 })
 export class YidaOwnerClientError extends Error {
   readonly code: string

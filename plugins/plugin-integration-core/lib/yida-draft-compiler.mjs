@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
-import { buildYidaStaticPlan, parseYidaStaticRows, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
+import { buildYidaStaticPlan, parseYidaStaticRows, resolveYidaSelection, transformDependencies, validateYidaStaticConfig, YidaStaticPlanError,
   YIDA_SOURCE_IDENTITY_ALGORITHM, yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError } from './stock-preparation-yida-allocation.mjs'
 
@@ -179,8 +179,9 @@ function text(value, max = 128) {
 function parseSourceBinding(value, sourceRows) {
   const versioned = Object.hasOwn(value ?? {}, 'profileVersion')
   const profiled = Object.hasOwn(value ?? {}, 'profileDigest')
-  exactRecord(value, profiled ? [...BINDING_KEYS, 'profileVersion', 'profileDigest']
-    : versioned ? [...BINDING_KEYS, 'profileVersion'] : BINDING_KEYS)
+  const keys = profiled ? [...BINDING_KEYS, 'profileVersion', 'profileDigest']
+    : versioned ? [...BINDING_KEYS, 'profileVersion'] : BINDING_KEYS
+  exactRecord(value, profiled && Object.hasOwn(value, 'rawDates') ? [...keys, 'rawDates'] : keys)
   if (versioned && (!Number.isSafeInteger(value.profileVersion) || value.profileVersion < 1)) fail('INPUT')
   if (profiled && (typeof value.profileDigest !== 'string' || !/^[0-9a-f]{64}$/.test(value.profileDigest))) fail('INPUT')
   const sheetId = text(value.sheetId), keyFieldId = text(value.keyFieldId)
@@ -213,6 +214,27 @@ function parseSourceBinding(value, sourceRows) {
   // keyAlias is the planner column the key field is bound to (unique: field ids are unique per binding); the preset
   // hook below compares rowIdOf's source column with it. It never enters a row spec or a digest.
   return { sheetId, keyFieldId, keyAlias, fieldBindings, records }
+}
+
+// Only the sealed source retains the original date cells for history. The host's profileDigest
+// already covers the raw record. Never copy these cells into the planner or per-row binding.
+function validateRawDates(dates, binding, rows, config, allocation) {
+  if (config.version !== 2 || config.intent !== 'create' || allocation.mode !== 'original' || rows.length !== 1
+    || !dates || typeof dates !== 'object' || Array.isArray(dates) || !Object.keys(dates).length) fail('INPUT')
+  for (const [alias, raw] of Object.entries(dates)) {
+    const day = rows[0][alias]
+    const mapping = config.fieldMap.find(entry => entry.source === alias)
+    if (!Object.hasOwn(binding.fieldBindings, alias) || !Object.hasOwn(rows[0], alias)
+      || alias === binding.keyAlias || config.businessKey.includes(alias)
+      || mapping?.type !== 'string'
+      || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !new Date(day).toISOString().startsWith(day)) fail('INPUT')
+    if (typeof raw === 'string' ? !raw.trim() || raw.length > 4096 || raw === day || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(raw)
+      : !Number.isInteger(raw) || Math.abs(raw) > 8.64e15) fail('INPUT')
+    // Even when a caller supplies a projection directly, a matching raw option must
+    // never be silently replaced by a different rule for the projected day.
+    const field = config.fieldCatalog.find(entry => entry.id === mapping.target)
+    if (field.selection?.mode !== 'fixed' && resolveYidaSelection(field, raw) !== undefined) fail(ROW_PROBLEM.SOURCE_OPTION_UNMAPPED)
+  }
 }
 
 // Which real field ids each target field depends on: direct sources, copy primaries, concat parts, through
@@ -339,6 +361,9 @@ function compile(input, versions, purpose = 'local') {
       sourceOnly && hasBinding ? owned.sourceBinding : undefined)
     const problem = assertValidPlan(plan, config, purpose)
     const binding = projectedBinding ?? (hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null)
+    if (binding && Object.hasOwn(owned.sourceBinding, 'rawDates')) {
+      validateRawDates(owned.sourceBinding.rawDates, binding, sourceRows, config, allocation)
+    }
     // The persistent send entry refuses a generated field on an unbound row, whatever its template (addendum
     // 2026-11-06; row problem SOURCE_UNBOUND, its own kind since slice YE). A binding covers every row of a draft or
     // none, so this is per draft. Main's R-71 ⑦.4 core (#6777) admits the `generated` transform, so this check is

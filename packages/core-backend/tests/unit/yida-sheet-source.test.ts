@@ -4,11 +4,16 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Request } from 'express'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+// Exercise the same mapping that the target settings page submits.
+// eslint-disable-next-line import/no-relative-packages
+import { buildTargetMapping, targetMappingRows } from '../../../../apps/web/src/services/integration/yidaTargetSettings'
 import {
-  parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, readYidaSheetSourceRows, YIDA_SHEET_SOURCE_LIMITS,
+  parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, readYidaSheetSourceRows, selectedSourceDigest, YIDA_SHEET_SOURCE_LIMITS,
   type YidaSheetSourceAccess, type YidaSheetSourceDependencies, type YidaSheetSourceField,
 } from '../../src/integration/yida-sheet-source'
+import { checkYidaSetting } from '../../src/integration/yida-target-settings'
+import { projectYidaHistory } from '../../src/integration/yida-material-history'
 import { yidaSheetViewFilter } from '../../src/integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer, createYidaSourceReauthorizationHostDependencies } from '../../src/integration/yida-source-reauthorization-host'
 
@@ -17,6 +22,7 @@ const importNative = createRequire(import.meta.url)('../utils/yida-native-module
 type Data = Record<string, unknown>
 type Compiled = { planDigest: string; locatorDigest: string; plan: { rows: Array<{ payload: Data; localBusinessKey: string }> }; rowSpecs: unknown }
 let compile: (input: { config: Data; rowsText: string; allocation: Data }) => Compiled
+let compileSend: (input: Data) => Compiled & { rowSpecs: Data[]; source: Data }
 
 const config = () => ({ version: 2, kind: 'yida-form-protocol-static', intent: 'create',
   target: { appType: 'synthetic_sheet_app', formUuid: 'synthetic_sheet_form' },
@@ -90,8 +96,9 @@ async function code(promise: Promise<unknown>) {
 }
 
 beforeAll(async () => {
-  compile = (await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-draft-plan.mjs')).href))
-    .compileYidaDraft as typeof compile
+  const compiler = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-draft-plan.mjs')).href)
+  compile = compiler.compileYidaDraft as typeof compile
+  compileSend = compiler.compileYidaSendDraft as typeof compileSend
 })
 
 describe('YiDa sheet/view source (Y2)', () => {
@@ -215,6 +222,152 @@ describe('YiDa sheet/view source (Y2)', () => {
       async resolveProjectSheet(_req, sheetId) { calls.push('registry:' + sheetId); return { projectNo: 'SYN-P1' } } }
     return { dependencies: bound, calls }
   }
+  describe('date columns', () => {
+    const day = '2026-09-18', iso = '2026-09-17T16:00:00.000Z'
+    const actor = { actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null }
+    const scope = { sheetId: 'sheet_synthetic', version: 1, targetRef: 'target' }
+    const allocation = { mode: 'original' }
+    afterEach(() => vi.unstubAllEnvs())
+
+    function dated(value: unknown, from?: string[], type: 'date' | 'string' = 'date') {
+      vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
+      const catalog = { appType: 'APP', formUuid: 'FORM', connectionId: 'connection',
+        fields: [{ fieldId: 'due', label: 'Day', parentId: null, componentName: from ? 'SelectField' : 'TextField' }] }
+      const available = [{ id: 'fld_desc', name: 'Day', type }]
+      const rows = targetMappingRows(catalog, available, false)
+      if (from) {
+        rows[0].optionsText = 'A\nB'
+        rows[0].selection = { mode: 'map', entries: from.map(key => ({ from: key, values: [key === day ? 'B' : 'A'] })) }
+      }
+      const mapping = buildTargetMapping(catalog, rows, available, false)
+      const input = { ...scope, ...mapping }
+      const alias = input.columns[0].source
+      const row = record('rec_1', 'SYN-L1', 1, { fld_desc: value })
+      const { dependencies } = registered({ records: [row] }, keyed.map(f => f.id === 'fld_desc' ? available[0] : f))
+      const read = () => readYidaSelectedRow(req, input, dependencies, row.id, 1, input.config)
+      const history = () => readYidaHistoryPage(req, input, dependencies, [row.id], 1)
+      return { input, alias, row, dependencies, read, history }
+    }
+
+    it('compiles the grid day into text and option payloads for all three stored forms', async () => {
+      for (const from of [undefined, [day]]) {
+        for (const raw of [day, iso, Date.parse(iso)]) {
+          const { read, history, input, alias, row } = dated(raw, from)
+          const result = (await read())!
+          expect(JSON.parse(result.rowsText)[0][alias]).toBe(day)
+          expect((await history())[0].read).toEqual(result)
+          expect(row.data.fld_desc).toBe(raw)
+          expect(result.sourceDigest).toBe(selectedSourceDigest(row.data, null))
+          expect(result.binding!.profileDigest).toBe(result.sourceDigest)
+          const compiled = compileSend({ config: input.config, rowsText: result.rowsText, sourceBinding: result.binding, allocation })
+          expect(compiled.plan.rows[0].payload).toEqual({ due: from ? 'B' : day })
+          expect(compileSend(compiled.source).planDigest).toBe(compiled.planDigest)
+        }
+      }
+    })
+
+    it('uses the instance zone in bulk and single reads and leaves string cells unchanged', async () => {
+      const { dependencies, read, alias, input } = dated(iso)
+      const bulk = () => readYidaSheetSourceRows(req, source({ columns: [...input.columns, columns[1]] }), dependencies)
+      expect(JSON.parse((await bulk()).rowsText)[0][alias]).toBe(day)
+      vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'America/New_York')
+      for (const result of [await bulk(), await read()]) expect(JSON.parse(result!.rowsText)[0][alias]).toBe('2026-09-17')
+      const unchanged = dated(iso, [iso, day], 'string')
+      expect(JSON.parse((await unchanged.read())!.rowsText)[0][alias]).toBe(iso)
+    })
+
+    it('keeps blank dates empty and rejects invalid dates without echoing cells', async () => {
+      for (const raw of [null, undefined, '']) {
+        const { read, alias } = dated(raw)
+        expect(JSON.parse((await read())!.rowsText)[0][alias] ?? '').toBe('')
+      }
+      for (const raw of ['invalid', '\u000b', '2026-02-30', '2026-09-17T16:00:00+99:00', 0.5, 9e15, true, {}]) {
+        expect(await code(dated(raw).read())).toBe('YIDA_SHEET_SOURCE_UNSUPPORTED')
+      }
+    })
+
+    it('refuses legacy and mixed raw-date options before drafting, without blocking history', async () => {
+      for (const from of [[iso], [day, iso]]) {
+        const { input, alias, read, history } = dated(iso, from)
+        const old = (await history())[0].read!
+        const rowsText = JSON.stringify([{ [alias]: iso, idempotencyKey: old.binding!.records[0].keyValue }])
+        const { rawDates: _raw, ...sourceBinding } = old.binding!
+        expect(compileSend({ config: input.config, rowsText, sourceBinding, allocation }).plan.rows[0].payload.due).toBe('A')
+        expect(await code(read())).toBe('YIDA_SHEET_SOURCE_DATE_MAPPING')
+      }
+    })
+
+    it('refuses to change a v2 or v3 business key when reading a sheet draft', async () => {
+      const { input, dependencies, alias } = dated(iso)
+      const sheet = source({ columns: [...input.columns, columns[1]] })
+      const v2 = { ...input.config, businessKey: [alias] }
+      const v3 = { ...v2, version: 3, businessKey: ['due'], fieldMap: [{ ...v2.fieldMap[0], transform: 'direct' }] }
+      for (const config of [v2, v3]) {
+        expect(await code(readYidaSheetSourceRows(req, sheet, dependencies, config))).toBe('YIDA_SHEET_SOURCE_DATE_MAPPING')
+      }
+    })
+
+    it('keeps both create fences and the source binding across upgrade, but detects a same-day raw edit under lock', async () => {
+      const { input, read, alias, row } = dated(iso)
+      const current = (await read())!
+      const { rawDates: _raw, ...sourceBinding } = current.binding!
+      const rowsText = JSON.stringify([{ [alias]: iso, idempotencyKey: sourceBinding.records[0].keyValue }])
+      const before = compileSend({ config: input.config, sourceBinding, rowsText, allocation })
+      const after = compileSend({ config: input.config, sourceBinding: current.binding, rowsText: current.rowsText, allocation })
+      for (const digest of ['businessKeyDigest', 'creationIdentityDigest', 'sourceRecordDigest']) {
+        expect(after.rowSpecs[0][digest]).toMatch(/^[0-9a-f]{64}$/u)
+        expect(after.rowSpecs[0][digest]).toBe(before.rowSpecs[0][digest])
+      }
+      expect(after.rowSpecs[0].payloadDigest).not.toBe(before.rowSpecs[0].payloadDigest)
+      expect(after.planDigest).not.toBe(before.planDigest)
+      const trx = { async query(sql: string) {
+        const rows = sql.includes('integration_yida_setting_operations')
+          ? [{ sheet_id: scope.sheetId, record_id: row.id, enabled: true, version: 1, current_version: 1,
+            view_id: null, source_digest: current.sourceDigest }] : [{ data: row.data }]
+        return { rows, rowCount: 1 }
+      } }
+      const check = () => checkYidaSetting(trx, actor, scope.targetRef, 'op', { sheetId: scope.sheetId, recordId: row.id }, true)
+      expect(await check()).toBe(true)
+      Object.assign(row.data, { fld_desc: Date.parse(iso) })
+      const edited = (await read())!
+      expect(edited.rowsText).toBe(current.rowsText)
+      expect(edited.sourceDigest).not.toBe(current.sourceDigest)
+      expect(await check()).toBe(false)
+    })
+
+    it('compares the original date cell for both legacy and upgraded acknowledged snapshots', async () => {
+      const { input, row, alias, history, dependencies } = dated(iso)
+      const original = (await history())[0].read!
+      const { rawDates: _raw, ...legacy } = original.binding!
+      const prior = { ...legacy.records[0], sheetId: input.sheetId, keyFieldId: legacy.keyFieldId, fieldBindings: legacy.fieldBindings }
+      const context = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId }
+      const delivery = { record_id: row.id, version: 1, status: 'acknowledged', updated_at: new Date(0), id: 'delivery',
+        snapshot_encrypted: 'enc:synthetic', source_digest: original.sourceDigest, grant_id: 'grant', operation_id: 'op',
+        row_key: 'row', plan_revision: 'revision', source_record_digest: 'record', payload_digest: 'payload' }
+      const trx = { async query(sql: string) {
+        const rows = sql.includes('integration_yida_delivery_ledger') ? [delivery]
+          : sql.includes('meta_records') ? [{ data: row.data, version: 1 }]
+            : sql.includes('integration_yida_material_reviews') ? [] : [{ version: 1 }]
+        return { rows, rowCount: 1 }
+      } }
+      for (const snapshot of [
+        { sourceBinding: legacy, rowsText: JSON.stringify([{ [alias]: iso, idempotencyKey: prior.keyValue }]) },
+        { sourceBinding: original.binding, rowsText: original.rowsText },
+      ]) {
+        const envelope = { ...context, purpose: 'yida-send-approval', schemaVersion: 1, actorId: actor.actorId,
+          grantId: 'grant', executionPayloadDigest: 'payload', selection: { ...context, targetRef: scope.targetRef,
+            operationId: 'op', rowKey: 'row', planDigest: 'revision', sourceRecordDigest: 'record', sourceBinding: prior,
+            source: { ...snapshot, allocation, config: input.config } } }
+        const compare = async () => projectYidaHistory(trx, {
+          security: { decrypt: async () => JSON.stringify(envelope) }, reauthorizeSourceBinding: async () => ({ authorized: true }),
+        }, actor, input, dependencies.filter, { ...scope, kind: 'history', recordIds: [row.id] }, await history())
+        row.data.fld_desc = iso
+        expect(await compare()).toMatchObject({ items: [{ comparison: 'unchanged', changes: [] }] })
+        row.data.fld_desc = '2026-09-17T17:00:00.000Z'
+        expect(await compare()).toMatchObject({ items: [{ changes: [{ fieldId: 'fld_desc', before: iso, after: row.data.fld_desc }] }] })
+      }
+    })
+  })
   const visible = { fieldId: 'fld_status', operator: 'is', value: 'open' }
   const viewFilter = { conjunction: 'and', conditions: [visible] }
   function selected(filterInfo: unknown, readableFields?: string[]) {

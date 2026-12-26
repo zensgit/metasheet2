@@ -67,6 +67,8 @@ function markFailure(item: YidaDelivery, error: unknown) {
     item.error = '此目标已有授权或投递，请先核对。未提交的有效授权须撤销或等它过期。'
   } else if (code.endsWith('_CONFLICT')) {
     item.error = '配置、权限或记录已变化，请重新预览。'
+  } else if (code === 'YIDA_SHEET_SOURCE_DATE_MAPPING') {
+    item.error = '请在目标设置中重新核对日期列的选项映射和业务键。选项来源值请按表格显示的 YYYY-MM-DD 填写，不要填原始时间。'
   } else if (rowDataErrors[code]) {
     item.error = rowDataErrors[code]
   } else {
