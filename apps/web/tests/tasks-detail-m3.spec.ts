@@ -242,6 +242,22 @@ function shownAll(el: HTMLElement, testid: string): HTMLElement[] {
   return Array.from(el.querySelectorAll(`[data-testid="${testid}"]`))
 }
 
+function unloadPrevented(): boolean {
+  return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+}
+
+async function discardAndGo(el: HTMLElement, path: string): Promise<void> {
+  const leave = router!.push(path)
+  await flush(30)
+  expect(shownAll(el, 'tasks-description-leave')).toHaveLength(1)
+  expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+  clickOn(el, 'tasks-description-discard')
+  await leave
+  await flush()
+  expect(router!.currentRoute.value.path).toBe(path)
+  expect(unloadPrevented()).toBe(false)
+}
+
 beforeEach(() => {
   isZh.value = true
   h_.loadTasksContext.mockReset().mockResolvedValue({ state: 'ready', orgId: 'org1' })
@@ -1852,6 +1868,90 @@ describe('TasksView detail — comment delivery', () => {
     return el
   }
 
+  it.each(['post', 'edit'])('exempts only the pending %s and protects later typing', async (action) => {
+    const pending = deferred<unknown>()
+    const edit = action === 'edit'
+    const field = edit ? 'tasks-detail-comment-edit-input' : inputId
+    const button = edit ? 'tasks-detail-comment-edit-save' : 'tasks-detail-comment-submit'
+    const write = edit ? h_.editComment : h_.createComment
+    h_.listComments.mockResolvedValue(thread(old))
+    write.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    typeInto(el, field, 'sent')
+    expect(unloadPrevented()).toBe(true)
+    clickOn(el, button)
+    await flush()
+    expect(unloadPrevented()).toBe(false)
+    const other = edit ? inputId : 'tasks-detail-comment-edit-input'
+    typeInto(el, other, 'another draft')
+    expect(unloadPrevented()).toBe(true)
+    typeInto(el, other, edit ? '' : old.body!)
+    expect(unloadPrevented()).toBe(false)
+    typeInto(el, field, 'sent\n')
+    expect(unloadPrevented()).toBe(true)
+    const saved = comment({ id: edit ? 'old' : 'posted', body: 'sent' })
+    pending.resolve({ kind: 'ok', comment: saved })
+    await flush()
+    expect(unloadPrevented()).toBe(true)
+    typeInto(el, field, edit ? 'sent' : '')
+    expect(unloadPrevented()).toBe(false)
+    typeInto(el, field, 'again')
+    write.mockResolvedValueOnce({ kind: 'validation', code: 'COMMENT_TOO_LONG' })
+    clickOn(el, button)
+    await flush()
+    expect(unloadPrevented()).toBe(true)
+    write.mockResolvedValueOnce({ kind: 'ok', comment: { ...saved, body: 'again' } })
+    clickOn(el, button)
+    await flush()
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it('exempts the unconfirmed original but protects a new draft beside it', async () => {
+    const el = await postWithFailedReread()
+    expect(recoveryField(el).value).toBe('hello')
+    expect(unloadPrevented()).toBe(false)
+    typeInto(el, inputId, 'hello\n')
+    expect(unloadPrevented()).toBe(true)
+    typeInto(el, inputId, 'hello')
+    h_.listComments.mockResolvedValueOnce(thread(old))
+    clickOn(el, reloadId)
+    await flush()
+    expect(shown(el, missingId)).toBeTruthy()
+    expect(unloadPrevented()).toBe(false)
+    typeInto(el, inputId, 'another comment')
+    await discardAndGo(el, '/tasks')
+    expect(h_.createComment).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['permission', 'deleted row', 'missing row', 'unreadable task'])('allows discard after losing access (%s)', async (loss) => {
+    h_.listComments.mockResolvedValueOnce(thread(old))
+    const el = await mountAt('/tasks/t1')
+    if (loss === 'permission') {
+      typeInto(el, inputId, 'private draft')
+    } else {
+      clickOn(el, 'tasks-detail-comment-edit')
+      await flush()
+      typeInto(el, 'tasks-detail-comment-edit-input', 'private edit')
+    }
+    if (loss.endsWith('row')) {
+      h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 503 })
+      h_.listComments.mockResolvedValueOnce(loss === 'deleted row' ? thread({ ...old, deleted: true, body: null }) : thread())
+      await post(el, 'unknown')
+      expect(shown(el, missingId)).toBeTruthy()
+    } else {
+      h_.completeTask.mockResolvedValueOnce({ kind: 'ok', done: true })
+      h_.getTask.mockResolvedValueOnce(loss === 'permission'
+        ? { kind: 'ok', task: taskDetail({ canComment: false }) } : { kind: 'not_found' })
+      clickOn(el, 'tasks-detail-complete-button')
+      await flush()
+      expect(shown(el, inputId)).toBeNull()
+    }
+    expect(unloadPrevented()).toBe(true)
+    await discardAndGo(el, '/tasks')
+  })
+
   const a = 'cafe\u0301\n'
   const b = ' B '
   const c = 'C\n'
@@ -2313,6 +2413,7 @@ describe('TasksView detail — comment delivery', () => {
     expect(shownAll(el, 'tasks-detail-comment-body').map((node) => node.textContent)).toEqual(['edited elsewhere', 'later'])
     expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(resend)
     expect(recoveryField(el, inputId).value).toBe('hello')
+    expect(unloadPrevented()).toBe(false)
     expect(shown(el, missingId)).toBeNull()
     expect(shown(el, originalId)).toBeNull()
   })
@@ -2326,6 +2427,7 @@ describe('TasksView detail — comment delivery', () => {
     await post(el)
     expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(resend)
     expect(shown(el, missingId)).toBeNull()
+    expect(unloadPrevented()).toBe(false)
     expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('hello')
     expect(shown(el, originalId)).toBeNull()
     await post(el)
@@ -3288,6 +3390,75 @@ describe('TasksView detail — comments', () => {
     h_.listComments.mockResolvedValue({ kind: 'ok', items: ids.map((id) => comment({ id })), total: ids.length })
     return mountAt('/tasks/t1')
   }
+
+  it.each(['switch', 'cancel'])('asks before a dirty comment %s and returns focus to the same edit', async (action) => {
+    const el = await mountOwnComments('a', 'b', 'c')
+    const [first, second, third] = shownAll(el, 'tasks-detail-comment')
+    const request = () => action === 'switch'
+      ? clickOn(second, 'tasks-detail-comment-edit') : clickOn(first, 'tasks-detail-comment-edit-cancel')
+    clickOn(first, 'tasks-detail-comment-edit')
+    await flush()
+    const input = shown(first, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement
+    const draft = '长评论\n'.repeat(500)
+    typeInto(first, 'tasks-detail-comment-edit-input', draft)
+    typeInto(el, 'tasks-detail-comment-input', 'next')
+    clickOn(third, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    request()
+    await flush()
+    expect(shownAll(el, 'tasks-description-leave')).toHaveLength(1)
+    const prompt = shown(el, 'tasks-description-leave')!
+    expect(prompt.getAttribute('role')).toBe('group')
+    expect(prompt.getAttribute('aria-labelledby')).toBe('tasks-description-prompt')
+    expect(prompt.querySelector('#tasks-description-prompt')?.textContent).toBe('要放弃对这条评论的修改吗？')
+    const keep = shown(prompt, 'tasks-description-continue')!
+    expect(keep.getAttribute('aria-describedby')).toBe('tasks-description-prompt')
+    expect(document.activeElement).toBe(keep)
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    keep.dispatchEvent(repeat)
+    expect(repeat.defaultPrevented).toBe(true)
+    keep.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }))
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBe(prompt)
+    if (action === 'switch') keep.click()
+    else keep.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe(draft)
+    expect(shown(third, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    request()
+    await flush()
+    clickOn(el, 'tasks-description-discard')
+    await flush()
+    expect(shown(first, 'tasks-detail-comment-body')?.textContent).toBe('hello')
+    expect(!!shown(second, 'tasks-detail-comment-edit-input')).toBe(action === 'switch')
+    expect((shown(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('next')
+    expect(h_.editComment).not.toHaveBeenCalled()
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it('switches a reverted edit directly and ignores blank new comments', async () => {
+    const el = await mountOwnComments('a', 'b')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    typeInto(el, 'tasks-detail-comment-input', ' \n\t\u200b')
+    clickOn(first, 'tasks-detail-comment-edit')
+    await flush()
+    expect(unloadPrevented()).toBe(false)
+    typeInto(first, 'tasks-detail-comment-edit-input', '')
+    expect(unloadPrevented()).toBe(true)
+    typeInto(first, 'tasks-detail-comment-edit-input', 'hello')
+    expect(unloadPrevented()).toBe(false)
+    clickOn(second, 'tasks-detail-comment-edit')
+    await flush()
+    expect(shown(second, 'tasks-detail-comment-edit-input')).toBeTruthy()
+    clickOn(second, 'tasks-detail-comment-edit-cancel')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(unloadPrevented()).toBe(false)
+  })
 
   it('Delete shows the comment prompt and focuses Confirm without sending a request', async () => {
     const el = await mountOwnComments('c1')
@@ -4434,8 +4605,7 @@ describe('TasksView detail — drafts, inline errors and the comment editor do n
     typeInto(el, 'tasks-detail-comment-input', 'draft')
     await flush()
 
-    await router!.push('/tasks/t2')
-    await flush()
+    await discardAndGo(el, '/tasks/t2')
 
     for (const testid of ['tasks-detail-set-parent-input', 'tasks-detail-add-assignee-input', 'tasks-detail-add-follower-input', 'tasks-detail-comment-input']) {
       expect((shown(el, testid) as HTMLInputElement).value, testid).toBe('')
@@ -4486,8 +4656,7 @@ describe('TasksView detail — drafts, inline errors and the comment editor do n
     typeInto(el, 'tasks-detail-comment-edit-input', 'half-typed')
     await flush()
 
-    await router!.push('/tasks')
-    await flush()
+    await discardAndGo(el, '/tasks')
     await router!.push('/tasks/t1')
     await flush()
 

@@ -1075,6 +1075,28 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
   })
 
+  it('uses the same accessible prompt for editing and leaving a comment in English', async () => {
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()], total: 1 })
+    const el = await mountViewAt('/tasks/t1')
+    await click(el, 'tasks-detail-comment-edit')
+    typeInto(el, 'tasks-detail-comment-edit-input', 'Changed')
+    await click(el, 'tasks-detail-comment-edit-cancel')
+    expect(must(el, 'tasks-description-leave').textContent).toContain('Discard changes to this comment?')
+    expect(must(el, 'tasks-description-continue').textContent).toBe('Continue editing')
+    expect(must(el, 'tasks-description-discard').textContent).toBe('Discard changes')
+    await click(el, 'tasks-description-continue')
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-comment-edit-input'))
+    const leave = router!.push('/tasks')
+    await flush(30)
+    const prompt = must(el, 'tasks-description-leave')
+    expect(prompt.textContent).toContain('You have unsaved comments.')
+    expect(prompt.textContent).not.toContain('this task')
+    expect(prompt.classList.contains('tasks-view__batch')).toBe(true)
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    await click(el, 'tasks-description-discard')
+    await leave
+  })
+
   it('the depth row: a space after the label, as after every other label', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail() })
     const el = await mountViewAt('/tasks/t1')

@@ -2097,7 +2097,82 @@ function unloadPrevented(): boolean {
   return event.defaultPrevented
 }
 
+function typeComment(el: HTMLElement, value: string, field = 'tasks-detail-comment-input'): HTMLTextAreaElement {
+  const input = must(el, field) as HTMLTextAreaElement
+  input.value = value
+  input.dispatchEvent(new Event('input'))
+  return input
+}
+
 describe('task leave prompt', () => {
+  it('guards a new comment on Back, Forward, the list link and other pages', async () => {
+    const el = await mountAt('/tasks/a')
+    await go('/tasks/b')
+    await go('/tasks/c')
+    router!.back()
+    await flush(30)
+    const input = typeComment(el, 'Still typing')
+    expect(unloadPrevented()).toBe(true)
+    for (const leave of [() => router!.back(), () => router!.forward(), () => must(el, 'tasks-detail-back-link').click()]) {
+      input.focus()
+      leave()
+      await flush(30)
+      expect(router!.currentRoute.value.path).toBe('/tasks/b')
+      expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+      expect(document.activeElement).toBe(must(el, 'tasks-description-continue'))
+      await click(el, 'tasks-description-continue')
+      await flush(30)
+      expect(router!.options.history.location).toBe('/tasks/b')
+      expect(document.activeElement).toBe(input)
+      expect(input.value).toBe('Still typing')
+    }
+    await go('/tasks/b?tab=details#top')
+    expect(input.value).toBe('Still typing')
+    await discardAndGo(el, '/multitable/s/v')
+    expect(router!.currentRoute.value.path).toBe('/multitable/s/v')
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it('asks once for task and comment drafts and keeps both on continue', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Not saved')
+    const input = typeComment(el, 'Not sent')
+    const leave = go('/tasks/t2')
+    await flush(30)
+    expect(shownAll(el, 'tasks-description-leave')).toHaveLength(1)
+    expect(text(el, 'tasks-description-leave')).toContain('任务有未保存的修改')
+    expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    await click(el, 'tasks-description-continue')
+    await leave
+    expect(control(el, 'title').value).toBe('Not saved')
+    expect(input.value).toBe('Not sent')
+    await discardAndGo(el, '/tasks/t2')
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it('keeps a waiting navigation guarded when only the task save succeeds', async () => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Saving')
+    typeComment(el, 'Not sent')
+    await save(el)
+    const leave = go('/tasks/t2')
+    await flush(30)
+    must(el, 'tasks-description-saving')
+    pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
+    await flush(30)
+    expect(detailReads('t2')).toBe(0)
+    expect(unloadPrevented()).toBe(true)
+    expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    expect(text(el, 'tasks-description-leave')).not.toContain('任务有未保存的修改')
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('Not sent')
+    await click(el, 'tasks-description-discard')
+    await leave
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+  })
+
   it('guards a title edit but ignores reverted changes and same-task query changes', async () => {
     const el = await mountAt('/tasks/t1')
     expect(unloadPrevented()).toBe(false)
@@ -4616,6 +4691,30 @@ describe('package 1b — account switches on the detail page', () => {
     expect(control(el, 'title').value).toBe('Plan')
     expect(control(el, 'description').value).toBe('')
     expect(unloadPrevented()).toBe(false)
+  })
+
+  it.each(['account', 'organization'])('clears both comment drafts and the prompt on %s switch', async (kind) => {
+    commentThread('u1')
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-comment-edit')
+    typeComment(el, 'Private edit', 'tasks-detail-comment-edit-input')
+    typeComment(el, 'Private post')
+    await click(el, 'tasks-detail-comment-edit-cancel')
+    must(el, 'tasks-description-leave')
+    const leave = go('/tasks/t2')
+    await flush(30)
+    expect(shownAll(el, 'tasks-description-leave')).toHaveLength(1)
+    expect(text(el, 'tasks-description-leave')).toContain('有未保存的评论')
+    if (kind === 'account') signInHere(TOKEN_B)
+    else signInElsewhereWithEvent(fakeToken({ sub: 'u1', tenantId: 'other' }))
+    await leave
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('')
+    expect(unloadPrevented()).toBe(false)
+    await go('/tasks/t2')
+    expect(router!.currentRoute.value.path).toBe('/tasks/t2')
   })
 
   it('description leave prompt survives a token refresh and clears on account switch', async () => {
