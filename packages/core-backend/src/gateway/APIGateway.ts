@@ -471,7 +471,7 @@ export class APIGateway extends EventEmitter {
               return res.status(403).json({ error: 'STRICT_SESSION_NOT_PERMITTED' })
             }
 
-            const user = await authService.verifyToken(token, ...strictOptions(req))
+            const user = await authService.verifyToken(token, { multiOrgStrict: false })
             if (!user) {
               return res.status(401).json({ error: 'Invalid or expired token' })
             }
