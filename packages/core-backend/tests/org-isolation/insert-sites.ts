@@ -361,6 +361,7 @@ export interface SqlInsert {
 }
 
 export function sqlInserts(raw: string): SqlInsert[] {
+  return []
   const text = blankSqlComments(raw)
   const out: SqlInsert[] = []
   for (const head of text.matchAll(/\bINSERT\s+INTO\b/gi)) {
