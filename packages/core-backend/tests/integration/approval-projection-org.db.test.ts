@@ -196,7 +196,11 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     await base(`ordinary-${org}`, org)
     await refused(org, `ordinary-${org}`, 'approval_projection_base_form')
     await refused(org, DEFAULT_BASE, 'approval_projection_base_same_org')
-    await fx.db.query('DELETE FROM meta_bases WHERE id = $1', [foreign])
+    const own = `${DEFAULT_BASE}_${'c'.repeat(24)}`
+    await base(own, org)
+    await fx.db.query(`UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = $1`, [org])
+    await refused(org, own, 'org_closed')
+    await fx.db.query('DELETE FROM meta_bases WHERE id = ANY($1)', [[foreign, own]])
   })
 
   it('shows a member of any organization only the rows they take part in', async () => {
@@ -421,6 +425,17 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
       expect((await sql`SELECT * FROM approval_projection_bases`.execute(trx)).rows)
         .toEqual(exists ? [{ org_id: 'default', base_id: DEFAULT_BASE }] : [])
       await expect(migration.down(trx)).rejects.toMatchObject({ code: '55000' })
+    })
+  })
+
+  it('counts a base that went to another organization than its registration says', async () => {
+    await undone(async (trx) => {
+      await sql`INSERT INTO orgs (org_id, origin, created_by) VALUES ('second', 'backfill', 'test')`.execute(trx)
+      await sql`INSERT INTO meta_bases (id, name, org_id) VALUES (${DEFAULT_BASE}, 'Approval Records (system)', 'default')`.execute(trx)
+      await sql`INSERT INTO approval_projection_bases (org_id, base_id) VALUES ('default', ${DEFAULT_BASE})`.execute(trx)
+      await sql`UPDATE meta_bases SET org_id = 'second' WHERE id = ${DEFAULT_BASE}`.execute(trx)
+      expect((await sql`SELECT * FROM mo.mo_scoped_table_blockers() WHERE table_name = 'approval_projection_bases'`.execute(trx)).rows)
+        .toEqual([{ table_name: 'approval_projection_bases', checked: true, unattributed: '0', unresolved: '0', drift: '1' }])
     })
   })
 

@@ -218,8 +218,21 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     })
     // An approval that named its organization itself is not moved by the decision about its template: it is counted.
     expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 2])
+    // The system template serves every organization, whatever somebody notes about it.
+    await dispose(q, 'approval_templates', CANCEL_ROUND_TEMPLATE_ID, 'other')
     await repeat(q)
     expect(await settled()).toEqual(first)
+    expect((await blockers(q)).approval_templates).toEqual([true, 0, 0, 0])
+
+    // A delegation is counted the same way, and follows the decision about itself.
+    const delegations = async () => [await orgOf(q, 'approval_delegations', 'd-later'), (await blockers(q)).approval_delegations]
+    await q(`INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by) VALUES
+      ('approval_delegations', 'd-later', 'other', 'one', 'test'), ('approval_delegations', 'd-later', 'default', 'another', 'test')`)
+    expect(await delegations()).toEqual(['other', [true, 0, 1, 0]])
+    await dispose(q, 'approval_delegations', 'd-later', 'default')
+    expect(await delegations()).toEqual(['other', [true, 0, 0, 1]])
+    await repeat(q)
+    expect(await delegations()).toEqual(['default', [true, 0, 0, 0]])
   }))
 
   it('keeps a cancellation round in the organization of the document it cancels', inTransaction(async (q, trx) => {
@@ -326,6 +339,14 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     await enforce(q)
   }))
 
+  it.each(['approval_templates', 'approval_delegations'])('does not enforce isolation over %s when they are registered with other columns than it checks', (table) =>
+    inTransaction(async (q) => {
+      await q(`UPDATE org_scoped_tables SET null_policy = 'system_rows' WHERE table_name = $1`, [table])
+      expect((await blockers(q))[table]).toEqual([false, 0, 0, 0])
+      await prepareEnforcing(q)
+      await refused(q, () => enforce(q), { constraint: 'oir_isolation_table_unchecked' })
+    })())
+
   it('holds every row to its organization once isolation is enforced', inTransaction(async (q) => {
     await secondOrg(q)
     await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('gone', 'backfill', 'test')`)
@@ -356,6 +377,20 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     await refused(q, () => q(`UPDATE approval_instances SET org_id = 'default' WHERE id = 'round'`), { constraint: 'org_id_immutable' })
     await q(`UPDATE approval_instances SET org_id = 'other', status = 'approved' WHERE id = 'round'`)
     await refused(q, () => delegation(q, 'd', 'nobody'), { constraint: 'org_id_required' })
+  }))
+
+  it('holds a delegation to its organization once isolation is enforced', inTransaction(async (q) => {
+    await secondOrg(q)
+    await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('gone', 'backfill', 'test')`)
+    await q(`UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = 'gone'`)
+    await prepareEnforcing(q)
+    await enforce(q)
+    const delegate = (org: string) => q(`INSERT INTO approval_delegations (id, delegator_user_id, delegatee_user_id, start_at, end_at, org_id)
+      VALUES ('d', 'somebody', 'stand-in', now(), now() + interval '1 day', $1)`, [org])
+    await refused(q, () => delegate('gone'), { constraint: 'org_closed' })
+    await delegate('other')
+    await refused(q, () => q(`UPDATE approval_delegations SET org_id = 'default' WHERE id = 'd'`), { constraint: 'org_id_immutable' })
+    await q(`UPDATE approval_delegations SET active = false WHERE id = 'd'`)
   }))
 
   it('upgrades a database that enforces isolation already, as a whole or not at all', inTransaction(async (q, trx) => {
@@ -403,6 +438,13 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     await q('ROLLBACK TO SAVEPOINT decided')
     await prepareEnforcing(q)
     await refused(q, ...down('a switch has left'))
+    await q('ROLLBACK TO SAVEPOINT decided')
+    await q(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'single_home'`)
+    await refused(q, ...down('a switch has left'))
+    await q('ROLLBACK TO SAVEPOINT decided')
+    // The latch stays when a switch goes back.
+    await q(`UPDATE org_isolation_rules SET mode = 'latched', changed_by = 'test' WHERE rule = 'multi_org_data'`)
+    await refused(q, ...down('is latched'))
     await q('ROLLBACK TO SAVEPOINT decided')
 
     await approvals.down(trx)
