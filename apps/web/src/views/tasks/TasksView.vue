@@ -1587,9 +1587,8 @@ function peopleIdentityHolds(): boolean {
   ordinaryCreateAttempt.reset()
   creating.value = false
   rowActionPending.value = new Set()
-  createErrorVisible.value = false
-  createErrorInvalidTitle.value = false
-  createErrorCode.value = null
+  clearCreateForm()
+  newCompletionMode.value = 'all'
   currentUserId.value = null
   currentUserStatus.value = 'pending'
   currentUserFetchStarted = false
@@ -2298,14 +2297,13 @@ async function onCreate(): Promise<void> {
     const sameReader = peopleIdentityHolds() && reader === peopleIdentitySwitches
     const samePage = sameReader && page === listPageToken
     if (result.kind === 'ok') {
-      // Account switches reset the people fields. A newer submission owns the draft even if it fails.
+      // An account switch already emptied the form, so whatever it holds now is the new reader's.
+      // A newer submission owns the draft even if it fails.
       // People controls are locked during a request. Cover same-reader edits if that lock is lifted.
-      const peopleMatch = sameReader
-        ? newCreatorAssigned.value === creatorAssigned
-          && newAssignees.value.size === otherAssignees.length
-          && otherAssignees.every((id) => newAssignees.value.has(id))
-        : newCreatorAssigned.value && newAssignees.value.size === 0
-      if (!disposed && !titleComposing.value && submission === createSubmission
+      const peopleMatch = newCreatorAssigned.value === creatorAssigned
+        && newAssignees.value.size === otherAssignees.length
+        && otherAssignees.every((id) => newAssignees.value.has(id))
+      if (sameReader && !titleComposing.value && submission === createSubmission
         && newTitle.value.trim() === title
         && newDueDate.value === dueDate
         && newDueTime.value === dueTime
@@ -2313,8 +2311,7 @@ async function onCreate(): Promise<void> {
         && newCompletionMode.value === completionMode
         && peopleMatch) {
         clearCreateForm()
-        // Switching readers already reset the people fields. Preserve the current picker.
-        if (sameReader) resetCreatePeople()
+        resetCreatePeople()
       }
       notifyTasksChanged()
       if (!disposed && !sameReader && !taskId.value && contextState.value?.state === 'ready'
