@@ -9273,6 +9273,9 @@ function requireStockPreparationAudit() {
     if (verdict === 'incomplete') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
     }
+    if (verdict === 'read_page_incomplete') {
+      throw new HttpRouteError(409, 'STOCK_PREP_READ_PAGE_INCOMPLETE', 'Cannot confirm that all BOM rows were read')
+    }
     // The check ran out of time before it found any material; nothing else is known to be wrong.
     if (verdict === 'slow') {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')

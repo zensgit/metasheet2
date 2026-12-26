@@ -1481,10 +1481,10 @@ const B2A_PAGE_LIMIT_CAUSE_CLASSES = Object.freeze([
   'SOURCE_RUN_RESULT_TOO_LARGE',
 ])
 
-// The batch stopped short for a reason that is neither a clock nor a declared bound — the source
-// said "not done" and then offered nowhere to continue from. §9.1(3) calls this 断游标.
+// A broken cursor or a full page with no proof of completion cannot yield an executable plan.
 const B2A_INCOMPLETE_BATCH_CAUSE_CLASSES = Object.freeze([
   'read_cursor_broken',
+  'read_page_incomplete',
 ])
 
 /**
@@ -1512,7 +1512,7 @@ function classifyB2aSourceReadCause(causeClass) {
     return { code: B2A_PAGE_LIMIT_EXCEEDED, status: 409, reason: 'source_read_bound_exceeded' }
   }
   if (B2A_INCOMPLETE_BATCH_CAUSE_CLASSES.includes(causeClass)) {
-    return { code: C6_FULL_BATCH_INCOMPLETE, status: 409, reason: 'source_read_cursor_broken' }
+    return { code: C6_FULL_BATCH_INCOMPLETE, status: 409, reason: `source_${causeClass}` }
   }
   return null
 }

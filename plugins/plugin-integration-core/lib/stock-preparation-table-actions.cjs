@@ -43,6 +43,7 @@ const {
   DEFAULT_READ_CONCURRENCY,
   normalizeReadConcurrency,
   PLM_STOCK_PREPARATION_BOM_READ_PLAN,
+  READ_PAGE_INCOMPLETE_ERROR_TYPE,
   ROW_ERROR_LIMIT_CEILING,
   STOCK_PREPARATION_BOM_SOURCE_KINDS,
   // The expander's own error class, so the source check's bounded wait reports the SAME time-limit entry.
@@ -2899,6 +2900,17 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
   }
 }
 
+function hasIncompletePage(expansion) {
+  return expansion.errors.some(error => error.type === READ_PAGE_INCOMPLETE_ERROR_TYPE)
+}
+
+function assertNoIncompletePage(expansion) {
+  if (hasIncompletePage(expansion)) {
+    throw new StockPreparationTableActionError(409, 'STOCK_PREP_READ_PAGE_INCOMPLETE',
+      'Cannot confirm that all BOM rows were read. Nothing was written.', { partial: false })
+  }
+}
+
 // Only a verdict leaves this read. Never return source rows or mint a write token for a missing target.
 //
 // THE VERDICTS, and what running out of time means. A project that is read to the end inside the limit
@@ -2909,7 +2921,7 @@ function openProjectSourceCheckLimit({ action, sourceAdapter, startedAtMs, limit
 //   * an active BOM without component rows was already seen => `incomplete`, as on a full read;
 //   * otherwise (the project not reached, or matched with no part yet) => `slow`: nothing is known that
 //     would justify a sheet. An action whose own `maxElapsedMs` is the shorter limit keeps `failed` here.
-// Any other read fault is `failed`, with or without the limit.
+// An unproven page keeps its own verdict. Any other read fault is `failed`.
 //
 // AN ARMED B2a REGISTRATION IS NOT GIVEN THE LIMIT. A governed batch may not be truncated
 // (`requireCompleteBatch`, `assertB2aFullBatchComplete`) and its one-time claim is already spent when
@@ -2943,6 +2955,7 @@ async function checkStockPreparationProjectSource(input) {
   } finally {
     if (limit) limit.close()
   }
+  if (hasIncompletePage(expansion)) return READ_PAGE_INCOMPLETE_ERROR_TYPE
   if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
   if (limit && expansion.errors.length && expansion.errors.every(error => error.type === 'read_time_limit_exceeded')) {
     if (expansion.summary.rootMatches > 0 && (expansion.rows.length > 0 || limit.partWasRead())) {
@@ -2983,7 +2996,8 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   })
   const hasGlobalErrors = Array.isArray(expansion.errors) && expansion.errors.length > 0
   const hasHardRowErrors = hasHardApplyBlockingRowErrors(expansion)
-  if (expansion.status === 'not_found') {
+  // Never plan additions or removals against a partial list of components.
+  if (expansion.status === 'not_found' || hasIncompletePage(expansion)) {
     const revision = buildRevision({ action, parameters, expansion, existingRows: [] })
     // `extFieldMapping` rides this early return too. Without it the evidence stanza would appear or
     // vanish according to whether the PROJECT exists in the source, which is a property of the data;
@@ -3002,7 +3016,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       // 批次标识 BI-1b: the probe stanza rides this early return too (ON only; RESULT only, never hashed or answered).
       ...(pullBatch ? { pullBatch } : {}),
       // PR-3a: the verdict and the private refresh context ride the RESULT (never `plan`, never hashed). A
-      // not_found read is never complete, so nothing reconciles from it.
+    // missing or truncated read is never complete, so nothing reconciles from it.
       ...(refresh ? {
         governance: governanceVerdictOf(refresh),
         refresh: Object.freeze({ handle: refreshGovernance, consult: refresh.consult, governed: refresh.governed, complete: false, installedFieldProperties }),
@@ -3432,7 +3446,7 @@ async function dryRunStockPreparationAction(input = {}) {
   // flag through (http-routes.cjs `tableActionDryRun`) — see the module header. Note the position:
   // AFTER the token was minted from `dryRun.revision`, so it is structurally impossible for this to
   // influence what the token promises.
-  const missingComponents = input.includeMissingComponents === true
+  const missingComponents = input.includeMissingComponents === true && !hasIncompletePage(dryRun.expansion)
     ? summarizeMissingComponents(dryRun.expansion)
     : null
   // 人工补充行 B1 (ADR §5.3): every refusal above has passed — this preview finished, so its reminder is the latest.
@@ -3551,6 +3565,7 @@ async function prepareStockPreparationConfirmationDecisions(input = {}) {
     // 批次标识 BI-1b: the reader strip only (this lane hashes rows; no probe fold, no ledger IO, no stanza).
     pullBatchLane: pullBatchLanes.readerOnlyLaneOf(input.pullBatch),
   })
+  assertNoIncompletePage(dryRun.expansion)
   if (dryRun.expansion.status === 'not_found') {
     throw new StockPreparationTableActionError(404, 'CONFIRMATION_DECISION_SOURCE_PROJECT_NOT_FOUND', 'source project was not found')
   }
@@ -3979,6 +3994,7 @@ async function applyStockPreparationAction(input = {}) {
       prepareProtectedSpecReopen: input.prepareProtectedSpecReopen,
     })
     assertNoUnfinishedExecution(dryRun.refresh.consult, projectWriteGuard)
+    assertNoIncompletePage(dryRun.expansion)
     if (!dryRun.refresh.complete) {
       throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable', { reason: 'refresh_incomplete_computation', partial: false })
     }
@@ -3992,6 +4008,7 @@ async function applyStockPreparationAction(input = {}) {
     assertRefreshBindingCurrent(tokenRecord, refreshOutcome)
   } else {
     assertTokenCarriesNoRefreshBinding(tokenRecord)
+    assertNoIncompletePage(dryRun.expansion)
   }
   if (tokenRecord.revision !== dryRun.revision) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH', 'dryRunToken does not match the current dry-run revision')

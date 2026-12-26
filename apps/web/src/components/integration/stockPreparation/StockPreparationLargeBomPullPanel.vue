@@ -89,6 +89,7 @@ import {
 import {
   STOCK_PREPARATION_PULL_BOM_ACTION_ID,
   STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
+  STOCK_PREP_READ_PAGE_INCOMPLETE_CODE,
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
 } from '../../../services/integration/stockPreparation/projectSync'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -198,6 +199,7 @@ const statusText = computed<string>(() => {
 
 /** The failures that say what to do next. */
 const FAILURES_WITH_NEXT_STEP: readonly string[] = [
+  STOCK_PREP_READ_PAGE_INCOMPLETE_CODE,
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
   STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
   'WRITE_KEPT_DUPLICATES_NOT_SHOWN',

@@ -6,6 +6,8 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { createBridgeAgentReadonlyAdapter } = require('../lib/adapters/bridge-agent-readonly-adapter.cjs')
+const { createDataSourceSqlReadonlySourceAdapter } = require('../lib/adapters/data-source-sql-readonly-source-adapter.cjs')
 const { buildStockPreparationFillViewDescriptor } = require('../lib/stock-preparation-target-provisioning.cjs')
 const { withoutReadPhaseClock } = require('./support/dry-run-read-phase-clock.cjs')
 
@@ -180,6 +182,7 @@ function createSourceAdapter(data = basePlmData()) {
           records,
           done: offset + records.length >= matches.length,
           nextCursor: offset + records.length < matches.length ? String(offset + records.length) : null,
+          metadata: { limit, hasMore: offset + records.length < matches.length },
         }
       },
     },
@@ -342,6 +345,105 @@ async function testDryRunUsesPhysicalTargetFieldMapForExistingRowFilter() {
     'canonical target bindings with physical ids filter existing rows by the physical project field',
   )
   assert.equal(JSON.stringify(dryRun.evidence).includes('P-001'), false, 'field-map dry-run evidence hides project value')
+}
+
+async function testBridgePageMustBeCompleteBeforePreviewAndApply() {
+  const kind = 'bridge:legacy-sql-readonly'
+  const data = childBomPlmData()
+  for (let i = 2; i <= 21; i++) {
+    const id = `C${i}`
+    data.DN_PDM_PartLibraryInfo.push({ OBJ_ID: id, IdentityNo: id, SysVer: 'V1' })
+    data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-A', part_id: id, Bom_ExAttr1: 1 })
+  }
+  const source = createSourceAdapter(data).adapter
+  const detailOffsets = []
+  const sql = createDataSourceSqlReadonlySourceAdapter({
+    system: { kind: 'data-source:sql-readonly', config: { dataSourceId: 'synthetic' } },
+    context: { api: { dataSources: {
+      test: assert.fail, getSchema: assert.fail, getTableInfo: assert.fail,
+      async select(_id, object, { where, limit, offset }) {
+        if (object === 'DN_PDM_BomDetailsInfo') detailOffsets.push(offset)
+        const page = await source.read({ object, filters: where, limit, cursor: offset })
+        return { data: page.records }
+      },
+    } } },
+  })
+  function bridge(legacy) {
+    return createBridgeAgentReadonlyAdapter({
+      system: { id: 'bridge_source', kind },
+      fetchImpl: async (url, { body }) => {
+        const { filters, limit } = JSON.parse(body)
+        const { records, done } = await source.read({ object: new URL(url).pathname.split('/').pop(), filters, limit })
+        const page = { records, limit, nextCursor: null, filtersApplied: true,
+          ...(legacy ? { done: true } : { done, hasMore: !done }) }
+        return { ok: true, text: async () => JSON.stringify(page) }
+      },
+    })
+  }
+  function fixture(sourceAdapter, readConcurrency = 4) {
+    const target = createRecordsApi()
+    const action = baseAction({ readConcurrency })
+    if (sourceAdapter === sql) action.pageLimit = 21
+    else action.source.kind = kind
+    const input = {
+      action, parameters: { projectNo: 'P-001' }, sourceAdapter,
+      recordsApi: target.recordsApi, tokenStore: createMemoryStorage(), includeMissingComponents: true,
+    }
+    return {
+      target,
+      preview: () => dryRunStockPreparationAction(input),
+      apply: (dryRunToken) => applyStockPreparationAction({ ...input, dryRunToken, sandboxPolicy: SANDBOX_POLICY, permission: 'write' }),
+      tokens: input.tokenStore.map,
+    }
+  }
+  const complete = fixture(sql)
+  const preview = await complete.preview()
+  assert.equal(preview.status, 'ready')
+  assert.equal((await complete.apply(preview.dryRunToken)).status, 'succeeded')
+  assert.equal(complete.target.rows.length, 22)
+  assert.deepEqual(detailOffsets, [0, 21, 0, 21], 'SQL reads past an exact full page on both preview and apply')
+
+  async function refused(legacy, width) {
+    const pull = fixture(bridge(legacy), width)
+    const result = await pull.preview()
+    if (result.dryRunToken) await pull.apply(result.dryRunToken)
+    assert.equal(pull.target.rows.length, 0, 'a capped answer must never reach the sheet')
+    assert.equal(result.status, 'failed')
+    assert.equal(result.largeBom, false)
+    assert.equal(result.canApply, false)
+    assert.equal(result.dryRunToken, null)
+    assert.equal(result.counts.add, 0)
+    assert.equal(pull.target.calls.length, 0, 'no planning against a truncated expansion')
+    assert.equal(pull.tokens.size, 0)
+    assert.deepEqual(result.evidence.expansion.errorTypes, ['read_page_incomplete'])
+    assert.equal(/P-001|PART-A|BOM-A/.test(JSON.stringify(result)), false)
+  }
+  for (const width of [1, 4]) {
+    await refused(true, width)
+    await refused(false, width)
+  }
+
+  const extra = data.DN_PDM_BomDetailsInfo.pop()
+  await refused(true, 4) // Even an exact 20 is ambiguous on the old agent.
+  const exact = fixture(bridge(false))
+  const ready = await exact.preview()
+  assert.equal(ready.status, 'ready')
+  assert.equal((await exact.apply(ready.dryRunToken)).status, 'succeeded')
+  assert.equal(exact.target.rows.length, 21)
+
+  // The source can grow between the preview and the in-lease recomputation.
+  const changed = fixture(bridge(false))
+  const token = (await changed.preview()).dryRunToken
+  data.DN_PDM_BomDetailsInfo.push(extra)
+  await assert.rejects(() => changed.apply(token), { status: 409, code: 'STOCK_PREP_READ_PAGE_INCOMPLETE', details: { partial: false } })
+  assert.equal(changed.target.rows.length, 0)
+  assert.equal(changed.tokens.size, 0)
+
+  data.DN_PDM_OrderDetailInfo.unshift({ order_id: 'ORDER-1', part_id: 'UNRESOLVED', quantity: '1' })
+  const mixed = await fixture(bridge(false)).preview()
+  assert.deepEqual(mixed.evidence.expansion.errorTypes, ['missing_component', 'read_page_incomplete'])
+  assert.equal(mixed.missingComponents, undefined, 'never offer a partial list of missing parts')
+  assert.equal(JSON.stringify(mixed).includes('UNRESOLVED'), false)
 }
 
 async function testBridgeSourceKindRequiresExplicitMatchingReadPlanAndCanDryRun() {
@@ -1825,6 +1927,7 @@ async function main() {
   await testDryRunRequiresAllowlistedParametersAndStoresToken()
   await testDryRunUsesPhysicalTargetFieldMapForExistingRowFilter()
   await testBridgeSourceKindRequiresExplicitMatchingReadPlanAndCanDryRun()
+  await testBridgePageMustBeCompleteBeforePreviewAndApply()
   await testTargetFieldMapIncompleteFailsBeforeReads()
   await testApplyRequiresTokenRecomputesAndScopesTarget()
   await testSavedKeepMultipleRowsPolicyRequiresFreshReviewAndAppliesResolvedRows()

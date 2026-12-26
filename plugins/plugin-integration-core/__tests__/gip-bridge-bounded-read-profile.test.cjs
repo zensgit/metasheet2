@@ -198,7 +198,7 @@ function profileIdentity() {
   // connector kind is the FULL runtime kind; implementation version is a SEPARATE identity
   assert.equal(p.connectorKind, 'bridge:legacy-sql-readonly')
   assert.equal(p.actionId, 'bounded_read')
-  assert.equal(p.implementationVersion, 'bridge-readonly-adapter.v2')
+  assert.equal(p.implementationVersion, 'bridge-readonly-adapter.v3')
   assert.notEqual(p.connectorKind, p.implementationVersion, 'kind must not be borrowed by implementationVersion')
   assert.equal(p.certificate.acquisitionMode, 'BOUNDED_READ')
   assert.equal(p.certificate.continuationLifetime, 'SINGLE_REQUEST')
@@ -409,7 +409,7 @@ function bridgeSystemFixture() {
 //   echoLimit: <int>    → echo a fixed value (simulate a non-conformant / divergent agent).
 //   echoLimit: 'omit'   → return no data.limit at all (older/incomplete agent).
 //   echoLimit: <other>  → return that raw value (e.g. a non-integer).
-function bridgeAdapterReturning(recordCount, { echoLimit = 'match' } = {}) {
+function bridgeAdapterReturning(recordCount, { echoLimit = 'match', hasMore } = {}) {
   return bridgeAdapter.createBridgeAgentReadonlyAdapter({
     system: bridgeSystemFixture(),
     fetchImpl: async (url, options = {}) => {
@@ -423,6 +423,7 @@ function bridgeAdapterReturning(recordCount, { echoLimit = 'match' } = {}) {
         records: Array.from({ length: recordCount }, (_, i) => ({ FItemID: i + 1, FNumber: `MAT-${i + 1}` })),
         nextCursor: null,
         done: true,
+        hasMore,
       }
       if (echoLimit !== 'omit') {
         payload.limit = echoLimit === 'match' ? (body && body.limit) : echoLimit
@@ -492,6 +493,14 @@ async function adapterReachabilityPin() {
   assert.deepEqual(Object.keys(shortRead.metadata).sort(),
     ['count', 'filterFields', 'filtersApplied', 'limit', 'object', 'source'],
     'the adapter read metadata key set is CERTIFIED — a new key may change what the runtime can derive')
+  const exact = await bridgeAdapterReturning(REQUESTED_CLAMP, { hasMore: false }).read({ object: 'material', limit: REQUESTED_CLAMP })
+  assert.deepEqual(Object.keys(exact.metadata).sort(),
+    ['count', 'filterFields', 'filtersApplied', 'hasMore', 'limit', 'object', 'source'])
+  assert.equal(exact.metadata.hasMore, false)
+  // Only BOM expansion consumes the lookahead. The bounded-read certificate still requires a short page.
+  rejectsWith(() => adjudicateBoundedReadCompleteness({
+    pageRowCount: exact.records.length, reportedClamp: exact.metadata.limit, adapterDone: exact.done,
+  }), 'BOUNDED_READ_COMPLETENESS_UNPROVABLE')
   for (const totalKey of ['dataRowCount', 'totalCount']) {
     assert.ok(!(totalKey in shortRead.metadata),
       `the adapter must NOT propagate ${totalKey} — the certificate excludes DECLARED_TOTAL because it cannot`)

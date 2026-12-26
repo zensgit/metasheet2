@@ -86,6 +86,7 @@ export type StockPreparationProjectSyncStepStatus = 'pending' | 'ok' | 'skip' | 
 /** The closed reason vocabulary. The panel maps these to prose; nothing else reaches the DOM. */
 export type StockPreparationProjectSyncReason =
   | 'SPLIT_BATCH_REVIEW_REQUIRED'
+  | 'READ_PAGE_INCOMPLETE'
   // 1. 试算
   | 'PLAN_READY'
   | 'PLAN_HELD_FOR_CONFIRMATION'
@@ -378,6 +379,18 @@ export function clampToken(value: unknown, vocabulary: readonly string[]): strin
  */
 export function clampErrorCode(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : null
+}
+
+export const STOCK_PREP_READ_PAGE_INCOMPLETE_CODE = 'STOCK_PREP_READ_PAGE_INCOMPLETE'
+
+// B2a keeps its existing batch refusal code and identifies the page failure in details.reason.
+export function isIncompletePageRefusal(code: string | null, reason: unknown): boolean {
+  return code === 'C6_FULL_BATCH_INCOMPLETE' && reason === 'source_read_page_incomplete'
+}
+
+// The expansion sorts global and row errors together. A row error may precede the incomplete read.
+export function incompletePageErrorCode(errorTypes: unknown): string | null {
+  return Array.isArray(errorTypes) && errorTypes.includes('read_page_incomplete') ? STOCK_PREP_READ_PAGE_INCOMPLETE_CODE : null
 }
 
 /**
@@ -872,6 +885,8 @@ export function classifyRefreshApplyFailure(
       : 'WRITE_ROW_CHANGED'
   }
   if (errorCode === STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return 'SPLIT_BATCH_REVIEW_REQUIRED'
+  if (errorCode === STOCK_PREP_READ_PAGE_INCOMPLETE_CODE && context.status === 409 && context.partial === false) return 'READ_PAGE_INCOMPLETE'
+  if (context.status === 409 && context.partial !== true && isIncompletePageRefusal(errorCode, context.detailReason)) return 'READ_PAGE_INCOMPLETE'
   if (errorCode === STOCK_PREP_PULL_SUSPENDED_CODE) return 'WRITE_PULL_SUSPENDED'
   // PR-9 (R-77 ⑦): refused before any write by construction (`partial: false`) — a SKIP, like PULL_SUSPENDED.
   if (errorCode === STOCK_PREP_REFRESH_REVIEW_PENDING_CODE) return 'WRITE_REVIEW_PENDING'
@@ -934,6 +949,7 @@ export function classifyPlanReadFailureReason(
     return STOCK_PREP_PROJECT_SHEET_ONLY_REFUSAL_REASONS[errorCode]
   }
   if (errorCode === 'TARGET_SHEET_FOREIGN_PROJECT') return 'PLAN_READ_FAILED_FOREIGN_PROJECT'
+  if (status === 409 && isIncompletePageRefusal(errorCode, context.detailReason)) return 'READ_PAGE_INCOMPLETE'
   if (errorCode === STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return 'SPLIT_BATCH_REVIEW_REQUIRED'
   // PR B: BY CODE, ahead of the status rules, and a FAILURE on both (classifyPlanStep marks every reason of a
   // refused dry run `fail`): the panel never auto-starts the large lane on a pilot project's over-cap refusal
@@ -1032,6 +1048,8 @@ export function classifyPlanStep(
     if (review && review.pendingReviews !== null) detail.pendingReviews = review.pendingReviews
     return result(index, 'dry-run', 'ok', 'PLAN_REVIEW_PENDING', detail)
   }
+  const incompletePage = incompletePageErrorCode(plan.evidence?.expansion?.errorTypes)
+  if (incompletePage) return result(index, 'dry-run', 'fail', 'READ_PAGE_INCOMPLETE', { code: incompletePage })
   if (plan.canApply !== true) return result(index, 'dry-run', 'fail', 'PLAN_NOT_APPLYABLE', base)
   if (planned.manualConfirm > 0 || status === 'manual_confirm_required') {
     return result(index, 'dry-run', 'ok', identityChangesOf(plan) ? 'PLAN_IDENTITY_CHANGES' : 'PLAN_HELD_FOR_CONFIRMATION', base)
@@ -1878,6 +1896,12 @@ export async function runStockPreparationProjectSync(
   let planStep: StockPreparationProjectSyncStepResult
   try {
     plan = await (hooks.dryRun ? api.dryRun(projectNo, hooks.dryRun) : api.dryRun(projectNo))
+    const preview = classifyPlanStep(1, plan)
+    // A partial list has no reliable counts, confirmation queue or missing-parts list.
+    if (preview.reason === 'READ_PAGE_INCOMPLETE') {
+      record(preview)
+      return done()
+    }
     planned = plannedCountsOf(plan?.counts)
     pendingConfirmCount = planned.manualConfirm
     // Read straight off the plan, NOT off `classifyPlanStep`'s result — see the type's doc comment.
@@ -1896,7 +1920,7 @@ export async function runStockPreparationProjectSync(
         openExecutions: recovery ? recovery.openExecutions : null,
       }
     }
-    planStep = record(classifyPlanStep(1, plan))
+    planStep = record(preview)
   } catch (error) {
     planStep = record(classifyPlanStep(1, null, {
       status: statusOf(error),
@@ -1978,6 +2002,11 @@ export async function runStockPreparationProjectSync(
       const detail: Record<string, string | number> = { status }
       const code = codeOf(error)
       if (code) detail.code = code
+      if (status === 409 && code === STOCK_PREP_READ_PAGE_INCOMPLETE_CODE) {
+        pendingConfirmCount = 0
+        record(result(2, 'confirm-queue', 'fail', 'READ_PAGE_INCOMPLETE', detail))
+        return done()
+      }
       const reason = status === 401 || status === 403 ? 'RECONCILE_NOT_PERMITTED' : 'RECONCILE_UNAVAILABLE'
       record(result(2, 'confirm-queue', 'skip', reason, detail))
     }
