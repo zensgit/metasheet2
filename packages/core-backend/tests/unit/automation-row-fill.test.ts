@@ -66,11 +66,7 @@ function fixture(actorId = editor) {
             events.push('admit')
             state.onAdmission(locks.length)
           }
-          if (sql.includes('WHERE sheet_id = $1')) {
-            rows = state.rules.filter((r) => r.sheet_id === id)
-          } else {
-            rows = state.rules.filter((r) => r.id === id && (!sql.includes('sheet_id = $2') || r.sheet_id === org))
-          }
+          rows = state.rules.filter((r) => r.id === id && (!sql.includes('sheet_id = $2') || r.sheet_id === org))
         } else if (sql.includes('FROM meta_sheets')) rows = [{ id: scope.sheetId }]
         else if (sql.includes('FROM user_orgs')) {
           rows = Array.from({ length: id === editor ? state.memberships : 1 }, () => ({
@@ -103,7 +99,9 @@ function fixture(actorId = editor) {
     req: { user: { id: actorId } } as never,
     clientSignal: new AbortController().signal,
     writeBack: {
-      query: async () => ({ rows: [{ ...state.row }] }), readRow,
+      query: async (sql, params = []) => ({
+        rows: sql.includes('FROM automation_rules') ? structuredClone(state.rules.filter((r) => r.sheet_id === params[0])) : [{ ...state.row }],
+      }), readRow,
       buildPatchContext: async () => ({
         fields: [{ id: 'fld_qty', type: state.unsupported ? 'link' : 'number', property: state.lockedField ? { humanWriteLock: 'plm_system' } : {} }],
         fieldPermissions: { fld_qty: { visible: !state.hidden, readOnly: false } },
@@ -190,6 +188,15 @@ describe('who reads and who edits', () => {
     await expect(h.list()).rejects.toThrow(/DENIED/)
     await expect(h.run()).rejects.toMatchObject({ previewCode: 'DENIED' })
     expect(h.describeRead).not.toHaveBeenCalled()
+  })
+
+  it('asks nothing about the person on a sheet without such a rule', async () => {
+    const h = fixture()
+    const { forEditors: _, ...own } = rowInput
+    Object.assign(h.state, { rules: [rule([read({ rowInput: own })])], inactive: editor })
+    resolveSheetCapabilities.mockClear()
+    expect(await h.list()).toEqual([])
+    expect(resolveSheetCapabilities).not.toHaveBeenCalled()
   })
 
   it.each([['spreadsheet:write', true], ['spreadsheet:write-own', true], ['spreadsheet:read', false], ['', false]])('without a global right, a grant of "%s" on the sheet lets a person fill: %s', async (grant, allowed) => {

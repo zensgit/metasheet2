@@ -75,24 +75,21 @@ function writableTargets(allowed: NonNullable<Awaited<ReturnType<typeof writeCon
 
 export async function listRowFills(scope: RowFillSheet, { req, writeBack }: RowFillOptions, transaction: StepsPreviewDeps['transaction']) {
   if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
-  const allowed = await writeContext(req, scope.sheetId, writeBack)
-  return transaction(async (trx) => {
-    await admitRowFillEditorOnTransaction(trx, scope)
-    if (!allowed) return []
-    const { rows } = await trx.query(
-      `SELECT id, name, created_by, action_type, action_config, actions
-         FROM automation_rules WHERE sheet_id = $1 ORDER BY COALESCE(name, ''), id`,
-      [scope.sheetId],
-    )
-    const rules: Array<{ id: string; name: string }> = []
-    for (const rule of rows) {
-      const targets = offeredFill(rule, scope.tenantId)
-      if (!targets || !writableTargets(allowed, targets)) continue
-      rules.push({ id: String(rule.id), name: String(rule.name ?? '') })
-      if (rules.length === 50) break
-    }
-    return rules
+  const { rows } = await writeBack.query(
+    `SELECT id, name, created_by, action_type, action_config, actions
+       FROM automation_rules WHERE sheet_id = $1 ORDER BY COALESCE(name, ''), id`,
+    [scope.sheetId],
+  )
+  const offered = (rows as Array<Record<string, unknown>>).flatMap((rule) => {
+    const targets = offeredFill(rule, scope.tenantId)
+    return targets ? [{ id: String(rule.id), name: String(rule.name ?? ''), targets }] : []
   })
+  // The page asks on every opened sheet, and most have no such rule: then nobody's rows are read or locked.
+  if (!offered.length) return []
+  const allowed = await writeContext(req, scope.sheetId, writeBack)
+  await transaction((trx) => admitRowFillEditorOnTransaction(trx, scope))
+  if (!allowed) return []
+  return offered.filter(({ targets }) => writableTargets(allowed, targets)).slice(0, 50).map(({ id, name }) => ({ id, name }))
 }
 
 const FILL_STOP = {
