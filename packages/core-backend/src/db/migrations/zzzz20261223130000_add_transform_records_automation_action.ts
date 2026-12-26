@@ -28,9 +28,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 export async function down(db: Kysely<unknown>): Promise<void> {
   // Before the look: a rule being saved right now must be seen, or it would stay behind without its action type.
   await sql`LOCK TABLE automation_rules IN ACCESS EXCLUSIVE MODE`.execute(db)
+  // At any depth: the step may stand in a branch.
   const { rows } = await sql`
     SELECT 1 FROM automation_rules
-    WHERE action_type = 'transform_records' OR jsonb_path_exists(actions::jsonb, '$[*] ? (@.type == "transform_records")')
+    WHERE action_type = 'transform_records'
+      OR jsonb_path_exists(action_config::jsonb, '$.** ? (@.type == "transform_records")')
+      OR jsonb_path_exists(actions::jsonb, '$.** ? (@.type == "transform_records")')
     LIMIT 1
   `.execute(db)
   if (rows.length > 0) throw new Error('transform_records rules still exist; delete them before undoing this migration')

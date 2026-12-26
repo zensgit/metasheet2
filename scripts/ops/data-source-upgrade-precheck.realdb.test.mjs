@@ -20,6 +20,7 @@ const TABLES = {
   integration_external_systems: 'id text, status text, config jsonb, connection_id text',
   integration_pipelines: 'id text, source_system_id text, idempotency_key_fields jsonb',
   integration_stock_prep_source_binding: 'id text, action_id text, external_system_id text',
+  integration_read_source_configs: 'id text, system_id text, status text',
 }
 let client
 let folder
@@ -102,7 +103,28 @@ test('an action without an id is the stock-preparation one, as in the backend', 
 test('only connections whose last test failed are listed', { skip }, async () => {
   for (const status of ['active', 'inactive', 'error']) await system(status, { status })
   const { code, report } = run()
-  assert.deepEqual([code, report.manualItems, report.checks.errorConnections.ids], [1, [5], ['error']])
+  assert.deepEqual([code, report.manualItems, report.checks.errorConnections.ids], [1, [5, 6], ['error']])
+})
+
+test('an inactive source is listed while an approved read, a binding or the settings name it', { skip }, async () => {
+  for (const id of ['bound', 'drafted', 'read', 'set']) await system(id, { status: 'inactive' })
+  await system('on', {})
+  await client.query("INSERT INTO integration_read_source_configs VALUES ('c1', 'read', 'approved'), ('c2', 'read', 'approved'), ('c3', 'drafted', 'draft'), ('c4', 'on', 'approved')")
+  await client.query("INSERT INTO integration_stock_prep_source_binding VALUES ('b1', 'plm.stock-preparation.pull-bom.v1', 'bound')")
+  const env = { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: JSON.stringify([{ source: { externalSystemId: 'set' } }]) }
+  const { code, report } = run({ env })
+  assert.deepEqual([code, report.manualItems, report.checks.inactiveSources.sources], [1, [6], [
+    { id: 'bound', usedBy: ['STOCK_PREP_BINDING'] },
+    { id: 'read', usedBy: ['APPROVED_READ'] },
+    { id: 'set', usedBy: ['STOCK_PREP_SETTINGS'] },
+  ]])
+  await client.query('ALTER TABLE integration_read_source_configs RENAME TO read_source_configs_away')
+  try {
+    const older = run({ env })
+    assert.deepEqual([older.code, older.report.checks.inactiveSources.sources.map(({ id }) => id)], [1, ['bound', 'set']])
+  } finally {
+    await client.query('ALTER TABLE read_source_configs_away RENAME TO integration_read_source_configs')
+  }
 })
 
 test('a login that may not read a column fails; it does not report an older database', { skip }, async () => {

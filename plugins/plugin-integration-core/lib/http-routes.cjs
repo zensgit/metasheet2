@@ -522,6 +522,7 @@ const STOCK_PREPARATION_SQLSERVER_RUNTIME_ROUTE = Object.freeze([
   'stockPreparationSqlServerSealedSnapshotRun',
 ])
 const EXTERNAL_SYSTEM_OBJECTS_MAX_ITEMS = 1000
+const SQL_TABLE_COLUMNS_MAX_ITEMS = 1000
 // 列映射副驾 (schema-mapping copilot): reuse the deterministic preset-discovery machinery to gather +
 // ground the AI's per-column proposals, and the boundary-consuming copilot core. The AI PROPOSES;
 // a human CONFIRMS; only confirm produces a deterministic vendor preset (the authoritative artifact).
@@ -9635,6 +9636,7 @@ function requireStockPreparationAudit() {
                 adapter = adapterRegistry.createAdapter(adapterSystem, {
                   principal: adapterInput.principal,
                   ...(b2aAuthorization ? { b2aAuthorization } : {}),
+                  cellsAsShown: true,
                 })
               } catch {
                 throw new HttpRouteError(409, 'CONFIGURED_READ_ADAPTER_REFUSED', 'the adapter refused this configuration')
@@ -9841,7 +9843,8 @@ function requireStockPreparationAudit() {
 
   /**
    * Whose connection a rule of this person would read through. Only labels a choice: saving and every run check
-   * again. One entry for each system of the page, so that a caller can tell a short page from a filtered one.
+   * again. One entry for each system of the page, so that a caller can tell a short page from a filtered one. The
+   * full list shows the same person every name; here it comes only with a connection that can be chosen.
    */
   async function automationAccess(req, systems) {
     // Without a verified tenant nothing is shared; the person's own connections stay.
@@ -9857,13 +9860,14 @@ function requireStockPreparationAudit() {
       }
     }
     return systems.map((system) => {
-      const access = () => {
+      const accessOf = () => {
         if (!isAutomationCallableKind(system.kind)) return 'unsupported'
         if (system.status === 'inactive') return 'inactive'
         if (viewerId && connectionOwnerIdFor(system.kind, system.config) === viewerId) return 'own'
         return shared.has(system.id) ? 'shared' : 'none'
       }
-      return { id: system.id, access: access() }
+      const access = accessOf()
+      return { id: system.id, access, ...(access === 'own' || access === 'shared' ? { name: system.name } : {}) }
     })
   }
 
@@ -10066,8 +10070,15 @@ function requireStockPreparationAudit() {
 
     async externalSystemsTest(req, res) {
       requireAccess(req, 'write')
+      const input = { id: requestParams(req).id }
+      // Asked before the load, which resolves a SQL connection as the requester and fails for anyone but its owner.
+      const bound = await peekTableActionSourceBinding(scopedInput(req, input))
+      const ownerId = bound?.kind === 'data-source:sql-readonly' ? connectionOwnerIdFor(bound.kind, bound.config) : null
+      if (ownerId && ownerId !== requestPrincipal(req)) {
+        throw new HttpRouteError(403, 'CONNECTION_TEST_OWNER_ONLY', 'only the owner of this connection can test it')
+      }
       const loadSystem = externalSystems.getExternalSystemForAdapter.bind(externalSystems)
-      const system = await loadSystem(scopedAdapterInput(req, { id: requestParams(req).id }))
+      const system = await loadSystem(scopedAdapterInput(req, input))
       const adapter = adapterRegistry.createAdapter(system, { principal: requestPrincipal(req) })
       let result
       try {
@@ -10167,8 +10178,8 @@ function requireStockPreparationAudit() {
 
     // S2-c (#1709 self-service): consultant-tier persistence routes. Save is content-keyed idempotent
     // (identical config → the existing version, 200; new content → next version, 201). Status lifecycle
-    // draft → approved → retired is fail-closed. Errors are values-free: the S1 validator's
-    // { code, field, reason } tuples or a coarse status conflict — never the submitted config or a path.
+    // draft → approved → retired (a draft may also be retired) is fail-closed. Errors are values-free: the S1
+    // validator's { code, field, reason } tuples or a coarse status conflict — never the submitted config or a path.
     async readSourceConfigsSave(req, res) {
       // Consultant/admin tier (S2 design-lock lock 10): minting a persisted version is config-time
       // trust — integration write only, never end-user reachable.
@@ -10241,6 +10252,7 @@ function requireStockPreparationAudit() {
         return sendOk(res, await readSourceConfigs.retire(scopedInput(req, {
           id: requestParams(req).id,
           actor: requestPrincipal(req),
+          from: requestBody(req).from,
         })))
       } catch (error) {
         throw mapReadSourceConfigError(error)
@@ -10529,7 +10541,10 @@ function requireStockPreparationAudit() {
       const schema = typeof adapter.getSchema === 'function'
         ? await adapter.getSchema({ object })
         : { object, fields: [] }
-      return sendOk(res, sanitizeIntegrationPayload(schema))
+      // A read of a SQL table may use any of its columns, so all of them are listed; other kinds keep the default.
+      return sendOk(res, sanitizeIntegrationPayload(schema, system.kind === 'data-source:sql-readonly'
+        ? { maxArrayItems: SQL_TABLE_COLUMNS_MAX_ITEMS }
+        : {}))
     },
 
     async pipelinesList(req, res) {
