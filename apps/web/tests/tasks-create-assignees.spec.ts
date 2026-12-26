@@ -170,6 +170,155 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+describe('phone task controls', () => {
+  const filters = 'tasks-filters-toggle'
+  const options = 'tasks-create-options-toggle'
+
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function click(id: string) {
+    control(id).click()
+    await flush()
+  }
+
+  async function select(id: string, value: string) {
+    const field = control<HTMLSelectElement>(id)
+    field.value = value
+    field.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  it('counts only applied filters and restores them on return', async () => {
+    await mount()
+    await click('tasks-view-switch-created')
+    await click('tasks-status-switch-all')
+    await click(filters)
+    expect(control(filters).textContent).toBe('筛选')
+    await select('tasks-due-filter', 'overdue')
+    await select('tasks-sort', 'due_asc')
+    await type('tasks-search-input', ' 图纸 ')
+    await click(filters)
+    expect(control(filters).textContent).toBe('筛选 (2)')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    expect(control(filters).textContent).toBe('筛选 (3)')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('created', undefined, 'all', '图纸', { due: 'overdue', sort: 'due_asc' })
+    await router.push('/tasks?view=created')
+    await flush()
+    expect(control(filters).textContent).toBe('筛选 (3)')
+    await click(filters)
+    await select('tasks-group-by', 'due')
+    expect(control<HTMLSelectElement>('tasks-sort').value).toBe('default')
+    expect(control(filters).textContent).toBe('筛选 (3)')
+    await click('tasks-status-switch-done')
+    await router.push('/tasks/t1')
+    await router.push('/tasks')
+    await flush()
+    expect(control(filters).getAttribute('aria-expanded')).toBe('false')
+    expect(control(filters).textContent).toBe('筛选 (2)')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('created', undefined, 'done', '图纸')
+    expect(control<HTMLInputElement>('tasks-search-input').value).toBe(' 图纸 ')
+    expect(control<HTMLSelectElement>('tasks-group-by').value).toBe('due')
+  })
+
+  it('resets disclosure state on account switch without resetting the existing due filter', async () => {
+    await mount()
+    await click('tasks-lists-toggle')
+    await click(filters)
+    await select('tasks-due-filter', 'today')
+    await type('tasks-search-input', '图纸')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    await click(options)
+    await toggleSelf()
+    mocks.identity = 'viewer-b'
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    for (const id of ['tasks-lists-toggle', filters, options]) expect(control(id).getAttribute('aria-expanded')).toBe('false')
+    expect(control(filters).textContent).toBe('筛选 (1)')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open', '', { due: 'today', sort: null })
+    expect(control(options).textContent).toBe('更多选项')
+  })
+
+  it('marks non-default options in both languages and submits the folded draft', async () => {
+    await mount()
+    await click(options)
+    await toggleSelf()
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await click(options)
+    await toggleSelf()
+    await pick('person-a')
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await click(options)
+    await type('tasks-create-due-date', '2031-03-04')
+    await type('tasks-create-due-time', '09:30')
+    await select('tasks-create-completion-mode', 'any')
+    await click(options)
+    await submit()
+    expect(mocks.createTask.mock.calls[0][0]).toMatchObject({
+      completionMode: 'any', assignees: ['creator', 'person-a'], dueDate: '2031-03-04', dueTime: '09:30',
+    })
+    expect(control(options).textContent).toContain('已设置')
+    isZh.value = false
+    await flush()
+    expect(control(options).textContent).toBe('More options (set)')
+    expect(control(filters).textContent).toBe('Filters')
+    await click(options)
+    await select('tasks-create-completion-mode', 'all')
+    await click(options)
+    expect(control(options).textContent).toBe('More options')
+  })
+
+  it.each(['date', 'time'])('opens the invalid %s draft on a real submit click without writing', async (field) => {
+    await mount()
+    await type('tasks-create-title', '图纸')
+    await click(options)
+    if (field === 'time') await type('tasks-create-due-date', '2031-03-04')
+    const id = `tasks-create-due-${field}`
+    const draft = field === 'date' ? '2031-02-30' : '09:'
+    await type(id, draft)
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await click('tasks-create-submit')
+    expect(mocks.createTask).not.toHaveBeenCalled()
+    expect(control(options).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(control(id))
+    expect(control<HTMLInputElement>(id).value).toBe(draft)
+  })
+
+  it.each([
+    ['INVALID_DATE', 'due-date'],
+    ['INACTIVE_ORG_MEMBER', 'pick-assignees'],
+    ['ASSIGNEE_TASK_ACCESS_REQUIRED', 'pick-assignees'],
+    ['INVALID_MODE', 'completion-mode'],
+  ])('reveals and focuses the field rejected with %s', async (code, field) => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'validation', code })
+    await mount()
+    await click(options)
+    await type('tasks-create-due-date', '2031-03-04')
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await submit()
+    expect(control(options).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(control(`tasks-create-${field}`))
+  })
+
+  it('keeps unrelated failures folded and uses an enabled field when the picker is unavailable', async () => {
+    mocks.getCurrentUserId.mockResolvedValue(null)
+    mocks.createTask.mockResolvedValueOnce({ kind: 'invalid_title' })
+      .mockResolvedValueOnce({ kind: 'validation', code: 'INVALID_ASSIGNEES' })
+    await mount()
+    await submit()
+    expect(control(options).getAttribute('aria-expanded')).toBe('false')
+    await submit()
+    expect(control(options).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(control('tasks-create-assign-self'))
+  })
+})
+
 describe('Choosing assignees when creating a task', () => {
   it('starts with Me checked and keeps the default create request until people are added', async () => {
     await mount()

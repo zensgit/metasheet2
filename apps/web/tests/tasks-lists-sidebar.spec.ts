@@ -346,6 +346,157 @@ afterEach(() => {
 // Where the sidebar renders, and its test ids
 // ---------------------------------------------------------------------------------------------
 
+describe('task page width', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  function viewport(width: number) {
+    const media = Object.assign(new EventTarget(), { matches: width <= 640 })
+    const match = vi.fn(() => media)
+    vi.stubGlobal('matchMedia', match)
+    return async (next: number) => {
+      expect(match).toHaveBeenCalledWith('(max-width: 640px)')
+      media.matches = next <= 640
+      media.dispatchEvent(Object.assign(new Event('change'), { matches: media.matches }))
+      await flush()
+    }
+  }
+
+  const fields = ['tasks-lists-create-input', 'tasks-due-filter', 'tasks-create-completion-mode']
+  const toggles = ['tasks-lists-toggle', 'tasks-filters-toggle', 'tasks-create-options-toggle']
+
+  it.each([641, undefined])('keeps wide controls in order at %s or without matchMedia', async (width) => {
+    if (width) viewport(width)
+    else vi.stubGlobal('matchMedia', undefined)
+    const el = await mountAt('/tasks')
+    for (const id of toggles) expect(shown(el, id)).toBeNull()
+    expect(sidebar(el).querySelector('h2')?.hidden).toBe(false)
+    const order = [fields[0], 'tasks-view-switch-assigned', 'tasks-status-switch-open', fields[1], 'tasks-sort',
+      'tasks-group-by', 'tasks-search-input', 'tasks-create-title', fields[2], 'tasks-create-assign-self',
+      'tasks-create-pick-assignees', 'tasks-create-due-date', 'tasks-create-due-time', 'tasks-create-submit']
+    const visible = Array.from(el.querySelectorAll('button, input, select')).filter(node => !node.closest('[hidden], [inert]'))
+    expect(visible.map(node => node.getAttribute('data-testid')).filter(id => id && order.includes(id))).toEqual(order)
+  })
+
+  it('shows two Chinese rows and keeps the primary controls outside all three panels', async () => {
+    viewport(390)
+    const items = ['检查设备', '领取物料'].map((title, i) =>
+      ({ id: String(i), title, status: 'open', completion_mode: 'any', created_by: 'u1', due_at: null }))
+    h_.tasksReply.mockImplementation(() => jsonResponse(200, { items, total: 2 }))
+    const el = await mountAt('/tasks')
+    expect(toggles.map(id => text(el, id))).toEqual(['我的清单', '筛选', '更多选项'])
+    for (const id of ['tasks-view-switch-assigned', 'tasks-status-switch-open', 'tasks-create-title', 'tasks-create-submit']) {
+      expect(must(el, id).closest('[hidden], [inert]')).toBeNull()
+    }
+    expect(shownAll(el, 'tasks-list-item-link').map(link => link.textContent)).toEqual(items.map(item => item.title))
+    const actions = shownAll(el, 'tasks-complete-button')
+    expect(actions).toHaveLength(2)
+    for (const button of actions) expect(button.closest('[hidden], [inert]')).toBeNull()
+    const panels = [
+      [fields[0], 'tasks-lists-archived-toggle', 'tasks-lists-items'],
+      [fields[1], 'tasks-sort', 'tasks-group-by', 'tasks-search-input'],
+      [fields[2], 'tasks-create-assign-self', 'tasks-create-pick-assignees', 'tasks-create-due-date', 'tasks-create-due-time'],
+    ]
+    for (const [index, id] of toggles.entries()) {
+      const button = must(el, id)
+      const panel = document.getElementById(button.getAttribute('aria-controls')!)!
+      expect(button.getAttribute('aria-expanded')).toBe('false')
+      expect(panel.hidden).toBe(true)
+      for (const field of panels[index]) expect(must(el, field).closest('[inert]')).toBe(panel)
+      await click(el, id)
+      expect(document.activeElement).toBe(button)
+      expect(button.getAttribute('aria-expanded')).toBe('true')
+      expect(panel.hidden || panel.hasAttribute('inert')).toBe(false)
+      if (index === 0) expect(sidebar(el).querySelector('h2')?.hidden).toBe(true)
+      await click(el, id)
+      expect(panel.hidden).toBe(true)
+    }
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { done: true }))
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: items.slice(1), total: 1 }))
+    await click(el, 'tasks-complete-button')
+    expect(h_.apiFetch).toHaveBeenCalledWith('/api/tasks/0/complete', { method: 'POST' })
+    expect(shownAll(el, 'tasks-list-item-link').map(link => link.textContent)).toEqual(['领取物料'])
+  })
+
+  it('keeps phone targets at least 32px high and allows compact rows to wrap', async () => {
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    const phone = source.split('@media (max-width: 640px)')[1]
+    expect(phone).toMatch(/:is\(button, select, input, a\)[^{]*\{[^}]*min-height: 32px;[^}]*max-width: 100%;/)
+    expect(phone).toMatch(/\.tasks-view__create-due[^{]*\{[^}]*flex-wrap: wrap;/)
+    expect(phone).toMatch(/\.tasks-view__create-title\s*\{[^}]*flex: 1 1 6rem;/)
+    expect(phone).toMatch(/\.tasks-view__item,[^{]*\.tasks-group-board__row[^}]*padding: 4px 0;/)
+    expect(source).toMatch(/\.tasks-view__panel:not\(\[hidden\]\)\s*\{\s*display: contents;/)
+  })
+
+  it('keeps the focused field, drafts and requests across 640px', async () => {
+    const resize = viewport(640)
+    const el = await mountAt('/tasks')
+    await click(el, toggles[0])
+    await typeName(el, '白班')
+    await toggleArchived(el)
+    await click(el, toggles[0])
+    const reads = fetchCalls().length
+    for (const [index, id] of toggles.entries()) {
+      const input = must(el, fields[index])
+      must(el, id).focus()
+      await resize(641)
+      expect(document.activeElement).toBe(input)
+      expect(shown(el, id)).toBeNull()
+      await resize(320)
+      expect(document.activeElement).toBe(input)
+      expect(must(el, id).getAttribute('aria-expanded')).toBe('true')
+      expect(input.closest('[hidden], [inert]')).toBeNull()
+    }
+    expect((must(el, fields[0]) as HTMLInputElement).value).toBe('白班')
+    expect((must(el, 'tasks-lists-archived-toggle') as HTMLInputElement).checked).toBe(true)
+    expect(fetchCalls()).toHaveLength(reads)
+  })
+
+  it('keeps the picker return target available when narrowing', async () => {
+    const resize = viewport(641)
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-create-pick-assignees')
+    await resize(390)
+    expect(document.activeElement).toBe(must(el, 'task-people-picker-search'))
+    expect(must(el, toggles[2]).getAttribute('aria-expanded')).toBe('true')
+    await click(el, 'task-people-picker-cancel')
+    expect(document.activeElement).toBe(must(el, 'tasks-create-pick-assignees'))
+  })
+
+  it('moves focus from submit to the invalid field when widening disables submit', async () => {
+    const resize = viewport(390)
+    const el = await mountAt('/tasks')
+    await click(el, toggles[2])
+    const date = must(el, 'tasks-create-due-date') as HTMLInputElement
+    const title = must(el, 'tasks-create-title') as HTMLInputElement
+    title.value = '检查设备'
+    title.dispatchEvent(new Event('input'))
+    date.value = '2031-02-30'
+    date.dispatchEvent(new Event('input'))
+    await click(el, toggles[2])
+    const submit = must(el, 'tasks-create-submit') as HTMLButtonElement
+    expect(submit.disabled).toBe(false)
+    submit.focus()
+    await resize(641)
+    expect(submit.disabled).toBe(true)
+    expect(document.activeElement).toBe(date)
+  })
+
+  it('reveals a list name rejected after folding', async () => {
+    viewport(390)
+    const pending = deferred<Response>()
+    h_.createReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks')
+    await click(el, toggles[0])
+    await typeName(el, '白班')
+    await submitCreate(el)
+    await click(el, toggles[0])
+    pending.resolve(jsonResponse(422, { error: { code: 'INVALID_NAME' } }))
+    await flush()
+    expect(must(el, toggles[0]).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(must(el, fields[0]))
+  })
+})
+
 describe('lists sidebar — placement on the /tasks list page', () => {
   it('renders beside the task list with its heading; the page heading is still the first h1', async () => {
     const el = await mountAt('/tasks')

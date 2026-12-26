@@ -791,7 +791,7 @@
       </template>
 
       <template v-else>
-        <header class="tasks-view__header">
+        <header class="tasks-view__header" :class="{ 'tasks-view__header--compact': narrow }">
           <h1 id="tasks-view-title">{{ t.listTitle }}</h1>
           <!-- M4 (design §2.2): the only entry to /tasks/settings. It renders in the ready list branch
                only, so it sits behind the same gate as the page it opens. -->
@@ -804,7 +804,15 @@
              branch, so it sits behind the same gate as the page; a lists read that reports no org
              switches this page to the guidance block above. -->
         <div class="tasks-view__columns">
-          <TaskListsSidebar class="tasks-view__sidebar" :capture-reader="captureListsReader" @org-missing="onListsOrgMissing" />
+          <button v-if="narrow" v-bind="listsPanel.button">{{ t.sidebarHeading }}</button>
+          <TaskListsSidebar
+            v-bind="listsPanel.panel"
+            class="tasks-view__sidebar"
+            :compact="narrow"
+            :capture-reader="captureListsReader"
+            @org-missing="onListsOrgMissing"
+            @create-error="listsPanel.reveal('tasks-lists-create-input')"
+          />
           <div ref="listMainRef" class="tasks-view__main">
             <nav class="tasks-view__switcher" :aria-label="t.viewSwitcherLabel">
               <button
@@ -834,58 +842,61 @@
                 @click="switchStatus(statusOption.value)"
               >{{ t[statusOption.labelKey] }}</button>
             </nav>
-            <div class="tasks-view__list-query">
-              <span class="tasks-view__list-choice">
-                <label for="tasks-due-filter">{{ dueAvailable('done_week') ? t.dueFilterLabelWithCompletion : t.dueFilterLabel }}</label>
-                <select
-                  id="tasks-due-filter"
-                  v-model="dueChoice"
-                  data-testid="tasks-due-filter"
-                  :aria-describedby="dueFilterNote ? 'tasks-due-filter-note' : undefined"
-                >
-                  <option v-for="option in dueOptions" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+            <button v-if="narrow" v-bind="filtersPanel.button">{{ filterCount ? `${t.filters} (${filterCount})` : t.filters }}</button>
+            <div v-bind="filtersPanel.panel" class="tasks-view__panel">
+              <div class="tasks-view__list-query">
+                <span class="tasks-view__list-choice">
+                  <label for="tasks-due-filter">{{ dueAvailable('done_week') ? t.dueFilterLabelWithCompletion : t.dueFilterLabel }}</label>
+                  <select
+                    id="tasks-due-filter"
+                    v-model="dueChoice"
+                    data-testid="tasks-due-filter"
+                    :aria-describedby="dueFilterNote ? 'tasks-due-filter-note' : undefined"
+                  >
+                    <option v-for="option in dueOptions" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+                  </select>
+                </span>
+                <span class="tasks-view__list-choice">
+                  <label for="tasks-sort">{{ t.sortLabel }}</label>
+                  <select id="tasks-sort" v-model="sortChoice" data-testid="tasks-sort">
+                    <option v-for="option in TASK_SORTS" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
+                  </select>
+                </span>
+                <button
+                  v-if="refreshOffered"
+                  ref="listRefreshRef"
+                  type="button"
+                  data-testid="tasks-list-refresh"
+                  :disabled="refreshingList || listResult.kind === 'loading'"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="reloadListQuietly()"
+                >{{ t.groupsRefresh }}</button>
+              </div>
+              <p v-if="dueFilterNote" id="tasks-due-filter-note" class="tasks-view__note" data-testid="tasks-due-filter-note">{{ dueFilterNote }}</p>
+              <p v-if="currentSort === 'due_asc'" class="tasks-view__note" data-testid="tasks-sort-note">{{ t.sortDueNote }}</p>
+              <div class="tasks-view__group-by">
+                <label for="tasks-group-by">{{ t.groupByLabel }}</label>
+                <select id="tasks-group-by" v-model="groupBy" data-testid="tasks-group-by">
+                  <option value="default">{{ t.groupByDefault }}</option>
+                  <option value="due">{{ t.groupByDue }}</option>
                 </select>
-              </span>
-              <span class="tasks-view__list-choice">
-                <label for="tasks-sort">{{ t.sortLabel }}</label>
-                <select id="tasks-sort" v-model="sortChoice" data-testid="tasks-sort">
-                  <option v-for="option in TASK_SORTS" :key="option.value" :value="option.value">{{ t[option.labelKey] }}</option>
-                </select>
-              </span>
-              <button
-                v-if="refreshOffered"
-                ref="listRefreshRef"
-                type="button"
-                data-testid="tasks-list-refresh"
-                :disabled="refreshingList || listResult.kind === 'loading'"
-                @keydown.enter="ignoreHeldKey"
-                @click="reloadListQuietly()"
-              >{{ t.groupsRefresh }}</button>
-            </div>
-            <p v-if="dueFilterNote" id="tasks-due-filter-note" class="tasks-view__note" data-testid="tasks-due-filter-note">{{ dueFilterNote }}</p>
-            <p v-if="currentSort === 'due_asc'" class="tasks-view__note" data-testid="tasks-sort-note">{{ t.sortDueNote }}</p>
-            <div class="tasks-view__group-by">
-              <label for="tasks-group-by">{{ t.groupByLabel }}</label>
-              <select id="tasks-group-by" v-model="groupBy" data-testid="tasks-group-by">
-                <option value="default">{{ t.groupByDefault }}</option>
-                <option value="due">{{ t.groupByDue }}</option>
-              </select>
-            </div>
-            <!-- Title search, on top of the view and the status above. The box stays on the page while
-                 the rows below reload, so typing keeps its focus. -->
-            <div class="tasks-view__search">
-              <input
-                v-model="searchInput"
-                type="search"
-                class="tasks-view__search-input"
-                data-testid="tasks-search-input"
-                :maxlength="TASK_SEARCH_MAX_LENGTH"
-                :placeholder="t.searchPlaceholder"
-                :aria-label="t.searchLabel"
-              />
+              </div>
+              <!-- Title search, on top of the view and the status above. The box stays on the page while
+                   the rows below reload, so typing keeps its focus. -->
+              <div class="tasks-view__search">
+                <input
+                  v-model="searchInput"
+                  type="search"
+                  class="tasks-view__search-input"
+                  data-testid="tasks-search-input"
+                  :maxlength="TASK_SEARCH_MAX_LENGTH"
+                  :placeholder="t.searchPlaceholder"
+                  :aria-label="t.searchLabel"
+                />
+              </div>
             </div>
 
-            <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
+            <form class="tasks-view__create" data-testid="tasks-create-form" :novalidate="optionsPanel.collapsed && createDueInvalid" @submit.prevent="onCreate">
               <div v-if="pendingPrefill" class="tasks-view__prefill" @keydown.enter="ignoreHeldKey">
                 <button type="button" data-testid="tasks-create-replace" @click="$event.detail < 2 && resolvePrefill(true)">
                   {{ fmt.replaceCreateDraft(pendingPrefill.title) }}
@@ -907,72 +918,75 @@
                 data-testid="tasks-create-title"
                 :placeholder="t.createTitlePlaceholder"
               />
-              <span class="tasks-view__list-choice">
-                <label for="tasks-create-completion-mode">{{ t.createModeLabel }}</label>
-                <select id="tasks-create-completion-mode" v-model="newCompletionMode" data-testid="tasks-create-completion-mode">
-                  <option value="all">{{ t.modeAll }}</option>
-                  <option value="any">{{ t.modeAny }}</option>
-                </select>
-              </span>
-              <fieldset class="tasks-view__create-assignees" :disabled="creating">
-                <legend>{{ t.createAssigneesLabel }}</legend>
-                <label>
-                  <input v-model="newCreatorAssigned" type="checkbox" data-testid="tasks-create-assign-self" />
-                  {{ t.createAssignSelf }}
-                </label>
-                <ul v-if="newAssignees.size" class="tasks-view__create-people">
-                  <li v-for="[id, name] in newAssignees" :key="id" data-testid="tasks-create-assignee" :data-person-id="id">
-                    <span>{{ createAssigneeLabel(id, name) }}</span>
-                    <button type="button" data-testid="tasks-create-assignee-remove" :aria-label="`${t.remove} ${createAssigneeLabel(id, name)}`" @click="newAssignees.delete(id)">{{ t.remove }}</button>
-                  </li>
-                </ul>
-                <button
-                  type="button"
-                  data-testid="tasks-create-pick-assignees"
-                  :disabled="currentUserStatus !== 'known'"
-                  @click="openCreatePeoplePicker"
-                >{{ t.pickAssignee }}</button>
-                <p v-if="currentUserStatus === 'pending'" role="status">{{ t.loading }}</p>
-                <p v-else-if="currentUserStatus === 'unavailable'" role="status">{{ t.createPeopleUnavailable }}</p>
-              </fieldset>
-              <!-- The optional due date: with one, the create request carries the date (and the time
-                   when set) with the browser's zone, the same zone the detail editor fills in, and
-                   no reminder key, so the server sets the default reminder on create. -->
-              <div class="tasks-view__create-due">
-                <label for="tasks-create-due-date">{{ t.createDueDateLabel }}</label>
-                <MsDatePicker
-                  :key="`date-${createDueControlVersion}`"
-                  id="tasks-create-due-date"
-                  v-model="newDueDate"
-                  quick
-                  data-testid="tasks-create-due-date"
-                  :aria-label="t.createDueDateLabel"
-                  :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"
-                  @input.stop
-                  @change.stop
-                  @invalid="onCreateDueDateInvalid"
-                />
-              </div>
-              <div class="tasks-view__create-due">
-                <label for="tasks-create-due-time">{{ t.createDueTimeLabel }}</label>
-                <MsTimePicker
-                  :key="`time-${createDueControlVersion}`"
-                  id="tasks-create-due-time"
-                  ref="createDueTimePicker"
-                  v-model="newDueTime"
-                  data-testid="tasks-create-due-time"
-                  :aria-label="t.createDueTimeLabel"
-                  :disabled="newDueDate === ''"
-                  @input.stop
-                  @change.stop
-                  @invalid="onCreateDueTimeInvalid"
-                />
+              <button v-if="narrow" v-bind="optionsPanel.button">{{ optionsPanel.collapsed && optionsSet ? t.createOptionsSet : t.createOptions }}</button>
+              <div v-bind="optionsPanel.panel" class="tasks-view__panel">
+                <span class="tasks-view__list-choice">
+                  <label for="tasks-create-completion-mode">{{ t.createModeLabel }}</label>
+                  <select id="tasks-create-completion-mode" v-model="newCompletionMode" data-testid="tasks-create-completion-mode">
+                    <option value="all">{{ t.modeAll }}</option>
+                    <option value="any">{{ t.modeAny }}</option>
+                  </select>
+                </span>
+                <fieldset class="tasks-view__create-assignees" :disabled="creating">
+                  <legend>{{ t.createAssigneesLabel }}</legend>
+                  <label>
+                    <input v-model="newCreatorAssigned" type="checkbox" data-testid="tasks-create-assign-self" />
+                    {{ t.createAssignSelf }}
+                  </label>
+                  <ul v-if="newAssignees.size" class="tasks-view__create-people">
+                    <li v-for="[id, name] in newAssignees" :key="id" data-testid="tasks-create-assignee" :data-person-id="id">
+                      <span>{{ createAssigneeLabel(id, name) }}</span>
+                      <button type="button" data-testid="tasks-create-assignee-remove" :aria-label="`${t.remove} ${createAssigneeLabel(id, name)}`" @click="newAssignees.delete(id)">{{ t.remove }}</button>
+                    </li>
+                  </ul>
+                  <button
+                    type="button"
+                    data-testid="tasks-create-pick-assignees"
+                    :disabled="currentUserStatus !== 'known'"
+                    @click="openCreatePeoplePicker"
+                  >{{ t.pickAssignee }}</button>
+                  <p v-if="currentUserStatus === 'pending'" role="status">{{ t.loading }}</p>
+                  <p v-else-if="currentUserStatus === 'unavailable'" role="status">{{ t.createPeopleUnavailable }}</p>
+                </fieldset>
+                <!-- The optional due date: with one, the create request carries the date (and the time
+                     when set) with the browser's zone, the same zone the detail editor fills in, and
+                     no reminder key, so the server sets the default reminder on create. -->
+                <div class="tasks-view__create-due">
+                  <label for="tasks-create-due-date">{{ t.createDueDateLabel }}</label>
+                  <MsDatePicker
+                    :key="`date-${createDueControlVersion}`"
+                    id="tasks-create-due-date"
+                    v-model="newDueDate"
+                    quick
+                    data-testid="tasks-create-due-date"
+                    :aria-label="t.createDueDateLabel"
+                    :aria-describedby="newDueDate !== '' ? 'tasks-create-due-note' : undefined"
+                    @input.stop
+                    @change.stop
+                    @invalid="onCreateDueDateInvalid"
+                  />
+                </div>
+                <div class="tasks-view__create-due">
+                  <label for="tasks-create-due-time">{{ t.createDueTimeLabel }}</label>
+                  <MsTimePicker
+                    :key="`time-${createDueControlVersion}`"
+                    id="tasks-create-due-time"
+                    ref="createDueTimePicker"
+                    v-model="newDueTime"
+                    data-testid="tasks-create-due-time"
+                    :aria-label="t.createDueTimeLabel"
+                    :disabled="newDueDate === ''"
+                    @input.stop
+                    @change.stop
+                    @invalid="onCreateDueTimeInvalid"
+                  />
+                </div>
               </div>
               <button
                 type="submit"
                 data-testid="tasks-create-submit"
                 @click="$event.detail > 1 && $event.preventDefault()"
-                :disabled="creating || newTitle.trim().length === 0 || createDueInvalid"
+                :disabled="creating || newTitle.trim().length === 0 || (createDueInvalid && !optionsPanel.collapsed)"
               >{{ t.create }}</button>
             </form>
             <TaskPeoplePicker
@@ -983,7 +997,7 @@
               @confirm="onCreatePeoplePicked"
               @close="createPeoplePickerOpen = false"
             />
-            <p v-if="newDueDate !== ''" id="tasks-create-due-note" class="tasks-view__note" data-testid="tasks-create-due-note">
+            <p v-if="newDueDate !== ''" :hidden="optionsPanel.collapsed" id="tasks-create-due-note" class="tasks-view__note" data-testid="tasks-create-due-note">
               {{ t.createDueRemindNote }}
             </p>
             <p v-if="createDueError" class="tasks-view__message" data-testid="tasks-create-due-error" role="alert">
@@ -1212,7 +1226,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -1420,6 +1434,9 @@ type ListRenderState =
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
 const groupBy = ref<'default' | 'due'>('default')
+const filterCount = computed(() => [
+  currentDue.value !== 'any', currentSort.value !== 'default', groupBy.value !== 'default', activeSearch.value !== '',
+].filter(Boolean).length)
 // An order chosen by the viewer runs through the whole list, so the personal groups make way for it.
 const groupsPersonally = computed(() =>
   currentView.value === 'assigned' && groupBy.value === 'default' && currentSort.value === 'default')
@@ -1545,6 +1562,8 @@ const newDueTime = ref('')
 const createDueDateInvalid = ref(false)
 const createDueTimeInvalid = ref(false)
 const createDueInvalid = computed(() => createDueDateInvalid.value || createDueTimeInvalid.value)
+const optionsSet = computed(() => newCompletionMode.value !== 'all' || !newCreatorAssigned.value
+  || newAssignees.value.size > 0 || newDueDate.value !== '' || newDueTime.value !== '' || createDueInvalid.value)
 const createDueControlVersion = ref(0)
 const createDueTimePicker = ref<InstanceType<typeof MsTimePicker> | null>(null)
 watch(newDueDate, (date) => {
@@ -1618,6 +1637,62 @@ const createdNoticeRef = ref<HTMLElement | null>(null)
 const statusSwitcherRef = ref<HTMLElement | null>(null)
 let noticeFocus: { id: string; page: number; showOpen: boolean } | undefined
 
+const phoneMedia = typeof window === 'undefined' ? undefined : window.matchMedia?.('(max-width: 640px)')
+const narrow = ref(phoneMedia?.matches ?? false)
+function onWidthChange(event: MediaQueryListEvent): void {
+  // Widening disables submit again if a folded date or time is invalid.
+  if (!event.matches && createDueInvalid.value && document.activeElement?.getAttribute('data-testid') === 'tasks-create-submit') {
+    revealInvalidDue()
+  }
+  narrow.value = event.matches
+}
+phoneMedia?.addEventListener?.('change', onWidthChange)
+onBeforeUnmount(() => phoneMedia?.removeEventListener?.('change', onWidthChange))
+
+function useDisclosure(id: string, keepOpen?: () => boolean) {
+  const expanded = ref(false)
+  const collapsed = computed(() => narrow.value && !expanded.value)
+  const panel = computed(() => ({ id, hidden: collapsed.value, inert: collapsed.value || undefined }))
+  const button = computed(() => ({
+    type: 'button' as const,
+    class: 'tasks-view__toggle',
+    'data-testid': `${id}-toggle`,
+    'aria-controls': id,
+    'aria-expanded': expanded.value,
+    onClick(event: MouseEvent) {
+      if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+      expanded.value = !expanded.value
+    },
+  }))
+
+  watch(narrow, async (small) => {
+    const content = viewRef.value?.querySelector<HTMLElement>(`#${id}`)
+    const focused = document.activeElement
+    if (small) {
+      expanded.value = Boolean(content?.contains(focused) || keepOpen?.())
+    } else if (focused?.getAttribute('aria-controls') === id) {
+      // The toggle disappears on wide screens. Continue at its first available control.
+      await nextTick()
+      content?.querySelector<HTMLElement>('input:enabled, select:enabled, button:enabled, a[href]')?.focus()
+    }
+  })
+
+  function reveal(field: string): void {
+    if (!collapsed.value) return
+    expanded.value = true
+    void focusAfterSwap(() => viewRef.value, field)
+  }
+  return reactive({ expanded, collapsed, panel, button, reveal })
+}
+
+const listsPanel = useDisclosure('tasks-lists')
+const filtersPanel = useDisclosure('tasks-filters')
+const optionsPanel = useDisclosure('tasks-create-options', () => createPeoplePickerOpen.value)
+
+function revealInvalidDue(): void {
+  optionsPanel.reveal(createDueDateInvalid.value ? 'tasks-create-due-date' : 'tasks-create-due-time')
+}
+
 function focusCurrentStatus(): void {
   statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
 }
@@ -1625,7 +1700,7 @@ function focusCurrentStatus(): void {
 function focusAfterListRetry(refresh: HTMLButtonElement | null): void {
   if (boardRefreshFocus !== listGeneration || document.activeElement !== document.body) return
   boardRefreshFocus = undefined
-  if (refresh) refresh.focus()
+  if (refresh && !refresh.closest('[hidden]')) refresh.focus()
   else focusCurrentStatus()
 }
 
@@ -2464,7 +2539,12 @@ function clearCreateForm(): void {
 
 async function onCreate(): Promise<void> {
   const title = newTitle.value.trim()
-  if (!title || creating.value || createDueInvalid.value) return
+  if (!title || creating.value) return
+  // Hidden invalid inputs cannot receive native form validation focus.
+  if (createDueInvalid.value) {
+    revealInvalidDue()
+    return
+  }
   untouchedPrefill = false
   pendingPrefill.value = null
   createdHidden.value = null
@@ -2486,6 +2566,7 @@ async function onCreate(): Promise<void> {
   const due = buildCreateDue(dueDate, dueTime, dueDate === '' ? '' : usableViewerTimeZone())
   if (!due.ok) {
     createDueError.value = due.code
+    optionsPanel.reveal('tasks-create-due-date')
     return
   }
   creating.value = true
@@ -2552,7 +2633,16 @@ async function onCreate(): Promise<void> {
       orgMissingFromAction.value = true
     } else {
       createErrorInvalidTitle.value = result.kind === 'invalid_title'
-      if (result.kind === 'validation') createErrorCode.value = result.code
+      if (result.kind === 'validation') {
+        createErrorCode.value = result.code
+        if (['INVALID_DATE', 'INVALID_TIME_ZONE', 'TIME_ZONE_REQUIRED', 'INVALID_REMIND_AT'].includes(result.code)) {
+          optionsPanel.reveal('tasks-create-due-date')
+        } else if (['INVALID_ASSIGNEES', 'INACTIVE_ORG_MEMBER', 'ASSIGNEE_TASK_ACCESS_REQUIRED', 'LIMIT'].includes(result.code)) {
+          optionsPanel.reveal(currentUserStatus.value === 'known' ? 'tasks-create-pick-assignees' : 'tasks-create-assign-self')
+        } else if (result.code === 'INVALID_MODE') {
+          optionsPanel.reveal('tasks-create-completion-mode')
+        }
+      }
       if (result.kind === 'error') createErrorStatus.value = result.status ?? 0
       createErrorVisible.value = true
       // Only a visible warning tells the user that the next submit creates a new task.
@@ -4516,6 +4606,9 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  listsPanel.expanded = false
+  filtersPanel.expanded = false
+  optionsPanel.expanded = false
   completeConfirm.value = null
   settleDescriptionLeave(false)
   pendingPrefill.value = null
@@ -4778,6 +4871,10 @@ onMounted(loadPageForReader)
   align-items: start;
 }
 
+.tasks-view__panel:not([hidden]) {
+  display: contents;
+}
+
 @media (max-width: 720px) {
   .tasks-view__columns {
     grid-template-columns: minmax(0, 1fr);
@@ -4964,6 +5061,83 @@ onMounted(loadPageForReader)
   .tasks-view__create-title {
     flex: 1 1 100%;
     min-width: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .tasks-view__header--compact {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+
+  .tasks-view__header--compact h1 {
+    margin: 0;
+    font-size: 1.4rem;
+  }
+
+  .tasks-view__columns,
+  .tasks-view__switcher {
+    gap: 4px;
+  }
+
+  .tasks-view__columns :deep(:is(button, select, input, a)),
+  .tasks-view__settings-link {
+    min-height: 32px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tasks-view__columns :deep(a),
+  .tasks-view__settings-link,
+  .tasks-view__create-assignees label {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tasks-view__toggle {
+    justify-self: start;
+    padding: 0 8px;
+  }
+
+  .tasks-view__toggle::after {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin: 0 2px 3px 8px;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+  }
+
+  .tasks-view__toggle[aria-expanded='true']::after {
+    transform: rotate(225deg) translate(-2px, -2px);
+  }
+
+  .tasks-view__switcher {
+    margin: 4px 0;
+  }
+
+  .tasks-view__create {
+    margin: 6px 0;
+    gap: 6px;
+  }
+
+  .tasks-view__create-title {
+    flex: 1 1 6rem;
+  }
+
+  .tasks-view__create-due,
+  .tasks-view__group-by {
+    flex-wrap: wrap;
+  }
+
+  .tasks-view__item,
+  .tasks-view__main :deep(.tasks-group-board__row) {
+    gap: 4px 8px;
+    padding: 4px 0;
   }
 }
 </style>
