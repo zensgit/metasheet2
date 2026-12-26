@@ -182,6 +182,16 @@ describe('App guest bootstrap', () => {
     expect(container.querySelector('main input')).toBe(input)
     expect(input.value).toBe('2026-12-25')
 
+    // The same person signs in again in another tab, then here.
+    const again = fakeJwt({ sub: 'user-a', tenantId: 'org-a', iat: 2 })
+    window.localStorage.setItem('auth_token', again)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: again }))
+    await flushUi()
+    auth.setToken(fakeJwt({ sub: 'user-a', tenantId: 'org-a', iat: 3 }))
+    await flushUi()
+    expect(container.querySelector('main input')).toBe(input)
+    expect(input.value).toBe('2026-12-25')
+
     auth.setToken(fakeJwt({ sub: 'user-b', tenantId: 'org-a' }))
     await flushUi()
     const afterAccount = container.querySelector<HTMLInputElement>('main input')

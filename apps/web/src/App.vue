@@ -313,7 +313,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { readAuthSessionSignature } from './composables/authPrincipal'
+import { readFormOwnerKey } from './composables/authPrincipal'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { useAuth } from './composables/useAuth'
 import { useLocale } from './composables/useLocale'
@@ -424,14 +424,14 @@ const canUseStockPreparation = computed(() => {
 // A different account needs fresh per-user sockets even on the same route.
 const workSession = ref(0)
 const approvalCreateIdentityEpoch = ref(0)
-let approvalSession = readAuthSessionSignature()
+let approvalOwner = readFormOwnerKey()
 onScopeDispose(onTodoSessionChange(() => {
   workSession.value++
-  // setToken notifies before writing. Keep drafts on permission-only refreshes.
+  // setToken notifies before writing. Keep the form on a permission refresh or a new token for the same person.
   queueMicrotask(() => {
-    const next = readAuthSessionSignature()
-    if (next === approvalSession) return
-    approvalSession = next
+    const next = readFormOwnerKey()
+    if (next === approvalOwner) return
+    approvalOwner = next
     approvalCreateIdentityEpoch.value++
   })
 }))
