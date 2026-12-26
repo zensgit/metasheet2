@@ -18,6 +18,14 @@
           <p class="tasks-view__message" data-testid="tasks-view-org-missing" role="status">
             {{ t.orgMissing }}
           </p>
+          <label v-if="newCommentBody">
+            {{ t.commentNewLabel }}
+            <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
+          </label>
+          <label v-for="original in failedCommentBodies" :key="original">
+            {{ t.commentOriginal }}
+            <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
+          </label>
         </template>
         <template v-else>
           <p v-if="actionErrorMessage" class="tasks-view__message" data-testid="tasks-action-error" role="alert">
@@ -118,6 +126,7 @@
                 type="text"
                 data-testid="tasks-detail-add-assignee-input"
                 :placeholder="t.addAssigneePlaceholder"
+                :aria-label="t.addAssigneePlaceholder"
               />
               <button
                 type="submit"
@@ -329,6 +338,7 @@
                   type="text"
                   data-testid="tasks-detail-set-parent-input"
                   :placeholder="t.setParentPlaceholder"
+                  :aria-label="t.setParentPlaceholder"
                 />
                 <button
                   type="submit"
@@ -409,6 +419,7 @@
                   type="text"
                   data-testid="tasks-detail-add-follower-input"
                   :placeholder="t.addFollowerPlaceholder"
+                  :aria-label="t.addFollowerPlaceholder"
                 />
                 <button
                   type="submit"
@@ -455,10 +466,18 @@
                 class="tasks-view__message"
                 data-testid="tasks-detail-comments-truncated"
               >{{ t.commentsTruncated }}</p>
-              <ul v-if="commentsResult.kind === 'ok'" data-testid="tasks-detail-comments-list">
-                <li v-for="comment in commentsResult.items" :key="comment.id" data-testid="tasks-detail-comment">
+              <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
+                <li v-for="comment in commentsResult.items" :key="comment.id" class="tasks-view__comment" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
-                    <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input"></textarea>
+                    <textarea
+                      v-model="editingCommentBody"
+                      @compositionstart="editCommentComposing = true"
+                      @compositionend="editCommentComposing = false"
+                      @change="editCommentComposing = false"
+                      @vue:before-unmount="editCommentComposing = false"
+                      data-testid="tasks-detail-comment-edit-input"
+                      :aria-label="t.commentEditLabel"
+                    ></textarea>
                     <button
                       type="button"
                       data-testid="tasks-detail-comment-edit-save"
@@ -474,7 +493,7 @@
                     <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ codeMessage(editCommentError, t) }}</p>
                   </template>
                   <template v-else>
-                    <span data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
+                    <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
                     <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
                     <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
                     <span
@@ -482,32 +501,64 @@
                       class="tasks-view__person-inactive"
                       data-testid="tasks-detail-comment-author-inactive"
                     >{{ t.memberInactiveMark }}</span>
+                    <time data-testid="tasks-detail-comment-time" :datetime="comment.createdAt">{{ formatViewerInstant(comment.createdAt, undefined, viewerLocale) }}</time>
                     <template v-if="canEditOwnComment(comment)">
-                      <button
-                        type="button"
-                        data-testid="tasks-detail-comment-edit"
-                        :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
-                        :disabled="detailActionPending"
-                        @click="onStartEditComment(comment)"
-                      >{{ t.edit }}</button>
-                      <button
-                        type="button"
-                        data-testid="tasks-detail-comment-delete"
-                        :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
-                        :disabled="detailActionPending"
-                        @click="onDeleteComment(comment.id)"
-                      >{{ t.delete }}</button>
+                      <template v-if="confirmingCommentDeleteId === comment.id">
+                        <span id="tasks-detail-comment-delete-prompt" data-testid="tasks-detail-comment-delete-prompt">{{ t.commentDeleteConfirmPrompt }}</span>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete-confirm-yes"
+                          aria-describedby="tasks-detail-comment-delete-prompt"
+                          :disabled="detailActionPending"
+                          @keydown.enter="ignoreHeldKey"
+                          @click="onDeleteComment(comment.id)"
+                        >{{ t.deleteConfirm }}</button>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete-confirm-cancel"
+                          :disabled="detailActionPending"
+                          @click="cancelCommentDeleteConfirm(comment.id)"
+                        >{{ t.cancel }}</button>
+                      </template>
+                      <template v-else>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-edit"
+                          :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
+                          :disabled="detailActionPending"
+                          @click="onStartEditComment(comment)"
+                        >{{ t.edit }}</button>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete"
+                          :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
+                          :disabled="detailActionPending"
+                          @click="openCommentDeleteConfirm(comment.id)"
+                        >{{ t.delete }}</button>
+                      </template>
                     </template>
                   </template>
                 </li>
               </ul>
               <form v-if="canCommentTask" class="tasks-view__create-comment" data-testid="tasks-detail-comment-form" @submit.prevent="onCreateComment">
-                <textarea v-model="newCommentBody" data-testid="tasks-detail-comment-input"></textarea>
+                <textarea
+                  v-model="newCommentBody"
+                  @compositionstart="newCommentComposing = true"
+                  @compositionend="newCommentComposing = false"
+                  @change="newCommentComposing = false"
+                  @vue:before-unmount="newCommentComposing = false"
+                  data-testid="tasks-detail-comment-input"
+                  :aria-label="t.commentNewLabel"
+                ></textarea>
                 <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
               </form>
               <p v-if="commentError" class="tasks-view__message" data-testid="tasks-detail-comment-error" role="alert">
                 {{ codeMessage(commentError, t) }}
               </p>
+              <label v-for="original in failedCommentBodies" :key="original">
+                {{ t.commentOriginal }}
+                <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
+              </label>
             </section>
 
             <TaskActivity :task-id="detailResult.task.id" />
@@ -1040,6 +1091,7 @@ import {
   checkTaskTitle,
   createEditorState,
   initDraft,
+  normalizeUserText,
   rebaseDraftWithReminderStatus,
   usableViewerTimeZone,
   type CreateDueCode,
@@ -1459,14 +1511,19 @@ type CommentsRenderState =
   | { kind: 'ok'; items: Comment[] }
   | { kind: 'error' }
 const commentsResult = ref<CommentsRenderState>({ kind: 'loading' })
+const commentsListRef = ref<HTMLElement | null>(null)
 // `true` when the last load stopped at the client's page bound with more comments on the server —
 // the list is then the OLDEST part of the thread and the template says so.
 const commentsTruncated = ref(false)
 let commentsGeneration = 0
 const newCommentBody = ref('')
+const newCommentComposing = ref(false)
+const failedCommentBodies = ref(new Set<string>())
 const commentError = ref<string | null>(null)
 const editingCommentId = ref<string | null>(null)
+const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
+const editCommentComposing = ref(false)
 const editCommentError = ref<string | null>(null)
 
 // Read the viewer from the app session once per identity for the creator checkbox, comment controls and Leave.
@@ -1837,18 +1894,24 @@ function isDeactivatedPerson(userId: string): boolean {
  *  `detailGeneration`/`listGeneration`: every call bumps it itself (no separate bump needed
  *  anywhere else), so a fresh call — whether from a real navigation or a fast re-entry to the
  *  SAME id — always wins over anything still in flight from before it. */
-async function loadComments(id: string): Promise<void> {
+async function loadComments(id: string): Promise<Comment[] | undefined> {
   if (!peopleIdentityHolds()) return
   const mine = ++commentsGeneration
   const switches = peopleIdentitySwitches
-  commentsResult.value = { kind: 'loading' }
-  commentsTruncated.value = false
-  authorScope = undefined
+  // Checking a post must keep any open comment editor mounted.
+  if (commentsResult.value.kind !== 'ok') {
+    commentsResult.value = { kind: 'loading' }
+    commentsTruncated.value = false
+    authorScope = undefined
+  }
   const result = await listComments(id, { isSuperseded: () => mine !== commentsGeneration || !peopleIdentityHolds() })
+    .catch(() => ({ kind: 'error' as const }))
   if (mine !== commentsGeneration || !peopleIdentityHolds()) return
+  if (result.kind === 'error' && commentsResult.value.kind === 'ok') return
   commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
-  commentsTruncated.value = result.kind === 'ok' && result.items.length < result.total
+  commentsTruncated.value = result.kind === 'ok' && result.items.length !== result.total
   authorScope = { taskId: id, switches }
+  if (result.kind === 'ok' && !commentsTruncated.value) return result.items
 }
 
 watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, people, ready]) => {
@@ -2819,6 +2882,7 @@ async function onLeave(): Promise<void> {
 async function onCreateComment(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  clearCommentDeleteFailure()
   const body = newCommentBody.value
   const check = checkCommentBody(body)
   if (check !== 'ok') {
@@ -2827,34 +2891,63 @@ async function onCreateComment(): Promise<void> {
   }
   commentError.value = null
   actionErrorKind.value = null
+  // Pages run oldest first. A partial thread cannot tell us which ids are new.
+  const before = commentsResult.value.kind === 'ok' && !commentsTruncated.value
+    ? new Set(commentsResult.value.items.map((comment) => comment.id))
+    : null
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    const result = await createComment(id, body)
+    const result = await createComment(id, body).catch(() => ({ kind: 'error' as const, status: 0 }))
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
     if (result.kind === 'ok') {
-      orgMissingFromAction.value = false
-      newCommentBody.value = ''
       if (commentsResult.value.kind === 'ok') {
-        commentsResult.value = { kind: 'ok', items: [...commentsResult.value.items, result.comment] }
+        // A list read that was still out can already hold it.
+        const others = commentsResult.value.items.filter((comment) => comment.id !== result.comment.id)
+        commentsResult.value = { kind: 'ok', items: [...others, result.comment] }
       } else {
         // The list is still loading or failed to load, so there is nothing to append to: re-read
         // it (bumping the generation also discards a stale in-flight read that predates this post).
         void loadComments(id)
       }
-      notifyTasksChanged()
-      return
+    } else {
+      // A malformed success response is reported as an error with a 2xx status.
+      const uncertain = result.kind === 'error' && (
+        !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
+      )
+      let confirmed = false
+      if (uncertain) {
+        const items = await loadComments(id)
+        if (!detailActionHolds(token)) return
+        const authorId = currentUserId.value
+        const savedBody = normalizeUserText(body)
+        if (items && before && authorId) {
+          confirmed = items.some((item) => !before.has(item.id) && item.taskId === id
+            && !item.deleted && item.authorId === authorId && item.body === savedBody)
+        }
+      }
+      if (!confirmed) {
+        if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+        if (uncertain) commentError.value = 'COMMENT_UNCONFIRMED'
+        else applyDetailFailure(result, (code) => { commentError.value = code })
+        return
+      }
     }
-    applyDetailFailure(result, (code) => { commentError.value = code })
+    orgMissingFromAction.value = false
+    failedCommentBodies.value.delete(body)
+    if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
+    notifyTasksChanged()
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
 }
 
 function onStartEditComment(comment: Comment): void {
+  clearCommentDeleteFailure()
+  confirmingCommentDeleteId.value = null
   editingCommentId.value = comment.id
   editingCommentBody.value = comment.body ?? ''
   editCommentError.value = null
@@ -2887,8 +2980,11 @@ async function onSaveEditComment(commentId: string): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
-      editingCommentId.value = null
-      editingCommentBody.value = ''
+      // Text changed while the request was out stays open for another save.
+      if (!editCommentComposing.value && editingCommentId.value === commentId && editingCommentBody.value === body) {
+        editingCommentId.value = null
+        editingCommentBody.value = ''
+      }
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
           kind: 'ok',
@@ -2911,6 +3007,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
+  let settled = false
   try {
     const result = await deleteComment(id, commentId)
     if (!detailActionHolds(token)) {
@@ -2919,6 +3016,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
+      confirmingCommentDeleteId.value = null
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
           kind: 'ok',
@@ -2926,12 +3024,61 @@ async function onDeleteComment(commentId: string): Promise<void> {
         }
       }
       notifyTasksChanged()
+      settled = true
       return
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
+    failedCommentDelete = token
+    settled = true
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    if (settled) void restoreCommentDeleteFocus(commentId)
   }
+}
+
+/** A disabled or removed button drops focus to the page body. Put it back on Confirm after a
+ *  refusal, or on the row that now says the comment is deleted, unless the viewer moved it. */
+async function restoreCommentDeleteFocus(commentId: string): Promise<void> {
+  await nextTick()
+  if (document.activeElement !== null && document.activeElement !== document.body) return
+  const rows = commentsListRef.value?.querySelectorAll<HTMLElement>('[data-comment-id]') ?? []
+  const row = Array.from(rows).find((element) => element.dataset.commentId === commentId)
+  const confirm = row?.querySelector<HTMLElement>('[data-testid="tasks-detail-comment-delete-confirm-yes"]')
+  ;(confirm ?? row)?.focus()
+}
+
+/** Opening the confirmation moves focus to Confirm, so a held Enter would go on to press it. */
+function ignoreHeldKey(event: KeyboardEvent): void {
+  if (event.repeat) event.preventDefault()
+}
+
+// A confirmation must not come back by itself when a lost permission returns. Only an answer that
+// says so counts: while the task is read again its permissions are unknown, not lost.
+watch(detailResult, (state) => {
+  if (state.kind === 'ok' && state.task.canComment === false) confirmingCommentDeleteId.value = null
+})
+
+/** The action whose answer refused a comment delete. The message it left is cleared only while no
+ *  later action, and no refused post, has replaced it. */
+let failedCommentDelete = -1
+
+function clearCommentDeleteFailure(): void {
+  if (failedCommentDelete !== detailActionToken) return
+  failedCommentDelete = -1
+  commentError.value = null
+  actionErrorKind.value = null
+}
+
+function openCommentDeleteConfirm(commentId: string): void {
+  clearCommentDeleteFailure()
+  confirmingCommentDeleteId.value = commentId
+  void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete-confirm-yes', { attr: 'data-comment-id', value: commentId })
+}
+
+function cancelCommentDeleteConfirm(commentId: string): void {
+  clearCommentDeleteFailure()
+  confirmingCommentDeleteId.value = null
+  void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete', { attr: 'data-comment-id', value: commentId })
 }
 
 function onDeleteClick(): void {
@@ -3368,10 +3515,12 @@ function resetPageState(): void {
   taskPeopleReady.value = false
   authorScope = undefined
   newCommentBody.value = ''
+  failedCommentBodies.value.clear()
   commentError.value = null
   editingCommentId.value = null
   editingCommentBody.value = ''
   editCommentError.value = null
+  confirmingCommentDeleteId.value = null
   commentsResult.value = { kind: 'loading' }
   commentsTruncated.value = false
   deleteConfirmVisible.value = false
@@ -3517,6 +3666,21 @@ onMounted(loadPageForReader)
 
 .tasks-view__detail-description {
   white-space: pre-wrap;
+}
+
+.tasks-view__comment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 0;
+}
+
+.tasks-view__comment-body {
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__columns {

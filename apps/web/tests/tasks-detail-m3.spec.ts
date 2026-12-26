@@ -146,6 +146,7 @@ interface TaskDetailFixture {
   assignees: { userId: string; completedAt: string | null }[]
   canComplete: boolean
   canReopen: boolean
+  canComment?: boolean
   parentId: string | null
   depth: number
   children: TaskChildFixture[]
@@ -1461,6 +1462,333 @@ describe('TasksView detail — followers and leave', () => {
 // Comments (§3.6)
 // ---------------------------------------------------------------------------------------------
 
+describe('TasksView detail — comment delivery', () => {
+  const inputId = 'tasks-detail-comment-input'
+  const formId = 'tasks-detail-comment-form'
+  const originalId = 'tasks-detail-comment-original'
+  const warning = '无法确认发布结果，评论可能已经发出。重发前请先查看评论列表。'
+  const thread = (...items: ReturnType<typeof comment>[]) => ({ kind: 'ok', items, total: items.length })
+  const old = comment({ id: 'old' })
+  const posted = comment({ id: 'posted' })
+
+  beforeEach(() => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+  })
+
+  async function post(el: HTMLElement, body = 'hello'): Promise<void> {
+    typeInto(el, inputId, body)
+    submitForm(el, formId)
+    await flush()
+  }
+
+  function recoveryField(el: HTMLElement, id = originalId): HTMLTextAreaElement {
+    const field = shown(el, id)
+    expect(field).toBeInstanceOf(HTMLTextAreaElement)
+    return field as HTMLTextAreaElement
+  }
+
+  it.each([0, 503, 200, undefined])('confirms a new own comment after status %s without reposting', async (status) => {
+    const sent = ' \u200bcafe\u0301\n'
+    const saved = comment({ id: 'new', body: 'café' })
+    h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce(thread(old, saved, posted))
+    h_.createComment.mockResolvedValue({ kind: 'error', status })
+    const el = await mountAt('/tasks/t1')
+    await post(el, sent)
+
+    expect(h_.createComment.mock.calls).toEqual([['t1', sent]])
+    expect(h_.listComments.mock.calls.map(([id]) => id)).toEqual(['t1', 't1'])
+    expect(shownAll(el, 'tasks-detail-comment').map((row) => row.dataset.commentId)).toEqual(['old', 'new', 'posted'])
+    expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('')
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, originalId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { reason: 'only an old match', before: thread(old), after: thread(old) },
+    { reason: 'another author', before: thread(), after: thread(comment({ authorId: 'u2' })) },
+    { reason: 'different text', before: thread(), after: thread(comment({ body: 'Hello' })) },
+    { reason: 'another task', before: thread(), after: thread(comment({ taskId: 't2' })) },
+    { reason: 'unknown viewer', before: thread(), after: thread(posted) },
+    { reason: 'missing baseline', before: { kind: 'error' }, after: thread(posted) },
+    { reason: 'partial baseline', before: { ...thread(old), total: 2 }, after: thread(old, posted) },
+    { reason: 'partial reread', before: thread(), after: { ...thread(posted), total: 2001 } },
+    { reason: 'failed reread', before: thread(old), after: { kind: 'error', status: 500 } },
+  ])('keeps the draft and warns before retrying with $reason', async ({ reason, before, after }) => {
+    if (reason === 'unknown viewer') h_.getCurrentUserId.mockResolvedValue(null)
+    h_.listComments.mockResolvedValueOnce(before).mockResolvedValueOnce(after)
+    h_.createComment.mockResolvedValue({ kind: 'error', status: 502 })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+    expect(h_.createComment).toHaveBeenCalledTimes(1)
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
+    expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('hello')
+    expect((shown(el, 'tasks-detail-comment-submit') as HTMLButtonElement).disabled).toBe(false)
+    if (reason === 'partial reread') expect(shown(el, 'tasks-detail-comments-truncated')).toBeTruthy()
+    if (reason === 'failed reread') expect(shown(el, 'tasks-detail-comment')?.dataset.commentId).toBe('old')
+  })
+
+  it.each([
+    { failure: { kind: 'forbidden' }, errorId: 'tasks-action-error' },
+    { failure: { kind: 'not_found' }, errorId: 'tasks-action-error' },
+    { failure: { kind: 'validation', code: 'COMMENT_TOO_LONG' }, errorId: 'tasks-detail-comment-error' },
+    { failure: { kind: 'org_missing' }, errorId: 'tasks-view-org-missing' },
+    { failure: { kind: 'error', status: 422 }, errorId: 'tasks-action-error' },
+  ])('does not reread after refusal $failure', async ({ failure, errorId }) => {
+    h_.createComment.mockResolvedValue(failure)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    expect(h_.listComments).toHaveBeenCalledTimes(1)
+    expect(shown(el, errorId)).toBeTruthy()
+    expect(el.textContent).not.toContain(warning)
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+  })
+
+  it('blocks a second post through the reread and keeps the next draft on confirmation', async () => {
+    const read = deferred<unknown>()
+    h_.listComments.mockResolvedValueOnce(thread(old)).mockReturnValueOnce(read.promise)
+    h_.createComment.mockRejectedValueOnce(new Error('offline'))
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    const editor = shown(el, 'tasks-detail-comment-edit-input')
+    await post(el)
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+    expect((shown(el, 'tasks-detail-comment-submit') as HTMLButtonElement).disabled).toBe(true)
+    await post(el, 'next')
+    expect(h_.createComment).toHaveBeenCalledTimes(1)
+    read.resolve(thread(old, posted))
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBe(editor)
+    expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('next')
+    expect(shown(el, originalId)).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['refused', 'unconfirmed'])('keeps the exact original selectable beside a new draft when %s', async (outcome) => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    const sent = '  第一行\n第二行\n'
+    await post(el, sent)
+    typeInto(el, inputId, '下一条')
+    h_.listComments.mockRejectedValueOnce(new Error('offline'))
+    pending.resolve(outcome === 'refused' ? { kind: 'validation', code: 'COMMENT_TOO_LONG' } : { kind: 'error', status: 0 })
+    await flush()
+
+    const original = recoveryField(el)
+    expect(original.readOnly).toBe(true)
+    expect(original.disabled).toBe(false)
+    expect(original.value).toBe(sent)
+    original.select()
+    expect([original.selectionStart, original.selectionEnd]).toEqual([0, sent.length])
+    expect(original.closest('label')?.textContent).toContain('发送时的原文（可选中复制）')
+    expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('下一条')
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(outcome === 'refused' ? '评论内容过长' : warning)
+    isZh.value = false
+    await flush()
+    expect(original.closest('label')?.textContent).toContain('Original comment (select to copy)')
+    if (outcome === 'unconfirmed') {
+      expect(shown(el, 'tasks-detail-comment-error')?.textContent).toContain('Check the comment list before posting again.')
+    }
+    h_.createComment.mockResolvedValue({ kind: 'ok', comment: posted })
+    submitForm(el, formId)
+    await flush()
+    expect(recoveryField(el).value).toBe(sent)
+    await post(el, original.value)
+    expect(h_.createComment.mock.calls.map(([, body]) => body)).toEqual([sent, '下一条', sent])
+    expect(shown(el, originalId)).toBeNull()
+  })
+
+  it('keeps both texts accessible when missing organization guidance hides the form', async () => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    typeInto(el, inputId, 'next')
+    pending.resolve({ kind: 'org_missing' })
+    await flush()
+    expect(shown(el, 'tasks-view-org-missing')).toBeTruthy()
+    expect(shown(el, formId)).toBeNull()
+    expect(recoveryField(el).value).toBe('hello')
+    expect(recoveryField(el, 'tasks-detail-comment-draft').value).toBe('next')
+  })
+
+  it('keeps the original if a refusal arrives during composition', async () => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    const input = shown(el, inputId) as HTMLTextAreaElement
+    input.dispatchEvent(new Event('compositionstart'))
+    typeInto(el, inputId, '新')
+    pending.resolve({ kind: 'forbidden' })
+    await flush()
+    input.dispatchEvent(new Event('compositionend'))
+    await flush()
+    expect(input.value).toBe('新')
+    expect(recoveryField(el).value).toBe('hello')
+  })
+
+  it.each(['edit', 'post'])('preserves composition across a successful %s and saves the committed text', async (action) => {
+    const edit = action === 'edit'
+    const field = edit ? 'tasks-detail-comment-edit-input' : inputId
+    const button = edit ? 'tasks-detail-comment-edit-save' : 'tasks-detail-comment-submit'
+    const write = edit ? h_.editComment : h_.createComment
+    const pending = deferred<unknown>()
+    h_.listComments.mockResolvedValue(thread(old))
+    write.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    if (edit) {
+      clickOn(el, 'tasks-detail-comment-edit')
+      await flush()
+    }
+    const input = shown(el, field) as HTMLTextAreaElement
+    typeInto(el, field, '新')
+    clickOn(el, button)
+    await flush()
+    input.dispatchEvent(new Event('compositionstart'))
+    typeInto(el, field, '新ping')
+    pending.resolve({ kind: 'ok', comment: comment({ id: edit ? 'old' : 'posted', body: '新' }) })
+    await flush()
+    expect(shown(el, field)).toBe(input)
+    expect(input.value).toBe('新ping')
+    input.value = '新评论'
+    input.dispatchEvent(new Event('compositionend'))
+    await flush()
+    write.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: edit ? 'old' : 'second', body: '新评论' }) })
+    clickOn(el, button)
+    await flush()
+    expect(write.mock.calls.map((args) => args.at(-1))).toEqual(['新', '新评论'])
+    if (edit) expect(shown(el, field)).toBeNull()
+    else expect(input.value).toBe('')
+  })
+
+  it('keeps the post model during composition and resets composition on remount', async () => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    h_.addAssignee.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    const first = shown(el, inputId)!
+    first.dispatchEvent(new Event('compositionstart'))
+    pending.resolve({ kind: 'ok', comment: posted })
+    await flush()
+    // Vue leaves the DOM alone while composing. A remount reveals the actual model.
+    typeInto(el, 'tasks-detail-add-assignee-input', 'u9')
+    submitForm(el, 'tasks-detail-add-assignee-form')
+    await flush()
+    const remounted = shown(el, inputId) as HTMLTextAreaElement
+    expect(remounted).not.toBe(first)
+    expect(remounted.value).toBe('hello')
+    await post(el, 'another')
+    expect(remounted.value).toBe('')
+  })
+
+  it('ends composition on change in both comment fields', async () => {
+    h_.listComments.mockResolvedValue(thread(old))
+    h_.createComment.mockResolvedValue({ kind: 'ok', comment: posted })
+    h_.editComment.mockResolvedValue({ kind: 'ok', comment: old })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    for (const field of [inputId, 'tasks-detail-comment-edit-input']) {
+      const input = shown(el, field)!
+      input.dispatchEvent(new Event('compositionstart'))
+      typeInto(el, field, '评论')
+      input.dispatchEvent(new Event('change'))
+    }
+    submitForm(el, formId)
+    await flush()
+    expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('')
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+  })
+
+  it('resets composition when a comment editor is cancelled', async () => {
+    h_.listComments.mockResolvedValue(thread(old))
+    h_.editComment.mockResolvedValue({ kind: 'ok', comment: old })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    shown(el, 'tasks-detail-comment-edit-input')!.dispatchEvent(new Event('compositionstart'))
+    clickOn(el, 'tasks-detail-comment-edit-cancel')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    expect(h_.editComment).toHaveBeenCalledTimes(1)
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+  })
+
+  it('does not check a late post after leaving and returning to the same task', async () => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    await router!.push('/tasks')
+    await router!.push('/tasks/t1')
+    await flush()
+    typeInto(el, inputId, 'current')
+    pending.resolve({ kind: 'error', status: 500 })
+    await flush()
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+    expect(shown(el, originalId)).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('current')
+  })
+
+  it.each(['task', 'account'])('discards originals and late rereads when switching %s', async (scope) => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'first-viewer')
+    try {
+      const pending = deferred<unknown>()
+      h_.createComment.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ kind: 'error', status: 503 })
+      const el = await mountAt('/tasks/t1')
+      await post(el, 'original')
+      typeInto(el, inputId, 'next')
+      pending.resolve({ kind: 'forbidden' })
+      await flush()
+      expect(recoveryField(el).value).toBe('original')
+      const read = deferred<unknown>()
+      h_.listComments.mockReturnValueOnce(read.promise)
+      await post(el, 'late')
+      const probe = h_.listComments.mock.calls.at(-1)?.[1].isSuperseded
+      expect(probe()).toBe(false)
+      if (scope === 'task') {
+        h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ id: 't2' }) })
+        await router!.push('/tasks/t2')
+      } else {
+        localStorage.setItem('auth_token', 'second-viewer')
+        h_.getCurrentUserId.mockResolvedValue('u2')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      }
+      await flush()
+      expect(probe()).toBe(true)
+      expect(shown(el, originalId)).toBeNull()
+      expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('')
+      typeInto(el, inputId, 'current')
+      read.resolve(thread(comment({ body: 'late' })))
+      await flush()
+      expect(shown(el, 'tasks-detail-comment')).toBeNull()
+      expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+      expect(shown(el, originalId)).toBeNull()
+      expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('current')
+      expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+})
+
 describe('TasksView detail — comments', () => {
   it('renders a live comment\'s body and a tombstone as 已删除', async () => {
     h_.listComments.mockResolvedValue({
@@ -1473,6 +1801,109 @@ describe('TasksView detail — comments', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0].querySelector('[data-testid="tasks-detail-comment-body"]')?.textContent).toBe('hello there')
     expect(rows[1].querySelector('[data-testid="tasks-detail-comment-body"]')?.textContent).toBe('已删除')
+  })
+
+  it('preserves line breaks in the comment body', async () => {
+    const body = 'First line\n  Second line'
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment({ body })] })
+    const el = await mountAt('/tasks/t1')
+
+    const rendered = shown(el, 'tasks-detail-comment-body')
+    expect(rendered?.classList.contains('tasks-view__comment-body')).toBe(true)
+    expect(rendered?.textContent).toBe(body)
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/\.tasks-view__comment-body\s*\{[^}]*white-space:\s*pre-wrap;/)
+  })
+
+  it('shows the creation time on live and deleted comments', async () => {
+    const { formatViewerInstant } = await import('../src/tasks/tasksDateDisplay')
+    const items = [
+      comment({ id: 'c1', createdAt: '2026-09-28T10:15:00Z' }),
+      comment({ id: 'c2', deleted: true, body: null, createdAt: '2026-09-29T12:30:00+08:00' }),
+    ]
+    h_.listComments.mockResolvedValue({ kind: 'ok', items })
+    const el = await mountAt('/tasks/t1')
+
+    const rows = shownAll(el, 'tasks-detail-comment')
+    expect(rows).toHaveLength(items.length)
+    rows.forEach((row, index) => {
+      const { createdAt } = items[index]
+      const time = row.querySelector('time[data-testid="tasks-detail-comment-time"]')
+      expect(time?.getAttribute('datetime')).toBe(createdAt)
+      expect(time?.textContent).toBe(formatViewerInstant(createdAt, undefined, 'zh-CN'))
+    })
+  })
+
+  it('keeps the next comment typed while a comment is being sent, and shows the sent one once', async () => {
+    const sent = comment({ id: 'c9', body: 'First' })
+    const first = deferred<{ kind: 'ok'; comment: typeof sent }>()
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [sent] })
+    h_.createComment.mockReturnValueOnce(first.promise)
+    const el = await mountAt('/tasks/t1')
+    const input = shown(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flush()
+    }
+    const send = async () => {
+      shown(el, 'tasks-detail-comment-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    await type('First')
+    await send()
+    await type('Second')
+    first.resolve({ kind: 'ok', comment: sent })
+    await flush()
+    expect(input.value).toBe('Second')
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(1)
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'c10', body: 'Second' }) })
+    await send()
+    expect(h_.createComment.mock.calls.map(([, body]) => body)).toEqual(['First', 'Second'])
+    expect(input.value).toBe('')
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(2)
+  })
+
+  it('keeps an edit changed while it is being saved open, and closes it once saved as it stands', async () => {
+    const saved = (body: string) => ({ kind: 'ok', comment: comment({ id: 'c1', body }) })
+    const first = deferred<ReturnType<typeof saved>>()
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment({ id: 'c1', body: 'Old' })] })
+    h_.editComment.mockReturnValueOnce(first.promise)
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    const input = shown(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flush()
+    }
+    await type('New')
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    await type('Newer')
+    first.resolve(saved('New'))
+    await flush()
+    expect((shown(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe('Newer')
+    h_.editComment.mockResolvedValueOnce(saved('Newer'))
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('Newer')
+  })
+
+  it('names both comment textareas and the three by-id inputs', async () => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()] })
+    const el = await mountAt('/tasks/t1')
+
+    expect(shown(el, 'tasks-detail-add-assignee-input')?.getAttribute('aria-label')).toBe('添加负责人（用户ID）')
+    expect(shown(el, 'tasks-detail-set-parent-input')?.getAttribute('aria-label')).toBe('设为子任务（填写父任务ID）')
+    expect(shown(el, 'tasks-detail-add-follower-input')?.getAttribute('aria-label')).toBe('添加关注人（用户ID）')
+    expect(shown(el, 'tasks-detail-comment-input')?.getAttribute('aria-label')).toBe('评论内容')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')?.getAttribute('aria-label')).toBe('编辑评论内容')
   })
 
   it('a listComments error shows tasks-detail-comments-error WITHOUT blanking the rendered task', async () => {
@@ -1639,10 +2070,296 @@ describe('TasksView detail — comments', () => {
 
     ;(shown(el, 'tasks-detail-comment-delete') as HTMLButtonElement).click()
     await flush()
+    ;(shown(el, 'tasks-detail-comment-delete-confirm-yes') as HTMLButtonElement).click()
+    await flush()
 
     expect(h_.deleteComment).toHaveBeenCalledWith('t1', 'c1')
     expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('已删除')
     expect(shown(el, 'tasks-detail-comment-edit')).toBeNull()
+  })
+
+  function mountOwnComments(...ids: string[]): Promise<HTMLElement> {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: ids.map((id) => comment({ id })), total: ids.length })
+    return mountAt('/tasks/t1')
+  }
+
+  it('Delete shows the comment prompt and focuses Confirm without sending a request', async () => {
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-detail-comment-edit')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeNull()
+    const prompt = shown(el, 'tasks-detail-comment-delete-prompt')
+    const confirm = shown(el, 'tasks-detail-comment-delete-confirm-yes')
+    expect(prompt?.id).toBe('tasks-detail-comment-delete-prompt')
+    expect(prompt?.textContent).toBe('确认删除这条评论？删除后无法恢复。')
+    expect(confirm?.getAttribute('aria-describedby')).toBe(prompt?.id)
+    expect(confirm?.textContent).toBe('确认删除')
+    expect(shown(el, 'tasks-detail-comment-delete-confirm-cancel')?.textContent).toBe('取消')
+    expect(document.activeElement).toBe(confirm)
+  })
+
+  it('Cancel restores Edit and Delete and focuses the same comment’s Delete without sending a request', async () => {
+    const el = await mountOwnComments('c1', 'c2')
+    const second = shownAll(el, 'tasks-detail-comment')[1]
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(second, 'tasks-detail-comment-delete-confirm-cancel')
+    await flush()
+
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete-confirm-yes')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete-confirm-cancel')).toBeNull()
+    expect(shown(second, 'tasks-detail-comment-edit')).toBeTruthy()
+    expect(shown(second, 'tasks-detail-comment-delete')).toBeTruthy()
+    expect(document.activeElement).toBe(shown(second, 'tasks-detail-comment-delete'))
+  })
+
+  it('Confirm deletes only the selected comment once and disables both buttons while pending', async () => {
+    const pending = deferred<unknown>()
+    h_.deleteComment.mockReturnValue(pending.promise)
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(second, 'tasks-detail-comment-delete-confirm-yes')
+    // Click again before Vue renders the disabled buttons.
+    clickOn(second, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+
+    expect(h_.deleteComment.mock.calls).toEqual([['t1', 'c2']])
+    expect((shown(second, 'tasks-detail-comment-delete-confirm-yes') as HTMLButtonElement).disabled).toBe(true)
+    expect((shown(second, 'tasks-detail-comment-delete-confirm-cancel') as HTMLButtonElement).disabled).toBe(true)
+    pending.resolve({ kind: 'ok', comment: comment({ id: 'c2', deleted: true, body: null }) })
+    await flush()
+
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(first, 'tasks-detail-comment-body')?.textContent).toBe('hello')
+    expect(shown(second, 'tasks-detail-comment-body')?.textContent).toBe('已删除')
+  })
+
+  it.each([
+    { failure: { kind: 'validation', code: 'UNKNOWN' }, errorId: 'tasks-detail-comment-error' },
+    { failure: { kind: 'not_found' }, errorId: 'tasks-action-error' },
+  ])('a failed comment delete keeps the confirmation open and shows $errorId', async ({ failure, errorId }) => {
+    h_.deleteComment.mockResolvedValue(failure)
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+
+    expect(shown(el, errorId)?.textContent?.trim()).toBe('操作失败，请稍后重试')
+    expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('hello')
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    expect((shown(el, 'tasks-detail-comment-delete-confirm-yes') as HTMLButtonElement).disabled).toBe(false)
+    expect((shown(el, 'tasks-detail-comment-delete-confirm-cancel') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a held Enter does not press Confirm; a fresh one is left alone', async () => {
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    const confirm = shown(el, 'tasks-detail-comment-delete-confirm-yes')!
+    const press = (repeat: boolean) => {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      confirm.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    expect(press(true)).toBe(true)
+    expect(press(false)).toBe(false)
+  })
+
+  it.each([
+    { outcome: 'success', result: { kind: 'ok', comment: comment({ id: 'c2', deleted: true, body: null }) } },
+    { outcome: 'refusal', result: { kind: 'validation', code: 'UNKNOWN' } },
+  ])('focus dropped by the disabled Confirm returns to the comment after $outcome', async ({ outcome, result }) => {
+    const pending = deferred<unknown>()
+    h_.deleteComment.mockReturnValue(pending.promise)
+    const el = await mountOwnComments('c1', 'c2')
+    const second = shownAll(el, 'tasks-detail-comment')[1]
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(second, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    // A browser drops focus when the button is disabled; jsdom does not, and cannot blur it either.
+    const input = shown(el, 'tasks-detail-comment-input')!
+    input.focus()
+    input.blur()
+    expect(document.activeElement).toBe(document.body)
+    pending.resolve(result)
+    await flush()
+
+    expect(document.activeElement).toBe(outcome === 'success' ? second : shown(second, 'tasks-detail-comment-delete-confirm-yes'))
+  })
+
+  it('a comment delete leaves focus where the viewer moved it meanwhile', async () => {
+    const pending = deferred<unknown>()
+    h_.deleteComment.mockReturnValue(pending.promise)
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    const input = shown(el, 'tasks-detail-comment-input')!
+    input.focus()
+    pending.resolve({ kind: 'ok', comment: comment({ id: 'c1', deleted: true, body: null }) })
+    await flush()
+
+    expect(document.activeElement).toBe(input)
+  })
+
+  it.each([
+    { result: { kind: 'validation', code: 'UNKNOWN' }, errorId: 'tasks-detail-comment-error' },
+    { result: { kind: 'not_found' }, errorId: 'tasks-action-error' },
+  ])('an earlier refusal in $errorId is cleared by Cancel and by asking about another comment', async ({ result, errorId }) => {
+    h_.deleteComment.mockResolvedValue(result)
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    const refuseFirst = async () => {
+      clickOn(first, 'tasks-detail-comment-delete')
+      await flush()
+      clickOn(first, 'tasks-detail-comment-delete-confirm-yes')
+      await flush()
+      expect(shown(el, errorId)).toBeTruthy()
+    }
+    await refuseFirst()
+    clickOn(first, 'tasks-detail-comment-delete-confirm-cancel')
+    await flush()
+    expect(shown(el, errorId)).toBeNull()
+    await refuseFirst()
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(el, errorId)).toBeNull()
+  })
+
+  it.each(['tasks-detail-comment-edit', 'a refused post'])('the page error of a refused delete is cleared by %s', async (next) => {
+    h_.deleteComment.mockResolvedValue({ kind: 'not_found' })
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    clickOn(first, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(first, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-action-error')).toBeTruthy()
+    if (next === 'tasks-detail-comment-edit') clickOn(second, next)
+    else shown(el, 'tasks-detail-comment-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
+  it('asking to delete a comment and cancelling keep the error of a refused post', async () => {
+    h_.deleteComment.mockResolvedValue({ kind: 'validation', code: 'UNKNOWN' })
+    const el = await mountOwnComments('c1')
+    const postNothing = async () => {
+      shown(el, 'tasks-detail-comment-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    await postNothing()
+    const refused = shown(el, 'tasks-detail-comment-error')?.textContent
+    expect(refused).toBeTruthy()
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(refused)
+    // The refused post also replaces the message of a delete refused before it.
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).not.toBe(refused)
+    await postNothing()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-cancel')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(refused)
+  })
+
+  it('losing the permission closes the confirmation, and regaining it does not reopen it', async () => {
+    h_.addAssignee.mockResolvedValue({ kind: 'ok', task: { id: 't1', status: 'open', completionMode: 'all', assignees: [] } })
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    const reload = async (canComment: boolean) => {
+      h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ canComment }) })
+      const input = shown(el, 'tasks-detail-add-assignee-input') as HTMLInputElement
+      input.value = 'u9'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      input.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    await reload(true)
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    await reload(false)
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeNull()
+    await reload(true)
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeTruthy()
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+  })
+
+  it('editing another comment closes the delete confirmation', async () => {
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    clickOn(first, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(first, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    clickOn(second, 'tasks-detail-comment-edit')
+    await flush()
+
+    expect(shown(second, 'tasks-detail-comment-edit-input')).toBeTruthy()
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(first, 'tasks-detail-comment-delete')).toBeTruthy()
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it('leaving the task and coming back closes the comment delete confirmation', async () => {
+    const el = await mountOwnComments('c1')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    await router!.push('/tasks')
+    await flush()
+    await router!.push('/tasks/t1')
+    await flush()
+
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeTruthy()
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it('Delete on a second comment moves the only confirmation and its focus to that row', async () => {
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    clickOn(first, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(first, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    clickOn(second, 'tasks-detail-comment-delete')
+    await flush()
+
+    expect(shownAll(el, 'tasks-detail-comment-delete-prompt')).toHaveLength(1)
+    expect(shown(first, 'tasks-detail-comment-edit')).toBeTruthy()
+    expect(shown(first, 'tasks-detail-comment-delete')).toBeTruthy()
+    expect(shown(second, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
+    expect(document.activeElement).toBe(shown(second, 'tasks-detail-comment-delete-confirm-yes'))
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it('another author’s comment and an own tombstone offer no Delete or confirmation', async () => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.listComments.mockResolvedValue({
+      kind: 'ok',
+      items: [comment({ id: 'theirs', authorId: 'u2' }), comment({ id: 'deleted', deleted: true, body: null })],
+    })
+    const el = await mountAt('/tasks/t1')
+
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(2)
+    expect(shown(el, 'tasks-detail-comment-delete')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete-confirm-yes')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-delete-confirm-cancel')).toBeNull()
   })
 })
 
@@ -2027,6 +2744,8 @@ describe('TasksView detail — late results on the other M3 handlers', () => {
     const el = await mountAt('/tasks/t1')
     clickOn(el, 'tasks-detail-comment-delete')
     await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
 
     await router!.push('/tasks/t2')
     await flush()
@@ -2044,6 +2763,8 @@ describe('TasksView detail — late results on the other M3 handlers', () => {
     h_.deleteComment.mockReturnValue(pending.promise)
     const el = await mountAt('/tasks/t1')
     clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
     await flush()
 
     await router!.push('/tasks')
@@ -2262,7 +2983,9 @@ describe('TasksView detail — one action at a time', () => {
     const el = await mountAt('/tasks/t1')
     clickOn(el, 'tasks-detail-comment-delete')
     await flush()
-    clickOn(el, 'tasks-detail-comment-delete')
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
     await flush()
 
     expect(h_.deleteComment).toHaveBeenCalledTimes(1)
@@ -2454,7 +3177,7 @@ const ACTION_ROWS: ActionRow[] = [
   },
   {
     name: 'deleteComment', mock: 'deleteComment', ownComment: true, ok: { kind: 'ok', comment: comment({ id: 'c1', authorId: 'viewer1', deleted: true, body: null }) },
-    act: async (el) => { clickOn(el, 'tasks-detail-comment-delete') },
+    act: async (el) => { clickOn(el, 'tasks-detail-comment-delete'); await flush(); clickOn(el, 'tasks-detail-comment-delete-confirm-yes') },
   },
   {
     name: 'deleteTask', mock: 'deleteTask', ok: { kind: 'ok', id: 't1', deleted: true },

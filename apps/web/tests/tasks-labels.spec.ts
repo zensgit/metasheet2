@@ -1039,6 +1039,28 @@ describe('EN locale — TasksView detail page renders no CJK', () => {
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
   })
 
+  it('shows the comment time and names both comment textareas in English', async () => {
+    const item = comment()
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [item], total: 1 })
+    const el = await mountViewAt('/tasks/t1')
+
+    expect(must(el, 'tasks-detail-comment-time').textContent).toBe(formatViewerInstant(item.createdAt, undefined, 'en-US'))
+    expect(must(el, 'tasks-detail-comment-input').getAttribute('aria-label')).toBe('Comment text')
+    await click(el, 'tasks-detail-comment-edit')
+    expect(must(el, 'tasks-detail-comment-edit-input').getAttribute('aria-label')).toBe('Edit comment text')
+  })
+
+  it('shows the comment delete confirmation in English', async () => {
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()], total: 1 })
+    const el = await mountViewAt('/tasks/t1')
+
+    await click(el, 'tasks-detail-comment-delete')
+    expect(must(el, 'tasks-detail-comment-delete-prompt').textContent).toBe('Delete this comment? This cannot be undone.')
+    expect(must(el, 'tasks-detail-comment-delete-confirm-yes').textContent).toBe('Confirm delete')
+    expect(must(el, 'tasks-detail-comment-delete-confirm-cancel').textContent).toBe('Cancel')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
   it('the depth row: a space after the label, as after every other label', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail() })
     const el = await mountViewAt('/tasks/t1')
