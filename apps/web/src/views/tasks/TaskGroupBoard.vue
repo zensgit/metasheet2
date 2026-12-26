@@ -610,6 +610,22 @@ async function restoreFocus(taskId: string, control: MoveControl): Promise<void>
   target?.focus()
 }
 
+/** The flat rows are replaced by the board once the groups are read. Focus stays on the same task: on
+ *  its row, not on the row's action, which a held Enter would press again. */
+watch(() => model.value !== null, async (shown) => {
+  if (!shown) return
+  const taskId = document.activeElement?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+  if (taskId === undefined) return
+  await nextTick()
+  if (document.activeElement !== document.body) return
+  const row = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? []).find(
+    (element) => element.getAttribute('data-task-id') === taskId,
+  )
+  if (row === undefined) return
+  row.tabIndex = -1
+  row.focus()
+})
+
 async function restoreGroupFocus(groupId: string, step: -1 | 1): Promise<void> {
   await nextTick()
   const root = rootRef.value

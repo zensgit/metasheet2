@@ -3569,6 +3569,70 @@ describe('/tasks — group loaded rows by due date', () => {
       ['overdue', '已逾期', '1 项'], next === 'open' ? 'Title-t1' : 'Title-t2',
       ['earlier', '更早', '1 项'], next === 'done' ? 'Title-t1' : 'Title-t2',
     ])
+    // The second click of a double click lands on the button that took the place.
+    const taken = shownAll(el, 'tasks-list-item').find((item) => item.dataset.taskId === 't1')!
+    must(taken, `tasks-${button}-button`).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+    await flush()
+    expect(writes()).toEqual([request])
+  })
+
+  it.each([
+    { action: 'complete', status: 'open', next: 'done' },
+    { action: 'reopen', status: 'done', next: 'open' },
+  ] as const)('focus follows the row that $action moved to another group, not its button', async ({ action, status, next }) => {
+    assigned = ['t1', 't2'].map((id) => dated(id, -1, { status, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const button = must(el, `tasks-${action}-button`)
+    button.focus()
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { done: next === 'done' }))
+    button.click()
+    assigned = [{ ...assigned[0], status: next }, assigned[1]]
+    await flush()
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(shownAll(el, 'tasks-list-item').find((item) => item.dataset.taskId === 't1'))
+  })
+
+  it.each(['default', 'due'] as const)('focus goes to the nearest row, then to the status choice, as completed rows leave a %s list', async (grouping) => {
+    window.localStorage.setItem('metasheet.tasks.statusFilter', 'open')
+    assigned = ['t1', 't2', 't3'].map((id) => dated(id, 0, { completion_mode: 'any' }))
+    h_.tasksReply.mockImplementation(() => {
+      const items = assigned.filter((item) => item.status === 'open')
+      return jsonResponse(200, { items, total: items.length })
+    })
+    const el = await mountAt('/tasks')
+    await choose(el, grouping)
+    const complete = async (id: string) => {
+      const row = Array.from(el.querySelectorAll<HTMLElement>('[data-task-id]')).find((item) => item.dataset.taskId === id)!
+      const button = must(row, 'tasks-complete-button')
+      button.focus()
+      button.click()
+      assigned = assigned.map((item) => (item.id === id ? { ...item, status: 'done' } : item))
+      await flush()
+    }
+    await complete('t2')
+    expect((document.activeElement as HTMLElement).dataset.taskId).toBe('t3')
+    await complete('t3')
+    expect((document.activeElement as HTMLElement).dataset.taskId).toBe('t1')
+    await complete('t1')
+    expect(document.activeElement).toBe(must(el, 'tasks-status-switch-open'))
+    window.localStorage.removeItem('metasheet.tasks.statusFilter')
+  })
+
+  it('leaves focus alone when the viewer moved it during a row action or never had it there', async () => {
+    assigned = ['t1', 't2'].map((id) => dated(id, -1, { completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const first = must(el, 'tasks-complete-button')
+    first.focus()
+    first.click()
+    must(el, 'tasks-search-input').focus()
+    await flush()
+    expect(document.activeElement).toBe(must(el, 'tasks-search-input'))
+    ;(document.activeElement as HTMLElement).blur()
+    must(el, 'tasks-complete-button').click()
+    await flush()
+    expect(document.activeElement).toBe(document.body)
   })
 })
 

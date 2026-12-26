@@ -821,7 +821,7 @@
                   <h2 class="tasks-view__group-title">{{ t[dueGroupLabels[heading.key]] }}</h2>
                   <span data-testid="tasks-list-group-count">{{ fmt.groupsItemCount(heading.items.length) }}</span>
                 </li>
-                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item">
+                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item" :data-task-id="task.id">
                   <router-link
                     class="tasks-view__item-title"
                     :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -2029,12 +2029,37 @@ function releaseRow(id: string, reader: number): void {
   rowActionPending.value = pending
 }
 
+/** The rows are built anew after a row action, and its button is disabled meanwhile, so a browser drops
+ *  focus to the page body. The returned function puts it on the task's row, or on the nearest row
+ *  left when the filter hides that one. The row and not its button: a held Enter would act again. */
+function holdRowFocus(id: string): () => Promise<void> {
+  const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
+  const root = row?.closest('.tasks-view')
+  if (!root || row?.dataset.taskId !== id) return async () => {}
+  const page = listPageToken
+  const rows = () => Array.from(root.querySelectorAll<HTMLElement>('[data-task-id]'))
+  const ids = rows().map((element) => element.dataset.taskId)
+  const at = ids.indexOf(id)
+  const nearest = [...ids.slice(at), ...ids.slice(0, at).reverse()]
+  return async () => {
+    await nextTick()
+    if (page !== listPageToken || document.activeElement !== document.body) return
+    const left = rows()
+    const target = nearest.map((wanted) => left.find((element) => element.dataset.taskId === wanted)).find(Boolean)
+      ?? statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!target) return
+    if (!target.matches('button')) target.tabIndex = -1
+    target.focus()
+  }
+}
+
 async function onComplete(id: string): Promise<void> {
   if (rowActionPending.value.has(id)) return
   if (!peopleIdentityHolds()) return
   actionErrorKind.value = null
   const page = listPageToken
   const reader = peopleIdentitySwitches
+  const restoreFocus = holdRowFocus(id)
   rowActionPending.value = new Set(rowActionPending.value).add(id)
   try {
     const result = await completeTask(id)
@@ -2051,6 +2076,7 @@ async function onComplete(id: string): Promise<void> {
     if (applyActionOutcome(result.kind) === 'ok') await loadList()
   } finally {
     releaseRow(id, reader)
+    await restoreFocus()
   }
 }
 
@@ -2060,6 +2086,7 @@ async function onReopen(id: string): Promise<void> {
   actionErrorKind.value = null
   const page = listPageToken
   const reader = peopleIdentitySwitches
+  const restoreFocus = holdRowFocus(id)
   rowActionPending.value = new Set(rowActionPending.value).add(id)
   try {
     const result = await reopenTask(id, 'self')
@@ -2070,6 +2097,7 @@ async function onReopen(id: string): Promise<void> {
     if (applyActionOutcome(result.kind) === 'ok') await loadList()
   } finally {
     releaseRow(id, reader)
+    await restoreFocus()
   }
 }
 
