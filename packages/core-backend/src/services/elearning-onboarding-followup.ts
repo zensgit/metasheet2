@@ -2,6 +2,7 @@ import { declareUserAccess } from '../auth/user-access-lock'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import { strictGuardLookups } from '../rbac/strict-guard-lookups'
 import { isActiveElearningMember } from './elearning-active-member'
+import { CAN_OPEN_LEARNING } from './elearning-onboarding-access'
 import type { ElearningBatchAssignmentDb, ElearningBatchAssignmentQueryable as Tx } from './elearning-batch-assignment'
 
 type RuleKey = { orgId: string; courseVersionId: string }
@@ -41,6 +42,7 @@ function pendingEvents(lock: boolean) {
 WITH roster AS (
   SELECT m.org_id, m.id AS member_id, m.assignment_id, m.user_id, m.assigned_at,
          m.course_version_id, a.deadline,
+         ${CAN_OPEN_LEARNING} AS can_open_learning,
          p.video_item_id, p.exam_item_id, p.exam_id, e.max_attempts, r.extra_attempts, r.reminder_days,
          (r.last_error IS NULL AND c.status = 'active' AND c.active_version_id = m.course_version_id
           AND e.status = 'published'
@@ -64,14 +66,18 @@ WITH roster AS (
      ${lock ? 'AND m.user_id = ANY($3::text[]) ORDER BY u.id FOR SHARE OF u, membership, m, c, e' : ''}
 ), facts AS (
   SELECT r.*, latest.id AS attempt_id, latest.status, latest.graded_at, latest.passed,
-         latest.attempt_count, latest.any_pass, latest.pending_grading,
+         latest.attempt_count, latest.any_pass, latest.pending_grading, latest.expired_at, latest.timeouts,
          EXISTS (SELECT 1 FROM elearning_completion_evidence video
             WHERE video.org_id = r.org_id AND video.course_version_id = r.course_version_id
               AND video.course_version_item_id = r.video_item_id AND video.user_id = r.user_id
               AND video.item_type = 'video' AND video.completed_at IS NOT NULL) AS watched
     FROM roster r
     LEFT JOIN LATERAL (
-      SELECT att.id, att.status, att.graded_at, att.passed,
+      SELECT att.id, att.status, att.graded_at, att.passed, att.expired_at,
+             -- Settlement changes expired to graded or awaiting_manual in one transaction.
+             -- A new start before this scan must not hide the previous timeout.
+             array_agg(att.id) FILTER (WHERE att.expired_at IS NOT NULL
+               AND att.started_at >= r.assigned_at) OVER () AS timeouts,
              count(*) OVER () AS attempt_count,
              bool_or(att.status = 'graded' AND att.graded_at IS NOT NULL AND att.passed IS TRUE) OVER () AS any_pass,
              bool_or(att.status IN ('submitted', 'awaiting_manual')) OVER () AS pending_grading
@@ -94,22 +100,24 @@ WITH roster AS (
     CROSS JOIN LATERAL (VALUES
       ('complete', p.member_id::text, complete),
       ('late', p.member_id::text, NOT complete AND actionable AND deadline <= statement_timestamp()),
-      ('exception', p.attempt_id::text, NOT complete AND actionable AND (
-        status = 'expired' OR (failed AND attempt_count >= max_attempts::bigint + extra_attempts))),
+      ('exception', p.attempt_id::text, NOT complete AND pending_grading IS NOT TRUE AND failed AND expired_at IS NULL
+        AND attempt_count >= max_attempts::bigint + extra_attempts),
       ('retake', p.attempt_id::text || ':' ||
         floor(extract(epoch FROM statement_timestamp() - graded_at) / (86400 * reminder_days))::text,
-        NOT complete AND actionable AND failed AND watched
+        can_open_learning AND NOT complete AND actionable AND failed AND watched
         AND attempt_count < max_attempts::bigint + extra_attempts),
       (CASE WHEN deadline <= statement_timestamp() THEN 'overdue' ELSE 'due' END,
         p.member_id::text || ':' || period::text,
-        NOT complete AND actionable AND failed IS NOT TRUE AND (period > 0 OR deadline <= statement_timestamp())
+        can_open_learning AND NOT complete AND actionable AND failed IS NOT TRUE AND (period > 0 OR deadline <= statement_timestamp())
         AND NOT coalesce(status = 'expired' AND attempt_count >= max_attempts, false))
+      UNION ALL
+      SELECT 'exception', timeout.id::text, true FROM unnest(p.timeouts) AS timeout(id) WHERE NOT p.complete
     ) AS event(kind, event_key, needed)
    WHERE event.needed AND NOT EXISTS (
      SELECT 1 FROM elearning_onboarding_followups sent
       WHERE sent.org_id = p.org_id AND sent.assignment_id = p.assignment_id
         AND sent.kind = event.kind AND sent.event_key = event.event_key)
-   ORDER BY p.assignment_id, p.member_id, event.kind
+   ORDER BY p.assignment_id, p.member_id, event.kind, event.event_key
    LIMIT 50
 )`
 }
@@ -117,24 +125,28 @@ WITH roster AS (
 // The timer calls this independently of new assignments. Plan the bounded
 // recipient set before taking locks and re-evaluate it under those locks.
 // A failed inbox write also rolls back its claim, so a later tick can retry.
-export async function runOnboardingFollowups(db: ElearningBatchAssignmentDb, key: RuleKey): Promise<void> {
+export async function runOnboardingFollowups(
+  db: ElearningBatchAssignmentDb, key: RuleKey, certificateFailureRevision?: string,
+): Promise<void> {
   const { orgId, courseVersionId } = key
   const params = [orgId, courseVersionId]
   await db.transaction(async tx => {
     const initial = (await tx.query(ACTIVE_RULE, params)).rows[0]
     if (!initial || typeof initial.owner_id !== 'string') return
     const owner = initial.owner_id
-    // A previously awarded pass still deserves a receipt after the exam closes.
-    // Only unfinished work needs an open exam window and a healthy rule.
+    // Completion and timeout receipts still belong to the owner after the exam closes.
+    // The certificate fault belongs only to the same rule revision, even across a resume.
+    const hasFault = (row: Record<string, unknown>) => row.last_error
+      || (certificateFailureRevision !== undefined && row.revision === certificateFailureRevision)
     const planned = (await tx.query(
       pendingEvents(false) + ' SELECT DISTINCT user_id FROM events', params,
     )).rows.map(row => String(row.user_id)).filter(id => id && id === id.trim())
-    if (!initial.last_error && !planned.length) return
+    if (!hasFault(initial) && !planned.length) return
     await declareUserAccess(tx, { shared: [owner, ...planned] })
     if (!await verifyOnboardingOwner(tx, orgId, owner)) return
     const rule = (await tx.query(ACTIVE_RULE + ' FOR SHARE OF r, app', params)).rows[0]
     if (!rule || rule.owner_id !== owner) return
-    if (rule.last_error) {
+    if (hasFault(rule)) {
       // Publication can fail before the first assignment exists. Anchor this
       // notice to the version and send at most one per Shanghai day and revision.
       await insertRecordSubscriptionNotifications(tx.query.bind(tx), {

@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { createApp, nextTick, type App } from 'vue'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLocale } from '../src/composables/useLocale'
 import ElearningAdminView from '../src/views/ElearningAdminView.vue'
@@ -33,7 +34,7 @@ async function flush() {
   await nextTick()
 }
 
-async function mount(disabled = '') {
+async function mount(disabled = '', router?: Router) {
   send.mockImplementation((path: string, options: RequestInit) => {
     if (path === '/api/elearning/capabilities') return json({
       enabled: true,
@@ -46,6 +47,7 @@ async function mount(disabled = '') {
     return json({}, 404)
   })
   app = createApp(ElearningAdminView)
+  if (router) app.use(router)
   app.mount(root)
   await flush()
 }
@@ -103,6 +105,21 @@ describe('new hire training in classroom administration', () => {
     expect(root.querySelector('option[value="onboarding"]')).toBeNull()
   })
 
+  it('drops the stale publishing option when the overview is disabled, but not on a missing rule', async () => {
+    api.mockReturnValueOnce(json(initial))
+    await mount()
+    await click('toggle')
+    api.mockReturnValueOnce(json({ error: 'not_found' }, 404))
+    await click('records')
+    expect(find('toggle')).not.toBeNull()
+    expect(root.querySelector('option[value="onboarding"]')).not.toBeNull()
+    api.mockReturnValueOnce(json({ error: 'not_found' }, 404))
+    await click('refresh')
+    expect(find('toggle')).toBeNull()
+    expect(root.querySelector('option[value="onboarding"]')).toBeNull()
+    expect(root.querySelector('[data-testid="elearning-admin-video-form"]')).not.toBeNull()
+  })
+
   it.each([true, false])('separates notification settings from actual delivery when DingTalk is %s', async dingTalk => {
     api.mockReturnValueOnce(json({ ...overview, notifications: { inbox: dingTalk, dingTalk } }))
     await mount()
@@ -111,6 +128,105 @@ describe('new hire training in classroom administration', () => {
     expect(settings).toContain(dingTalk ? '站内通知 已启用' : '站内通知 未启用')
     expect(settings).toContain(dingTalk ? '钉钉推送 已配置' : '钉钉推送 未启用')
     expect(settings).toContain(dingTalk ? '实际送达取决于个人绑定' : '仍可在学习中心查看培训任务')
+    expect(settings).toContain(dingTalk ? '仅发送到多维表工作台铃铛' : '请启用站内通知')
+  })
+
+  it('opens the training panel from a workbench owner alert without reading a roster', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/admin/elearning', component: ElearningAdminView }],
+    })
+    await router.push('/admin/elearning#onboarding-title')
+    api.mockReturnValueOnce(json(initial))
+    await mount('', router)
+    expect(find('toggle')!.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(find('toggle'))
+    expect(find('records')).not.toBeNull()
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('separates matching hires without learning access from assigned learners and validates the count', async () => {
+    api.mockReturnValueOnce(json(overview))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    api.mockReturnValueOnce(json({ ...counts, missingLearningAccessCount: 4 }))
+    await click('preview')
+    expect(find('summary')!.textContent).toContain('当前可指派 12 人')
+    expect(find('missing-access')!.textContent).toContain('另有 4 人符合条件但缺少学习权限')
+    expect(find('missing-access')!.textContent).toContain('请先授权')
+    for (const result of [{ ...counts, missingLearningAccessCount: 0 }, counts]) {
+      api.mockReturnValueOnce(json(result))
+      await click('preview')
+      expect(find('missing-access')).toBeNull()
+      expect(find('enable')).not.toBeNull()
+    }
+    for (const missingLearningAccessCount of [-1, 1.5, '2', null]) {
+      api.mockReturnValueOnce(json({ ...counts, missingLearningAccessCount }))
+      await click('preview')
+      expect(find('enable')).toBeNull()
+      expect(root.querySelector('[role=alert]')).not.toBeNull()
+    }
+  })
+
+  it('blocks enabling, assigning and resuming without pass_exam, while keeping records and pause available', async () => {
+    const next = { courseVersionId: '22222222-2222-4222-8222-222222222222', title: '另一门课' }
+    const blocked = { ...initial, courses: [next], creditRuleMissing: true }
+    api.mockReturnValueOnce(json(blocked))
+    await mount()
+    expect(find('credit-required')!.textContent).toContain('发布「考试通过」规则，再刷新新人培训')
+    await click('toggle')
+    await change('course', next.courseVersionId)
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    expect(find('enable')!.disabled).toBe(true)
+    expect(find('run')!.disabled).toBe(true)
+    await click('enable')
+    await click('run')
+    expect(api).toHaveBeenCalledTimes(2)
+    api.mockReturnValueOnce(json({ rows: [row], hasMore: false }))
+    await click('records')
+    expect(root.textContent).toContain('学员甲')
+    const paused = { ...blocked, rules: [{ ...rule, enabled: false }] }
+    api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json(paused))
+    await click('state')
+    expect(find('state')!.textContent).toContain('恢复')
+    expect(find('state')!.disabled).toBe(true)
+    await click('state')
+    expect(api).toHaveBeenCalledTimes(5)
+    api.mockReturnValueOnce(json({ ...paused, creditRuleMissing: false }))
+    await click('refresh')
+    expect(find('credit-required')).toBeNull()
+    expect(find('state')!.disabled).toBe(false)
+  })
+
+  it('blocks further assignment when a concurrent credit rule change invalidates creation', async () => {
+    api.mockReturnValueOnce(json(overview))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    api.mockReturnValueOnce(json({ error: 'credit_rule_required' }, 409))
+    await click('enable')
+    expect(find('credit-required')!.textContent).toContain('缺少「考试通过」学分规则')
+    expect(find('enable')).toBeNull()
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    expect(find('enable')!.disabled).toBe(true)
+    api.mockReturnValueOnce(json({ ...overview, creditRuleMissing: false }))
+    await click('refresh')
+    expect(find('enable')).toBeNull()
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    expect(find('enable')!.disabled).toBe(false)
+  })
+
+  it('rejects an invalid credit rule indicator before offering training', async () => {
+    api.mockReturnValueOnce(json({ ...overview, creditRuleMissing: 'false' }))
+    await mount()
+    expect(find('course')).toBeNull()
+    expect(root.querySelector('option[value="onboarding"]')).toBeNull()
+    expect(root.querySelector('[data-testid=onboarding] [role=alert]')).not.toBeNull()
   })
 
   it('uses server dates, invalidates an edited preview and requires explicit confirmation, even for zero hires', async () => {
@@ -161,6 +277,7 @@ describe('new hire training in classroom administration', () => {
       method: 'POST', body: JSON.stringify({ enabled: false }),
     }))
     expect(find('state')!.textContent).toContain('Resume')
+    expect(root.textContent).toContain('Resuming makes you the rule owner')
     expect(find('run')).toBeNull()
     api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json(initial))
     await click('state')
@@ -192,6 +309,31 @@ describe('new hire training in classroom administration', () => {
     expect(find('more')).toBeNull()
     await click('records')
     expect(root.textContent).not.toContain('学员甲')
+  })
+
+  it('shows earlier exam timeouts separately from the current result, only for positive counts', async () => {
+    api.mockReturnValueOnce(json(initial))
+    await mount()
+    await click('toggle')
+    api.mockReturnValueOnce(json({ rows: [
+      { ...row, timedOutAttempts: 2 },
+      { ...row, learnerName: '学员乙', timedOutAttempts: 0 },
+      { ...row, learnerName: '学员丙' },
+    ], hasMore: false }))
+    await click('records')
+    const records = root.querySelectorAll('[data-testid=onboarding] tbody tr')
+    expect(records).toHaveLength(3)
+    expect(records[0]!.querySelectorAll('td')[1]!.textContent).toContain('通过')
+    expect(records[0]!.querySelectorAll('td')[1]!.textContent).toContain('超时 2 次')
+    expect(records[0]!.querySelectorAll('td')[2]!.textContent).toBe('95 / 100')
+    expect(root.querySelectorAll('[data-testid=onboarding-timeouts]')).toHaveLength(1)
+    await click('records')
+    for (const timedOutAttempts of [-1, 0.5, '2', null]) {
+      api.mockReturnValueOnce(json({ rows: [{ ...row, timedOutAttempts }], hasMore: false }))
+      await click('records')
+      expect(root.querySelector('[data-testid=onboarding] table')).toBeNull()
+      expect(root.querySelector('[data-testid=onboarding] [role=alert]')).not.toBeNull()
+    }
   })
 
   it('keeps confirmation unavailable after a malformed preview or a conflicting create', async () => {
@@ -251,6 +393,9 @@ describe('new hire training plans', () => {
     await change('add-course', second.courseVersionId)
     expect(find('preview')!.disabled).toBe(true)
     await change('plan-title', ' 入职培训 ')
+    expect(find('department')?.getAttribute('maxlength')).toBe('100')
+    expect(find('position')?.getAttribute('maxlength')).toBe('100')
+    expect(find('workType')?.getAttribute('maxlength')).toBe('80')
     await change('department', '生产部')
     await change('position', '技术员')
     await change('workType', ' 电工 ')

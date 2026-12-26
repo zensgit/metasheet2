@@ -29,7 +29,7 @@
       <label v-for="filter in filters" :key="filter.field">
         {{ filter.label }}
         <input
-          v-model="settings[filter.field]" :list="prefix + filter.field" maxlength="80" type="text"
+          v-model="settings[filter.field]" :list="prefix + filter.field" :maxlength="filter.field === 'workType' ? 80 : 100" type="text"
           :data-testid="'onboarding-' + filter.field" :disabled="disabled" :placeholder="tr('Any', '不限')">
         <datalist :id="prefix + filter.field">
           <option v-for="item in filter.items" :key="item" :value="item" />

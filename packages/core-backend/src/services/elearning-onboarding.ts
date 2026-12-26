@@ -9,6 +9,8 @@ import { readElearningAppInstallation } from './elearning-app-installation'
 import { normalizeElearningNotificationTimestamp } from './elearning-notification-delivery'
 import { isElearningNotificationDispatchEnabled } from './elearning-notification-dispatch'
 import { notifyElearningOnboarding } from './elearning-onboarding-inbox'
+import { CAN_OPEN_LEARNING } from './elearning-onboarding-access'
+import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
 
 type Actor = { orgId: string; actorId: string }
 type RuleKey = { orgId: string; courseVersionId: string }
@@ -26,7 +28,7 @@ type RuleInput = {
   certificateKey?: string
 }
 export class OnboardingError extends Error {
-  constructor(readonly code: 'invalid_input' | 'not_found' | 'conflict' | 'course_unavailable' | 'owner_unavailable' | 'unavailable') {
+  constructor(readonly code: 'invalid_input' | 'not_found' | 'conflict' | 'course_unavailable' | 'owner_unavailable' | 'credit_rule_required' | 'unavailable') {
     super(code)
   }
 }
@@ -77,6 +79,15 @@ async function checkCourse(tx: Tx, { orgId, courseVersionId }: RuleKey) {
   if (result.rows.length !== 1) throw new OnboardingError('course_unavailable')
 }
 
+// With incentives enabled the grading transaction must also award pass_exam.
+// Don't send new hires to an exam that rolls back every passing submission.
+async function missingCreditRule(tx: Tx, orgId: string, env: NodeJS.ProcessEnv) {
+  if (!isElearningCreditSurfaceEnabled(env)) return false
+  const active = await tx.query(`SELECT 1 FROM elearning_credit_rules
+    WHERE org_id = $1 AND behavior = 'pass_exam' AND status = 'active' FOR SHARE`, [orgId])
+  return active.rows.length !== 1
+}
+
 export async function onboardingOverview(tx: Tx, { orgId }: Actor, env: NodeJS.ProcessEnv) {
   const { notificationsEnabled: inbox } = await readElearningAppInstallation(tx, orgId)
   let dingTalk = false
@@ -110,7 +121,7 @@ export async function onboardingOverview(tx: Tx, { orgId }: Actor, env: NodeJS.P
   [orgId])
   const certificates = await listOnboardingCertificates(tx, orgId, env)
   return { today: clock.rows[0].today, courses: courses.rows, rules: rules.rows, options: choices.rows[0],
-    certificates, notifications: { inbox, dingTalk } }
+    certificates, creditRuleMissing: await missingCreditRule(tx, orgId, env), notifications: { inbox, dingTalk } }
 }
 
 function label(value: unknown, limit = 80) {
@@ -139,7 +150,11 @@ export async function configureOnboarding(
   const { courseVersionId, hireFrom, dueDays, reminderDays = 1, extraAttempts = 1 } = input
   const versions = [courseVersionId, ...(input.additionalCourseVersionIds ?? [])].sort()
   const title = input.planTitle === undefined ? null : label(input.planTitle)
-  const filters = [input.department, input.position, input.workType].map(v => v === undefined ? null : label(v))
+  const filters = [
+    input.department === undefined ? null : label(input.department, 100),
+    input.position === undefined ? null : label(input.position, 100),
+    input.workType === undefined ? null : label(input.workType),
+  ]
   if (versions.length > 10 || new Set(versions).size !== versions.length || (versions.length > 1 && !title)
       || !Number.isInteger(reminderDays) || reminderDays < 1 || reminderDays > 30
       || !Number.isInteger(extraAttempts) || extraAttempts < 0 || extraAttempts > 3) {
@@ -158,11 +173,14 @@ export async function configureOnboarding(
   if (date.rows[0]?.valid !== true) throw new OnboardingError('invalid_input')
   for (const id of versions) await checkCourse(tx, { orgId, courseVersionId: id })
   if (mode === 'preview') {
-    const counts = await tx.query(`SELECT count(*) FILTER (WHERE ${HIRED})::int AS "eligibleCount",
-        count(*) FILTER (WHERE u.hire_date IS NULL)::int AS "missingHireDateCount"
-      ${CANDIDATES}`, [orgId, versions, hireFrom, ...filters])
+    const counts = await tx.query(`SELECT count(*) FILTER (WHERE hired AND has_access)::int AS "eligibleCount",
+        count(*) FILTER (WHERE hired AND NOT has_access)::int AS "missingLearningAccessCount",
+        count(*) FILTER (WHERE hire_date IS NULL)::int AS "missingHireDateCount"
+      FROM (SELECT u.hire_date, ${HIRED} AS hired, ${CAN_OPEN_LEARNING} AS has_access ${CANDIDATES}) candidates`,
+    [orgId, versions, hireFrom, ...filters])
     return counts.rows[0]
   }
+  if (await missingCreditRule(tx, orgId, env)) throw new OnboardingError('credit_rule_required')
   const created = await tx.query(`INSERT INTO elearning_onboarding_rules
     (org_id, course_version_id, owner_id, hire_from, due_days, enabled, plan_key, plan_title,
      department, position, work_type, reminder_days, extra_attempts, certificate_key)
@@ -173,9 +191,12 @@ export async function configureOnboarding(
   return { ok: true }
 }
 
-export async function changeOnboardingState(tx: Tx, actor: Actor, courseVersionId: string, enabled: boolean) {
+export async function changeOnboardingState(tx: Tx, actor: Actor, courseVersionId: string, enabled: boolean, env: NodeJS.ProcessEnv) {
   const { orgId, actorId } = actor
-  if (enabled) await checkCourse(tx, { orgId, courseVersionId })
+  if (enabled) {
+    await checkCourse(tx, { orgId, courseVersionId })
+    if (await missingCreditRule(tx, orgId, env)) throw new OnboardingError('credit_rule_required')
+  }
   // Explicit resume delegates future batches to the current administrator.
   const changed = await tx.query(`UPDATE elearning_onboarding_rules SET enabled = $3,
       owner_id = CASE WHEN $3 THEN $4 ELSE owner_id END, updated_at = clock_timestamp(),
@@ -194,14 +215,14 @@ export async function planOnboardingBatch(tx: Tx, key: RuleKey): Promise<Onboard
   const rule = (await tx.query(`SELECT owner_id, department, position, work_type, to_char(hire_from, 'YYYY-MM-DD') AS hire_from
     FROM elearning_onboarding_rules WHERE org_id = $1 AND course_version_id = $2 AND enabled`, params)).rows[0]
   if (!rule) return null
-  const candidates = await tx.query(`SELECT u.id ${CANDIDATES} AND ${HIRED}
+  const candidates = await tx.query(`SELECT u.id ${CANDIDATES} AND ${HIRED} AND ${CAN_OPEN_LEARNING}
     ORDER BY u.hire_date, u.id LIMIT 50`, [key.orgId, [key.courseVersionId], rule.hire_from, rule.department, rule.position, rule.work_type])
   return { ...key, ownerId: String(rule.owner_id), userIds: candidates.rows.map(row => String(row.id)) }
 }
 
 // The rule row serializes manual runs, timers on different hosts, and pause.
 // The roster, normal assignment, batch link and inbox commit or roll back as one.
-export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled = false) {
+export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled = false, env = process.env) {
   const { orgId, courseVersionId } = key
   const params = [orgId, courseVersionId]
   if (!await verifyOnboardingOwner(tx, orgId, key.ownerId)) throw new OnboardingError('owner_unavailable')
@@ -209,21 +230,29 @@ export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled 
   // the active installation through commit so a disable cannot race a send.
   const app = await tx.query(`SELECT 1 ${ACTIVE_APP} AND app.tenant_id = $1 FOR SHARE OF app`, [orgId])
   if (app.rows.length !== 1) throw new OnboardingError('unavailable')
+  // All assignment writers hold this version FOR SHARE. Wait for earlier
+  // writers before the separate READ COMMITTED roster recheck below. Take
+  // the version before the rule, as exam starts and rule resumes do.
+  if (key.userIds.length) {
+    await tx.query(`SELECT 1 FROM elearning_course_versions
+      WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE`, params)
+  }
   const rule = (await tx.query(`SELECT owner_id, department, position, work_type, to_char(hire_from, 'YYYY-MM-DD') AS hire_from,
       now() + due_days * interval '24 hours' AS deadline
     FROM elearning_onboarding_rules WHERE org_id = $1 AND course_version_id = $2
-      AND ${scheduled ? DUE : 'enabled'} FOR UPDATE${scheduled ? ' SKIP LOCKED' : ''}`, params)).rows[0]
+      AND ${scheduled ? DUE : 'enabled'} FOR UPDATE SKIP LOCKED`, params)).rows[0]
   if (!rule || rule.owner_id !== key.ownerId) {
     if (scheduled) return { assignedCount: 0 }
     throw new OnboardingError('conflict')
   }
   const actorId = key.ownerId
   await checkCourse(tx, key)
+  if (await missingCreditRule(tx, orgId, env)) throw new OnboardingError('credit_rule_required')
   if (rule.work_type) {
     await tx.query(`SELECT user_id FROM elearning_onboarding_profiles
       WHERE org_id = $1 AND user_id = ANY($2::text[]) ORDER BY user_id FOR SHARE`, [orgId, key.userIds])
   }
-  const candidates = await tx.query(`SELECT u.id ${CANDIDATES} AND ${HIRED}
+  const candidates = await tx.query(`SELECT u.id ${CANDIDATES} AND ${HIRED} AND ${CAN_OPEN_LEARNING}
     AND u.id = ANY($7::text[]) ORDER BY u.id FOR SHARE OF u, m`,
   [orgId, [courseVersionId], rule.hire_from, rule.department, rule.position, rule.work_type, key.userIds])
   const userIds = candidates.rows.map(row => String(row.id))
@@ -258,10 +287,13 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
     const key = { orgId: String(row.org_id), courseVersionId: String(row.course_version_id) }
     try {
       await db.transaction(async tx => {
+        // A concurrent manual assignment may commit while we wait on the
+        // course version. The roster recheck needs a fresh statement snapshot.
+        await tx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         const plan = await planOnboardingBatch(tx, key)
         if (!plan || plan.ownerId !== row.owner_id) return
         await declareUserAccess(tx, { shared: [plan.ownerId, ...plan.userIds] })
-        await runOnboardingBatch(tx, plan, true)
+        await runOnboardingBatch(tx, plan, true, env)
       })
     } catch (error) {
       // A stale failure must not overwrite a newer run or a pause/resume.
@@ -274,14 +306,18 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
     // Separate commits keep a transient receipt/notification failure from
     // undoing a real assignment. Failed work remains eligible next tick.
     if (!isElearningOnboardingEnabled(env)) return
-    const markFailure = async () => {
+    // Report certificate errors to the owner without marking an otherwise
+    // usable course unavailable to learners during the reminder scan.
+    let certificateFailureRevision: string | undefined
+    if (row.certificate_key) {
+      try { await issueOnboardingCertificates(db, key, env) } catch { certificateFailureRevision = String(row.revision) }
+    }
+    let followupFailed = false
+    try { await runOnboardingFollowups(db, key, certificateFailureRevision) } catch { followupFailed = true }
+    if (certificateFailureRevision || followupFailed) {
       await db.query(`UPDATE elearning_onboarding_rules SET last_error = 'unavailable'
         WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $3::timestamptz
           AND enabled AND last_error IS NULL`, [key.orgId, key.courseVersionId, row.revision])
     }
-    if (row.certificate_key) {
-      try { await issueOnboardingCertificates(db, key, env) } catch { await markFailure() }
-    }
-    try { await runOnboardingFollowups(db, key) } catch { await markFailure() }
   }
 }

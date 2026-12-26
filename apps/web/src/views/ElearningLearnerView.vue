@@ -46,9 +46,11 @@
       v-else-if="pageResult"
       :title="pageCourse.title"
       :result="pageResult"
+      :attempts-remaining="resultAttemptsRemaining"
       :busy="busy"
       :is-zh="isZh"
       @refresh="void refreshResult()"
+      @retake="void retakeFromResult()"
       @back="void leavePage()"
     />
     <div v-else class="resume-exam">
@@ -158,7 +160,7 @@
         <div
           v-if="isElearningAssessmentCourse(course) && canUseCourse(course)
             && course.exam.attemptsRemaining !== undefined && course.video.status === 'completed'
-            && !canResumeExam(course) && !course.completed && resultFor(course)?.status !== 'awaiting_manual'"
+            && !canResumeExam(course) && !course.completed && !awaitingAttemptCount(course) && resultFor(course)?.status !== 'awaiting_manual'"
         >
           <dt>{{ sessionOrgText('Attempts remaining', '剩余考试次数') }}</dt>
           <dd data-testid="elearning-attempts-remaining">
@@ -204,7 +206,7 @@
         </button>
         <button
           type="button"
-          v-if="!noAttemptsLeft(course)"
+          v-if="!noAttemptsLeft(course) && !awaitingAttemptCount(course)"
           class="elearning-btn"
           :class="course.video.status === 'completed' ? 'elearning-btn--primary' : 'elearning-btn--secondary'"
           data-testid="elearning-start-exam"
@@ -395,6 +397,22 @@ const answeredQuestions = computed(() => paper.value?.questions.map(
   q => answerHasValue(answers.value[q.questionRevisionId]),
 ) ?? [])
 const pageResult = computed(() => pageCourse.value && resultFor(pageCourse.value))
+const resultAttemptsRemaining = computed(() => {
+  const course = pageCourse.value
+  if (!course || course.completed || !canUseCourse(course) || course.video.status !== 'completed'
+    || pageResult.value?.passed !== false || awaitingAttemptCount(course) || canResumeExam(course)) return undefined
+  return noAttemptsLeft(course) ? 0 : course.exam.attemptsRemaining
+})
+
+// A submit receipt confirms the grade, not whether the rule unlocked a retake.
+// Never reuse the count from before submission when the catalog refresh fails.
+function awaitingAttemptCount(course: ElearningLearnerAssessmentCourse): boolean {
+  const receipt = examResult.value
+  if (!receipt || course.courseVersionId !== examCourseVersionId.value || course.exam.attemptsRemaining === undefined) return false
+  const latest = course.exam.latestAttempt
+  return !latest || latest.attemptNo < receipt.attemptNo
+    || (latest.attemptNo === receipt.attemptNo && latest.status === 'started')
+}
 
 function resultFor(course: ElearningLearnerAssessmentCourse) {
   const latest = course.exam.latestAttempt
@@ -1425,11 +1443,16 @@ async function refreshResult(): Promise<void> {
   }
 }
 
+async function retakeFromResult(): Promise<void> {
+  if (pageCourse.value && resultAttemptsRemaining.value) await startExam(pageCourse.value)
+}
+
 async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void> {
   if (
     busy.value
     || !ready.value
     || course.video.status !== 'completed'
+    || awaitingAttemptCount(course)
     || noAttemptsLeft(course)
     || resultFor(course)?.status === 'awaiting_manual'
   ) return

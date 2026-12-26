@@ -271,7 +271,14 @@ export async function readOnboardingRecords(
       WHERE b.org_id = $1 AND b.course_version_id = $2
       ORDER BY m.assigned_at, m.user_id LIMIT 51 OFFSET $3
     ), ${RESULT_ROLLUP}
-    SELECT st.*, coalesce(nullif(btrim(u.name), ''), st.user_id) AS learner_name
+    SELECT st.*, coalesce(nullif(btrim(u.name), ''), st.user_id) AS learner_name,
+      (SELECT count(*)::int
+         FROM elearning_exam_attempts att
+         JOIN elearning_course_publish_requests pub
+           ON pub.org_id = att.org_id AND pub.course_version_id = att.course_version_id
+          AND pub.exam_item_id = att.course_version_item_id AND pub.exam_id = att.exam_id
+        WHERE att.org_id = $1 AND att.course_version_id = $2 AND att.user_id = st.user_id
+          AND att.expired_at IS NOT NULL AND att.started_at >= st.assigned_at) AS timed_out_attempts
     FROM states st
     LEFT JOIN user_orgs m ON m.org_id = $1 AND m.user_id = st.user_id AND m.is_active
     LEFT JOIN users u ON u.id = m.user_id AND u.is_active
@@ -282,6 +289,7 @@ export async function readOnboardingRecords(
       learnerName: textValue(row.learner_name),
       assignedAt: timestamp(row.assigned_at),
       deadline: timestamp(row.deadline),
+      timedOutAttempts: row.timed_out_attempts as number,
       assignmentStatus: row.revoked_at == null ? 'assigned' : 'revoked',
       courseProgress: enumValue(COURSE_PROGRESS, row.course_progress),
       examStatus: row.exam_status == null ? null : enumValue(EXAM_STATUS, row.exam_status),

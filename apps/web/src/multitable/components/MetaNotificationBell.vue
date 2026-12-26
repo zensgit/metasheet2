@@ -93,7 +93,10 @@ function inboxLink(n: MetaRecordSubscriptionNotification) {
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(n.recordId)) {
     for (const path of ['/learn', '/admin/elearning']) {
       const suffix = '\n' + path
-      if (n.message.endsWith(suffix)) return { text: n.message.slice(0, -suffix.length).trim(), path }
+      if (n.message.endsWith(suffix)) return {
+        text: n.message.slice(0, -suffix.length).trim(),
+        path: path === '/admin/elearning' ? '/admin/elearning#onboarding-title' : path,
+      }
     }
   }
   return parseApprovalNotificationLink(n)

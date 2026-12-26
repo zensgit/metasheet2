@@ -102,7 +102,10 @@ describe('MetaNotificationBell — 无数据表的站内通知', () => {
   let mounted: { container: HTMLElement; app: App } | null = null
   afterEach(() => { if (mounted) { mounted.app.unmount(); mounted.container.remove(); mounted = null } })
 
-  it.each(['/learn', '/admin/elearning'])('opens the fixed learning destination %s, never a sheet', async path => {
+  it.each([
+    ['/learn', '/learn'],
+    ['/admin/elearning', '/admin/elearning#onboarding-title'],
+  ])('opens the fixed learning destination %s, never a sheet', async (path, destination) => {
     const push = vi.fn(async () => undefined)
     const onNavigate = vi.fn()
     const text = '你有新的学习任务，请前往学习中心查看。'
@@ -113,13 +116,14 @@ describe('MetaNotificationBell — 无数据表的站内通知', () => {
     m.container.querySelector<HTMLElement>('[data-test="notification-item"]')!.click()
     await flush()
     expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledWith(['n_learn'])
-    expect(push).toHaveBeenCalledWith(path)
+    expect(push).toHaveBeenCalledWith(destination)
     expect(onNavigate).not.toHaveBeenCalled()
   })
 
   it.each([
     { message: '学习任务\n/learn?courseId=123' },
     { message: '培训记录\n/admin/elearning?user=1' },
+    { message: '培训记录\n/admin/elearning#onboarding-title' },
     { message: '培训记录\n/admin/elearning', sheetId: 'sheet' },
     { message: '学习任务\n//learn' },
     { message: '学习任务\n/learn', sheetId: 'sheet' },

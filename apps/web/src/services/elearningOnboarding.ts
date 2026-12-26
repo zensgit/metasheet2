@@ -67,6 +67,7 @@ export interface OnboardingOverview {
   today: string
   courses: OnboardingCourse[]
   rules: OnboardingRule[]
+  creditRuleMissing?: boolean
   options?: OnboardingOptions
   certificates?: { key: string, name: string }[]
   notifications?: { inbox: boolean, dingTalk: boolean }
@@ -75,6 +76,7 @@ export interface OnboardingOverview {
 export interface OnboardingPreview {
   eligibleCount: number
   missingHireDateCount: number
+  missingLearningAccessCount?: number
 }
 
 export interface OnboardingRecord {
@@ -84,6 +86,7 @@ export interface OnboardingRecord {
   assignmentStatus: 'assigned' | 'revoked'
   courseProgress: 'not_started' | 'in_progress' | 'completed'
   examStatus: 'not_started' | 'started' | 'pending_grading' | 'unpublished' | 'expired' | 'passed' | 'failed' | null
+  timedOutAttempts?: number
   score: number | null
   maxScore: number | null
   completedAt: string | null
@@ -134,6 +137,7 @@ function record(value: unknown): value is OnboardingRecord {
   if (!object(value) || !text(value.learnerName) || !date(value.assignedAt) || !date(value.deadline)
     || (value.completedAt !== null && !date(value.completedAt))
     || (value.assignmentStatus !== 'assigned' && value.assignmentStatus !== 'revoked')
+    || (value.timedOutAttempts !== undefined && !count(value.timedOutAttempts))
     || (!text(value.courseProgress) || !['not_started', 'in_progress', 'completed'].includes(value.courseProgress))
     || (value.examStatus !== null && (!text(value.examStatus)
       || !['not_started', 'started', 'pending_grading', 'unpublished', 'expired', 'passed', 'failed'].includes(value.examStatus)))) return false
@@ -160,10 +164,14 @@ async function request(send: typeof apiFetch, path: string, body?: object) {
 }
 
 export async function getOnboardingOverview(send: typeof apiFetch): Promise<OnboardingOverview> {
-  const { today, courses, rules, notifications, options, certificates } = await request(send, BASE)
+  const { today, courses, rules, notifications, options, certificates, creditRuleMissing } = await request(send, BASE)
   if (!day(today) || !Array.isArray(courses) || !courses.every(course)
     || !Array.isArray(rules) || !rules.every(rule)) invalid()
   const result: OnboardingOverview = { today, courses, rules }
+  if (creditRuleMissing !== undefined) {
+    if (typeof creditRuleMissing !== 'boolean') invalid()
+    result.creditRuleMissing = creditRuleMissing
+  }
   if (certificates !== undefined) {
     if (!Array.isArray(certificates) || !certificates.every(item => object(item) && text(item.key) && text(item.name))) invalid()
     result.certificates = certificates
@@ -183,9 +191,10 @@ export async function getOnboardingOverview(send: typeof apiFetch): Promise<Onbo
 }
 
 export async function previewOnboarding(input: OnboardingInput, send: typeof apiFetch): Promise<OnboardingPreview> {
-  const { eligibleCount, missingHireDateCount } = await request(send, BASE + '/preview', input)
-  if (!count(eligibleCount) || !count(missingHireDateCount)) invalid()
-  return { eligibleCount, missingHireDateCount }
+  const { eligibleCount, missingHireDateCount, missingLearningAccessCount } = await request(send, BASE + '/preview', input)
+  if (!count(eligibleCount) || !count(missingHireDateCount)
+    || (missingLearningAccessCount !== undefined && !count(missingLearningAccessCount))) invalid()
+  return { eligibleCount, missingHireDateCount, missingLearningAccessCount }
 }
 
 export async function createOnboardingRule(input: OnboardingInput, send: typeof apiFetch): Promise<void> {

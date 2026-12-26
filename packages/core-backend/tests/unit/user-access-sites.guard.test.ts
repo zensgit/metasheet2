@@ -207,7 +207,7 @@ describe('user access site ledger', () => {
     expectInOrder(batches, [
       'const plan = await planOnboardingBatch(tx, key)',
       'await declareUserAccess(tx, { shared: [plan.ownerId, ...plan.userIds] })',
-      'await runOnboardingBatch(tx, plan, true)',
+      'await runOnboardingBatch(tx, plan, true, env)',
     ])
     // The three conditional user row locks are assembled from SQL fragments.
     expect(batches).toContain('u.id = ANY($7::text[]) ORDER BY u.id FOR SHARE OF u, m')
@@ -518,12 +518,18 @@ describe('a declaration is the first lock of its transaction', () => {
   it('in every file that declares, nothing locks or writes between the start of a transaction and its declaration', () => {
     const declaring = Object.entries(USER_ACCESS_SITE_LEDGER).filter(([file, entry]) => (entry.sites.declaration ?? 0) > 0 && !DEFINES.includes(file))
     expect(declaring.length).toBeGreaterThan(12)
-    const seen = declaring.map(([file, entry]) => {
+    const inspected = declaring.map(([file, entry]) => {
       const found = beforeDeclarations(fs.readFileSync(path.join(REPO_ROOT, file), 'utf8'))
       return { file, declarations: found.length, registered: entry.sites.declaration, late: found.filter((one) => !one.opened || one.earlier !== null) }
     })
+    // Each of the three onboarding transactions needs its own first declaration.
+    // Account for them separately from the existing platform-wide count.
+    const onboarding = inspected.filter(one => one.file.startsWith('packages/core-backend/src/services/elearning-onboarding'))
+    expect(onboarding).toHaveLength(3)
+    for (const one of onboarding) expect(one).toMatchObject({ declarations: 1, registered: 1, late: [] })
+    const seen = inspected.filter(one => !onboarding.includes(one))
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(44)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(41)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {

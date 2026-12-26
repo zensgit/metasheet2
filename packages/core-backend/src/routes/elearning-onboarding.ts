@@ -12,7 +12,10 @@ import { ExportRequestError, readElearningResultActor } from './elearning-assign
 
 const ROOT = '/api/elearning/onboarding'
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
-const STATUS = { invalid_input: 400, not_found: 404, conflict: 409, owner_unavailable: 409, course_unavailable: 409, unavailable: 503 }
+const STATUS = {
+  invalid_input: 400, not_found: 404, conflict: 409, owner_unavailable: 409, course_unavailable: 409,
+  credit_rule_required: 409, unavailable: 503,
+}
 type Actor = Awaited<ReturnType<typeof readElearningResultActor>>
 
 function version(value: unknown): string {
@@ -97,11 +100,11 @@ export function createElearningOnboardingRouter(
   router.post('/api/elearning/onboarding/:version/state', run((tx, actor, req) => {
     checkBody(req, ['enabled'])
     if (typeof req.body.enabled !== 'boolean') throw new OnboardingError('invalid_input')
-    return changeOnboardingState(tx, actor, version(req.params.version), req.body.enabled)
+    return changeOnboardingState(tx, actor, version(req.params.version), req.body.enabled, env)
   }))
   router.post('/api/elearning/onboarding/:version/run', run((tx, _actor, _req, plan) => {
     if (!plan) throw new OnboardingError('conflict')
-    return runOnboardingBatch(tx, plan)
+    return runOnboardingBatch(tx, plan, false, env)
   }, 'batch'))
   router.post('/api/elearning/onboarding/work-type', run((tx, actor, req) =>
     setOnboardingWorkType(tx, actor, req.body.userId, req.body.workType), 'profile'))

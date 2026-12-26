@@ -25,21 +25,14 @@ function attainment(lock: boolean) {
     SELECT r.* FROM elearning_onboarding_rules seed
     JOIN elearning_onboarding_rules r ON r.org_id = seed.org_id AND r.plan_key = seed.plan_key
     WHERE seed.org_id = $1 AND seed.course_version_id = $2
-  ), participants AS (
-    -- A manual assignment may already cover one course. Require an actual
-    -- active onboarding assignment in this plan before crediting that course.
-    SELECT DISTINCT m.user_id
-    FROM plan r
-    JOIN elearning_onboarding_batches b ON b.org_id = r.org_id AND b.course_version_id = r.course_version_id
-    JOIN elearning_assignment_members m ON m.org_id = r.org_id AND m.assignment_id = b.assignment_id
-    WHERE m.revoked_at IS NULL
   ), memberships AS (
     SELECT r.org_id, r.plan_key, r.course_version_id, r.enabled, m.user_id,
-           p.video_item_id, p.exam_item_id, p.exam_id,
+           b.assignment_id IS NOT NULL AS automatic, p.video_item_id, p.exam_item_id, p.exam_id,
            nullif(btrim(u.department), '') AS department, coalesce(nullif(btrim(u.name), ''), m.user_id) AS name
       FROM plan r
       JOIN elearning_assignment_members m ON m.org_id = r.org_id AND m.course_version_id = r.course_version_id
-      JOIN participants enrolled ON enrolled.user_id = m.user_id
+      LEFT JOIN elearning_onboarding_batches b ON b.org_id = m.org_id
+        AND b.course_version_id = m.course_version_id AND b.assignment_id = m.assignment_id
       JOIN elearning_course_publish_requests p ON p.org_id = r.org_id AND p.course_version_id = r.course_version_id
       JOIN user_orgs member ON member.org_id = r.org_id AND member.user_id = m.user_id AND member.is_active
       JOIN users u ON u.id = m.user_id AND u.is_active AND u.role <> 'disabled'
@@ -49,7 +42,10 @@ function attainment(lock: boolean) {
          AND other.is_active AND other.org_id <> m.org_id)
        ${lock ? 'AND m.user_id = ANY($3::text[]) ORDER BY m.user_id, m.id FOR SHARE OF m, member, u' : ''}
   ), roster AS (
+    -- Derive participation from the same rows locked for issuance. A manual
+    -- assignment counts toward a plan only while an automatic one survives.
     SELECT DISTINCT ON (user_id, course_version_id) * FROM memberships
+     WHERE user_id IN (SELECT user_id FROM memberships WHERE automatic)
   ), progress AS (
     SELECT r.*, video.watched, grades.attempted, grades.passed_at
     FROM roster r

@@ -5,7 +5,7 @@
   >
     <h2 id="onboarding-title">
       <span v-if="embedded" class="embedded-title">{{ tr('New hire training', '新人培训') }}</span>
-      <button v-else type="button" data-testid="onboarding-toggle" :aria-expanded="open" @click="open = !open">
+      <button v-else ref="toggle" type="button" data-testid="onboarding-toggle" :aria-expanded="open" @click="open = !open">
         <span>{{ tr('New hire training', '新人培训') }}</span>
         <span class="summary">
           {{ tr(`${active} active`, `已启用 ${active} 项`) }}
@@ -13,6 +13,10 @@
         </span>
       </button>
     </h2>
+    <p v-if="overview?.creditRuleMissing" class="credit-warning" role="alert" data-testid="onboarding-credit-required">
+      {{ tr('Incentives are on, but learners cannot submit a passing exam. Publish a “Pass exam” rule under Credit rules in Classroom Admin, then refresh New hire training.',
+        '激励已启用，缺少「考试通过」学分规则，学员达到及格分数时将无法交卷。请先在云课堂管理的「学分规则」中发布「考试通过」规则，再刷新新人培训。') }}
+    </p>
     <div v-if="open" class="body">
       <div class="row">
         <p>{{ tr('Assign video courses automatically. Learners take the exam after watching.', '自动指派视频课，看完后参加考试。') }}</p>
@@ -29,8 +33,13 @@
             {{ overview.notifications.dingTalk ? tr('DingTalk configured', '钉钉推送 已配置') : tr('DingTalk off', '钉钉推送 未启用') }}
           </span>
           <span class="hint">{{ overview.notifications.dingTalk
-            ? tr('Delivery depends on each learner’s linked account.', '实际送达取决于个人绑定。')
+            ? tr('DingTalk covers assignments and released grades for linked accounts.', '钉钉仅推送任务指派和成绩公布，实际送达取决于个人绑定。')
             : tr('Learners can still find assignments in the Learning Center.', '学员仍可在学习中心查看培训任务。') }}</span>
+          <span class="hint">{{ overview.notifications.inbox
+            ? tr('Reminders, retake alerts and owner updates appear only in the workbench inbox.',
+              '催办、补考和负责人通知仅发送到多维表工作台铃铛。')
+            : tr('Enable in-app notifications to receive reminders, retake alerts and owner updates.',
+              '请启用站内通知，以接收催办、补考和负责人通知。') }}</span>
         </div>
         <details v-if="overview.options" class="trade">
           <summary>{{ tr('Manage an employee’s trade', '维护员工工种') }}</summary>
@@ -105,9 +114,13 @@
               <span v-if="settings.additionalCourseVersionIds.length">{{ tr('Unique learners across all selected courses', '已按所选课程合并去重') }}</span>
               <span>{{ tr(`${previewed.missingHireDateCount} missing a hire date`, `${previewed.missingHireDateCount} 人缺少入职日期`) }}</span>
             </div>
+            <p v-if="previewed.missingLearningAccessCount" data-testid="onboarding-missing-access">
+              {{ tr(`${previewed.missingLearningAccessCount} others match but lack learning access. Grant access so the next scan can assign them.`,
+                `另有 ${previewed.missingLearningAccessCount} 人符合条件但缺少学习权限。请先授权，系统将在后续扫描时补发指派。`) }}
+            </p>
             <p>{{ tr('The roster updates at each run. Prior assignments of the same course version, even revoked ones, are skipped.',
               '每次执行时重新筛选本组织成员。同一课程版本已指派过的学员不会重复收到，已撤销的也会跳过。') }}</p>
-            <button type="button" class="primary" data-testid="onboarding-enable" :disabled="locked || !valid" @click="enable">
+            <button type="button" class="primary" data-testid="onboarding-enable" :disabled="locked || !valid || overview.creditRuleMissing" @click="enable">
               {{ tr('Enable automatic assignment', '确认启用自动指派') }}
             </button>
           </div>
@@ -158,16 +171,20 @@
             <span>{{ rule.lastRunAt ? tr('Last run ', '上次执行 ') + time(rule.lastRunAt) : tr('Awaiting first run', '待首次执行') }}</span>
           </div>
           <p v-if="rule.lastError" role="alert">{{ problem(rule.lastError) }}</p>
+          <p v-if="!rule.enabled" class="hint">
+            {{ tr('Resuming makes you the rule owner for future assignments and notifications.',
+              '恢复后，你将成为此规则的负责人，接管后续指派及负责人通知。') }}
+          </p>
           <div class="actions">
             <button
               type="button" :disabled="locked" data-testid="onboarding-records"
               :aria-expanded="records?.id === rule.courseVersionId" @click="toggleRecords(rule)">
               {{ records?.id === rule.courseVersionId ? tr('Hide records', '收起记录') : tr('Training records', '培训记录') }}
             </button>
-            <button type="button" v-if="rule.enabled" :disabled="locked" data-testid="onboarding-run" @click="run(rule)">
+            <button type="button" v-if="rule.enabled" :disabled="locked || overview?.creditRuleMissing" data-testid="onboarding-run" @click="run(rule)">
               {{ tr('Assign one batch now', '立即指派一批') }}
             </button>
-            <button type="button" :disabled="locked" data-testid="onboarding-state" @click="toggleState(rule)">
+            <button type="button" :disabled="locked || (!rule.enabled && overview?.creditRuleMissing)" data-testid="onboarding-state" @click="toggleState(rule)">
               {{ rule.enabled ? tr('Pause', '暂停规则') : tr('Resume', '恢复规则') }}
             </button>
           </div>
@@ -196,7 +213,12 @@
                         <span v-if="row.assignmentStatus === 'revoked'">{{ tr('Revoked', '已撤销') }}</span>
                       </th>
                       <td>{{ progressLabels[row.courseProgress] }}</td>
-                      <td>{{ row.examStatus ? examLabels[row.examStatus] : '—' }}</td>
+                      <td>
+                        {{ row.examStatus ? examLabels[row.examStatus] : '—' }}
+                        <span v-if="row.timedOutAttempts" class="hint" data-testid="onboarding-timeouts">
+                          · {{ tr(`Timed out: ${row.timedOutAttempts}`, `超时 ${row.timedOutAttempts} 次`) }}
+                        </span>
+                      </td>
                       <td>{{ score(row) }}</td>
                       <td>{{ time(row.assignedAt) }}</td>
                       <td>{{ time(row.deadline) }}</td>
@@ -217,7 +239,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { routerKey } from 'vue-router'
 import { useElearningDraft } from '../composables/useElearningDraft'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
 import ElearningOnboardingPlanFields from './ElearningOnboardingPlanFields.vue'
@@ -234,6 +257,8 @@ const props = defineProps<{ isZh: boolean, publishedCourse: OnboardingCourse | n
 const emit = defineEmits<{ available: [value: boolean], busy: [value: boolean], enabled: [versionId: string] }>()
 const tr = (en: string, zh: string) => props.isZh ? zh : en
 const draft = useElearningDraft()
+const router = props.embedded ? null : inject(routerKey, null)
+const toggle = ref<HTMLButtonElement>()
 const open = ref(!!props.embedded)
 const busy = ref(false)
 const locked = computed(() => busy.value || props.disabled)
@@ -347,6 +372,7 @@ watch(() => props.publishedCourse, async course => {
 })
 
 function problem(code: string) {
+  if (code === 'credit_rule_required') return tr('The last run lacked the “Pass exam” credit rule.', '上次执行时缺少「考试通过」学分规则。')
   if (code === 'owner_unavailable') return tr('Rule owner unavailable. Pause and resume as an active administrator.',
     '规则负责人已不可用。请由当前管理员暂停后恢复规则，接管后续指派。')
   if (code === 'course_unavailable') return tr('Check that the course and exam are still available.', '请检查课程和考试是否仍然可用。')
@@ -370,6 +396,11 @@ async function perform(task: () => Promise<void>, initial = false) {
       return
     }
     open.value = true
+    if (status === 409 && code === 'credit_rule_required' && overview.value) {
+      overview.value = { ...overview.value, creditRuleMissing: true }
+      previewed.value = undefined
+      return
+    }
     if (code === 'conflict') error.value = tr('This rule changed. Refresh before continuing.', '规则已变化，请刷新后再操作。')
     else if (status === 400) error.value = tr('Check your entries and refresh the available options.', '请检查填写内容，刷新后核对可用选项。')
     else error.value = problem(code)
@@ -380,7 +411,15 @@ async function perform(task: () => Promise<void>, initial = false) {
 }
 
 async function reload() {
-  const data = await getOnboardingOverview(draft.fetch)
+  let data: OnboardingOverview
+  try {
+    data = await getOnboardingOverview(draft.fetch)
+  } catch (cause) {
+    // A missing overview means the feature is off, even if this session saw it
+    // earlier. A 404 for an individual employee or rule must not disable it.
+    if (cause instanceof ElearningApiError && cause.status === 404) overview.value = undefined
+    throw cause
+  }
   if (!draft.isCurrent()) return
   overview.value = data
   metrics.value = previewed.value = undefined
@@ -458,7 +497,7 @@ function preview() {
 }
 
 function enable() {
-  if (!previewed.value || !valid.value) return
+  if (!previewed.value || !valid.value || overview.value?.creditRuleMissing) return
   return perform(async () => {
     previewed.value = undefined
     const query = input()
@@ -472,6 +511,7 @@ function enable() {
 }
 
 function toggleState(rule: OnboardingRule) {
+  if (!rule.enabled && overview.value?.creditRuleMissing) return
   return perform(async () => {
     await setOnboardingRuleState(rule.courseVersionId, !rule.enabled, draft.fetch)
     if (draft.isCurrent()) await reload()
@@ -479,6 +519,7 @@ function toggleState(rule: OnboardingRule) {
 }
 
 function run(rule: OnboardingRule) {
+  if (overview.value?.creditRuleMissing) return
   return perform(async () => {
     const count = await runOnboardingRule(rule.courseVersionId, draft.fetch)
     if (!draft.isCurrent()) return
@@ -501,7 +542,14 @@ function loadRecords(rule: OnboardingRule, previous: OnboardingRecord[] = []) {
   })
 }
 
-onMounted(() => void refresh(true))
+onMounted(async () => {
+  await refresh(true)
+  // Owner notifications link to this panel. Do not fetch roster details on navigation.
+  if (!draft.isCurrent() || router?.currentRoute.value.hash !== '#onboarding-title') return
+  open.value = true
+  await nextTick()
+  toggle.value?.focus()
+})
 </script>
 
 <style scoped>
@@ -549,6 +597,7 @@ h2 button {
 [aria-expanded="true"] .chevron { transform: rotate(180deg) translateY(-3px); }
 .body, article, form, .preview, label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .body { padding: 0 18px 16px; gap: 14px; }
+.credit-warning { padding: 0 18px 12px; }
 .row, .actions, .details, .preview div { flex-wrap: wrap; }
 .fields { display: grid; grid-template-columns: minmax(0, 1.65fr) repeat(2, minmax(0, 1fr)); gap: 12px; }
 form, article { padding-top: 14px; border-top: 1px solid var(--line); }
