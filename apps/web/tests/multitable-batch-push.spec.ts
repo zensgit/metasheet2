@@ -408,6 +408,12 @@ describe('direct push', () => {
     expect(projectNoPrefill([{ ...column, type: 'number' }], rows)).toEqual(none)
     expect(projectNoPrefill([{ ...column, name: '项目号 ' }], rows)).toEqual(none)
     expect(projectNoPrefill([column], [])).toEqual(none)
+    const english = { ...column, name: 'Project No' }
+    const second = { ...column, id: 'second' }
+    expect(projectNoPrefill([english], rows).value).toBe('P-1')
+    expect(projectNoPrefill([english, second], rows)).toEqual(none)
+    expect(projectNoPrefill([{ ...column, name: 'Other' }, second], rows, column.id).value).toBe('P-1')
+    expect(projectNoPrefill([english, column], rows, column.id)).toEqual(none)
   })
 })
 

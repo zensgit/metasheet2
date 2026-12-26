@@ -45,6 +45,10 @@ const details = () => root.querySelectorAll<HTMLDetailsElement>('details')
 async function flush() {
   await new Promise(resolve => setTimeout(resolve, 0))
   await nextTick()
+  // The panel sees every click first, and Vue then drops a click on a button that was attached in
+  // the same millisecond. Nobody clicks that fast, but a test does: let the clock move on.
+  const rendered = Date.now()
+  while (Date.now() === rendered) await new Promise(resolve => setTimeout(resolve, 1))
 }
 async function click(element: Element | null) {
   expect(element).toBeTruthy()

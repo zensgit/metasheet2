@@ -71,7 +71,7 @@ function hubSystem(overrides: Record<string, unknown> = {}) {
     kindRegistered: true,
     role: 'source',
     status: 'active',
-    lastTestedAt: '2026-08-30T02:00:00.000Z',
+    lastTestedAt: new Date(2026, 7, 30, 2, 0).toISOString(),
     hasLastError: false,
     connection: {
       model: 'data-source',

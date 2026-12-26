@@ -178,9 +178,10 @@ export function defineStockPreparationBomRelationsRealDbCases(): void {
       }
       expect(res.body.data.capabilities.stockPreparationBomRelations).toEqual({
         ...core, componentSpecFieldId: phys('componentSpec'), totalQuantityFieldId: phys('totalQuantity'),
+        projectNoFieldId: phys('projectNo'),
       })
 
-      for (const hidden of [['componentSpec'], ['totalQuantity'], ['componentSpec', 'totalQuantity']]) {
+      for (const hidden of [['componentSpec'], ['totalQuantity'], ['projectNo'], ['componentSpec', 'totalQuantity', 'projectNo']]) {
         try {
           for (const logical of hidden) {
             await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)',
@@ -192,6 +193,7 @@ export function defineStockPreparationBomRelationsRealDbCases(): void {
             ...core,
             ...(!hidden.includes('componentSpec') ? { componentSpecFieldId: phys('componentSpec') } : {}),
             ...(!hidden.includes('totalQuantity') ? { totalQuantityFieldId: phys('totalQuantity') } : {}),
+            ...(!hidden.includes('projectNo') ? { projectNoFieldId: phys('projectNo') } : {}),
           })
         } finally {
           await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2', [sheetId, READER.id])

@@ -850,6 +850,15 @@ export interface MultitableRecordsAPI {
     version: number
     data: Record<string, unknown>
   }>>
+  /**
+   * When the rows of the project's own sheets last changed (null = never had a row): cheap for any sheet size, so a
+   * plugin that keeps numbers about a sheet can tell whether they are old. A restore from the recycle bin is not
+   * seen. Sheets not registered to `projectId` are left out. Absent on an older host.
+   */
+  readSheetChangeTimes?(input: {
+    projectId: string
+    sheetIds: string[]
+  }): Promise<Array<{ sheetId: string; changedAt: string | null }>>
   createRecord(input: {
     sheetId: string
     data: Record<string, unknown>

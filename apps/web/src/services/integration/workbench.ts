@@ -1907,14 +1907,22 @@ function normalizeScopeWorkspaceId(value: string | null | undefined): string | n
 export function externalSystemScopeWriteBlock(
   system: Pick<WorkbenchExternalSystem, 'workspaceId'>,
   scope: IntegrationScope = {},
+  locale = 'zh-CN',
 ): string {
   if (!system) return NO_SCOPE_WRITE_BLOCK
   const hint = normalizeScopeWorkspaceId(scope.workspaceId)
   const rowScope = normalizeScopeWorkspaceId(system.workspaceId)
   if (rowScope === hint) return NO_SCOPE_WRITE_BLOCK
-  return rowScope === null
-    ? '这是租户级连接（未归属当前工作区）：在当前工作区里不能编辑 / 停用 / 启用 / 删除——这几个写按精确作用域匹配，服务端会直接拒绝（409 / 404），请清空上方的工作区、到租户级作用域里做。「测试连接」不受此限：它按连接自身的作用域写入，会改这行的 status / last_tested_at / last_error。'
-    : '这条连接属于另一个工作区：在当前工作区里不能编辑 / 停用 / 启用 / 删除。'
+  const text = rowScope === null
+    ? {
+      zh: '所有工作区共用这条连接，不能在这里改名、编辑、停用、启用或删除。「测试连接」仍可用，测试结果会更新这条共享连接。请联系实施人员在「实施设置」里修改。',
+      en: 'All workspaces share this connection. You cannot rename, edit, disable, enable or delete it here. “Test connection” still works and updates the shared result. Ask an implementer to change it in “Implementer settings”.',
+    }
+    : {
+      zh: '这条连接属于另一个工作区，不能在这里编辑、停用、启用或删除。',
+      en: 'This connection belongs to another workspace. You cannot edit, disable, enable or delete it here.',
+    }
+  return locale === 'zh-CN' ? text.zh : text.en
 }
 
 /**

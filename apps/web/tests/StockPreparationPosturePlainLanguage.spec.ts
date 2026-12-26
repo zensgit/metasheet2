@@ -20,7 +20,9 @@ import {
   stockPrepErrorCopyText,
   stockPrepErrorPlain,
   stockPrepPosturePlain,
+  stockPrepSyncReasonPlain,
   stockPrepSourceBlockerPlain,
+  stockPrepProjectTargetWritePreviewText,
 } from '../src/services/integration/stockPreparation/plainLanguage'
 
 // THE FOURTH SITE OF THE POSTURE FENCE, made mechanical.
@@ -362,6 +364,10 @@ describe('stock-prep posture plain language', () => {
     return [...new Set(codes)].sort()
   }
 
+  it('names the snapshot menu when explaining a missing archive', () => {
+    expect(stockPrepSyncReasonPlain('BATCH_ARCHIVE_KEPT_DUPLICATES')?.zhNext).toContain('「BOM 快照批次与差异」')
+  })
+
   it('the handoff tenant-wall codes each have their own sentence, send the reader to an admin, and never invite a retry', () => {
     const codes = serverHandoffWallCodes()
     // Anti-vacuity: the text read found exactly the family the server raises today.
@@ -394,7 +400,8 @@ describe('stock-prep posture plain language', () => {
       expect(plain.zh, `${code} is not the export sentence`).not.toContain('导出')
     }
     // The binding refusals name the admin's first check — the preflight step, by its on-screen name.
-    for (const code of ['STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH', 'STOCK_PREPARATION_HANDOFF_TARGET_OWNER_UNKNOWN']) {
+    for (const code of ['STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH', 'STOCK_PREPARATION_HANDOFF_TARGET_OWNER_UNKNOWN',
+      'PREP_LINE_EXPORT_TARGET_TENANT_MISMATCH', 'PREP_LINE_EXPORT_TARGET_OWNER_UNKNOWN']) {
       expect(stockPrepErrorPlain(code).zhNext, `${code} names the preflight step`).toContain('体检：这套部署缺什么')
       expect(stockPrepErrorPlain(code).enNext, `${code} names the preflight step (en)`).toContain('Health check: what this deployment is missing')
     }
@@ -435,5 +442,9 @@ describe('stock-prep posture plain language', () => {
     expect(stockPrepConflictTypePlain(null)).toBeNull()
     expect(stockPrepConflictTypePlain(undefined)).toBeNull()
     expect(stockPrepConflictTypePlain('')).toBeNull()
+  })
+
+  it.each([0, 2])('a preview that writes nothing does not say what the sheet holds (%i skipped)', (skip) => {
+    expect(stockPrepProjectTargetWritePreviewText({ add: 0, update: 0, inactive: 0, skip }).zh).toBe('这次没有要写入的行。')
   })
 })
