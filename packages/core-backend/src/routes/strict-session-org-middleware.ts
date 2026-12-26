@@ -100,7 +100,7 @@ export function strictSessionOrgMiddleware(
       }
       return next()
     }
-    if (!isSessionJwtRequest(req) || exempt(req.method, req.path)) return next()
+    if (exempt(req.method, req.path)) return next()
     const refuse = await sessionRefusal(req, query)
     if (refuse) return refuse(res)
     return next()
