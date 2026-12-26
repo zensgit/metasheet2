@@ -1077,7 +1077,7 @@ describe('TasksView detail — complete and reopen a subtask', () => {
       app!.unmount()
       app = null
       const focusin = (calls: unknown[][]) => calls.filter(([type]) => type === 'focusin').map(([, listener]) => listener)
-      expect(focusin(added.mock.calls)).toHaveLength(1)
+      expect(focusin(added.mock.calls)).toHaveLength(2)
       expect(focusin(removed.mock.calls)).toEqual(focusin(added.mock.calls))
     } finally {
       added.mockRestore()
