@@ -6,7 +6,7 @@
 export function parseDingTalkBooleanEnv(name: string, fallback: boolean): boolean {
   const raw = String(process.env[name] ?? '').trim().toLowerCase()
   if (!raw) return fallback
-  if (['1', 'true', 'yes', 'on', 'enabled'].includes(raw)) return true
+  if (raw === 'true') return true
   if (['0', 'false', 'no', 'off', 'disabled'].includes(raw)) return false
   return fallback
 }
