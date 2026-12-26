@@ -287,7 +287,7 @@
  * opened them (`[fe-49]`): opening one focuses its confirm button, which its prompt describes (the
  * prompt is also a status message); cancelling it focuses the button that comes back.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, shallowRef, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
 import { isInputMethodKey, moveFocusWithin } from '../../tasks/focusTrap'
@@ -401,6 +401,8 @@ const titleRef = ref<HTMLElement | null>(null)
 
 // Late-result guards: the read compares its generation, a write its token; unmounting advances both.
 let readGeneration = 0
+// The list the page held when the roster was last asked for.
+let rosterReadUnder: TaskList | null = null
 let writeToken = 0
 let writing = false
 // [fe-48] the control a write started from. While the write is out every control is disabled, and
@@ -417,12 +419,13 @@ const canManageMembers = computed(() => props.list.myRole === 'edit' || props.li
 /** The viewer's own id once resolved; `null` while it is pending or could not be resolved. */
 const viewerId = computed(() => (props.currentUserStatus === 'known' ? props.currentUserId : null))
 
-// The roster can show a demotion before the page next reads the list.
-const canAddMembers = computed(() => {
+const rosterSaysReadOnly = computed(() => {
   const state = readState.value
-  return canManageMembers.value && state.kind === 'ok'
-    && !state.members.some((row) => row.userId === viewerId.value && row.role === 'read')
+  return state.kind === 'ok' && state.members.some((row) => row.userId === viewerId.value && row.role === 'read')
 })
+
+// The roster can show a demotion before the page next reads the list.
+const canAddMembers = computed(() => canManageMembers.value && readState.value.kind === 'ok' && !rosterSaysReadOnly.value)
 
 // [fe-28] never the viewer's own row, and no row before the viewer's id is known.
 function canChangeRole(row: TaskListMembership): boolean {
@@ -552,6 +555,7 @@ async function loadMembers(options: {
 } = {}): Promise<boolean> {
   if (!memberNames.identityHolds()) return false
   const mine = ++readGeneration
+  rosterReadUnder = props.list
   const switches = memberNames.identitySwitches()
   if (!options.quiet) readState.value = { kind: 'loading' }
   const isSuperseded = () => mine !== readGeneration || options.isCurrent?.() === false
@@ -686,26 +690,32 @@ function resetAdd(): void {
   clearAddFeedback()
 }
 
-watch(canAddMembers, (manage) => {
-  if (!manage) resetAdd()
-})
-
-// The roster on screen can still hold the narrower role the viewer had when it was read. Checked at
-// every list refresh, so a read that failed is made up for by the next one.
-watch([() => props.list, () => props.list.myRole], () => {
-  const state = readState.value
-  if (writing || props.pending || state.kind !== 'ok' || !canManageMembers.value) return
-  if (state.members.some((row) => row.userId === viewerId.value && row.role === 'read')) {
-    void loadMembers({ quiet: true, keepOnError: true })
-  }
+// Only an answer from the server drops the draft: the list's role or a roster. The viewer's own id
+// can arrive while an old roster is on screen, which hides the form but says nothing new.
+watch([canManageMembers, readState], () => {
+  if (!canAddMembers.value) resetAdd()
 })
 
 watch(() => props.listId, () => {
+  // A write to the previous list is let go: its answer must not reach this one.
+  if (writing) {
+    endWrite(writeToken)
+    writeToken += 1
+  }
   resetAdd()
   banner.value = null
   clearScopedMemberNames()
   memberNames.clear()
   void loadMembers()
+})
+
+// The roster is read again when it failed to load or contradicts the list's role, and the list is
+// newer than the last roster read. So each list refresh leads to at most one such read.
+watch([() => props.list, () => props.pending, viewerId, readState], () => {
+  if (writing || props.pending || props.list === rosterReadUnder) return
+  if (readState.value.kind === 'error' || (canManageMembers.value && rosterSaysReadOnly.value)) {
+    void loadMembers({ quiet: true, keepOnError: true })
+  }
 })
 
 function canPick(): boolean {
@@ -763,11 +773,6 @@ async function discardPerson(id: string): Promise<void> {
   focusPickerButton()
 }
 
-function removeConfirmedPeople(confirmed: ReadonlySet<string>): void {
-  pendingPeople.value = pendingPeople.value.filter((person) => !confirmed.has(person.id))
-  if (confirmed.has(typedId.value)) newMemberId.value = ''
-}
-
 async function onAdd(): Promise<void> {
   if (pickerOpen.value || !canAddMembers.value || atMemberCap.value) return
   const batch = pendingIds.value
@@ -776,6 +781,7 @@ async function onAdd(): Promise<void> {
   const role = newMemberRole.value
   const generation = addGeneration
   const people = pendingPeople.value
+  const typed = typedId.value
   const token = beginWrite()
   if (token === null) return
   const isCurrent = () => token === writeToken && writeAccountHolds() && props.listId === listId
@@ -785,6 +791,11 @@ async function onAdd(): Promise<void> {
     let unknown = false
     // Only an answer from this batch says who is on the list now. The roster on screen may be older.
     let answered: ReadonlySet<string> = new Set()
+    // Always from the whole batch: a later answer can lack someone an earlier one showed.
+    const keepUnanswered = () => {
+      pendingPeople.value = people.filter((person) => !answered.has(person.id))
+      if (typed) newMemberId.value = answered.has(typed) ? '' : typed
+    }
     for (const id of batch) {
       if (!isCurrent()) return
       if (answered.has(id)) continue
@@ -796,7 +807,7 @@ async function onAdd(): Promise<void> {
         replaceRoster(result.members)
         answered = memberIds.value
         if (!canAddMembers.value) return
-        removeConfirmedPeople(answered)
+        keepUnanswered()
         const added = result.members.filter((row) => !before.has(row.userId)).map((row) => row.userId)
         if (added.length) void memberNames.request(added)
         continue
@@ -819,7 +830,7 @@ async function onAdd(): Promise<void> {
       break
     }
     if (!isCurrent()) return
-    removeConfirmedPeople(answered)
+    keepUnanswered()
     const roster = readState.value.kind === 'ok' ? readState.value.members : []
     const listed = roster.filter((row) => batch.has(row.userId) && answered.has(row.userId))
     const keptRole = listed.filter((row) => row.role !== role).length
@@ -965,12 +976,31 @@ function onKeydown(event: KeyboardEvent): void {
       event.stopPropagation()
       return
     }
-    close()
+    // A held Escape that closed the picker must not go on to close this dialog.
+    if (!event.repeat) close()
     return
   }
+  // A held Enter must not press the control that focus moves to, nor send a failed add again.
+  if (event.key === 'Enter' && event.repeat && !isInputMethodKey(event)) event.preventDefault()
   if (event.key !== 'Tab' || !dialogRef.value) return
   moveFocusWithin(dialogRef.value, event)
 }
+
+// An update can take the focused control away (a row someone else removed, the add form), which
+// leaves focus on <body>, outside this modal. Code that swaps a control on purpose has already moved
+// focus by the time this looks.
+let focusBeforeUpdate: Element | null = null
+onBeforeUpdate(() => {
+  const active = document.activeElement
+  if (active && dialogRef.value?.contains(active)) focusBeforeUpdate = active
+})
+onUpdated(async () => {
+  const before = focusBeforeUpdate
+  focusBeforeUpdate = null
+  if (!before || before.isConnected) return
+  await nextTick()
+  if (document.activeElement === document.body) titleRef.value?.focus()
+})
 
 onMounted(() => {
   titleRef.value?.focus()
