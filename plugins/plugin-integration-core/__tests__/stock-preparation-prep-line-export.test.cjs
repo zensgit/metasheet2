@@ -2060,6 +2060,93 @@ async function moduleDedupeScopeIsTheParentRowNotTheParentPart() {
   assert.equal(ordering.collapsedRowCount, 1)
 }
 
+// R23f — identical part paths, with a separate installation config on every edge.
+async function moduleInstallationPositionsKeepTheirOwnSubtrees() {
+  const F = require('./support/stock-preparation-manual-rows-export-fixtures.cjs')
+  const quantity = columnIndex('totalQuantity')
+  const quantities = result => result.rows.map(cells => cells[quantity])
+  const exportOf = (records, target = F.target()) => exportStockPreparationPrepLines({
+    recordsApi: F.recordsApiOver(records), target, projectNo: F.PROJECT_NO, permission: 'admin',
+  })
+  const root = F.plm('rec_root', ['R'], { componentCode: 'R' })
+  function branch(position, usage, sort) {
+    return [['R', 'P'], ['R', 'P', 'C'], ['R', 'P', 'C', 'G']].map((path, i) => {
+      const configs = [position, 'shared', 'leaf'].slice(0, i + 1)
+      return F.plm(`rec_${sort}_${i}`, path, {
+        idempotencyKey: bomExpansionInternals.makeIdempotencyKey(F.PROJECT_NO, path.at(-1), path.at(-2), path, configs),
+        componentCode: path.at(-1), parentComponentCode: path.at(-2), ext_nameAndSpec: 'part spec',
+        rawQuantity: i === 0 ? usage : 4, totalQuantity: usage * 4 ** i,
+        // If the child lists are pooled, the second position's children print first.
+        ext_componentSortNo: i === 0 ? sort : 3 - sort,
+      })
+    })
+  }
+  const left = branch('left', 2, 1)
+  const right = branch('right', 2, 2)
+  const manual = F.hung('rec_manual', 'P', 'M')
+  const both = await exportOf([root, ...left, ...right, manual])
+  assert.deepEqual(quantities(both), [1, 2, 8, 32, 1, 2, 8, 32], 'both positions print, manual row follows the first subtree')
+  assert.equal(both.rows[4].at(-1), '人工补充')
+  assert.equal(both.collapsedRowCount, 0)
+  const unequal = await exportOf([root, ...left, ...branch('right', 3, 2)])
+  assert.deepEqual(quantities(unequal), [1, 2, 8, 32, 3, 12, 48], 'every descendant follows its own installation')
+
+  const legacy = record => ({ ...record, data: { ...record.data, idempotencyKey: F.keyOf(...JSON.parse(record.data.path)) } })
+  const twins = [root, ...left, ...right]
+  const old = await exportOf(twins.map(legacy))
+  assert.deepEqual(quantities(old), [1, 2, 8, 32])
+  assert.equal(old.collapsedRowCount, 3)
+  const same = await exportOf([root, ...left, ...branch('left', 2, 2)])
+  assert.ok(JSON.stringify(same) === JSON.stringify(old), 'same configuration keeps legacy collapse')
+  for (const records of [[root, ...left, ...right.map(legacy)], [root, ...left.map(legacy), ...right]]) {
+    assert.ok(JSON.stringify(await exportOf(records)) === JSON.stringify(old), 'one explicit side alone cannot split legacy twins')
+  }
+  const earlier = legacy(branch('old', 2, 0)[0])
+  const mixed = await exportOf([root, earlier, ...left, ...right])
+  assert.deepEqual(quantities(mixed), [1, 2, 8, 32, 2, 8, 32], 'a legacy twin can represent only the first of two distinct positions')
+  assert.equal(mixed.collapsedRowCount, 1)
+  const partial = await exportOf([root, left[0], legacy(right[0]), right[1]])
+  assert.deepEqual(quantities(partial), [1, 2, 8], 'a child with a legacy parent stays in the original subtree')
+
+  const key = JSON.parse(right[0].data.idempotencyKey)
+  const dirtyKeys = [
+    null, '', 'bad json', '{"relationshipConfigs":', JSON.stringify({ ...key, path: ['R', 'other'] }),
+    JSON.stringify({ ...key, parentSourceId: 'other', path: ['other', 'P'] }),
+    JSON.stringify({ ...key, parentSourceId: 'other' }), JSON.stringify({ ...key, projectNo: 'other' }),
+    ...[[], 'right', [null], [42], [''], [' '], [' right'], ['right', 'extra']].map(relationshipConfigs =>
+      JSON.stringify({ ...key, relationshipConfigs })),
+  ]
+  for (const idempotencyKey of dirtyKeys) {
+    const dirty = { ...right[0], data: { ...right[0].data, idempotencyKey } }
+    const result = await exportOf([root, left[0], dirty, legacy(left[1])])
+    assert.deepEqual(quantities(result), [1, 2, 8], 'empty or malformed key keeps the original parent and collapse')
+    assert.equal(result.collapsedRowCount, 1)
+  }
+
+  // A stray logical cell cannot supply an unbound identity field on an explicit target.
+  const fields = [
+    'projectNo', 'active', 'path', 'idempotencyKey', 'componentCode', 'parentComponentCode',
+    'componentSpec', 'ext_nameAndSpec', 'rawQuantity', 'totalQuantity',
+  ]
+  const target = F.target(F.PROJECT_OBJECT_ID, Object.fromEntries(fields.map(id => [id, id])))
+  for (const field of ['idempotencyKey', 'path']) {
+    const unbound = targetWithout(target, [field])
+    assert.ok(JSON.stringify(await exportOf(twins, unbound)) === JSON.stringify(await exportOf(twins.map(legacy), unbound)))
+  }
+  // An unprovable name/spec still prevents collapse even at the same position.
+  for (const packed of [undefined, '', {}]) {
+    const records = [left[0], branch('left', 2, 2)[0]].map(record => ({
+      ...record, data: { ...record.data, ext_nameAndSpec: packed, componentSpec: 'spec' },
+    }))
+    const result = await exportOf([root, ...records], packed === undefined ? targetWithout(target, ['ext_nameAndSpec']) : target)
+    assert.deepEqual(quantities(result), [1, 2, 2])
+  }
+  const noPath = twins.map(record => ({ ...record, data: { ...record.data, path: null } }))
+  const degraded = await exportOf([...noPath, manual])
+  assert.equal(degraded.treeDegraded, true)
+  assert.deepEqual(quantities(degraded), [1, 2, 8, 32, 1], 'part-id fallback keeps the legacy tree and manual tail')
+}
+
 function moduleBomPathEncoderIsTheExpandersOwn() {
   const tokens = ['P-ROOT', 'P-A0', 'P-A']
   assert.equal(
@@ -2354,6 +2441,7 @@ async function main() {
 
   await moduleSharedSubassemblyPrintsUnderEveryParentRow()
   await moduleDedupeScopeIsTheParentRowNotTheParentPart()
+  await moduleInstallationPositionsKeepTheirOwnSubtrees()
   moduleBomPathEncoderIsTheExpandersOwn()
   await moduleRowsWithoutAPathDegradeToThePartIdentityAndSaySo()
   moduleOrphanSubtreeIsRootedInPlaceNotStrandedAtTheEnd()

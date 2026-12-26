@@ -1696,6 +1696,64 @@ function namedBomWorld(w) {
   return { left, right: lines.at(-1), lines }
 }
 
+test('a governed pull exports both identical mounting positions and their children with 名称及规格 installed', async () => {
+  const { baseServices, call } = require('./support/stock-preparation-project-sheet-harness.cjs')
+  const { makeFakeProvisioning } = require('./fixtures/stock-preparation-multitable-fakes.cjs')
+  const { STOCK_PREP_READ, STOCK_PREP_OPERATE } = require('../lib/stock-preparation-workbench-access.cjs')
+  const projectId = `${TENANT}:integration-core`
+  const ledger = wiring.createPackInstallStoreFake()
+  ledger.setFieldIds({ tenantId: TENANT, projectId, objectId: 'stockPreparationMain' }, ['ext_nameAndSpec'])
+  const provisioning = {
+    ...makeFakeProvisioning({ stagingProjectId: projectId, sheetIdByObjectId: {}, sheetOwnerBySheetId: { [SHEET]: projectId } }),
+    ...packProvisioning({
+      ext_nameAndSpec: { name: 'ext_nameAndSpec', type: 'string', property: { stockPreparation: { ownership: 'plm_system', extension: true } }, order: 0 },
+    }),
+  }
+  const w = await world({ packInstallStore: ledger, provisioning })
+  namedBomWorld(w)
+  const fields = tableActions.assertStockPreparationTargetReady(w.action).template.fields
+  w.action.extensionFieldIds = ['ext_nameAndSpec']
+  w.action.target.fieldIdMap = {
+    ...Object.fromEntries(fields.map(({ id }) => [id, id])),
+    idempotencyKey: 'fld_key', path: 'fld_path', ext_nameAndSpec: 'fld_packed',
+  }
+  const preview = await w.dryRun()
+  assert.equal(preview.status, 'ready')
+  assert.equal((await w.apply(preview.dryRunToken)).status, 'succeeded')
+  assert.ok(w.sheet.rows.every(row => row.data.fld_packed))
+  assert.deepEqual(w.sheet.rows.map(row => row.data.totalQuantity), [10, 20, 80, 30, 20, 80])
+
+  // A clean preview settles the governed write before formal export.
+  assert.equal((await w.dryRun()).status, 'ready')
+  const routes = new Map()
+  const context = {
+    api: {
+      http: { addRoute(method, route, handler) { routes.set(`${method.toUpperCase()} ${route}`, handler) } },
+      multitable: { records: w.sheet.api, provisioning },
+    },
+    storage: new Map(),
+    config: { stockPreparationTableActions: [w.action] },
+  }
+  let workbook
+  const services = {
+    ...baseServices(w.source.adapter), ...w.env.services(),
+    stockPreparationProjectWriteLock: w.harness.lock,
+    stockPreparationPackInstallStore: ledger,
+    tenantPrincipalDirectory: { async verifyTenantMembership() { return { member: true } } },
+    stockPreparationAuditStore: { async append() { return { ok: true } } },
+    stockPreparationXlsxExport: { async buildWorkbookBuffer(input) { workbook = input; return Buffer.alloc(0) } },
+  }
+  require('../lib/http-routes.cjs').registerIntegrationRoutes({ context, services, logger: { info() {}, warn() {}, error() {} } })
+  const res = await call(routes, 'GET', '/api/integration/stock-preparation/prep-lines/export', {
+    user: { id: 'u_operator', tenantId: TENANT, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] },
+    query: { projectNo: PROJECT },
+  })
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['X-Stock-Prep-Export-Row-Count'], '6')
+  assert.equal(workbook.rows.length, 6)
+  assert.deepEqual(workbook.rows.map(cells => cells[workbook.headers.indexOf('总数量')]), [10, 20, 80, 20, 80, 30])
+})
+
 test('Qian keeps identical frozen positions and their descendants distinct through a governed pull and retry', async () => {
   const w = await world()
   const { left, right, lines } = namedBomWorld(w)
