@@ -83,6 +83,11 @@ paths:
                 anyOf:
                   - { $ref: '#/components/schemas/ErrorResponse' }
                   - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: The listId names a list the caller cannot add to; no task was created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '409':
           description: The create key belongs to a different payload or a deleted task
           content:

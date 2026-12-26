@@ -63,6 +63,8 @@ export function fingerprintTaskCreate(input: {
   dates: TaskDateFields
   dueAt: Date | null
   remindAt: Date | null | undefined
+  /** Left out of the text when absent, so the keys stored without a list stay valid. */
+  listId?: string | null
 }): string {
   const normalized = {
     title: input.title,
@@ -75,6 +77,7 @@ export function fingerprintTaskCreate(input: {
     timeZone: input.dates.timeZone,
     dueAt: input.dueAt?.toISOString() ?? null,
     remindAt: input.remindAt === undefined ? 'default' : input.remindAt?.toISOString() ?? null,
+    ...(input.listId ? { listId: input.listId } : {}),
   }
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }

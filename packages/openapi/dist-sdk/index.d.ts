@@ -29032,6 +29032,8 @@ export interface components {
             dispatchKey?: string;
             /** @description Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey. */
             createKey?: string;
+            /** @description Create the task as an item of this list; both are written or neither is. Never combine with source. */
+            listId?: string;
         };
         TaskCreated: {
             id: string;
@@ -29041,6 +29043,11 @@ export interface components {
              * @enum {boolean}
              */
             reminderMissed?: true;
+            /**
+             * @description Present when the request named a list and the task was created in it.
+             * @enum {boolean}
+             */
+            listed?: true;
         };
         TaskCreatedWithSource: {
             id: string;
@@ -40009,6 +40016,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description The listId names a list the caller cannot add to; no task was created */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
                 };
             };
             /** @description The create key belongs to a different payload or a deleted task */

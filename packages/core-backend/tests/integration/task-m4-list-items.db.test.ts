@@ -1203,3 +1203,65 @@ describe('named list cursor paging', () => {
     }
   })
 })
+
+describe('creating a task in a list', () => {
+  async function counts(orgId: string, listId: string): Promise<Record<string, number>> {
+    const result = await poolManager.get().query<Record<string, number>>(
+      `SELECT (SELECT count(*) FROM tasks WHERE org_id = $1)::int AS tasks,
+              (SELECT count(*) FROM task_list_items WHERE list_id = $2)::int AS items,
+              (SELECT count(*) FROM task_list_events WHERE list_id = $2 AND payload ? 'taskId')::int AS "listEvents",
+              (SELECT count(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.org_id = $1)::int AS "taskEvents"`,
+      [orgId, listId],
+    )
+    return result.rows[0]!
+  }
+
+  it('writes the task, the item and their events once; the same key answers with the same task', async () => {
+    const stamp = randomUUID()
+    const orgId = orgOf('createin', stamp)
+    const me = await actor('createin', stamp, orgId)
+    const listId = await seedList(orgId, me.userId, [[me.userId, 'owner']])
+    const other = await seedList(orgId, me.userId, [[me.userId, 'owner']])
+    const body = { title: '备料复核', createKey: `key-${stamp}`, listId }
+    const [first, twin] = await Promise.all([send('post', '/api/tasks', me.bearer, body), send('post', '/api/tasks', me.bearer, body)])
+    expect(first).toMatchObject({ status: 200, body: { version: 1, listed: true } })
+    expect(twin.body).toEqual(first.body)
+    const once = { tasks: 1, items: 1, listEvents: 1, taskEvents: 2 }
+    expect(await counts(orgId, listId)).toEqual(once)
+    // The key stands for this list.
+    for (const changed of [{ ...body, listId: other }, { title: body.title, createKey: body.createKey }]) {
+      expect(await send('post', '/api/tasks', me.bearer, changed)).toMatchObject({ status: 409, body: { error: { code: 'CREATE_KEY_CONFLICT' } } })
+    }
+    // Taken off the list since: the resend does not put it back.
+    const { id } = first.body as { id: string }
+    expect((await send('delete', `/api/task-lists/${listId}/items/${id}`, me.bearer)).status).toBe(200)
+    expect((await send('post', '/api/tasks', me.bearer, body)).body).toEqual(first.body)
+    expect(await counts(orgId, listId)).toMatchObject({ tasks: 1, items: 0 })
+    expect(await counts(orgId, other)).toMatchObject({ items: 0, listEvents: 0 })
+  })
+
+  it('creates nothing when the list refuses the task', async () => {
+    const stamp = randomUUID()
+    const orgId = orgOf('createno', stamp)
+    const me = await actor('createno', stamp, orgId)
+    const boss = await actor('createnoboss', stamp, orgId)
+    const elsewhere = orgOf('createnoelse', stamp)
+    const lists = {
+      reader: await seedList(orgId, boss.userId, [[boss.userId, 'owner'], [me.userId, 'read']]),
+      stranger: await seedList(orgId, boss.userId, [[boss.userId, 'owner']]),
+      foreign: await seedList(elsewhere, me.userId, [[me.userId, 'owner']]),
+      missing: 'tlst_missing',
+      unstorable: 'a b',
+    }
+    for (const [name, listId] of Object.entries(lists)) {
+      const added = await send('post', `/api/task-lists/${encodeURIComponent(listId)}/items`, me.bearer, { taskId: 'tsk_none' })
+      const created = await send('post', '/api/tasks', me.bearer, { title: name, createKey: `key-${name}-${stamp}`, listId })
+      expect([name, created.status, created.body]).toEqual([name, added.status, added.body])
+      expect(created.status, name).toBeGreaterThanOrEqual(400)
+    }
+    for (const listId of ['', 7, null, [lists.reader]]) {
+      expect(await send('post', '/api/tasks', me.bearer, { title: 'x', listId })).toMatchObject({ status: 422, body: { error: { code: 'INVALID_LIST' } } })
+    }
+    expect(await counts(orgId, lists.reader)).toEqual({ tasks: 0, items: 0, listEvents: 0, taskEvents: 0 })
+  })
+})

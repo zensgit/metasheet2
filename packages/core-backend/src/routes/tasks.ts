@@ -41,6 +41,7 @@ import {
   switchCompletionMode,
   updateComment,
 } from '../services/task-structure'
+import { createTaskInList } from '../services/task-list-records'
 import { isVersionConflict, patchTask } from '../services/task-patch'
 import { listTaskEvents } from '../services/task-events'
 import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
@@ -288,7 +289,7 @@ export function tasksRouter(): Router | null {
       }
       // RULED(2026-10-07): [R03] the date keys, `timeZone` and `remindAt` are accepted on create;
       // `description` is not (it is a PATCH field).
-      const created = await createTask({
+      const fields = {
         orgId: org,
         creatorId: actorId(req),
         title: body.title,
@@ -301,8 +302,12 @@ export function tasksRouter(): Router | null {
         timeZone: body.timeZone,
         remindAt: body.remindAt,
         ...(body.createKey !== undefined ? { createKey: body.createKey } : {}),
-        ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}),
-      })
+      }
+      // A record dispatch names no list.
+      if (source && body.listId !== undefined) fail(422, 'INVALID_LIST')
+      const created = body.listId !== undefined
+        ? await createTaskInList(fields, body.listId)
+        : await createTask({ ...fields, ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}) })
       res.status(200).json(created)
     } catch (err) {
       sendError(res, err)

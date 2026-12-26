@@ -187,6 +187,8 @@ export interface CreatedTask {
   sourceLinked?: true
   /** The new task's reminder time had already passed, so no reminder will be sent. Ordinary creates only. */
   reminderMissed?: true
+  /** Created into the list the request named, in the same transaction. */
+  listed?: true
 }
 
 /**
@@ -252,6 +254,8 @@ export async function createTask(input: {
   dispatchKey?: string | null
   /** The client's retry key for one ordinary create; never with record-dispatch fields. */
   createKey?: unknown
+  /** Puts the new task into a list, in the transaction that creates it (`createTaskInList`). */
+  list?: { id: string; add: (db: Db, taskId: string) => Promise<void> }
 }): Promise<CreatedTask> {
   if (input.createKey !== undefined && (
     input.source !== undefined || input.dispatchKey !== undefined || !isCreateKey(input.createKey)
@@ -275,6 +279,7 @@ export async function createTask(input: {
     dates: dates.next,
     dueAt: dates.dueAt,
     remindAt: remind.remindAt,
+    listId: input.list?.id,
   })
   const source = input.source ?? null
   const dispatchKey = input.dispatchKey ?? null
@@ -317,7 +322,9 @@ export async function createTask(input: {
     // any other id is 422 ASSIGNEE_TASK_ACCESS_REQUIRED and nothing is written. The creator is exempt
     // on this call only.
     await assertTaskAccess(db, assignees.filter((userId) => userId !== input.creatorId))
-    if (earlierOrdinary) return { id: earlierOrdinary.taskId, version: earlierOrdinary.version }
+    // The list is part of the fingerprint, so the earlier send put its task into this same list.
+    const listed = input.list ? { listed: true as const } : {}
+    if (earlierOrdinary) return { id: earlierOrdinary.taskId, version: earlierOrdinary.version, ...listed }
     const policy = needsDefaultRemindPolicy({ remindAt: remind.remindAt, dueDate: dates.next.dueDate })
       ? await loadRemindPolicy(db, { orgId: input.orgId, actorId: input.creatorId })
       : null
@@ -358,6 +365,7 @@ export async function createTask(input: {
       `INSERT INTO task_events (id, task_id, actor_id, event_type) VALUES ($1, $2, $3, 'created') RETURNING occurred_at`,
       [createdEventId, id, input.creatorId],
     )
+    if (input.list) await input.list.add(db, id)
     // Outbox rows for the `created` event, in this transaction, after the writes: one per assignee
     // other than the creator (2-D1); none while the delivery switches are off. A resend answered above
     // writes no event and so no row.
@@ -375,7 +383,7 @@ export async function createTask(input: {
     // The scan sends nothing due before this event was written. A resend answered above does not say so again.
     const writtenAt = createdEvent.rows[0]?.occurred_at
     const missed = remindAt !== null && writtenAt !== undefined && remindAt.getTime() < new Date(writtenAt as string | Date).getTime()
-    return missed ? { id, version: 1, reminderMissed: true } : { id, version: 1 }
+    return { id, version: 1, ...listed, ...(missed ? { reminderMissed: true as const } : {}) }
   })
   // RULED(2026-10-07): [R16] sent only once the transaction above committed.
   counts.publish()

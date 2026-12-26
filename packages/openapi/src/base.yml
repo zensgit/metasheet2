@@ -11090,8 +11090,13 @@ components:
           type: string
           pattern: '^[A-Za-z0-9_-]{8,64}$'
           description: Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey.
+        listId:
+          type: string
+          minLength: 1
+          description: Create the task as an item of this list; both are written or neither is. Never combine with source.
       not:
         anyOf:
+          - required: [listId, source]
           - required: [dispatchKey]
             not: { required: [source] }
           - required: [createKey, source]
@@ -11107,6 +11112,10 @@ components:
           type: boolean
           enum: [true]
           description: Present when the reminder time had already passed at creation, so no reminder will be sent. A resend with the same createKey omits it.
+        listed:
+          type: boolean
+          enum: [true]
+          description: Present when the request named a list and the task was created in it.
     TaskCreatedWithSource:
       type: object
       additionalProperties: false
