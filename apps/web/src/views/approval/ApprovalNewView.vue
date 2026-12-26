@@ -647,7 +647,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, nextTick, onMounted, onScopeDispose, watch, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onAuthSessionSwitch, readFormOwnerKey } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
 import { NEW_EN, NEW_ZH } from './approvalNewLabels'
 import { ElMessage } from 'element-plus'
@@ -973,11 +973,11 @@ const draftRestoreVisible = ref(false)
 const pendingDraft = ref<Record<string, unknown> | null>(null)
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 let draftArmed = false
-const viewSession = readAuthSessionSignature()
+const viewOwner = readFormOwnerKey()
 let sessionRetired = false
 
 function approvalSessionCurrent(): boolean {
-  return !sessionRetired && viewSession !== 'invalid' && readAuthSessionSignature() === viewSession
+  return !sessionRetired && viewOwner !== 'invalid' && readFormOwnerKey() === viewOwner
 }
 // P3-3 FIX C (gate2 P3-D): the debounced SAVE this timer schedules is fire-and-forget
 // (`void saveFormDraftServer(...)`) — cancelling the TIMER (FIX 8, below) only stops a save that
@@ -1507,7 +1507,7 @@ function dropStaleApprovalSession(): void {
   routePreviewController.invalidate()
 }
 
-onScopeDispose(onAuthSessionSwitch(dropStaleApprovalSession))
+onScopeDispose(onAuthSessionSwitch(() => { if (!approvalSessionCurrent()) dropStaleApprovalSession() }))
 
 async function loadRoutePreview() {
   if (!template.value || !currentDraftTemplateId() || !approvalSessionCurrent()) return

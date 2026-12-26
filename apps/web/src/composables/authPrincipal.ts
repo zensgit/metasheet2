@@ -154,6 +154,20 @@ export function readAuthSessionSignature(): string {
 }
 
 /**
+ * Who a half-filled form belongs to: the same person in the same organization, whatever the token text.
+ * Signing in again as the same person must not empty the form. A token that does not name its
+ * organization cannot show that nothing changed, so it falls back to the full signature.
+ */
+export function readFormOwnerKey(): string {
+  const signature = readAuthSessionSignature()
+  if (signature === 'invalid') return signature
+  const token = readStoredToken()
+  const tenantId = token ? parseJwtPayload(token)?.tenantId : undefined
+  if (typeof tenantId !== 'string' || !tenantId.trim()) return signature
+  return JSON.stringify([getAuthPrincipalKey(), tenantId.trim()])
+}
+
+/**
  * Subscribe to "the session actually CHANGED", as opposed to `onAuthPrincipalChange`'s "the reset
  * funnel ran". Returns an unsubscribe, same as its base.
  *
