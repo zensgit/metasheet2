@@ -229,8 +229,8 @@ Remember:
 
 You can inspect:
 
-- destination-level delivery history
-- rule-level group delivery history
+- destination-level delivery history: whether each send went through, with the HTTP status. It never holds the message text, and only a person who manages the group sees the subject
+- rule-level group delivery history: also the message and DingTalk's answer, for people who manage automations on that sheet
 
 Use this when checking:
 
@@ -266,7 +266,7 @@ Operational rule:
 | --- | --- | --- |
 | DingTalk group test-send fails with webhook validation | webhook is not a standard DingTalk group robot URL or lacks `access_token` | copy the group robot webhook again from DingTalk robot settings |
 | DingTalk group test-send fails with signature error | robot uses signed mode but the saved secret is missing or not `SEC...` | edit the destination and set the current `SEC...` secret |
-| DingTalk group send returns non-zero `errcode` | DingTalk robot keyword/security policy or robot-side rule rejected the message | inspect delivery history `errorMessage` and `responseBody`, then adjust robot keyword/security settings or message template |
+| DingTalk group send returns non-zero `errcode` | DingTalk robot keyword/security policy or robot-side rule rejected the message | inspect `errorMessage` and `responseBody` in the rule-level delivery history (for a test send, the error shown on the group), then adjust robot keyword/security settings or message template |
 | DingTalk group send returns HTTP non-2xx | DingTalk endpoint, network, or proxy rejected the request | inspect delivery history `httpStatus` and backend logs before retrying |
 | Person delivery shows `skipped` | local user is inactive or not bound to DingTalk | use the person delivery viewer `Skipped / unbound` filter, then bind the synced DingTalk account to the local user or create/bind from directory management |
 | Public form returns `DINGTALK_AUTH_REQUIRED` | visitor has not completed DingTalk sign-in | ask the user to reopen the link and sign in through DingTalk |
