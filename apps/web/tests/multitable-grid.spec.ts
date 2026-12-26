@@ -18,6 +18,7 @@ import {
 } from '../src/multitable/composables/useMultitableGrid'
 import type { MetaViewData } from '../src/multitable/types'
 import { MultitableApiClient } from '../src/multitable/api/client'
+import { bulkFailureReason } from '../src/multitable/utils/meta-bulk-edit-labels'
 
 type PatchRequestBody = {
   partialSuccess?: boolean
@@ -1035,7 +1036,86 @@ describe('useMultitableGrid', () => {
     expect(result.failed).toEqual([])
     for (const row of grid.rows.value) {
       expect(row.version).toBe(4)
+      expect(row.data.f1).toBe('set-by-bulk')
     }
+  })
+
+  it.each([
+    ['string', null], ['date', null], ['boolean', null], ['select', ''], ['multiSelect', []], ['person', []],
+  ] as const)('bulkPatch clears %s in the grid even when the server returns only a version', async (type, empty) => {
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
+    grid.fields.value = [{ id: 'f1', name: 'Field', type }]
+    grid.rows.value = [{ id: 'r1', version: 3, data: { f1: 'before', other: 42 } }]
+    const send = vi.spyOn(client, 'patchRecords').mockResolvedValue({ updated: [{ recordId: 'r1', version: 4 }] })
+    await grid.bulkPatch({ recordIds: ['r1'], fieldId: 'f1', value: null, expectedVersions: new Map([['r1', 3]]) })
+    expect(send.mock.calls[0][0].changes).toEqual([{ recordId: 'r1', fieldId: 'f1', value: empty, expectedVersion: 3 }])
+    expect(grid.rows.value[0]).toEqual({ id: 'r1', version: 4, data: { f1: empty, other: 42 } })
+  })
+
+  it('bulk failures keep the reason the server gave for a refused value, but not for a version conflict', () => {
+    expect(bulkFailureReason('VALIDATION_ERROR', false, 'Status is required')).toBe('Status is required')
+    expect(bulkFailureReason('VALIDATION_ERROR', true)).toBe('修改未通过校验。')
+    expect(bulkFailureReason('VERSION_CONFLICT', false, 'server detail')).not.toContain('server detail')
+  })
+
+  it('bulkPatch skips a missing snapshot and an in-flight edit, then follows only confirmed local versions', async () => {
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
+    grid.rows.value = ['r1', 'r2', 'r3'].map(id => ({ id, version: 3, data: { f1: 'before' } }))
+    const expectedVersions = new Map([['r1', 3], ['r2', 3]])
+    const send = vi.spyOn(client, 'patchRecords')
+      .mockResolvedValueOnce({ updated: [{ recordId: 'r1', version: 4 }] })
+      .mockResolvedValueOnce({ updated: [{ recordId: 'r2', version: 4 }] })
+      .mockResolvedValueOnce({ updated: [{ recordId: 'r1', version: 5 }] })
+    const edit = grid.patchCell('r1', 'other', 'local', 3)
+    const clear = { recordIds: ['r1', 'r2', 'r3'], fieldId: 'f1', value: null, expectedVersions }
+    const first = await grid.bulkPatch(clear)
+    await edit
+    expect(send.mock.calls[1][0].changes).toEqual([{ recordId: 'r2', fieldId: 'f1', value: null, expectedVersion: 3 }])
+    expect(first.failed.map(item => item.recordId)).toEqual(['r1', 'r3'])
+    expect(first.failed[0].reason).toMatch(/saving/i)
+    await grid.bulkPatch({ ...clear, recordIds: ['r1'] })
+    expect(send.mock.calls[2][0].changes[0].expectedVersion).toBe(4)
+    expect(grid.rows.value[0].data).toEqual({ f1: null, other: 'local' })
+    expect(grid.rows.value[2].data.f1).toBe('before')
+    expect(grid.canUndo.value).toBe(true)
+  })
+
+  it('bulkPatch does not advance an older page past a local edit it no longer shows', async () => {
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
+    grid.rows.value = [{ id: 'r1', version: 3, data: { f1: 'before' } }]
+    const send = vi.spyOn(client, 'patchRecords')
+      .mockResolvedValueOnce({ updated: [{ recordId: 'r1', version: 4 }] })
+      .mockResolvedValueOnce({ updated: [{ recordId: 'r1', version: 5 }] })
+    await grid.patchCell('r1', 'other', 'local', 3)
+    grid.rows.value = [{ id: 'r1', version: 3, data: { f1: 'before' } }]
+    const result = await grid.bulkPatch({ recordIds: ['r1'], fieldId: 'f1', value: null, expectedVersions: new Map([['r1', 3]]) })
+    expect(send.mock.calls.length).toBe(1)
+    expect(result.failed.map(item => item.recordId)).toEqual(['r1'])
+    expect(grid.rows.value[0].version).toBe(3)
+  })
+
+  it('bulkPatch never adopts a remote version or overwrites a newer update arriving during the request', async () => {
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client })
+    grid.rows.value = ['r1', 'r2'].map(id => ({ id, version: 3, data: { f1: 'before' } }))
+    const send = vi.spyOn(client, 'patchRecords')
+      .mockResolvedValueOnce({ updated: [{ recordId: 'r1', version: 4 }] })
+      .mockResolvedValueOnce({
+        updated: [{ recordId: 'r2', version: 4 }],
+        failed: [{ recordId: 'r1', code: 'VERSION_CONFLICT', message: 'private server detail', serverVersion: 5 }],
+      })
+    const expectedVersions = new Map([['r1', 3], ['r2', 3]])
+    await grid.patchCell('r1', 'other', 'local', 3)
+    grid.mergeRemoteRecord({ id: 'r1', version: 5, data: { f1: 'remote' } })
+    const pending = grid.bulkPatch({ recordIds: ['r1', 'r2'], fieldId: 'f1', value: null, expectedVersions })
+    grid.mergeRemoteRecord({ id: 'r2', version: 5, data: { f1: 'later' } })
+    const result = await pending
+    expect(send.mock.calls[1][0].changes[0].expectedVersion).toBe(4)
+    expect(result.failed[0].reason).toMatch(/changed/i)
+    expect(result.failed[0].reason).not.toContain('private server detail')
+    expect(grid.rows.value).toEqual([
+      { id: 'r1', version: 5, data: { f1: 'remote' } },
+      { id: 'r2', version: 5, data: { f1: 'later' } },
+    ])
   })
 
   it('bulkPatch propagates a VERSION_CONFLICT error so the caller can surface it', async () => {
@@ -1099,7 +1179,7 @@ describe('useMultitableGrid', () => {
     })
 
     expect(result.updated).toEqual(['r1'])
-    expect(result.failed).toEqual([{ recordId: 'r2', reason: 'Version conflict for r2' }])
+    expect(result.failed).toEqual([{ recordId: 'r2', reason: 'Record changed. Refresh and review the latest values before reopening the dialog.' }])
     expect(grid.rows.value[0]).toMatchObject({ version: 4, data: { f1: 'patched' } })
     expect(grid.rows.value[1]).toMatchObject({ version: 3, data: { f1: 'b' } })
   })

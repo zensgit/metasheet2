@@ -4,6 +4,7 @@ import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../com
 import { authHeaders } from '../../utils/api'
 import { GATEWAY_INTERFERENCE, isWriteRefused } from '../../utils/networkErrors'
 import type {
+  CellChange,
   MetaCapabilityOrigin,
   LinkedRecordSummary,
   MetaAttachment,
@@ -22,6 +23,7 @@ import { isFieldAlwaysReadOnly, isPropertyHiddenField } from '../utils/field-per
 import { cloneRangeValue, isRangeWritableFieldType, type RangeChange } from '../utils/grid-range-fill'
 import { writePersonalConfigMerged } from '../utils/personal-config-write'
 import { metaCoreLabel } from '../utils/meta-core-labels'
+import { bulkFailureReason } from '../utils/meta-bulk-edit-labels'
 import { workbenchLabel } from '../utils/workbench-labels'
 import { DEFAULT_GRID_PAGE_SIZE, clampGridPageSize } from '../utils/grid-page-size'
 import { resolveRollupFieldProperty, rollupResultType } from '../utils/field-config'
@@ -2435,24 +2437,38 @@ export function useMultitableGrid(opts: {
     fieldId: string
     value: unknown
     recordIds: string[]
+    /** Dialog writes keep the opening versions, including on retry. */
+    expectedVersions?: ReadonlyMap<string, number>
   }): Promise<{ updated: string[]; failed: Array<{ recordId: string; reason: string }> }> {
     const generation = rowsGeneration
+    const contextId = rangeContextId
+    const offset = page.value.offset
     const checkSession = captureWriteGuard()
     if (rangePending) throw new Error('RANGE_BUSY')
-    const changes = args.recordIds
-      .map((recordId) => {
-        const row = rows.value.find((r) => r.id === recordId)
-        if (!row) return null
-        return {
-          recordId,
-          fieldId: args.fieldId,
-          value: args.value,
-          expectedVersion: row.version,
-        }
-      })
-      .filter((change): change is { recordId: string; fieldId: string; value: unknown; expectedVersion: number } => change !== null)
-
-    if (changes.length === 0) return { updated: [], failed: [] }
+    const type = fields.value.find(field => field.id === args.fieldId)?.type
+    const live = new Map(rows.value.map(row => [row.id, row.version]))
+    const changes: CellChange[] = []
+    const failed: Array<{ recordId: string; reason: string }> = []
+    for (const recordId of new Set(args.recordIds)) {
+      const shown = live.get(recordId)
+      // Only an unbroken chain of our own acknowledged saves can advance the snapshot.
+      // A realtime replacement never contributes to ownVersions. A stale reload may
+      // have dropped even our own changes, in which case the row needs refreshing.
+      const version = (args.expectedVersions ?? live).get(recordId)
+      const expectedVersion = args.expectedVersions && version != null ? ownTip(recordId, version) : version
+      if (shown == null || expectedVersion == null || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || shown < expectedVersion) {
+        failed.push({ recordId, reason: fallback('grid.errorRecordVersionUnavailable') })
+        continue
+      }
+      if (recordWriteQueues.has(recordId)) {
+        failed.push({ recordId, reason: bulkFailureReason('RANGE_BUSY', isZh.value) })
+        continue
+      }
+      const value = args.value !== null ? args.value : type === 'select' ? ''
+        : type === 'multiSelect' || type === 'person' ? [] : null
+      changes.push({ recordId, fieldId: args.fieldId, value, expectedVersion })
+    }
+    if (!changes.length) return { updated: [], failed }
 
     activeGridWrites++
     try {
@@ -2463,23 +2479,40 @@ export function useMultitableGrid(opts: {
         partialSuccess: true,
         changes,
       })
-      if (generation === rowsGeneration) {
-        applyPatchResult(result)
+      if (generation === rowsGeneration && contextId === rangeContextId && offset === page.value.offset) {
+        applyBulkPatchResult(result, changes)
         lastBatchId.value = result.batchId ?? null
       }
-      const updated = (result.updated ?? []).map((u) => u.recordId)
-      const failed = (result.failed ?? []).map((failure) => ({
-        recordId: failure.recordId,
-        reason: failure.message || failure.code || fallback('grid.errorPatchFailed'),
-      }))
-      return { updated, failed }
+      const updated = new Set((result.updated ?? []).map(item => item.recordId))
+      const failures = new Map(result.failed?.map(item => [item.recordId, item]))
+      for (const { recordId } of changes) {
+        const failure = failures.get(recordId)
+        if (!updated.has(recordId)) failed.push({ recordId, reason: bulkFailureReason(failure?.code, isZh.value, failure?.message) })
+      }
+      return { updated: [...updated], failed }
     } finally {
       activeGridWrites--
     }
   }
 
+  // /patch can echo just computed fields. Merge the submitted cells for successful rows first,
+  // then prefer server values. Never apply an older answer over a newer realtime row.
+  function applyBulkPatchResult(result: PatchResult, changes: CellChange[]) {
+    const live = new Map(rows.value.map(row => [row.id, row.version]))
+    const updated = (result.updated ?? []).filter(item => live.has(item.recordId) && live.get(item.recordId)! <= item.version)
+    const applicable = new Set(updated.map(item => item.recordId))
+    const data = new Map<string, Record<string, unknown>>()
+    for (const change of changes) if (applicable.has(change.recordId)) data.set(change.recordId, { ...data.get(change.recordId), [change.fieldId]: change.value })
+    for (const row of result.records ?? []) if (applicable.has(row.recordId)) data.set(row.recordId, { ...data.get(row.recordId), ...row.data })
+    const filterSummaries = <T>(summaries: Record<string, T> | undefined) => summaries
+      ? Object.fromEntries(Object.entries(summaries).filter(([id]) => applicable.has(id))) : undefined
+    applyPatchResult({ ...result, updated, records: [...data].map(([recordId, values]) => ({ recordId, data: values })),
+      linkSummaries: filterSummaries(result.linkSummaries), attachmentSummaries: filterSummaries(result.attachmentSummaries) })
+    return applicable
+  }
+
   // Commit exactly the previewed cells/versions; the existing API writes all columns of each row atomically.
-  async function patchBulkChanges(changes: Array<{ recordId: string; fieldId: string; value?: unknown; expectedVersion?: number }>) {
+  async function patchBulkChanges(changes: CellChange[]) {
     const checkSession = captureWriteGuard()
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
     const sheetId = opts.sheetId.value
@@ -2520,15 +2553,7 @@ export function useMultitableGrid(opts: {
       const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId && latestLoadRequestId === loadRequestId && rangeContextId === contextId
       let refreshRequired = false
       if (sameContext()) {
-        const live = new Map(rows.value.map(row => [row.id, row.version]))
-        const applicable = new Set((result.updated ?? []).filter(item => live.has(item.recordId) && live.get(item.recordId)! <= item.version).map(item => item.recordId))
-        const data = new Map<string, Record<string, unknown>>()
-        for (const change of captured) if (applicable.has(change.recordId)) data.set(change.recordId, { ...data.get(change.recordId), [change.fieldId]: change.value })
-        for (const row of result.records ?? []) if (applicable.has(row.recordId)) data.set(row.recordId, { ...data.get(row.recordId), ...row.data })
-        const filterSummaries = <T>(summaries: Record<string, T> | undefined) => summaries
-          ? Object.fromEntries(Object.entries(summaries).filter(([id]) => applicable.has(id))) : undefined
-        applyPatchResult({ ...result, updated: (result.updated ?? []).filter(item => applicable.has(item.recordId)), records: [...data].map(([recordId, values]) => ({ recordId, data: values })),
-          linkSummaries: filterSummaries(result.linkSummaries), attachmentSummaries: filterSummaries(result.attachmentSummaries) })
+        const applicable = applyBulkPatchResult(result, captured)
         lastBatchId.value = result.batchId ?? null
         if (updated.length) clearEditHistory()
         const personFields = new Set(fields.value.filter(field => field.type === 'person').map(field => field.id))

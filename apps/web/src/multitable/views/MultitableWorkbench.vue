@@ -1119,10 +1119,10 @@ import { attachmentLimitError, resolveButtonFieldProperty } from '../utils/field
 import { DIALOG_META_REFRESH_INTERVAL_MS } from '../utils/dialog-meta-refresh'
 import {
   bulkFailure as fmtBulkFailure,
+  bulkFailureReason,
   bulkFailureSamples as fmtBulkFailureSamples,
   bulkPartialSuccess as fmtBulkPartialSuccess,
   bulkSuccess as fmtBulkSuccess,
-  bulkVersionConflict as fmtBulkVersionConflict,
   bulkEditLabel,
 } from '../utils/meta-bulk-edit-labels'
 import type {
@@ -8121,10 +8121,15 @@ const bulkFill = reactive<{
   refreshToken: number; generation: number
 }>({ rows: [], labels: {}, people: {}, completedIds: [], sheetId: null, viewId: null, result: null, refreshToken: 0, generation: 0 })
 
-watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value, currentUserId], resetBulkEdit)
+watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value, currentUserId, rowsOwnerGeneration], resetBulkEdit, { flush: 'sync' })
+watch([pageStartIndex, rowScopeKey], () => {
+  if (bulkEditDialog.mode === 'clear') resetBulkEdit()
+}, { flush: 'sync' })
+onBeforeUnmount(resetBulkEdit)
 function resetBulkEdit() {
   bulkFill.generation++
   bulkEditDialog.visible = false
+  if (bulkEditDialog.mode === 'clear') bulkEditDialog.busy = false
   bulkEditDialog.recordIds = []
   bulkFill.rows = []
   bulkFill.labels = {}
@@ -8139,8 +8144,20 @@ function onBulkEditRequest(payload: { mode: 'set' | 'clear'; recordIds: string[]
   bulkFill.sheetId = workbench.activeSheetId.value
   bulkFill.viewId = workbench.activeViewId.value
   bulkFill.rows = JSON.parse(JSON.stringify(grid.rows.value.filter(row => payload.recordIds.includes(row.id))))
-  captureSelectionLabels(payload.recordIds)
-  bulkFill.labels = { ...gridSelectionLabels.value }
+  if (payload.mode === 'clear') {
+    // The primary field may contain a project number shared by many rows. Use the grid's
+    // displayed order (including grouping) at open, even if a realtime update moves a row.
+    const displayed: readonly Pick<MetaRecord, 'id'>[] = gridTableRef.value?.displayedRecords ?? grid.rows.value
+    const positions = new Map(displayed.map((row, i) => [row.id, pageStartIndex.value + i + 1]))
+    bulkFill.labels = Object.fromEntries(payload.recordIds.map((id, i) => {
+      const n = positions.get(id)
+      if (!n) return [id, isZh.value ? `所选第 ${i + 1} 条` : `Selection #${i + 1}`]
+      return [id, isZh.value ? `打开时第 ${n} 行` : `Row ${n} at open`]
+    }))
+  } else {
+    captureSelectionLabels(payload.recordIds)
+    bulkFill.labels = { ...gridSelectionLabels.value }
+  }
   bulkFill.people = JSON.parse(JSON.stringify(grid.personSummaries.value))
   bulkFill.completedIds = []
   bulkFill.result = null
@@ -8211,50 +8228,55 @@ async function onBulkFillRefreshFailed(recordIds: string[]) {
 }
 
 async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string; value: unknown; recordIds: string[] }) {
+  if (!bulkEditDialog.visible || bulkEditDialog.busy || bulkEditDialog.mode !== payload.mode || !effectiveRowActions.value.canEdit) return
+  if (bulkFill.sheetId !== workbench.activeSheetId.value || bulkFill.viewId !== workbench.activeViewId.value) return
+  const generation = bulkFill.generation
+  const writeIdentity = grid.captureWriteIdentity()
+  const recordIds = bulkEditDialog.recordIds
   bulkEditDialog.busy = true
   bulkEditDialog.error = null
   bulkEditDialog.resultMessage = null
   try {
-    const writeIdentity = grid.captureWriteIdentity()
     const result = await grid.bulkPatch({
       fieldId: payload.fieldId,
       value: payload.mode === 'clear' ? null : payload.value,
-      recordIds: payload.recordIds,
+      recordIds,
+      expectedVersions: new Map(bulkFill.rows.map(row => [row.id, row.version])),
     })
+    if (generation !== bulkFill.generation) return
     if (!grid.isRowsIdentity(writeIdentity)) {
       bulkEditDialog.visible = false
       return
     }
     const updatedCount = result.updated.length
-    const requestedCount = payload.recordIds.length
+    const requestedCount = recordIds.length
     if (result.failed.length > 0) {
-      // G-10 follow-up (owner ruling 2026-07-15): normal-user surface — each sampled failure leads
-      // with the record's display name (bulkFillRecordName over the already-loaded rows; its own
-      // fallback keeps the raw id only when the row is no longer loaded). Zero new fetches.
-      const sampleFailures = fmtBulkFailureSamples(result.failed, bulkFillRecordName)
-      bulkEditDialog.error = fmtBulkFailure(result.failed.length, requestedCount, sampleFailures, isZh.value)
+      // A retry keeps the original snapshot and never replays a successful row.
+      bulkEditDialog.recordIds = result.failed.map(item => item.recordId)
+      const label = (id: string) => bulkFill.labels[id]
+      const summary = fmtBulkFailure(result.failed.length, requestedCount, '', isZh.value)
+      bulkEditDialog.error = [summary, ...result.failed.map(item => `${label(item.recordId)}: ${item.reason}`)].join('\n')
       if (updatedCount > 0) {
         bulkEditDialog.resultMessage = fmtBulkPartialSuccess(updatedCount, requestedCount, payload.mode, isZh.value)
       }
-    } else if (updatedCount < requestedCount) {
-      bulkEditDialog.resultMessage = fmtBulkPartialSuccess(updatedCount, requestedCount, payload.mode, isZh.value)
+      showError(fmtBulkFailure(result.failed.length, requestedCount, fmtBulkFailureSamples(result.failed, label), isZh.value))
     } else {
-      bulkEditDialog.resultMessage = fmtBulkSuccess(updatedCount, payload.mode, isZh.value)
-    }
-    if (updatedCount > 0 && bulkEditDialog.resultMessage) showSuccess(bulkEditDialog.resultMessage)
-    if (result.failed.length > 0 && bulkEditDialog.error) showError(bulkEditDialog.error)
-    if (result.failed.length === 0 && updatedCount === requestedCount) {
+      showSuccess(fmtBulkSuccess(updatedCount, payload.mode, isZh.value))
       bulkEditDialog.visible = false
     }
-  } catch (e: any) {
-    const message = e?.message ?? bulkEditLabel('bulk.errorFailed', isZh.value)
-    const errorMessage = e?.code === 'VERSION_CONFLICT'
-      ? fmtBulkVersionConflict(message, isZh.value)
-      : message
+  } catch (error) {
+    if (generation !== bulkFill.generation) return
+    if (!grid.isRowsIdentity(writeIdentity)) {
+      bulkEditDialog.visible = false
+      return
+    }
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+    const message = error instanceof Error ? error.message : undefined
+    const errorMessage = bulkFailureReason(code ?? message, isZh.value, message)
     bulkEditDialog.error = errorMessage
     showError(errorMessage)
   } finally {
-    bulkEditDialog.busy = false
+    if (generation === bulkFill.generation) bulkEditDialog.busy = false
   }
 }
 
