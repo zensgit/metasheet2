@@ -38,6 +38,25 @@ describe('task response validation', () => {
     expect(() => validate({ ...task, title: null })).toThrow('Response mismatch')
   })
 
+  it('a task list answer names the applied order and filter in full or not at all', () => {
+    const page = { items: [], total: 0, nextCursor: null }
+    const validate = (body: unknown) => assertTaskResponse('GET', '/api/tasks', 200, body)
+    validate(page)
+    validate({ ...page, applied: { sort: null, due: 'any' } })
+    validate({ ...page, applied: { sort: 'due_asc', due: 'today' } })
+    for (const body of [
+      { ...page, applied: null },
+      { ...page, applied: {} },
+      { ...page, applied: { sort: 'due_asc' } },
+      { ...page, applied: { due: 'any' } },
+      { ...page, applied: { sort: 'due_asc', due: null } },
+      { ...page, applied: { sort: 'due_desc', due: 'any' } },
+      { ...page, applied: { sort: null, due: 'any', searchIn: 'title' } },
+      { ...page, applied: { sort: null, due: 'any' }, extra: true },
+      { items: [], total: 0, applied: { sort: null, due: 'any' } },
+    ]) expect(() => validate(body), JSON.stringify(body)).toThrow('Response mismatch')
+  })
+
   it('accepts only the minimal task activity shape', () => {
     const event = { eventType: 'created', occurredAt: '2026-12-18T00:00:00.123456Z', actorName: null }
     const validate = (body: unknown) => assertTaskResponse('GET', '/api/tasks/{id}/events', 200, body)

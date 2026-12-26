@@ -41,7 +41,18 @@ import {
 } from '../tasks/task-completion'
 import { normalizeUserText } from '../tasks/task-ids'
 import { toTaskListMemberships, visibleTaskListIds, type TaskListMemberRole } from '../tasks/task-lists'
-import { parsePageParams, TASK_PAGE_SORT_KEY, TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams, type TaskPageParamsInput } from '../tasks/task-pagination'
+import {
+  isRelativeDueFilter,
+  isTaskDueFilter,
+  isTaskSort,
+  parseTaskQueryPageParams,
+  taskQueryCursorColumn,
+  taskQueryPage,
+  taskQueryPageClause,
+  withDueFilter,
+  type TaskListQuery,
+} from '../tasks/task-list-query'
+import { cursorTimestampSql, parsePageParams, TASK_PAGE_SORT_KEY, TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams, type TaskPageParamsInput } from '../tasks/task-pagination'
 import { pendingScopeForBadge } from '../tasks/task-settings'
 import {
   isDispatchKey,
@@ -472,6 +483,58 @@ export async function listTasksPage(input: TaskViewInput & { page?: TaskPagePara
     const page = await readTaskRows(db, cond, pageOrDefault(input.page))
     const total = await readTaskCount(db, cond)
     return { ...page, total }
+  })
+}
+
+/**
+ * The time a relative due filter compares with: the start of this transaction, or the time a cursor
+ * brings. A cursor's time is usable while it is not in the future, at most 24 hours old and, with a
+ * viewer zone, still on the viewer's day. The database's clock decides, since it also set that time.
+ */
+async function readDueBase(db: Db, cursorBase: string | null, viewerTz: string | null): Promise<string> {
+  const result = await db.query(
+    `SELECT ${cursorTimestampSql('clock.base')} AS base,
+            clock.base <= now() AND clock.base >= now() - interval '24 hours'
+              AND ($2::text IS NULL OR (clock.base AT TIME ZONE $2::text)::date = (now() AT TIME ZONE $2::text)::date) AS usable
+     FROM (SELECT COALESCE($1::timestamptz, now()) AS base) AS clock`,
+    [cursorBase, viewerTz],
+  )
+  const row = result.rows[0]
+  if (row?.usable !== true) fail(422, 'INVALID_CURSOR')
+  return String(row.base)
+}
+
+/**
+ * `GET /api/tasks` with `due` or `sort` (task-list-query.ts): the view, status and search condition of
+ * `listTasksPage`, narrowed by the due filter and read in the requested order. Refused in the order
+ * page, view, status, query, sort, due, and last a cursor that belongs to another query.
+ */
+export async function listTaskQueryPage(input: TaskViewInput & {
+  sort: unknown
+  due: unknown
+  viewerTz: string | null
+  page: TaskPageParamsInput
+}): Promise<{ items: Row[]; total: number; nextCursor: string | null; applied: Pick<TaskListQuery, 'sort' | 'due'> }> {
+  const parsed = parseTaskQueryPageParams(input.page)
+  if (parsed.ok === false) fail(422, parsed.reason.toUpperCase())
+  const { cursor, limit } = parsed.params
+  const scope = taskViewCondition(input)
+  const sort = input.sort === undefined ? null : isTaskSort(input.sort) ? input.sort : fail(422, 'INVALID_SORT')
+  const due = input.due === undefined ? 'any' : isTaskDueFilter(input.due) ? input.due : fail(422, 'INVALID_DUE')
+  const relative = isRelativeDueFilter(due)
+  const viewerTz = relative ? input.viewerTz : null
+  if (cursor && (cursor.sort !== sort || cursor.due !== due || cursor.viewerTz !== viewerTz)) fail(422, 'INVALID_CURSOR')
+  return withTaskReadSnapshot('tasks.page', async (db) => {
+    const base = relative ? await readDueBase(db, cursor?.base ?? null, viewerTz) : null
+    const listQuery: TaskListQuery = { sort, due, base, viewerTz }
+    const cond = withDueFilter(scope, listQuery)
+    const paged = taskQueryPageClause(cond.params, listQuery.sort, parsed.params)
+    const result = await db.query(
+      `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')}, ${taskQueryCursorColumn(listQuery.sort)} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+      paged.params,
+    )
+    const page = taskQueryPage(result.rows, limit, listQuery)
+    return { ...page, total: await readTaskCount(db, cond), applied: { sort: listQuery.sort, due: listQuery.due } }
   })
 }
 

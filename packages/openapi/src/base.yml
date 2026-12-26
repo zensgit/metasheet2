@@ -10797,6 +10797,24 @@ components:
           items: { $ref: '#/components/schemas/TaskRow' }
         total: { type: integer, minimum: 0 }
         nextCursor: { type: string, nullable: true }
+    TaskQueryPage:
+      type: object
+      additionalProperties: false
+      description: The page of a request with due or sort. applied names what the server used.
+      required: [items, total, nextCursor, applied]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TaskRow' }
+        total: { type: integer, minimum: 0 }
+        nextCursor: { type: string, nullable: true }
+        applied:
+          type: object
+          additionalProperties: false
+          required: [sort, due]
+          properties:
+            sort: { type: string, nullable: true, enum: [updated_desc, created_desc, due_asc, null] }
+            due: { type: string, enum: [any, overdue, today, tomorrow, week, none] }
     TaskDegradedPage:
       type: object
       additionalProperties: false

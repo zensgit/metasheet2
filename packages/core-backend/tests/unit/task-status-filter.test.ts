@@ -10,17 +10,25 @@
  * The `search|` cells cover `GET /api/tasks?q=` the same way: the clause follows the status clause,
  * list and total share it, the page binds number on after it, and an unusable value is refused
  * before any statement.
+ *
+ * The `due/sort|` cells cover `GET /api/tasks?due=&sort=`: what is accepted and refused and in which
+ * order, one condition for list and total, one time for every page, and what `applied` says. The rows
+ * themselves are checked against PostgreSQL in the integration files.
  */
 import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { query, transaction } from '../../src/db/pg'
 import { buildTaskScopeCondition, TASK_VIEWS } from '../../src/tasks/task-access'
+import { decodeTaskQueryCursor, encodeTaskQueryCursor, TASK_DUE_FILTERS, TASK_SORTS, type TaskQueryCursor } from '../../src/tasks/task-list-query'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const state = vi.hoisted(() => ({
   calls: [] as { sql: string; params?: unknown[] }[],
   count: '0',
+  rows: [] as Record<string, unknown>[],
+  clock: { base: '2026-12-11T01:02:03.000004Z', usable: true },
+  fail: undefined as unknown,
 }))
 
 vi.mock('../../src/db/pg', () => {
@@ -28,6 +36,11 @@ vi.mock('../../src/db/pg', () => {
     state.calls.push({ sql, params })
     if (sql.includes(' FROM task_lists WHERE ')) return { rows: [{ id: 'list', created_by: 'usr_g2', my_role: 'owner' }] }
     if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: state.count }] }
+    if (sql.includes('AS usable')) return { rows: [state.clock] }
+    if (sql.includes(' FROM tasks WHERE ')) {
+      if (state.fail) throw state.fail
+      return { rows: state.rows }
+    }
     return { rows: [] }
   }
   return {
@@ -65,6 +78,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.calls = []
   state.count = '0'
+  state.rows = []
+  state.clock = { base: '2026-12-11T01:02:03.000004Z', usable: true }
+  state.fail = undefined
 })
 
 function snapshotReads() {
@@ -382,5 +398,179 @@ describe.each([
     const count = state.calls.find(({ sql }) => sql.startsWith('SELECT count(*)'))!
     expect(count.sql).not.toContain('(tasks.updated_at, tasks.id) <')
     expect(count.params).toEqual(path === '/api/tasks' ? params : params.slice(0, 2))
+  })
+})
+
+describe('due/sort route: GET /api/tasks?due=&sort=', () => {
+  const BASE = '2026-12-11T01:02:03.000004Z'
+  const KEY = '2026-12-10T00:00:00.000001Z'
+  const RELATIVE = ['overdue', 'today', 'tomorrow', 'week'] as const
+  const cursorOf = (over: Partial<TaskQueryCursor>) => encodeTaskQueryCursor({
+    sort: null, due: 'any', key: KEY, id: 'task', base: null, viewerTz: null, ...over,
+  })
+  const get = (query: string, zone?: string) => {
+    const call = request(pinned.url()).get(`/api/tasks?${query}`)
+    return zone === undefined ? call : call.set('x-viewer-time-zone', zone)
+  }
+
+  it.each([
+    ...TASK_DUE_FILTERS.map((due) => [`due=${due}`, { sort: null, due }] as const),
+    ...TASK_SORTS.map((sort) => [`sort=${sort}`, { sort, due: 'any' }] as const),
+    ['due=week&sort=due_asc', { sort: 'due_asc', due: 'week' }] as const,
+  ])('due/sort|%s is applied and named in the answer', async (query, applied) => {
+    state.count = '7'
+    const res = await get(query)
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ items: [], total: 7, nextCursor: null, applied })
+    const list = state.calls.find(({ sql }) => sql.includes(' AS cursor_key FROM tasks WHERE '))!
+    const order = { created_desc: 'tasks.created_at DESC, tasks.id DESC', due_asc: 'tasks.due_at ASC NULLS LAST, tasks.id ASC' }
+    expect(list.sql).toContain(` ORDER BY ${order[applied.sort as keyof typeof order] ?? 'tasks.updated_at DESC, tasks.id DESC'} LIMIT `)
+  })
+
+  it('due/sort|both absent: the same statements and body as before, whatever else the request carries', async () => {
+    const plain = await get('view=created&status=open&q=alpha&limit=2')
+    const before = state.calls
+    state.calls = []
+    const noisy = await get('view=created&status=open&q=alpha&limit=2&searchIn=text&Due=today&order=due_asc&unknown=1', 'Asia/Shanghai')
+    expect(state.calls).toEqual(before)
+    expect(before).toHaveLength(3)
+    expect(noisy.body).toEqual(plain.body)
+    expect(plain.body).toEqual({ items: [], total: 0, nextCursor: null })
+  })
+
+  it.each(RELATIVE)('due/sort|%s: list and total share one condition and one time, read once in the same snapshot', async (due) => {
+    await get(`view=created&status=all&q=alpha&due=${due}&sort=due_asc&limit=2`, 'asia/shanghai')
+    expect(query).not.toHaveBeenCalled()
+    expect(transaction).toHaveBeenCalledTimes(1)
+    expect(state.calls).toHaveLength(4)
+    const [isolation, clock, list, count] = state.calls
+    expect(isolation.sql).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    expect(clock.params).toEqual([null, 'Asia/Shanghai'])
+    const scope = buildTaskScopeCondition({ view: 'created', actorParam: ME, orgParam: ORG })
+    expect(whereOf(count.sql).startsWith(`${scope.sql}${SEARCH(3)} AND (`)).toBe(true)
+    expect(whereOf(list.sql)).toBe(whereOf(count.sql))
+    expect(count.params).toEqual([ME, ORG, '%alpha%', BASE, 'Asia/Shanghai'])
+    expect(list.params).toEqual([ME, ORG, '%alpha%', BASE, 'Asia/Shanghai', 3, 0])
+    expect(list.sql).toContain('LIMIT $6 OFFSET $7')
+  })
+
+  it('due/sort|any and none need no clock and ignore the zone header', async () => {
+    for (const due of ['any', 'none']) {
+      state.calls = []
+      await get(`due=${due}`, 'Asia/Shanghai')
+      expect(state.calls, due).toHaveLength(3)
+      expect(state.calls[2].params, due).toEqual([ME, ORG])
+    }
+  })
+
+  it('due/sort|the next page is read after the last row, with the time and zone of the first', async () => {
+    state.rows = [{ id: 'a', cursor_key: KEY }, { id: 'b', cursor_key: null }]
+    const first = await get('due=today&sort=due_asc&limit=1', 'Asia/Shanghai')
+    expect(first.body.items).toEqual([{ id: 'a' }])
+    const cursor = first.body.nextCursor as string
+    expect(decodeTaskQueryCursor(cursor)).toEqual({ sort: 'due_asc', due: 'today', key: KEY, id: 'a', base: BASE, viewerTz: 'Asia/Shanghai' })
+    state.calls = []
+    state.rows = []
+    const second = await get(`due=today&sort=due_asc&limit=1&cursor=${cursor}`, 'Asia/Shanghai')
+    expect(second.status).toBe(200)
+    const [, clock, list, count] = state.calls
+    expect(clock.params).toEqual([BASE, 'Asia/Shanghai'])
+    expect(list.params).toEqual([ME, ORG, BASE, 'Asia/Shanghai', KEY, 'a', 2])
+    expect(list.sql).not.toContain('OFFSET')
+    expect(count.params).toEqual([ME, ORG, BASE, 'Asia/Shanghai'])
+    expect(count.sql).not.toContain('(tasks.due_at, tasks.id) >')
+  })
+
+  it('due/sort|a cursor time the database does not accept is INVALID_CURSOR, before any task is read', async () => {
+    state.clock = { base: BASE, usable: false }
+    const res = await get(`due=today&cursor=${cursorOf({ due: 'today', base: BASE })}`)
+    expect(res.status).toBe(422)
+    expect(res.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    expect(state.calls).toHaveLength(2)
+  })
+
+  it.each([
+    ['another order', 'sort=created_desc', { sort: 'updated_desc' }],
+    ['the default order named', 'sort=updated_desc', { sort: null }],
+    ['the default order left out', 'due=any', { sort: 'updated_desc' }],
+    ['another filter', 'due=today', { due: 'week', base: BASE }],
+    ['a filter dropped', 'sort=due_asc', { sort: 'due_asc', due: 'none' }],
+    ['a zone the header no longer has', 'due=today', { due: 'today', base: BASE, viewerTz: 'Asia/Shanghai' }],
+  ] as const)('due/sort|a cursor from a query with %s is INVALID_CURSOR, with no statement', async (_label, query, over) => {
+    const res = await get(`${query}&cursor=${cursorOf(over)}`)
+    expect(res.status).toBe(422)
+    expect(res.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    expect(state.calls).toHaveLength(0)
+  })
+
+  it('due/sort|a cursor from another zone is INVALID_CURSOR; two spellings of one zone are the same', async () => {
+    const cursor = cursorOf({ due: 'today', base: BASE, viewerTz: 'Asia/Shanghai' })
+    expect((await get(`due=today&cursor=${cursor}`, 'Asia/Tokyo')).body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    expect((await get(`due=today&cursor=${cursor}`, 'asia/shanghai')).status).toBe(200)
+  })
+
+  it('due/sort|neither kind of request takes the cursor of the other', async () => {
+    const plain = Buffer.from(JSON.stringify([KEY, 'task'])).toString('base64url')
+    for (const query of [`due=any&cursor=${plain}`, `sort=updated_desc&cursor=${plain}`, `cursor=${cursorOf({})}`]) {
+      const res = await get(query)
+      expect(res.status, query).toBe(422)
+      expect(res.body, query).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    }
+    expect(state.calls).toHaveLength(0)
+  })
+
+  it.each([
+    ['due=', 'INVALID_DUE'],
+    ['due=TODAY', 'INVALID_DUE'],
+    ['due=next_7d', 'INVALID_DUE'],
+    ['due=today%20', 'INVALID_DUE'],
+    ['due=today&due=week', 'INVALID_DUE'],
+    ['due=today&due=today', 'INVALID_DUE'],
+    ['due[]=today', 'INVALID_DUE'],
+    ['due[a]=today', 'INVALID_DUE'],
+    ['due=constructor', 'INVALID_DUE'],
+    ['sort=', 'INVALID_SORT'],
+    ['sort=DUE_ASC', 'INVALID_SORT'],
+    ['sort=due_desc', 'INVALID_SORT'],
+    ['sort=due_at', 'INVALID_SORT'],
+    ['sort=due_asc&sort=due_asc', 'INVALID_SORT'],
+    ['sort[]=due_asc', 'INVALID_SORT'],
+    ['sort[a]=due_asc', 'INVALID_SORT'],
+    // Page, then query, then sort, then due, then a cursor from another query.
+    ['limit=0&q=&sort=x&due=x', 'INVALID_LIMIT'],
+    ['offset=-1&q=&sort=x&due=x', 'INVALID_OFFSET'],
+    ['cursor=bad&q=&sort=x&due=x', 'INVALID_CURSOR'],
+    [`cursor=${Buffer.from(JSON.stringify([2, null, 'any', [KEY, 'task'], null, null])).toString('base64url')}&offset=0&due=any`, 'INVALID_CURSOR'],
+    ['q=&sort=x&due=x', 'INVALID_QUERY'],
+    ['q=a&q=b&due=any', 'INVALID_QUERY'],
+    ['sort=x&due=x', 'INVALID_SORT'],
+    [`due=x&cursor=${Buffer.from(JSON.stringify([2, 'due_asc', 'any', [KEY, 'task'], null, null])).toString('base64url')}`, 'INVALID_DUE'],
+  ])('due/sort|%s is 422 %s, with no statement', async (query, code) => {
+    const res = await get(query)
+    expect(res.status).toBe(422)
+    expect(res.body).toEqual({ error: { code } })
+    expect(state.calls).toHaveLength(0)
+  })
+
+  it.each(['view=nope&q=&due=x', 'view=&due=any', 'view=assigned&view=created&due=any', 'view[a]=assigned&sort=due_asc', 'status=closed&q=&due=x', 'status=open&status=done&due=any'])(
+    'due/sort|%s degrades to predicate_error, with no statement',
+    async (query) => {
+      const res = await get(query)
+      expect(res.status).toBe(200)
+      expect(res.body).toEqual({ items: [], degraded: true, reason: 'predicate_error' })
+      expect(state.calls).toHaveLength(0)
+    },
+  )
+
+  it('due/sort|a repeated view without due or sort is still read as assigned', async () => {
+    const res = await get('view=assigned&view=created')
+    expect(res.body).toEqual({ items: [], total: 0, nextCursor: null })
+  })
+
+  it('due/sort|an unexpected TypeError is a server error, not an empty list', async () => {
+    state.fail = new TypeError('unexpected')
+    const res = await get('due=any')
+    expect(res.status).toBe(500)
+    expect(res.body).toEqual({ error: { code: 'INTERNAL' } })
   })
 })
