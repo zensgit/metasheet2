@@ -718,6 +718,13 @@
       "fd5e6b13e107597f74c7ee02941eba84e65213db4c5845bb389d2304ff6eb160"
     ],
     [
+      "packages/core-backend/src/security/encrypted-store-preflight-cli.ts",
+      "require",
+      "loader-reference",
+      "<module>",
+      "cdc343b874a1bcd1adbe29b26877b5c39f97333a2c9155b6fbafc83b4da1c4f0"
+    ],
+    [
       "packages/core-backend/src/types/validator.ts",
       "require",
       "loader-reference",
