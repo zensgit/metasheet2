@@ -1,5 +1,5 @@
 <template>
-  <section class="tasks-view" aria-labelledby="tasks-view-title">
+  <section ref="viewRef" class="tasks-view" aria-labelledby="tasks-view-title">
     <template v-if="contextState?.state === 'ready'">
       <!-- `/tasks/:id` loads this SAME component (tasks-routes.spec.ts gate 22). Backend PR #6062
            ships `GET /api/tasks/:id`; this renders its real states. Design lock §5.2 "引导流三触发"
@@ -14,6 +14,19 @@
           </router-link>
         </header>
 
+        <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert">
+          <strong>{{ batchReport.kind === 'assignee' ? t.addAssignee : t.addFollower }}</strong>
+          <div v-if="batchReport.added" data-testid="tasks-detail-batch-added">{{ t.batchAdded }}{{ batchReport.added }}</div>
+          <div data-testid="tasks-detail-batch-stopped">
+            {{ batchReport.unknown ? t.batchUnknown : t.batchFailed }}{{ batchReport.stopped }}
+            <span :data-testid="batchReport.kind === 'assignee' ? 'tasks-detail-membership-error' : 'tasks-detail-follower-error'">{{ batchReport.reason }}</span>
+          </div>
+          <div v-if="batchReport.untouched" data-testid="tasks-detail-batch-untouched">{{ t.batchUntouched }}{{ batchReport.untouched }}</div>
+          <template v-if="canManageTaskMembers && !orgMissingFromAction && !childRefreshFailed">
+            <button type="button" data-testid="tasks-detail-batch-retry" :disabled="detailActionPending" @click="resumeBatch('retry')">{{ t.batchRetry }}</button>
+            <button v-if="batchReport.untouched" type="button" data-testid="tasks-detail-batch-skip" :disabled="detailActionPending" @click="resumeBatch('skip')">{{ t.batchSkip }}</button>
+          </template>
+        </div>
         <template v-if="orgMissingFromAction">
           <p class="tasks-view__message" data-testid="tasks-view-org-missing" role="status">
             {{ t.orgMissing }}
@@ -84,6 +97,7 @@
               <li
                 v-for="assignee in detailResult.task.assignees"
                 :key="assignee.userId"
+                :data-assignee-id="assignee.userId"
                 class="tasks-view__detail-assignee"
                 data-testid="tasks-detail-assignee"
               >
@@ -107,7 +121,7 @@
                   data-testid="tasks-detail-assignee-remove"
                   :aria-label="fmt.assigneeRemoveNamed(personName(assignee.userId))"
                   :disabled="detailActionPending"
-                  @click="onRemoveAssignee(assignee.userId)"
+                  @click="requestMembershipChange({ kind: 'remove', userId: assignee.userId })"
                 >{{ t.remove }}</button>
               </li>
             </ul>
@@ -119,6 +133,7 @@
                 ref="pickAssigneeRef"
                 type="button"
                 data-testid="tasks-detail-pick-assignee"
+                :aria-describedby="batchReport?.kind === 'assignee' ? 'tasks-detail-batch' : undefined"
                 :disabled="detailActionPending"
                 @click="openPicker($event, 'assignee')"
               >{{ t.pickAssignee }}</button>
@@ -130,7 +145,7 @@
                 @click="addAssigneeByIdOpen = !addAssigneeByIdOpen"
               >{{ t.addByIdToggle }}</button>
             </div>
-            <form v-if="canManageTaskMembers" v-show="addAssigneeByIdOpen" class="tasks-view__add-assignee" data-testid="tasks-detail-add-assignee-form" @submit.prevent="onAddAssignee">
+            <form v-if="canManageTaskMembers" v-show="addAssigneeByIdOpen" class="tasks-view__add-assignee" data-testid="tasks-detail-add-assignee-form" @submit.prevent="requestAssigneeById">
               <input
                 v-model="newAssigneeId"
                 type="text"
@@ -157,6 +172,23 @@
                 <option value="any">{{ t.modeAny }}</option>
               </select>
             </label>
+            <div
+              v-if="membershipConfirm"
+              class="tasks-view__member-pick"
+              data-testid="tasks-detail-membership-confirm"
+              @keydown.esc="cancelOnEscape($event, cancelMembershipConfirm)"
+            >
+              <span id="tasks-detail-membership-prompt" data-testid="tasks-detail-membership-prompt">{{ membershipPrompt }}</span>
+              <button
+                type="button"
+                data-testid="tasks-detail-membership-confirm-yes"
+                aria-describedby="tasks-detail-membership-prompt"
+                :disabled="detailActionPending"
+                @keydown.enter="ignoreHeldKey"
+                @click="confirmMembershipChange"
+              >{{ t.peopleConfirm }}</button>
+              <button type="button" data-testid="tasks-detail-membership-confirm-cancel" :disabled="detailActionPending" @click="cancelMembershipConfirm">{{ t.cancel }}</button>
+            </div>
             <p v-if="membershipError" class="tasks-view__message" data-testid="tasks-detail-membership-error" role="alert">
               {{ codeMessage(membershipError, t) }}
             </p>
@@ -418,6 +450,7 @@
                   ref="pickFollowerRef"
                   type="button"
                   data-testid="tasks-detail-pick-follower"
+                  :aria-describedby="batchReport?.kind === 'follower' ? 'tasks-detail-batch' : undefined"
                   :disabled="detailActionPending"
                   @click="openPicker($event, 'follower')"
                 >{{ t.pickFollower }}</button>
@@ -1120,7 +1153,10 @@ import {
   viewerDayKey,
   type TaskSortChoice,
 } from '../../tasks/tasksListQuery'
-import { completeNoopReason, decideChildToggle, offersReopenAll, reopenSelfIsNoop, type ChildToggleRefusal, type CompleteNoopReason } from '../../tasks/tasksCompletion'
+import {
+  additionReopensTask, completeNoopReason, decideChildToggle, modeChangeCompletesTask, offersReopenAll,
+  removalCompletesTask, reopenSelfIsNoop, type ChildToggleRefusal, type CompleteNoopReason,
+} from '../../tasks/tasksCompletion'
 import {
   buildCreateDue,
   buildTaskPatch,
@@ -2749,6 +2785,88 @@ async function onMakeIndependent(): Promise<void> {
   }
 }
 
+type MembershipChange =
+  | { kind: 'mode'; mode: CompletionMode }
+  | { kind: 'remove'; userId: string }
+  | { kind: 'add'; userId: string; fromInput: boolean }
+  | { kind: 'pick'; picked: TaskPeoplePicked; retry?: 'retry' | 'skip' }
+
+const viewRef = ref<HTMLElement | null>(null)
+const membershipConfirm = shallowRef<MembershipChange | null>(null)
+const membershipPrompt = computed(() => {
+  const change = membershipConfirm.value
+  if (!change) return ''
+  if (change.kind === 'mode') return `${t.value.switchModeLabel}${t.value.modeAny} — ${t.value.membershipCompletes}`
+  if (change.kind === 'remove') return `${fmt.value.assigneeRemoveNamed(personName(change.userId))} — ${t.value.membershipCompletes}`
+  const names = change.kind === 'add' ? change.userId : pickedNames(change.picked).join(nameSeparator.value)
+  return `${t.value.addAssignee} ${names} — ${t.value.membershipReopens}`
+})
+
+function needsMembershipConfirm(change: MembershipChange): boolean {
+  const detail = detailResult.value
+  if (detail.kind !== 'ok' || detail.task.id !== taskId.value) return false
+  const { task } = detail
+  if (change.kind === 'mode') return canEditTask.value && modeChangeCompletesTask(task, change.mode)
+  if (!canManageTaskMembers.value) return false
+  if (change.kind === 'remove') return removalCompletesTask(task, change.userId)
+  if (change.kind === 'add' && newAssigneeId.value.trim() !== change.userId) return false
+  return additionReopensTask(task, change.kind === 'add' ? [change.userId] : change.picked.ids)
+}
+
+watch([detailResult, newAssigneeId, addAssigneeByIdOpen], ([detail, , open], [, , wasOpen]) => {
+  const change = membershipConfirm.value
+  if (!change) return
+  if ((change.kind === 'add' && wasOpen && !open) || (detail.kind !== 'loading' && !needsMembershipConfirm(change))) {
+    membershipConfirm.value = null
+  }
+})
+
+function requestAssigneeById(event: Event): void {
+  const fromInput = event.currentTarget instanceof HTMLFormElement && event.currentTarget.querySelector('input') === document.activeElement
+  requestMembershipChange({ kind: 'add', userId: newAssigneeId.value.trim(), fromInput })
+}
+
+function requestMembershipChange(change: MembershipChange): void {
+  const id = currentActionTask()
+  if (!id || detailActionPending.value || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) return
+  membershipConfirm.value = null
+  if (change.kind === 'add' || (change.kind === 'pick' && !change.retry)) stoppedBatch.value = null
+  if (!needsMembershipConfirm(change)) {
+    sendMembershipChange(change)
+    return
+  }
+  membershipConfirm.value = change
+  void focusAfterSwap(() => viewRef.value, 'tasks-detail-membership-confirm-yes')
+}
+
+function cancelMembershipConfirm(): void {
+  const change = membershipConfirm.value
+  if (!change) return
+  membershipConfirm.value = null
+  const control = change.kind === 'mode' ? 'completion-mode-select'
+    : change.kind === 'remove' ? 'assignee-remove'
+    : change.kind === 'add' ? (change.fromInput ? 'add-assignee-input' : 'add-assignee-submit')
+    : change.retry ? `batch-${change.retry}` : 'pick-assignee'
+  const row = change.kind === 'remove' ? { attr: 'data-assignee-id', value: change.userId } : undefined
+  void focusAfterSwap(() => viewRef.value, `tasks-detail-${control}`, row)
+}
+
+function confirmMembershipChange(): void {
+  const change = membershipConfirm.value
+  if (!change || !currentActionTask() || detailActionPending.value) return
+  membershipConfirm.value = null
+  if (needsMembershipConfirm(change)) sendMembershipChange(change)
+}
+
+function sendMembershipChange(change: MembershipChange): void {
+  switch (change.kind) {
+    case 'mode': void onSetCompletionMode(change.mode); break
+    case 'remove': void onRemoveAssignee(change.userId); break
+    case 'add': void onAddAssignee(); break
+    case 'pick': void addPickedMembers('assignee', change.picked, !!change.retry); break
+  }
+}
+
 async function onAddAssignee(): Promise<void> {
   const id = currentActionTask()
   const userId = newAssigneeId.value.trim()
@@ -2794,14 +2912,62 @@ async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number): Pr
   target?.focus()
 }
 
+interface StoppedBatch {
+  kind: TaskPeoplePickerMode
+  picked: TaskPeoplePicked
+  index: number
+  failure: WriteFailure
+}
+const stoppedBatch = shallowRef<StoppedBatch | null>(null)
+const nameSeparator = computed(() => isZh.value ? '、' : ', ')
+
+function pickedNames(picked: TaskPeoplePicked): string[] {
+  const names = new Map(Object.entries(picked.names))
+  const byName = peopleByName(names)
+  return picked.ids.map((id) => personLabel(id, names.get(id) ?? '', byName))
+}
+
+const batchReport = computed(() => {
+  const batch = stoppedBatch.value
+  if (!batch) return null
+  const { kind, picked, index, failure } = batch
+  const names = pickedNames(picked)
+  // A lost response, an unreadable success or a server error can follow a committed write.
+  const unknown = failure.kind === 'error' && (
+    !failure.status || (failure.status >= 200 && failure.status < 300) || failure.status >= 500
+  )
+  const reason = unknown ? t.value.batchUnknownReason
+    : 'code' in failure ? codeMessage(failure.code, t.value)
+    : failure.kind === 'forbidden' ? t.value.actionForbidden
+    : failure.kind === 'not_found' ? t.value.detailNotFound
+    : failure.kind === 'org_missing' ? t.value.orgMissing : t.value.actionFailed
+  return {
+    kind, unknown, reason,
+    added: names.slice(0, index).join(nameSeparator.value),
+    stopped: names[index],
+    untouched: names.slice(index + 1).join(nameSeparator.value),
+  }
+})
+
+function resumeBatch(action: 'retry' | 'skip'): void {
+  const batch = stoppedBatch.value
+  if (!batch || !currentActionTask() || detailActionPending.value || !canManageTaskMembers.value) return
+  const ids = batch.picked.ids.slice(batch.index + (action === 'skip' ? 1 : 0))
+  const picked = { ids, names: batch.picked.names }
+  if (batch.kind === 'assignee') requestMembershipChange({ kind: 'pick', picked, retry: action })
+  else void addPickedMembers('follower', picked, true)
+}
+
 /** Package 1b: the picker's people, added one at a time through the same write as the user-id form,
- *  in the order they were ticked; the first failure stops the rest and shows next to the form.
+ *  in the order they were ticked. The first failure stops the rest.
  *  The batch belongs to the identity the picker's rows were read under (see `peopleIdentityHolds`):
  *  one seen to differ right before a write (the first included) or when an answer lands, or a switch
  *  away and back in between, ends it there: the rest is not sent and that answer is not applied. */
-async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): Promise<void> {
+async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePicked, retry = false): Promise<void> {
   const id = currentActionTask()
+  const userIds = picked.ids
   if (!id || userIds.length === 0 || detailActionPending.value) return
+  stoppedBatch.value = null
   const switchesAtStart = peopleIdentitySwitches
   const batchIdentityHolds = () => peopleIdentityHolds() && peopleIdentitySwitches === switchesAtStart
   const setError = (code: string | null) => {
@@ -2814,12 +2980,12 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
   detailActionPending.value = true
   // A refresh can remove the control the user moved to and leave focus on the body again.
   const active = document.activeElement
-  if (active === document.body || active?.closest('.task-people-picker')) {
+  if (retry || active === document.body || active?.closest('.task-people-picker, [data-testid="tasks-detail-membership-confirm"]')) {
     pickerFocusToken = token
     document.addEventListener('focusin', cancelPickerFocus, true)
     window.addEventListener('blur', cancelPickerFocus)
   }
-  let added = false
+  let added = 0
   let failed = false
   try {
     for (const userId of userIds) {
@@ -2839,11 +3005,16 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
         return
       }
       if (result.kind !== 'ok') {
-        applyDetailFailure(result, (code) => setError(code))
+        if (userIds.length > 1 || retry) {
+          stoppedBatch.value = { kind, picked, index: added, failure: result }
+          if (result.kind === 'org_missing') orgMissingFromAction.value = true
+        } else {
+          applyDetailFailure(result, setError)
+        }
         failed = true
         break
       }
-      added = true
+      added += 1
       if (kind === 'follower' && 'followers' in result.task) followersState.value = result.task.followers
     }
     if (!added) return
@@ -2856,17 +3027,24 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
   }
 }
 
+function clearPickedBatch(): void {
+  stoppedBatch.value = null
+  if (membershipConfirm.value?.kind === 'pick') membershipConfirm.value = null
+}
+
 /** A pick button: focused first (a click does not focus a button in macOS Safari), so the picker hands
  *  focus back to it on close. */
 function openPicker(event: MouseEvent, mode: TaskPeoplePickerMode): void {
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  clearPickedBatch()
   pickerMode.value = mode
 }
 
 function onPickerConfirm(picked: TaskPeoplePicked): void {
   const kind = pickerMode.value
   pickerMode.value = null
-  if (kind) void addPickedMembers(kind, picked.ids)
+  if (kind === 'assignee') requestMembershipChange({ kind: 'pick', picked })
+  else if (kind) void addPickedMembers(kind, picked)
 }
 
 async function onRemoveAssignee(userId: string): Promise<void> {
@@ -2895,8 +3073,13 @@ async function onRemoveAssignee(userId: string): Promise<void> {
 }
 
 function onCompletionModeChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  if (value === 'all' || value === 'any') void onSetCompletionMode(value)
+  const select = event.target as HTMLSelectElement
+  const mode = select.value
+  if (mode !== 'all' && mode !== 'any') return
+  requestMembershipChange({ kind: 'mode', mode })
+  if (membershipConfirm.value?.kind === 'mode' && detailResult.value.kind === 'ok') {
+    select.value = detailResult.value.task.completionMode
+  }
 }
 
 async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
@@ -2940,6 +3123,7 @@ async function onAddFollower(): Promise<void> {
   const id = currentActionTask()
   const userId = newFollowerId.value.trim()
   if (!id || !userId || detailActionPending.value) return
+  clearPickedBatch()
   followerError.value = null
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -3695,6 +3879,8 @@ function resetPageState(): void {
   parentInput.value = ''
   parentError.value = null
   newAssigneeId.value = ''
+  membershipConfirm.value = null
+  stoppedBatch.value = null
   membershipError.value = null
   followersState.value = null
   newFollowerId.value = ''
@@ -3804,6 +3990,21 @@ onMounted(loadPageForReader)
 
 .tasks-view__message {
   color: var(--el-text-color-secondary, #666);
+}
+
+.tasks-view__batch {
+  margin-block: 12px;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--el-color-warning, #e6a23c);
+  overflow-wrap: anywhere;
+}
+
+.tasks-view__batch button {
+  margin: 8px 8px 0 0;
+}
+
+#tasks-detail-membership-prompt {
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__note {
