@@ -8,6 +8,7 @@
       aria-labelledby="tasks-list-members-title"
       data-testid="tasks-list-members-dialog"
       :aria-busy="pending ? 'true' : 'false'"
+      :inert="pickerOpen || undefined"
       @keydown="onKeydown"
     >
       <h2 id="tasks-list-members-title" ref="titleRef" tabindex="-1" data-testid="tasks-list-members-title">{{ t.membersTitle }}</h2>
@@ -109,20 +110,61 @@
           </li>
         </ul>
 
-        <form v-if="canManageMembers" class="tasks-list-members__add" data-testid="tasks-list-add-member-form" @submit.prevent="onAdd">
-          <label for="tasks-list-add-member-input">{{ t.membersAddLabel }}</label>
-          <input
-            id="tasks-list-add-member-input"
-            v-model="newMemberId"
-            type="text"
-            autocomplete="off"
-            data-testid="tasks-list-add-member-input"
-            :placeholder="t.membersAddPlaceholder"
-            :disabled="pending || atMemberCap"
-            :aria-invalid="addError !== null ? 'true' : undefined"
-            :aria-describedby="addError !== null ? 'tasks-list-add-member-error' : undefined"
-            @input="addError = null"
-          />
+        <form v-if="canAddMembers" class="tasks-list-members__add" data-testid="tasks-list-add-member-form" @submit.prevent="onAdd">
+          <button
+            ref="pickButton"
+            type="button"
+            data-testid="tasks-list-add-member-pick"
+            aria-haspopup="dialog"
+            :disabled="pending || remainingSlots === 0"
+            @click="openPicker"
+          >{{ t.membersPickByName }}</button>
+          <button
+            type="button"
+            class="tasks-list-members__toggle"
+            data-testid="tasks-list-add-member-toggle"
+            :aria-expanded="addByIdOpen"
+            :disabled="pending || atMemberCap || (!addByIdOpen && remainingSlots === 0)"
+            @click="addByIdOpen = !addByIdOpen"
+          >{{ t.addByIdToggle }}</button>
+          <strong v-if="pendingPeople.length" id="tasks-list-pending-title" class="tasks-list-members__pending">{{ t.peoplePendingMember }}</strong>
+          <ul
+            v-if="pendingPeople.length"
+            class="tasks-list-members__list tasks-list-members__pending"
+            aria-labelledby="tasks-list-pending-title"
+          >
+            <li
+              v-for="person in pendingPeople"
+              :key="person.id"
+              class="tasks-list-members__row"
+              data-testid="tasks-list-add-member-pending"
+              :data-pending-id="person.id"
+            >
+              <span>{{ pendingLabel(person) }}</span>
+              <button
+                type="button"
+                data-testid="tasks-list-add-member-discard"
+                :aria-label="fmt.membersRemovePending(pendingLabel(person))"
+                :disabled="pending"
+                @click="discardPerson(person.id)"
+              >{{ t.remove }}</button>
+            </li>
+          </ul>
+          <template v-if="addByIdOpen">
+            <label for="tasks-list-add-member-input">{{ t.membersAddLabel }}</label>
+            <input
+              id="tasks-list-add-member-input"
+              v-model="newMemberId"
+              type="text"
+              autocomplete="off"
+              data-testid="tasks-list-add-member-input"
+              :placeholder="t.membersAddPlaceholder"
+              :disabled="pending || atMemberCap || (!typedId && remainingSlots === 0)"
+              :aria-invalid="typedIdError ? 'true' : undefined"
+              :aria-describedby="typedIdError ? 'tasks-list-add-member-error' : undefined"
+              @input="clearAddFeedback"
+            />
+          </template>
           <label for="tasks-list-add-member-role">{{ t.membersAddRoleLabel }}</label>
           <select
             id="tasks-list-add-member-role"
@@ -136,7 +178,7 @@
           <button
             type="submit"
             data-testid="tasks-list-add-member-submit"
-            :disabled="pending || atMemberCap || newMemberId.trim().length === 0"
+            :disabled="pending || atMemberCap || pendingIds.size === 0"
           >{{ t.membersAdd }}</button>
           <p v-if="atMemberCap" class="tasks-list-members__message" data-testid="tasks-list-add-member-cap" role="status">
             {{ t.codeLimitMembers }}
@@ -177,10 +219,25 @@
         </div>
       </template>
 
+      <p v-if="addResultMessage" class="tasks-list-members__message" data-testid="tasks-list-add-member-result" role="status">
+        {{ addResultMessage }}
+      </p>
       <button type="button" class="tasks-list-members__close" data-testid="tasks-list-members-close" :disabled="pending" @click="close">
         {{ t.membersClose }}
       </button>
     </div>
+    <TaskPeoplePicker
+      v-if="pickerOpen"
+      visible
+      mode="list-member"
+      :member-ids="memberIds"
+      :pending-ids="pendingIds"
+      :remaining-slots="remainingSlots"
+      :before-request="canSearch"
+      @identity-change="memberNames.identityHolds"
+      @confirm="onPeoplePicked"
+      @close="pickerOpen = false"
+    />
   </div>
 </template>
 
@@ -230,11 +287,12 @@
  * opened them (`[fe-49]`): opening one focuses its confirm button, which its prompt describes (the
  * prompt is also a status message); cancelling it focuses the button that comes back.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
 import { isInputMethodKey, moveFocusWithin } from '../../tasks/focusTrap'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import TaskPeoplePicker, { type TaskPeoplePicked } from '../../tasks/TaskPeoplePicker.vue'
 import {
   addTaskListMember,
   changeTaskListMemberRole,
@@ -294,7 +352,18 @@ const rowError = ref<{ userId: string; code: string } | null>(null)
 const addError = ref<string | null>(null)
 const leaveError = ref<string | null>(null)
 
+type PendingPerson = { id: string; name: string }
+type AddResult = { count: number; remaining: number; failed?: string; unknown?: boolean }
+
+const pickButton = ref<HTMLButtonElement | null>(null)
+const pickerOpen = ref(false)
+const pendingPeople = ref<PendingPerson[]>([])
+const addResult = ref<AddResult | null>(null)
+const addByIdOpen = ref(false)
 const newMemberId = ref('')
+const typedId = computed(() => addByIdOpen.value ? newMemberId.value.trim() : '')
+const typedIdError = computed(() => addError.value !== null && pendingPeople.value.length === 0)
+let addGeneration = 0
 // [fe-29] a new member starts with the narrower role.
 const newMemberRole = ref<TaskListAssignableRole>('read')
 const confirmingTransferId = ref<string | null>(null)
@@ -309,6 +378,7 @@ function clearScopedMemberNames(): void {
 
 const memberNames = createTaskPeopleNames({
   onSwitch() {
+    resetAdd()
     clearScopedMemberNames()
     emit('identity-change')
   },
@@ -347,6 +417,13 @@ const canManageMembers = computed(() => props.list.myRole === 'edit' || props.li
 /** The viewer's own id once resolved; `null` while it is pending or could not be resolved. */
 const viewerId = computed(() => (props.currentUserStatus === 'known' ? props.currentUserId : null))
 
+// The roster can show a demotion before the page next reads the list.
+const canAddMembers = computed(() => {
+  const state = readState.value
+  return canManageMembers.value && state.kind === 'ok'
+    && !state.members.some((row) => row.userId === viewerId.value && row.role === 'read')
+})
+
 // [fe-28] never the viewer's own row, and no row before the viewer's id is known.
 function canChangeRole(row: TaskListMembership): boolean {
   return canManageMembers.value && row.role !== 'owner' && viewerId.value !== null && row.userId !== viewerId.value
@@ -373,6 +450,20 @@ const canLeave = computed(
 )
 
 const atMemberCap = computed(() => readState.value.kind === 'ok' && readState.value.members.length >= MEMBER_CAP)
+const memberIds = computed(() => new Set(readState.value.kind === 'ok' ? readState.value.members.map((row) => row.userId) : []))
+const pendingIds = computed(() => {
+  const ids = new Set(pendingPeople.value.map((person) => person.id))
+  if (typedId.value) ids.add(typedId.value)
+  return ids
+})
+const remainingSlots = computed(() => {
+  if (readState.value.kind !== 'ok') return 0
+  let slots = MEMBER_CAP - readState.value.members.length
+  for (const id of pendingIds.value) {
+    if (!memberIds.value.has(id)) slots -= 1
+  }
+  return Math.max(0, slots)
+})
 
 function roleLabel(role: TaskListRole): string {
   if (role === 'owner') return t.value.listRoleOwner
@@ -409,6 +500,22 @@ function memberLabel(userId: string): string {
   return (nameCounts.value.get(name) ?? 0) > 1 ? `${name} · ${userId}` : name
 }
 
+function pendingLabel(person: PendingPerson): string {
+  if (!person.name) return person.id
+  const shared = pendingPeople.value.some((other) => other.id !== person.id && other.name === person.name)
+  return shared || nameCounts.value.has(person.name) ? `${person.name} · ${person.id}` : person.name
+}
+
+const addResultMessage = computed(() => {
+  const result = addResult.value
+  if (!result) return null
+  const { count, failed, remaining } = result
+  if (!failed) return fmt.value.membersAddResult(count, remaining)
+  return result.unknown
+    ? fmt.value.membersAddUnknown(count, failed, remaining)
+    : fmt.value.membersAddFailed(count, failed, remaining)
+})
+
 const bannerMessage = computed<string | null>(() => {
   switch (banner.value) {
     case 'not_found':
@@ -434,12 +541,17 @@ const addErrorMessage = computed<string | null>(() => {
 
 /** The roster (one page: the member cap fits in it). `quiet` keeps the rows until the answer
  *  lands. A 404 has the page re-read the list unless `reloadListOnNotFound` is false. */
-async function loadMembers(options: { quiet?: boolean; reloadListOnNotFound?: boolean } = {}): Promise<void> {
+async function loadMembers(options: {
+  quiet?: boolean
+  reloadListOnNotFound?: boolean
+  keepOnError?: boolean
+  isCurrent?: () => boolean
+} = {}): Promise<void> {
   if (!memberNames.identityHolds()) return
   const mine = ++readGeneration
   const switches = memberNames.identitySwitches()
   if (!options.quiet) readState.value = { kind: 'loading' }
-  const isSuperseded = () => mine !== readGeneration
+  const isSuperseded = () => mine !== readGeneration || options.isCurrent?.() === false
     || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches
   const result = await listTaskListMembers(props.listId, { isSuperseded })
   if (isSuperseded()) return
@@ -459,7 +571,7 @@ async function loadMembers(options: { quiet?: boolean; reloadListOnNotFound?: bo
       readState.value = { kind: 'forbidden' }
       return
     default:
-      readState.value = { kind: 'error' }
+      if (!options.keepOnError) readState.value = { kind: 'error' }
   }
 }
 
@@ -482,7 +594,7 @@ function beginWrite(): number | null {
   emit('update:pending', true)
   banner.value = null
   rowError.value = null
-  addError.value = null
+  clearAddFeedback()
   leaveError.value = null
   writeToken += 1
   return writeToken
@@ -518,7 +630,7 @@ async function returnFocus(): Promise<void> {
  *  the caller's spot, a 403 / any other failure to the banner. A 404 takes the banner and has the
  *  page re-read the list (design §5.3); when the dialog is still showing after that, the roster is
  *  read again too. */
-async function applyFailure(result: WriteFailure, token: number, onCode: (code: string) => void): Promise<void> {
+async function applyFailure(result: WriteFailure, token: number, onCode: (code: string) => void, isCurrent?: () => boolean): Promise<void> {
   switch (result.kind) {
     case 'org_missing':
       emit('org-missing')
@@ -533,8 +645,8 @@ async function applyFailure(result: WriteFailure, token: number, onCode: (code: 
     case 'not_found':
       banner.value = 'not_found'
       await props.reloadList()
-      if (token !== writeToken || !writeAccountHolds()) return
-      await loadMembers({ quiet: true, reloadListOnNotFound: false })
+      if (token !== writeToken || !writeAccountHolds() || isCurrent?.() === false) return
+      await loadMembers({ quiet: true, reloadListOnNotFound: false, isCurrent })
       return
     default:
       banner.value = 'error'
@@ -553,23 +665,140 @@ function replaceRoster(members: TaskListMembership[]): void {
   readState.value = { kind: 'ok', members: members.map(({ userId, role }) => ({ userId, role })) }
 }
 
+function clearAddFeedback(): void {
+  addError.value = null
+  addResult.value = null
+}
+
+function resetAdd(): void {
+  addGeneration += 1
+  pickerOpen.value = false
+  pendingPeople.value = []
+  addByIdOpen.value = false
+  newMemberId.value = ''
+  newMemberRole.value = 'read'
+  clearAddFeedback()
+}
+
+watch(canAddMembers, (manage) => {
+  if (!manage) resetAdd()
+})
+
+watch(() => props.listId, () => {
+  resetAdd()
+  banner.value = null
+  clearScopedMemberNames()
+  memberNames.clear()
+  void loadMembers()
+})
+
+function canPick(): boolean {
+  return canAddMembers.value && !props.pending && !writing && remainingSlots.value > 0 && memberNames.identityHolds()
+}
+
+function canSearch(): boolean {
+  return pickerOpen.value && canPick()
+}
+
+function openPicker(): void {
+  if (!canPick()) return
+  // Safari does not focus a clicked button. The picker remembers the focused opener.
+  pickButton.value?.focus()
+  pickerOpen.value = true
+}
+
+function focusPickerButton(): void {
+  if (pickButton.value && !pickButton.value.disabled) pickButton.value.focus()
+  else titleRef.value?.focus()
+}
+
+watch(pickerOpen, async (open) => {
+  if (open) return
+  await nextTick()
+  if (!pickerOpen.value) focusPickerButton()
+})
+
+function onPeoplePicked(picked: TaskPeoplePicked): void {
+  if (!canSearch()) return
+  pickerOpen.value = false
+  clearAddFeedback()
+  const names = new Map(Object.entries(picked.names))
+  for (const id of picked.ids) {
+    if (remainingSlots.value === 0) break
+    if (!memberIds.value.has(id) && !pendingIds.value.has(id)) {
+      pendingPeople.value.push({ id, name: names.get(id) ?? '' })
+    }
+  }
+}
+
+async function discardPerson(id: string): Promise<void> {
+  if (props.pending || writing || !memberNames.identityHolds()) return
+  const index = pendingPeople.value.findIndex((person) => person.id === id)
+  if (index < 0) return
+  pendingPeople.value.splice(index, 1)
+  if (newMemberId.value.trim() === id) newMemberId.value = ''
+  clearAddFeedback()
+  const next = pendingPeople.value[index]
+  if (next) {
+    await focusAfterSwap(() => dialogRef.value, 'tasks-list-add-member-discard', { attr: 'data-pending-id', value: next.id })
+    return
+  }
+  await nextTick()
+  focusPickerButton()
+}
+
+function removeConfirmedPeople(): void {
+  pendingPeople.value = pendingPeople.value.filter((person) => !memberIds.value.has(person.id))
+  if (memberIds.value.has(typedId.value)) newMemberId.value = ''
+}
+
 async function onAdd(): Promise<void> {
-  const userId = newMemberId.value.trim()
-  if (userId.length === 0 || atMemberCap.value) return
+  if (pickerOpen.value || !canAddMembers.value || atMemberCap.value) return
+  const batch = pendingIds.value
+  if (batch.size === 0) return
+  const listId = props.listId
+  const role = newMemberRole.value
+  const generation = addGeneration
   const token = beginWrite()
   if (token === null) return
+  const isCurrent = () => token === writeToken && writeAccountHolds() && props.listId === listId
+    && canAddMembers.value && generation === addGeneration
   try {
-    const result = await addTaskListMember(props.listId, userId, newMemberRole.value)
-    if (token !== writeToken || !writeAccountHolds()) return
-    if (result.kind === 'ok') {
-      newMemberId.value = ''
-      replaceRoster(result.members)
-      if (!scopedMemberNames.value.has(userId)) void memberNames.request([userId])
-      return
+    let failed: string | undefined
+    let unknown = false
+    for (const id of batch) {
+      if (!isCurrent()) return
+      const before = memberIds.value
+      if (before.has(id)) continue
+      if (atMemberCap.value) break
+      const result = await addTaskListMember(listId, id, role)
+      if (!isCurrent()) return
+      if (result.kind === 'ok') {
+        replaceRoster(result.members)
+        if (!canAddMembers.value) return
+        removeConfirmedPeople()
+        const added = result.members.filter((row) => !before.has(row.userId)).map((row) => row.userId)
+        if (added.length) void memberNames.request(added)
+        continue
+      }
+      await applyFailure(result, token, (code) => { addError.value = code }, isCurrent)
+      if (!isCurrent()) return
+      unknown = result.kind === 'error'
+      if (unknown) {
+        // A lost response may hide a committed write. Check the roster before offering a retry.
+        await loadMembers({ quiet: true, keepOnError: true, isCurrent })
+        if (!isCurrent()) return
+      }
+      if (!memberIds.value.has(id)) {
+        const person = pendingPeople.value.find((row) => row.id === id)
+        failed = person ? pendingLabel(person) : id
+      }
+      break
     }
-    await applyFailure(result, token, (code) => {
-      addError.value = code
-    })
+    if (!isCurrent()) return
+    removeConfirmedPeople()
+    const count = [...batch].filter((id) => memberIds.value.has(id)).length
+    addResult.value = { count, remaining: pendingIds.value.size - (failed ? 1 : 0), failed, unknown }
   } finally {
     endWrite(token)
   }
@@ -695,6 +924,7 @@ async function onLeave(): Promise<void> {
 // [fe-30] a write in flight keeps the dialog open until its answer lands.
 function close(): void {
   if (props.pending || writing) return
+  resetAdd()
   emit('close')
 }
 
@@ -723,6 +953,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  resetAdd()
   readGeneration += 1
   writeToken += 1
   memberNames.dispose()
@@ -783,6 +1014,23 @@ onBeforeUnmount(() => {
 .tasks-list-members__row {
   padding: 6px 0;
   border-bottom: 1px solid var(--el-border-color-lighter, #eee);
+}
+
+.tasks-list-members__toggle {
+  border: 0;
+  background: none;
+  color: var(--el-color-primary, #409eff);
+  cursor: pointer;
+}
+
+.tasks-list-members__toggle:disabled {
+  color: var(--el-text-color-disabled, #aaa);
+  cursor: not-allowed;
+}
+
+.tasks-list-members__pending {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 
 .tasks-list-members__message {

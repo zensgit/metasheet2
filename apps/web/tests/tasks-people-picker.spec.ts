@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, reactive, ref, type App as VueApp } from 'vue'
 
 /**
  * Task usability package 1b — the people picker.
@@ -211,7 +211,12 @@ async function pause(): Promise<void> {
   await flush()
 }
 
-function mountPicker(mode: TaskPeoplePickerMode, opts: { beforeRequest?: () => boolean } = {}) {
+function mountPicker(mode: TaskPeoplePickerMode | 'list-member', opts: {
+  beforeRequest?: () => boolean
+  memberIds?: ReadonlySet<string>
+  pendingIds?: ReadonlySet<string>
+  remainingSlots?: number
+} = {}) {
   const confirmed: TaskPeoplePicked[] = []
   const closed = { count: 0 }
   container = document.createElement('div')
@@ -220,7 +225,7 @@ function mountPicker(mode: TaskPeoplePickerMode, opts: { beforeRequest?: () => b
     render: () => h(TaskPeoplePicker, {
       visible: true,
       mode,
-      ...(opts.beforeRequest ? { beforeRequest: opts.beforeRequest } : {}),
+      ...opts,
       onConfirm: (picked: TaskPeoplePicked) => confirmed.push(picked),
       onClose: () => { closed.count += 1 },
     }),
@@ -282,6 +287,24 @@ describe('TaskPeoplePicker', () => {
     await pause()
     first.resolve(jsonResponse(200, searchBody([row('u1', '张三', '')])))
     await flush()
+    expect(rows(el).map((entry) => entry.dataset.personId)).toEqual(['u2'])
+  })
+
+  it('drops the old answer during the debounce of the next term', async () => {
+    const first = deferred<Response>()
+    mocks.apiFetch
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce(jsonResponse(200, searchBody([row('u2', 'Bob', '')])))
+    const { el } = mountPicker('list-member')
+    type(el, 'Ann')
+    await pause()
+    type(el, 'Bob')
+    first.resolve(jsonResponse(200, searchBody([row('u1', 'Ann', '')])))
+    await flush()
+    expect(urls()).toEqual(['/api/tasks/people?q=Ann'])
+    expect(rows(el)).toEqual([])
+    expect(el.textContent).not.toContain('Ann')
+    await pause()
     expect(rows(el).map((entry) => entry.dataset.personId)).toEqual(['u2'])
   })
 
@@ -380,6 +403,117 @@ describe('TaskPeoplePicker', () => {
     await flush()
     expect(confirmed).toEqual([{ ids: ['u1'], names: { u1: '张三' } }])
   })
+
+  it('keeps list-member out of the exported task write modes and above the members backdrop', async () => {
+    const source = (await import('../src/tasks/TaskPeoplePicker.vue?raw')).default as string
+    expect(source.match(/export type TaskPeoplePickerMode\s*=\s*([\s\S]*?)\n\n/)?.[1]).toBe("'assignee' | 'follower'")
+    const { el } = mountPicker('list-member')
+    expect(el.querySelector('.task-people-picker__overlay--list-member')).not.toBeNull()
+    const layer = source.match(/\.task-people-picker__overlay--list-member\s*\{[^}]*z-index:\s*(\d+)/)
+    expect(Number(layer?.[1])).toBeGreaterThan(1000)
+  })
+
+  it('list-member: blocks members and pending people, allows those without task access, and releases a slot on untick', async () => {
+    mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([
+      row('u1', '张三', ''), row('u2', '张伟', ''), row('u3', '张亮', '', false), row('u4', '张平', ''),
+    ])))
+    const { el, confirmed } = mountPicker('list-member', {
+      memberIds: new Set(['u1']), pendingIds: new Set(['u2']), remainingSlots: 1,
+    })
+    type(el, '张')
+    await pause()
+    const boxes = rows(el).map((entry) => entry.querySelector<HTMLInputElement>('input')!)
+    expect(el.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(TASKS_ZH.pickListMember)
+    expect(q(rows(el)[0], 'member')!.textContent).toBe('已是成员')
+    expect(q(rows(el)[1], 'pending')!.textContent).toBe(TASKS_ZH.peoplePendingMember)
+    expect(q(rows(el)[2], 'no-access')!.textContent).toBe(TASKS_ZH.peopleCannotUseTasks)
+    expect(rows(el)[2].querySelector('label')!.title).toBe('加入清单不会自动开通任务权限')
+    expect(boxes.map((box) => box.disabled)).toEqual([true, true, false, false])
+    tick(el, 'u4')
+    // The second click reaches the handler before the disabled attribute has been painted.
+    tick(el, 'u3')
+    await flush()
+    expect(boxes.map((box) => box.checked)).toEqual([false, false, false, true])
+    expect(boxes.map((box) => box.disabled)).toEqual([true, true, true, false])
+    expect(q(el, 'count')!.textContent).toBe(`${TASKS_ZH.peopleSelectedLabel}1`)
+    tick(el, 'u4')
+    await flush()
+    expect(boxes[2].disabled).toBe(false)
+    tick(el, 'u3')
+    await flush()
+    expect(boxes[3].disabled).toBe(true)
+    q(el, 'confirm')!.click()
+    expect(confirmed).toEqual([{ ids: ['u3'], names: { u3: '张亮' } }])
+  })
+
+  it('list-member: rechecks slots and the latest roster and pending ids on confirm', async () => {
+    mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([
+      row('u1', 'Ann', ''), row('u2', 'Amy', ''), row('u3', 'Ana', ''),
+    ])))
+    const limits = reactive({ memberIds: new Set<string>(), pendingIds: new Set<string>(), remainingSlots: 0 })
+    const { el, confirmed } = mountPicker('list-member', limits)
+    type(el, 'A')
+    await pause()
+    const boxes = rows(el).map((entry) => entry.querySelector<HTMLInputElement>('input')!)
+    const confirm = q(el, 'confirm') as HTMLButtonElement
+    expect(boxes.map((box) => box.disabled)).toEqual([true, true, true])
+    limits.remainingSlots = 3
+    await flush()
+    tick(el, 'u3')
+    tick(el, 'u2')
+    tick(el, 'u1')
+    await flush()
+    expect(confirm.disabled).toBe(false)
+    limits.remainingSlots = 1
+    await flush()
+    expect(confirm.disabled).toBe(true)
+    confirm.dispatchEvent(new MouseEvent('click'))
+    expect(confirmed).toEqual([])
+    expect(boxes.map((box) => box.disabled)).toEqual([false, false, false])
+    limits.memberIds.add('u3')
+    limits.pendingIds.add('u1')
+    await flush()
+    expect(boxes.map((box) => box.checked)).toEqual([false, true, false])
+    expect(boxes.map((box) => box.disabled)).toEqual([true, false, true])
+    confirm.click()
+    expect(confirmed).toEqual([{ ids: ['u2'], names: { u2: 'Amy' } }])
+  })
+
+  it('list-member in English: the title, two membership marks and task access hint', async () => {
+    mocks.isZh.value = false
+    mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([row('u1', 'Ann', '', false), row('u2', 'Ana', '')])))
+    const { el } = mountPicker('list-member', { memberIds: new Set(['u1']), pendingIds: new Set(['u2']) })
+    type(el, 'A')
+    await pause()
+    expect(el.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(TASKS_EN.pickListMember)
+    expect(q(el, 'member')!.textContent).toBe(TASKS_EN.peopleAlreadyMember)
+    expect(q(el, 'pending')!.textContent).toBe(TASKS_EN.peoplePendingMember)
+    expect(q(el, 'no-access')!.textContent).toBe(TASKS_EN.peopleCannotUseTasks)
+    expect(rows(el)[0].querySelector('label')!.title).toBe(TASKS_EN.peopleListMemberNoAccessHint)
+    expect(el.textContent).not.toMatch(/[　-鿿＀-￯]/)
+  })
+
+  for (const mode of ['assignee', 'follower'] as const) {
+    it(`${mode} mode: ignores list membership, pending ids and slots and keeps its own access rule`, async () => {
+      mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([row('u1', 'Ann', '', false), row('u2', 'Amy', '')])))
+      const { el, confirmed } = mountPicker(mode, { memberIds: new Set(['u1']), pendingIds: new Set(['u2']), remainingSlots: 0 })
+      type(el, 'A')
+      await pause()
+      expect(el.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe(mode === 'assignee' ? TASKS_ZH.pickAssignee : TASKS_ZH.pickFollower)
+      expect(el.querySelector('.task-people-picker__overlay--list-member')).toBeNull()
+      expect(q(el, 'member')).toBeNull()
+      expect(q(el, 'pending')).toBeNull()
+      expect(rows(el)[0].querySelector('label')!.title).toBe(TASKS_ZH.peopleCannotUseTasksHint)
+      expect(rows(el).map((entry) => entry.querySelector('input')!.disabled)).toEqual([mode === 'assignee', false])
+      tick(el, 'u2')
+      tick(el, 'u1')
+      await flush()
+      q(el, 'confirm')!.click()
+      expect(confirmed).toEqual(mode === 'assignee'
+        ? [{ ids: ['u2'], names: { u2: 'Amy' } }]
+        : [{ ids: ['u2', 'u1'], names: { u2: 'Amy', u1: 'Ann' } }])
+    })
+  }
 
   it('unticking removes a person again; cancel and Esc close without confirming', async () => {
     mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([row('u2', '张伟', '')])))
