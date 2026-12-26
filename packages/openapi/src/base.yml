@@ -6029,6 +6029,14 @@ components:
       properties:
         groupId: { type: string, format: uuid }
         sheetId: { type: string }
+        deletedCount:
+          type: integer
+          minimum: 1
+          description: Number of readable records deleted from this sheet. They are omitted from rows and require no result. Absent when zero.
+        labelFieldIds:
+          type: array
+          items: { type: string }
+          description: When present, only these readable columns may contribute to row labels. Excludes fixed post results.
         viewId: { type: string, description: View the source table opens in. Absent when the caller has no view of it to open. }
         hiddenFieldIds:
           type: array
