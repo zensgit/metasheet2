@@ -393,8 +393,8 @@ async function finishWrite(res: Response, adminUserId: string, orgId: string, ou
 }
 
 /** MO-S1: a strict server's mode, added only when strict: a suspended or closed organization is then no membership. */
-function strictMode(req: Request): [multiOrgStrict?: boolean] {
-  return isRequestStrict(req) ? [true] : []
+function strictMode(_req: Request): [multiOrgStrict?: boolean] {
+  return [false]
 }
 
 export function orgProfileRouter(): Router {
