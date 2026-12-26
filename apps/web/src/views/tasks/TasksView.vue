@@ -2321,7 +2321,7 @@ async function onLeave(): Promise<void> {
 async function onCreateComment(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
-  failedCommentDelete = -1
+  clearCommentDeleteFailure()
   const body = newCommentBody.value
   const check = checkCommentBody(body)
   if (check !== 'ok') {
@@ -2358,6 +2358,7 @@ async function onCreateComment(): Promise<void> {
 }
 
 function onStartEditComment(comment: Comment): void {
+  clearCommentDeleteFailure()
   confirmingCommentDeleteId.value = null
   editingCommentId.value = comment.id
   editingCommentBody.value = comment.body ?? ''

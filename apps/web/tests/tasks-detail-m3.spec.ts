@@ -1257,6 +1257,21 @@ describe('TasksView detail — comments', () => {
     expect(shown(el, errorId)).toBeNull()
   })
 
+  it.each(['tasks-detail-comment-edit', 'a refused post'])('the page error of a refused delete is cleared by %s', async (next) => {
+    h_.deleteComment.mockResolvedValue({ kind: 'not_found' })
+    const el = await mountOwnComments('c1', 'c2')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    clickOn(first, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(first, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-action-error')).toBeTruthy()
+    if (next === 'tasks-detail-comment-edit') clickOn(second, next)
+    else shown(el, 'tasks-detail-comment-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
   it('asking to delete a comment and cancelling keep the error of a refused post', async () => {
     h_.deleteComment.mockResolvedValue({ kind: 'validation', code: 'UNKNOWN' })
     const el = await mountOwnComments('c1')
