@@ -308,10 +308,24 @@ const FIXTURES = [
     abort: 'read_failed',
   },
   {
-    name: 'broken cursor (armed full-batch check)',
+    name: 'unproven full detail page in the second branch',
+    tables: wideTree,
+    source: { truncateWhen: (input) => input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-R.2' },
+    abort: 'read_page_incomplete',
+  },
+  {
+    name: 'broken cursor on a full page (armed full-batch check)',
     tables: wideTree,
     input: { pageLimit: 2, requireCompleteBatch: true },
     source: { brokenCursorWhen: (input) => input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-R.2' },
+    abort: 'read_page_incomplete',
+    multiPage: true,
+  },
+  {
+    name: 'broken cursor on a short page (armed full-batch check)',
+    tables: wideTree,
+    input: { pageLimit: 2, requireCompleteBatch: true },
+    source: { shortPage: true, brokenCursorWhen: (input) => input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-R.2' },
     abort: 'read_cursor_broken',
     multiPage: true,
   },
@@ -571,14 +585,17 @@ function answer(tables, input, behaviour = {}) {
   const records = matches.slice(offset, offset + limit).map(clone)
   const consumed = offset + records.length
   const done = consumed >= matches.length
+  if (behaviour.truncateWhen?.(input)) {
+    return { records: records.slice(0, 2), done: true, nextCursor: null, metadata: { limit: 2 } }
+  }
   if (!done && behaviour.brokenCursorWhen && behaviour.brokenCursorWhen(input)) {
-    return { records, done: false, nextCursor: null, metadata: { source: 'data-source:sql-readonly', filtersApplied: true } }
+    return { records: behaviour.shortPage ? records.slice(0, 1) : records, done: false, nextCursor: null, metadata: { source: 'data-source:sql-readonly', filtersApplied: true } }
   }
   return {
     records,
     nextCursor: done ? null : String(consumed),
     done,
-    metadata: { source: 'data-source:sql-readonly', filtersApplied: !declaresUnfiltered, filterFields: Object.keys(input.filters).sort() },
+    metadata: { source: 'data-source:sql-readonly', hasMore: !done, filtersApplied: !declaresUnfiltered, filterFields: Object.keys(input.filters).sort() },
   }
 }
 

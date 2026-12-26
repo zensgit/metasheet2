@@ -98,7 +98,8 @@ const BRIDGE_BOUNDED_READ_CONNECTOR_KIND = 'bridge:legacy-sql-readonly'
 // v2: the adapter now verifies the agent-echoed applied limit (see the adapter constant).
 // This tracks the ADAPTER implementation and is NOT a qualification-digest input; the profile
 // VERSION (profileId, above) is bumped separately so old qualifications are invalidated.
-const BRIDGE_BOUNDED_READ_IMPLEMENTATION_VERSION = 'bridge-readonly-adapter.v2'
+// v3 exposes hasMore to the BOM walk. This profile still certifies SHORT_PAGE only.
+const BRIDGE_BOUNDED_READ_IMPLEMENTATION_VERSION = 'bridge-readonly-adapter.v3'
 
 // ── The certified profile — built (and frozen) through the shared schema normalizer,
 //    so it is schema-valid BY CONSTRUCTION (a malformed literal would throw at load). ─

@@ -144,6 +144,7 @@ function createAdapter(catalog, { honourFilters = true, unfilteredObjects = [] }
         done: true,
         metadata: {
           source: 'bridge:legacy-sql-readonly',
+          limit: input.limit,
           filtersApplied: applied,
           filterFields: Object.keys(input.filters || {}).sort(),
         },
