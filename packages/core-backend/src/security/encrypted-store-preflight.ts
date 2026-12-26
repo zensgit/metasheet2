@@ -11,7 +11,7 @@ const settings = new Set([
   'PGSSLROOTCERT', 'PGSERVICE', 'PGSERVICEFILE', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED',
 ])
 
-export function parseEnv(text: string, inherited: NodeJS.ProcessEnv) {
+export function parseEnv(text: string, inherited: NodeJS.ProcessEnv, platform = process.platform) {
   const env: NodeJS.ProcessEnv = Object.create(null)
   const seen = new Map<string, number[]>()
   const conflicts = new Set<string>()
@@ -35,7 +35,10 @@ export function parseEnv(text: string, inherited: NodeJS.ProcessEnv) {
     if (!settings.has(name)) continue
     let value = line.slice(equals + 1).trim()
     const quoted = /^["']/.test(value)
-    if (equals < 0 || key !== name || (quoted ? value.length < 2 || !value.endsWith(value[0]) : /["']$|\s#/.test(value))) {
+    // Bash sources the file on Linux. Windows launchers read values literally.
+    const mayExpand = platform !== 'win32' && /[$`\\]/.test(value) && !/^'[^']*'$/.test(value)
+    if (equals < 0 || key !== name || mayExpand ||
+      (quoted ? value.length < 2 || !value.endsWith(value[0]) : /["']$|\s#/.test(value))) {
       errors.push(`Ambiguous ${name} line ${number}`)
       continue
     }
@@ -47,7 +50,7 @@ export function parseEnv(text: string, inherited: NodeJS.ProcessEnv) {
     env[name] = value
   }
   for (const name of conflicts) errors.push(`Conflict ${name} lines ${seen.get(name)?.join(', ')}`)
-  if (!errors.length && env.NODE_ENV === undefined) {
+  if (!errors.length && !env.NODE_ENV?.trim()) {
     env.NODE_ENV = 'production'
     warnings.push('NODE_ENV absent from file; assuming production, including TLS defaults.')
   }

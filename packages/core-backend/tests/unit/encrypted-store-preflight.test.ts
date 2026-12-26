@@ -127,6 +127,22 @@ describe('encrypted store preflight', () => {
     safe(result)
   })
 
+  it.each(['', '  ', '"  "', "'\t'"])('treats blank NODE_ENV as absent (case %#)', value => {
+    expect(parseEnv(`NODE_ENV=${value}`, {})).toEqual(parseEnv('', {}))
+  })
+
+  it.each(['$', '`', '\\'])('requires single quotes for Bash expansion characters outside Windows (case %#)', char => {
+    const value = `a${char}b`
+    const literal = parseEnv(`APP_NAME='${value}'`, {}, 'linux')
+    expect(literal.errors).toEqual([])
+    expect(literal.env.APP_NAME).toBe(value)
+    for (const input of [value, `"${value}"`]) {
+      const text = `UNRELATED=${value}\nAPP_NAME=${input}`
+      expect(parseEnv(text, {}, 'linux').errors).toEqual(['Ambiguous APP_NAME line 2'])
+      expect(parseEnv(text, {}, 'win32')).toEqual(literal)
+    }
+  })
+
   it.each(['\u00a0APP_NAME=x', 'APP_NAME=x\u00a0', 'APP_NAME="中"'])('rejects non-ASCII on the raw setting line (case %#)', async line => {
     const run = vi.fn()
     const result = await main(args, {}, async () => `# 注释\nUNRELATED=中\n${line}`, run)
