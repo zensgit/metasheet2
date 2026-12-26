@@ -1290,7 +1290,7 @@ import {
   type ImportValueResolver,
 } from '../import/delimited'
 import { buildXlsxBuffer } from '../import/xlsx-mapping'
-import { dateTimeExportText } from '../utils/field-display'
+import { selectedRowExportValue } from '../utils/selected-row-export'
 import { loadLookupTargetFields, lookupTargetSignature } from '../utils/lookup-target-fields'
 import {
   MAX_FIELD_NAME_LENGTH,
@@ -7776,20 +7776,19 @@ function triggerDownloadNamed(blob: Blob, filename: string) {
 // `YYYY-MM-DD HH:mm` business wall clock the grid shows (dateTime: explicit non-UTC field zone, else the
 // business zone; createdTime/modifiedTime: business zone) — matching the server's "all rows" route, so
 // both files re-import to the same instants. A non-date-time value keeps its raw projection.
+function exportCell(field: GridExportField, row: GridExportRow) {
+  return selectedRowExportValue(field, row.data[field.id], {
+    links: grid.linkSummaries.value[row.id],
+    people: grid.personSummaries.value[row.id],
+    attachments: grid.attachmentSummaries.value[row.id],
+  }, isZh.value)
+}
+
 function doExportCsv(fields: GridExportField[], rowList: GridExportRow[]) {
   const header = fields.map((f) => csvEscape(f.name)).join(',')
-  const rows = rowList.map((row) =>
-    fields.map((f) => {
-      const v = row.data[f.id]
-      if (v === null || v === undefined) return ''
-      const wallClock = dateTimeExportText(f, v)
-      if (wallClock !== null) return csvEscape(wallClock)
-      if (typeof v === 'boolean') return v ? 'true' : 'false'
-      if (Array.isArray(v)) return csvEscape(v.map(String).join('; '))
-      return csvEscape(String(v))
-    }).join(','),
-  )
-  const csv = [header, ...rows].join('\n')
+  const rows = rowList.map((row) => fields.map((f) => csvEscape(String(exportCell(f, row)))).join(','))
+  // The mark at the start tells Excel the file is UTF-8; without it Chinese text comes out garbled.
+  const csv = '\ufeff' + [header, ...rows].join('\n')
   triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), 'csv')
 }
 
@@ -7802,19 +7801,7 @@ async function doExportXlsx(fields: GridExportField[], rowList: GridExportRow[])
   try {
     const xlsxModule = (await import('xlsx')) as unknown as Parameters<typeof buildXlsxBuffer>[0]
     const headers = fields.map((f) => f.name)
-    const rows = rowList.map((row) =>
-      fields.map((f) => {
-        const v = row.data[f.id]
-        if (v === null || v === undefined) return ''
-        const wallClock = dateTimeExportText(f, v)
-        if (wallClock !== null) return wallClock
-        if (typeof v === 'boolean') return v
-        if (typeof v === 'number') return v
-        if (Array.isArray(v)) return v.map((item) => (typeof item === 'object' ? JSON.stringify(item) : String(item))).join('; ')
-        if (typeof v === 'object') return JSON.stringify(v)
-        return String(v)
-      }),
-    )
+    const rows = rowList.map((row) => fields.map((f) => exportCell(f, row)))
     // Sheet display name for the xlsx tab (G-10 follow-up, same ruling as the filename above).
     // buildXlsxBuffer's safeXlsxSheetName owns ALL SheetJS tab-name rules (forbidden chars,
     // 31-char cap, edge apostrophes, reserved 'History') — a hostile display name can't throw.
