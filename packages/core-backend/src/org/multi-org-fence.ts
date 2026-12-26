@@ -120,6 +120,11 @@ export class MultiOrgFence {
     return this.fenced
   }
 
+  /** Whether this process is in strict mode. */
+  isStrict(): boolean {
+    return this.options.strict()
+  }
+
   /** Whether the latch has been read at least once. */
   hasChecked(): boolean {
     return this.checked

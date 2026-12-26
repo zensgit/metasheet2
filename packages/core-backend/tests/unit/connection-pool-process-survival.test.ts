@@ -1,14 +1,12 @@
 /**
- * A lost database connection must not end the backend (#6217, second half). Each case runs in a child
- * process against a loopback stand-in for PostgreSQL; no database is needed. The bare-pool cases are
- * the counter-example: they prove the scenario really does kill a process without the listeners.
+ * A lost idle database connection must not end the backend (#6217, second half); a lost borrowed one must,
+ * because it may hold a lock that guards writes on other connections. Each case runs in a child process
+ * against a loopback stand-in for PostgreSQL; no database is needed. The bare pool is the counter-example.
  */
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
-
-import { PoolManager } from '../../src/integration/db/connection-pool'
 
 const ROOT = path.resolve(__dirname, '../..')
 const CHILD = path.join(__dirname, '../helpers/connection-pool-survival-child.ts')
@@ -28,36 +26,20 @@ function run(...args: string[]): Promise<{ code: number | null; output: string }
 }
 
 describe('a lost database connection', () => {
-  it('the stock-preparation activity pool is the lock-holding kind', () => {
-    const pool = new PoolManager().getStockPreparationActivityPool().getInternalPool()
-    expect((pool as unknown as { options: Record<string, unknown> }).options.exitWhenBorrowedConnectionIsLost).toBe(true)
-  })
-
-  for (const when of ['idle', 'borrowed']) {
-    for (const how of ['reset', 'terminated']) {
-      it(`${when}, ${how}: the process survives, borrows again, and logs only the code`, async () => {
-        const { code, output } = await run('ours', when, how)
-        expect(output).toContain('SURVIVED')
-        expect(code).toBe(0)
-        expect(output.match(/Database connection lost/g)).toHaveLength(1)
-        expect(output).toContain(how === 'terminated' ? '57P01' : 'none')
-        expect(output).not.toMatch(/secret-host|secret-user/)
-      }, 60_000)
-    }
-
-    // The borrowed connection holds a session lock other connections rely on: they must not write on.
-    it(`${when}: the lock-holding pool ${when === 'idle' ? 'survives' : 'still ends the process'}`, async () => {
-      const { code, output } = await run('lock-holder', when, 'terminated')
-      expect(output.includes('SURVIVED')).toBe(when === 'idle')
-      expect(code).toBe(when === 'idle' ? 0 : 1)
-      if (when === 'idle') {
-        expect(output.match(/Database connection lost/g)).toHaveLength(1)
-        expect(output).not.toMatch(/secret-host|secret-user/)
-      }
+  for (const how of ['reset', 'terminated']) {
+    it(`idle, ${how}: the process survives, borrows again, and logs only the code`, async () => {
+      const { code, output } = await run('ours', 'idle', how)
+      expect(output).toContain('SURVIVED')
+      expect(code).toBe(0)
+      expect(output.match(/Database connection lost/g)).toHaveLength(1)
+      expect(output).toContain(how === 'terminated' ? '57P01' : 'none')
+      expect(output).not.toMatch(/secret-host|secret-user/)
     }, 60_000)
+  }
 
-    it(`${when}: a pool without the listeners does end the process`, async () => {
-      const { code, output } = await run('bare', when, 'terminated')
+  for (const [pool, when] of [['ours', 'borrowed'], ['bare', 'borrowed'], ['bare', 'idle']]) {
+    it(`${pool} pool, ${when}: the process ends`, async () => {
+      const { code, output } = await run(pool, when, 'terminated')
       expect(output).not.toContain('SURVIVED')
       expect(output).toContain("Unhandled 'error' event")
       expect(code).toBe(1)
