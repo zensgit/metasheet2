@@ -898,12 +898,29 @@ describe('phone task editor', () => {
     await click(el, 'tasks-description-discard')
     await flush(30)
     if (action === 'leave with access') {
-      expect(control(el, 'due-date').value).toBe('2031-03-15')
+      expect(control(el, 'due-date').value).toBe('2026-12')
       expect(router!.currentRoute.value.path).toBe('/tasks/t1')
     } else {
       expect(router!.currentRoute.value.path).toBe('/tasks')
     }
-    expect(unloadPrevented()).toBe(false)
+    expect(unloadPrevented()).toBe(action === 'leave with access')
+  })
+
+  it.each([390, 844])('does not save a cleared due date after a refused delete at %i', async (width) => {
+    viewport(width)
+    const el = await mountAt('/tasks/t1')
+    if (width === 390) await click(el, toggle)
+    await changeTo(el, 'due-date', '')
+    await changeTo(el, 'due-date', '2026-12')
+    await click(el, 'tasks-detail-delete')
+    await click(el, 'tasks-detail-delete-confirm-yes')
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(409, { error: { code: 'HAS_CHILDREN' } }))
+    await click(el, 'tasks-description-discard')
+    await flush(30)
+    expect(control(el, 'due-date').value).toBe('2026-12')
+    await typeInto(el, 'title', 'Mine')
+    await save(el)
+    expect(patchBodies()).toEqual([])
   })
 
   it.each([390, 844])('focuses the invalid title with the leave prompt open at %i', async (width) => {

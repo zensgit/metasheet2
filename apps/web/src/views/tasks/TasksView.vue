@@ -4146,12 +4146,15 @@ function prepareDeparture(): () => Promise<void> {
   const draft = editorState.value.draft
   const comment = newCommentBody.value
   const edit = editingCommentBody.value
+  const unfinished = detailEditor.value?.entryInvalid
   return async () => {
     // The comment fields stay editable while the write is in flight.
     if (editorState.value.draft === draft) editorState.value = createDetailEditorState()
     if (newCommentBody.value === comment) newCommentBody.value = ''
     if (editingCommentBody.value === edit) setCommentEditor(null)
     commentPosts.value.clear()
+    if (unfinished) detailEditor.value?.resetEntries()
+    await nextTick()
     if (hasUnsavedChanges.value || newCommentBody.value) return
     await router.push(backPath.value)
   }
@@ -4163,8 +4166,9 @@ function discardChanges(): void {
   if (pending) {
     // Resolve the prompt first. Clearing the last invalid field cancels a pending navigation.
     settleDescriptionLeave(true)
-    if (detailEditor.value?.entryInvalid) detailEditor.value.resetEntries()
+    // A write may fail. Until it succeeds the edits stay, and so does the half-typed date that blocks saving them.
     if ('write' in pending) pending.write()
+    else if (detailEditor.value?.entryInvalid) detailEditor.value.resetEntries()
     return
   }
   const change = commentEditChange.value
