@@ -997,7 +997,7 @@
                 {{ reportSyncJobProgressLabel(job) }}
                 <div v-if="job.error" class="attendance__field-hint">{{ job.error }}</div>
               </td>
-              <td>{{ job.updatedAt || job.createdAt || '--' }}</td>
+              <td data-report-sync-job-time>{{ formatDateTime(job.updatedAt || job.createdAt) }}</td>
               <td>
                 <div class="attendance__admin-actions">
                   <button
@@ -1490,6 +1490,8 @@ interface FormulaSavePayload {
 const props = defineProps<{
   tr: TranslateFn
   orgId?: string
+  /** The admin page's stamp formatter: the company zone with its offset label. */
+  formatDateTime: (value: string | null | undefined) => string
 }>()
 
 const sessionGuard = useAttendanceSessionGuard()
@@ -1904,7 +1906,7 @@ const reportRecordSyncDetailRows = computed<MultitableDetailRow[]>(() => {
   addNumber('failed', tr('Failed', '失败'), result.failed)
   addNumber('duplicateRowKeys', tr('Duplicate row keys', '重复行键'), result.duplicateRowKeys)
   addText('fieldFingerprint', tr('Field fingerprint', '字段指纹'), result.fieldFingerprint, true)
-  addText('syncedAt', tr('Synced at', '同步时间'), result.syncedAt)
+  addText('syncedAt', tr('Synced at', '同步时间'), result.syncedAt && props.formatDateTime(result.syncedAt))
   addText('projectId', tr('Project ID', '项目 ID'), result.multitable?.projectId, true)
   addText('objectId', tr('Object ID', '对象 ID'), result.multitable?.objectId, true)
   addText('sheetId', tr('Sheet ID', '表格 ID'), result.multitable?.sheetId, true)
@@ -1966,7 +1968,7 @@ const reportPeriodSummarySyncDetailRows = computed<MultitableDetailRow[]>(() => 
   addNumber('failed', tr('Failed', '失败'), result.failed)
   addNumber('duplicateRowKeys', tr('Duplicate row keys', '重复行键'), result.duplicateRowKeys)
   addText('fieldFingerprint', tr('Field fingerprint', '字段指纹'), result.fieldFingerprint, true)
-  addText('syncedAt', tr('Synced at', '同步时间'), result.syncedAt)
+  addText('syncedAt', tr('Synced at', '同步时间'), result.syncedAt && props.formatDateTime(result.syncedAt))
   addText('projectId', tr('Project ID', '项目 ID'), result.multitable?.projectId, true)
   addText('objectId', tr('Object ID', '对象 ID'), result.multitable?.objectId, true)
   addText('sheetId', tr('Sheet ID', '表格 ID'), result.multitable?.sheetId, true)

@@ -139,6 +139,23 @@ async function loadUserIntoPicker(container: HTMLElement, selector: string, user
   select!.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+const nativeResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions
+
+function companyZoneAnswer(zone: string, orgId = 'default'): Response {
+  return jsonResponse(200, {
+    ok: true,
+    data: {
+      orgId,
+      attendanceTimeContext: {
+        resolvedForInstant: '2026-06-14T00:00:00.000Z', effectiveTimezone: zone, timezoneSource: 'system_default',
+        mode: 'default_only', policyVersion: 0, referenceId: 'company-default', version: 1,
+        currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date('2026-06-14T00:00:00.000Z')),
+        nextEffectiveBoundary: null,
+      },
+    },
+  })
+}
+
 describe('W5-1 decision-trace dual-face wiring', () => {
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
@@ -298,6 +315,52 @@ describe('W5-1 decision-trace dual-face wiring', () => {
     await flushUi(2)
     expect(section.querySelector('[data-decision-trace-admin-instance]')).not.toBeNull()
     expect(section.querySelector('[data-decision-trace-admin-request]')).toBeNull()
+  })
+
+  it('admin face: times stand in the company zone, wait while it is read, and name the device zone when it cannot be read', async () => {
+    const base = vi.mocked(apiFetch).getMockImplementation()!
+    let release!: (value: Response) => void
+    let zoneRead = new Promise<Response>(resolve => { release = resolve })
+    vi.mocked(apiFetch).mockImplementation(async (input, init) =>
+      String(input).includes('/api/attendance/rules/me') ? zoneRead : base(input, init))
+    const deviceSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...nativeResolvedOptions.call(this), timeZone: 'Asia/Tokyo' }
+    })
+    const load = async () => {
+      app = createApp(AttendanceView, { mode: 'admin' })
+      app.mount(container!)
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-decision-trace"]')!.click()
+      await flushUi(4)
+      const section = container!.querySelector<HTMLElement>('[data-attendance-decision-trace-section]')!
+      const user = section.querySelector<HTMLInputElement>('[data-decision-trace-admin-user]')!
+      user.value = 'emp-1'
+      user.dispatchEvent(new Event('input', { bubbles: true }))
+      const date = section.querySelector<HTMLInputElement>('[data-decision-trace-admin-date]')!
+      date.value = '2026-07-01'
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi(2)
+      section.querySelector<HTMLButtonElement>('[data-decision-trace-admin-load]')!.click()
+      await flushUi(6)
+      return section
+    }
+    try {
+      const section = await load()
+      const trace = () => section.querySelector('[data-attendance-decision-trace]')!.textContent ?? ''
+      expect(trace()).toContain('…')
+      expect(trace()).not.toMatch(/\d{2}:\d{2}/)
+      release(companyZoneAnswer('America/New_York'))
+      await flushUi(10)
+      expect(trace()).toContain('2026/7/1 06:00:00 (-04:00 · 纽约)')
+      expect(trace()).not.toMatch(/utc|gmt/i)
+
+      app!.unmount()
+      zoneRead = Promise.resolve(jsonResponse(503, { ok: false }))
+      const failed = await load()
+      expect(failed.querySelector('[data-attendance-decision-trace]')!.textContent).toContain('2026/7/1 19:00:00 (+09:00 · 东京)')
+    } finally {
+      deviceSpy.mockRestore()
+    }
   })
 
   // ---------------------------------------------------------------------------

@@ -205,6 +205,21 @@ function drainWorkerRpc(): Promise<void> {
   })
 }
 
+function companyZoneAnswer(zone: string, orgId = 'default'): Response {
+  return jsonResponse(200, {
+    ok: true,
+    data: {
+      orgId,
+      attendanceTimeContext: {
+        resolvedForInstant: '2026-06-14T00:00:00.000Z', effectiveTimezone: zone, timezoneSource: 'system_default',
+        mode: 'default_only', policyVersion: 0, referenceId: 'company-default', version: 1,
+        currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date('2026-06-14T00:00:00.000Z')),
+        nextEffectiveBoundary: null,
+      },
+    },
+  })
+}
+
 const nativeSetInterval = window.setInterval.bind(window)
 const nativeResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions
 let heroClockSilenced = false
@@ -5716,7 +5731,8 @@ describe('Attendance admin regressions', () => {
     expect(text).toContain('scheduler_scope_forbidden × 2')
     expect(text).toContain('max_assignments_per_run × 1')
     expect(text).toContain('scanned 8; candidates 4; applied 2; skipped 2; errors 1')
-    expect(text).toContain(new Date('2026-06-14T00:00:00.000Z').toLocaleString('en'))
+    // No company zone answer in this file's default mock: the device zone, named.
+    expect(text).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
     expect(container!.querySelector('[data-auto-shift-auto="runs-cap"]')?.textContent || '').toContain('Showing first 1 of 3')
     expect(
       vi.mocked(apiFetch).mock.calls.some(([url]) =>
@@ -5725,6 +5741,139 @@ describe('Attendance admin regressions', () => {
         && String(url).includes('pageSize=5'),
       ),
     ).toBe(true)
+  })
+
+  describe('admin stamps in the company timezone', () => {
+    const zoneReads = () => vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('/api/attendance/rules/me'))
+    const runs = () => container!.querySelector('[data-auto-shift-auto="runs"]')?.textContent || ''
+    const holidaySync = () => container!.querySelector('[data-attendance-holiday-sync-last-run]')?.textContent || ''
+
+    async function mountWithZone(zoneRead: () => Promise<Response>): Promise<void> {
+      autoShiftAutoWriteRunsData = {
+        items: [{
+          id: 'run-zone', status: 'completed', targetFrom: '2026-06-15', targetTo: '2026-06-16', scannedCount: 1,
+          candidateCount: 1, appliedCount: 1, skippedCount: 0, errorCount: 0, startedAt: '2026-06-14T00:00:00.000Z', skipReasons: [],
+        }],
+        total: 1, page: 1, pageSize: 5,
+      }
+      attendanceSettingsData = {
+        holidaySync: { lastRun: { ranAt: '2026-01-14T00:00:00.000Z', success: true, totalApplied: 1, totalFetched: 1 } },
+      }
+      const base = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) =>
+        String(input).includes('/api/attendance/rules/me') ? zoneRead() : base(input, init))
+      app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+      app.mount(container!)
+      await flushUi(16)
+    }
+
+    it('shows them in the company zone with the offset at each instant, from one read', async () => {
+      await mountWithZone(async () => companyZoneAnswer('America/New_York'))
+      expect(runs()).toContain('6/13/2026, 8:00:00 PM (-04:00 · America/New_York)')
+      expect(holidaySync()).toContain('1/13/2026, 7:00:00 PM (-05:00 · America/New_York)')
+      expect(runs() + holidaySync()).not.toMatch(/utc|gmt/i)
+      expect(zoneReads().map(([url]) => String(url))).toEqual(['/api/attendance/rules/me'])
+    })
+
+    it('waits with a placeholder while the zone is read, never the device time first', async () => {
+      let release!: (value: Response) => void
+      const held = new Promise<Response>(resolve => { release = resolve })
+      await mountWithZone(() => held)
+      expect(runs()).toContain('…')
+      expect(runs()).not.toMatch(/8:00:00/)
+      release(companyZoneAnswer('Asia/Shanghai'))
+      await flushUi(10)
+      expect(runs()).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
+    })
+
+    it('names the device zone after 8 seconds without an answer, and still uses a late one', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let release!: (value: Response) => void
+        await mountWithZone(() => new Promise(resolve => { release = resolve }))
+        await vi.advanceTimersByTimeAsync(7_900)
+        expect(runs()).toContain('…')
+        await vi.advanceTimersByTimeAsync(200)
+        await flushUi(4)
+        expect(runs()).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
+        release(companyZoneAnswer('Europe/London'))
+        await flushUi(10)
+        expect(runs()).toContain('6/14/2026, 1:00:00 AM (+01:00 · Europe/London)')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('names the device zone when the read fails, and reads again when another section opens', async () => {
+      let answer = () => jsonResponse(503, { ok: false })
+      await mountWithZone(async () => answer())
+      expect(runs()).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
+      answer = () => companyZoneAnswer('Europe/London')
+      container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-notification-deliveries"]')!.click()
+      await flushUi(8)
+      expect(runs()).toContain('6/14/2026, 1:00:00 AM (+01:00 · Europe/London)')
+      const reads = zoneReads().length
+      const other = Array.from(container!.querySelectorAll<HTMLButtonElement>('[data-admin-anchor]'))
+        .find(anchor => anchor.dataset.adminAnchor !== 'attendance-admin-notification-deliveries')!
+      other.click()
+      await flushUi(8)
+      expect(zoneReads()).toHaveLength(reads)
+    })
+
+    it.each([
+      ['a default rule still saved as UTC', () => companyZoneAnswer('UTC')],
+      ['no saved default rule', () => jsonResponse(422, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } })],
+      ['an answer for another organization than the Org ID box', () => companyZoneAnswer('America/New_York', 'org-other')],
+    ])('names the device zone with %s', async (label, answer) => {
+      if (label.startsWith('an answer')) window.localStorage.setItem('tenantId', 'default')
+      await mountWithZone(async () => answer())
+      expect(runs()).toContain('6/14/2026, 8:00:00 AM (+08:00 · Asia/Shanghai)')
+      expect(runs()).not.toContain('+00:00')
+    })
+
+    it('shows annual-leave instants like the other stamps and leaves a date alone', async () => {
+      window.localStorage.setItem('tenantId', 'default')
+      vi.mocked(apiFetch).mockImplementation(async (input) => {
+        const url = String(input)
+        if (url.includes('/api/attendance/rules/me')) return companyZoneAnswer('America/New_York')
+        if (url.includes('/api/attendance-admin/users/search')) return userSearchResponse([{ id: 'userA', name: 'User A' }])
+        if (url.includes('/api/attendance/leave-balances')) {
+          return jsonResponse(200, { ok: true, data: {
+            userId: 'userA',
+            summary: { leaveTypeCode: 'annual', grantedMinutes: 4800, remainingMinutes: 3000, exhaustedMinutes: 1800, expiredMinutes: 0 },
+            activeLots: [
+              { id: 'lot-1', source_type: 'grant', amount_minutes: 4800, remaining_minutes: 3000, source_id: null, status: 'active',
+                granted_at: '2026-01-14T00:00:00.000Z', expires_at: '2026-12-31' },
+              { id: 'lot-2', source_type: 'grant', amount_minutes: 60, remaining_minutes: 60, source_id: null, status: 'active',
+                granted_at: null, expires_at: null },
+              // What the accrual run stores: the first instant of the next year in the company zone.
+              { id: 'lot-3', source_type: 'annual_accrual', amount_minutes: 60, remaining_minutes: 60, source_id: null, status: 'active',
+                granted_at: null, expires_at: '2027-01-01T05:00:00.000Z' },
+            ],
+            recentEvents: [{ event_type: 'grant', delta_minutes: 4800, source_type: 'grant', occurred_at: '2026-06-14T00:00:00.000Z' }],
+            eventLimit: 50,
+          } })
+        }
+        return emptyAttendanceResponse()
+      })
+      app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+      app.mount(container!)
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-annual-leave-balance"]')!.click()
+      await flushUi(4)
+      const section = container!.querySelector<HTMLElement>('#attendance-admin-annual-leave-balance')!
+      await loadUserIntoPicker(section, '#attendance-annual-balance-user', 'userA')
+      await flushUi(2)
+      section.querySelector<HTMLButtonElement>('.attendance__admin-actions button')!.click()
+      await flushUi(4)
+      const cells = Array.from(section.querySelectorAll('.attendance__annual-balance td')).map(cell => cell.textContent)
+      expect(cells).toContain('1/13/2026, 7:00:00 PM (-05:00 · America/New_York)')
+      expect(cells).toContain('6/13/2026, 8:00:00 PM (-04:00 · America/New_York)')
+      expect(cells).toContain('2026-12-31')
+      expect(cells).toContain('1/1/2027, 12:00:00 AM (-05:00 · America/New_York)')
+      expect(cells).toContain('Never')
+      expect(cells.join()).not.toContain('T00:00:00')
+    })
   })
 
   it('renders C5 notification delivery counters and read-only delivery rows without retry controls', async () => {
@@ -5782,6 +5931,7 @@ describe('Attendance admin regressions', () => {
     expect(text).toContain('owner-1')
     expect(text).toContain('dingtalk_recipient_not_bound')
     expect(text).toContain('Showing first 2 of 5')
+    expect(text).toContain('6/11/2026, 5:01:00 PM (+08:00 · Asia/Shanghai)')
     expect(section!.querySelector('[data-attendance-notification-deliveries-counter="failed"]')?.textContent).toContain('1')
     expect(section!.querySelector('[data-attendance-notification-deliveries-counter="retrying"]')?.textContent).toContain('2')
     expect(

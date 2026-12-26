@@ -10,6 +10,8 @@ import {
   companyZoneFromRulesMe,
   companyZonePageHint,
   companyZoneStatusHint,
+  companyZoneRecordsHint,
+  companyZoneRecordsUnsetHint,
   companyZoneUnsetHint,
   deviceLocalLine,
   deviceZonePageHint,
@@ -22,6 +24,7 @@ import {
   sameAttendanceZone,
   shownOtherZones,
   splitZoneLabel,
+  zoneClockLabel,
   zoneSecondaryLine,
   zoneSecondaryRangeLine,
   type AttendanceOtherZoneItem,
@@ -146,6 +149,51 @@ describe('company instants and secondary lines', () => {
   it('shows a crossed date in the own zone', () => {
     expect(zoneSecondaryLine('2026-12-13T15:30:00.000Z', 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true))
       .toBe('考勤时区 2026/12/14 00:30:00（+09:00 · 东京）')
+  })
+})
+
+describe('report records and today\'s punches', () => {
+  const morning = '2026-12-13T01:00:00.000Z'
+  const evening = '2026-12-13T10:00:00.000Z'
+
+  it('labels clocks only when the day\'s zone has another offset than the company, or no company zone is known', () => {
+    expect(zoneClockLabel([morning, evening], 'Asia/Tokyo', 'Asia/Shanghai', true)).toBe('+09:00 · 东京')
+    expect(zoneClockLabel([morning, null], 'Asia/Tokyo', 'Asia/Shanghai', false)).toBe('+09:00 · Asia/Tokyo')
+    expect(zoneClockLabel([evening], 'UTC', 'Asia/Shanghai', true)).toBe('+00:00')
+    expect(zoneClockLabel([morning, evening], 'Asia/Taipei', 'Asia/Shanghai', true)).toBeNull()
+    expect(zoneClockLabel([morning, evening], 'Asia/Shanghai', null, true)).toBe('+08:00 · 北京')
+    expect(zoneClockLabel([null, ''], 'Asia/Tokyo', 'Asia/Shanghai', true)).toBeNull()
+    expect(zoneClockLabel([morning], null, 'Asia/Shanghai', true)).toBeNull()
+  })
+
+  it('uses the offset at each clock\'s own instant around a clock change', () => {
+    // New York leaves daylight saving on 2026-11-01 06:00Z: a night shift has one clock on each side.
+    const before = '2026-11-01T03:00:00.000Z'
+    const after = '2026-11-01T11:00:00.000Z'
+    expect(zoneClockLabel([before, after], 'America/New_York', 'America/New_York', true)).toBe('-04:00 · 纽约 / -05:00 · 纽约')
+    expect(zoneClockLabel([before], 'America/New_York', 'America/New_York', true)).toBeNull()
+    // London and New York are four hours apart for one week in the year, five otherwise.
+    expect(zoneClockLabel(['2026-07-07T13:00:00.000Z'], 'Europe/London', 'America/New_York', true)).toBe('+01:00 · 伦敦')
+    expect(zoneClockLabel(['2026-12-07T13:00:00.000Z'], 'Europe/London', 'America/New_York', true)).toBe('+00:00 · 伦敦')
+    // Phoenix has no daylight saving: the same offset as Denver in winter only.
+    expect(zoneClockLabel(['2026-12-07T13:00:00.000Z'], 'America/Phoenix', 'America/Denver', false)).toBeNull()
+    expect(zoneClockLabel(['2026-07-07T13:00:00.000Z'], 'America/Phoenix', 'America/Denver', false)).toBe('-07:00 · America/Phoenix')
+  })
+
+  it('names the company zone above the records and mentions days in another zone only when there are some', () => {
+    const at = new Date(morning)
+    expect(companyZoneRecordsHint('Asia/Shanghai', at, true, false)).toBe('以下时间为公司时区 +08:00 · 北京')
+    expect(companyZoneRecordsHint('Asia/Shanghai', at, true, true)).toBe('以下时间为公司时区 +08:00 · 北京，旁边标注了其他时区的除外')
+    expect(companyZoneRecordsHint('America/New_York', at, false, true))
+      .toBe('Times below are in the company timezone: America/New_York, except where another timezone is shown beside the time')
+    expect(companyZoneRecordsHint(null, at, true, true)).toBeNull()
+    expect(companyZoneRecordsUnsetHint(true)).toBe('公司时区尚未设置，以下时间按各记录的考勤时区显示')
+    expect(companyZoneRecordsUnsetHint(false)).toBe("The company timezone is not set yet. Times below use each record's attendance timezone.")
+  })
+
+  it('names a punch\'s own zone 打卡时区 / Punch zone', () => {
+    expect(zoneSecondaryLine(morning, 'zh-CN', 'Asia/Tokyo', 'Asia/Shanghai', true, 'punch')).toBe('打卡时区 2026/12/13 10:00:00（+09:00 · 东京）')
+    expect(zoneSecondaryLine(morning, 'en-US', 'Asia/Tokyo', 'Asia/Shanghai', false, 'punch')).toBe('Punch zone: 12/13/2026, 10:00:00 AM (+09:00 · Asia/Tokyo)')
   })
 })
 
