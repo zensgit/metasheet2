@@ -117,7 +117,7 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import TasksView from '../src/views/tasks/TasksView.vue'
 import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
-import { installTaskListReturn, rememberTaskListOrigin, taskListOrigin } from '../src/tasks/taskListReturn'
+import { installTaskListReturn, rememberTaskListOrigin, takeTaskListSort, taskListOrigin } from '../src/tasks/taskListReturn'
 import { installTodoReturn, rememberTodoPosition } from '../src/todo/todoReturn'
 import { notifyAuthPrincipalChange, TOKEN_KEYS } from '../src/composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
@@ -602,6 +602,35 @@ describe('TasksView return from a named task list', () => {
   it('returns to /tasks on a direct load', async () => {
     await mountNamed('/tasks/t1')
     expectBack()
+  })
+
+  it('returns the due order once after completing a task in detail', async () => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail() })
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks/t1', 'tl_1', 'due')
+    await nav.push('/tasks/t1')
+    await flush()
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'done' }) })
+    shown(container!, 'tasks-detail-complete-button')!.click()
+    await flush()
+    expect(shown(container!, 'tasks-detail-status')?.textContent).toBe('已完成')
+    expectBack('/task-lists/tl_1', '返回清单')
+    shown(container!, 'tasks-detail-back-link')!.click()
+    await vi.waitFor(() => expect(nav.currentRoute.value.fullPath).toBe('/task-lists/tl_1'))
+    expect(takeTaskListSort('tl_1')).toBe('due')
+    expect(takeTaskListSort('tl_1')).toBe('list')
+  })
+
+  it.each(['another list', 'another account', 'a detour'])('drops due order for %s', async (change) => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks/t1', 'tl_1', 'due')
+    await nav.push('/tasks/t1')
+    if (change === 'a detour') await nav.push('/tasks')
+    const listId = change === 'another list' ? 'tl_2' : 'tl_1'
+    await nav.push('/task-lists/' + listId)
+    if (change === 'another account') localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+    expect(takeTaskListSort(listId)).toBe('list')
   })
 
   it('rejects a remembered href for another task', async () => {

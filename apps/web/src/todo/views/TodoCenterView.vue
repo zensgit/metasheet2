@@ -221,10 +221,12 @@
                 <button
                   type="button" class="todo-center__complete" data-testid="todo-quick-confirm"
                   :aria-label="(isZh ? '确认完成整项任务 ' : 'Confirm for everyone ') + item.title"
+                  @keydown.enter="ignoreHeldKey"
                   @click="quickAction($event, item, 'confirm')"
                 >{{ isZh ? '确认完成整项任务' : 'Confirm for everyone' }}</button>
                 <button
                   type="button" class="todo-center__complete" data-testid="todo-quick-cancel"
+                  @keydown.enter="ignoreHeldKey"
                   @click="quickAction($event, item, 'cancel')"
                 >{{ isZh ? '取消' : 'Cancel' }}</button>
               </span>
@@ -232,6 +234,7 @@
                 v-else type="button" class="todo-center__complete"
                 data-testid="todo-quick-complete" :disabled="activeId !== null"
                 :aria-label="(isZh ? '完成任务 ' : 'Complete task ') + item.title"
+                @keydown.enter="ignoreHeldKey"
                 @click="quickAction($event, item, 'complete')"
               >
                 {{ activeId === item.id ? (isZh ? '提交中…' : 'Saving…') : (isZh ? '完成' : 'Complete') }}
@@ -240,7 +243,7 @@
           </li>
         </ul>
       </section>
-      <nav v-if="totalPages > 1" class="todo-center__pager" :aria-label="isZh ? '待办分页' : 'To-do pages'">
+      <nav v-if="totalPages > 1 && !waitingForReminder" class="todo-center__pager" :aria-label="isZh ? '待办分页' : 'To-do pages'">
         <button type="button" data-testid="todo-previous" :disabled="page === 1" @click="goToPage(page - 1)">
           {{ isZh ? '上一页' : 'Previous' }}
         </button>
@@ -469,6 +472,7 @@ const dueDate = ref(civilIso(restore?.dueDate ?? '') ?? '')
 const dueInvalid = ref(false)
 const incomplete = ref(false)
 const loading = ref(true)
+const waitingForReminder = ref(false)
 
 let quickFocus: AbortController | null = null
 
@@ -494,11 +498,15 @@ function focusNeighbor(order: string[], key: string): void {
   root.value?.querySelector<HTMLElement>('.todo-center__title')?.focus()
 }
 
+function ignoreHeldKey(event: KeyboardEvent): void {
+  if (event.repeat) event.preventDefault()
+}
+
 async function quickAction(event: MouseEvent, item: RenderableItem, action: 'complete' | 'confirm' | 'cancel'): Promise<void> {
   const row = (event.currentTarget as HTMLElement).closest('li')
   const mine = generation
   const focus = row?.contains(document.activeElement) && !loading.value ? new AbortController() : null
-  const order = focus && action === 'confirm' ? sorted.value.map(entry => `${entry.source}:${entry.id}`) : []
+  const order = focus && action !== 'cancel' ? sorted.value.map(entry => `${entry.source}:${entry.id}`) : []
   if (focus) {
     quickFocus = focus
     // A later render may remove the control the user moved to, leaving focus on the body again.
@@ -516,8 +524,7 @@ async function quickAction(event: MouseEvent, item: RenderableItem, action: 'com
   if (listSession !== readAuthSessionSignature()) return
   if (document.activeElement !== document.body && !row.contains(document.activeElement)) return
   // Only a settled write performs its own list read. Any other refresh supersedes this action.
-  if (action === 'confirm') {
-    if (generation !== mine + 1 || loadFailed.value) return
+  if (generation === mine + 1 && !loadFailed.value) {
     if (notice.value?.kind !== 'completed' && notice.value?.kind !== 'personal') return
     focusNeighbor(order, row.dataset.todoKey!)
   } else if (generation === mine) {
@@ -728,6 +735,12 @@ watch(() => props.dueLink, (link) => {
   dueDate.value = ''
   due.value = link
   onDueFilterChange()
+  // The first visit already reads on mount. A later reminder can be newer than the open list.
+  if (root.value && acceptPushes) {
+    closeTaskSignalWindow()
+    waitingForReminder.value = true
+    void refresh()
+  }
   void router?.replace('/todo')
 }, { immediate: true })
 
@@ -751,6 +764,7 @@ function goToPage(next: number): void {
 
 // A search or due filter has one empty state. Keep unavailable notices visible in both modes.
 const visibleGroups = computed<TodoGroup[]>(() => {
+  if (waitingForReminder.value) return []
   if (dueDateBlocked.value) return selected.value.filter(group => group.status !== 'ok')
   const items = sorted.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
   const empty = selected.value.filter(g => g.status !== 'ok'
@@ -761,6 +775,7 @@ const visibleGroups = computed<TodoGroup[]>(() => {
 })
 
 function applyResult(response: TodoItemsResponse | null): void {
+  waitingForReminder.value = false
   // A failed refresh also hides the row. Keep an already settled write's notice.
   if (response?.sources.task !== 'ok' && !notice.value) reset()
   if (response === null) {

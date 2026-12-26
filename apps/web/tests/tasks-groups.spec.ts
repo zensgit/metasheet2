@@ -3831,6 +3831,47 @@ describe('/tasks — assignee progress and whole-task completion', () => {
     expect(writes()).toEqual([])
   })
 
+  it.each([
+    ['timer', 'body'], ['window focus', 'body'], ['timer', 'search'], ['window focus', 'cancel'],
+  ] as const)('restores focus only from inside the prompt on automatic reread (%s, %s)', async (trigger, focus) => {
+    vi.useFakeTimers()
+    assigned = [shared('a')]
+    const el = await mountAt('/tasks')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    const search = must(el, 'tasks-search-input')
+    if (focus === 'cancel') must(el, 'tasks-complete-confirm-cancel').focus()
+    else search.focus()
+    if (focus === 'body') search.blur()
+    if (trigger === 'timer') await vi.advanceTimersByTimeAsync(30_000)
+    else window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    const expected = focus === 'cancel' ? inRow(el, 'a', 'tasks-complete-button')
+      : focus === 'search' ? search : document.body
+    expect(document.activeElement).toBe(expected)
+    expect(writes()).toEqual([])
+  })
+
+  it.each(['click', 'Escape'])('restores focus on explicit cancellation (%s)', async (action) => {
+    assigned = [shared('a')]
+    const el = await mountAt('/tasks')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    const yes = must(el, 'tasks-complete-confirm-yes')
+    if (action === 'click') {
+      yes.blur()
+      await click(el, 'tasks-complete-confirm-cancel')
+    } else {
+      // Vue ignores a bubbling event stamped in the same millisecond as its listener.
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await flush()
+    }
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(inRow(el, 'a', 'tasks-complete-button'))
+    expect(writes()).toEqual([])
+  })
+
   it('dismisses on view, status, grouping, search and account changes and ignores stale confirmations', async () => {
     assigned = [shared('a')]
     const el = await mountAt('/tasks')

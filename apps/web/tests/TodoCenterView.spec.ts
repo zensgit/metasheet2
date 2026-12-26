@@ -1539,10 +1539,58 @@ describe('todo center view', () => {
       app.mount(container)
       await flushUi()
       expect(ids(container).sort()).toEqual([...want].sort())
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
       expect(replace.mock.calls).toEqual(link === 'nonsense' ? [] : [['/todo']])
       dueLink.value = undefined
       await chooseDue(container, 'all')
       expect(ids(container)).toContain('undated')
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['overdue', 'due_now'])('reads once per %s reminder on the open page and reports read failures', async link => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      const { default: View } = await import('../src/todo/views/TodoCenterView.vue')
+      const dueLink = ref<string>()
+      const old = dueItem('undated')
+      const late = dueItem('late', { dueDate: '2026-12-15', dueTime: null })
+      const today = dueItem('today', { dueDate: '2026-12-16', dueTime: null })
+      const sources = { task: 'ok' }
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [old], sources })
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      app = createApp({ render: () => h(View, { dueLink: dueLink.value }) })
+      app.component('RouterLink', defineComponent({ props: ['to'], render() { return h('a', { href: this.to }) } }))
+      app.config.globalProperties.$router = { replace: () => { dueLink.value = undefined } } as never
+      app.mount(container)
+      await flushUi()
+      expect(ids(container)).toEqual(['undated'])
+      await search(container, 'undated')
+      let finish!: (value: unknown) => void
+      getTodoItemsSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      dueLink.value = link
+      await flushUi()
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(container.querySelector('[data-testid="todo-center-loading"]')).not.toBeNull()
+      expect(container.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+      finish({ items: [old, late, today], sources })
+      await flushUi()
+      expect(ids(container)).toEqual(link === 'overdue' ? ['late'] : ['late', 'today'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+
+      capturedOnTasksCountsUpdated!()
+      let fail!: (error: Error) => void
+      getTodoItemsSpy.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      dueLink.value = link
+      await flushUi()
+      expect(ids(container)).toEqual([])
+      expect(container.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+      fail(new Error('offline'))
+      vi.advanceTimersByTime(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi()
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(3)
+      expect(container.querySelector('[data-testid="todo-center-load-failed"]')).not.toBeNull()
+      expect(container.querySelector('[data-testid="todo-no-match"]')).toBeNull()
     })
 
     it('offers every mode and never reuses an old custom day for an empty or invalid draft', async () => {
@@ -2250,6 +2298,50 @@ describe('todo center view', () => {
       cancel(root).click()
       await flushUi()
       expect(document.activeElement).toBe(completeFor(root, item))
+    })
+
+    it.each(['confirm', 'cancel', 'next task'])('blocks only held Enter on %s', async target => {
+      const root = await askToComplete([item, later])
+      if (target === 'next task') {
+        getTodoItemsSpy.mockResolvedValueOnce({ ...list, items: [later] })
+        confirm(root).click()
+        await flushUi(12)
+        quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, ...later } })
+      }
+      if (target === 'cancel') cancel(root).focus()
+      const control = target === 'next task' ? completeFor(root, later) : target === 'cancel' ? cancel(root) : confirm(root)
+      expect(document.activeElement).toBe(control)
+      const keydown = (key: string, repeat: boolean) => control.dispatchEvent(
+        new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }),
+      )
+      expect(keydown('Enter', false)).toBe(true)
+      expect(keydown(' ', true)).toBe(true)
+      // jsdom does not click a button for an uncancelled Enter.
+      if (keydown('Enter', true)) control.click()
+      await flushUi(12)
+      expect(quick.post).toHaveBeenCalledTimes(target === 'next task' ? 1 : 0)
+      expect(document.activeElement).toBe(control)
+    })
+
+    it.each(['next', 'previous', 'heading', 'left and blurred'])('respects focus after direct completion (%s)', async target => {
+      const items = target === 'previous' ? [earlier, later, item] : target === 'heading' ? [item] : [earlier, item, later]
+      getTodoItemsSpy.mockResolvedValueOnce({ ...list, items })
+        .mockResolvedValueOnce({ ...list, items: items.filter(entry => entry !== item) })
+      const root = await mountView()
+      const start = completeFor(root, item)
+      start.focus()
+      start.click()
+      if (target === 'left and blurred') {
+        const field = root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')!
+        field.focus()
+        field.blur()
+      }
+      await flushUi(12)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(root.querySelector(`li a[href="${item.href}"]`)).toBeNull()
+      const expected = target === 'heading' ? root.querySelector('h1') : target === 'left and blurred'
+        ? document.body : completeFor(root, later)
+      expect(document.activeElement).toBe(expected)
     })
 
     it.each(['next', 'previous', 'heading', 'link'] as const)('focuses the %s after confirmed completion', async target => {

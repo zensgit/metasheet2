@@ -519,7 +519,7 @@ import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
-import { rememberTaskListOrigin } from '../../tasks/taskListReturn'
+import { rememberTaskListOrigin, takeTaskListSort } from '../../tasks/taskListReturn'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
@@ -536,7 +536,9 @@ const listId = computed<string>(() => {
 
 function rememberOrigin(event: MouseEvent, taskId: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  rememberTaskListOrigin(`/tasks/${encodeURIComponent(taskId)}`, listId.value)
+  const href = `/tasks/${encodeURIComponent(taskId)}`
+  if (byDue.value) rememberTaskListOrigin(href, listId.value, 'due')
+  else rememberTaskListOrigin(href, listId.value)
 }
 
 const { isZh } = useLocale()
@@ -1411,6 +1413,7 @@ async function loadPageContext(): Promise<void> {
   if (left || !actorNames.identityHolds() || identity !== actorNames.identitySwitches()) return
   contextState.value = context
   if (context.state !== 'ready') return
+  sortOrder.value = takeTaskListSort(listId.value)
   void ensureCurrentUser()
   enterList()
 }

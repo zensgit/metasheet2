@@ -59,9 +59,10 @@ vi.mock('../src/tasks/tasksContext', () => ({
   loadTasksContext: h_.loadTasksContext,
 }))
 
-vi.mock('../src/tasks/taskListReturn', () => ({
-  rememberTaskListOrigin: h_.rememberTaskListOrigin,
-}))
+vi.mock('../src/tasks/taskListReturn', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/tasks/taskListReturn')>()
+  return { ...actual, rememberTaskListOrigin: h_.rememberTaskListOrigin.mockImplementation(actual.rememberTaskListOrigin) }
+})
 
 vi.mock('../src/tasks/tasksBadgeBus', () => ({
   notifyTasksChanged: h_.notifyTasksChanged,
@@ -86,6 +87,7 @@ import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { TASKS_ZH } from '../src/tasks/labels'
 import { sortTasksByDue } from '../src/tasks/tasksDueOrder'
+import { installTaskListReturn } from '../src/tasks/taskListReturn'
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures and the fake backend
@@ -230,8 +232,8 @@ async function mountAt(path: string): Promise<HTMLElement> {
     history: createMemoryHistory(),
     routes: [
       { path: '/tasks', component: OtherPage },
-      { path: '/tasks/:id', component: OtherPage },
-      { path: '/task-lists/:id', component: TaskListView },
+      { path: '/tasks/:id', name: 'task-detail', component: OtherPage },
+      { path: '/task-lists/:id', name: 'task-list-detail', component: TaskListView },
     ],
   })
   const RootShell = { name: 'RootShell', render: () => h(RouterView) }
@@ -777,6 +779,34 @@ describe('list page — local filters', () => {
     sort(el).dispatchEvent(new Event('change'))
     await flush()
   }
+
+  it.each(['return link', 'browser Back'] as const)('restores due order with fresh rows via %s', async (way) => {
+    items.tl_1 = [item('t1', 'Undated'), item('t2', 'Early', { due_at: '2031-03-01T08:00:00Z' })]
+    const el = await mountAt('/task-lists/tl_1')
+    busListeners.push(installTaskListReturn(router!))
+    const storage = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      await chooseSort(el, 'due')
+      // Vue can skip the link's click after capture if it was mounted in the same millisecond.
+      await new Promise(resolve => setTimeout(resolve, 5))
+      await click(el, 'tasks-list-detail-item-link')
+      await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/t2'))
+      items.tl_1[1].status = 'done'
+      if (way === 'browser Back') router!.back()
+      else await go('/task-lists/tl_1')
+      await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/task-lists/tl_1'))
+      await flush()
+      expect(sort(el).value).toBe('due')
+      expect(ids(el)).toEqual(['t2', 't1'])
+      expect(text(el, 'tasks-list-detail-item-status')).toBe(TASKS_ZH.statusDone)
+      expect(storage).not.toHaveBeenCalled()
+      await go('/tasks')
+      await go('/task-lists/tl_1')
+      expect(sort(el).value).toBe('list')
+    } finally {
+      storage.mockRestore()
+    }
+  })
 
   it('switches locally between the board and earliest due without losing focus', async () => {
     const early = { due_at: '2031-02-01T09:00:00Z' }

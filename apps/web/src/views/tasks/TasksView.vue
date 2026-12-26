@@ -1899,7 +1899,7 @@ function viewerDayChanged(): boolean {
 
 /** Every page uses the current view, status, title search, due filter and order. */
 function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
-  if (completeConfirm.value) swapCompletion(completeConfirm.value, false)
+  if (completeConfirm.value) swapCompletion(completeConfirm.value, false, 'refresh')
   const q = activeSearch.value
   if (listQuery.value) return listTasks(currentView.value, page, currentStatus.value, q, listQuery.value)
   return q === ''
@@ -2687,11 +2687,12 @@ watch(() => completeConfirm.value && canConfirmCompletion(completeConfirm.value)
   if (!available) completeConfirm.value = null
 })
 
-function swapCompletion(task: CompletionTarget, opening: boolean): void {
+function swapCompletion(task: CompletionTarget, opening: boolean, source: 'user' | 'refresh' = 'user'): void {
   const row = 'completion_mode' in task ? { attr: 'data-task-id', value: task.id } : undefined
   const prefix = row ? 'tasks-complete' : 'tasks-detail-complete'
   completeConfirm.value = opening ? task : null
-  if (!opening && document.activeElement !== document.body && !document.activeElement?.closest('.tasks-view__complete-confirm')) return
+  if (!opening && (source === 'refresh' || document.activeElement !== document.body)
+    && !document.activeElement?.closest('.tasks-view__complete-confirm')) return
   const revision = focusRevision
   void focusAfterSwap(
     () => revision === focusRevision ? viewRef.value : null,

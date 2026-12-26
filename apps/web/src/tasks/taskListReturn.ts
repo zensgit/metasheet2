@@ -3,14 +3,17 @@ import { isNavigationFailure, NavigationFailureType, type RouteLocationNormalize
 import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from '../todo/session'
 
-type Origin = { href: string, listId: string, signature: string }
+type ListSort = 'list' | 'due'
+type Origin = { href: string, listId: string, signature: string, sort: ListSort }
 
 let pending: Origin | null = null
 const hop = shallowRef<Origin | null>(null)
+let returning: Origin | null = null
 
 function clearOrigin(): void {
   pending = null
   hop.value = null
+  returning = null
 }
 
 function sameSession(origin: Origin): boolean {
@@ -33,13 +36,13 @@ export function installTaskListReturn(router: Router): () => void {
   const stopNavigation = router.afterEach((to, from, failure) => {
     if (isNavigationFailure(failure, NavigationFailureType.duplicated)) {
       // It never began, so no navigation took the click.
-      pending = null
-      hop.value = null
+      clearOrigin()
       return
     }
     if (latest?.to !== to) return
     const candidate = latest.origin
     latest = null
+    returning = !failure && to.name === 'task-list-detail' && taskListOrigin(from.fullPath) ? hop.value : null
     const fromList = !failure && from.name === 'task-list-detail' && to.name === 'task-detail'
     hop.value = fromList && candidate && candidate.href === to.fullPath && sameSession(candidate) ? candidate : null
   })
@@ -51,8 +54,14 @@ export function installTaskListReturn(router: Router): () => void {
   }
 }
 
-export function rememberTaskListOrigin(href: string, listId: string): void {
-  pending = { href, listId, signature: readAuthSessionSignature() }
+export function rememberTaskListOrigin(href: string, listId: string, sort: ListSort = 'list'): void {
+  pending = { href, listId, sort, signature: readAuthSessionSignature() }
+}
+
+export function takeTaskListSort(listId: string): ListSort {
+  const current = returning
+  returning = null
+  return current && current.listId === listId && sameSession(current) ? current.sort : 'list'
 }
 
 export function taskListOrigin(fullPath: string | undefined): string | null {
