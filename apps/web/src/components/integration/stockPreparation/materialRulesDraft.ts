@@ -11,6 +11,7 @@ export interface RuleEditorDraft {
   saved: DispositionPlan[]
   trialCopies?: DispositionPlan[]
   copyName?: string
+  historyVersion?: number
   candidate: DispositionPlan
   selected: DispositionPlan
   open: boolean

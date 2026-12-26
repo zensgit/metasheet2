@@ -166,6 +166,10 @@
           <StockPreparationRuleMatrix :plan="candidate" :is-zh="isZh" :manual-fields="manualFields" @change="editPreferences" />
         </fieldset>
         <div v-if="writable" class="settings-actions">
+          <p v-if="historyCopy?.error" role="alert">{{ historyCopy.error }}</p>
+          <p v-else-if="historyCopy?.append" role="status">{{ bi(
+            `保存后会新增一份副本「${historyCopy.plan.name}」并启用它，已有副本不变。`,
+            `Saving will add and activate a new copy named “${historyCopy.plan.name}”. Existing copies will stay unchanged.`) }}</p>
           <p v-if="feedback" role="alert">{{ feedbackText }}</p>
           <div v-if="naming" class="actions" data-testid="stock-prep-rule-copy-form">
             <label class="rule-name">
@@ -180,7 +184,7 @@
             </button>
           </div>
           <div v-else class="actions">
-            <span class="muted">{{ copyCount >= maxSaved ? bi('本订单已有 20 个副本。', 'This order has 20 saved copies.')
+            <span v-if="!historyCopy?.error" class="muted">{{ copyCount >= maxSaved ? bi('本订单已有 20 个副本。', 'This order has 20 saved copies.')
               : bi('保存后，本订单以后分批拉取时按此方案核对；系统核实不了规则的批次，仍需人工核对。', 'This plan is used when this order is pulled in batches from now on. Batches whose rules cannot be verified are still reviewed by hand.') }}</span>
             <button type="button" :disabled="saving || blocked" @click="cancelEditing">{{ bi('取消', 'Cancel') }}</button>
             <button
@@ -188,7 +192,7 @@
               :disabled="saving || blocked || copyCount >= maxSaved" @click="beginCopy">{{ bi('另存为', 'Save as') }}</button>
             <button
               type="button" class="apply" data-testid="stock-prep-project-material-change-rules-set"
-              :disabled="saving || blocked" @click="saveSettings(false)">{{ saving ? bi('正在保存…', 'Saving…') : bi('保存', 'Save') }}</button>
+              :disabled="saving || blocked || !!historyCopy?.error" @click="saveSettings(false)">{{ saving ? bi('正在保存…', 'Saving…') : bi('保存', 'Save') }}</button>
           </div>
         </div>
         <p v-else class="muted">{{ bi('只读 · 你可以查看方案，无法保存修改。', 'Read only. You can view plans but cannot save edits.') }}</p>
@@ -399,13 +403,14 @@ const hasEdits = computed(() => dirty.value || trialCopies.value.length > 0
   || (!samePlan(candidate.value, selected.value) && !samePlan(candidate.value, current.value)))
 function captureDraft(): RuleEditorDraft | null {
   if (!hasEdits.value) return null
-  const keepTrial = historyVersion.value === null
+  const keepTrial = props.settingsOnly || historyVersion.value === null
   return {
     active: copy(current.value), saved: saved.value.map(copy), trialCopies: trialCopies.value.map(copy),
     candidate: copy(keepTrial ? candidate.value : current.value),
     selected: copy(keepTrial ? selected.value : current.value),
     open: open.value && (keepTrial || trialCopies.value.length > 0), editing: editing.value && keepTrial,
-    ...(props.settingsOnly && naming.value && keepTrial ? { copyName: copyName.value } : {}),
+    ...(props.settingsOnly && naming.value ? { copyName: copyName.value } : {}),
+    ...(props.settingsOnly && historyVersion.value !== null ? { historyVersion: historyVersion.value } : {}),
   }
 }
 defineExpose({ hasDraft, hasEdits, hasUnsavedRuleEdit, captureDraft })
@@ -544,7 +549,7 @@ function closeAndFocus() {
   void nextTick(() => moreButton.value?.focus())
 }
 function rename(event: Event) {
-  historyVersion.value = null
+  if (!props.settingsOnly) historyVersion.value = null
   candidate.value.name = (event.target as HTMLInputElement).value
   feedback.value = ''
 }
@@ -555,7 +560,7 @@ function restoreBuiltin() {
   feedback.value = ''
 }
 function editPreferences(plan: DispositionPlan) {
-  historyVersion.value = null
+  if (!props.settingsOnly) historyVersion.value = null
   candidate.value = plan
   feedback.value = ''
 }
@@ -582,6 +587,30 @@ function reservedForOther(name: string, owner?: PresetId) {
   return presets.some(plan => plan.preset !== owner
     && (equalName(plan.name, name) || equalName(englishNames[plan.preset], name)))
 }
+function nameInUse(name: string, except = -1, owner?: PresetId) {
+  return reservedForOther(name, owner) || options.value.some((other, i) => i !== except && equalName(other.name, name))
+}
+// History records the active plan, not the identity of a saved copy. Even after
+// editing that plan, a matching name alone never authorizes replacing a copy.
+const historyCopy = computed(() => {
+  if (!props.settingsOnly || historyVersion.value === null || builtinSelected.value || naming.value) return null
+  const plan = parsePlan(candidate.value)
+  if (!plan) return null
+  const existing = saved.value.find(other => equalName(other.name, plan.name))
+  if (existing && samePlan(existing, { ...plan, name: existing.name })) return { plan: copy(existing), append: false }
+  if (copyCount.value >= maxSaved) return { error: bi(
+    '本订单已有 20 个副本，无法新增副本。已有副本不变。',
+    'This order already has 20 copies. No more can be added. Existing copies are unchanged.',
+  ) }
+  const base = plan.name
+  let suffix = 2
+  while (nameInUse(plan.name)) plan.name = `${base} (${suffix++})`
+  if (plan.name.length > 32) return { error: bi(
+    '新副本的名称会超过 32 个字符。请用「另存为」取一个较短的名称。',
+    'The new copy name would exceed 32 characters. Use “Save as” to choose a shorter name.',
+  ) }
+  return { plan, append: true }
+})
 function beginCopy() {
   if (!writable.value || props.saving || props.blocked || copyCount.value >= maxSaved) return
   feedback.value = ''
@@ -605,27 +634,25 @@ function cancelEditing() {
 function saveSettings(asCopy: boolean) {
   if (!writable.value || props.saving || props.blocked || asCopy !== naming.value) return
   if (asCopy && copyCount.value >= maxSaved) return
-  const plan = parsePlan({ ...candidate.value, name: asCopy ? copyName.value : candidate.value.name })
+  const restore = historyCopy.value
+  if (restore?.error) return
+  const plan = restore?.plan ?? parsePlan({ ...candidate.value, name: asCopy ? copyName.value : candidate.value.name })
   if (!plan) { feedback.value = 'name'; return }
-  const index = selectedIndex.value
-  const existingCopy = index >= presets.length
-  // A historical name that is no longer in the picker must not displace
-  // a renamed preset. Preserve it as a new order-local copy.
-  const append = asCopy || index < 0
-  const owner = existingCopy || append ? undefined : plan.preset
-  if (reservedForOther(plan.name, owner)
-    || options.value.some((other, i) => (append || i !== index) && equalName(other.name, plan.name))) {
-    feedback.value = 'duplicate'
-    return
-  }
   const copies = saved.value.map(copy)
   const overrides = { ...effectiveOverrides.value }
-  if (append) {
-    if (copies.length >= maxSaved) { feedback.value = 'limit'; return }
-    copies.push(copy(plan))
-  } else if (existingCopy) copies[index - presets.length] = copy(plan)
-  else if (samePlan(plan, defaultPlan(plan.preset))) delete overrides[plan.preset]
-  else overrides[plan.preset] = copy(plan)
+  if (restore) {
+    if (restore.append) copies.push(copy(plan))
+  } else {
+    const index = asCopy ? -1 : selectedIndex.value
+    const owner = index >= 0 && index < presets.length ? plan.preset : undefined
+    if (nameInUse(plan.name, index, owner)) { feedback.value = 'duplicate'; return }
+    if (index < 0) {
+      if (copies.length >= maxSaved) { feedback.value = 'limit'; return }
+      copies.push(copy(plan))
+    } else if (index >= presets.length) copies[index - presets.length] = copy(plan)
+    else if (samePlan(plan, defaultPlan(plan.preset))) delete overrides[plan.preset]
+    else overrides[plan.preset] = copy(plan)
+  }
   feedback.value = ''
   emit('save', { active: plan, saved: copies, ...(Object.keys(overrides).length ? { builtinOverrides: overrides } : {}) })
 }
@@ -683,6 +710,7 @@ watch(
       trialCopies.value = restored.trialCopies?.map(copy) ?? []
       selected.value = copy(restored.selected)
       candidate.value = copy(restored.candidate)
+      historyVersion.value = restored.historyVersion ?? null
       editing.value = restored.editing
       open.value = restored.open
       if (props.settingsOnly && restored.copyName !== undefined) {
