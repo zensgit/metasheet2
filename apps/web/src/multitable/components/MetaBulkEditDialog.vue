@@ -15,6 +15,7 @@
             <select
               v-model="selectedFieldId"
               class="meta-bulk-edit__select"
+              :disabled="busy"
               :aria-label="b('bulk.fieldAria')"
               @change="onFieldChange"
             >
@@ -182,7 +183,7 @@ function onCancel() {
 .meta-bulk-edit__label { font-size: 12px; color: #909399; }
 .meta-bulk-edit__select { padding: 6px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 14px; }
 .meta-bulk-edit__value-wrap { border: 1px solid #dcdfe6; border-radius: 4px; padding: 4px; min-height: 36px; }
-.meta-bulk-edit__error { color: #f56c6c; background: #fef0f0; padding: 8px 10px; border-radius: 4px; font-size: 13px; }
+.meta-bulk-edit__error { color: #f56c6c; background: #fef0f0; padding: 8px 10px; border-radius: 4px; font-size: 13px; white-space: pre-line; max-height: 35vh; overflow-y: auto; }
 .meta-bulk-edit__success { color: #67c23a; background: #f0f9eb; padding: 8px 10px; border-radius: 4px; font-size: 13px; }
 .meta-bulk-edit__actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--ms-border-light, #ebedf0); }
 /* .meta-bulk-edit__btn / --primary: the action controls are now <MtButton> (token-styled, variant="primary"
