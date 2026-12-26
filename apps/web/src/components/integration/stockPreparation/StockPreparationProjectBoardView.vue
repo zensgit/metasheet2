@@ -1948,7 +1948,8 @@ watch(openedProjectNo, () => {
 
 watch(syncReport, (report) => {
   if (!report) return
-  wasHeldPending.value = report.verdict === 'held'
+  // A hold with nothing waiting on 「数据冲突确认」 is not something the operator can finish there.
+  wasHeldPending.value = report.verdict === 'held' && report.pendingConfirmCount > 0
   justConfirmedFlag.value = false
   rememberedHeld.value = false
 })
@@ -2033,8 +2034,7 @@ async function loadDirectory(): Promise<void> {
   const mine = ++directoryGeneration
   try {
     if (checkBoardSession()) return
-    // See operatorHomeDirectory.ts for why the home call (and only it) opts in and throttles: the
-    // confirmation queue's own directory read stays the plain, un-opted-in, un-throttled call too.
+    // See operatorHomeDirectory.ts for why the home call opts in and throttles and this page does not.
     if (home) void loadProjectTargetList()
     const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)

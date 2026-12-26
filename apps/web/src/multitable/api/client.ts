@@ -2700,7 +2700,7 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
   }
 
-  async previewBatchRoute(pushId: string, groupIds: string[], request: import('./batch-push').BatchPushRequest): Promise<Array<{ groupId: string; position: number; preview: import('../../approvals/api').ApprovalRoutePreview }>> {
+  async previewBatchRoute(pushId: string, groupIds: string[], request: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchRoutePreviewGroup[]> {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/route-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, groupIds }) }))
   }
 

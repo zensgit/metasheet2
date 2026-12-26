@@ -61,10 +61,10 @@ import { readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import {
   clampErrorCode,
-  type StockPreparationKeptDuplicates,
   type StockPreparationProjectSyncHooks,
   type StockPreparationProjectSyncReport,
   type StockPreparationWriteAnswer,
+  type StockPreparationWriteNotes,
 } from './projectSync'
 import type { StockPrepPullBatchPreview } from './pullBatch'
 
@@ -1063,8 +1063,8 @@ export type StockPrepProjectTargetConfirmRequest =
   | { kind: 'recreate_shared' }
   | { kind: 'repull'; rowCount: number | null; activeRowCount: number | null; rowCountBounded: boolean | null }
   // 批次标识 BI-3 (P-4): the dry run's pull-batch preview, for the write prompt's one batch line (`null` / absent: none).
-  // `keptDuplicates` only when the plan writes 「几条都留着」 groups: the prompt has to say these two numbers.
-  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null; keptDuplicates?: StockPreparationKeptDuplicates }
+  // The notes only when the plan writes 「几条都留着」 groups or parts renamed in PLM: the prompt has to say these numbers.
+  | ({ kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null } & StockPreparationWriteNotes)
 
 export type StockPrepProjectPullOutcome =
   /** The four-step run happened. `mode` says on which path; `after` is the re-read sheet (counts). */
@@ -1095,7 +1095,7 @@ export interface StockPrepProjectPullDeps {
   targetApi: StockPreparationProjectTargetApi | null
   /** The existing four-step run, with the S2 hook threaded in. */
   runSync: (hooks: StockPreparationProjectSyncHooks) => Promise<StockPreparationProjectSyncReport>
-  /** Ask the operator. Anything but `true` is a no; a write with kept duplicates: `StockPreparationWriteAnswer`. */
+  /** Ask the operator. Anything but `true` is a no; a write with notes: `StockPreparationWriteAnswer`. */
   confirm: (request: StockPrepProjectTargetConfirmRequest) => Promise<StockPreparationWriteAnswer>
   /** May this caller pull (and so create)? The PULL-tier mirror; the server re-checks. */
   canPull: boolean

@@ -85,6 +85,7 @@ paths:
                       user: { $ref: '#/components/schemas/User' }
                       token: { type: string }
         '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { description: Self-registration is disabled }
         '409': { description: Conflict }
         '429': { description: Too many requests }
   /api/auth/refresh-token:

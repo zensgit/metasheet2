@@ -32,6 +32,7 @@ import crypto from 'node:crypto'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
 import { up } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
+import { up as fixCheckFunctionPaths } from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 import type { AttendanceW4TransactionClientV1 } from '../../src/attendance/w4c0-identity'
 import {
   createAttendanceLiveScheduledBoundaryV1,
@@ -113,6 +114,8 @@ describeIfDatabase('W4C-2 Gate D3 — authoritative scheduled writer (real DB)',
       dialect: new PostgresDialect({ pool: new Pool({ connectionString: dbUrl }) }),
     })
     await up(migrationDb)
+    // up() replaces functions without their fixed search_path; later tests share this database.
+    await fixCheckFunctionPaths(migrationDb)
     priorAllowlistEnv = process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
     // The scheduled adapters are pure DB functions over the plugin-shaped `trx` (unlike the live
     // resolver, they need no `activate`-installed host port), so this suite requires no server boot.

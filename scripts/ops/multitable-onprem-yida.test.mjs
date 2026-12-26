@@ -40,7 +40,7 @@ else if (cmd === 'start' || cmd === 'restart') {
   if (!process.argv.includes('--update-env')) process.exit(2)
   const env = { ...apps[0]?.pm2_env.env }
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|KEEP$|EXTRA$|PM2_HOME$|PATH$|SYSTEMROOT$|COMSPEC$)/i.test(key)) env[key] = value
+    if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|AUTH_TRUSTED_PROXY_COUNT$|KEEP$|EXTRA$|PM2_HOME$|PATH$|SYSTEMROOT$|COMSPEC$)/i.test(key)) env[key] = value
   }
   if (cmd === 'start') env.unique_id = require('node:crypto').randomUUID()
   if (fs.existsSync(state + '.mutate')) env.KEEP = 'drift'
@@ -258,4 +258,18 @@ else {
   await shell('-File', path.join(root, 'scripts/ops', start), ...site)
   assert.equal(fs.readFileSync(file, 'utf8'), disabled)
   for (const key of YIDA_PUSH_FLAGS) assert.equal(runtime()[key], 'false')
+  // A sign-in setting edited in the file stops the upgrade until the backend has taken it.
+  const edited = disabled + 'AUTH_TRUSTED_PROXY_COUNT=2\r\n'
+  fs.writeFileSync(file, edited)
+  const beforeEdit = fs.readFileSync(state, 'utf8')
+  await assert.rejects(deploy('fourth', '-PlanMigrations', '-NoYidaPush'), error => {
+    assert.match((error.stdout + error.stderr).replace(/\s+/g, ''), /PACKAGE_PM2_CONFIG_MISMATCH:AUTH_TRUSTED_PROXY_COUNT/)
+    return true
+  })
+  assert.equal(fs.existsSync(path.join(base, 'fourth')), false)
+  assert.equal(fs.readFileSync(file, 'utf8'), edited)
+  assert.equal(fs.readFileSync(state, 'utf8'), beforeEdit)
+  await shell('-File', path.join(root, 'scripts/ops', start), ...site)
+  assert.equal(runtime().AUTH_TRUSTED_PROXY_COUNT, '2')
+  await deploy('fourth', '-PlanMigrations', '-NoYidaPush')
 })

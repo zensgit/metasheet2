@@ -219,6 +219,7 @@ async function invokeRoute(
 
 beforeEach(() => {
   vi.unstubAllEnvs()
+  vi.stubEnv('AUTH_SELF_REGISTRATION_ENABLED', 'true')
   authServiceMocks.register.mockReset()
   authServiceMocks.login.mockReset()
   authServiceMocks.verifyToken.mockReset()
