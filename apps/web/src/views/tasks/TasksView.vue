@@ -548,7 +548,7 @@
               v-if="canManageTaskMembers"
               :visible="pickerMode !== null"
               :mode="replacementFrom !== null ? 'replacement' : pickerMode ?? 'assignee'"
-              :member-ids="assigneeIds"
+              :member-ids="assignedUserIds"
               :before-request="peopleIdentityHolds"
               @identity-change="peopleIdentityHolds"
               @confirm="onPickerConfirm"
@@ -3205,7 +3205,7 @@ const membershipPrompt = computed(() => {
     const from = personName(change.userId)
     const to = change.name
     const ambiguous = from === to || change.label?.hasNamesake
-      || [...assigneeIds.value].some(id => personBaseName(id) === to)
+      || [...assignedUserIds.value].some(id => personBaseName(id) === to)
     const prompt = fmt.value.assigneeReplacePrompt(
       from === to ? `${from} · ${change.userId}` : from,
       ambiguous ? `${to} · ${change.label?.detail || change.nextId}` : to,
@@ -3350,7 +3350,7 @@ async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number, rep
   const button = kind === 'assignee' ? pickAssigneeRef.value : pickFollowerRef.value
   const heading = kind === 'assignee' ? assigneesHeadingRef.value : followersHeadingRef.value
   const row = replacementId ? Array.from(viewRef.value?.querySelectorAll<HTMLElement>('[data-assignee-id]') ?? [])
-    .find(element => element.dataset.assigneeId === replacementId) : undefined
+    .find(element => element.getAttribute('data-assignee-id') === replacementId) : undefined
   const target = row ?? button ?? heading ?? detailHeadingRef.value
   target?.focus()
 }
@@ -3494,7 +3494,7 @@ function closePicker(): void {
   replacementFrom.value = null
 }
 
-const assigneeIds = computed(() => new Set(detailResult.value.kind === 'ok' ? detailResult.value.task.assignees.map((row) => row.userId) : []))
+const assignedUserIds = computed(() => new Set(detailResult.value.kind === 'ok' ? detailResult.value.task.assignees.map((row) => row.userId) : []))
 
 function onPickerConfirm(picked: TaskPeoplePicked): void {
   const kind = pickerMode.value
