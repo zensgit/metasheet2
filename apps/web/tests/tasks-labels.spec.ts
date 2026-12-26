@@ -509,6 +509,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   commentEditNamed: ['u2'],
   commentDeleteNamed: ['u2'],
   subtaskProgress: [2, 5],
+  childToggleNamed: ['Part', false, 2],
   badgeUnavailable: ['X'],
   badgeLoading: ['X'],
   badgeOff: ['X'],
@@ -539,6 +540,13 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
 }
 
 describe('labels — every value is in its own language', () => {
+  it('names the subtask action and distinguishes repeated titles in both languages', () => {
+    expect(TASKS_FMT_ZH.childToggleNamed('Part', false)).toBe('完成子任务「Part」')
+    expect(TASKS_FMT_ZH.childToggleNamed('Part', true, 2)).toBe('重启子任务「Part」（第 2 项）')
+    expect(TASKS_FMT_EN.childToggleNamed('Part', false, 2)).toBe('Complete subtask "Part" (item 2)')
+    expect(TASKS_FMT_EN.childToggleNamed('Part', true)).toBe('Reopen subtask "Part"')
+  })
+
   it('uses the displayed person label in all task detail action names', () => {
     const label = 'Shared label · u2'
     expect([

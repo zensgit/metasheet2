@@ -92,6 +92,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { notifyListsChanged } from '../src/tasks/tasksListsBus'
 import TasksView from '../src/views/tasks/TasksView.vue'
 import TaskDetailEditor from '../src/views/tasks/TaskDetailEditor.vue'
 import { initDraft, type TaskDraft } from '../src/tasks/tasksDraft'
@@ -1517,6 +1518,95 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     expect(control(el, 'title').value).toBe('Mine')
   })
 
+  it.each([
+    ['2031-03-18', false, false],
+    ['2031-03', true, false],
+    ['2031-03', true, true],
+  ] as const)('completing a subtask preserves the parent draft, date text %s and unsent comment (incomplete: %s, retry: %s)', async (date, incomplete, retry) => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    const reload = deferred<Response>()
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(reload.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', date)
+    const comment = must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    comment.value = 'Still typing'
+    comment.dispatchEvent(new Event('input'))
+    await click(el, 'tasks-detail-child-toggle')
+    expect(requests('POST', '/api/tasks/t2/complete')).toHaveLength(1)
+    expect(detailReads()).toBe(2)
+    if (incomplete) {
+      const toggle = must(el, 'tasks-detail-child-toggle') as HTMLInputElement
+      expect(toggle.disabled).toBe(true)
+      expect(toggle.checked).toBe(false)
+    }
+    const refreshed = jsonResponse(200, detailBody({ description: 'Updated', children: [{ ...child, status: 'done' }] }))
+    reload.resolve(retry ? jsonResponse(503, {}) : refreshed)
+    await flush()
+    if (retry) {
+      expect(must(el, 'tasks-detail-error').getAttribute('role')).toBe('alert')
+      expect(must(el, 'tasks-detail').style.display).toBe('none')
+      h_.detailReply.mockReturnValueOnce(refreshed)
+      await click(el, 'tasks-detail-child-retry')
+      expect(detailReads()).toBe(3)
+      expect(requests('POST', '/api/tasks/t2/complete')).toHaveLength(1)
+      expect(must(el, 'tasks-detail').style.display).not.toBe('none')
+    }
+    expect(disabled(el, 'tasks-detail-child-toggle')).toBe(false)
+    expect(control(el, 'description').value).toBe('Updated')
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'due-date').value).toBe(date)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(incomplete)
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('Still typing')
+    expect(patchBodies()).toEqual([])
+  })
+
+  it.each([false, true])('a subtask reload mentions a server update only when this task changed (%s)', async (changed) => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [{ ...child, status: 'done' }], ...(changed ? { version: 4, description: 'Updated' } : {}) })))
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await click(el, 'tasks-detail-child-toggle')
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(shown(el, 'tasks-detail-editor-server-updated') !== null).toBe(changed)
+  })
+
+  it('a chosen list that the reload shows as holding the task goes back to the placeholder', async () => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ listIds: [], children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ listIds: ['tl_b'], children: [{ ...child, status: 'done' }] })))
+    const el = await mountAt('/tasks/t1')
+    const select = must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement
+    select.value = 'tl_b'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    await click(el, 'tasks-detail-child-toggle')
+    expect((must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).selectedIndex).toBe(0)
+  })
+
+  it.each([403, 404])('drops even an unfinished editor when a subtask refresh loses access (%s)', async (status) => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(jsonResponse(status, {}))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03')
+    await click(el, 'tasks-detail-child-toggle')
+    expect(shown(el, 'tasks-detail')).toBeNull()
+    expect(shown(el, status === 403 ? 'tasks-detail-forbidden' : 'tasks-detail-not-found')).toBeTruthy()
+    // Reading again cannot help here, so no retry is offered.
+    expect(shown(el, 'tasks-detail-child-refresh-error')).toBeNull()
+  })
+
   it('an unsaved draft survives an M3 action\'s reload, and the viewer is told the server changed', async () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'title', 'Mine')
@@ -2180,6 +2270,41 @@ describe('FE-4 lists section', () => {
     expect(shown(el, 'tasks-detail-lists-remove-confirm')).toBeNull()
     must(el, 'tasks-detail-lists-remove')
     expect(fetchCalls().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
+  })
+
+  it('a chosen list stays chosen while my lists are read again, and is dropped once I may not add to it', async () => {
+    const el = await mountAt('/tasks/t1')
+    const chosen = () => (must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).value
+    await pick(el, 'tl_b')
+    const again = deferred<Response>()
+    h_.myListsReply.mockReturnValueOnce(again.promise)
+    notifyListsChanged()
+    await flush()
+    must(el, 'tasks-detail-lists-mine-loading')
+    again.resolve(jsonResponse(200, { items: MY_LISTS, total: MY_LISTS.length }))
+    await flush()
+    expect(chosen()).toBe('tl_b')
+    const readOnly = [taskList('tl_b', 'Beta', 'read'), taskList('tl_c', 'Gamma', 'edit')]
+    h_.myListsReply.mockReturnValueOnce(jsonResponse(200, { items: readOnly, total: readOnly.length }))
+    notifyListsChanged()
+    await flush()
+    expect((must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).selectedIndex).toBe(0)
+  })
+
+  it('an open remove confirmation does not come back with a list that left the task and returned', async () => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    const parent = (listIds: string[]) => jsonResponse(200, detailBody({ listIds, children: [child] }))
+    const changed = () => jsonResponse(200, detailBody({ ...child, parentId: 't9' }))
+    h_.detailReply.mockReturnValueOnce(parent(['tl_b'])).mockReturnValueOnce(changed()).mockReturnValueOnce(parent([]))
+      .mockReturnValueOnce(changed()).mockReturnValueOnce(parent(['tl_b']))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-lists-remove')
+    must(el, 'tasks-detail-lists-remove-confirm')
+    await click(el, 'tasks-detail-child-toggle')
+    must(el, 'tasks-detail-lists-empty')
+    await click(el, 'tasks-detail-child-toggle')
+    must(el, 'tasks-detail-lists-remove')
+    expect(shown(el, 'tasks-detail-lists-remove-confirm')).toBeNull()
   })
 
   // [fe-50]: the confirmation replaces the row's remove button and cancel brings it back. The cells
@@ -3443,6 +3568,45 @@ describe('package 1b — account switches on the detail page', () => {
     expect(el.textContent).toContain('Reader B title')
     expect(el.textContent).not.toContain('Reader A title')
     expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
+  })
+
+  it('a silent switch first seen by a superseded parent title resets the whole page', async () => {
+    const titles = [deferred<Response>(), deferred<Response>()]
+    let asked = 0
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'any', depth: 1 }
+    h_.detailReply.mockImplementation((id: string) => id === 'p1' ? titles[asked++]?.promise ?? jsonResponse(404, {})
+      : id === 't2' ? jsonResponse(200, detailBody({ ...child, parentId: 't1', assignees: [], canComplete: true }))
+      : jsonResponse(200, memberBody({}, { parentId: 'p1', children: [child], title: localStorage.getItem('auth_token') === TOKEN_B ? 'Reader B title' : 'Reader A title' })))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-child-toggle')
+    expect(h_.completeReply).toHaveBeenCalledTimes(1)
+    expect(asked).toBe(2)
+    titles[1].resolve(jsonResponse(200, detailBody({ id: 'p1', title: 'Parent of A' })))
+    await flush()
+    expect(el.textContent).toContain('Parent of A')
+    signInSilently(TOKEN_B)
+    titles[0].resolve(jsonResponse(200, detailBody({ id: 'p1', title: 'Parent of A' })))
+    await flush()
+    expect(el.textContent).toContain('Reader B title')
+    expect(el.textContent).not.toContain('Reader A title')
+    expect(el.textContent).not.toContain('Parent of A')
+  })
+
+  it('a silent switch first seen by a late parent title resets the whole page', async () => {
+    const title = deferred<Response>()
+    h_.detailReply.mockImplementation((id: string) => id === 'p1' ? title.promise
+      : jsonResponse(200, memberBody({}, { parentId: 'p1', title: localStorage.getItem('auth_token') === TOKEN_B ? 'Reader B title' : 'Reader A title' })))
+    const el = await mountAt('/tasks/t1')
+    const comment = must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    comment.value = 'Draft of A'
+    comment.dispatchEvent(new Event('input'))
+    await flush()
+    signInSilently(TOKEN_B)
+    title.resolve(jsonResponse(200, detailBody({ id: 'p1', title: 'Parent of A' })))
+    await flush()
+    expect(el.textContent).toContain('Reader B title')
+    expect(el.textContent).not.toContain('Reader A title')
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('')
   })
 
   for (const [how, switchTo] of [

@@ -223,6 +223,31 @@ describe('getTask', () => {
     ])
   })
 
+  it('keeps the original detail, complete and reopen requests byte-for-byte without options', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, fullTaskBody()))
+      .mockResolvedValue(jsonResponse(200, { done: true }))
+    await getTask('t 1')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201', undefined])
+    await completeTask('t 1')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201/complete', { method: 'POST' }])
+    await reopenTask('t 1', 'self')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201/reopen', { method: 'POST', body: '{"scope":"self"}' }])
+    await reopenTask('t 1', 'all')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201/reopen', { method: 'POST', body: '{"scope":"all"}' }])
+  })
+
+  it('forwards the guard without adding a completion body or retrying a reopen conflict', async () => {
+    const assertSession = vi.fn()
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { done: false }))
+      .mockResolvedValueOnce(jsonResponse(409, null))
+    await expect(completeTask('t1', { assertSession })).resolves.toEqual({ kind: 'ok', done: false })
+    await expect(reopenTask('t1', 'self', assertSession)).resolves.toEqual({ kind: 'error', status: 409 })
+    expect(h.apiFetch.mock.calls).toStrictEqual([
+      ['/api/tasks/t1/complete', { method: 'POST', assertSession }],
+      ['/api/tasks/t1/reopen', { method: 'POST', body: '{"scope":"self"}', assertSession }],
+    ])
+  })
+
   it('requests GET /api/tasks/:id (URI-encoded) and resolves ok with the full camelCase task', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, fullTaskBody({ id: 't 1' })))
     const result = await getTask('t 1')
