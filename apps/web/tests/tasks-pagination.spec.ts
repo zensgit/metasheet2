@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, effectScope, nextTick, ref, shallowRef, type App, type EffectScope } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
 const mocks = vi.hoisted(() => ({
@@ -47,6 +47,7 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import type { ListTasksResult, TaskListItem } from '../src/tasks/tasksApi'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH } from '../src/tasks/labels'
+import { groupTaskRowsByDue, TASK_DUE_GROUP_ORDER, useTaskDueGroups, type TaskDueGroup } from '../src/tasks/tasksDueGroups'
 import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
 import TasksView from '../src/views/tasks/TasksView.vue'
 
@@ -633,5 +634,331 @@ describe('cursor task pagination', () => {
     expect(titles()).toEqual(['Task fresh'])
     expect(query('tasks-list-load-more')).toBeNull()
     expect(query('tasks-list-load-more-error')).toBeNull()
+  })
+})
+
+describe('task rows grouped by due date', () => {
+  const SHANGHAI = 'Asia/Shanghai'
+  const NEW_YORK = 'America/New_York'
+  const NO_IDS: ReadonlySet<string> = new Set()
+
+  function allDay(id: string, dueDate: string, zone: string | null = SHANGHAI): TaskListItem {
+    return { ...row(id), due_at: null, due_date: dueDate, due_time: null, time_zone: zone }
+  }
+
+  /** The stored wall-clock columns are deliberately wrong: only the instant may place the row. */
+  function timed(id: string, dueAt: string): TaskListItem {
+    return { ...row(id), due_at: dueAt, due_date: '1999-01-01', due_time: '09:00:00', time_zone: 'UTC' }
+  }
+
+  function byKey(groups: readonly TaskDueGroup[]): Record<string, string[]> {
+    return Object.fromEntries(groups.map((group) => [group.key, group.items.map((item) => item.id)]))
+  }
+
+  function grouped(
+    items: readonly TaskListItem[], now: string | number, viewerZone: string, overdueIds = NO_IDS,
+  ): Record<string, string[]> {
+    return byKey(groupTaskRowsByDue(items, {
+      overdueIds, viewerZone, now: typeof now === 'number' ? now : Date.parse(now),
+    }))
+  }
+
+  /** A row id is the group the row belongs in, with an optional suffix after a dash. */
+  function expectEachInOwnGroup(items: readonly TaskListItem[], now: string | number, viewerZone: string): void {
+    const result = grouped(items, now, viewerZone)
+    for (const [key, ids] of Object.entries(result)) {
+      for (const id of ids) expect(id.split('-')[0], id).toBe(key)
+    }
+    expect(Object.values(result).flat().sort()).toEqual(items.map((item) => item.id).sort())
+  }
+
+  // Wednesday 2026-12-23 in each zone, at the first and last minute of that day.
+  it.each([
+    [SHANGHAI, '2026-12-22T16:00:00Z'], [SHANGHAI, '2026-12-23T15:59:59Z'],
+    [NEW_YORK, '2026-12-23T05:00:00Z'], [NEW_YORK, '2026-12-24T04:59:59Z'],
+  ])('places all-day rows at every boundary in %s at %s', (zone, now) => {
+    expectEachInOwnGroup([
+      allDay('earlier', '2026-12-22'),
+      allDay('today', '2026-12-23'),
+      allDay('tomorrow', '2026-12-24'),
+      allDay('week-first', '2026-12-25'),
+      allDay('week-last', '2026-12-27'),
+      allDay('later-monday', '2026-12-28'),
+      allDay('later-year', '2027-12-23'),
+    ], now, zone)
+  })
+
+  it.each([
+    [SHANGHAI, '+08:00'],
+    [NEW_YORK, '-05:00'],
+  ])('places timed rows at every viewer-day boundary in %s', (zone, offset) => {
+    const at = (day: string, time: string) => new Date(`${day}T${time}${offset}`).toISOString()
+    expectEachInOwnGroup([
+      timed('earlier', at('2026-12-22', '23:59:59')),
+      timed('today-start', at('2026-12-23', '00:00:00')),
+      timed('today-end', at('2026-12-23', '23:59:59')),
+      timed('tomorrow-start', at('2026-12-24', '00:00:00')),
+      timed('tomorrow-end', at('2026-12-24', '23:59:59')),
+      timed('week-start', at('2026-12-25', '00:00:00')),
+      timed('week-end', at('2026-12-27', '23:59:59')),
+      timed('later', at('2026-12-28', '00:00:00')),
+    ], at('2026-12-23', '12:00:00'), zone)
+  })
+
+  it('uses the viewer day of a timed row, not its UTC date', () => {
+    // 00:30 on the 24th in Shanghai is still the 23rd in UTC and in New York.
+    const item = timed('a', '2026-12-23T16:30:00Z')
+    expect(grouped([item], '2026-12-23T02:00:00Z', SHANGHAI)).toEqual({ tomorrow: ['a'] })
+    expect(grouped([item], '2026-12-23T16:10:00Z', SHANGHAI)).toEqual({ today: ['a'] })
+    expect(grouped([item], '2026-12-23T16:10:00Z', NEW_YORK)).toEqual({ today: ['a'] })
+  })
+
+  it('takes today for an all-day row from the viewer zone, not from the task zone', () => {
+    // The 24th in Shanghai, still the 23rd in New York.
+    const now = '2026-12-23T18:00:00Z'
+    expect(grouped([allDay('a', '2026-12-24', NEW_YORK)], now, SHANGHAI)).toEqual({ today: ['a'] })
+    expect(grouped([allDay('a', '2026-12-24', SHANGHAI)], now, NEW_YORK)).toEqual({ tomorrow: ['a'] })
+  })
+
+  it.each([
+    [SHANGHAI, '2026-12-26T04:00:00Z', '2026-12-27T04:00:00Z'],
+    [NEW_YORK, '2026-12-26T17:00:00Z', '2026-12-27T17:00:00Z'],
+  ])('ends the week on Sunday when today is a Saturday or a Sunday in %s', (zone, saturday, sunday) => {
+    const items = [
+      allDay('sat', '2026-12-26'), allDay('sun', '2026-12-27'), allDay('mon', '2026-12-28'), allDay('tue', '2026-12-29'),
+    ]
+    expect(grouped(items, saturday, zone)).toEqual({ today: ['sat'], tomorrow: ['sun'], later: ['mon', 'tue'] })
+    expect(grouped(items, sunday, zone)).toEqual({ today: ['sun'], tomorrow: ['mon'], later: ['tue'], earlier: ['sat'] })
+  })
+
+  it('counts civil days across the two New York clock-change days of 2026', () => {
+    // 2026-03-08 has 23 hours. From its midnight, 23.5 hours later is already the 9th.
+    const spring = [
+      timed('today-end', '2026-03-09T03:59:59Z'), timed('tomorrow-start', '2026-03-09T04:00:00Z'),
+      timed('tomorrow-half', '2026-03-09T04:30:00Z'), timed('later', '2026-03-10T04:00:00Z'),
+      timed('earlier', '2026-03-08T04:59:59Z'), allDay('today', '2026-03-08'), allDay('tomorrow', '2026-03-09'),
+    ]
+    expectEachInOwnGroup(spring, '2026-03-08T05:00:00Z', NEW_YORK)
+    expectEachInOwnGroup(spring, '2026-03-09T03:59:00Z', NEW_YORK)
+    // 2026-11-01 has 25 hours. From its midnight, 24.5 hours later is still the 1st.
+    const autumn = [
+      timed('today-late', '2026-11-02T04:30:00Z'), timed('today-end', '2026-11-02T04:59:59Z'),
+      timed('tomorrow-start', '2026-11-02T05:00:00Z'), timed('later', '2026-11-03T05:00:00Z'),
+      timed('earlier', '2026-11-01T03:59:59Z'), allDay('today', '2026-11-01'), allDay('tomorrow', '2026-11-02'),
+    ]
+    expectEachInOwnGroup(autumn, '2026-11-01T04:00:00Z', NEW_YORK)
+    expectEachInOwnGroup(autumn, '2026-11-02T04:59:00Z', NEW_YORK)
+    // The day before each change: its tomorrow is the short or the long day.
+    expect(grouped([timed('a', '2026-03-09T03:59:59Z')], '2026-03-07T12:00:00Z', NEW_YORK)).toEqual({ tomorrow: ['a'] })
+    expect(grouped([timed('a', '2026-11-02T04:59:59Z')], '2026-10-31T12:00:00Z', NEW_YORK)).toEqual({ tomorrow: ['a'] })
+  })
+
+  it('takes the overdue group from the given set alone', () => {
+    const now = '2026-12-23T04:00:00Z'
+    const items = [
+      allDay('past', '2026-12-01'), allDay('future', '2027-01-01'), timed('timed', '2026-12-24T04:00:00Z'),
+      row('undated'), { ...allDay('done', '2026-12-23'), status: 'done' as const },
+    ]
+    expect(grouped(items, now, SHANGHAI, new Set(items.map((item) => item.id)))).toEqual({
+      overdue: ['past', 'future', 'timed', 'undated', 'done'],
+    })
+    // Open, past and not in the set: the group must not run ahead of the marker.
+    expect(grouped([allDay('day', '2026-12-22'), timed('instant', '2026-12-22T04:00:00Z')], now, SHANGHAI))
+      .toEqual({ earlier: ['day', 'instant'] })
+    expect(grouped([timed('minutes-ago', '2026-12-23T03:50:00Z')], now, SHANGHAI)).toEqual({ today: ['minutes-ago'] })
+  })
+
+  it('places done rows by their day', () => {
+    const done = (item: TaskListItem): TaskListItem => ({ ...item, status: 'done' })
+    expectEachInOwnGroup([
+      done(allDay('earlier-day', '2026-12-22')), done(timed('earlier-instant', '2026-12-22T04:00:00Z')),
+      done(allDay('today', '2026-12-23')), done(allDay('later', '2026-12-28')), done(row('none')),
+    ], '2026-12-23T04:00:00Z', SHANGHAI)
+  })
+
+  it('places older-server rows by their instant and rows without a usable due under none', () => {
+    const older = (id: string, dueAt: string): TaskListItem => ({ ...row(id), due_at: dueAt })
+    expectEachInOwnGroup([
+      older('today', '2026-12-23T15:59:59Z'), older('tomorrow', '2026-12-23T16:00:00Z'),
+      row('none-empty'), older('none-unparseable', 'not a date'), allDay('none-malformed', '2026-02-30'),
+      { ...row('none-modern'), due_date: null, due_time: null, time_zone: null },
+      // `due_time` missing is not `null`, so the date column alone does not make it an all-day row.
+      { ...row('none-partial'), due_date: '2026-12-23' },
+    ], '2026-12-23T04:00:00Z', SHANGHAI)
+  })
+
+  it.each(['', 'Not/AZone'])('falls back when the viewer zone is "%s"', (zone) => {
+    // An all-day row takes today from its own zone: the 24th in Shanghai, the 23rd in New York.
+    expect(grouped([allDay('cn', '2026-12-24', SHANGHAI), allDay('us', '2026-12-24', NEW_YORK)], '2026-12-23T18:00:00Z', zone))
+      .toEqual({ today: ['cn'], tomorrow: ['us'] })
+    // Everything else uses the browser's local clock, whatever zone the test machine is in.
+    const local = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute)
+    const items = [
+      timed('today-start', local(23, 0, 0).toISOString()), timed('today-end', local(23, 23, 59).toISOString()),
+      timed('tomorrow', local(24, 0, 0).toISOString()), timed('week', local(27, 23, 59).toISOString()),
+      timed('later', local(28, 0, 0).toISOString()), timed('earlier', local(22, 23, 59).toISOString()),
+      allDay('today-no-zone', '2026-12-23', null), allDay('tomorrow-bad-zone', '2026-12-24', 'Also/Bad'),
+    ]
+    expectEachInOwnGroup(items, local(23, 0, 1).getTime(), zone)
+    expectEachInOwnGroup(items, local(23, 23, 58).getTime(), zone)
+  })
+
+  it('keeps the group order and the row order, leaves out empty groups and does not change its input', () => {
+    expect(TASK_DUE_GROUP_ORDER).toEqual(['overdue', 'today', 'tomorrow', 'week', 'later', 'earlier', 'none'])
+    const items = [
+      row('none-1'), allDay('earlier-1', '2026-12-01'), allDay('later-1', '2027-01-02'), allDay('week-1', '2026-12-26'),
+      allDay('later-2', '2027-01-01'), allDay('tomorrow-1', '2026-12-24'), allDay('today-1', '2026-12-23'),
+      allDay('late', '2026-12-02'), row('none-2'), allDay('week-2', '2026-12-25'),
+    ]
+    const before = structuredClone(items)
+    const sameObjects = [...items]
+    const input = { overdueIds: new Set(['late', 'not-loaded']), now: Date.parse('2026-12-23T04:00:00Z'), viewerZone: SHANGHAI }
+    const groups = groupTaskRowsByDue(items, input)
+    expect(groups.map((group) => [group.key, group.items.map((item) => item.id)])).toEqual([
+      ['overdue', ['late']], ['today', ['today-1']], ['tomorrow', ['tomorrow-1']], ['week', ['week-1', 'week-2']],
+      ['later', ['later-1', 'later-2']], ['earlier', ['earlier-1']], ['none', ['none-1', 'none-2']],
+    ])
+    expect(items).toEqual(before)
+    expect(items.every((item, index) => item === sameObjects[index])).toBe(true)
+    expect(new Set(groups.flatMap((group) => group.items))).toEqual(new Set(items))
+    expect(groupTaskRowsByDue([allDay('b', '2027-01-01'), row('a')], input).map((group) => group.key)).toEqual(['later', 'none'])
+    expect(groupTaskRowsByDue([], input)).toEqual([])
+  })
+
+  describe('kept current by useTaskDueGroups', () => {
+    let scope: EffectScope
+    let viewerZone = SHANGHAI
+    let visibility: DocumentVisibilityState = 'visible'
+    let originalVisibility: PropertyDescriptor | undefined
+    let zoneSpy: { mockRestore: () => void }
+
+    beforeEach(() => {
+      scope = effectScope()
+      viewerZone = SHANGHAI
+      visibility = 'visible'
+      originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+      const actual = Intl.DateTimeFormat.prototype.resolvedOptions
+      zoneSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...actual.call(this), timeZone: viewerZone }
+      })
+    })
+
+    afterEach(() => {
+      scope.stop()
+      zoneSpy.mockRestore()
+      if (originalVisibility) Object.defineProperty(document, 'visibilityState', originalVisibility)
+      else Reflect.deleteProperty(document, 'visibilityState')
+    })
+
+    function start(items: readonly TaskListItem[], overdueIds: ReadonlySet<string> = NO_IDS) {
+      const source = shallowRef(items)
+      const overdue = shallowRef(overdueIds)
+      const groups = scope.run(() => useTaskDueGroups(() => source.value, () => overdue.value))!
+      return { source, overdue, groups }
+    }
+
+    it('moves a row from tomorrow to today when the viewer day changes', () => {
+      vi.setSystemTime(new Date('2026-12-23T15:58:30Z'))
+      const { groups } = start([allDay('day', '2026-12-24'), timed('instant', '2026-12-24T01:00:00Z')])
+      expect(byKey(groups.value)).toEqual({ tomorrow: ['day', 'instant'] })
+      expect(vi.getTimerCount()).toBe(1)
+      vi.advanceTimersByTime(89_999)
+      expect(byKey(groups.value)).toEqual({ tomorrow: ['day', 'instant'] })
+      vi.advanceTimersByTime(1)
+      expect(byKey(groups.value)).toEqual({ today: ['day', 'instant'] })
+      expect(vi.getTimerCount()).toBe(1)
+    })
+
+    it('reads the viewer zone again on each check', () => {
+      vi.setSystemTime(new Date('2026-12-23T18:00:30Z'))
+      const { groups } = start([allDay('a', '2026-12-24')])
+      expect(byKey(groups.value)).toEqual({ today: ['a'] })
+      viewerZone = NEW_YORK
+      vi.advanceTimersByTime(30_000)
+      expect(byKey(groups.value)).toEqual({ tomorrow: ['a'] })
+    })
+
+    it('checks at once when the page becomes visible, and not when it is hidden', () => {
+      vi.setSystemTime(new Date('2026-12-23T04:00:00Z'))
+      const { groups } = start([allDay('a', '2026-12-24')])
+      // The clock moves on without running timers, as in a sleeping computer.
+      vi.setSystemTime(new Date('2026-12-24T04:00:00Z'))
+      visibility = 'hidden'
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(byKey(groups.value)).toEqual({ tomorrow: ['a'] })
+      visibility = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(byKey(groups.value)).toEqual({ today: ['a'] })
+      expect(vi.getTimerCount()).toBe(1)
+    })
+
+    it('follows the rows and the overdue set, and runs a timer only while a row has a due day', async () => {
+      vi.setSystemTime(new Date('2026-12-23T04:00:00Z'))
+      const { source, overdue, groups } = start([])
+      expect(groups.value).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+      source.value = [row('undated'), { ...row('broken'), due_at: 'not a date' }]
+      await nextTick()
+      expect(byKey(groups.value)).toEqual({ none: ['undated', 'broken'] })
+      expect(vi.getTimerCount()).toBe(0)
+      source.value = [timed('a', '2026-12-23T04:00:10Z')]
+      await nextTick()
+      expect(byKey(groups.value)).toEqual({ today: ['a'] })
+      expect(vi.getTimerCount()).toBe(1)
+      overdue.value = new Set(['a'])
+      await nextTick()
+      expect(byKey(groups.value)).toEqual({ overdue: ['a'] })
+      expect(vi.getTimerCount()).toBe(1)
+      source.value = []
+      await nextTick()
+      expect(groups.value).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('leaves no timer and no listener after its scope stops', async () => {
+      vi.setSystemTime(new Date('2026-12-23T15:59:30Z'))
+      const added = vi.spyOn(document, 'addEventListener')
+      const removed = vi.spyOn(document, 'removeEventListener')
+      const listeners = (spy: typeof added | typeof removed) =>
+        spy.mock.calls.filter(([type]) => type === 'visibilitychange').map(([, listener]) => listener)
+      try {
+        const { source, groups } = start([allDay('a', '2026-12-24')])
+        source.value = [allDay('a', '2026-12-24'), allDay('b', '2026-12-24')]
+        await nextTick()
+        expect(listeners(added)).toHaveLength(2)
+        expect(vi.getTimerCount()).toBe(1)
+        scope.stop()
+        expect(vi.getTimerCount()).toBe(0)
+        expect(listeners(removed)).toEqual(listeners(added))
+        const last = groups.value
+        vi.setSystemTime(new Date('2026-12-24T04:00:00Z'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        vi.advanceTimersByTime(120_000)
+        expect(groups.value).toBe(last)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        added.mockRestore()
+        removed.mockRestore()
+      }
+    })
+
+    it('keeps the same value while nothing changed and replaces it for a reloaded row', async () => {
+      vi.setSystemTime(new Date('2026-12-23T04:00:00Z'))
+      const item = allDay('a', '2026-12-24')
+      const { source, overdue, groups } = start([item])
+      const first = groups.value
+      vi.advanceTimersByTime(180_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      source.value = [item]
+      overdue.value = new Set()
+      await nextTick()
+      expect(groups.value).toBe(first)
+      const renamed = { ...item, title: 'Renamed' }
+      source.value = [renamed]
+      await nextTick()
+      expect(groups.value).not.toBe(first)
+      expect(groups.value[0].items[0]).toBe(renamed)
+    })
   })
 })
