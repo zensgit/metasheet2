@@ -7,6 +7,7 @@ import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authori
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
 import * as directorySourcesCaseFold from '../../src/db/migrations/zzzz20261223090000_org_directory_sources_case_fold'
+import * as checkFunctionPaths from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
 if (url) {
@@ -273,6 +274,27 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('ROLLBACK') }
   })
 
+  it('accepts the CHECK functions with their fixed search_path and the preceding schema without it', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    const withPath = async () => (await other.query(`SELECT count(*)::int AS n FROM pg_catalog.pg_proc
+      WHERE pronamespace='public'::regnamespace AND proconfig=ARRAY['search_path=pg_catalog, public']
+        AND (proname LIKE 'attendance_w4%' OR proname='elearning_assignment_target_snapshot_valid')`)).rows[0].n
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      expect(await withPath()).toBe(10)
+      await assertAuthorizationOperationSchema(query)
+      const single = { connect: async () => Object.assign(other, { release: () => undefined }), end: async () => undefined }
+      const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: single as never }) })
+      await checkFunctionPaths.down(db)
+      expect(await withPath()).toBe(0)
+      await assertAuthorizationOperationSchema(query)
+      await checkFunctionPaths.up(db)
+      expect(await withPath()).toBe(10)
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
   for (const { name, ddl } of [
     { name: 'missing handoff recipient predicate', ddl: 'DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)' },
     { name: 'missing handoff recipient trigger function', ddl: 'DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE' },
@@ -326,6 +348,11 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         ALTER CONSTRAINT di_org_fk DEFERRABLE INITIALLY DEFERRED` },
     { name: 'changed MO-A2a organization foreign key action', ddl: `ALTER TABLE public.directory_integrations DROP CONSTRAINT di_org_fk,
         ADD CONSTRAINT di_org_fk FOREIGN KEY (org_id) REFERENCES public.orgs (org_id) ON DELETE CASCADE` },
+    { name: 'changed CHECK function search_path', ddl: 'ALTER FUNCTION public.attendance_w4_uuidv5(uuid,bytea) SET search_path = public' },
+    { name: 'additional CHECK function setting', ddl: "ALTER FUNCTION public.attendance_w4_uuidv5(uuid,bytea) SET work_mem = '64MB'" },
+    { name: 'changed CHECK function body', ddl: `CREATE OR REPLACE FUNCTION public.attendance_w4_segment_reasons_valid(arr jsonb)
+        RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, public AS $$ BEGIN RETURN true; END $$` },
+    { name: 'CHECK function search_path on another function', ddl: 'ALTER FUNCTION public.attendance_w4_canonical_date_text(date) SET search_path = pg_catalog, public' },
   ]) it(`refuses ${name} without weakening the original profile`, async () => {
     const query = (sql: string, params?: unknown[]) => other.query(sql, params)
     await other.query('BEGIN')
