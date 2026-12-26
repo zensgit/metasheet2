@@ -51,6 +51,8 @@ const path = require('node:path')
 
 const LIB = path.join(__dirname, '..', 'lib')
 const projectSheet = require(path.join(__dirname, 'support', 'stock-preparation-project-sheet-harness.cjs'))
+const { AUDIT_TABLE, createStockPreparationAuditStore } = require('../lib/stock-preparation-audit-store.cjs')
+const { createStockPreparationHandoffStore } = require('../lib/stock-preparation-handoff-store.cjs')
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 const {
   STOCK_PREP_ADMIN,
@@ -395,6 +397,75 @@ const fullAnswer = (res) => JSON.stringify({
   body: res.body === undefined ? null : res.body,
   headers: maskExportTimestamp(res.headers || {}),
   sent: res.sentBuffer === undefined ? null : Buffer.from(res.sentBuffer).toString('base64'),
+})
+
+test('a rebuilt sheet starts without prior exports or lost hops, then keeps its own history across archive and restore', async () => {
+  const db = projectSheet.makeMemoryDb()
+  const h = mount({
+    configExtras: {
+      stockPreparationHandoff: {
+        tenantId: TENANT,
+        steps: [{ key: 'prep_entry', handlerUserIds: [FLOOR.id] }, { key: 'final_review', handlerUserIds: [PULLER.id] }],
+        notify: { groupDestinationId: 'group' },
+        terminal: { groupDestinationIds: ['warehouse', 'purchasing'] },
+      },
+    },
+    serviceExtras: { stockPreparationHandoffStore: createStockPreparationHandoffStore({ db }) },
+  })
+  try {
+    h.services.stockPreparationAuditStore.list = createStockPreparationAuditStore({ db }).list
+    const rows = db.rowsOf(AUDIT_TABLE)
+    const scope = { tenant_id: TENANT, project_id: PROJECT }
+    const exported = { ...scope, action: 'prep_line_export', mode: 'export' }
+    const lost = { ...scope, action: 'handoff_advance', mode: 'notification_lost' }
+    const deleted = { ...scope, action: 'project_delete', mode: 'confirmed' }
+    // The old sheet, registration and cursor are gone. Only the audit survives both deletions.
+    rows.push(
+      { ...deleted, created_at: '2026-09-30T00:00:00Z' },
+      { ...exported, created_at: '2026-10-01T00:00:00Z' },
+      { ...lost, created_at: '2026-10-01T00:00:00Z', detail: { lostStepIndex: 0 } },
+      { ...deleted, created_at: '2026-10-02T00:00:00Z' },
+    )
+    const params = { projectNo: PROJECT }
+    const created = await projectSheet.call(h.routes, 'POST', TARGET_PATH, { user: PULLER, params, body: {} })
+    assert.equal(created.statusCode, 201)
+    const { sheetId, objectId } = created.body.data
+    const fid = key => h.provisioning.getFieldId(h.staging, objectId, key)
+    await h.records.createRecord({ sheetId, data: { [fid('projectNo')]: PROJECT, [fid('active')]: true, [fid('idempotencyKey')]: 'line' } })
+    const status = async () => {
+      const board = await projectSheet.call(h.routes, 'GET', BOARD_PATH, { user: FLOOR, params })
+      const handoff = await projectSheet.call(h.routes, 'GET', HANDOFF_PATH, { user: FLOOR, query: params })
+      assert.equal(board.statusCode, 200)
+      assert.equal(board.body.data.pulledRowCount, 1)
+      assert.equal(handoff.statusCode, 200)
+      assert.equal(handoff.body.data.stepIndex, 0)
+      assert.equal(handoff.body.data.isCurrentHandler, true)
+      return [board.body.data.lastExportAt, handoff.body.data.lostStepKeys]
+    }
+    assert.deepEqual(await status(), [null, []])
+    const current = '2026-10-10T00:00:00Z'
+    rows.push(
+      { ...exported, created_at: current },
+      { ...lost, created_at: current, detail: { lostStepIndex: 1 } },
+      { ...deleted, mode: 'failed', created_at: '2026-10-11T00:00:00Z' },
+    )
+    const beforeArchive = h.auditAppends.length
+    assert.equal((await archive(h, PULLER)).statusCode, 200)
+    assert.equal((await restore(h, PULLER)).statusCode, 200)
+    // The harness captures appends separately. Include both lifecycle events in the read fixture.
+    for (const { action, mode } of h.auditAppends.slice(beforeArchive)) {
+      rows.push({ ...scope, action, mode, created_at: '2026-10-12T00:00:00Z' })
+    }
+    assert.deepEqual(await status(), [current, ['final_review']])
+    const history = await projectSheet.call(h.routes, 'GET', '/api/integration/stock-preparation/audit', {
+      user: PLATFORM_ADMIN, query: { tenantId: TENANT, projectId: PROJECT },
+    })
+    assert.equal(history.statusCode, 200)
+    const entries = history.body.data.entries
+    assert.deepEqual(entries.filter(e => e.action === 'prep_line_export').map(e => e.createdAt), [current, '2026-10-01T00:00:00Z'])
+    assert.deepEqual(entries.filter(e => e.mode === 'notification_lost').map(e => e.detail.lostStepIndex), [1, 0])
+    assert.equal(entries.filter(e => e.action === 'project_delete' && e.mode === 'confirmed').length, 2)
+  } finally { h.restore() }
 })
 
 test('A-08 the §6 route table on one archived project: every write row refuses 409 ARCHIVED with no effect; every read row answers exactly as before the archive', async () => {
