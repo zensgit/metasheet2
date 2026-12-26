@@ -18,6 +18,14 @@
           <p class="tasks-view__message" data-testid="tasks-view-org-missing" role="status">
             {{ t.orgMissing }}
           </p>
+          <label v-if="newCommentBody">
+            {{ t.commentNewLabel }}
+            <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
+          </label>
+          <label v-for="original in failedCommentBodies" :key="original">
+            {{ t.commentOriginal }}
+            <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
+          </label>
         </template>
         <template v-else>
           <p v-if="actionErrorMessage" class="tasks-view__message" data-testid="tasks-action-error" role="alert">
@@ -424,7 +432,15 @@
               <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
                 <li v-for="comment in commentsResult.items" :key="comment.id" class="tasks-view__comment" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
-                    <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input" :aria-label="t.commentEditLabel"></textarea>
+                    <textarea
+                      v-model="editingCommentBody"
+                      @compositionstart="editCommentComposing = true"
+                      @compositionend="editCommentComposing = false"
+                      @change="editCommentComposing = false"
+                      @vue:before-unmount="editCommentComposing = false"
+                      data-testid="tasks-detail-comment-edit-input"
+                      :aria-label="t.commentEditLabel"
+                    ></textarea>
                     <button
                       type="button"
                       data-testid="tasks-detail-comment-edit-save"
@@ -488,12 +504,24 @@
                 </li>
               </ul>
               <form v-if="canCommentTask" class="tasks-view__create-comment" data-testid="tasks-detail-comment-form" @submit.prevent="onCreateComment">
-                <textarea v-model="newCommentBody" data-testid="tasks-detail-comment-input" :aria-label="t.commentNewLabel"></textarea>
+                <textarea
+                  v-model="newCommentBody"
+                  @compositionstart="newCommentComposing = true"
+                  @compositionend="newCommentComposing = false"
+                  @change="newCommentComposing = false"
+                  @vue:before-unmount="newCommentComposing = false"
+                  data-testid="tasks-detail-comment-input"
+                  :aria-label="t.commentNewLabel"
+                ></textarea>
                 <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
               </form>
               <p v-if="commentError" class="tasks-view__message" data-testid="tasks-detail-comment-error" role="alert">
                 {{ codeMessage(commentError, t) }}
               </p>
+              <label v-for="original in failedCommentBodies" :key="original">
+                {{ t.commentOriginal }}
+                <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
+              </label>
             </section>
 
             <TaskActivity :task-id="detailResult.task.id" />
@@ -962,6 +990,7 @@ import {
   checkTaskTitle,
   createEditorState,
   initDraft,
+  normalizeUserText,
   rebaseDraftWithReminderStatus,
   usableViewerTimeZone,
   type CreateDueCode,
@@ -1307,10 +1336,13 @@ const commentsListRef = ref<HTMLElement | null>(null)
 const commentsTruncated = ref(false)
 let commentsGeneration = 0
 const newCommentBody = ref('')
+const newCommentComposing = ref(false)
+const failedCommentBodies = ref(new Set<string>())
 const commentError = ref<string | null>(null)
 const editingCommentId = ref<string | null>(null)
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
+const editCommentComposing = ref(false)
 const editCommentError = ref<string | null>(null)
 
 // Read the viewer from the app session once per identity for the creator checkbox, comment controls and Leave.
@@ -1610,18 +1642,24 @@ function isDeactivatedPerson(userId: string): boolean {
  *  `detailGeneration`/`listGeneration`: every call bumps it itself (no separate bump needed
  *  anywhere else), so a fresh call — whether from a real navigation or a fast re-entry to the
  *  SAME id — always wins over anything still in flight from before it. */
-async function loadComments(id: string): Promise<void> {
+async function loadComments(id: string): Promise<Comment[] | undefined> {
   if (!peopleIdentityHolds()) return
   const mine = ++commentsGeneration
   const switches = peopleIdentitySwitches
-  commentsResult.value = { kind: 'loading' }
-  commentsTruncated.value = false
-  authorScope = undefined
+  // Checking a post must keep any open comment editor mounted.
+  if (commentsResult.value.kind !== 'ok') {
+    commentsResult.value = { kind: 'loading' }
+    commentsTruncated.value = false
+    authorScope = undefined
+  }
   const result = await listComments(id, { isSuperseded: () => mine !== commentsGeneration || !peopleIdentityHolds() })
+    .catch(() => ({ kind: 'error' as const }))
   if (mine !== commentsGeneration || !peopleIdentityHolds()) return
+  if (result.kind === 'error' && commentsResult.value.kind === 'ok') return
   commentsResult.value = result.kind === 'ok' ? { kind: 'ok', items: result.items } : { kind: 'error' }
-  commentsTruncated.value = result.kind === 'ok' && result.items.length < result.total
+  commentsTruncated.value = result.kind === 'ok' && result.items.length !== result.total
   authorScope = { taskId: id, switches }
+  if (result.kind === 'ok' && !commentsTruncated.value) return result.items
 }
 
 watch([taskId, commentsResult, taskPeople, taskPeopleReady], ([id, comments, people, ready]) => {
@@ -2330,18 +2368,19 @@ async function onCreateComment(): Promise<void> {
   }
   commentError.value = null
   actionErrorKind.value = null
+  // Pages run oldest first. A partial thread cannot tell us which ids are new.
+  const before = commentsResult.value.kind === 'ok' && !commentsTruncated.value
+    ? new Set(commentsResult.value.items.map((comment) => comment.id))
+    : null
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    const result = await createComment(id, body)
+    const result = await createComment(id, body).catch(() => ({ kind: 'error' as const, status: 0 }))
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
     if (result.kind === 'ok') {
-      orgMissingFromAction.value = false
-      // Text typed while the request was out is the next comment.
-      if (newCommentBody.value === body) newCommentBody.value = ''
       if (commentsResult.value.kind === 'ok') {
         // A list read that was still out can already hold it.
         const others = commentsResult.value.items.filter((comment) => comment.id !== result.comment.id)
@@ -2351,10 +2390,33 @@ async function onCreateComment(): Promise<void> {
         // it (bumping the generation also discards a stale in-flight read that predates this post).
         void loadComments(id)
       }
-      notifyTasksChanged()
-      return
+    } else {
+      // A malformed success response is reported as an error with a 2xx status.
+      const uncertain = result.kind === 'error' && (
+        !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
+      )
+      let confirmed = false
+      if (uncertain) {
+        const items = await loadComments(id)
+        if (!detailActionHolds(token)) return
+        const authorId = currentUserId.value
+        const savedBody = normalizeUserText(body)
+        if (items && before && authorId) {
+          confirmed = items.some((item) => !before.has(item.id) && item.taskId === id
+            && !item.deleted && item.authorId === authorId && item.body === savedBody)
+        }
+      }
+      if (!confirmed) {
+        if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+        if (uncertain) commentError.value = 'COMMENT_UNCONFIRMED'
+        else applyDetailFailure(result, (code) => { commentError.value = code })
+        return
+      }
     }
-    applyDetailFailure(result, (code) => { commentError.value = code })
+    orgMissingFromAction.value = false
+    failedCommentBodies.value.delete(body)
+    if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
+    notifyTasksChanged()
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
@@ -2396,7 +2458,7 @@ async function onSaveEditComment(commentId: string): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       // Text changed while the request was out stays open for another save.
-      if (editingCommentId.value === commentId && editingCommentBody.value === body) {
+      if (!editCommentComposing.value && editingCommentId.value === commentId && editingCommentBody.value === body) {
         editingCommentId.value = null
         editingCommentBody.value = ''
       }
@@ -2925,6 +2987,7 @@ function resetPageState(): void {
   taskPeopleReady.value = false
   authorScope = undefined
   newCommentBody.value = ''
+  failedCommentBodies.value.clear()
   commentError.value = null
   editingCommentId.value = null
   editingCommentBody.value = ''
