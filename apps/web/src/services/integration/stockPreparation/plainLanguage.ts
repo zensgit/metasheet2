@@ -1679,6 +1679,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '改一下再保存:负责人最多 80 个字,备注最多 500 个字,计划完成要填一个真实的日期。',
     enNext: 'Fix it and save again: owner is at most 80 characters, note at most 500, and planned finish must be a real date.',
   }),
+  STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT: Object.freeze({
+    zh: '有人改过您正在编辑的项目信息。这次没有保存，草稿已保留。',
+    en: 'Someone changed the project details you were editing. Nothing was saved. Your draft is still here.',
+    zhNext: '请逐项核对最新值。保留草稿后，需要再点「保存」。',
+    enNext: 'Review the latest value for each field. If you keep your draft, click Save again to apply it.',
+  }),
   STOCK_PREPARATION_PROJECT_OVERVIEW_NOT_STAMPED: Object.freeze({
     zh: '系统没能确认项目总览表是只读的,为保护数据这次没有刷新,什么都没有改动。',
     en: 'The system could not confirm the project overview sheet is read-only, so it was not refreshed, to protect the data; nothing changed.',

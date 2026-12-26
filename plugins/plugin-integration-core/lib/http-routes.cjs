@@ -766,7 +766,7 @@ const {
 } = require('./stock-preparation-project-targets.cjs')
 const {
   StockPreparationProjectTargetStoreError,
-  // S3: the closed project-fields whitelist (the PUT body's allowlist) and its pure normalizer.
+  // S3: the closed project-fields whitelist and its pure PATCH normalizer.
   PROJECT_FIELD_KEYS: STOCK_PREP_PROJECT_FIELD_KEYS,
   normalizeProjectFieldsPatch,
   // S3 fix round 1 (R10): a pull's refusal code as the registry may store it (UNKNOWN for a bad shape).
@@ -2972,8 +2972,7 @@ function loggableOverviewUpdateCode(error) {
   const code = error && typeof error.code === 'string' ? error.code : null
   return code !== null && STOCK_PREPARATION_S3_TYPED_CODE_PATTERN.test(code) ? code : 'UNKNOWN'
 }
-// The PUT body's closed allowlist IS the store's whitelist — one list, not two.
-const VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS = new Set(STOCK_PREP_PROJECT_FIELD_KEYS)
+const VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS = new Set([...STOCK_PREP_PROJECT_FIELD_KEYS, 'expected'])
 
 // Names and overrides belong only in an authorized project's settings response. Never echo arbitrary input
 // keys in a validation error or include any of the document in a settings audit.
@@ -15372,14 +15371,14 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_OPERATE)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      const body = normalizeStockPreparationConfirmBody(
-        requestBody(req),
-        VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS,
-        'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID',
-      )
+      const body = requestBody(req)
+      if (!isPlainObject(body) || Object.keys(body).some((key) => !VALID_STOCK_PREPARATION_PROJECT_FIELDS_BODY_KEYS.has(key))) {
+        throw new HttpRouteError(400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID', 'invalid project fields request')
+      }
+      const { expected, ...patch } = body
       const projectNo = stockPreparationProjectFieldsProjectNo(req)
       // PURE, before any IO: the whitelist, the caps and the calendar-day shape (422 names the FIELD).
-      normalizeProjectFieldsPatch(body)
+      normalizeProjectFieldsPatch(patch, expected)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,
@@ -15390,7 +15389,7 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectFields()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const updated = await store.updateProjectFields({ tenantId, projectNo, actorId: actor, fields: body })
+      const updated = await store.updateProjectFields({ tenantId, projectNo, actorId: actor, fields: patch, expected })
       const fields = {}
       for (const key of updated.changed) fields[key] = 1
       await audit.append({
