@@ -1,0 +1,58 @@
+name: MO-S1 probe
+on:
+  push:
+    branches: ['claude/mo-s1-red-**']
+concurrency:
+  group: mo-s1-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  target:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - run: createdb -U postgres metasheet_test || true
+      - name: Migrate
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: pnpm --filter @metasheet/core-backend db:migrate
+      - name: Unit cases
+        if: always()
+        run: pnpm --filter @metasheet/core-backend exec vitest run tests/unit/strict-mode-readiness.test.ts tests/unit/strict-mode-readiness-loader.test.ts --reporter=verbose
+      - name: Database cases
+        if: always()
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: pnpm --filter @metasheet/core-backend exec vitest run -c vitest.integration.config.ts tests/integration/strict-session.db.test.ts --reporter=verbose
+      - name: Writer digests
+        if: always()
+        run: pnpm --filter @metasheet/core-backend exec tsx "$GITHUB_WORKSPACE/ci-precheck/verify.ts" "$GITHUB_WORKSPACE"
+      - name: Closed-world guards and the tests around the merge
+        if: always()
+        run: |
+          pnpm --filter @metasheet/core-backend exec vitest run --reporter=dot \
+            security-events-directory-closure integration-capability-runtime-closure user-access-sites user-row-lock-callers \
+            org-registry-columns authorization-input-writers multi-org-mode admin-directory session-token-sites \
+            dingtalk-login-authority auth-login-routes invite strict- org-session-org-id method-override express-async
+      - name: Type check
+        if: always()
+        run: pnpm --filter @metasheet/core-backend type-check
