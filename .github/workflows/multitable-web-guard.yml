@@ -1,0 +1,1153 @@
+# Multitable web guard (targeted gate).
+#
+# Why this exists: the main PR gate (plugin-tests.yml) runs core-backend tests and only
+# `pnpm --filter @metasheet/web build` for the web app — it does NOT run apps/web vitest
+# specs. So FE-only regressions on the multitable surface slip through green CI. The rollup
+# aggregation expansion (countall/unique) added a FE normalizer (resolveRollupFieldProperty /
+# normalizeRollupAggregation) whose whole job is to NOT silently collapse a stored countall/
+# unique back to 'count' on edit — exactly the kind of regression a build-only gate can't catch.
+#
+# Scope (deliberately TARGETED, like attendance-web-guard): run the green multitable FE
+# normalizer/round-trip specs. The full `@metasheet/web` vitest suite still has historical/flaky
+# failures, so wiring the whole suite as a required gate would be red on arrival. Expand the
+# `vitest run` filter as more multitable web specs are cleaned up.
+name: Multitable Web Guard
+
+on:
+  pull_request:
+    paths:
+      - 'apps/web/src/multitable/components/MetaRecordHistoryPanel.vue'
+      - 'apps/web/tests/multitable-record-history-panel.spec.ts'
+      # Personal-views write path (Slice 3c/3d + dedup): the guard MUST fire when these change, or the
+      # reorder/additive read-merge-write goldens silently stop running (as happened on the dedup PR #3769,
+      # which touched only reorder-view-fields.ts and triggered no web-guard).
+      - 'apps/web/src/multitable/utils/reorder-view-fields.ts'
+      - 'apps/web/src/multitable/utils/personal-config-write.ts'
+      - 'apps/web/tests/multitable-reorder-view-fields.spec.ts'
+      - 'apps/web/tests/multitable-grid-personal-additive-write.spec.ts'
+      # G-B2-22: the save-block reason aggregator is the SINGLE SOURCE for `canSave` in the
+      # automation rule editor — a dropped conjunct there lets an invalid rule be saved. Its
+      # exhaustive guard harness must fire whenever either file changes.
+      - 'apps/web/src/multitable/utils/meta-automation-labels.ts'
+      - 'apps/web/src/multitable/automationRecipes.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationManager.vue'
+      - 'apps/web/src/multitable/automationSaveBlockReasons.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationRuleEditor.vue'
+      - 'apps/web/tests/multitable-automation-manager-roundtrip.spec.ts'
+      - 'apps/web/tests/automation-save-block-reasons.spec.ts'
+      - 'apps/web/src/multitable/fwbRuleAuthoring.ts'
+      - 'apps/web/tests/fwb-rule-authoring-helpers.test.ts'
+      - 'apps/web/tests/fwb-rule-authoring.spec.ts'
+      # G-B2-25: the per-action collapse-card one-line summary (its matrix spec is the only thing
+      # pinning "honest placeholder, never fabricated" behavior across every action type).
+      - 'apps/web/src/multitable/automationActionSummary.ts'
+      - 'apps/web/tests/automation-action-summary.spec.ts'
+      # Integration assistant 1a (R-99 3): read-only rule flow view (pure model + component).
+      - 'apps/web/src/multitable/automationFlowView.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationFlowView.vue'
+      - 'apps/web/tests/automation-flow-view.spec.ts'
+      # Integration assistant 1b (R-99 3): the rule editor's Form / Flow toggle (flow mode over the same draft).
+      - 'apps/web/src/multitable/components/MetaAutomationFlowEditPanel.vue'
+      - 'apps/web/tests/automation-rule-editor-flow-mode.spec.ts'
+      # Integration assistant 1c (R-99 3): Flow-mode node library + read-only go-live gates (same Form logic, no switch change).
+      - 'apps/web/src/multitable/automationFlowLibrary.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationFlowLibraryPanel.vue'
+      - 'apps/web/tests/automation-rule-editor-flow-library.spec.ts'
+      # Integration assistant 1d (R-99 3): flow-view recent runs (run-log client call, values-free) + templates A/B.
+      - 'apps/web/src/multitable/automationFlowHistory.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationFlowHistory.vue'
+      - 'apps/web/tests/automation-flow-history.spec.ts'
+      # G-B2-27: create_record's target-sheet dropdown (listSheets() → options, pure mapping) plus
+      # its mount-level wiring/fallback tests.
+      - 'apps/web/src/multitable/utils/automation-target-sheet-options.ts'
+      - 'apps/web/tests/automation-target-sheet-options.spec.ts'
+      - 'apps/web/src/multitable/utils/field-config.ts'
+      - 'apps/web/src/multitable/utils/meta-manager-labels.ts'
+      - 'apps/web/src/multitable/components/MetaFieldManager.vue'
+      # Field-manager option palette + lossless-retype table: both are pure modules the
+      # component imports, so a change there is invisible to the MetaFieldManager.vue path
+      # trigger and would run multitable-field-manager.spec.ts in no gate at all.
+      - 'apps/web/src/multitable/utils/select-option-palette.ts'
+      - 'apps/web/src/multitable/utils/field-retype.ts'
+      - 'apps/web/tests/multitable-field-manager.spec.ts'
+      - 'apps/web/src/multitable/composables/useMultitableGrid.ts'
+      - 'apps/web/src/multitable/composables/useTrash.ts'
+      - 'apps/web/src/multitable/components/TrashModal.vue'
+      - 'apps/web/src/multitable/components/SheetTrashModal.vue'
+      - 'apps/web/src/multitable/utils/meta-config-history-labels.ts'
+      - 'apps/web/tests/multitable-sheet-trash.spec.ts'
+      - 'apps/web/tests/multitable-rollup-aggregation-fe.spec.ts'
+      - 'apps/web/tests/multitable-trash-fe.spec.ts'
+      - 'apps/web/src/multitable/components/HistoryCenterModal.vue'
+      - 'apps/web/src/multitable/composables/useHistoryCenter.ts'
+      - 'apps/web/tests/multitable-history-fe.spec.ts'
+      # L1c CI-residual fix: HistoryBatchChangesList.vue is a child of HistoryCenterModal.vue
+      # (mounted for both the pinned-detail and normal-detail change lists) but had NO path
+      # trigger of its own, and its only real behavioral coverage — the 3 specs below, which mount
+      # the real component tree via HistoryCenterModal — ran in NO CI gate at all (not this guard,
+      # not the required web-tests gate). A PR touching only HistoryBatchChangesList.vue previously
+      # triggered no web-guard and ran no specs.
+      - 'apps/web/src/multitable/components/HistoryBatchChangesList.vue'
+      - 'apps/web/tests/multitable-history-center-inline-diff.spec.ts'
+      - 'apps/web/tests/multitable-history-center-ai-shortcut-label.spec.ts'
+      - 'apps/web/tests/multitable-history-center-pinned-batch-deeplink.spec.ts'
+      # Owner P1 (R9): the layer-2∩layer-3 field-scope wiring spec is the real-workbench golden
+      # for #4007/#4018 — it must trigger this guard and run in its vitest filter (and in the
+      # always-on run-required-web-tests.sh), otherwise those security goldens run in NO gate.
+      - 'apps/web/tests/multitable-workbench-history-field-scope-wiring.spec.ts'
+      - 'apps/web/src/multitable/components/MetaKanbanView.vue'
+      - 'apps/web/src/multitable/components/MetaViewManager.vue'
+      - 'apps/web/src/multitable/utils/view-config.ts'
+      - 'apps/web/src/multitable/utils/meta-view-render-labels.ts'
+      - 'apps/web/tests/multitable-kanban-view.spec.ts'
+      - 'apps/web/src/multitable/composables/useMultitableSheetPresence.ts'
+      - 'apps/web/src/multitable/utils/sheet-cursor-state.ts'
+      - 'apps/web/src/multitable/components/MetaGridTable.vue'
+      - 'apps/web/src/multitable/views/MultitableWorkbench.vue'
+      - 'apps/web/src/multitable/utils/grid-range-fill-flags.ts'
+      - 'apps/web/src/multitable/utils/grid-range-fill.ts'
+      - 'apps/web/src/multitable/composables/useGridRangeSelection.ts'
+      # 客户反馈 2026-10-21 item 1: DingTalk person-recipient preflight state (+ its spec, run below).
+      - 'apps/web/src/multitable/composables/useDingTalkPersonRecipientStatus.ts'
+      - 'apps/web/tests/useDingTalkPersonRecipientStatus.spec.ts'
+      - 'apps/web/src/multitable/components/MetaGridRangeToolbar.vue'
+      - 'apps/web/tests/multitable-range-fill-flag.spec.ts'
+      - 'apps/web/tests/multitable-range-fill-planner.spec.ts'
+      - 'apps/web/tests/multitable-range-fill-writer.spec.ts'
+      - 'apps/web/tests/multitable-range-fill-interaction.spec.ts'
+      # UI-P2-2a/2b (design-lock multitable-ui-p2-2-left-rail-detail-designlock-20260707.md §5, design
+      # docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md): the sheet/view tree
+      # component — MultitableWorkbench.vue's rail mount point — plus its typed-label module must
+      # trigger the behavior-equivalence/keyboard/token-gate spec below. The P2-2a frozen pre-
+      # extraction baseline (MetaViewTabBar.vue) retired with P2-2b (real visual relayout broke DOM
+      # byte-equivalence) — removed along with its dedicated personal-toggle spec (see design MD §7/
+      # §8.1); the still-valid assertions from that spec were absorbed into meta-sheet-view-rail.spec.ts.
+      - 'apps/web/src/multitable/components/MetaSheetViewRail.vue'
+      - 'apps/web/src/multitable/utils/meta-sheet-view-rail-labels.ts'
+      - 'apps/web/tests/meta-sheet-view-rail.spec.ts'
+      - 'apps/web/src/multitable/components/RestorePreviewDialog.vue'
+      - 'apps/web/src/multitable/components/RestoreBatchDialog.vue'
+      - 'apps/web/src/multitable/components/MetaConfigHistoryModal.vue'
+      - 'apps/web/tests/multitable-workbench-restore-wiring.spec.ts'
+      # Sheet delete entry (rail trash button → workbench confirm → client.deleteSheet → base re-pull):
+      # the workbench wiring spec + the label/capability modules it locks (client.ts/types.ts already above).
+      - 'apps/web/tests/multitable-workbench-sheet-delete.spec.ts'
+      - 'apps/web/src/multitable/utils/workbench-labels.ts'
+      - 'apps/web/src/multitable/composables/useMultitableCapabilities.ts'
+      - 'apps/web/src/multitable/utils/meta-record-labels.ts'
+      - 'apps/web/tests/multitable-restore-preview-dialog.spec.ts'
+      - 'apps/web/tests/multitable-reset-tsource-picker.spec.ts'
+      - 'apps/web/src/multitable/components/ResetToPointPicker.vue'
+      # R5c CI-residual fix: ResetConfirmDialog (destructive-reset gating: typed 'reset' + deleted-count ack
+      # before confirm enables) and its dedicated spec were already in the `vitest run` filter below but had
+      # NO path trigger — a PR touching only ResetConfirmDialog.vue ran no web-guard at all. Same gap found on
+      # sibling restore/revert specs: multitable-config-history-modal.spec.ts (MetaConfigHistoryModal.vue's own
+      # spec — the .vue source was covered but not this spec), multitable-restore-batch-dialog.spec.ts + the two
+      # narrowly-scoped utils it locks (buildBatchExpectedVersions preview-time-version safety,
+      # resolveSelectionLabels), and multitable-config-revert-refresh.spec.ts (T9-W-3 post-revert
+      # meta-then-grid reload contract).
+      - 'apps/web/src/multitable/components/ResetConfirmDialog.vue'
+      - 'apps/web/tests/multitable-reset-confirm-dialog.spec.ts'
+      - 'apps/web/tests/multitable-config-history-modal.spec.ts'
+      - 'apps/web/tests/multitable-restore-batch-dialog.spec.ts'
+      - 'apps/web/src/multitable/utils/batch-restore-expected-versions.ts'
+      - 'apps/web/src/multitable/utils/batch-restore-labels.ts'
+      - 'apps/web/src/multitable/views/config-revert-refresh.ts'
+      - 'apps/web/tests/multitable-config-revert-refresh.spec.ts'
+      - 'apps/web/src/multitable/components/RecoveryArchiveModal.vue'
+      - 'apps/web/tests/multitable-recovery-archive-client.spec.ts'
+      - 'apps/web/tests/multitable-recovery-archive-modal.spec.ts'
+      - 'apps/web/tests/multitable-sheet-cursor-state.spec.ts'
+      - 'apps/web/src/multitable/components/MetaRecordPermissionManager.vue'
+      - 'apps/web/src/multitable/components/MetaSheetPermissionManager.vue'
+      - 'apps/web/src/multitable/utils/meta-permission-labels.ts'
+      - 'apps/web/src/multitable/components/MetaConditionalRuleBuilder.vue'
+      - 'apps/web/src/multitable/utils/conditional-rule-ops.ts'
+      - 'apps/web/tests/multitable-conditional-rule-builder.spec.ts'
+      - 'apps/web/tests/multitable-conditional-rule-ops.spec.ts'
+      - 'apps/web/src/multitable/api/client.ts'
+      - 'apps/web/tests/multitable/approval-templates-client.test.ts'
+      - 'apps/web/src/multitable/types.ts'
+      - 'apps/web/tests/multitable-record-permission-manager.spec.ts'
+      - 'apps/web/tests/multitable-sheet-permission-manager.spec.ts'
+      - 'apps/web/src/multitable/composables/useYjsScalarCell.ts'
+      - 'apps/web/tests/multitable-yjs-scalar-cell.spec.ts'
+      - 'apps/web/src/multitable/components/cells/MetaCellEditor.vue'
+      - 'apps/web/tests/multitable-yjs-scalar-cell-editor.spec.ts'
+      - 'apps/web/tests/multitable-yjs-cell-editor.spec.ts'
+      - 'apps/web/tests/yjs-awareness-presence.spec.ts'
+      - 'apps/web/src/multitable/composables/useYjsTextField.ts'
+      - 'apps/web/tests/yjs-document-reopen.spec.ts'
+      - 'apps/web/src/multitable/composables/useYjsDocument.ts'
+      - 'apps/web/src/multitable/utils/yjsInvalidChangeNotice.ts'
+      - 'apps/web/src/multitable/utils/yjsClientOutdatedNotice.ts'
+      - 'apps/web/tests/yjs-client-outdated-notice.spec.ts'
+      - 'apps/web/src/multitable/utils/field-visibility.ts'
+      - 'apps/web/src/multitable/utils/conditional-formatting.ts'
+      - 'apps/web/src/multitable/components/MetaFormView.vue'
+      - 'apps/web/tests/multitable-field-visibility.spec.ts'
+      - 'apps/web/tests/multitable-required-if.spec.ts'
+      - 'apps/web/tests/multitable-conditional-formatting.spec.ts'
+      # UF-3 — status-color convergence: the automation run/step status badges now render via the
+      # shared StatusTag/statusDomains map instead of AutomationExecutionsView's own hex badge CSS.
+      - 'apps/web/src/views/AutomationExecutionsView.vue'
+      - 'apps/web/src/components/status/StatusTag.vue'
+      - 'apps/web/src/utils/statusDomains.ts'
+      - 'apps/web/tests/statusTag.spec.ts'
+      - 'apps/web/tests/AutomationExecutionsView.spec.ts'
+      - 'apps/web/tests/parallelBranchRunsView.spec.ts'
+      # P3-4: whole-execution re-run button (admin + failed/skipped-only gate, confirm-dialog
+      # consequence enumeration, A5 retry endpoint wiring).
+      - 'apps/web/tests/automation-rerun-execution.spec.ts'
+      # UI-P2-1c MtButton/MtPopover migration proof-specs (all *-migration.spec.ts) — fire the guard when
+      # any of them changes so they actually carry CI weight (they were landing un-gated; #3769 failure mode).
+      - 'apps/web/tests/*-migration.spec.ts'
+      # T3/T4/T5 post-hoc gate (2026-07-12, independent Opus review of the already-MERGED #4131/
+      # #4140/#4143): the UI primitives directory itself (MtLink, MtButton, MtIconButton, MtPopover,
+      # MtMenu, ...) had NO path trigger on this guard, and their own specs
+      # (multitable-ui-p2-1-primitives / multitable-ui-mtlink / multitable-ui-p2-1b-overlays) were
+      # not in the `vitest run` filter below — a PR that only edited e.g. MtLink.vue ran no guard at
+      # all. Concretely: deleting the `type="button"` attribute from MtLink.vue leaves the 4 gated
+      # migration specs green (none of them re-mount MtLink inside a real `<form>`), and only breaks
+      # if a caller ever places `<MtLink>` inside a real form — the button's implicit type then
+      # becomes "submit" and a click triggers an implicit form
+      # submission. Required-side coverage (the `multitable-ui` token in
+      # run-required-web-tests.sh) is wired separately in #4156; this is the advisory-guard half of
+      # the same fix.
+      - 'apps/web/src/multitable/ui/**'
+      # UI-P2-1c T1 batch-3: MetaPersonPicker/MetaLinkPicker/ScaleFormattingDialog's header close-×
+      # migrated to MtIconButton. Their `*-migration.spec.ts` files are covered by the wildcard
+      # above, but (per the R5c/T3-T4-T5 CI-residual precedent) the .vue sources themselves had NO
+      # path trigger — a PR touching only e.g. ScaleFormattingDialog.vue would run no web-guard.
+      - 'apps/web/src/multitable/components/MetaPersonPicker.vue'
+      - 'apps/web/src/multitable/components/MetaLinkPicker.vue'
+      - 'apps/web/src/multitable/components/ScaleFormattingDialog.vue'
+      # #5781 follow-up (person picker display names): the workbench<->picker wiring spec. Its two
+      # source triggers (MetaPersonPicker.vue above, MultitableWorkbench.vue earlier in this list)
+      # already fire this guard, so only the NEW spec file needs a path entry of its own.
+      # Deliberately NO new run-list token: vitest filters by path SUBSTRING and the existing
+      # `multitable-person-picker` token (in the run list below AND in run-required-web-tests.sh)
+      # already selects multitable-person-picker-summary-wiring.spec.ts -- verified by running
+      # `vitest run multitable-person-picker`, which collects BOTH files. Adding a redundant token
+      # would only re-touch the two most conflict-prone lines in the repo.
+      - 'apps/web/tests/multitable-person-picker-summary-wiring.spec.ts'
+      # Formula catalog parity (12 scalar functions): web-side intent specs (12-present /
+      # COUNTIF-absent, 1a scalar-set, i18n labels, editor diagnostics incl. arity table)
+      - 'apps/web/src/multitable/utils/formula-docs.ts'
+      - 'apps/web/src/multitable/utils/meta-formula-labels.ts'
+      - 'apps/web/tests/multitable-formula-catalog-parity-12.spec.ts'
+      - 'apps/web/tests/multitable-formula-catalog-1a.spec.ts'
+      - 'apps/web/tests/meta-formula-labels.spec.ts'
+      - 'apps/web/tests/multitable-formula-editor.spec.ts'
+      # 3 red-on-main specs that ran in NO workflow (repair + first-time CI wiring): the
+      # MultitableApiClient contract spec, the comment-affordance idle-icon spec (#3734 emoji→SVG
+      # icon swap left it unupdated), and the comment-inbox realtime composable spec (its useAuth/
+      # utils-api mocks bit-rotted against #3964's getToken()-gated join + the client.ts singleton's
+      # apiFetch dependency — collection-level failure, zero tests ran).
+      - 'apps/web/tests/multitable-client.spec.ts'
+      - 'apps/web/tests/multitable-comment-affordance.spec.ts'
+      - 'apps/web/tests/multitable-comment-inbox-realtime.spec.ts'
+      - 'apps/web/src/multitable/components/MetaCommentAffordance.vue'
+      - 'apps/web/src/multitable/components/MetaCommentActionChip.vue'
+      - 'apps/web/src/multitable/utils/comment-affordance.ts'
+      - 'apps/web/src/multitable/composables/useMultitableCommentInboxRealtime.ts'
+      - 'apps/web/src/multitable/realtime/comments-realtime.ts'
+      # CA lock (2026-07-13, docs/development/multitable-comment-affordance-token-design-lock-
+      # 20260713.md, RATIFIED): the new comment-active token consumers + the source-scanning
+      # consistency guard spec. MetaGridTable/MetaKanbanView/MetaFormView/MetaRecordDrawer already
+      # have path triggers above/below for other reasons; Gallery/Calendar/Timeline/Hierarchy did
+      # NOT (pre-existing gap — a PR touching only one of those four ran no multitable-web-guard at
+      # all) and are added here alongside tokens.css and the new guard spec itself.
+      - 'apps/web/src/styles/tokens.css'
+      - 'apps/web/src/multitable/components/MetaGalleryView.vue'
+      - 'apps/web/src/multitable/components/MetaCalendarView.vue'
+      - 'apps/web/src/multitable/components/MetaTimelineView.vue'
+      - 'apps/web/src/multitable/components/MetaHierarchyView.vue'
+      - 'apps/web/tests/comment-affordance-color-consistency.spec.ts'
+      # W0 (2026-07-13): the 4th red the #4191 audit found-but-left-out-of-scope
+      # (multitable-comment-inbox-view.spec.ts, same getToken() mock gap) + the documented
+      # 7-file workbench-cluster quarantine (crash-on-mount bit-rot: their useMultitableGrid
+      # mocks predated `filterGroups`/`canLoadMore`, their useMultitableComments mocks predated
+      # `reactingKeys`/addReaction/removeReaction, plus 3 further stale-expectation drifts —
+      # native person-field pass-through #2735, the shared "Filter, sort, group" section's
+      # Group-field select, and the A2 mask-preserving export route) — all ran in NO workflow at
+      # all before this. multitable-phase11.spec.ts (a 5th red the original audit didn't catalog:
+      # a timezone-fragile literal assertion, no product coupling) is included for symmetry even
+      # though it has no source-file trigger of its own.
+      - 'apps/web/tests/multitable-crossbase-workbench-wiring.spec.ts'
+      - 'apps/web/tests/multitable-workbench-1672-1673.spec.ts'
+      - 'apps/web/tests/multitable-workbench-bulk-delete.spec.ts'
+      - 'apps/web/tests/multitable-workbench-drawer-button-wiring.spec.ts'
+      - 'apps/web/tests/multitable-workbench-import-flow.spec.ts'
+      # Import -> create-missing-fields: the sentinel/placeholder plumbing lives in
+      # import/create-fields.ts + MetaImportModal.vue, and the WRITE gate (manage-fields re-check,
+      # name planning, placeholder rewrite) lives in MultitableWorkbench.vue. All three specs must
+      # fire when any of those change, or the fail-closed guards stop being exercised.
+      - 'apps/web/src/multitable/import/create-fields.ts'
+      - 'apps/web/src/multitable/components/MetaImportModal.vue'
+      - 'apps/web/src/multitable/utils/meta-import-labels.ts'
+      - 'apps/web/tests/multitable-workbench-import-create-fields.spec.ts'
+      - 'apps/web/tests/multitable-import-create-fields-plan.spec.ts'
+      - 'apps/web/tests/multitable-workbench-manager-flow.spec.ts'
+      - 'apps/web/tests/multitable-workbench-permission-wiring.spec.ts'
+      - 'apps/web/tests/multitable-workbench-view.spec.ts'
+      - 'apps/web/tests/multitable-external-context-sync.spec.ts'
+      - 'apps/web/tests/multitable-phase11.spec.ts'
+      - 'apps/web/src/views/MultitableCommentInboxView.vue'
+      - 'apps/web/src/multitable/composables/useMultitableComments.ts'
+      - 'apps/web/src/multitable/components/MetaExportDialog.vue'
+      - 'apps/web/src/stores/featureFlags.ts'
+      # W0 CI-coverage lane (2026-07-13): 136 multitable-scope specs that were previously
+      # green but ran in NO workflow (not this guard, not run-required-web-tests.sh). Each
+      # was re-verified green in isolation and batched before wiring; see
+      # run-required-web-tests.sh for the matching REQUIRED-gate half and its token-safety
+      # note on the two specs whose token had to be the full filename.
+      - 'apps/web/tests/automation-condition-legacy-person-picker.spec.ts'
+      - 'apps/web/tests/automation-condition-typing-editor.spec.ts'
+      - 'apps/web/tests/automation-condition-value-input.spec.ts'
+      - 'apps/web/tests/automation-condition-values.spec.ts'
+      - 'apps/web/tests/automation-log-redact.spec.ts'
+      - 'apps/web/tests/automation-log-support-packet.spec.ts'
+      - 'apps/web/tests/automation-rule-concurrent-merge.spec.ts'
+      - 'apps/web/tests/meta-ai-bulk-labels.spec.ts'
+      - 'apps/web/tests/meta-api-error-labels.spec.ts'
+      - 'apps/web/tests/meta-api-token-labels.spec.ts'
+      - 'apps/web/tests/meta-automation-delivery-viewers-i18n.spec.ts'
+      - 'apps/web/tests/meta-base-picker.spec.ts'
+      - 'apps/web/tests/meta-bulk-edit-labels.spec.ts'
+      - 'apps/web/tests/meta-cell-editor-i18n.spec.ts'
+      - 'apps/web/tests/meta-comment-composer-i18n.spec.ts'
+      - 'apps/web/tests/meta-comment-labels.spec.ts'
+      - 'apps/web/tests/meta-comments-drawer-i18n.spec.ts'
+      - 'apps/web/tests/meta-form-share-labels.spec.ts'
+      - 'apps/web/tests/meta-form-view-i18n.spec.ts'
+      - 'apps/web/tests/meta-link-picker-i18n.spec.ts'
+      - 'apps/web/tests/meta-link-picker-labels.spec.ts'
+      - 'apps/web/tests/meta-notification-bell.spec.ts'
+      - 'apps/web/tests/meta-permission-labels.spec.ts'
+      - 'apps/web/tests/meta-record-labels.spec.ts'
+      - 'apps/web/tests/meta-toolbar-group-picker.spec.ts'
+      - 'apps/web/tests/meta-view-render-labels.spec.ts'
+      - 'apps/web/tests/multitable-agg-footer-grid.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-composable.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-dialog.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-job-composable.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-job-dialog.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-cell-editor.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-client.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-composable.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-drawer.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-field-manager.spec.ts'
+      - 'apps/web/tests/multitable-ai-availability-gate.spec.ts'
+      - 'apps/web/tests/multitable-workbench-ai-availability-wiring.spec.ts'
+      - 'apps/web/tests/multitable-alt-view-comment-chip-i18n.spec.ts'
+      - 'apps/web/tests/multitable-api-token-manager.spec.ts'
+      # Webhook target hint (public https only, R81): the helper mirrors the server's URL-only check and is
+      # pinned to it by a shared truth table read by BOTH the web spec and a core-backend unit test.
+      - 'apps/web/src/multitable/utils/webhookTargetHint.ts'
+      - 'apps/web/tests/webhook-target-hint.spec.ts'
+      - 'apps/web/tests/multitable-webhook-target-ui.spec.ts'
+      - 'packages/core-backend/tests/fixtures/webhook-target-shape-truth-table.json'
+      - 'apps/web/tests/multitable-attachment-editor.spec.ts'
+      - 'apps/web/tests/multitable-attachment-list.spec.ts'
+      - 'apps/web/tests/multitable-automation-trigger-time.spec.ts'
+      - 'apps/web/tests/multitable-barcode-field.spec.ts'
+      - 'apps/web/tests/multitable-base-local-state.spec.ts'
+      - 'apps/web/tests/multitable-build-chart-option.spec.ts'
+      - 'apps/web/tests/multitable-bulk-edit-dialog.spec.ts'
+      - 'apps/web/tests/multitable-button-field-config.spec.ts'
+      - 'apps/web/tests/multitable-button-run-client.spec.ts'
+      - 'apps/web/tests/multitable-calendar-drag-reschedule.spec.ts'
+      - 'apps/web/tests/multitable-calendar-view.spec.ts'
+      - 'apps/web/tests/multitable-capabilities.spec.ts'
+      - 'apps/web/tests/multitable-cell-button.spec.ts'
+      - 'apps/web/tests/multitable-cell-visual-display.spec.ts'
+      - 'apps/web/tests/multitable-cf-scale.spec.ts'
+      - 'apps/web/tests/multitable-chart-load-error.spec.ts'
+      - 'apps/web/tests/multitable-chart-renderer.spec.ts'
+      - 'apps/web/tests/multitable-comment-composer.spec.ts'
+      - 'apps/web/tests/multitable-comment-inbox.spec.ts'
+      - 'apps/web/tests/multitable-comment-presence.spec.ts'
+      - 'apps/web/tests/multitable-comment-reactions.spec.ts'
+      - 'apps/web/tests/multitable-comment-realtime.spec.ts'
+      - 'apps/web/tests/multitable-comments-drawer.spec.ts'
+      - 'apps/web/tests/multitable-comments.spec.ts'
+      - 'apps/web/tests/multitable-conflict-ux.spec.ts'
+      - 'apps/web/tests/multitable-core-i18n.spec.ts'
+      - 'apps/web/tests/multitable-crossbase-link-normalizer.spec.ts'
+      - 'apps/web/tests/multitable-crossbase-link-picker.spec.ts'
+      - 'apps/web/tests/multitable-dashboard-view.spec.ts'
+      - 'apps/web/tests/multitable-datetime-business-tz.spec.ts'
+      - 'apps/web/tests/multitable-datetime-deferred-surfaces.spec.ts'
+      - 'apps/web/tests/multitable-datetime-field.spec.ts'
+      - 'apps/web/tests/multitable-datetime-grid-lockout.spec.ts'
+      - 'apps/web/tests/multitable-duration-field.spec.ts'
+      - 'apps/web/tests/multitable-embed-host.spec.ts'
+      - 'apps/web/tests/multitable-embed-route.spec.ts'
+      - 'apps/web/tests/multitable-export-dialog.spec.ts'
+      - 'apps/web/tests/multitable-field-config-i18n.spec.ts'
+      # r4 item 4/5: field-config panel empty-state copy + scroll container. Own spec file
+      # (not appended to multitable-field-manager.spec.ts) — the parallel #5602 hint/
+      # palette/retype branch appends ~800 lines to the end of that same file. Placed here
+      # (not beside the MetaFieldManager.vue path trigger above) because #5602 also edits
+      # this file right after that exact line, and two insertions at the same anchor
+      # conflict under a 3-way merge regardless of content; this spot is untouched by it.
+      - 'apps/web/tests/multitable-field-config-panel.spec.ts'
+      - 'apps/web/tests/multitable-field-display-i18n.spec.ts'
+      - 'apps/web/tests/multitable-field-validation-panel.spec.ts'
+      - 'apps/web/tests/multitable-form-layout.spec.ts'
+      - 'apps/web/tests/multitable-form-share-manager.spec.ts'
+      - 'apps/web/tests/multitable-form-view.spec.ts'
+      - 'apps/web/tests/multitable-formula-dryrun-panel.spec.ts'
+      - 'apps/web/tests/multitable-formula-suggest-field-manager.spec.ts'
+      - 'apps/web/tests/multitable-frozen-columns-grid.spec.ts'
+      - 'apps/web/tests/multitable-frozen-columns-util.spec.ts'
+      - 'apps/web/tests/multitable-gallery-view.spec.ts'
+      - 'apps/web/tests/multitable-gantt-view.spec.ts'
+      - 'apps/web/tests/multitable-hierarchy-view.spec.ts'
+      - 'apps/web/src/views/MultitableHomeView.vue'
+      - 'apps/web/tests/multitable-home-view.spec.ts'
+      - 'apps/web/tests/multitable-import-modal.spec.ts'
+      - 'apps/web/tests/multitable-import.spec.ts'
+      - 'apps/web/tests/multitable-link-picker.spec.ts'
+      # 关联字段缺目标表（2026-09-10）：读取侧人话 + 字段管理草稿区的提示/禁用。两个文件名都命中
+      # 下方 `vitest run` 巨行里已有的 `multitable-link-picker` / `multitable-field-manager` token，
+      # 所以只需要在这里补路径触发，不必往那条单行里加新 token。
+      - 'apps/web/tests/multitable-link-picker-missing-target.spec.ts'
+      - 'apps/web/tests/multitable-field-manager-link-target.spec.ts'
+      - 'apps/web/tests/multitable-linked-record-chip.spec.ts'
+      - 'apps/web/tests/multitable-linked-record-popover.spec.ts'
+      - 'apps/web/tests/multitable-location-field.spec.ts'
+      - 'apps/web/tests/multitable-longtext-cell.spec.ts'
+      - 'apps/web/tests/multitable-manager-panels-i18n.spec.ts'
+      - 'apps/web/tests/multitable-mention-inbox.spec.ts'
+      - 'apps/web/tests/multitable-mention-popover.spec.ts'
+      - 'apps/web/tests/multitable-mention-realtime.spec.ts'
+      - 'apps/web/tests/multitable-multiselect-field.spec.ts'
+      - 'apps/web/tests/multitable-nongrid-summary-rendering.spec.ts'
+      - 'apps/web/tests/multitable-number-format.spec.ts'
+      - 'apps/web/tests/multitable-people-import.spec.ts'
+      - 'apps/web/tests/multitable-person-field.spec.ts'
+      - 'apps/web/tests/multitable-personal-view-toggle.spec.ts'
+      - 'apps/web/tests/multitable-phase10.spec.ts'
+      - 'apps/web/tests/multitable-phase12.spec.ts'
+      - 'apps/web/tests/multitable-phase13.spec.ts'
+      - 'apps/web/tests/multitable-phase14.spec.ts'
+      - 'apps/web/tests/multitable-phase15.spec.ts'
+      - 'apps/web/tests/multitable-phase3.spec.ts'
+      - 'apps/web/tests/multitable-phase4.spec.ts'
+      - 'apps/web/tests/multitable-phase5.spec.ts'
+      - 'apps/web/tests/multitable-phase6.spec.ts'
+      - 'apps/web/tests/multitable-phase7.spec.ts'
+      - 'apps/web/tests/multitable-phase8.spec.ts'
+      - 'apps/web/tests/multitable-phase9.spec.ts'
+      - 'apps/web/tests/multitable-qrcode-field.spec.ts'
+      - 'apps/web/tests/multitable-record-drawer-button.spec.ts'
+      - 'apps/web/tests/multitable-record-drawer-duplicate.spec.ts'
+      - 'apps/web/tests/multitable-record-drawer.spec.ts'
+      # T5-safe (2026-07-13, owner-ratified subset of the T5 MetaRecordDrawer decision brief):
+      # watch/workflow/permissions/duplicate/delete/unlock buttons migrated to MtButton. The
+      # comment button (OD-T5b) is deliberately excluded, separate governance.
+      - 'apps/web/src/multitable/components/MetaRecordDrawer.vue'
+      - 'apps/web/tests/multitable-record-drawer-t5-migration.spec.ts'
+      # W2 S7 CI-residual fix: MetaRecordInspector.vue (the S3 shell that absorbed MetaRecordDrawer's
+      # tablist/header, now also carrying the S7 `.meta-record-drawer--overlay` responsive CSS) had NO
+      # path trigger on this advisory guard since S3 (2026-07-15) — only the REQUIRED web-tests gate
+      # covered it (run-required-web-tests.sh already has the `multitable-record-inspector` token). A
+      # PR touching only this file ran no multitable-web-guard at all; closing that gap here since S7
+      # is already touching the file for an unrelated reason.
+      - 'apps/web/src/multitable/components/MetaRecordInspector.vue'
+      # phase-2 record-level 送审 (design multitable-approval-phase2-record-submit-design-20260915.md): the two
+      # new inspector children and their specs. Tokens `multitable-record-approval-submit` /
+      # `multitable-record-approval-panel` are in the run-list below AND in run-required-web-tests.sh.
+      - 'apps/web/src/multitable/components/MetaRecordApprovalSubmitDialog.vue'
+      - 'apps/web/src/multitable/components/MetaRecordApprovalPanel.vue'
+      - 'apps/web/tests/multitable-record-approval-submit.spec.ts'
+      - 'apps/web/tests/multitable-record-approval-panel.spec.ts'
+      # 审批进度卡片: the panel's approvals:read-gated 「查看进度」 card. Same two files as above carry it
+      # (MetaRecordApprovalPanel.vue + meta-record-labels.ts, already triggers here), so only the NEW spec
+      # needs a path entry. Token `multitable-record-approval-progress` is in the run-list below AND in
+      # run-required-web-tests.sh. Deliberately NOT adding apps/web/src/approvals/** here: the card imports
+      # getApproval/getApprovalHistory/directoryResolve from there, but widening this multitable guard to
+      # fire on every approval-centre PR would be a trigger change far beyond this slice.
+      - 'apps/web/tests/multitable-record-approval-progress.spec.ts'
+      - 'apps/web/tests/multitable-record-inspector.spec.ts'
+      # Record inspector v3 PR-B1 (2026-09-05): the details-tab fields panel + its new section wrapper
+      # had NO path trigger here (only the REQUIRED web-tests gate ran their specs); the new sections
+      # spec is tokenized in the run-list below alongside run-required-web-tests.sh (two-point).
+      - 'apps/web/src/multitable/components/MetaRecordFieldsPanel.vue'
+      - 'apps/web/src/multitable/components/MetaRecordFieldSection.vue'
+      - 'apps/web/tests/multitable-record-fields-sections.spec.ts'
+      - 'apps/web/tests/multitable-record-inspector-field-errors.spec.ts'
+      - 'apps/web/src/multitable/utils/patch-failure-routing.ts'
+      - 'apps/web/src/multitable/utils/recordDisplay.ts'
+      - 'apps/web/tests/multitable-record-permissions-composable.spec.ts'
+      - 'apps/web/tests/multitable-richtext-editor-mention.spec.ts'
+      - 'apps/web/tests/multitable-richtext-longtext.spec.ts'
+      - 'apps/web/tests/multitable-richtext-mention.spec.ts'
+      - 'apps/web/tests/multitable-richtext-wiring.spec.ts'
+      - 'apps/web/tests/multitable-scoped-permissions.spec.ts'
+      - 'apps/web/tests/multitable-sheet-presence.spec.ts'
+      - 'apps/web/tests/multitable-sheet-realtime.spec.ts'
+      - 'apps/web/tests/multitable-system-fields.spec.ts'
+      - 'apps/web/tests/multitable-template-center-view.spec.ts'
+      - 'apps/web/tests/multitable-template-detail-view.spec.ts'
+      # 「把 Base 存为模板」(自定义模板入口):视图 + 卡片 + 它的专属 spec。
+      # 这三处任一改动都必须把 multitable-template-save-as 跑起来,否则入口的权限显隐、
+      # 表单校验、删除刷新会悄悄失守。
+      - 'apps/web/src/views/MultitableTemplateCenterView.vue'
+      - 'apps/web/src/multitable/components/MetaTemplateCard.vue'
+      - 'apps/web/tests/multitable-template-save-as.spec.ts'
+      - 'apps/web/tests/multitable-batch-config-reuse.spec.ts'
+      - 'apps/web/src/multitable/utils/batch-config-reuse.ts'
+      - 'apps/web/src/multitable/components/MetaBatchConfigProposal.vue'
+      - 'apps/web/src/multitable/components/MetaBatchResultConfig.vue'
+      - 'apps/web/tests/multitable-timeline-view.spec.ts'
+      - 'apps/web/tests/multitable-view-display-prefs-util.spec.ts'
+      - 'apps/web/tests/multitable-view-switch-sort-filter.spec.ts'
+      - 'apps/web/tests/multitable-workbench-create-view-sort-filter.spec.ts'
+      - 'apps/web/tests/multitable-workbench-dashboard-exit.spec.ts'
+      - 'apps/web/tests/multitable-workbench-i18n.spec.ts'
+      - 'apps/web/tests/multitable-workbench.spec.ts'
+      - 'apps/web/tests/multitable-yjs-cell-binding.spec.ts'
+      - 'apps/web/tests/multitable/personal-view-client.test.ts'
+      - 'apps/web/tests/multitable/xlsx-mapping.test.ts'
+      - 'apps/web/tests/public-multitable-form.spec.ts'
+      - 'apps/web/tests/StockPreparationManagedTableRelabelPanel.spec.ts'
+      - 'apps/web/tests/view-manager-multitable-contract.spec.ts'
+      - '.github/workflows/multitable-web-guard.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/web/src/multitable/components/MetaRecordHistoryPanel.vue'
+      - 'apps/web/tests/multitable-record-history-panel.spec.ts'
+      # Personal-views write path (Slice 3c/3d + dedup): the guard MUST fire when these change, or the
+      # reorder/additive read-merge-write goldens silently stop running (as happened on the dedup PR #3769,
+      # which touched only reorder-view-fields.ts and triggered no web-guard).
+      - 'apps/web/src/multitable/utils/reorder-view-fields.ts'
+      - 'apps/web/src/multitable/utils/personal-config-write.ts'
+      - 'apps/web/tests/multitable-reorder-view-fields.spec.ts'
+      - 'apps/web/tests/multitable-grid-personal-additive-write.spec.ts'
+      - 'apps/web/src/multitable/fwbRuleAuthoring.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationRuleEditor.vue'
+      - 'apps/web/tests/multitable-automation-manager-roundtrip.spec.ts'
+      - 'apps/web/tests/fwb-rule-authoring-helpers.test.ts'
+      - 'apps/web/tests/fwb-rule-authoring.spec.ts'
+      # G-B2-25: the per-action collapse-card one-line summary (its matrix spec is the only thing
+      # pinning "honest placeholder, never fabricated" behavior across every action type).
+      - 'apps/web/src/multitable/automationActionSummary.ts'
+      - 'apps/web/tests/automation-action-summary.spec.ts'
+      # Integration assistant 1a (R-99 3): read-only rule flow view (pure model + component).
+      - 'apps/web/src/multitable/automationFlowView.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationFlowView.vue'
+      - 'apps/web/tests/automation-flow-view.spec.ts'
+      # Integration assistant 1b (R-99 3): the rule editor's Form / Flow toggle (flow mode over the same draft).
+      - 'apps/web/src/multitable/components/MetaAutomationFlowEditPanel.vue'
+      - 'apps/web/tests/automation-rule-editor-flow-mode.spec.ts'
+      # Integration assistant 1c (R-99 3): Flow-mode node library + read-only go-live gates (same Form logic, no switch change).
+      - 'apps/web/src/multitable/automationFlowLibrary.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationFlowLibraryPanel.vue'
+      - 'apps/web/tests/automation-rule-editor-flow-library.spec.ts'
+      # Integration assistant 1d (R-99 3): flow-view recent runs (run-log client call, values-free) + templates A/B.
+      - 'apps/web/src/multitable/automationFlowHistory.ts'
+      - 'apps/web/src/multitable/components/MetaAutomationFlowHistory.vue'
+      - 'apps/web/tests/automation-flow-history.spec.ts'
+      # G-B2-27: create_record's target-sheet dropdown (listSheets() → options, pure mapping) plus
+      # its mount-level wiring/fallback tests.
+      - 'apps/web/src/multitable/utils/automation-target-sheet-options.ts'
+      - 'apps/web/tests/automation-target-sheet-options.spec.ts'
+      - 'apps/web/src/multitable/utils/field-config.ts'
+      - 'apps/web/src/multitable/utils/meta-manager-labels.ts'
+      - 'apps/web/src/multitable/components/MetaFieldManager.vue'
+      # Field-manager option palette + lossless-retype table: both are pure modules the
+      # component imports, so a change there is invisible to the MetaFieldManager.vue path
+      # trigger and would run multitable-field-manager.spec.ts in no gate at all.
+      - 'apps/web/src/multitable/utils/select-option-palette.ts'
+      - 'apps/web/src/multitable/utils/field-retype.ts'
+      - 'apps/web/tests/multitable-field-manager.spec.ts'
+      - 'apps/web/src/multitable/composables/useMultitableGrid.ts'
+      - 'apps/web/src/multitable/composables/useTrash.ts'
+      - 'apps/web/src/multitable/components/TrashModal.vue'
+      - 'apps/web/src/multitable/components/SheetTrashModal.vue'
+      - 'apps/web/src/multitable/utils/meta-config-history-labels.ts'
+      - 'apps/web/tests/multitable-sheet-trash.spec.ts'
+      - 'apps/web/tests/multitable-rollup-aggregation-fe.spec.ts'
+      - 'apps/web/tests/multitable-trash-fe.spec.ts'
+      - 'apps/web/src/multitable/components/HistoryCenterModal.vue'
+      - 'apps/web/src/multitable/composables/useHistoryCenter.ts'
+      - 'apps/web/tests/multitable-history-fe.spec.ts'
+      # L1c CI-residual fix: HistoryBatchChangesList.vue is a child of HistoryCenterModal.vue
+      # (mounted for both the pinned-detail and normal-detail change lists) but had NO path
+      # trigger of its own, and its only real behavioral coverage — the 3 specs below, which mount
+      # the real component tree via HistoryCenterModal — ran in NO CI gate at all (not this guard,
+      # not the required web-tests gate). A PR touching only HistoryBatchChangesList.vue previously
+      # triggered no web-guard and ran no specs.
+      - 'apps/web/src/multitable/components/HistoryBatchChangesList.vue'
+      - 'apps/web/tests/multitable-history-center-inline-diff.spec.ts'
+      - 'apps/web/tests/multitable-history-center-ai-shortcut-label.spec.ts'
+      - 'apps/web/tests/multitable-history-center-pinned-batch-deeplink.spec.ts'
+      # Owner P1 (R9): the layer-2∩layer-3 field-scope wiring spec is the real-workbench golden
+      # for #4007/#4018 — it must trigger this guard and run in its vitest filter (and in the
+      # always-on run-required-web-tests.sh), otherwise those security goldens run in NO gate.
+      - 'apps/web/tests/multitable-workbench-history-field-scope-wiring.spec.ts'
+      - 'apps/web/src/multitable/components/MetaKanbanView.vue'
+      - 'apps/web/src/multitable/components/MetaViewManager.vue'
+      - 'apps/web/src/multitable/utils/view-config.ts'
+      - 'apps/web/src/multitable/utils/meta-view-render-labels.ts'
+      - 'apps/web/tests/multitable-kanban-view.spec.ts'
+      - 'apps/web/src/multitable/composables/useMultitableSheetPresence.ts'
+      - 'apps/web/src/multitable/utils/sheet-cursor-state.ts'
+      - 'apps/web/src/multitable/components/MetaGridTable.vue'
+      - 'apps/web/src/multitable/views/MultitableWorkbench.vue'
+      - 'apps/web/src/multitable/utils/grid-range-fill-flags.ts'
+      - 'apps/web/src/multitable/utils/grid-range-fill.ts'
+      - 'apps/web/src/multitable/composables/useGridRangeSelection.ts'
+      # 客户反馈 2026-10-21 item 1: DingTalk person-recipient preflight state (+ its spec, run below).
+      - 'apps/web/src/multitable/composables/useDingTalkPersonRecipientStatus.ts'
+      - 'apps/web/tests/useDingTalkPersonRecipientStatus.spec.ts'
+      - 'apps/web/src/multitable/components/MetaGridRangeToolbar.vue'
+      - 'apps/web/tests/multitable-range-fill-flag.spec.ts'
+      - 'apps/web/tests/multitable-range-fill-planner.spec.ts'
+      - 'apps/web/tests/multitable-range-fill-writer.spec.ts'
+      - 'apps/web/tests/multitable-range-fill-interaction.spec.ts'
+      # UI-P2-2a/2b (design-lock multitable-ui-p2-2-left-rail-detail-designlock-20260707.md §5, design
+      # docs/development/multitable-ui-p2-2b-vertical-tree-design-20260713.md): the sheet/view tree
+      # component — MultitableWorkbench.vue's rail mount point — plus its typed-label module must
+      # trigger the behavior-equivalence/keyboard/token-gate spec below. The P2-2a frozen pre-
+      # extraction baseline (MetaViewTabBar.vue) retired with P2-2b (real visual relayout broke DOM
+      # byte-equivalence) — removed along with its dedicated personal-toggle spec (see design MD §7/
+      # §8.1); the still-valid assertions from that spec were absorbed into meta-sheet-view-rail.spec.ts.
+      - 'apps/web/src/multitable/components/MetaSheetViewRail.vue'
+      - 'apps/web/src/multitable/utils/meta-sheet-view-rail-labels.ts'
+      - 'apps/web/tests/meta-sheet-view-rail.spec.ts'
+      - 'apps/web/src/multitable/components/RestorePreviewDialog.vue'
+      - 'apps/web/src/multitable/components/RestoreBatchDialog.vue'
+      - 'apps/web/src/multitable/components/MetaConfigHistoryModal.vue'
+      - 'apps/web/tests/multitable-workbench-restore-wiring.spec.ts'
+      # Sheet delete entry (rail trash button → workbench confirm → client.deleteSheet → base re-pull):
+      # the workbench wiring spec + the label/capability modules it locks (client.ts/types.ts already above).
+      - 'apps/web/tests/multitable-workbench-sheet-delete.spec.ts'
+      - 'apps/web/src/multitable/utils/workbench-labels.ts'
+      - 'apps/web/src/multitable/composables/useMultitableCapabilities.ts'
+      - 'apps/web/src/multitable/utils/meta-record-labels.ts'
+      - 'apps/web/tests/multitable-restore-preview-dialog.spec.ts'
+      - 'apps/web/tests/multitable-reset-tsource-picker.spec.ts'
+      - 'apps/web/src/multitable/components/ResetToPointPicker.vue'
+      # R5c CI-residual fix: ResetConfirmDialog (destructive-reset gating: typed 'reset' + deleted-count ack
+      # before confirm enables) and its dedicated spec were already in the `vitest run` filter below but had
+      # NO path trigger — a PR touching only ResetConfirmDialog.vue ran no web-guard at all. Same gap found on
+      # sibling restore/revert specs: multitable-config-history-modal.spec.ts (MetaConfigHistoryModal.vue's own
+      # spec — the .vue source was covered but not this spec), multitable-restore-batch-dialog.spec.ts + the two
+      # narrowly-scoped utils it locks (buildBatchExpectedVersions preview-time-version safety,
+      # resolveSelectionLabels), and multitable-config-revert-refresh.spec.ts (T9-W-3 post-revert
+      # meta-then-grid reload contract).
+      - 'apps/web/src/multitable/components/ResetConfirmDialog.vue'
+      - 'apps/web/tests/multitable-reset-confirm-dialog.spec.ts'
+      - 'apps/web/tests/multitable-config-history-modal.spec.ts'
+      - 'apps/web/tests/multitable-restore-batch-dialog.spec.ts'
+      - 'apps/web/src/multitable/utils/batch-restore-expected-versions.ts'
+      - 'apps/web/src/multitable/utils/batch-restore-labels.ts'
+      - 'apps/web/src/multitable/views/config-revert-refresh.ts'
+      - 'apps/web/tests/multitable-config-revert-refresh.spec.ts'
+      - 'apps/web/src/multitable/components/RecoveryArchiveModal.vue'
+      - 'apps/web/tests/multitable-recovery-archive-client.spec.ts'
+      - 'apps/web/tests/multitable-recovery-archive-modal.spec.ts'
+      - 'apps/web/tests/multitable-sheet-cursor-state.spec.ts'
+      - 'apps/web/src/multitable/components/MetaRecordPermissionManager.vue'
+      - 'apps/web/src/multitable/components/MetaSheetPermissionManager.vue'
+      - 'apps/web/src/multitable/utils/meta-permission-labels.ts'
+      - 'apps/web/src/multitable/components/MetaConditionalRuleBuilder.vue'
+      - 'apps/web/src/multitable/utils/conditional-rule-ops.ts'
+      - 'apps/web/tests/multitable-conditional-rule-builder.spec.ts'
+      - 'apps/web/tests/multitable-conditional-rule-ops.spec.ts'
+      - 'apps/web/src/multitable/api/client.ts'
+      - 'apps/web/tests/multitable/approval-templates-client.test.ts'
+      - 'apps/web/src/multitable/types.ts'
+      - 'apps/web/tests/multitable-record-permission-manager.spec.ts'
+      - 'apps/web/tests/multitable-sheet-permission-manager.spec.ts'
+      - 'apps/web/src/multitable/composables/useYjsScalarCell.ts'
+      - 'apps/web/tests/multitable-yjs-scalar-cell.spec.ts'
+      - 'apps/web/src/multitable/components/cells/MetaCellEditor.vue'
+      - 'apps/web/tests/multitable-yjs-scalar-cell-editor.spec.ts'
+      - 'apps/web/tests/multitable-yjs-cell-editor.spec.ts'
+      - 'apps/web/tests/yjs-awareness-presence.spec.ts'
+      - 'apps/web/src/multitable/composables/useYjsTextField.ts'
+      - 'apps/web/tests/yjs-document-reopen.spec.ts'
+      - 'apps/web/src/multitable/composables/useYjsDocument.ts'
+      - 'apps/web/src/multitable/utils/yjsInvalidChangeNotice.ts'
+      - 'apps/web/src/multitable/utils/yjsClientOutdatedNotice.ts'
+      - 'apps/web/tests/yjs-client-outdated-notice.spec.ts'
+      - 'apps/web/src/multitable/utils/field-visibility.ts'
+      - 'apps/web/src/multitable/utils/conditional-formatting.ts'
+      - 'apps/web/src/multitable/components/MetaFormView.vue'
+      - 'apps/web/tests/multitable-field-visibility.spec.ts'
+      - 'apps/web/tests/multitable-required-if.spec.ts'
+      - 'apps/web/tests/multitable-conditional-formatting.spec.ts'
+      # UF-3 — status-color convergence: the automation run/step status badges now render via the
+      # shared StatusTag/statusDomains map instead of AutomationExecutionsView's own hex badge CSS.
+      - 'apps/web/src/views/AutomationExecutionsView.vue'
+      - 'apps/web/src/components/status/StatusTag.vue'
+      - 'apps/web/src/utils/statusDomains.ts'
+      - 'apps/web/tests/statusTag.spec.ts'
+      - 'apps/web/tests/AutomationExecutionsView.spec.ts'
+      - 'apps/web/tests/parallelBranchRunsView.spec.ts'
+      # P3-4: whole-execution re-run button (admin + failed/skipped-only gate, confirm-dialog
+      # consequence enumeration, A5 retry endpoint wiring).
+      - 'apps/web/tests/automation-rerun-execution.spec.ts'
+      # UI-P2-1c MtButton/MtPopover migration proof-specs (all *-migration.spec.ts) — fire the guard when
+      # any of them changes so they actually carry CI weight (they were landing un-gated; #3769 failure mode).
+      - 'apps/web/tests/*-migration.spec.ts'
+      # T3/T4/T5 post-hoc gate (2026-07-12, independent Opus review of the already-MERGED #4131/
+      # #4140/#4143): the UI primitives directory itself (MtLink, MtButton, MtIconButton, MtPopover,
+      # MtMenu, ...) had NO path trigger on this guard, and their own specs
+      # (multitable-ui-p2-1-primitives / multitable-ui-mtlink / multitable-ui-p2-1b-overlays) were
+      # not in the `vitest run` filter below — a PR that only edited e.g. MtLink.vue ran no guard at
+      # all. Concretely: deleting the `type="button"` attribute from MtLink.vue leaves the 4 gated
+      # migration specs green (none of them re-mount MtLink inside a real `<form>`), and only breaks
+      # when a caller places `<MtLink>` inside an actual form (MetaFormView.vue is exactly that) —
+      # the button's implicit type then becomes "submit" and a click triggers an implicit form
+      # submission. Required-side coverage (the `multitable-ui` token in
+      # run-required-web-tests.sh) is wired separately in #4156; this is the advisory-guard half of
+      # the same fix.
+      - 'apps/web/src/multitable/ui/**'
+      # UI-P2-1c T1 batch-3: MetaPersonPicker/MetaLinkPicker/ScaleFormattingDialog's header close-×
+      # migrated to MtIconButton. Their `*-migration.spec.ts` files are covered by the wildcard
+      # above, but (per the R5c/T3-T4-T5 CI-residual precedent) the .vue sources themselves had NO
+      # path trigger — a PR touching only e.g. ScaleFormattingDialog.vue would run no web-guard.
+      - 'apps/web/src/multitable/components/MetaPersonPicker.vue'
+      - 'apps/web/src/multitable/components/MetaLinkPicker.vue'
+      - 'apps/web/src/multitable/components/ScaleFormattingDialog.vue'
+      # #5781 follow-up (person picker display names): the workbench<->picker wiring spec. Its two
+      # source triggers (MetaPersonPicker.vue above, MultitableWorkbench.vue earlier in this list)
+      # already fire this guard, so only the NEW spec file needs a path entry of its own.
+      # Deliberately NO new run-list token: vitest filters by path SUBSTRING and the existing
+      # `multitable-person-picker` token (in the run list below AND in run-required-web-tests.sh)
+      # already selects multitable-person-picker-summary-wiring.spec.ts -- verified by running
+      # `vitest run multitable-person-picker`, which collects BOTH files. Adding a redundant token
+      # would only re-touch the two most conflict-prone lines in the repo.
+      - 'apps/web/tests/multitable-person-picker-summary-wiring.spec.ts'
+      # Formula catalog parity (12 scalar functions): web-side intent specs (12-present /
+      # COUNTIF-absent, 1a scalar-set, i18n labels, editor diagnostics incl. arity table)
+      - 'apps/web/src/multitable/utils/formula-docs.ts'
+      - 'apps/web/src/multitable/utils/meta-formula-labels.ts'
+      - 'apps/web/tests/multitable-formula-catalog-parity-12.spec.ts'
+      - 'apps/web/tests/multitable-formula-catalog-1a.spec.ts'
+      - 'apps/web/tests/meta-formula-labels.spec.ts'
+      - 'apps/web/tests/multitable-formula-editor.spec.ts'
+      # 3 red-on-main specs that ran in NO workflow (repair + first-time CI wiring): the
+      # MultitableApiClient contract spec, the comment-affordance idle-icon spec (#3734 emoji→SVG
+      # icon swap left it unupdated), and the comment-inbox realtime composable spec (its useAuth/
+      # utils-api mocks bit-rotted against #3964's getToken()-gated join + the client.ts singleton's
+      # apiFetch dependency — collection-level failure, zero tests ran).
+      - 'apps/web/tests/multitable-client.spec.ts'
+      - 'apps/web/tests/multitable-comment-affordance.spec.ts'
+      - 'apps/web/tests/multitable-comment-inbox-realtime.spec.ts'
+      - 'apps/web/src/multitable/components/MetaCommentAffordance.vue'
+      - 'apps/web/src/multitable/components/MetaCommentActionChip.vue'
+      - 'apps/web/src/multitable/utils/comment-affordance.ts'
+      - 'apps/web/src/multitable/composables/useMultitableCommentInboxRealtime.ts'
+      - 'apps/web/src/multitable/realtime/comments-realtime.ts'
+      # CA lock (2026-07-13, docs/development/multitable-comment-affordance-token-design-lock-
+      # 20260713.md, RATIFIED): the new comment-active token consumers + the source-scanning
+      # consistency guard spec. MetaGridTable/MetaKanbanView/MetaFormView/MetaRecordDrawer already
+      # have path triggers above/below for other reasons; Gallery/Calendar/Timeline/Hierarchy did
+      # NOT (pre-existing gap — a PR touching only one of those four ran no multitable-web-guard at
+      # all) and are added here alongside tokens.css and the new guard spec itself.
+      - 'apps/web/src/styles/tokens.css'
+      - 'apps/web/src/multitable/components/MetaGalleryView.vue'
+      - 'apps/web/src/multitable/components/MetaCalendarView.vue'
+      - 'apps/web/src/multitable/components/MetaTimelineView.vue'
+      - 'apps/web/src/multitable/components/MetaHierarchyView.vue'
+      - 'apps/web/tests/comment-affordance-color-consistency.spec.ts'
+      # W0 (2026-07-13): the 4th red the #4191 audit found-but-left-out-of-scope
+      # (multitable-comment-inbox-view.spec.ts, same getToken() mock gap) + the documented
+      # 7-file workbench-cluster quarantine (crash-on-mount bit-rot: their useMultitableGrid
+      # mocks predated `filterGroups`/`canLoadMore`, their useMultitableComments mocks predated
+      # `reactingKeys`/addReaction/removeReaction, plus 3 further stale-expectation drifts —
+      # native person-field pass-through #2735, the shared "Filter, sort, group" section's
+      # Group-field select, and the A2 mask-preserving export route) — all ran in NO workflow at
+      # all before this. multitable-phase11.spec.ts (a 5th red the original audit didn't catalog:
+      # a timezone-fragile literal assertion, no product coupling) is included for symmetry even
+      # though it has no source-file trigger of its own.
+      - 'apps/web/tests/multitable-crossbase-workbench-wiring.spec.ts'
+      - 'apps/web/tests/multitable-workbench-1672-1673.spec.ts'
+      - 'apps/web/tests/multitable-workbench-bulk-delete.spec.ts'
+      - 'apps/web/tests/multitable-workbench-drawer-button-wiring.spec.ts'
+      - 'apps/web/tests/multitable-workbench-import-flow.spec.ts'
+      # Import -> create-missing-fields: the sentinel/placeholder plumbing lives in
+      # import/create-fields.ts + MetaImportModal.vue, and the WRITE gate (manage-fields re-check,
+      # name planning, placeholder rewrite) lives in MultitableWorkbench.vue. All three specs must
+      # fire when any of those change, or the fail-closed guards stop being exercised.
+      - 'apps/web/src/multitable/import/create-fields.ts'
+      - 'apps/web/src/multitable/components/MetaImportModal.vue'
+      - 'apps/web/src/multitable/utils/meta-import-labels.ts'
+      - 'apps/web/tests/multitable-workbench-import-create-fields.spec.ts'
+      - 'apps/web/tests/multitable-import-create-fields-plan.spec.ts'
+      - 'apps/web/tests/multitable-workbench-manager-flow.spec.ts'
+      - 'apps/web/tests/multitable-workbench-permission-wiring.spec.ts'
+      - 'apps/web/tests/multitable-workbench-view.spec.ts'
+      - 'apps/web/tests/multitable-external-context-sync.spec.ts'
+      - 'apps/web/tests/multitable-phase11.spec.ts'
+      - 'apps/web/src/views/MultitableCommentInboxView.vue'
+      - 'apps/web/src/multitable/composables/useMultitableComments.ts'
+      - 'apps/web/src/multitable/components/MetaExportDialog.vue'
+      - 'apps/web/src/stores/featureFlags.ts'
+      # W0 CI-coverage lane (2026-07-13): 136 multitable-scope specs that were previously
+      # green but ran in NO workflow (not this guard, not run-required-web-tests.sh). Each
+      # was re-verified green in isolation and batched before wiring; see
+      # run-required-web-tests.sh for the matching REQUIRED-gate half and its token-safety
+      # note on the two specs whose token had to be the full filename.
+      - 'apps/web/tests/automation-condition-legacy-person-picker.spec.ts'
+      - 'apps/web/tests/automation-condition-typing-editor.spec.ts'
+      - 'apps/web/tests/automation-condition-value-input.spec.ts'
+      - 'apps/web/tests/automation-condition-values.spec.ts'
+      - 'apps/web/tests/automation-log-redact.spec.ts'
+      - 'apps/web/tests/automation-log-support-packet.spec.ts'
+      - 'apps/web/tests/automation-rule-concurrent-merge.spec.ts'
+      - 'apps/web/tests/meta-ai-bulk-labels.spec.ts'
+      - 'apps/web/tests/meta-api-error-labels.spec.ts'
+      - 'apps/web/tests/meta-api-token-labels.spec.ts'
+      - 'apps/web/tests/meta-automation-delivery-viewers-i18n.spec.ts'
+      - 'apps/web/tests/meta-base-picker.spec.ts'
+      - 'apps/web/tests/meta-bulk-edit-labels.spec.ts'
+      - 'apps/web/tests/meta-cell-editor-i18n.spec.ts'
+      - 'apps/web/tests/meta-comment-composer-i18n.spec.ts'
+      - 'apps/web/tests/meta-comment-labels.spec.ts'
+      - 'apps/web/tests/meta-comments-drawer-i18n.spec.ts'
+      - 'apps/web/tests/meta-form-share-labels.spec.ts'
+      - 'apps/web/tests/meta-form-view-i18n.spec.ts'
+      - 'apps/web/tests/meta-link-picker-i18n.spec.ts'
+      - 'apps/web/tests/meta-link-picker-labels.spec.ts'
+      - 'apps/web/tests/meta-notification-bell.spec.ts'
+      - 'apps/web/tests/meta-permission-labels.spec.ts'
+      - 'apps/web/tests/meta-record-labels.spec.ts'
+      - 'apps/web/tests/meta-toolbar-group-picker.spec.ts'
+      - 'apps/web/tests/meta-view-render-labels.spec.ts'
+      - 'apps/web/tests/multitable-agg-footer-grid.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-composable.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-dialog.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-job-composable.spec.ts'
+      - 'apps/web/tests/multitable-ai-bulk-fill-job-dialog.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-cell-editor.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-client.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-composable.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-drawer.spec.ts'
+      - 'apps/web/tests/multitable-ai-shortcut-field-manager.spec.ts'
+      - 'apps/web/tests/multitable-ai-availability-gate.spec.ts'
+      - 'apps/web/tests/multitable-workbench-ai-availability-wiring.spec.ts'
+      - 'apps/web/tests/multitable-alt-view-comment-chip-i18n.spec.ts'
+      - 'apps/web/tests/multitable-api-token-manager.spec.ts'
+      # Webhook target hint (public https only, R81): the helper mirrors the server's URL-only check and is
+      # pinned to it by a shared truth table read by BOTH the web spec and a core-backend unit test.
+      - 'apps/web/src/multitable/utils/webhookTargetHint.ts'
+      - 'apps/web/tests/webhook-target-hint.spec.ts'
+      - 'apps/web/tests/multitable-webhook-target-ui.spec.ts'
+      - 'packages/core-backend/tests/fixtures/webhook-target-shape-truth-table.json'
+      - 'apps/web/tests/multitable-attachment-editor.spec.ts'
+      - 'apps/web/tests/multitable-attachment-list.spec.ts'
+      - 'apps/web/tests/multitable-automation-trigger-time.spec.ts'
+      - 'apps/web/tests/multitable-barcode-field.spec.ts'
+      - 'apps/web/tests/multitable-base-local-state.spec.ts'
+      - 'apps/web/tests/multitable-build-chart-option.spec.ts'
+      - 'apps/web/tests/multitable-bulk-edit-dialog.spec.ts'
+      - 'apps/web/tests/multitable-button-field-config.spec.ts'
+      - 'apps/web/tests/multitable-button-run-client.spec.ts'
+      - 'apps/web/tests/multitable-calendar-drag-reschedule.spec.ts'
+      - 'apps/web/tests/multitable-calendar-view.spec.ts'
+      - 'apps/web/tests/multitable-capabilities.spec.ts'
+      - 'apps/web/tests/multitable-cell-button.spec.ts'
+      - 'apps/web/tests/multitable-cell-visual-display.spec.ts'
+      - 'apps/web/tests/multitable-cf-scale.spec.ts'
+      - 'apps/web/tests/multitable-chart-load-error.spec.ts'
+      - 'apps/web/tests/multitable-chart-renderer.spec.ts'
+      - 'apps/web/tests/multitable-comment-composer.spec.ts'
+      - 'apps/web/tests/multitable-comment-inbox.spec.ts'
+      - 'apps/web/tests/multitable-comment-presence.spec.ts'
+      - 'apps/web/tests/multitable-comment-reactions.spec.ts'
+      - 'apps/web/tests/multitable-comment-realtime.spec.ts'
+      - 'apps/web/tests/multitable-comments-drawer.spec.ts'
+      - 'apps/web/tests/multitable-comments.spec.ts'
+      - 'apps/web/tests/multitable-conflict-ux.spec.ts'
+      - 'apps/web/tests/multitable-core-i18n.spec.ts'
+      - 'apps/web/tests/multitable-crossbase-link-normalizer.spec.ts'
+      - 'apps/web/tests/multitable-crossbase-link-picker.spec.ts'
+      - 'apps/web/tests/multitable-dashboard-view.spec.ts'
+      - 'apps/web/tests/multitable-datetime-business-tz.spec.ts'
+      - 'apps/web/tests/multitable-datetime-deferred-surfaces.spec.ts'
+      - 'apps/web/tests/multitable-datetime-field.spec.ts'
+      - 'apps/web/tests/multitable-datetime-grid-lockout.spec.ts'
+      - 'apps/web/tests/multitable-duration-field.spec.ts'
+      - 'apps/web/tests/multitable-embed-host.spec.ts'
+      - 'apps/web/tests/multitable-embed-route.spec.ts'
+      - 'apps/web/tests/multitable-export-dialog.spec.ts'
+      - 'apps/web/tests/multitable-field-config-i18n.spec.ts'
+      # r4 item 4/5: field-config panel empty-state copy + scroll container. Own spec file
+      # (not appended to multitable-field-manager.spec.ts) — the parallel #5602 hint/
+      # palette/retype branch appends ~800 lines to the end of that same file. Placed here
+      # (not beside the MetaFieldManager.vue path trigger above) because #5602 also edits
+      # this file right after that exact line, and two insertions at the same anchor
+      # conflict under a 3-way merge regardless of content; this spot is untouched by it.
+      - 'apps/web/tests/multitable-field-config-panel.spec.ts'
+      - 'apps/web/tests/multitable-field-display-i18n.spec.ts'
+      - 'apps/web/tests/multitable-field-validation-panel.spec.ts'
+      - 'apps/web/tests/multitable-form-layout.spec.ts'
+      - 'apps/web/tests/multitable-form-share-manager.spec.ts'
+      - 'apps/web/tests/multitable-form-view.spec.ts'
+      - 'apps/web/tests/multitable-formula-dryrun-panel.spec.ts'
+      - 'apps/web/tests/multitable-formula-suggest-field-manager.spec.ts'
+      - 'apps/web/tests/multitable-frozen-columns-grid.spec.ts'
+      - 'apps/web/tests/multitable-frozen-columns-util.spec.ts'
+      - 'apps/web/tests/multitable-gallery-view.spec.ts'
+      - 'apps/web/tests/multitable-gantt-view.spec.ts'
+      - 'apps/web/tests/multitable-hierarchy-view.spec.ts'
+      - 'apps/web/src/views/MultitableHomeView.vue'
+      - 'apps/web/tests/multitable-home-view.spec.ts'
+      - 'apps/web/tests/multitable-import-modal.spec.ts'
+      - 'apps/web/tests/multitable-import.spec.ts'
+      - 'apps/web/tests/multitable-link-picker.spec.ts'
+      # 关联字段缺目标表（2026-09-10）：读取侧人话 + 字段管理草稿区的提示/禁用。两个文件名都命中
+      # 下方 `vitest run` 巨行里已有的 `multitable-link-picker` / `multitable-field-manager` token，
+      # 所以只需要在这里补路径触发，不必往那条单行里加新 token。
+      - 'apps/web/tests/multitable-link-picker-missing-target.spec.ts'
+      - 'apps/web/tests/multitable-field-manager-link-target.spec.ts'
+      - 'apps/web/tests/multitable-linked-record-chip.spec.ts'
+      - 'apps/web/tests/multitable-linked-record-popover.spec.ts'
+      - 'apps/web/tests/multitable-location-field.spec.ts'
+      - 'apps/web/tests/multitable-longtext-cell.spec.ts'
+      - 'apps/web/tests/multitable-manager-panels-i18n.spec.ts'
+      - 'apps/web/tests/multitable-mention-inbox.spec.ts'
+      - 'apps/web/tests/multitable-mention-popover.spec.ts'
+      - 'apps/web/tests/multitable-mention-realtime.spec.ts'
+      - 'apps/web/tests/multitable-multiselect-field.spec.ts'
+      - 'apps/web/tests/multitable-nongrid-summary-rendering.spec.ts'
+      - 'apps/web/tests/multitable-number-format.spec.ts'
+      - 'apps/web/tests/multitable-people-import.spec.ts'
+      - 'apps/web/tests/multitable-person-field.spec.ts'
+      - 'apps/web/tests/multitable-personal-view-toggle.spec.ts'
+      - 'apps/web/tests/multitable-phase10.spec.ts'
+      - 'apps/web/tests/multitable-phase12.spec.ts'
+      - 'apps/web/tests/multitable-phase13.spec.ts'
+      - 'apps/web/tests/multitable-phase14.spec.ts'
+      - 'apps/web/tests/multitable-phase15.spec.ts'
+      - 'apps/web/tests/multitable-phase3.spec.ts'
+      - 'apps/web/tests/multitable-phase4.spec.ts'
+      - 'apps/web/tests/multitable-phase5.spec.ts'
+      - 'apps/web/tests/multitable-phase6.spec.ts'
+      - 'apps/web/tests/multitable-phase7.spec.ts'
+      - 'apps/web/tests/multitable-phase8.spec.ts'
+      - 'apps/web/tests/multitable-phase9.spec.ts'
+      - 'apps/web/tests/multitable-qrcode-field.spec.ts'
+      - 'apps/web/tests/multitable-record-drawer-button.spec.ts'
+      - 'apps/web/tests/multitable-record-drawer-duplicate.spec.ts'
+      - 'apps/web/tests/multitable-record-drawer.spec.ts'
+      # T5-safe (2026-07-13, owner-ratified subset of the T5 MetaRecordDrawer decision brief):
+      # watch/workflow/permissions/duplicate/delete/unlock buttons migrated to MtButton. The
+      # comment button (OD-T5b) is deliberately excluded, separate governance.
+      - 'apps/web/src/multitable/components/MetaRecordDrawer.vue'
+      - 'apps/web/tests/multitable-record-drawer-t5-migration.spec.ts'
+      # W2 S7 CI-residual fix: MetaRecordInspector.vue (the S3 shell that absorbed MetaRecordDrawer's
+      # tablist/header, now also carrying the S7 `.meta-record-drawer--overlay` responsive CSS) had NO
+      # path trigger on this advisory guard since S3 (2026-07-15) — only the REQUIRED web-tests gate
+      # covered it (run-required-web-tests.sh already has the `multitable-record-inspector` token). A
+      # PR touching only this file ran no multitable-web-guard at all; closing that gap here since S7
+      # is already touching the file for an unrelated reason.
+      - 'apps/web/src/multitable/components/MetaRecordInspector.vue'
+      # phase-2 record-level 送审 (design multitable-approval-phase2-record-submit-design-20260915.md): the two
+      # new inspector children and their specs. Tokens `multitable-record-approval-submit` /
+      # `multitable-record-approval-panel` are in the run-list below AND in run-required-web-tests.sh.
+      - 'apps/web/src/multitable/components/MetaRecordApprovalSubmitDialog.vue'
+      - 'apps/web/src/multitable/components/MetaRecordApprovalPanel.vue'
+      - 'apps/web/tests/multitable-record-approval-submit.spec.ts'
+      - 'apps/web/tests/multitable-record-approval-panel.spec.ts'
+      # 审批进度卡片: the panel's approvals:read-gated 「查看进度」 card. Same two files as above carry it
+      # (MetaRecordApprovalPanel.vue + meta-record-labels.ts, already triggers here), so only the NEW spec
+      # needs a path entry. Token `multitable-record-approval-progress` is in the run-list below AND in
+      # run-required-web-tests.sh. Deliberately NOT adding apps/web/src/approvals/** here: the card imports
+      # getApproval/getApprovalHistory/directoryResolve from there, but widening this multitable guard to
+      # fire on every approval-centre PR would be a trigger change far beyond this slice.
+      - 'apps/web/tests/multitable-record-approval-progress.spec.ts'
+      - 'apps/web/tests/multitable-record-inspector.spec.ts'
+      # Record inspector v3 PR-B1 (2026-09-05): the details-tab fields panel + its new section wrapper
+      # had NO path trigger here (only the REQUIRED web-tests gate ran their specs); the new sections
+      # spec is tokenized in the run-list below alongside run-required-web-tests.sh (two-point).
+      - 'apps/web/src/multitable/components/MetaRecordFieldsPanel.vue'
+      - 'apps/web/src/multitable/components/MetaRecordFieldSection.vue'
+      - 'apps/web/tests/multitable-record-fields-sections.spec.ts'
+      - 'apps/web/tests/multitable-record-inspector-field-errors.spec.ts'
+      - 'apps/web/src/multitable/utils/patch-failure-routing.ts'
+      - 'apps/web/src/multitable/utils/recordDisplay.ts'
+      - 'apps/web/tests/multitable-record-permissions-composable.spec.ts'
+      - 'apps/web/tests/multitable-richtext-editor-mention.spec.ts'
+      - 'apps/web/tests/multitable-richtext-longtext.spec.ts'
+      - 'apps/web/tests/multitable-richtext-mention.spec.ts'
+      - 'apps/web/tests/multitable-richtext-wiring.spec.ts'
+      - 'apps/web/tests/multitable-scoped-permissions.spec.ts'
+      - 'apps/web/tests/multitable-sheet-presence.spec.ts'
+      - 'apps/web/tests/multitable-sheet-realtime.spec.ts'
+      - 'apps/web/tests/multitable-system-fields.spec.ts'
+      - 'apps/web/tests/multitable-template-center-view.spec.ts'
+      - 'apps/web/tests/multitable-template-detail-view.spec.ts'
+      # 「把 Base 存为模板」(自定义模板入口):视图 + 卡片 + 它的专属 spec。
+      # 这三处任一改动都必须把 multitable-template-save-as 跑起来,否则入口的权限显隐、
+      # 表单校验、删除刷新会悄悄失守。
+      - 'apps/web/src/views/MultitableTemplateCenterView.vue'
+      - 'apps/web/src/multitable/components/MetaTemplateCard.vue'
+      - 'apps/web/tests/multitable-template-save-as.spec.ts'
+      - 'apps/web/tests/multitable-batch-config-reuse.spec.ts'
+      - 'apps/web/src/multitable/utils/batch-config-reuse.ts'
+      - 'apps/web/src/multitable/components/MetaBatchConfigProposal.vue'
+      - 'apps/web/src/multitable/components/MetaBatchResultConfig.vue'
+      - 'apps/web/tests/multitable-timeline-view.spec.ts'
+      - 'apps/web/tests/multitable-view-display-prefs-util.spec.ts'
+      - 'apps/web/tests/multitable-view-switch-sort-filter.spec.ts'
+      - 'apps/web/tests/multitable-workbench-create-view-sort-filter.spec.ts'
+      - 'apps/web/tests/multitable-workbench-dashboard-exit.spec.ts'
+      - 'apps/web/tests/multitable-workbench-i18n.spec.ts'
+      - 'apps/web/tests/multitable-workbench.spec.ts'
+      - 'apps/web/tests/multitable-yjs-cell-binding.spec.ts'
+      - 'apps/web/tests/multitable/personal-view-client.test.ts'
+      - 'apps/web/tests/multitable/xlsx-mapping.test.ts'
+      - 'apps/web/tests/public-multitable-form.spec.ts'
+      - 'apps/web/tests/StockPreparationManagedTableRelabelPanel.spec.ts'
+      - 'apps/web/tests/view-manager-multitable-contract.spec.ts'
+      - '.github/workflows/multitable-web-guard.yml'
+
+jobs:
+  multitable-web-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run recovery archive web specs
+        run: pnpm --filter @metasheet/web exec vitest run multitable-recovery-archive-client multitable-recovery-archive-modal --reporter=dot
+
+      - name: Run batch configuration reuse web spec
+        run: pnpm --filter @metasheet/web exec vitest run tests/multitable-batch-config-reuse.spec.ts --reporter=dot
+
+      - name: Run record history panel spec
+        run: pnpm --filter @metasheet/web exec vitest run multitable-record-history-panel --reporter=dot
+
+      # r4 item 4/5 (2026-09-10): field-config panel empty-state copy + the panel's own scroll
+      # region. Registered as a STANDALONE step, copying the recovery-archive step above,
+      # instead of appending one more token to the single ~10KB `vitest run` physical line of
+      # the step below: that one line is edited by every concurrent branch that adds a web spec
+      # (#5603 feat/multitable-import-create-missing-fields appends `xlsx-mapping
+      # multitable-import-create-fields-plan multitable-workbench-import-create-fields` to its
+      # tail right now), and a 3-way merge treats two edits to the same physical line as a
+      # conflict no matter how far apart the inserted tokens are inside it. A separate step is
+      # merge-neutral and fails the job identically (steps are sequential, no continue-on-error).
+      - name: Run field-config panel spec
+        run: pnpm --filter @metasheet/web exec vitest run multitable-field-config-panel --reporter=dot
+
+      # #6075 (customer feedback 2026-09-24 #5 / A4): switching views no longer leaks the previous
+      # view's sort/filter, and clearing the last rule still saves. Standalone step, same
+      # merge-neutral reasoning as the field-config step above.
+      - name: Run view switch sort/filter specs
+        run: pnpm --filter @metasheet/web exec vitest run multitable-view-switch-sort-filter multitable-workbench-create-view-sort-filter --reporter=dot
+
+      # #6080 (A2): let users exit the dashboard back to the table. Standalone step, same
+      # merge-neutral reasoning as the field-config step above.
+      - name: Run dashboard exit spec
+        run: pnpm --filter @metasheet/web exec vitest run multitable-workbench-dashboard-exit --reporter=dot
+
+      # #6082 (A7a): automation schedule trigger time on Beijing business timezone, 24h picker,
+      # legacy UTC preserved. Standalone step, same merge-neutral reasoning as the field-config
+      # step above.
+      - name: Run automation trigger time spec
+        run: pnpm --filter @metasheet/web exec vitest run multitable-automation-trigger-time --reporter=dot
+
+      # #6083 (customer feedback #4c): date-times render/parse in one business timezone, 24h, on
+      # the grid and lockout dialogs. #6115 is its follow-up onto the deferred (lazily-mounted)
+      # surfaces. Standalone step, same merge-neutral reasoning as the field-config step above.
+      - name: Run datetime business timezone specs
+        run: pnpm --filter @metasheet/web exec vitest run multitable-datetime-business-tz multitable-datetime-grid-lockout multitable-datetime-deferred-surfaces --reporter=dot
+
+      # A11 (customer feedback 2026-09-24 #7c): AI surfaces hidden unless the server reports AI
+      # available. Standalone step, same merge-neutral reasoning as the field-config step above.
+      - name: Run AI availability gate specs
+        run: pnpm --filter @metasheet/web exec vitest run multitable-ai-availability-gate multitable-workbench-ai-availability-wiring --reporter=dot
+
+      # #6114 (customer feedback 2026-09-24 #4b, frontend) / #6107 (same slice, backend): type-aware
+      # automation condition values for rule and branch rows, the shared typing editor, and legacy
+      # person-picker compatibility. Standalone step, same merge-neutral reasoning as the
+      # field-config step above.
+      - name: Run automation condition value specs
+        run: pnpm --filter @metasheet/web exec vitest run automation-condition-legacy-person-picker automation-condition-typing-editor automation-condition-value-input automation-condition-values --reporter=dot
+
+      # #6113 (customer feedback 2026-09-24 #4a / A12): audited compare-and-set relabel of existing
+      # managed tables to Chinese headers. Standalone step, same merge-neutral reasoning as the
+      # field-config step above.
+      - name: Run stock-prep managed table relabel panel spec
+        run: pnpm --filter @metasheet/web exec vitest run StockPreparationManagedTableRelabelPanel --reporter=dot
+
+      - name: Run multitable range fill specs
+        run: pnpm --filter @metasheet/web exec vitest run tests/multitable-range-fill-flag.spec.ts tests/multitable-range-fill-planner.spec.ts tests/multitable-range-fill-writer.spec.ts tests/multitable-range-fill-interaction.spec.ts --reporter=dot
+
+      - name: Run multitable web guard specs (targeted)
+        # A1: meta-grid-table (windowing + infinite-scroll trigger) + multitable-grid (useMultitableGrid
+        # accumulation/loadMore) added so the grid virtualization ACTIVATION has real CI enforcement —
+        # the guard already triggers on MetaGridTable.vue / useMultitableGrid.ts / MultitableWorkbench.vue
+        # edits but, before this, ran none of those specs (and plugin-tests.yml only build-checks web).
+        #
+        # 20260705 gap-closure: field-visibility / required-if / conditional-formatting added.
+        # field-visibility.ts + MetaFormView.vue (the public-form conditional show-IF/required-IF
+        # gate) and conditional-formatting.ts (the shared rule evaluator both reuse) had NO CI teeth
+        # at all — not a path trigger on this workflow, not in this vitest filter, and the only other
+        # lane touching conditional-formatting.ts (multitable-browser-verify.yml) is a Playwright
+        # render/screenshot check, not a unit test of the pure evaluator/guard functions. A regressed
+        # "hidden field is never conditionally required" invariant (MetaFormView `validate()`) could
+        # land green and silently block public-form submission. See docs/development/
+        # multitable-formview-conditional-guard-{design,verification}-20260705.md.
+        # UF-3: status-color convergence — statusTag (StatusTag.vue + statusDomains.ts unit/mount
+        # coverage), AutomationExecutionsView + parallelBranchRunsView (automationRun domain status
+        # badges, run + step level, including the parallel-branch readability regression).
+        # L1c: HistoryBatchChangesList.vue's only behavioral coverage — 3 specs that mount the real
+        # component tree via HistoryCenterModal (inline-diff, ai-shortcut-label, pinned-batch-deeplink)
+        # — were exercised in NO CI gate; added alongside their new path triggers above.
+        # T3/T4/T5 post-hoc gate (2026-07-12): `multitable-ui` matches multitable-ui-p2-1-primitives /
+        # multitable-ui-mtlink / multitable-ui-p2-1b-overlays — the primitives' own specs, previously
+        # in no run-list here — added alongside their new path trigger above.
+        # Red-on-main repair (2026-07-12): multitable-client / multitable-comment-affordance /
+        # multitable-comment-inbox-realtime ran in NO workflow at all before this — added alongside
+        # their new path triggers above (see run-required-web-tests.sh for the REQUIRED-gate half).
+        # P3-4 (2026-09-08): whole-execution re-run button — `automation-rerun-execution` added
+        # alongside its new path triggers above (this IS the actual home for AutomationExecutionsView
+        # coverage: approval-web-guard.yml lists AutomationExecutionsView.vue/MetaAutomationManager.vue/
+        # MetaAutomationRuleEditor.vue only as path triggers and in ui-foundation-style-guard's static
+        # file scan — its three `vitest run` steps carry zero automation-* tokens, so there is no
+        # neighbouring approval spec there to sit beside). Two client wire-contract tests landed in the
+        # already-tokenized multitable-client.spec.ts (no new token needed).
+        run: pnpm --filter @metasheet/web exec vitest run automation-action-summary automation-flow-history automation-flow-view automation-recipes automation-rule-editor-flow-library automation-rule-editor-flow-mode automation-save-block-reasons automation-target-sheet-options AutomationExecutionsView automation-rerun-execution comment-affordance-color-consistency fwb-rule-authoring-helpers fwb-rule-authoring meta-automation-labels meta-filter-group meta-formula-labels meta-grid-table meta-toolbar-filter-builder migration multitable-automation-manager multitable-automation-manager-roundtrip multitable-automation-rule-editor multitable-cell-renderer-person-inactive multitable-client approval-templates-client multitable-comment-affordance multitable-comment-inbox-realtime multitable-conditional-formatting multitable-conditional-rule multitable-config-history-modal multitable-config-revert-refresh multitable-crossbase-workbench-wiring multitable-field-manager multitable-field-visibility multitable-formula-catalog-1a multitable-formula-catalog-parity multitable-formula-editor multitable-grid multitable-history-center-ai-shortcut-label multitable-history-center-inline-diff multitable-history-center-pinned-batch-deeplink multitable-history-fe multitable-kanban-view multitable-person-picker multitable-phase11 multitable-record-permission-manager multitable-reorder-view-fields multitable-required-if multitable-reset-confirm-dialog multitable-reset-tsource-picker multitable-restore-batch-dialog multitable-restore-preview-dialog multitable-rollup-aggregation-fe multitable-sheet-cursor-state multitable-sheet-permission-manager multitable-trash-fe multitable-sheet-trash multitable-ui multitable-view-manager multitable-workbench-1672-1673 multitable-workbench-bulk-delete multitable-workbench-drawer-button-wiring multitable-workbench-history-field-scope-wiring multitable-workbench-import-flow multitable-workbench-manager-flow multitable-workbench-permission-wiring multitable-workbench-restore-wiring multitable-workbench-sheet-delete multitable-workbench-view multitable-yjs-cell-editor yjs-awareness-presence.spec.ts yjs-client-outdated-notice.spec.ts yjs-document-reopen.spec.ts multitable-yjs-scalar-cell parallelBranchRunsView statusTag automation-log-redact automation-log-support-packet automation-rule-concurrent-merge meta-ai-bulk-labels meta-api-error-labels meta-api-token-labels meta-automation-delivery-viewers-i18n meta-base-picker meta-bulk-edit-labels meta-cell-editor-i18n meta-comment-composer-i18n meta-comment-labels meta-comments-drawer-i18n meta-form-share-labels meta-form-view-i18n meta-link-picker-i18n meta-link-picker-labels meta-notification-bell meta-permission-labels meta-record-labels meta-toolbar-group-picker meta-view-render-labels meta-sheet-view-rail multitable-agg-footer-grid multitable-ai-bulk-fill-composable multitable-ai-bulk-fill-dialog multitable-ai-bulk-fill-job-composable multitable-ai-bulk-fill-job-dialog multitable-ai-shortcut-cell-editor multitable-ai-shortcut-client multitable-ai-shortcut-composable multitable-ai-shortcut-drawer multitable-ai-shortcut-field-manager multitable-alt-view-comment-chip-i18n multitable-api-token-manager multitable-webhook-target-ui webhook-target-hint multitable-attachment-editor multitable-attachment-list multitable-barcode-field multitable-base-local-state multitable-build-chart-option multitable-bulk-edit-dialog multitable-button-field-config multitable-button-run-client multitable-calendar-drag-reschedule multitable-calendar-view multitable-capabilities multitable-cell-button multitable-cell-visual-display multitable-cf-scale multitable-chart-load-error multitable-chart-renderer multitable-comment-composer multitable-comment-inbox.spec.ts multitable-comment-presence multitable-comment-reactions multitable-comment-realtime multitable-comments multitable-comments-drawer multitable-conflict-ux multitable-core-i18n multitable-crossbase-link-normalizer multitable-crossbase-link-picker multitable-dashboard-view multitable-datetime-field multitable-duration-field multitable-embed-host multitable-embed-route multitable-export-dialog multitable-field-config-i18n multitable-field-display-i18n multitable-field-validation-panel multitable-form-layout multitable-form-share-manager multitable-form-view multitable-formula-dryrun-panel multitable-formula-suggest-field-manager multitable-frozen-columns-grid multitable-frozen-columns-util multitable-gallery-view multitable-gantt-view multitable-hierarchy-view multitable-home-view multitable-import multitable-import-modal multitable-link-picker multitable-linked-record-chip multitable-linked-record-popover multitable-location-field multitable-longtext-cell multitable-manager-panels-i18n multitable-mention-inbox multitable-mention-popover multitable-mention-realtime multitable-multiselect-field multitable-nongrid-summary-rendering multitable-number-format multitable-people-import multitable-person-field multitable-personal-view-toggle multitable-phase10 multitable-phase12 multitable-phase13 multitable-phase14 multitable-phase15 multitable-phase3 multitable-phase4 multitable-phase5 multitable-phase6 multitable-phase7 multitable-phase8 multitable-phase9 multitable-qrcode-field multitable-record-drawer multitable-record-drawer-button multitable-record-drawer-duplicate multitable-record-drawer-t5-migration.spec.ts multitable-record-inspector multitable-record-permissions-composable multitable-richtext-editor-mention multitable-richtext-longtext multitable-richtext-mention multitable-richtext-wiring multitable-scoped-permissions multitable-sheet-presence multitable-sheet-realtime multitable-system-fields multitable-template-center-view multitable-template-detail-view multitable-timeline-view multitable-view-display-prefs-util multitable-workbench-i18n multitable-workbench.spec.ts multitable-external-context-sync multitable-yjs-cell-binding personal-view-client public-multitable-form view-manager-multitable-contract xlsx-mapping multitable-import-create-fields-plan multitable-workbench-import-create-fields multitable-template-save-as multitable-record-fields-sections multitable-record-inspector-field-errors multitable-record-approval-submit multitable-record-approval-panel multitable-record-approval-progress useDingTalkPersonRecipientStatus --reporter=dot

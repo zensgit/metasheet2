@@ -1,0 +1,264 @@
+name: Attendance Remote Docker GC (Prod)
+
+# Remote maintenance workflow to reclaim disk space from unused docker images/caches.
+# This is intentionally NOT scheduled; run manually when storage health indicates high disk usage.
+run-name: Attendance Remote Docker GC (Prod)${{ github.event_name == 'workflow_dispatch' && inputs.skip_host_sync == 'true' && ' [DEBUG]' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      prune:
+        description: 'false: only show disk use. images: remove old MetaSheet versions that no container uses; they can be downloaded again. true: docker system prune -af, which also removes stopped containers and images built on the host'
+        required: false
+        default: 'false'
+      skip_host_sync:
+        description: 'Optional: skip deploy-host git sync step (true/false). Use for debugging when host sync is broken.'
+        required: false
+        default: 'false'
+
+concurrency:
+  group: attendance-remote-docker-gc-prod
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docker-gc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      gc_rc: ${{ steps.remote_gc.outputs.gc_rc }}
+    steps:
+      - name: Remote docker GC (with host sync logs)
+        id: remote_gc
+        continue-on-error: true
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          PRUNE: ${{ github.event.inputs.prune || 'false' }}
+          SKIP_HOST_SYNC: ${{ github.event.inputs.skip_host_sync || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          [[ -n "$DEPLOY_KNOWN_HOSTS" ]] || { echo "DEPLOY_KNOWN_HOSTS is required" >&2; exit 2; }
+          printf '%s' "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_key
+          decoded_known_hosts="$(printf '%s' "$DEPLOY_KNOWN_HOSTS" | base64 -d 2>/dev/null || true)"
+          if printf '%s' "$decoded_known_hosts" | grep -Eq 'ssh-ed25519|ssh-rsa|ecdsa-sha2|ssh-dss'; then
+            printf '%s\n' "$decoded_known_hosts" > ~/.ssh/known_hosts
+          else
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          fi
+          grep -Eq 'ssh-ed25519|ssh-rsa|ecdsa-sha2|ssh-dss' ~/.ssh/known_hosts \
+            || { echo "DEPLOY_KNOWN_HOSTS did not resolve to a recognizable key" >&2; exit 2; }
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          ssh_opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -i ~/.ssh/deploy_key"
+
+          DEPLOY_PATH="${DEPLOY_PATH:-metasheet2}"
+          PRUNE="${PRUNE:-false}"
+          SKIP_HOST_SYNC="${SKIP_HOST_SYNC:-false}"
+
+          mkdir -p output/docker-gc
+          gc_log="output/docker-gc/docker-gc.log"
+
+          remote_cmds=(
+            "set -euo pipefail"
+            "DEPLOY_PATH=\"${DEPLOY_PATH}\""
+            "PRUNE=\"${PRUNE}\""
+            "SKIP_HOST_SYNC=\"${SKIP_HOST_SYNC}\""
+            'if [[ "${DEPLOY_PATH}" == /* ]]; then'
+              '  DEPLOY_REPO_PATH="${DEPLOY_PATH}"'
+            'elif [[ "${DEPLOY_PATH}" == ~/* ]]; then'
+              '  DEPLOY_REPO_PATH="${HOME}/${DEPLOY_PATH#~/}"'
+            "else"
+              '  DEPLOY_REPO_PATH="${HOME}/${DEPLOY_PATH}"'
+            "fi"
+            'if [[ ! -d "$DEPLOY_REPO_PATH" ]]; then'
+              '  echo "[host-sync][error] DEPLOY_PATH missing: ${DEPLOY_PATH} (resolved: ${DEPLOY_REPO_PATH})"'
+              '  echo "[host-sync][error] pwd=$(pwd)"'
+              '  echo "[host-sync][error] home=${HOME}"'
+              '  ls -la "${HOME}" || true'
+              '  exit 1'
+            "fi"
+            'cd "$DEPLOY_REPO_PATH"'
+            'echo "[host-sync] repo_path=${DEPLOY_REPO_PATH}"'
+            "echo \"=== HOST SYNC START ===\""
+            "host_sync_rc=0"
+            "host_sync_attempts=3"
+            'if [[ "${SKIP_HOST_SYNC}" == "true" ]]; then'
+              '  echo "[host-sync] skipped (skip_host_sync=true)"'
+              '  host_sync_rc=0'
+            'elif ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then'
+              '  echo "[host-sync][warn] DEPLOY_PATH is not a git repo: ${DEPLOY_PATH} (resolved: ${DEPLOY_REPO_PATH}); continuing with existing files"'
+              '  pwd'
+              '  ls -la || true'
+              '  host_sync_rc=0'
+            "else"
+              "  set +e"
+              '  for attempt in $(seq 1 "$host_sync_attempts"); do'
+              '    git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git fetch origin main && git checkout main && git pull --ff-only origin main'
+              '    host_sync_rc=$?'
+              '    echo "[host-sync] attempt=$attempt rc=$host_sync_rc"'
+              '    if [[ "$host_sync_rc" == "0" ]]; then break; fi'
+              '    if [[ "$attempt" -lt "$host_sync_attempts" ]]; then sleep $((attempt * 2)); fi'
+              '  done'
+              "  set -e"
+            "fi"
+            'echo "[host-sync] rc=$host_sync_rc attempts=$host_sync_attempts"'
+            "echo \"=== HOST SYNC END ===\""
+            'if [[ "$host_sync_rc" != "0" ]]; then exit "$host_sync_rc"; fi'
+            "echo \"=== DOCKER GC START ===\""
+            'remove_old_versions() {'
+              '  local used ref id rc=0'
+              '  used="$(docker ps -aq --no-trunc | xargs -r docker inspect -f "{{.Image}}")" || return 1'
+              '  while read -r ref id; do'
+              '    grep -qxF "$id" <<<"$used" && continue'
+              '    [[ "$(docker image inspect -f "{{len .RepoDigests}}" "$ref")" =~ ^[1-9] ]] || continue'
+              '    docker image rm "$ref" || rc=1'
+              '  done < <(docker image ls --no-trunc --format "{{.Repository}}:{{.Tag}} {{.ID}}" | grep -E "^ghcr[.]io/[^/ ]+/metasheet2-(backend|web):[0-9a-f]{40} ")'
+              '  return "$rc"'
+            "}"
+            'case "${PRUNE}" in'
+              '  false) prune_cmd="" ;;'
+              '  images) prune_cmd="remove_old_versions" ;;'
+              '  true) prune_cmd="docker system prune -af" ;;'
+              '  *) echo "[docker-gc][error] prune must be false, images or true"; exit 2 ;;'
+            "esac"
+            'echo "[docker-gc] df -h (before)"'
+            'df -h || true'
+            'echo ""'
+            'echo "[docker-gc] docker system df (before)"'
+            'docker system df || true'
+            'echo ""'
+            'if [[ -n "$prune_cmd" ]]; then'
+              '  echo "[docker-gc] running: ${prune_cmd} (with heartbeat)"'
+              '  set +e'
+              '  prune_log="/tmp/attendance-docker-prune-$$.log"'
+              '  $prune_cmd >"$prune_log" 2>&1 &'
+              '  prune_pid=$!'
+              '  while kill -0 "$prune_pid" 2>/dev/null; do'
+              '    echo "[docker-gc] prune in progress (pid=$prune_pid) ..."'
+              '    sleep 15'
+              '  done'
+              '  wait "$prune_pid"'
+              '  prune_rc=$?'
+              '  set -e'
+              '  echo "[docker-gc] prune rc=$prune_rc"'
+              '  echo "[docker-gc] prune output tail:"'
+              '  tail -n 80 "$prune_log" || true'
+              '  if [[ "$prune_rc" != "0" ]] && grep -q "a prune operation is already running" "$prune_log" 2>/dev/null; then'
+              '    echo "[docker-gc] WARN: prune already running; continuing without failing"'
+              '    prune_rc=0'
+              '  fi'
+              '  rm -f "$prune_log" || true'
+              '  if [[ "$prune_rc" != "0" ]]; then exit "$prune_rc"; fi'
+            "else"
+              '  echo "[docker-gc] prune skipped (prune=false)"'
+            "fi"
+            'echo ""'
+            'echo "[docker-gc] df -h (after)"'
+            'df -h || true'
+            'echo ""'
+            'echo "[docker-gc] docker system df (after)"'
+            'docker system df || true'
+            "echo \"=== DOCKER GC END ===\""
+          )
+
+          set +e
+          printf '%s\n' "${remote_cmds[@]}" | ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s 2>&1 | tee "$gc_log"
+          rc=${PIPESTATUS[1]}
+          set -e
+          echo "gc_rc=$rc" >> "$GITHUB_OUTPUT"
+          echo "gc_log=$gc_log" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Write step summary (docker GC + runbooks)
+        if: always()
+        env:
+          GC_RC: ${{ steps.remote_gc.outputs.gc_rc }}
+          PRUNE: ${{ github.event.inputs.prune || 'false' }}
+          SKIP_HOST_SYNC: ${{ github.event.inputs.skip_host_sync || 'false' }}
+        run: |
+          set -euo pipefail
+          gc_log="output/docker-gc/docker-gc.log"
+          repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          artifact_name="attendance-remote-docker-gc-prod-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          overall="UNKNOWN"
+          if [[ -n "${GC_RC:-}" ]]; then
+            overall="PASS"
+            if [[ "${GC_RC}" != "0" ]]; then
+              overall="FAIL"
+            fi
+          fi
+
+          echo "## Remote Docker GC (Prod)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Overall: **${overall}**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Remote exit code: \`${GC_RC:-missing}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Prune: \`${PRUNE}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Skip host sync: \`${SKIP_HOST_SYNC}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "### Output (snippet)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ ! -f "$gc_log" ]]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Status: **UNKNOWN** (docker-gc.log missing)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            block="$(
+              awk '
+                /^=== DOCKER GC START ===$/ { printing=1; count=0; next }
+                /^=== DOCKER GC END ===$/ { printing=0 }
+                printing && count < 120 { print; count++ }
+              ' "$gc_log"
+            )"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "${block:-'(markers missing; see docker-gc.log artifact)'}" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Artifacts" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Docker GC logs artifact: \`${artifact_name}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Local evidence path (after download): \`output/playwright/ga/${GITHUB_RUN_ID}/docker-gc.log\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download:" >> "$GITHUB_STEP_SUMMARY"
+          echo '```bash' >> "$GITHUB_STEP_SUMMARY"
+          echo "gh run download ${GITHUB_RUN_ID} -n \"${artifact_name}\" -D \"output/playwright/ga/${GITHUB_RUN_ID}\"" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Runbooks" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Daily gates handbook: ${repo_url}/blob/main/docs/attendance-production-ga-daily-gates-20260209.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Production delivery checklist: ${repo_url}/blob/main/docs/attendance-production-delivery-20260207.md" >> "$GITHUB_STEP_SUMMARY"
+
+          mkdir -p output/docker-gc
+          cp "$GITHUB_STEP_SUMMARY" output/docker-gc/step-summary.md
+
+      - name: Upload docker GC artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: attendance-remote-docker-gc-prod-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            output/docker-gc/**
+
+      - name: Fail when remote docker GC failed
+        if: always()
+        run: |
+          rc="${{ steps.remote_gc.outputs.gc_rc }}"
+          if [[ -z "$rc" ]]; then
+            echo "gc_rc missing; failing workflow." >&2
+            exit 1
+          fi
+          if [[ "$rc" != "0" ]]; then
+            echo "Remote docker GC failed: rc=$rc" >&2
+            exit 1
+          fi
