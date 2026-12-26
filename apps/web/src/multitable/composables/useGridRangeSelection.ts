@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import type { MetaField, MetaRecord } from '../types'
 import {
   parseClipboardMatrix, planRangeFillWithSkips, planRangePasteWithSkips, rangeContains, rangeFromPoints,
-  serializeClipboardMatrix, cloneRangeValue, type CellPoint, type CellRange, type FillMode, type RangeChange,
+  serializeClipboardMatrix, cloneRangeValue, snapshotProjectedDate,
+  type CellPoint, type CellRange, type FillMode, type RangeChange, type RangePlan,
 } from '../utils/grid-range-fill'
 
 interface Options {
@@ -15,6 +16,8 @@ interface Options {
   contextKey: () => string
   policyKey: () => string
   canWrite: (recordId: string, field: MetaField) => boolean
+  /** Undefined uses the stored cell, null marks an unresolved projection. */
+  projectedDate?: (recordId: string, fieldId: string) => string | null | undefined
   copyValue?: (row: MetaRecord, field: MetaField) => unknown
   copyMatrix?: (values: unknown[][]) => Promise<boolean>
   commit: (changes: RangeChange[]) => Promise<unknown>
@@ -87,10 +90,17 @@ export function useGridRangeSelection(options: Options) {
   function valid(point: CellPoint) {
     return point.row >= 0 && point.col >= 0 && point.row < options.rows().length && point.col < options.fields().length
   }
-  function snapshotRows() {
-    return options.rows().map(row => ({ ...row, data: Object.fromEntries(
-      Object.entries(row.data).map(([fieldId, value]) => [fieldId, cloneRangeValue(value)]),
-    ) }))
+  function snapshotRows(source: CellRange) {
+    // A calculated date may have no key in row.data. Capture the selected fields by ID at handle press.
+    const fields = options.fields().slice(source.left, source.right + 1)
+    return options.rows().map((row, index) => {
+      if (index < source.top || index > source.bottom) return { ...row, data: {} }
+      const data = Object.fromEntries(fields.map(field => {
+        const date = options.projectedDate?.(row.id, field.id)
+        return [field.id, date === undefined ? cloneRangeValue(row.data[field.id]) : snapshotProjectedDate(date)]
+      }))
+      return { ...row, data }
+    })
   }
   // Copy already captured its source. Only a pending write must freeze the selection.
   function selectionLocked() {
@@ -122,7 +132,8 @@ export function useGridRangeSelection(options: Options) {
     event.preventDefault()
     invalidatePaste()
     generation++
-    drag = { kind: 'fill', source: { ...selection.value }, mode: mode.value, signature: signature.value, rows: snapshotRows() }
+    const source = { ...selection.value }
+    drag = { kind: 'fill', source, mode: mode.value, signature: signature.value, rows: snapshotRows(source) }
     preview.value = { ...selection.value }
     status.value = ''
     options.root.value?.focus({ preventScroll: true })
@@ -146,11 +157,11 @@ export function useGridRangeSelection(options: Options) {
       'INVALID_VALUE', 'INCOMPATIBLE_TYPE', 'INVALID_SERIES', 'RANGE_STALE', 'RANGE_READ_ONLY', 'RANGE_BUSY'].includes(code)
       ? code : 'FAILED'
   }
-  // `skippedLockedCells`: destination cells in human-write-locked (PLM-system) columns the planner left alone.
-  // Nothing else to write → say so (READ_ONLY_PLM_SYSTEM); a write that also skipped some → DONE_PLM_SKIPPED.
-  async function commit(changes: RangeChange[], context: string, skippedLockedCells = 0) {
+  async function commit({ changes, skippedLockedCells, skippedDates }: RangePlan, context: string) {
     if (!changes.length) {
-      if (skippedLockedCells > 0 && options.contextKey() === context) status.value = 'READ_ONLY_PLM_SYSTEM'
+      if (options.contextKey() !== context) return
+      if (skippedDates) status.value = skippedLockedCells ? 'PLM_DATES_SKIPPED' : 'DATES_SKIPPED'
+      else if (skippedLockedCells) status.value = 'READ_ONLY_PLM_SYSTEM'
       return
     }
     try {
@@ -164,7 +175,9 @@ export function useGridRangeSelection(options: Options) {
       throw error
     }
     // A successful projection can change row versions and clear selection; do not label it stale.
-    if (options.contextKey() === context) status.value = skippedLockedCells > 0 ? 'DONE_PLM_SKIPPED' : 'DONE'
+    if (options.contextKey() !== context) return
+    if (skippedDates) status.value = skippedLockedCells ? 'DONE_PLM_DATES_SKIPPED' : 'DONE_DATES_SKIPPED'
+    else status.value = skippedLockedCells ? 'DONE_PLM_SKIPPED' : 'DONE'
   }
   async function pointerUp(event: MouseEvent) {
     if (event.button !== 0) return
@@ -184,7 +197,7 @@ export function useGridRangeSelection(options: Options) {
     try {
       const plan = planRangeFillWithSkips({ rows: pending.rows, fields: options.fields(), source: pending.source,
         target, mode: pending.mode, canWrite: options.canWrite })
-      await commit(plan.changes, options.contextKey(), plan.skippedLockedCells)
+      await commit(plan, options.contextKey())
     } catch (error) {
       if (pending.signature === signature.value) reportError(error)
     } finally { busy.value = false }
@@ -306,7 +319,7 @@ export function useGridRangeSelection(options: Options) {
       // The signature still matches, and the paste planner uses only row IDs, versions and locks.
       const plan = planRangePasteWithSkips({ rows: options.rows(), fields: options.fields(), target: target.range,
         matrix: parseClipboardMatrix(text), canWrite: options.canWrite })
-      await commit(plan.changes, target.context, plan.skippedLockedCells)
+      await commit(plan, target.context)
     } catch (error) {
       if (canPasteInto(target)) reportError(error)
     } finally { busy.value = false }

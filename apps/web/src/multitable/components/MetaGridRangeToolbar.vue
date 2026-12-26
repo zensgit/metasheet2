@@ -9,6 +9,7 @@
     <button :disabled="busy || !selected" data-test="range-copy" @click="$emit('copy')">{{ zh ? '复制选区' : 'Copy range' }}</button>
     <button :disabled="busy || !selected" data-test="range-paste" @click="$emit('paste')">{{ zh ? '粘贴到选区' : 'Paste range' }}</button>
     <span>{{ zh ? '拖动或 Shift 选区，再拖右下角填充。最多 1,000 格；填充不支持撤销。' : 'Drag or Shift-select, then drag the corner to fill. Up to 1,000 cells; range writes cannot be undone here.' }}</span>
+    <span v-if="hasDemandDates">{{ zh ? '填入的需求日期会保存为人工指定值。' : 'Filled demand dates are saved as manual overrides.' }}</span>
     <span v-if="busy && status === 'PASTE_BUSY'" role="status" data-test="range-status">{{ message }}</span>
     <span v-else-if="busy" role="status">{{ zh ? '处理中…' : 'Working…' }}</span>
     <span v-else-if="status" role="status" data-test="range-status">{{ message }}</span>
@@ -18,7 +19,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FillMode } from '../utils/grid-range-fill'
-const props = defineProps<{ mode: FillMode; busy: boolean; selected: boolean; status: string; zh: boolean }>()
+const props = defineProps<{ mode: FillMode; busy: boolean; selected: boolean; status: string; zh: boolean; hasDemandDates?: boolean }>()
 const emit = defineEmits<{ (e: 'update:mode', value: FillMode): void; (e: 'copy'): void; (e: 'paste'): void }>()
 function changeMode(event: Event) {
   const value = (event.target as HTMLSelectElement).value
@@ -34,6 +35,10 @@ const message = computed(() => {
     READ_ONLY: ['选区含不可写单元格，未提交。', 'Range contains read-only cells; nothing submitted.'],
     RANGE_READ_ONLY: ['选区含不可写单元格，未提交。', 'Range contains read-only cells; nothing submitted.'],
     DONE_PLM_SKIPPED: ['已保存；PLM 系统列只读，已跳过（不支持选区撤销）。', 'Saved; PLM-system columns are read-only and were skipped (range undo is unavailable).'],
+    DATES_SKIPPED: ['源需求日期无法确认，已跳过，未提交。', 'Unresolved demand dates were skipped. Nothing was submitted.'],
+    PLM_DATES_SKIPPED: ['只读的 PLM 系统列和无法确认的需求日期均已跳过，未提交。', 'Read-only PLM-system columns and unresolved demand dates were skipped. Nothing was submitted.'],
+    DONE_DATES_SKIPPED: ['其他单元格已保存，已跳过无法确认的需求日期（不支持选区撤销）。', 'Range saved. Unresolved demand dates were skipped (range undo is unavailable).'],
+    DONE_PLM_DATES_SKIPPED: ['其他单元格已保存，已跳过只读的 PLM 系统列和无法确认的需求日期（不支持选区撤销）。', 'Range saved. Read-only PLM-system columns and unresolved demand dates were skipped (range undo is unavailable).'],
     READ_ONLY_PLM_SYSTEM: ['选区只含 PLM 系统列（只读），未提交。', 'Only read-only PLM-system columns selected; nothing submitted.'],
     TOO_LARGE: ['单次最多填写 1,000 格。', 'Limit: 1,000 destination cells.'],
     INVALID_SERIES: ['仅支持数字或日期的等差序列。', 'Use constant-step numeric or date series.'],

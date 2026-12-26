@@ -1,6 +1,6 @@
 <template>
   <div ref="gridRoot" class="meta-grid" :class="[rowDensity ? `meta-grid--${rowDensity}` : '']" tabindex="0" role="grid" :aria-label="l('grid.aria')" @keydown="onKeydown" @paste="onGridPaste" @focusout="onGridFocusOut">
-    <MetaGridRangeToolbar v-if="range.enabled.value" v-model:mode="range.mode.value" :busy="range.busy.value" :selected="!!range.selection.value && !editCell" :status="range.status.value" :zh="isZh" @copy="range.copy" @paste="onRangePaste" />
+    <MetaGridRangeToolbar v-if="range.enabled.value" v-model:mode="range.mode.value" :busy="range.busy.value" :selected="!!range.selection.value && !editCell" :status="range.status.value" :zh="isZh" :has-demand-dates="!!effectiveDemandDates" @copy="range.copy" @paste="onRangePaste" />
     <div v-if="enableMultiSelect && selectedIds.size > 0" class="meta-grid__bulk-bar">
       <span class="meta-grid__bulk-count">{{ selectedCount(selectedIds.size, isZh) }}</span>
       <button v-if="canBulkEdit" class="meta-grid__bulk-btn" :aria-label="l('grid.setFieldAria')" @click="onBulkEdit('set')">{{ l('grid.setField') }}</button>
@@ -1887,6 +1887,13 @@ const range = useGridRangeSelection({
   fields: () => props.visibleFields,
   contextKey: () => props.rangeContextKey ?? '',
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
+  projectedDate: (recordId, fieldId) => {
+    const date = demandDateFor(recordId, fieldId)
+    if (!date) return undefined
+    // A previous date retained for review is display-only. A filled date becomes a manual override.
+    return date.valid === true && (date.status === 'calculated' || date.status === 'manual')
+      ? date.effectiveDemandDate ?? null : null
+  },
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
   copyValue: (row, field) => {
     const value = cellDisplayValue(row, field.id)
