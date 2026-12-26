@@ -632,10 +632,13 @@ interface ConditionalFormattingByRecord {
 
 const EDITABLE = new Set(['string', 'number', 'boolean', 'date', 'select', 'link', 'attachment', 'person', 'multiSelect', 'dateTime'])
 
-// `opened`: the value the editor was opened with (startEdit). An attachment editor's value is another one only after a
-// remove or Clear all, which it patches into the cell when a click on another cell closes it; Escape closes it without
-// patching (an upload patches the cell and closes it at once).
-interface EditingCell { recordId: string; fieldId: string; value: unknown; opened?: unknown }
+interface EditingCell {
+  recordId: string
+  fieldId: string
+  value: unknown
+  opened: unknown
+  openedVersion: number
+}
 
 // Server per-group subtotal node (mirrors api/client ViewAggregateGroup). Recursive for nested grouping.
 interface ServerAggregateGroup {
@@ -2442,12 +2445,11 @@ function hasRemoteCursor(recordId: string, fieldId: string): boolean {
   return (props.remoteCursorsByCell?.get(`${recordId}:${fieldId}`)?.length ?? 0) > 0
 }
 
-function startEdit(row: MetaRecord, field: MetaField) {
+function startEdit(row: MetaRecord, field: MetaField, seed?: string | number) {
   if (!isEditable(row.id, field)) return
   // D2: switching the edit target (dblclick a DIFFERENT cell than the one
   // currently open) must commit-or-close the previous editor first — never
-  // let two drafts exist at once. A no-op when the previous draft's value is
-  // unchanged (confirmEdit's own `value !== row.data[fieldId]` guard).
+  // let two drafts exist at once.
   if (editCell.value && (editCell.value.recordId !== row.id || editCell.value.fieldId !== field.id)) {
     // B2: never swap out an editor that is SHOWING an invalid dateTime draft (see onCellClick); a stale
     // flag from an editor that was torn down is cleared inside the check and the old path runs.
@@ -2460,7 +2462,13 @@ function startEdit(row: MetaRecord, field: MetaField) {
   yjsHandledCellKey.value = null
   editorInvalidDraft.value = false
   const opened = row.data[field.id] ?? null
-  editCell.value = { recordId: row.id, fieldId: field.id, value: opened, opened }
+  editCell.value = { recordId: row.id, fieldId: field.id, value: seed ?? opened, opened, openedVersion: row.version }
+}
+
+function sameCellValue(a: unknown, b: unknown): boolean {
+  // A row refresh can replace a list with a new array containing the same selections.
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, i) => item === b[i])
+  return (a ?? null) === (b ?? null)
 }
 
 // Commits the CURRENTLY open edit (if any) and closes it — the single
@@ -2472,31 +2480,20 @@ function startEdit(row: MetaRecord, field: MetaField) {
 // by id via `recordById` (already built from `props.rows` for lock-state).
 function confirmEdit() {
   if (!editCell.value) return
-  const { recordId, fieldId, value } = editCell.value
+  const { recordId, fieldId, value, opened, openedVersion } = editCell.value
   const row = recordById.value.get(recordId)
   // Row can be missing if it was paged/filtered away mid-edit — close
   // without emitting rather than dereferencing `row.data`.
-  if (row) {
+  if (row && !sameCellValue(value, opened)) {
     // Skip the REST patch only when the editor signalled that Yjs carried
     // the edit for this exact cell. If the Yjs path was not active (flag
     // off, timeout, error) we stay on REST unchanged.
     const handledViaYjs = yjsHandledCellKey.value === cellKey(recordId, fieldId)
-    // P3-2 (round 5): normalize ONLY the null/undefined distinction before
-    // comparing — not '' or any other falsy value. `startEdit` stages a
-    // never-before-set cell as `row.data[field.id] ?? null` (line above,
-    // `?? null`), so an untouched edit session on a field that is `undefined`
-    // in `row.data` (never written, vs. explicitly written `null`) staged
-    // `null` while `row.data[fieldId]` itself stays `undefined` — the strict
-    // `!==` below used to read that as a genuine change and emit
-    // `patch-cell(..., null, ...)` on a plain type-to-edit-then-close-with-
-    // no-typing, for a cell nothing about the user's session actually
-    // touched. `''` must stay distinct from both (an explicit empty string is
-    // a real, different value from "never set") — so this normalizes ONLY
-    // `undefined -> null` on each side, not a general nullish/falsy
-    // collapse.
-    const normalize = (v: unknown): unknown => (v === undefined ? null : v)
-    if (!handledViaYjs && normalize(value) !== normalize(row.data[fieldId])) {
-      emit('patch-cell', recordId, fieldId, value, row.version)
+    const current = row.data[fieldId]
+    if (!handledViaYjs && !sameCellValue(value, current)) {
+      // Let the server flag a competing edit to this cell. Other columns can safely advance the row version.
+      const version = sameCellValue(current, opened) ? row.version : openedVersion
+      emit('patch-cell', recordId, fieldId, value, version)
     }
   }
   editCell.value = null
@@ -2963,19 +2960,17 @@ function onKeydown(e: KeyboardEvent) {
       if (isYjsCollabEnabled() && isYjsTextEligible(f, props.disableCollaboration || groupedRows.value ? null : r.id, r.data[f.id])) {
         e.preventDefault()
         e.stopPropagation()
-        yjsHandledCellKey.value = null
-        editCell.value = { recordId: r.id, fieldId: f.id, value: r.data[f.id] ?? null }
+        startEdit(r, f)
         return
       }
-      const seedValue: unknown =
+      const seedValue =
         f.type === 'string' && !isDateLikeStringField(f, r.data[f.id]) ? e.key
         : f.type === 'number' && /^[0-9]$/.test(e.key) ? Number(e.key)
         : undefined
       if (seedValue !== undefined) {
         e.preventDefault()
         e.stopPropagation()
-        yjsHandledCellKey.value = null
-        editCell.value = { recordId: r.id, fieldId: f.id, value: seedValue }
+        startEdit(r, f, seedValue)
         return
       }
     }
