@@ -174,4 +174,19 @@ realdb('YiDa target edit drafts in an isolated PostgreSQL schema', () => {
       .rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_CONFLICT' })
     await expect(execute({ kind: 'list', sheetId })).resolves.toMatchObject({ drafts: [{ version: 2 }] })
   })
+
+  it('expires only this tenant\'s drafts and leaves another tenant\'s old draft in place', async () => {
+    const execute = await initializedRuntime()
+    await execute({ kind: 'save', expectedVersion: 0, sheetId, targetRef: '', draft: draft('expired') })
+    await execute({ kind: 'save', expectedVersion: 0, sheetId: 'fresh-sheet', targetRef: '', draft: draft('fresh') })
+    await admin.query(`INSERT INTO integration_yida_target_edit_drafts (tenant_id,owner_id,sheet_id,target_ref,version,payload_encrypted)
+      VALUES ($1,$2,$3,'',1,'enc:synthetic')`, [otherTenant.tenantId, owner.actorId, sheetId])
+    await admin.query("UPDATE integration_yida_target_edit_drafts SET updated_at=NOW() - INTERVAL '31 days' WHERE sheet_id=$1", [sheetId])
+    await expect(execute({ kind: 'list', sheetId })).resolves.toEqual({ drafts: [] })
+    const left = await admin.query('SELECT tenant_id, sheet_id FROM integration_yida_target_edit_drafts ORDER BY sheet_id')
+    expect(left.rows).toEqual([
+      { tenant_id: owner.tenantId, sheet_id: 'fresh-sheet' },
+      { tenant_id: otherTenant.tenantId, sheet_id: sheetId },
+    ])
+  })
 })
