@@ -4729,7 +4729,7 @@
                         id="attendance-rule-preview-events"
                         v-model="ruleSetPreviewEventsText"
                         rows="6"
-                        placeholder='[{"eventType":"check_in","occurredAt":"2026-03-21T09:02:00+08:00","workDate":"2026-03-21","userId":"user-1"},{"eventType":"check_out","occurredAt":"2026-03-21T18:08:00+08:00","workDate":"2026-03-21","userId":"user-1"}]'
+                        placeholder='[{"eventType":"check_in","occurredAt":"2026-03-21T09:02","workDate":"2026-03-21","userId":"user-1"},{"eventType":"check_out","occurredAt":"2026-03-21T18:08","workDate":"2026-03-21","userId":"user-1"}]'
                       />
                       <small class="attendance__field-hint">
                         {{ tr('Use check_in/check_out events. Keep workDate fixed and adjust occurredAt to simulate lateness or early leave.', '使用 check_in/check_out 事件。可固定 workDate，再通过调整 occurredAt 模拟迟到或早退。') }}
@@ -20019,6 +20019,12 @@ function normalizePreviewEventDateTime(value: unknown): string {
   const parsed = new Date(text.replace(' ', 'T'))
   if (Number.isNaN(parsed.getTime())) {
     return text
+  }
+  // Drafts are wall-clock times in the rule set's time zone, so an instant is shown there, not in the browser's zone.
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    const date = formatAttendanceDateKey(parsed, ruleBuilderTimezone.value)
+    const time = formatAttendanceClockTime(parsed, ruleBuilderTimezone.value)
+    if (date && time) return `${date}T${time}`
   }
   const pad = (input: number) => String(input).padStart(2, '0')
   return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`

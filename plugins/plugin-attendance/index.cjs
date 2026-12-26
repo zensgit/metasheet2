@@ -1,5 +1,5 @@
 const crypto = require('crypto')
-const { parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
+const { parseImportAbsoluteDate, parseImportPunchInstant, readImportWallClock, isUnreadableImportTime, parseZonedPreviewEvent, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
 const {
   previousCalendarDates, createDailyCalendarScheduler,
   loadDailyCalendarDefaultRule, loadDailyCalendarOrgPlans,
@@ -868,7 +868,7 @@ const IMPORT_MAPPING_PROFILES = [
     mapping: { columns: IMPORT_MAPPING_COLUMNS },
     requiredFields: ['workDate'],
     templateColumns: ['workDate', 'userId', '1_on_duty_user_check_time', '1_off_duty_user_check_time', 'attend_result'],
-    templateSampleRow: ['2026-03-23', 'user-001', '2026-03-23T09:00:00+08:00', '2026-03-23T18:00:00+08:00', 'Normal'],
+    templateSampleRow: ['2026-03-23', 'user-001', '2026-03-23 09:00', '2026-03-23 18:00', 'Normal'],
   },
   {
     id: 'manual_rows',
@@ -878,7 +878,7 @@ const IMPORT_MAPPING_PROFILES = [
     mapping: { columns: IMPORT_MAPPING_COLUMNS },
     requiredFields: ['workDate'],
     templateColumns: ['workDate', 'userId', 'firstInAt', 'lastOutAt', 'status'],
-    templateSampleRow: ['2026-03-23', 'user-001', '2026-03-23T09:00:00+08:00', '2026-03-23T18:00:00+08:00', 'normal'],
+    templateSampleRow: ['2026-03-23', 'user-001', '2026-03-23 09:00', '2026-03-23 18:00', 'normal'],
   },
 ]
 
@@ -7145,19 +7145,11 @@ function buildZonedDate(dateString, timeString, timeZone) {
 function parseImportedDateTime(value, workDate, timeZone) {
   if (!value) return null
   if (value instanceof Date) return value
-  const text = String(value).trim()
-  if (!text) return null
-  const absolute = parseImportAbsoluteDate(text)
-  if (absolute) return absolute
-  const dateMatch = text.match(/\d{4}-\d{2}-\d{2}/)
-  const timeMatch = text.match(/\d{2}:\d{2}(:\d{2})?/)
-  if (dateMatch && timeMatch) {
-    return buildZonedDate(dateMatch[0], timeMatch[0], timeZone)
-  }
-  if (timeMatch && workDate) {
-    return buildZonedDate(workDate, timeMatch[0], timeZone)
-  }
-  return parseDateInput(text)
+  const instant = parseImportPunchInstant(value, workDate)
+  if (instant) return instant
+  const wall = readImportWallClock(value, workDate)
+  const date = wall?.date ?? workDate
+  return wall && date ? buildZonedDate(date, wall.time, timeZone) : null
 }
 
 function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInAt } = {}) {
@@ -7176,11 +7168,10 @@ function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInA
 
   const parsed = parseImportedDateTime(value, workDate, timezone)
   if (!parsed || !isOvernight || !workStartTime || !workDate) return parsed
-  if (value instanceof Date) return parsed
-  const text = String(value ?? '').trim()
-  if (!text || /\d{4}-\d{2}-\d{2}/.test(text)) return parsed
-  const timeMatch = text.match(/\d{1,2}:\d{2}(?::\d{2})?/)
-  const clockTime = normalizeTimeString(timeMatch?.[0])
+  if (value instanceof Date || parseImportPunchInstant(value, workDate)) return parsed
+  const wall = readImportWallClock(value, workDate)
+  if (!wall || wall.date) return parsed
+  const clockTime = normalizeTimeString(wall.time)
   if (!clockTime || clockTime >= workStartTime) return parsed
   // A first punch in the gap between the morning end and evening start is
   // an early arrival on D, not an almost-24h late arrival on D+1. Keep
@@ -7192,7 +7183,7 @@ function parseImportedPunchDateTime(value, workDate, rule, { isFirstIn, firstInA
     return parsed
   }
   const nextDate = addDaysToDateKey(workDate, 1)
-  return nextDate ? buildZonedDate(nextDate, timeMatch[0], timezone) : parsed
+  return nextDate ? buildZonedDate(nextDate, wall.time, timezone) : parsed
 }
 
 function parseImportedPunchDateTimes({ firstInValue, lastOutValue, workDate, rule }) {
@@ -8611,6 +8602,19 @@ function applyFieldMappings(fields, mappings) {
   return normalized
 }
 
+// A punch cell with digits but no readable time makes its row invalid. The message names the column and the data row.
+function collectUnreadableImportTimeWarnings(row, rowIndex, mapping) {
+  const fields = row?.fields ?? {}
+  return ['firstInAt', 'lastOutAt'].flatMap((target) => {
+    const source = (Array.isArray(mapping) ? mapping : [])
+      .filter((entry) => entry?.targetField === target && fields[entry.sourceField] !== undefined).pop()
+    const column = source?.sourceField ?? target
+    if (!isUnreadableImportTime(fields[column], row?.workDate)) return []
+    const text = String(fields[column]).trim().slice(0, 40)
+    return [`Unreadable time "${text}" in column "${column}", data row ${rowIndex + 1} (第 ${rowIndex + 1} 行「${column}」的时间无法识别)`]
+  })
+}
+
 function getUtcParts(date) {
   return {
     year: date.getUTCFullYear(),
@@ -9880,6 +9884,7 @@ function createImportGroupMemberAssignmentCollector({
   userIdentifierIndex,
   requiredFields,
   punchRequiredFields,
+  mapping,
   groupSync,
   groupIdMap,
   groupNames,
@@ -9911,7 +9916,7 @@ function createImportGroupMemberAssignmentCollector({
         return value === undefined || value === null || value === ''
       })
     }
-    if (rejected) return
+    if (rejected || collectUnreadableImportTimeWarnings(row, rowIndex, mapping).length) return
     const dedupKey = `${rowUserId}:${workDate}`
     if (seen.has(dedupKey)) return
     seen.add(dedupKey)
@@ -10007,6 +10012,16 @@ async function loadRuleSetConfigById(db, orgId, ruleSetId) {
   )
   if (!rows.length) return null
   return normalizeMetadata(rows[0].config)
+}
+
+// The order of the preview and commit lanes: the payload, its profile, then its rule set.
+async function resolveImportPayloadMapping(db, orgId, payload, profile) {
+  const own = payload.mapping?.columns ?? payload.mapping?.fields
+  if (own) return own
+  const profileMapping = profile?.mapping?.columns ?? profile?.mapping?.fields ?? []
+  if (profileMapping.length) return profileMapping
+  const config = await loadRuleSetConfigById(db, orgId, payload.ruleSetId)
+  return config?.mappings?.columns ?? config?.mappings?.fields ?? []
 }
 
 // Read-only: attendance-group ids carrying a rule_set override, for the workbench
@@ -21577,6 +21592,11 @@ function toRawImportInstantIso(value) {
   return null
 }
 
+// A punch text without an offset is not an instant. Date.parse would read it in the server's zone.
+function toRawImportPunchIso(value) {
+  return toRawImportInstantIso(typeof value === 'string' ? parseImportPunchInstant(value) : value)
+}
+
 function toRawImportNonNegInt(value) {
   if (value === null || value === undefined || value === '') return null
   const numeric = Number(value)
@@ -21773,10 +21793,10 @@ function buildRawImportEvidenceV1(options = {}) {
 
   const firstInIso = raw.firstInAt === undefined
     ? undefined
-    : toRawImportInstantIso(raw.firstInAt)
+    : toRawImportPunchIso(raw.firstInAt)
   const lastOutIso = raw.lastOutAt === undefined
     ? undefined
-    : toRawImportInstantIso(raw.lastOutAt)
+    : toRawImportPunchIso(raw.lastOutAt)
 
   const fields = {
     userId: rawImportFieldPresence(
@@ -29340,6 +29360,7 @@ module.exports = {
 	      const profile = resolveImportProfileForPayload(payload)
 	      const requiredFields = profile?.requiredFields ?? []
 	      const punchRequiredFields = profile?.punchRequiredFields ?? []
+	      const mapping = await resolveImportPayloadMapping(db, orgId, payload, profile)
 	      const rowSource = await resolveAsyncImportRowSource({
 	        payload,
 	        orgId,
@@ -29376,6 +29397,7 @@ module.exports = {
 	          userIdentifierIndex: asyncPreviewUserIndex,
 	          requiredFields,
 	          punchRequiredFields,
+	          mapping,
 	          groupSync: asyncGroupSync,
 	          groupIdMap: asyncGroupSync.autoCreate ? null : await loadAttendanceGroupIdMap(db, orgId),
 	          prepareOnly: true,
@@ -29414,6 +29436,7 @@ module.exports = {
 	          })
 	          if (missingPunch.length) warnings.push(`Missing required: ${missingPunch.join(', ')}`)
 	        }
+	        warnings.push(...collectUnreadableImportTimeWarnings(row, rowIndex, mapping))
 	          if (warnings.length) {
 	            previewStats.invalid += 1
 	            if (shouldRender) {
@@ -30462,6 +30485,7 @@ module.exports = {
 	              importWarnings.push(`Missing required: ${missingPunch.join(', ')}`)
 	            }
 	          }
+	          importWarnings.push(...collectUnreadableImportTimeWarnings(row, sourceOrdinal, mapping))
 		          if (importWarnings.length) {
 		            const snapshot = buildSkippedImportSnapshot({ warnings: importWarnings, row, reason: 'validation' })
 		            const skipRawEvidence = prepareOnly
@@ -43889,7 +43913,8 @@ module.exports = {
           const previewDates = createRulePreviewDateResolver(db, orgId, ruleOverride, attendanceSessionOrgEnforce)
           const buckets = new Map()
           for (const [index, event] of events.entries()) {
-            const occurred = parseDateInput(event.occurredAt)
+            const zoned = parseZonedPreviewEvent(event.occurredAt)
+            const occurred = zoned === undefined ? parseImportedDateTime(event.occurredAt, event.workDate, ruleOverride.timezone) : zoned
             if (!occurred) continue
             const userId = event.userId ?? 'unknown'
             const workDate = event.workDate ?? await previewDates.infer(userId, occurred, event.eventType)
@@ -44360,6 +44385,7 @@ module.exports = {
               userIdentifierIndex: scopedAccess.userIdentifierIndex,
               requiredFields,
               punchRequiredFields,
+              mapping,
               groupSync,
               groupIdMap: previewGroupIdMap,
               groupNames,
@@ -44405,7 +44431,7 @@ module.exports = {
             userMapSourceFields: parsed.data.userMapSourceFields,
           }
           const previewUserIndex = scopedAccess.userIdentifierIndex
-          for (const row of rows) {
+          for (const [rowIndex, row] of rows.entries()) {
             const shouldRender = previewLimit == null || preview.length < previewLimit
             const workDate = row.workDate
             const rowUserRef = resolveImportRowUserReference(row, {
@@ -44447,6 +44473,7 @@ module.exports = {
                 importWarnings.push(`Missing required: ${missingPunch.join(', ')}`)
               }
             }
+            importWarnings.push(...collectUnreadableImportTimeWarnings(row, rowIndex, mapping))
             if (importWarnings.length) {
               previewStats.invalid += 1
               if (shouldRender) {
@@ -45287,6 +45314,7 @@ module.exports = {
 	              userIdentifierIndex: previewUserIndex,
 	              requiredFields: previewProfile?.requiredFields ?? [],
 	              punchRequiredFields: previewProfile?.punchRequiredFields ?? [],
+	              mapping: await resolveImportPayloadMapping(db, orgId, parsed.data, previewProfile),
 	              groupSync: previewGroupSync,
 	              groupIdMap: previewGroupSync.autoCreate ? null : await loadAttendanceGroupIdMap(db, orgId),
 	              prepareOnly: true,
