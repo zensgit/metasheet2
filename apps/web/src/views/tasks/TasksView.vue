@@ -630,22 +630,20 @@
               <div v-if="commentError" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-error">
                 {{ codeMessage(commentError, t) }}
               </div>
-              <div v-for="post in childRefreshFailed ? [] : commentOriginals" :key="post.token" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-attempt">
-                <label>
+              <div v-for="post in childRefreshFailed ? [] : commentOriginals" :key="post.body" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-attempt">
+                <label v-if="post.state !== 'resend' || newCommentComposing || newCommentBody !== post.body">
                   {{ t.commentOriginal }}
                   <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
                 </label>
-                <template v-if="post.state !== 'refused'">
+                <div v-if="post.state === 'resend'" data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_RESEND', t) }}</div>
+                <template v-else-if="post.state !== 'refused'">
                   <div data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
-                  <strong
-                    v-if="post.state === 'missing' && !uncheckedCommentTexts.has(normalizeUserText(post.body))"
-                    data-testid="tasks-detail-comment-missing"
-                  >{{ t.commentNotFound }}</strong>
+                  <strong v-if="post.state === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
                   <strong v-else data-testid="tasks-detail-comments-stale">{{ commentCheckMessage(post) }}</strong>
                 </template>
               </div>
               <button
-                v-if="uncheckedCommentTexts.size"
+                v-if="needsCommentCheck"
                 type="button"
                 data-testid="tasks-detail-comments-reload"
                 :disabled="detailActionPending"
@@ -739,7 +737,7 @@
           <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
         </label>
         <template v-if="orgMissingFromAction || detailResult.kind !== 'ok' || childRefreshFailed">
-          <label v-for="post in commentOriginals" :key="post.token">
+          <label v-for="post in commentOriginals" :key="post.body">
             {{ t.commentOriginal }}
             <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
           </label>
@@ -1692,20 +1690,15 @@ let commentsGeneration = 0
 const newCommentBody = ref('')
 const newCommentComposing = ref(false)
 const commentError = ref<string | null>(null)
-type CommentPost = { token: number; body: string } & (
-  | { state: 'refused' }
-  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string | null }
+type CommentPost = { body: string } & (
+  | { state: 'refused' | 'resend' }
+  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string }
 )
-const commentPosts = ref(new Set<CommentPost & { previous?: CommentPost }>())
+const commentPosts = ref(new Map<string, CommentPost>())
+// A later edit can give a confirmed row the text of a different pending comment.
 const matchedCommentIds = new Set<string>()
-// A retry keeps the earlier wording available to copy until its own result is known.
-const commentOriginals = computed(() => Array.from(commentPosts.value)
-  .flatMap((post) => post.previous ? [post.previous, post] : [post])
-  .sort((a, b) => a.token - b.token))
-// An earlier absence cannot make a later attempt with the same text safe to repeat.
-const uncheckedCommentTexts = computed(() => new Set(Array.from(commentPosts.value)
-  .filter(needsCommentCheck)
-  .map((post) => normalizeUserText(post.body))))
+const commentOriginals = computed(() => Array.from(commentPosts.value.values()))
+const needsCommentCheck = computed(() => commentOriginals.value.some((post) => post.state === 'unchecked' || post.state === 'partial'))
 const editingCommentId = ref<string | null>(null)
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
@@ -2303,8 +2296,6 @@ async function onCreate(): Promise<void> {
     const createKey = ordinaryCreateAttempt.keyFor(input)
     const result = await createTask({ ...input, createKey })
     ordinaryCreateAttempt.settle(createKey, result)
-    // The message asks for a check first; submitting again after it is a new task.
-    if (result.kind === 'error' && result.status === 409) ordinaryCreateAttempt.release(createKey)
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.
@@ -2350,6 +2341,8 @@ async function onCreate(): Promise<void> {
       if (result.kind === 'validation') createErrorCode.value = result.code
       if (result.kind === 'error') createErrorStatus.value = result.status ?? 0
       createErrorVisible.value = true
+      // Only a visible warning tells the user that the next submit creates a new task.
+      if (result.kind === 'error' && result.status === 409 && !orgMissingFromAction.value) ordinaryCreateAttempt.release(createKey)
     }
   } finally {
     if (reader === peopleIdentitySwitches) creating.value = false
@@ -3313,89 +3306,43 @@ async function onLeave(): Promise<void> {
   }
 }
 
-function needsCommentCheck(post: CommentPost): boolean {
-  return post.state === 'unchecked' || post.state === 'partial'
-}
-
 function commentCheckMessage(post: CommentPost): string {
   if (post.state === 'partial') return t.value.commentsReadIncomplete
-  if (post.state === 'missing') return t.value.commentRetryPending
   if (post.state === 'unchecked' && (!post.before || !currentUserId.value)) return t.value.commentCannotVerify
   return t.value.commentsNotUpdated
 }
 
-function commentRetry(body: string): CommentPost | undefined {
-  const posts = Array.from(commentPosts.value)
-  const text = normalizeUserText(body)
-  return posts.find((post) => post.body === body)
-    ?? posts.find((post) => normalizeUserText(post.body) === text)
-}
-
-/** The key of an earlier send of this text whose outcome is still open: sending it again is a retry. */
-function openCommentKey(body: string): string | null {
-  const text = normalizeUserText(body)
-  for (const post of commentPosts.value) {
-    if (post.state !== 'refused' && post.createKey && normalizeUserText(post.body) === text) return post.createKey
-  }
-  return null
-}
-
-/** Once a key has its comment, an original still kept for copying must not lend it to a new post. */
-function retireCommentKey(createKey: string | null): void {
-  for (const post of commentPosts.value) {
-    if (post.state !== 'refused' && post.createKey === createKey) post.createKey = null
-  }
-}
-
-function finishCommentPost(body: string, commentId: string, post?: CommentPost): void {
-  if (post) {
-    commentPosts.value.delete(post)
-    matchedCommentIds.add(commentId)
-  }
+function finishCommentPost(text: string, body: string, comment: Comment): void {
+  commentPosts.value.delete(text)
+  matchedCommentIds.add(comment.id)
   orgMissingFromAction.value = false
-  if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
+  if (normalizeUserText(comment.body ?? '') !== text) {
+    // A replay returns the current body, which may have been edited since the first send.
+    commentPosts.value.set(text, { state: 'resend', body })
+  } else if (!newCommentComposing.value && newCommentBody.value === body) {
+    newCommentBody.value = ''
+  }
   notifyTasksChanged()
 }
 
-function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | 'viewer' | { body: string; comment: Comment }): void {
-  if (typeof source === 'object') {
-    const { body, comment } = source
-    const retry = matchedCommentIds.has(comment.id) ? undefined : commentRetry(body)
-    finishCommentPost(body, comment.id, retry)
-    // An unrelated receipt must not become a match after an edit.
-    for (const post of commentPosts.value) {
-      if (post.state !== 'refused') post.before?.add(comment.id)
-    }
-    if (commentsTruncated.value || commentsResult.value.kind !== 'ok') return
-  }
+function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | 'viewer'): void {
   const authorId = currentUserId.value
-  // Check the current retry before a previously missing post with the same server text.
-  const posts = Array.from(commentPosts.value).sort((a, b) => Number(needsCommentCheck(b)) - Number(needsCommentCheck(a)))
-  for (const post of posts) {
-    if (post.state === 'refused') continue
+  for (const [text, post] of commentPosts.value) {
+    if (!('before' in post)) continue
     if (source === 'partial' || source === 'failed') {
       if (post.state !== 'missing') post.state = source === 'partial' ? 'partial' : 'unchecked'
       continue
     }
-    if (commentsResult.value.kind !== 'ok') continue
+    if (commentsResult.value.kind !== 'ok' || commentsTruncated.value) continue
     const { before, body } = post
     if (!before || !authorId) {
       post.state = 'unchecked'
       continue
     }
-    const text = normalizeUserText(body)
     const match = commentsResult.value.items.find((item) => !before.has(item.id) && !matchedCommentIds.has(item.id) && item.taskId === id
       && !item.deleted && item.authorId === authorId && normalizeUserText(item.body ?? '') === text)
-    if (match) {
-      retireCommentKey(post.createKey)
-      finishCommentPost(body, match.id, post)
-    } else if (source === 'read') {
-      post.state = 'missing'
-      if (post.previous) {
-        commentPosts.value.add(post.previous)
-        post.previous = undefined
-      }
-    }
+    if (match) finishCommentPost(text, body, match)
+    else if (source === 'read') post.state = 'missing'
   }
 }
 
@@ -3406,7 +3353,7 @@ watch(currentUserId, (viewer) => {
 
 async function onReloadComments(): Promise<void> {
   const id = currentActionTask()
-  if (!id || !uncheckedCommentTexts.value.size || detailActionPending.value) return
+  if (!id || !needsCommentCheck.value || detailActionPending.value) return
   clearCommentDeleteFailure()
   const token = ++detailActionToken
   detailActionPending.value = true
@@ -3429,20 +3376,30 @@ async function onCreateComment(): Promise<void> {
   }
   commentError.value = null
   actionErrorKind.value = null
-  // Pages run oldest first. A partial thread cannot tell us which ids are new.
-  const before = commentsResult.value.kind === 'ok' && !commentsTruncated.value
-    ? new Set(commentsResult.value.items.map((comment) => comment.id))
-    : null
+  // Null only for a blank text, which the check above refuses.
+  const text = normalizeUserText(body) ?? body
+  const original = commentPosts.value.get(text)
+  const retry = original && 'createKey' in original ? original : undefined
+  let before: Set<string> | null = null
+  if (retry) {
+    retry.body = body
+    retry.state = 'unchecked'
+  } else if (commentsResult.value.kind === 'ok' && !commentsTruncated.value) {
+    // A later read may already include the first send.
+    before = new Set(commentsResult.value.items.map((comment) => comment.id))
+  }
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    const createKey = openCommentKey(body) ?? randomUuid()
+    const createKey = retry?.createKey ?? randomUuid()
     const result = await createComment(id, body, createKey).catch(() => ({ kind: 'error' as const, status: 0 }))
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
     if (result.kind === 'ok') {
+      // A background read started before this receipt can omit the new comment.
+      commentsGeneration += 1
       if (commentsResult.value.kind === 'ok') {
         // A list read that was still out can already hold it, and a retry can return an older comment.
         const { items } = commentsResult.value
@@ -3453,13 +3410,8 @@ async function onCreateComment(): Promise<void> {
             : [...items, result.comment],
         }
       }
-      retireCommentKey(createKey)
-      reconcileCommentPosts(id, { body, comment: result.comment })
-      if (commentsResult.value.kind !== 'ok') {
-        // The list is still loading or failed to load, so there is nothing to append to: re-read
-        // it (bumping the generation also discards a stale in-flight read that predates this post).
-        void loadComments(id)
-      }
+      finishCommentPost(text, body, result.comment)
+      if (commentsResult.value.kind !== 'ok') void loadComments(id)
       return
     }
     // A malformed success response is reported as an error with a 2xx status.
@@ -3467,24 +3419,17 @@ async function onCreateComment(): Promise<void> {
       !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
     )
     if (uncertain) {
-      const retry = commentRetry(body)
-      const previous = retry?.state === 'missing' ? retry : undefined
-      if (previous) commentPosts.value.delete(previous)
-      commentPosts.value.add({ token, body, before, state: 'unchecked', createKey, previous })
+      if (!retry) commentPosts.value.set(text, { body, before, state: 'unchecked', createKey })
       await loadComments(id)
       return
     }
     if (result.kind === 'conflict' && result.code === 'CREATE_KEY_CONFLICT') {
-      // The earlier send did arrive, so its key is spent. The text stays in the box for a new post.
-      for (const post of commentPosts.value) {
-        if (post.state !== 'refused' && post.createKey === createKey) commentPosts.value.delete(post)
-      }
-      commentError.value = 'COMMENT_RESEND'
+      commentPosts.value.set(text, { state: 'resend', body })
       void loadComments(id)
       return
     }
-    if (newCommentComposing.value || newCommentBody.value !== body) {
-      commentPosts.value.add({ token, body, state: 'refused' })
+    if (!retry && (newCommentComposing.value || newCommentBody.value !== body)) {
+      commentPosts.value.set(text, { state: 'refused', body })
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
