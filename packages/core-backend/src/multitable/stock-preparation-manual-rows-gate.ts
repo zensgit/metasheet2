@@ -158,9 +158,17 @@ export async function readManualRowsHostRegistry(query: ManualRowsQueryFn, sheet
 }
 
 /** The plugin registry: 42P01 = not registered (absent); every other error = unreadable. Classified by SQLSTATE. */
-export async function readManualRowsProjectTarget(query: ManualRowsQueryFn, sheetId: string): Promise<ManualRowsProjectTargetRead> {
+export async function readManualRowsProjectTarget(
+  query: ManualRowsQueryFn,
+  sheetId: string,
+  mode: 'read' | 'write' = 'read',
+): Promise<ManualRowsProjectTargetRead> {
   try {
-    const result = await query(MANUAL_ROWS_PROJECT_TARGET_SQL, [sheetId])
+    // Pin the registration until the manual write commits. Archive/restore take FOR UPDATE, which
+    // KEY SHARE blocks; a plain UPDATE of the row (a count or pull stamp) is not blocked by it.
+    // We can already hold sheet/record locks, so never wait here for a registration-first writer.
+    const sql = mode === 'write' ? `${MANUAL_ROWS_PROJECT_TARGET_SQL} FOR KEY SHARE NOWAIT` : MANUAL_ROWS_PROJECT_TARGET_SQL
+    const result = await query(sql, [sheetId])
     const row = (Array.isArray(result?.rows) ? result.rows[0] : undefined) as Record<string, unknown> | undefined
     if (!row) return Object.freeze({ kind: 'absent' as const, cause: 'no_row' as const })
     return Object.freeze({
@@ -816,7 +824,7 @@ export async function assertManualRowCreateInTransaction(
   if (host.kind === 'present' && (host.row.projectId !== extension.hostProjectId || host.row.objectId !== extension.hostObjectId)) {
     throw new StockPrepManualRowsRefusedError('contract_mismatch')
   }
-  const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, extension.sheetId) : null
+  const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, extension.sheetId, 'write') : null
   const sheet = assertManualRowsAllowed(evaluateManualRowsGate({ sheetId: extension.sheetId, fields: fieldRows, host, target, mode: 'create', submittedFieldIds }))
   if (sheet.projectNo === null) throw new StockPrepManualRowsRefusedError('contract_mismatch')
   const { copySource } = extension
@@ -872,7 +880,7 @@ export async function assertManualRowEditInTransaction(
   if (host.kind === 'present' && (host.row.projectId !== sheet.hostProjectId || host.row.objectId !== sheet.hostObjectId)) {
     throw new StockPrepManualRowsRefusedError('contract_mismatch')
   }
-  const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, sheet.sheetId) : null
+  const target = isManualRowsProjectSheetHost(host) ? await readManualRowsProjectTarget(query, sheet.sheetId, 'write') : null
   const fresh = assertManualRowsAllowed(evaluateManualRowsGate({
     sheetId: sheet.sheetId,
     fields: (Array.isArray(fieldRes?.rows) ? fieldRes.rows : []) as Array<{ id?: unknown; property?: unknown }>,

@@ -6565,6 +6565,50 @@ function requireStockPreparationAudit() {
     }
     return store
   }
+
+  function projectRegistryUnavailable() {
+    return new HttpRouteError(503, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE', 'the project registration could not be verified')
+  }
+
+  async function registeredWriteTarget(store, tenantId, projectNo, expected) {
+    let target
+    try {
+      target = await store.get({ tenantId, projectNo })
+    } catch {
+      throw projectRegistryUnavailable()
+    }
+    if (!target || (expected && (target.sheetId !== expected.sheetId || target.objectId !== expected.objectId))) {
+      throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ABSENT', 'this project has no matching registered sheet', { field: 'projectNo' })
+    }
+    return target
+  }
+
+  // Use only the verified tenant's registry to choose the lease. The transaction pins its
+  // holder and checks the binding again, so a takeover while waiting cannot change the status.
+  async function withProjectLifecycleLease(store, tenantId, projectNo, transition) {
+    const lock = requireStockPreparationProjectWriteLock()
+    if (typeof lock.assertHolderWithin !== 'function') {
+      throw new HttpRouteError(501, PROJECT_WRITE_ERROR_CODES.UNAVAILABLE, 'the project status cannot change without an in-transaction holder check')
+    }
+    const target = await registeredWriteTarget(store, tenantId, projectNo)
+    const scopeKey = sheetWriteScopeKey(target.sheetId)
+    const purpose = 'project_lifecycle'
+    return lock.withProjectWriteLease(scopeKey, { purpose, tenantId, runId: b2aRunId(purpose) }, async (guard) => {
+      const holderWithin = (trx) => lock.assertHolderWithin(trx, scopeKey, {
+        leaseId: guard.hostWriteFence().leaseId, fencingEpoch: guard.fencingEpoch, reason: purpose,
+      })
+      try {
+        return await transition({ sheetId: target.sheetId, objectId: target.objectId, holderWithin })
+      } catch (error) {
+        // The holder check also bounds the wait for a manual writer's shared registration lock.
+        if (error?.code === '55P03') {
+          throw new HttpRouteError(409, PROJECT_WRITE_ERROR_CODES.WRITE_LOCKED, 'another run is writing this stock-prep sheet; retry after it finishes')
+        }
+        if (error instanceof StockPreparationProjectTargetStoreError || error instanceof StockPreparationProjectWriteLockError) throw error
+        throw projectRegistryUnavailable()
+      }
+    })
+  }
   // S3: the project-fields routes need the store's O2(a) surface; the overview refresh needs the
   // list, the project-fields map and the count stamp. Same posture as the lifecycle check above: an
   // older store binding serves the older routes and these fail closed (501).
@@ -7625,6 +7669,17 @@ function requireStockPreparationAudit() {
     })
   }
 
+  // The unlocked overlay can predate a completed archive. Re-read the registration once inside
+  // each sheet lease, before consuming a token, starting a chunk or attempting any writes.
+  async function assertProjectWritableInLease(action, tenantId) {
+    if (!action.projectTarget) return // deployment target, no registry overlay
+    const { projectNo } = action.projectTarget
+    const current = await registeredWriteTarget(requireStockPreparationProjectTargets(), tenantId, projectNo, action.target)
+    if (current.status !== 'active') {
+      throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_ARCHIVED', 'this project\'s stock-preparation sheet is archived; restore it before writing', { field: 'projectNo' })
+    }
+  }
+
   /**
    * The project number a 结转 decision addresses, read off its `idempotencyKey` exactly as
    * confirm-writes.cjs reads it (a real key EMBEDS its projectNo; bom-expansion makeIdempotencyKey).
@@ -8083,7 +8138,10 @@ function requireStockPreparationAudit() {
       labelLocale: () => resolveTemplateLabelLocale(),
       readRecord: (recordId) => getMultitableRecordsApi().getRecord({ sheetId: target.sheetId, recordId }),
       patchBandCellsFor: (guard) => pullBatchFencedPatchFor(target, guard),
-      withLease: lock ? (fn) => lock.withProjectWriteLease(writeScope, { purpose: pullBatchInstall.PULL_BATCH_INSTALL_LEASE_PURPOSE, runId: `pull-batch-install:${crypto.randomUUID()}`, tenantId }, fn) : undefined,
+      withLease: lock ? (fn) => lock.withProjectWriteLease(writeScope, { purpose: pullBatchInstall.PULL_BATCH_INSTALL_LEASE_PURPOSE, runId: `pull-batch-install:${crypto.randomUUID()}`, tenantId }, async (guard) => {
+        await assertProjectWritableInLease(action, tenantId)
+        return fn(guard)
+      }) : undefined,
       holderWithinFor: pullBatchHolderWithinFor,
       bumpAfterRelease: lock ? () => lock.bumpGeneration(writeScope, { reason: 'pull_batch_install', tenantId }) : undefined,
       withRegistryLock: (fn) => registry.withActiveRowLocked({ tenantId, projectNo }, fn),
@@ -8361,7 +8419,10 @@ function requireStockPreparationAudit() {
         return { governed: consult.governed === true, rows: await readRows() }
       },
       assertNoLiveWriter: () => lock.assertNoLiveWriter(writeScope),
-      withLease: (runId, fn) => lock.withProjectWriteLease(writeScope, { purpose: stockPreparationSheetRepair.SHEET_REPAIR_LEASE_PURPOSE, runId, tenantId }, fn),
+      withLease: (runId, fn) => lock.withProjectWriteLease(writeScope, { purpose: stockPreparationSheetRepair.SHEET_REPAIR_LEASE_PURPOSE, runId, tenantId }, async (guard) => {
+        await assertProjectWritableInLease(action, tenantId)
+        return fn(guard)
+      }),
       // Ruling C-4: ONE holder CAS of the guard before the begin spends the one-shot claim — the guard's own pre-write
       // check, so a guard already lost (a failed heartbeat, a lapsed lease) refuses there and the approval is not burnt.
       assertHolder: (guard) => {
@@ -11451,6 +11512,7 @@ function requireStockPreparationAudit() {
         const applyWriteScope = stockPreparationProjectWriteScope(action, body.parameters)
         await projectWriteLock.withProjectWriteLease(applyWriteScope, { purpose: 'small_apply', runId: applyB2aRunId, tenantId: applyTenantId }, async (projectWriteGuard) => {
           leaseEntered = true
+          await assertProjectWritableInLease(action, applyTenantId)
           // B2a entry point (1), apply half — ahead of the credential reload AND of the token consume,
           // so a refusal never burns a single-use dry-run token.
           const {
@@ -12088,6 +12150,7 @@ function requireStockPreparationAudit() {
       const chunkWriteScope = sheetWriteScopeKey(pendingJob.target && pendingJob.target.sheetId)
       const pullMark = largeWritePullMark(runProjectAction, routeScope.tenantId, pendingJob, new Date(runExpansionJob.createdAt))
       const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, async (projectWriteGuard) => {
+        await assertProjectWritableInLease(runProjectAction, routeScope.tenantId)
         // Use the existing sheet scan inside the lease so a late append cannot slip between the
         // check and this chunk. A refused run leaves the stored job and its checkpoint untouched.
         await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
@@ -13534,6 +13597,7 @@ function requireStockPreparationAudit() {
       const carryWriteScope = sheetWriteScopeKey(carryAction.target.sheetId)
       let result
       await projectWriteLock.withProjectWriteLease(carryWriteScope, { purpose: 'carry_confirm', runId: b2aRunId('stock-preparation-carry-confirm'), tenantId }, async (projectWriteGuard) => {
+        await assertProjectWritableInLease(carryAction, tenantId)
         // Batch-refresh step 4 PR-3a (TD-5 as amended by TD-25 / TD-26, refuter R-7): THE CARRY CONSULTS, inside
         // its lease, before the ledger pre-flight — its fail-closed legs refuse (503 unreadable, 409 retargeted /
         // tenant mismatch, 501 unwired, 422 a decision without a project). On a GOVERNED project two rows-based
@@ -14169,8 +14233,8 @@ function requireStockPreparationAudit() {
     // ORDER, pinned by the call-site guard exactly as for the S1 routes: the PULL gate (S0's tier;
     // `stock-prep:admin` and the platform admin pass through the ladder) → the switch → the request
     // (pure: body allowlist + `confirmProjectNo` must repeat the path number) → the host-vouched
-    // scope → the store → the audit vocabulary probe → the transition (one transaction, the tenant's
-    // advisory lock, the row FOR UPDATE, a typed 409 when the precondition fails) → the audit row.
+    // scope → the store → the audit vocabulary probe → the sheet lease → the fenced transition
+    // → release → the audit row. The overview and audit never hold the lease.
     //
     // KNOWN LIMIT, the same as the create's (R-35 (a)): the audit append runs after the transition's
     // transaction has committed; an append that fails leaves the transition in place, unaudited, and
@@ -14190,7 +14254,8 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargetLifecycle()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_ARCHIVE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const archived = await store.archive({ tenantId, projectNo, actorId: actor })
+      const archived = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
+        store.archive({ tenantId, projectNo, actorId: actor, fence }))
       await audit.append({
         tenantId,
         projectId: projectNo,
@@ -14223,7 +14288,8 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargetLifecycle()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_RESTORE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const restored = await store.restore({ tenantId, projectNo, actorId: actor })
+      const restored = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
+        store.restore({ tenantId, projectNo, actorId: actor, fence }))
       await audit.append({
         tenantId,
         projectId: projectNo,

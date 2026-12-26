@@ -794,8 +794,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
 
   /**
    * ONE lifecycle transition (S4). Order pinned by the store suite: transaction → the tenant's
-   * advisory lock (the SAME key `create` takes) → the row FOR UPDATE → the precondition → the
-   * compare-and-set update, all on the transaction handle.
+   * advisory lock (the SAME key `create` takes) → pin the route's lease → the registration FOR
+   * UPDATE → the precondition → the compare-and-set update, all on the transaction handle.
    *
    * THE PRECONDITION IS THE GUARD. `from` is the only status this transition may start from; any
    * other status is the typed `conflictCode`, a missing row is ABSENT. The update's `where` repeats
@@ -814,9 +814,12 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
         throw new Error('createStockPreparationProjectTargetStore: the transaction handle must expose advisoryXactLock, selectOneForUpdate and updateRow')
       }
       await trx.advisoryXactLock(`${PROJECT_TARGET_CREATE_LOCK_PREFIX}${tenantId}`)
+      // Same row order as selected dispatch. Never acquire a lease while holding the registry row.
+      const { fence } = input
+      if (fence) await fence.holderWithin(trx)
       const key = { tenant_id: tenantId, project_no: projectNo }
       const current = await trx.selectOneForUpdate(PROJECT_TARGET_TABLE, key)
-      if (!current) {
+      if (!current || (fence && (current.sheet_id !== fence.sheetId || current.object_id !== fence.objectId))) {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ABSENT_CODE, 'this project has no registered stock-preparation sheet', { field: 'projectNo' })
       }
       if (current.status !== from) {
