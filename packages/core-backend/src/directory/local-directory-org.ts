@@ -48,7 +48,8 @@ import {
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from './access-graph-mutex'
-import { readOrgMembershipHistory } from './org-membership-history'
+import { readOrgMembershipHistory, type OrgMembershipHistoryClient } from './org-membership-history'
+import { activeMembers, actorQuery } from '../employee-directory/members'
 
 function normalizeText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : String(value ?? '').trim()
@@ -137,12 +138,20 @@ const NOTHING_FOUND_ROLLBACK: unique symbol = Symbol('local-directory:nothing-fo
  * Lock order: the anchor work comes before every other lock any writer takes (users, accounts,
  * departments), so two writers for the same org that both need to create the anchor queue on the
  * anchor's unique index before either holds anything else — they cannot deadlock on it.
+ *
+ * `existingProfileIntegrationId` is set only by account archive for a local member profile. That
+ * path share-locks the integration the account already belongs to, including a disabled one, and
+ * does not bootstrap or reactivate it. Every other caller leaves it unset.
  */
 async function withLocalAnchorTransaction<T>(
   orgId: string,
-  work: (client: LocalDirectoryTransactionClient, integration: DirectoryIntegrationSummary) => Promise<T>,
+  work: (
+    client: LocalDirectoryTransactionClient,
+    integration: Pick<DirectoryIntegrationSummary, 'id'>,
+  ) => Promise<T>,
   /** The accounts whose facts `work` writes: declared before the anchor work and every other lock. */
   declaredUserIds: readonly string[] = [],
+  existingProfileIntegrationId?: string,
 ): Promise<T> {
   let anchor: LocalIntegrationAnchorResult | null = null
   let value: T
@@ -150,8 +159,23 @@ async function withLocalAnchorTransaction<T>(
     value = await transaction(async (client) => {
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
       if (declaredUserIds.length > 0) await declareUsersForAccessGraphWrite(client, declaredUserIds)
-      anchor = await getOrCreateLocalIntegrationInTransaction(client, orgId)
-      const result = await work(client, anchor.integration)
+      let integration: Pick<DirectoryIntegrationSummary, 'id'>
+      if (existingProfileIntegrationId) {
+        const locked = await client.query(
+          `SELECT id
+             FROM directory_integrations
+            WHERE id = $1::uuid AND org_id = $2 AND provider = 'local'
+            FOR SHARE`,
+          [existingProfileIntegrationId, orgId],
+        )
+        const id = (locked.rows[0] as { id?: string } | undefined)?.id
+        if (!id) throw NOTHING_FOUND_ROLLBACK
+        integration = { id }
+      } else {
+        anchor = await getOrCreateLocalIntegrationInTransaction(client, orgId)
+        integration = anchor.integration
+      }
+      const result = await work(client, integration)
       if (result === null) throw NOTHING_FOUND_ROLLBACK
       return result
     })
@@ -504,25 +528,55 @@ interface LocalAccountRow {
   created_at: string
   updated_at: string
   local_user_id: string | null
+  link_status: string | null
+  match_strategy: string | null
 }
 
 const LOCAL_ACCOUNT_SELECT = `
   SELECT a.id, a.integration_id, a.external_user_id, a.external_key, a.name, a.email, a.mobile,
-         a.title, a.is_active, a.created_at, a.updated_at, l.local_user_id
+         a.title, a.is_active, a.created_at, a.updated_at, l.local_user_id, l.link_status, l.match_strategy
     FROM directory_accounts a
     LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
 `
 
-/** The local user a local directory account is linked to, read on the pool; empty when there is none. */
-async function readLocalAccountLinkedUser(accountId: string): Promise<string> {
-  const result = await query<{ local_user_id: string | null }>(
-    `SELECT l.local_user_id
+type LocalAccountArchivePeek = {
+  localUserId: string
+  profile: boolean
+  integrationId: string
+  linkStatus: string | null
+  matchStrategy: string | null
+}
+
+/** Link user, profile marker, and integration, read on the pool before any lock. */
+async function readLocalAccountArchivePeek(accountId: string): Promise<LocalAccountArchivePeek> {
+  const result = await query<{
+    local_user_id: string | null
+    link_status: string | null
+    match_strategy: string | null
+    integration_id: string | null
+  }>(
+    `SELECT l.local_user_id, l.link_status, l.match_strategy, a.integration_id
        FROM directory_accounts a
        LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
       WHERE a.id = $1 AND a.provider = 'local'`,
     [accountId],
   )
-  return String(result.rows[0]?.local_user_id ?? '')
+  const row = result.rows[0]
+  return {
+    localUserId: String(row?.local_user_id ?? ''),
+    profile: isLocalMemberProfileLink(row),
+    integrationId: String(row?.integration_id ?? ''),
+    linkStatus: row?.link_status ?? null,
+    matchStrategy: row?.match_strategy ?? null,
+  }
+}
+
+function sameArchiveLinkProvenance(
+  row: { link_status?: string | null; match_strategy?: string | null } | null | undefined,
+  peeked: LocalAccountArchivePeek,
+): boolean {
+  return (row?.link_status ?? null) === peeked.linkStatus
+    && (row?.match_strategy ?? null) === peeked.matchStrategy
 }
 
 async function loadLocalAccount(
@@ -555,14 +609,56 @@ function summarizeLocalAccount(row: LocalAccountRow): LocalAccountSummary {
 }
 
 /**
- * How a local account's link to its platform user was established (`directory_account_links
- * .match_strategy`). A closed set: every member is listed here and nowhere else. The default is
- * the administrator's single explicit creation; a producer that creates accounts in bulk adds its
- * own member rather than reusing the default.
+ * Caller-selectable `directory_account_links.match_strategy` values for `createLocalAccount`.
+ * Closed: `resolveLocalAccountMatchStrategy` accepts only these, so the old route cannot set a
+ * strategy. `local_member_profile` is not a member; the local member profile service writes it.
  */
 export const LOCAL_ACCOUNT_MATCH_STRATEGIES = ['local_explicit'] as const
 export type LocalAccountMatchStrategy = (typeof LOCAL_ACCOUNT_MATCH_STRATEGIES)[number]
 export const DEFAULT_LOCAL_ACCOUNT_MATCH_STRATEGY: LocalAccountMatchStrategy = 'local_explicit'
+
+/** Server-only link written by the local member profile service. Never a caller-selected strategy. */
+export const LOCAL_MEMBER_PROFILE_MATCH_STRATEGY = 'local_member_profile'
+/** Not `linked`: other admin-authority consumers treat every linked account as a grant. */
+export const LOCAL_MEMBER_PROFILE_LINK_STATUS = 'profile'
+
+// The legacy account and membership editors must not change phone visibility through a profile.
+const EXCLUDE_MEMBER_PROFILE = `AND NOT EXISTS (
+  SELECT 1 FROM directory_account_links l
+  WHERE l.directory_account_id = directory_accounts.id
+    AND (l.link_status = 'profile' OR l.match_strategy = 'local_member_profile')
+)`
+
+export async function canManageLocalMemberProfile(
+  client: OrgMembershipHistoryClient,
+  actorId: string,
+  lock: boolean,
+): Promise<boolean> {
+  const actor = await client.query(
+    `WITH members AS (${activeMembers}) ${actorQuery(lock)}`,
+    ['default', actorId],
+  )
+  if (actor.rows[0]?.manager !== true) return false
+  if (lock) {
+    const membership = await client.query(
+      `SELECT 1
+         FROM user_orgs
+        WHERE user_id = $1::text AND org_id = $2 AND is_active IS TRUE
+        FOR SHARE`,
+      [actorId, 'default'],
+    )
+    if (membership.rows.length !== 1) return false
+  }
+  return true
+}
+
+function isLocalMemberProfileLink(
+  row: { match_strategy?: string | null; link_status?: string | null } | undefined,
+): boolean {
+  if (!row) return false
+  return row.match_strategy === LOCAL_MEMBER_PROFILE_MATCH_STRATEGY
+    || row.link_status === LOCAL_MEMBER_PROFILE_LINK_STATUS
+}
 
 /** Resolves the optional input to a member of the closed set; anything else is a validation error. */
 export function resolveLocalAccountMatchStrategy(value: unknown): LocalAccountMatchStrategy {
@@ -738,6 +834,7 @@ export async function updateLocalAccount(
     const locked = await client.query(
       `SELECT id, name, email, mobile, title, is_active FROM directory_accounts
         WHERE id = $1 AND integration_id = $2 AND provider = 'local'
+          ${EXCLUDE_MEMBER_PROFILE}
         FOR UPDATE`,
       [accountId, integration.id],
     )
@@ -769,7 +866,10 @@ export async function updateLocalAccount(
 
 /**
  * Archive-not-delete, same semantics as `archiveLocalDepartment`. Keeps `directory_account_links`
- * intact — the row still says `link_status='linked'`, only `directory_accounts.is_active` flips.
+ * intact. A local member profile uses this same transaction and the one UPDATE below: the
+ * integration it already belongs to is share-locked, including when disabled, and membership and
+ * deprovision evidence are left unchanged. Any other account still says `link_status='linked'`
+ * and still drops membership when it was the last active binding.
  *
  * W4-PRE-1b item B: unlike `applyDirectoryDeprovisionPolicies` (which flips `users.is_active` —
  * a genuine user-level deactivation this line's own boundary reading treats as one that must NOT
@@ -788,6 +888,7 @@ export async function archiveLocalAccount(
   orgId: string,
   accountId: string,
   actorIdInput?: string,
+  authenticatedTenantId?: string,
 ): Promise<LocalAccountSummary | null> {
   // W1-6: the read, the archive and the reload share the anchor's transaction; a missing account
   // (null → 404) rolls back and leaves no anchor. The first read takes no lock, so the lock order
@@ -795,26 +896,37 @@ export async function archiveLocalAccount(
   // The account the directory account is linked to is read before the transaction, so that it can be
   // declared as its first lock. Inside the transaction the link is read again: a link that points
   // elsewhere by then stops the archive, which is made again.
-  const declaredLocalUserId = await readLocalAccountLinkedUser(accountId)
+  const peeked = await readLocalAccountArchivePeek(accountId)
+  const declaredLocalUserId = peeked.localUserId
+  const actorId = normalizeText(actorIdInput)
+  const userIds = declaredLocalUserId ? [declaredLocalUserId] : []
+  if (peeked.profile) {
+    if (!actorId || orgId !== 'default' || authenticatedTenantId !== orgId) return null
+    userIds.push(actorId)
+  }
   return await withLocalAnchorTransaction(orgId, async (client, integration) => {
     const current = await loadLocalAccount(client, integration.id, accountId)
     if (!current) return null
+    // Dormant rows included: a link that changed since the peek must not commit an anchor activation.
+    if (!sameArchiveLinkProvenance(current, peeked)) {
+      throw new LocalDirectoryConflictError('local account binding changed; retry')
+    }
 
     if (current.is_active && (current.local_user_id ?? '') !== declaredLocalUserId) {
       throw new LocalDirectoryConflictError('local account binding changed; retry')
+    }
+    if (peeked.profile || (current.is_active && declaredLocalUserId)) {
+      const lockedUsers = await lockUsersForAccessGraphWrite(client, userIds, { lockOnly: peeked.profile })
+      if (peeked.profile && (!lockedUsers.has(actorId) || !await canManageLocalMemberProfile(client, actorId, true))) return null
+      if (!lockedUsers.has(declaredLocalUserId)) {
+        throw new LocalDirectoryConflictError('local account binding changed; retry')
+      }
     }
     if (current.is_active) {
       // Previously its own inner transaction; its early `return` (account already archived by a
       // concurrent caller) is now this helper's return, so the reload below still runs.
       const archiveIfStillActive = async (): Promise<void> => {
         const expectedLocalUserId = current.local_user_id
-        if (expectedLocalUserId) {
-          const lockedUsers = await lockUsersForAccessGraphWrite(client, [expectedLocalUserId])
-          if (!lockedUsers.has(expectedLocalUserId)) {
-            throw new LocalDirectoryConflictError('local account binding changed; retry')
-          }
-        }
-
         const accountResult = await client.query(
           `SELECT id, is_active
              FROM directory_accounts
@@ -827,15 +939,21 @@ export async function archiveLocalAccount(
         if (!lockedAccount.is_active) return
 
         const linkResult = await client.query(
-          `SELECT local_user_id
+          `SELECT local_user_id, link_status, match_strategy
              FROM directory_account_links
             WHERE directory_account_id = $1
             FOR UPDATE`,
           [accountId],
         )
-        const actualLocalUserId =
-          (linkResult.rows[0] as { local_user_id?: string | null } | undefined)?.local_user_id
-          ?? null
+        const linkRow = linkResult.rows[0] as {
+          local_user_id?: string | null
+          link_status?: string | null
+          match_strategy?: string | null
+        } | undefined
+        if (!sameArchiveLinkProvenance(linkRow, peeked)) {
+          throw new LocalDirectoryConflictError('local account binding changed; retry')
+        }
+        const actualLocalUserId = linkRow?.local_user_id ?? null
         if (actualLocalUserId !== expectedLocalUserId) {
           throw new LocalDirectoryConflictError('local account binding changed; retry')
         }
@@ -846,11 +964,11 @@ export async function archiveLocalAccount(
             WHERE id = $1 AND is_active = TRUE`,
           [accountId],
         )
-        if (expectedLocalUserId) {
+        if (expectedLocalUserId && !isLocalMemberProfileLink(linkRow)) {
           await deactivateUserOrgMembershipIfNoOtherActiveBinding(client, { userId: expectedLocalUserId, orgId })
           await supersedeDeprovisionEvidenceForAccessGraphWrite(client, {
             userIds: [expectedLocalUserId],
-            actorId: normalizeText(actorIdInput) || 'system:local-directory',
+            actorId: actorId || 'system:local-directory',
             reason: 'local directory account archived by an administrator',
           })
         }
@@ -861,7 +979,7 @@ export async function archiveLocalAccount(
     const updated = await loadLocalAccount(client, integration.id, accountId)
     if (!updated) throw new Error('local account archived but reload failed')
     return summarizeLocalAccount(updated)
-  }, declaredLocalUserId ? [declaredLocalUserId] : [])
+  }, userIds, peeked.profile ? peeked.integrationId : undefined)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -916,6 +1034,7 @@ export async function addLocalMembership(input: AddLocalMembershipInput): Promis
     const accountRes = await client.query(
       `SELECT id, is_active FROM directory_accounts
         WHERE id = $1 AND integration_id = $2 AND provider = 'local'
+          ${EXCLUDE_MEMBER_PROFILE}
         FOR UPDATE`,
       [input.accountId, integration.id],
     )
@@ -985,6 +1104,7 @@ export async function switchLocalPrimaryDepartment(
     const accountRes = await client.query(
       `SELECT id, is_active FROM directory_accounts
         WHERE id = $1 AND integration_id = $2 AND provider = 'local'
+          ${EXCLUDE_MEMBER_PROFILE}
         FOR UPDATE`,
       [accountId, integration.id],
     )

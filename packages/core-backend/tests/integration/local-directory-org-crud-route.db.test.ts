@@ -1,8 +1,12 @@
 import { randomUUID } from 'crypto'
 import express from 'express'
 import supertest from 'supertest'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { query, transaction } from '../../src/db/pg'
+import { globalVouchExists, orgVouchExists } from '../../src/directory/departure-vouching'
+import { activeMembers } from '../../src/employee-directory/members'
+import { listLocalProfileDepartments } from '../../src/directory/local-member-profile'
+import { phoneRelations } from '../../src/employee-directory/phone-relations'
 import { applyDirectoryDeprovisionCandidate } from '../../src/directory/deprovision-ledger'
 import { restoreDeprovisionEvent } from '../../src/directory/deprovision-evidence-api'
 import { readOrgMembershipHistory } from '../../src/directory/org-membership-history'
@@ -1110,4 +1114,417 @@ describeIfDatabase('Slice C — local-account create refuses org-membership hist
     // The member-admission fields now say the guard would refuse a second attempt.
     expect(await history(uid, 'default')).toEqual({ hasAnyRow: true, hasOrgRow: true, deprovisionApplied: false })
   })
+})
+
+
+
+// POST /member-profiles. Exact flag 'true' or 404. Missing admin claim, or authenticatedTenantId
+// other than 'default', is 403. Any directory_account_links row, an inactive member, or a foreign
+// or archived department is 409 with no mutation. A clean member gets one name-only local account
+// and a primary non-manager profile link that survives archive; user_orgs, generation, and #6079 stay put.
+const MEMBER_PROFILE_PATH = '/api/admin/directory/local/member-profiles'
+const MEMBER_PROFILE_FLAG = 'LOCAL_MEMBER_PROFILE_ENABLED'
+
+describeIfDatabase('default-only local member profile registration (real DB, HTTP)', () => {
+  const originalFlag = process.env[MEMBER_PROFILE_FLAG]
+  const userIds: string[] = []
+  const departmentIds: string[] = []
+  const orgIds: string[] = []
+  let adminId = ''
+  function restoreFlag(): void {
+    if (originalFlag === undefined) delete process.env[MEMBER_PROFILE_FLAG]
+    else process.env[MEMBER_PROFILE_FLAG] = originalFlag
+  }
+  async function withFlag<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
+    if (value === undefined) delete process.env[MEMBER_PROFILE_FLAG]
+    else process.env[MEMBER_PROFILE_FLAG] = value
+    try { return await run() } finally { restoreFlag() }
+  }
+  async function forget(ids: string[]): Promise<void> {
+    if (ids.length === 0) return
+    await query(`DELETE FROM directory_deprovision_effects WHERE local_user_id = ANY($1::text[])`, [ids])
+    await query(`DELETE FROM directory_deprovision_events WHERE local_user_id = ANY($1::text[])`, [ids])
+    await query(
+      `DELETE FROM directory_accounts WHERE id IN (
+         SELECT directory_account_id FROM directory_account_links WHERE local_user_id = ANY($1::text[]))`,
+      [ids],
+    )
+    await query(`DELETE FROM user_orgs WHERE user_id = ANY($1::text[])`, [ids])
+    await query(`DELETE FROM users WHERE id = ANY($1::text[])`, [ids])
+  }
+  beforeAll(async () => {
+    adminId = await seedUser()
+    await query(`UPDATE users SET role = 'admin', is_active = TRUE, activation_status = 'activated' WHERE id = $1`, [adminId])
+    await query(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, 'default', TRUE)`, [adminId])
+  })
+  afterEach(async () => {
+    restoreFlag()
+    await forget(userIds.splice(0))
+    for (const id of departmentIds.splice(0)) await query(`DELETE FROM directory_departments WHERE id = $1`, [id])
+    const orgs = orgIds.splice(0)
+    if (orgs.length > 0) await query(`DELETE FROM directory_integrations WHERE org_id = ANY($1::text[])`, [orgs])
+  })
+  afterAll(async () => { restoreFlag(); if (adminId) await forget([adminId]) })
+  async function trackMember(isActive = true): Promise<string> {
+    const id = await seedUser()
+    userIds.push(id)
+    await query(`UPDATE users SET is_active = $2, activation_status = 'activated' WHERE id = $1`, [id, isActive])
+    await query(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, 'default', TRUE)`, [id])
+    return id
+  }
+  async function createDepartment(): Promise<string> {
+    const created = await request(adminApp).post('/api/admin/directory/local/departments').send({ name: fixtureName('mprof') })
+    expect(created.status).toBe(200)
+    departmentIds.push(created.body.data.department.id as string)
+    return created.body.data.department.id as string
+  }
+  function profileAgent(userId: string, tenantId: string, claimRole: string | null) {
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      const authed = req as express.Request & { authenticatedTenantId?: string; user?: { id: string; role?: string; authenticatedTenantId: string } }
+      authed.authenticatedTenantId = tenantId
+      authed.user = claimRole === null ? { id: userId, authenticatedTenantId: tenantId } : { id: userId, role: claimRole, authenticatedTenantId: tenantId }
+      next()
+    })
+    app.use('/api/admin/directory/local', adminDirectoryLocalRouter())
+    return request(app)
+  }
+  const adminAgent = () => profileAgent(adminId, 'default', 'admin')
+  async function seen(userId: string) {
+    const memberships = await query<{ org_id: string; is_active: boolean }>(
+      `SELECT org_id, is_active FROM user_orgs WHERE user_id = $1 ORDER BY org_id`, [userId],
+    )
+    const generation = await query<{ g: string }>(`SELECT COALESCE(access_generation, 0)::text AS g FROM users WHERE id = $1`, [userId])
+    const links = await query<{
+      provider: string; name: string; email: string | null; mobile: string | null; is_active: boolean; org_id: string
+      link_status: string; match_strategy: string | null; department_id: string | null; is_primary: boolean | null; is_manager: boolean | null
+    }>(
+      `SELECT a.provider, a.name, a.email, a.mobile, a.is_active, i.org_id, l.link_status, l.match_strategy,
+              ad.directory_department_id::text AS department_id, ad.is_primary, ad.is_manager
+         FROM directory_account_links l
+         JOIN directory_accounts a ON a.id = l.directory_account_id
+         JOIN directory_integrations i ON i.id = a.integration_id
+         LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
+        WHERE l.local_user_id = $1 ORDER BY l.link_status, l.match_strategy, ad.directory_department_id`,
+      [userId],
+    )
+    return { memberships: memberships.rows, generation: generation.rows[0]?.g ?? '0', links: links.rows }
+  }
+  function profileLink(departmentId: string, isActive: boolean) {
+    return {
+      provider: 'local', name: 'Route Test User', email: null, mobile: null, is_active: isActive, org_id: 'default',
+      link_status: 'profile', match_strategy: 'local_member_profile', department_id: departmentId, is_primary: true, is_manager: false,
+    }
+  }
+
+  it('registers a clean member and keeps the profile link, org row, and generation through archive', async () => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    const before = await seen(localUserId)
+    expect(before.links).toEqual([])
+    await withFlag('true', async () => {
+      const agent = adminAgent()
+      const res = await agent.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId })
+      expect(res.status).toBe(200)
+      const accountId = res.body.data.accountId as string
+      expect(res.body).toEqual({ ok: true, data: { localUserId, departmentId, accountId } })
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, true)] })
+      expect((await agent.post(`/api/admin/directory/local/accounts/${accountId}/archive`).send({})).status).toBe(200)
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, false)] })
+      expect(await listLocalProfileDepartments(adminId, localUserId)).toEqual([])
+      await agent.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId }).expect(409)
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, false)] })
+      const audit = await query(
+        "SELECT action_details FROM audit_logs WHERE action = 'directory.local_member_profile.create' AND resource_id = $1",
+        [accountId],
+      )
+      expect(audit.rows).toEqual([{ action_details: { adminUserId: adminId } }])
+    })
+  })
+
+  it.each([
+    ['patch name', (accountId: string) =>
+      profileAgent(adminId, 'other', 'admin').patch(`/api/admin/directory/local/accounts/${accountId}`).send({ name: 'changed' })],
+    ['post membership', (accountId: string, _departmentA: string, departmentB: string) =>
+      profileAgent(adminId, 'other', 'admin').post('/api/admin/directory/local/memberships').send({ accountId, departmentId: departmentB })],
+    ['patch primary', (accountId: string, departmentA: string) =>
+      profileAgent(adminId, 'other', 'admin').patch(`/api/admin/directory/local/memberships/${accountId}:${departmentA}`).send({ isPrimary: true })],
+    ['archive other tenant', (accountId: string) =>
+      profileAgent(adminId, 'other', 'admin').post(`/api/admin/directory/local/accounts/${accountId}/archive`).send({})],
+    ['archive without live admin', async (accountId: string) =>
+      profileAgent(await trackMember(), 'default', 'admin').post(`/api/admin/directory/local/accounts/${accountId}/archive`).send({})],
+  ] as const)('%s returns 404 and leaves the profile and disabled source unchanged', async (_label, send) => {
+    const localUserId = await trackMember()
+    const departmentA = await createDepartment()
+    const departmentB = await createDepartment()
+    const created = await withFlag('true', async () => adminAgent().post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId: departmentA }))
+    expect(created.status).toBe(200)
+    const accountId = created.body.data.accountId as string
+    const before = await seen(localUserId)
+    await withFlag('false', async () => {
+      await query(`UPDATE directory_integrations SET status='disabled' WHERE id=(SELECT integration_id FROM directory_accounts WHERE id=$1)`, [accountId])
+      try {
+        const res = await send(accountId, departmentA, departmentB)
+        expect(res.status).toBe(404)
+        expect(await seen(localUserId)).toEqual(before)
+        const integration = await query<{ status: string }>(`SELECT status FROM directory_integrations WHERE id=(SELECT integration_id FROM directory_accounts WHERE id=$1)`, [accountId])
+        expect(integration.rows[0]?.status).toBe('disabled')
+      } finally {
+        await query(`UPDATE directory_integrations SET status='active' WHERE id=(SELECT integration_id FROM directory_accounts WHERE id=$1)`, [accountId])
+      }
+    })
+  })
+
+  it('uses the profile only for an active member’s directory department, never for authority or manager status', async () => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    const agent = adminAgent()
+    const accountId = await withFlag('true', async () => {
+      const created = await agent.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId }).expect(200)
+      return created.body.data.accountId as string
+    })
+    await agent.patch(`/api/admin/directory/local/memberships/${accountId}:${departmentId}`).send({ isManager: true }).expect(404)
+    const relations = async () => {
+      const input = { user: '$2::text', prospectiveParam: 3 }
+      const result = await query(`WITH members AS (${activeMembers})
+        SELECT ${globalVouchExists(input)} AS global_vouch,
+               ${orgVouchExists({ ...input, orgParam: 1 })} AS org_vouch,
+               (SELECT person->>'department' FROM json_array_elements((${phoneRelations()})->'people') person
+                 WHERE person->>'id' = $2) AS department`, ['default', localUserId, []])
+      return result.rows
+    }
+    const hidden = [{ global_vouch: false, org_vouch: false, department: null }]
+    await withFlag('false', async () => expect(await relations()).toEqual(hidden))
+    await withFlag('true', async () => {
+      expect(await relations()).toEqual([{ ...hidden[0], department: departmentId }])
+      await query("UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = 'default'", [localUserId])
+      expect(await relations()).toEqual(hidden)
+    })
+  })
+
+  it('a stale admin claim or a second active organization cannot create a profile', async () => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    await withFlag('true', async () => {
+      const stale = profileAgent(await trackMember(), 'default', 'admin')
+      const before = await seen(localUserId)
+      await stale.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId }).expect(409)
+      expect(await seen(localUserId)).toEqual(before)
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [localUserId, fixtureName('extra')])
+      const multiOrg = await seen(localUserId)
+      await adminAgent().post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId }).expect(409)
+      expect(await seen(localUserId)).toEqual(multiOrg)
+    })
+  })
+
+  it('two parallel creates yield one profile and one 409 without moving org membership or generation', async () => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    const before = await seen(localUserId)
+    await withFlag('true', async () => {
+      const agent = adminAgent()
+      const body = { localUserId, departmentId }
+      const [first, second] = await Promise.all([agent.post(MEMBER_PROFILE_PATH).send(body), agent.post(MEMBER_PROFILE_PATH).send(body)])
+      expect([first.status, second.status].sort((a, b) => a - b)).toEqual([200, 409])
+      const winner = first.status === 200 ? first : second
+      const loser = first.status === 409 ? first : second
+      expect(winner.body).toEqual({ ok: true, data: { localUserId, departmentId, accountId: winner.body.data.accountId } })
+      expect(loser.body.ok).toBe(false)
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, true)] })
+    })
+  })
+
+  it('keeps the winning primary department when two different departments compete for one member', async () => {
+    const localUserId = await trackMember()
+    const choices = [await createDepartment(), await createDepartment()]
+    const before = await seen(localUserId)
+    await withFlag('true', async () => {
+      const agent = adminAgent()
+      const available = await listLocalProfileDepartments(adminId, localUserId)
+      expect(available.map(item => item.id)).toEqual(expect.arrayContaining(choices))
+      const results = await Promise.all(choices.map(departmentId =>
+        agent.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId }),
+      ))
+      expect(results.map(response => response.status).sort()).toEqual([200, 409])
+      const index = results.findIndex(response => response.status === 200)
+      const departmentId = choices[index]
+      const accountId = results[index].body.data.accountId
+      expect(results[index].body).toEqual({ ok: true, data: { localUserId, departmentId, accountId } })
+      expect(['DIRECTORY_LOCAL_CONFLICT', 'USER_ACCESS_BUSY']).toContain(results[1 - index].body.error.code)
+      const retry = await agent.post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId: choices[1 - index] }).expect(409)
+      expect(retry.body.error.code).toBe('DIRECTORY_LOCAL_CONFLICT')
+      expect(await listLocalProfileDepartments(adminId, localUserId)).toEqual([])
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, true)] })
+      const saved = await query(
+        'SELECT directory_account_id, directory_department_id FROM directory_account_departments WHERE directory_account_id = $1',
+        [accountId],
+      )
+      expect(saved.rows).toEqual([{ directory_account_id: accountId, directory_department_id: departmentId }])
+    })
+  })
+
+  it('rolls back both the account and its link when the primary department insert fails, then permits one retry', async () => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    const before = await seen(localUserId)
+    const body = { localUserId, departmentId }
+    const key = `default:${localUserId}`
+    const probe = `profile_proof_${randomUUID().replace(/-/g, '')}`
+    const stored = async () => (await query(
+      `SELECT (SELECT count(*)::int FROM directory_accounts WHERE provider = 'local' AND external_key = $1) AS accounts,
+              (SELECT count(*)::int FROM directory_account_links WHERE local_user_id = $2) AS links,
+              (SELECT count(*)::int FROM directory_account_departments WHERE directory_department_id = $3) AS departments`,
+      [key, localUserId, departmentId],
+    )).rows[0]
+
+    // The HTTP request uses another connection. A sequence records reaching the last insert even on rollback.
+    expect(departmentId).toMatch(/^[0-9a-f-]{36}$/)
+    await withFlag('true', async () => {
+      const agent = adminAgent()
+      await query(`CREATE SEQUENCE ${probe}`)
+      try {
+        await query(`CREATE FUNCTION ${probe}() RETURNS trigger LANGUAGE plpgsql AS $body$
+          BEGIN
+            IF EXISTS (SELECT FROM directory_accounts a JOIN directory_account_links l ON l.directory_account_id = a.id
+                        WHERE a.id = NEW.directory_account_id AND l.link_status = 'profile'
+                          AND a.external_key = 'default:' || l.local_user_id) THEN
+              PERFORM nextval('${probe}');
+            END IF;
+            RAISE EXCEPTION 'synthetic primary department failure';
+          END
+        $body$`)
+        await query(`CREATE TRIGGER ${probe} AFTER INSERT ON directory_account_departments
+          FOR EACH ROW WHEN (NEW.is_primary AND NEW.directory_department_id = '${departmentId}'::uuid)
+          EXECUTE FUNCTION ${probe}()`)
+        const failed = await agent.post(MEMBER_PROFILE_PATH).send(body).expect(500)
+        expect(failed.body).toEqual({
+          ok: false, error: { code: 'DIRECTORY_LOCAL_INTERNAL_ERROR', message: 'Failed to create local member profile' },
+        })
+        expect((await query(`SELECT last_value::int, is_called FROM ${probe}`)).rows).toEqual([{ last_value: 1, is_called: true }])
+        expect(await stored()).toEqual({ accounts: 0, links: 0, departments: 0 })
+        expect((await listLocalProfileDepartments(adminId, localUserId)).map(item => item.id)).toContain(departmentId)
+        expect(await seen(localUserId)).toEqual(before)
+      } catch (error) {
+        // The suite teardown follows links and cannot find an orphan left by a broken transaction.
+        await query("DELETE FROM directory_accounts WHERE provider = 'local' AND external_key = $1", [key])
+        throw error
+      } finally {
+        await query(`DROP TRIGGER IF EXISTS ${probe} ON directory_account_departments`)
+        await query(`DROP FUNCTION IF EXISTS ${probe}()`)
+        await query(`DROP SEQUENCE ${probe}`)
+      }
+
+      const retry = await agent.post(MEMBER_PROFILE_PATH).send(body).expect(200)
+      const account = await query("SELECT id FROM directory_accounts WHERE provider = 'local' AND external_key = $1", [key])
+      expect(account.rows).toEqual([{ id: retry.body.data.accountId }])
+      expect(retry.body).toEqual({ ok: true, data: { ...body, accountId: account.rows[0].id } })
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, true)] })
+      await agent.post(MEMBER_PROFILE_PATH).send(body).expect(409)
+      expect(await stored()).toEqual({ accounts: 1, links: 1, departments: 1 })
+      expect(await seen(localUserId)).toEqual({ ...before, links: [profileLink(departmentId, true)] })
+    })
+  })
+
+  it('ordinary join of a default member stays 409 DIRECTORY_LOCAL_ORG_MEMBERSHIP_HISTORY (#6079)', async () => {
+    const localUserId = await trackMember()
+    const before = await seen(localUserId)
+    await withFlag('true', async () => {
+      const res = await request(adminApp).post('/api/admin/directory/local/accounts').send({ localUserId })
+      expect(res.status).toBe(409)
+      expect(res.body.error.code).toBe('DIRECTORY_LOCAL_ORG_MEMBERSHIP_HISTORY')
+      expect(JSON.stringify(res.body)).not.toContain(localUserId)
+      expect(await seen(localUserId)).toEqual(before)
+    })
+  })
+
+  it.each(['inactive', 'foreign-dept', 'archived-dept', 'existing-link'])('%s is 409 and does not mutate links or org membership', async (kind) => {
+    let localUserId: string
+    let departmentId: string
+    if (kind === 'existing-link') {
+      localUserId = await seedUser()
+      userIds.push(localUserId)
+      expect((await request(adminApp).post('/api/admin/directory/local/accounts').send({ localUserId })).status).toBe(200)
+      departmentId = await createDepartment()
+    } else {
+      localUserId = await trackMember(kind !== 'inactive')
+      if (kind === 'foreign-dept') {
+        const orgId = `b2-mprof-${STAMP}-${randomUUID().slice(0, 8)}`
+        orgIds.push(orgId)
+        const integration = await query<{ id: string }>(
+          `INSERT INTO directory_integrations (name, corp_id, org_id, provider, status, default_deprovision_policy, sync_enabled)
+           VALUES ($1, 'local:' || $1, $1, 'local', 'active', 'mark_inactive', FALSE) RETURNING id::text AS id`,
+          [orgId],
+        )
+        const inserted = await query<{ id: string }>(
+          `INSERT INTO directory_departments (integration_id, provider, external_department_id, name, is_active, raw)
+           VALUES ($1::uuid, 'local', $2, $2, TRUE, '{}'::jsonb) RETURNING id::text AS id`,
+          [integration.rows[0].id, `${orgId}-dept`],
+        )
+        departmentIds.push(inserted.rows[0].id)
+        departmentId = inserted.rows[0].id
+      } else {
+        departmentId = await createDepartment()
+        if (kind === 'archived-dept') {
+          expect((await request(adminApp).post(`/api/admin/directory/local/departments/${departmentId}/archive`)).status).toBe(200)
+        }
+      }
+    }
+    const before = await seen(localUserId)
+    expect(before.links.map((link) => [link.link_status, link.match_strategy])).toEqual(
+      kind === 'existing-link' ? [['linked', 'local_explicit']] : [],
+    )
+    await withFlag('true', async () => {
+      const res = await adminAgent().post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId })
+      expect(res.status).toBe(409)
+      expect(res.body.ok).toBe(false)
+    })
+    expect(await seen(localUserId)).toEqual(before)
+  })
+
+  it('rejects smuggled and malformed bodies before writing', async () => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    const before = await seen(localUserId)
+    await withFlag('true', async () => {
+      const agent = adminAgent()
+      const smuggled = await agent.post(MEMBER_PROFILE_PATH).send({
+        localUserId, departmentId, org_id: 'attacker-org', corp_id: 'evil-corp', orgId: 'attacker-org', corpId: 'evil-corp',
+        email: 'injected@example.test', mobile: '15550001111', isManager: true, linkStatus: 'linked', matchStrategy: 'local_explicit',
+      })
+      expect(smuggled.status).toBe(400)
+      expect(smuggled.body.error.code).toBe('DIRECTORY_LOCAL_UNKNOWN_FIELDS')
+      for (const body of [{ localUserId, departmentId: 'not-a-uuid' }, { localUserId, departmentId: 123 }, { localUserId: 123, departmentId }, { departmentId }, { localUserId }, {}]) {
+        const res = await agent.post(MEMBER_PROFILE_PATH).send(body)
+        expect(res.status).toBe(400)
+        expect(res.body.error.code).toBe('DIRECTORY_LOCAL_INVALID_INPUT')
+      }
+    })
+    expect(await seen(localUserId)).toEqual(before)
+  })
+
+  it.each([undefined, '', 'false', 'TRUE', 'True', '1', ' true ', 'true '])('flag %j leaves member-profiles closed', async (value) => {
+    const localUserId = await trackMember()
+    const departmentId = await createDepartment()
+    const before = await seen(localUserId)
+    await withFlag(value, async () => {
+      expect((await adminAgent().post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId })).status).toBe(404)
+    })
+    expect(await seen(localUserId)).toEqual(before)
+  })
+
+  it.each([['other-tenant', 'admin'], ['Default', 'admin'], ['default ', 'admin'], ['default', null]] as const)(
+    'tenant %j claim %j is 403 and writes nothing', async (tenantId, claimRole) => {
+      const localUserId = await trackMember()
+      const departmentId = await createDepartment()
+      const before = await seen(localUserId)
+      await withFlag('true', async () => {
+        const actorId = claimRole === null ? `b2-mprof-noclaim-${STAMP}` : adminId
+        const res = await profileAgent(actorId, tenantId, claimRole).post(MEMBER_PROFILE_PATH).send({ localUserId, departmentId })
+        expect(res.status).toBe(403)
+        expect(res.body.ok).toBe(false)
+      })
+      expect(await seen(localUserId)).toEqual(before)
+    },
+  )
 })

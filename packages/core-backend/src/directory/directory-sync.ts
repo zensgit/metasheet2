@@ -1248,6 +1248,10 @@ export async function setLocalMembershipManager(
           AND i.status = 'active'
           AND a.provider = 'local'
           AND i.org_id = $3
+          AND NOT EXISTS (
+            SELECT 1 FROM directory_account_links profile
+            WHERE profile.directory_account_id = a.id AND profile.link_status = 'profile'
+          )
         FOR UPDATE OF a`,
       [identity.directoryAccountId, identity.directoryDepartmentId, normalizedOrgId],
     )

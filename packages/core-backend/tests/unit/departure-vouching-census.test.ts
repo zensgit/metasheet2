@@ -70,6 +70,41 @@ const ROUTED: ReadonlyArray<{ path: string; builders: string[] }> = [
   { path: 'directory/directory-sync.ts', builders: ['orgVouchExists('] },
 ]
 
+// These local edit checks exclude profile links. Neither decides whether to retain a
+// departing member. Pin each complete literal so an added predicate needs review.
+const PROFILE_EDIT_EXCLUSIONS: ReadonlyArray<Pick<Literal, 'path' | 'text'>> = [
+  {
+    path: 'directory/directory-sync.ts',
+    text: `SELECT a.is_active
+         FROM directory_account_departments ad
+         JOIN directory_accounts a ON a.id = ad.directory_account_id
+         JOIN directory_integrations i ON i.id = a.integration_id
+        WHERE ad.directory_account_id = $1::uuid
+          AND ad.directory_department_id = $2::uuid
+          AND i.provider = 'local'
+          AND i.status = 'active'
+          AND a.provider = 'local'
+          AND i.org_id = $3
+          AND NOT EXISTS (
+            SELECT 1 FROM directory_account_links profile
+            WHERE profile.directory_account_id = a.id AND profile.link_status = 'profile'
+          )
+        FOR UPDATE OF a`,
+  },
+  {
+    path: 'directory/local-directory-org.ts',
+    text: `AND NOT EXISTS (
+  SELECT 1 FROM directory_account_links l
+  WHERE l.directory_account_id = directory_accounts.id
+    AND (l.link_status = 'profile' OR l.match_strategy = 'local_member_profile')
+)`,
+  },
+]
+
+function profileEditExclusion(member: Literal) {
+  return PROFILE_EDIT_EXCLUSIONS.find((entry) => entry.path === member.path && entry.text === member.text)
+}
+
 function walk(directory: string, out: string[] = []): string[] {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
@@ -129,11 +164,17 @@ function population(files: SourceFile[]): Literal[] {
     .filter((literal) => /directory_account_links/i.test(literal.text) && /NOT\s+EXISTS/i.test(literal.text))
 }
 
-/** Offences: unclassified members, and classifications that match nothing. */
+/** Every member needs a classification. Each profile edit exclusion must occur exactly once. */
 function census(files: SourceFile[]): string[] {
   const members = population(files)
   const offences: string[] = []
+  for (const entry of PROFILE_EDIT_EXCLUSIONS) {
+    if (members.filter((member) => profileEditExclusion(member) === entry).length !== 1) {
+      offences.push(`expected one profile edit exclusion in ${entry.path}`)
+    }
+  }
   for (const member of members) {
+    if (profileEditExclusion(member)) continue
     const matching = CLASSIFIED.filter(
       (entry) => entry.path === member.path && member.text.includes(entry.contains),
     )
@@ -190,11 +231,23 @@ describe('census of "nobody vouches" statements', () => {
     const members = population(SOURCE)
     expect(members.some((member) => member.path === 'directory/departure-vouching.ts')).toBe(false)
     for (const routed of ROUTED) {
-      expect(members.some((member) => member.path === routed.path)).toBe(false)
+      expect(members.some((member) => member.path === routed.path && !profileEditExclusion(member))).toBe(false)
       const file = SOURCE.find((candidate) => candidate.path === routed.path)
       expect(file).toBeDefined()
       for (const builder of routed.builders) expect(file!.text).toContain(builder)
     }
+  })
+
+  it.each(PROFILE_EDIT_EXCLUSIONS)('pins the profile edit exclusion in $path', ({ path, text }) => {
+    const single = `expected one profile edit exclusion in ${path}`
+    const copy = `\nconst duplicate = \`${text}\`\n`
+    expect(census(withText(SOURCE, path, (src) => src.replace(text, '')))).toEqual([single])
+    expect(census(withText(SOURCE, path, (src) => src + copy))).toEqual([single])
+
+    const edited = withText(SOURCE, path, (src) => src.replace(text, () => `${text} AND NOT EXISTS (SELECT 1)`))
+    expect(census(edited).join('\n')).toContain('is not classified exactly once')
+    const misplaced = withText(SOURCE, 'directory/departure-vouching.ts', (src) => src + copy)
+    expect(census(misplaced).join('\n')).toContain('is not classified exactly once')
   })
 
   it('positive control: an unclassified statement in any scanned file fails the census', () => {

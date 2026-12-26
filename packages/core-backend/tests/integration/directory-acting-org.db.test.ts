@@ -11,9 +11,11 @@
  * Organization A's own ids pass the same checks (the control).
  */
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { Server } from 'node:http'
 import express, { type Router } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { query } from '../../src/db/pg'
 import { adminDirectoryRouter } from '../../src/routes/admin-directory'
 import { adminDirectoryCapabilitiesRouter } from '../../src/routes/admin-directory-capabilities'
@@ -122,7 +124,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   let dualUser = ''
   let saved: Record<string, string | undefined> = {}
 
-  function app(strict: boolean): express.Express {
+  async function app(strict: boolean): Promise<Server> {
     const a = express()
     a.use(express.json())
     a.use((req, _res, next) => {
@@ -139,9 +141,15 @@ suite('MO-A2b directory administration by acting organization (real database, st
     a.use('/api/admin/directory/integration-capabilities', adminDirectoryCapabilitiesRouter(o))
     a.use('/api/admin/directory', adminDirectoryRouter(o))
     a.use('/api/admin/directory', adminNotificationVerificationsRouter(o))
-    return a
+    // Keep each case on one loopback listener, including the route census.
+    const server = a.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    onTestFinished(() => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve())
+    }))
+    return server
   }
-  function send(a: express.Express, call: Call, org: string | null = orgA) {
+  function send(a: Server, call: Call, org: string | null = orgA) {
     let r = request(a)[call.method](`/api/admin/directory${call.path}`).set('x-test-user', ids.userA)
     if (org !== null) r = r.set('x-test-org', org)
     return call.body ? r.send(call.body) : r
@@ -222,7 +230,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('keeps the source commands behind their switch in strict mode too: 409 MULTI_ORG_DISABLED before any read', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     delete process.env.MULTI_ORG_DIRECTORY_SOURCES_ENABLED
     const source = randomUUID()
     const wrong: string[] = []
@@ -242,7 +250,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('answers every route naming organization B\'s rows with its own not-found, from a session of organization A', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     // Every route is called before anything is asserted, so a route that answers gets its write in (the next case checks).
     const wrong: string[] = []
     let called = 0
@@ -269,7 +277,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('reads an integration id given in any other shape the way the service does, and checks that one (round 6 recheck A2B-5a/5b)', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     const wrong: string[] = []
     for (const shape of [[ids.intB], [` ${ids.intB} `], { id: ids.intB }, 12345] as unknown[]) {
       for (const call of [
@@ -290,7 +298,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('leaves organization B out of the lists, and creates in organization A', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     for (const census of Object.values(CENSUS)) {
       if (census.kind !== 'acting-list') continue
       const res = await send(strict, census.call(ids))
@@ -319,7 +327,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('refuses a strict session without an organization on every route that reads or writes organization data', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     const wrong: string[] = []
     for (const [route, census] of Object.entries(CENSUS)) {
       if (census.kind === 'platform') continue
@@ -334,7 +342,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   }, 120_000)
 
   it('lets organization A\'s own ids through the same checks (control)', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     expect((await send(strict, { method: 'get', path: `/accounts/${ids.accA}` })).status).toBe(200)
     expect((await send(strict, { method: 'get', path: `/integrations/${ids.intA}/accounts` })).status).toBe(200)
     const ack = await send(strict, { method: 'post', path: `/alerts/${ids.alertA}/ack` })
@@ -346,7 +354,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('runs the side routers in the acting organization', async () => {
-    const strict = app(true)
+    const strict = await app(true)
     const bindings = await request(strict).get('/api/admin/directory/department-bindings').set('x-test-user', ids.userA).set('x-test-org', orgA)
     expect(bindings.status).toBe(200)
     expect(bindings.body.data.orgId).toBe(orgA)
@@ -377,7 +385,7 @@ suite('MO-A2b directory administration by acting organization (real database, st
   })
 
   it('compatibility mode reads nothing more: organization B\'s rows answer as today (control)', async () => {
-    const compat = app(false)
+    const compat = await app(false)
     expect((await send(compat, { method: 'get', path: `/accounts/${ids.accB}` })).status).toBe(200)
     expect((await send(compat, { method: 'get', path: `/integrations/${ids.intB}/accounts` })).status).toBe(200)
     expect((await send(compat, { method: 'get', path: `/deprovision-events/${ids.eventB}/effects` })).status).toBe(200)

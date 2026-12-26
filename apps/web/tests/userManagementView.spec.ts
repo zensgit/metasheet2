@@ -15,6 +15,7 @@ import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
 const userBatchUpdatePath = ['/api/admin', 'users/batch/update'].join('/')
 const apiFetchMock = vi.fn()
+const readAdminIdentity = vi.hoisted(() => vi.fn())
 const authState = vi.hoisted(() => ({ adminId: 'admin-actor' }))
 const AUTHORIZATION_PENDING_KEY = 'metasheet.adminAuthorizationOperation.pending.v1'
 
@@ -22,7 +23,7 @@ vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
     hasAdminAccess: () => true,
     getCurrentUser: () => (authState.adminId ? { id: authState.adminId } : null),
-    getCurrentUserId: async () => authState.adminId || null,
+    getCurrentUserId: readAdminIdentity,
   }),
 }))
 
@@ -1053,6 +1054,7 @@ describe('UserManagementView', () => {
   beforeEach(() => {
     clearAuthorizationRecovery()
     authState.adminId = 'admin-actor'
+    readAdminIdentity.mockReset().mockImplementation(async () => authState.adminId || null)
     apiFetchMock.mockReset()
     callLog = []
     apiFetchMock.mockImplementation(createApiImplementation(callLog))
@@ -1910,6 +1912,10 @@ describe('UserManagementView', () => {
     expect(container?.textContent).toContain('部门：Assembly')
     expect(container?.textContent).toContain('岗位：Line Lead')
     expect(container?.textContent).toContain('入职：2026-05-29')
+    const fields = detailPanel()!.querySelectorAll('.user-admin__profile-summary > span')
+    expect(Array.from(fields, (field) => field.textContent)).toEqual([
+      '员工号：E-2026-009', '部门：Assembly', '岗位：Line Lead', '入职：2026-05-29',
+    ])
   })
 
   it('refreshes and surfaces the latest mobile when a PROFILE_MOBILE_CONFLICT happens', async () => {
@@ -2383,6 +2389,40 @@ describe('UserManagementView', () => {
         window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
       }
 
+      it.each(['subscriber-first', 'storage-first', 'subscriber-only'] as const)(
+        'refreshes an authorization identity warning once after an organization switch (%s)',
+        async (order) => {
+          mountCatalogues()
+          await flushUi(20)
+          const actor = authState.adminId
+          authState.adminId = ''
+          localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing', epoch: crypto.randomUUID() }))
+          signalSwitch()
+          await settleRendered()
+          expect(readAdminIdentity).not.toHaveBeenCalled()
+          expect(pageStatus()).toBe('当前登录身份还没读到，授权操作已暂停。')
+
+          let release!: (id: string) => void
+          readAdminIdentity.mockReturnValueOnce(new Promise<string>((resolve) => { release = resolve }))
+          publishOrg('beta', actor)
+          notifyAuthPrincipalChange()
+          if (order !== 'storage-first') await settleRendered()
+          if (order !== 'subscriber-only') {
+            window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+            window.dispatchEvent(new Event('focus'))
+            window.dispatchEvent(new Event('focus'))
+          }
+          await settleRendered()
+          expect(readAdminIdentity.mock.calls).toEqual([[false, { revalidate: true }]])
+          expect(pageStatus()).toBe('当前登录身份还没读到，授权操作已暂停。')
+          authState.adminId = actor
+          release(actor)
+          await settleRendered()
+          expect(pageStatus()).toBe('')
+          expect(apiFetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([])
+        },
+      )
+
       function mountCatalogues(holdAlpha?: Promise<void>, ordinarySession = false): string[] {
         publishOrg('alpha')
         if (ordinarySession) {
@@ -2547,6 +2587,140 @@ describe('UserManagementView', () => {
         await flushUi(20)
         expect(shift().value).toBe('')
         expect(creates()).toHaveLength(0)
+      })
+
+      it.each(['subscriber-first', 'storage-first', 'other-account'])(
+        'keeps the interrupted creation notice in the form only for its administrator (%s)',
+        async order => {
+          mountCatalogues()
+          await flushUi(20)
+          field<HTMLButtonElement>('[data-testid="open-invite-user"]').click()
+          await flushUi(20)
+          const panel = field<HTMLElement>('.user-admin__modal--open[aria-hidden="false"]')
+          const actor = authState.adminId
+          let release!: () => void
+          const held = new Promise<void>(resolve => { release = resolve })
+          const base = apiFetchMock.getMockImplementation()!
+          apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url === '/api/admin/users' && init?.method === 'POST') await held
+            return base(url, init)
+          })
+          try {
+            findButtonByText(container!, '创建用户').click()
+            await confirmAdminAuthorization(container!)
+            expect(creates()).toHaveLength(1)
+            authState.adminId = ''
+            localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing', epoch: crypto.randomUUID() }))
+            if (order === 'storage-first') signalSwitch()
+            else {
+              notifyAuthPrincipalChange()
+              await flushUi()
+              window.dispatchEvent(new StorageEvent('storage', { key: EXPLICIT_SESSION_ORG_KEY }))
+            }
+            await settleRendered()
+            expect(container!.textContent).toContain('当前登录身份还没读到，授权操作已暂停')
+            authState.adminId = order === 'other-account' ? 'next-admin' : actor
+            publishOrg('beta')
+            signalSwitch()
+            await settleRendered()
+          } finally {
+            release()
+            await flushUi(20)
+          }
+          expect(creates()).toHaveLength(1)
+          expect(container!.textContent).not.toContain('用户已创建')
+          const notice = '请在原企业核对邀请结果'
+          if (order === 'other-account') expect(container!.textContent).not.toContain(notice)
+          else {
+            expect(panel.textContent).toContain(notice)
+            panel.querySelector<HTMLButtonElement>('.user-admin__modal-backdrop')!.click()
+            await flushUi()
+            expect(container!.textContent).not.toContain(notice)
+          }
+        },
+      )
+
+      it.each(['resend', 'revoke', 'late list', 'late resend', 'late revoke', 'stale click'])(
+        'drops previous invitation details on a direct switch (%s)',
+        async phase => {
+          mountCatalogues()
+          await flushUi(20)
+          const record = { id: 'prior', email: 'prior@example.test', status: 'pending', inviteToken: 'sample' }
+          const base = apiFetchMock.getMockImplementation()!
+          let release!: () => void
+          const held = new Promise<void>(resolve => { release = resolve })
+          let reads = 0
+          const writes: string[] = []
+          const checks: Array<((headers: Headers) => void) | undefined> = []
+          apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit & { assertSession?: (headers: Headers) => void }) => {
+            const path = String(input).split('?')[0]
+            if (path === '/api/admin/invites') {
+              if (++reads === 2 && phase === 'late list') await held
+              return createJsonResponse({ ok: true, data: { items: [record] } })
+            }
+            if (!path.startsWith('/api/admin/invites/prior/')) return base(input, init)
+            writes.push(path)
+            checks.push(init?.assertSession)
+            if (phase.startsWith('late ')) await held
+            return createJsonResponse({ ok: true, data: { onboarding: { inviteMessage: 'prior note' } } })
+          })
+          const tab = field<HTMLButtonElement>('[data-testid="pending-invites-tab"]')
+          tab.click()
+          await flushUi()
+          const refresh = findButtonByText(container!, '刷新邀请记录')
+          refresh.click()
+          await flushUi(20)
+          expect(tab.querySelector('.user-admin__tab-count')?.textContent).toBe('1')
+          const revoke = phase.endsWith('revoke')
+          const action = findButtonByText(container!, revoke ? '撤销邀请' : '重发邀请')
+          const headers = new Headers(authHeaders())
+          if (phase === 'late list') refresh.click()
+          else if (phase !== 'stale click') action.click()
+          await flushUi(20)
+          if (phase === 'resend' || phase === 'revoke') expect(pageStatus()).toContain(record.email)
+          if (phase !== 'revoke') authState.adminId = 'next-admin'
+          publishOrg('beta')
+          notifyAuthPrincipalChange()
+          if (phase === 'stale click') action.click()
+          await settleRendered()
+          release()
+          await flushUi(20)
+          expect(writes).toEqual(phase === 'stale click' || phase === 'late list'
+            ? [] : ['/api/admin/invites/prior/' + (revoke ? 'revoke' : 'resend')])
+          expect(reads).toBe(['resend', 'revoke', 'late list'].includes(phase) ? 2 : 1)
+          expect(pageStatus()).not.toContain(record.email)
+          expect(container!.querySelector('.user-admin__invite-list')).toBeNull()
+          expect(tab.querySelector('.user-admin__tab-count')).toBeNull()
+          expect(refresh.disabled).toBe(false)
+          for (const check of checks) {
+            expect(check).toBeTypeOf('function')
+            expect(() => check!(headers)).toThrow()
+          }
+        },
+      )
+
+      it('drops previous invitation details on a direct switch before storage notification', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const base = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+          if (String(input).split('?')[0] !== '/api/admin/invites') return base(input, init)
+          await held
+          return createJsonResponse({ ok: true, data: { items: [{ id: 'prior', email: 'prior@example.test', status: 'pending' }] } })
+        })
+        field<HTMLButtonElement>('[data-testid="pending-invites-tab"]').click()
+        await flushUi()
+        const refresh = findButtonByText(container!, '刷新邀请记录')
+        refresh.click()
+        await flushUi()
+        expect(refresh.disabled).toBe(true)
+        publishOrg('beta')
+        release()
+        await flushUi(20)
+        expect(refresh.disabled).toBe(false)
+        expect(container!.querySelector('.user-admin__invite-list')).toBeNull()
       })
 
       it('ignores an already sent create response after the invite moves to a new organization', async () => {
@@ -3360,6 +3534,144 @@ describe('UserManagementView', () => {
     expect(container!.textContent).toContain('未开通钉钉扫码')
   })
 
+  function switchInviteSession(): void {
+    localStorage.setItem('auth_token', 'synthetic-next-admin-token')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  }
+
+  it.each(['page', 'invite'])('retires a missing authorization identity warning on live recovery in %s', async (place) => {
+    await mountMembers()
+    if (place === 'invite') {
+      findButtonByText(container!, '邀请用户').click()
+      await settleRendered()
+      expect(container!.querySelector('.user-admin__modal--open')).not.toBeNull()
+    }
+    authState.adminId = ''
+    switchInviteSession()
+    await settleRendered()
+    expect(pageStatus()).toBe('当前登录身份还没读到，授权操作已暂停。')
+    const before = apiFetchMock.mock.calls.length
+    authState.adminId = 'restored-admin'
+    window.dispatchEvent(new Event('focus'))
+    await settleRendered()
+    if (place === 'invite') {
+      container!.querySelector<HTMLButtonElement>('.user-admin__modal--open .user-admin__modal-backdrop')!.click()
+      await settleRendered()
+      expect(container!.querySelector('.user-admin__modal--open')).toBeNull()
+    }
+    expect(pageStatus()).toBe('')
+    expect(readAdminIdentity.mock.calls).toEqual([[false, { revalidate: true }]])
+    expect(apiFetchMock.mock.calls).toHaveLength(before)
+  })
+  it.each(['current', 'late', 'signed-out', 'newer', 'changed', 'different', 'unavailable', 'failed'] as const)(
+    'keeps the authorization identity warning tied to its session on %s readback',
+    async (result) => {
+      await mountMembers()
+      let release!: (id: string | null) => void
+      const pending = new Promise<string | null>((resolve) => { release = resolve })
+      readAdminIdentity.mockImplementationOnce(async () => {
+        const id = await pending
+        if (result === 'failed') throw new Error('Identity unavailable')
+        return id
+      })
+      authState.adminId = ''
+      switchInviteSession()
+      window.dispatchEvent(new Event('focus'))
+      await settleRendered()
+      expect(readAdminIdentity.mock.calls).toEqual([[false, { revalidate: true }]])
+      const warning = '当前登录身份还没读到，授权操作已暂停。'
+      expect(pageStatus()).toBe(warning)
+      if (result === 'signed-out') localStorage.clear()
+      if (result === 'late') {
+        localStorage.setItem('auth_token', 'test-admin-session')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        switchInviteSession()
+        await settleRendered()
+        expect(readAdminIdentity).toHaveBeenCalledTimes(3)
+      }
+      if (result === 'newer' || result === 'changed') {
+        authState.adminId = 'intermediate-admin'
+        window.dispatchEvent(new Event('focus'))
+        await settleRendered()
+        expect(pageStatus()).toBe('')
+        authState.adminId = result === 'newer' ? '' : 'restored-admin'
+        window.dispatchEvent(new Event('focus'))
+        await settleRendered()
+      }
+      const before = apiFetchMock.mock.calls.length
+      authState.adminId = result === 'different' ? 'another-admin' : 'restored-admin'
+      release(result === 'unavailable' ? null : 'restored-admin')
+      await settleRendered()
+      const expected = result === 'changed' ? '登录身份已变化，这次结果不会写入当前成员。' : warning
+      expect(pageStatus()).toBe(result === 'current' ? '' : expected)
+      expect(apiFetchMock.mock.calls).toHaveLength(before)
+    },
+  )
+
+  it('keeps the authorization identity warning on sign-out without a read', async () => {
+    await mountMembers()
+    authState.adminId = ''
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await settleRendered()
+    expect(readAdminIdentity).not.toHaveBeenCalled()
+    expect(pageStatus()).toBe('当前登录身份还没读到，授权操作已暂停。')
+  })
+
+  it('keeps a newer authorization identity warning from a role click when a switch read completes', async () => {
+    await mountMembers()
+    let release!: (id: string) => void
+    readAdminIdentity.mockReturnValueOnce(new Promise<string>((resolve) => { release = resolve }))
+    authState.adminId = ''
+    switchInviteSession()
+    await settleRendered()
+    await openListedUser(container!, 'Alpha')
+    await setSelectValue(container!.querySelector<HTMLSelectElement>('[data-testid="user-role-select"]')!, 'finance_admin')
+    const assign = container!.querySelector<HTMLButtonElement>('[data-testid="assign-role-button"]')!
+    expect(assign.disabled).toBe(false)
+    const before = apiFetchMock.mock.calls.length
+    assign.click()
+    await settleRendered()
+    authState.adminId = 'restored-admin'
+    release('restored-admin')
+    await settleRendered()
+    expect(pageStatus()).toBe('当前登录身份还没读到，授权操作已暂停。')
+    expect(container!.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
+    expect(apiFetchMock.mock.calls).toHaveLength(before)
+  })
+
+  it('leaves a held authorization detached without an authorization identity warning read or replay', async () => {
+    const base = createApiImplementation(callLog)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    onTestFinished(release)
+    const commitPath = '/api/admin/authorization-operations'
+    const commits = () => apiFetchMock.mock.calls.filter(([url]) => url === commitPath)
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === commitPath) await held
+      return base(url, init)
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Alpha')
+    await setSelectValue(container!.querySelector<HTMLSelectElement>('[data-testid="user-role-select"]')!, 'finance_admin')
+    container!.querySelector<HTMLButtonElement>('[data-testid="assign-role-button"]')!.click()
+    await confirmAdminAuthorization(container!)
+    await waitForCondition(() => commits().length === 1)
+    authState.adminId = ''
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new Event('focus'))
+    authState.adminId = 'restored-admin'
+    window.dispatchEvent(new Event('focus'))
+    release()
+    await settleRendered()
+    expect(readAdminIdentity).not.toHaveBeenCalled()
+    const dialog = container!.querySelector<HTMLElement>('[data-testid="admin-authorization-dialog"]')!
+    expect(dialog.textContent).toContain('登录身份已变化，这次结果不会写入当前成员。')
+    expect(dialog.querySelector<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')!.disabled).toBe(true)
+    expect(dialog.querySelector('[data-testid="admin-authorization-read-again"]:enabled')).toBeNull()
+    expect(commits()).toHaveLength(1)
+  })
+
   it('keeps a late invite list from the previous member off the member selected now', async () => {
     let releaseInvites: () => void = () => {}
     const inviteGate = new Promise<void>((resolve) => {
@@ -3856,6 +4168,667 @@ describe('UserManagementView', () => {
         expect(joinButton()).not.toBeNull()
       })
     }
+  })
+
+  describe('local member profile completion for an enabled default-org member', () => {
+    const PROFILE_PATH = '/api/admin/directory/local/member-profiles'
+    const ADMISSION_PATH = '/api/admin/users/user-1/member-admission'
+    const SERVER_TEXT = 'MKLOCALPROFILE private backend failure text'
+    const GENERIC_FAILURE = '未能确认补建结果。请先点击「刷新准入状态」核对本地目录档案。'
+    const DEFAULT_ORGANIZATIONS = {
+      active: [{ orgId: 'default' }],
+      hasTenantContext: true,
+      hasAnyRow: true,
+      deprovisionApplied: false,
+    }
+    const DEPARTMENTS = [
+      { id: 'dept-production-a', name: '生产部' },
+      { id: 'dept-production-b', name: '生产部' },
+      { id: 'dept-quality', name: '质量部' },
+    ]
+
+    type ProfileResponder = () => ReturnType<typeof createJsonResponse> | Promise<ReturnType<typeof createJsonResponse>>
+    let profileCalls: Array<{ method: string | undefined; body: unknown }> = []
+
+    function installLocalProfile(options: {
+      organizations?: unknown
+      departments?: unknown
+      accountEnabled?: boolean
+      directoryMemberships?: unknown
+      admissionUserId?: string
+      archivedOnReadback?: boolean
+      respond?: ProfileResponder
+    } = {}): void {
+      profileCalls = []
+      let created = false
+      const respond: ProfileResponder = options.respond ?? (() => createJsonResponse({
+        ok: true,
+        data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' },
+      }))
+      const base = createApiImplementation(callLog)
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname
+        if (pathname === PROFILE_PATH) {
+          callLog.push(String(input))
+          const body = init?.body ? JSON.parse(String(init.body)) as { localUserId?: string } : undefined
+          profileCalls.push({ method: init?.method, body })
+          const response = await respond()
+          if (response.ok && body?.localUserId) created = true
+          return response
+        }
+        const response = await base(input, init)
+        if (!/^\/api\/admin\/users\/[^/]+\/member-admission$/.test(pathname)) return response
+        const payload = await response.json() as { ok: boolean; data: Record<string, unknown> }
+        const data: Record<string, unknown> = {
+          ...payload.data,
+          organizations: options.organizations ?? DEFAULT_ORGANIZATIONS,
+          directoryMemberships: options.directoryMemberships ?? [],
+          accountEnabled: options.accountEnabled ?? true,
+        }
+        if (options.departments !== undefined) data.localProfileDepartments = options.departments
+        if (options.admissionUserId !== undefined) data.userId = options.admissionUserId
+        if (created) {
+          data.directoryMemberships = [{
+            integrationId: 'local-1',
+            integrationName: '本地目录',
+            provider: 'local',
+            corpId: null,
+            directoryAccountId: 'local-account-1',
+            externalUserId: 'user-1',
+            name: 'Alpha',
+            email: 'alpha@example.com',
+            mobile: null,
+            accountEnabled: !options.archivedOnReadback,
+            accountUpdatedAt: '2026-12-14T00:00:00.000Z',
+            linkStatus: 'profile',
+            matchStrategy: 'local_member_profile',
+            reviewedBy: null,
+            reviewNote: null,
+            linkUpdatedAt: '2026-12-14T00:00:00.000Z',
+            departmentPaths: ['生产部'],
+          }]
+          delete data.localProfileDepartments
+        }
+        return createJsonResponse({ ...payload, data })
+      })
+    }
+
+    function profilePanel(): HTMLElement | null {
+      return container!.querySelector('[data-testid="local-member-profile"]')
+    }
+
+    function departmentSelect(): HTMLSelectElement | null {
+      return container!.querySelector('[data-testid="local-member-profile-department"]')
+    }
+
+    function openButton(): HTMLButtonElement | null {
+      return container!.querySelector('[data-testid="local-member-profile-open"]')
+    }
+
+    function confirmPanel(): HTMLElement | null {
+      return container!.querySelector('[data-testid="local-member-profile-confirm"]')
+    }
+
+    function confirmButton(): HTMLButtonElement | null {
+      return container!.querySelector('[data-testid="local-member-profile-submit"]')
+    }
+
+    function errorText(): string {
+      return container!.querySelector('[data-testid="local-member-profile-error"]')?.textContent?.trim() ?? ''
+    }
+
+    function admissionLoads(): number {
+      return callLog.filter((url) => url.includes(ADMISSION_PATH)).length
+    }
+
+    async function mountPage(): Promise<void> {
+      app = createApp(UserManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi(20)
+      await openListedUser(container!, 'Alpha')
+      await waitForCondition(() => callLog.includes(ADMISSION_PATH))
+      await flushUi(12)
+    }
+
+    async function chooseAndOpen(departmentId = 'dept-production-b'): Promise<void> {
+      await waitForCondition(() => departmentSelect() !== null)
+      await setSelectValue(departmentSelect()!, departmentId)
+      openButton()!.click()
+      await flushUi()
+    }
+
+    it('keeps the original UI and old zero-org entry when the optional department field is absent', async () => {
+      installLocalProfile({
+        organizations: { active: [], hasTenantContext: false, hasAnyRow: false, deprovisionApplied: false },
+      })
+      await mountPage()
+
+      expect(profilePanel()).toBeNull()
+      expect(container!.textContent).not.toContain('补建本地目录档案')
+      expect(container!.querySelector('[data-testid="join-default-org-button"]')).not.toBeNull()
+      expect(container!.querySelector('[data-testid="member-admission-org-none"]')).not.toBeNull()
+    })
+
+    for (const [label, options] of [
+      ['a disabled account', { accountEnabled: false, departments: DEPARTMENTS }],
+      ['no active organization', { organizations: { ...DEFAULT_ORGANIZATIONS, active: [] }, departments: DEPARTMENTS }],
+      ['two active organizations', { organizations: { ...DEFAULT_ORGANIZATIONS, active: [{ orgId: 'default' }, { orgId: 'other' }] }, departments: DEPARTMENTS }],
+      ['a non-default active organization', { organizations: { ...DEFAULT_ORGANIZATIONS, active: [{ orgId: 'other' }] }, departments: DEPARTMENTS }],
+      ['hasAnyRow not positively true', { organizations: { ...DEFAULT_ORGANIZATIONS, hasAnyRow: false }, departments: DEPARTMENTS }],
+      ['deprovisionApplied not positively false', { organizations: { ...DEFAULT_ORGANIZATIONS, deprovisionApplied: true }, departments: DEPARTMENTS }],
+      ['an existing directory membership', { directoryMemberships: [{ departmentPaths: [] }], departments: DEPARTMENTS }],
+      ['an admission for another user', { admissionUserId: 'user-other', departments: DEPARTMENTS }],
+      ['null departments', { departments: null }],
+      ['empty departments', { departments: [] }],
+      ['a non-array department field', { departments: { id: 'dept-1', name: '生产部' } }],
+      ['a blank department id', { departments: [{ id: ' ', name: '生产部' }] }],
+      ['a blank department name', { departments: [{ id: 'dept-1', name: '' }] }],
+      ['a malformed department beside a valid one', { departments: [{ id: 'dept-1', name: '生产部' }, { id: 2, name: '质量部' }] }],
+      ['duplicate department ids', { departments: [{ id: 'dept-1', name: '生产部' }, { id: 'dept-1', name: '质量部' }] }],
+    ] as const) {
+      it(`hides the new action for ${label}`, async () => {
+        installLocalProfile(options)
+        await mountPage()
+
+        expect(profilePanel()).toBeNull()
+        expect(profileCalls).toEqual([])
+      })
+    }
+
+    it('returns focus to the visible menu trigger when closing a member opened from Edit', async () => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      await flushUi()
+      const row = findUserRow(container!, 'Alpha')
+      const menu = row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
+      menu.click()
+      await flushUi()
+      row.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click()
+      await flushUi()
+      expect(document.activeElement?.textContent?.trim()).toBe('基础资料')
+      container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      await flushUi()
+      expect(document.activeElement).toBe(menu)
+      expect(menu.getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('keeps focus with a different section when a profile write fails later', async () => {
+      let finish!: () => void
+      const held = new Promise<void>(resolve => { finish = resolve })
+      installLocalProfile({ departments: DEPARTMENTS, respond: async () => {
+        await held
+        return createJsonResponse({ ok: false }, 500)
+      } })
+      await mountPage()
+      await chooseAndOpen()
+      confirmButton()!.click()
+      await waitForCondition(() => profileCalls.length === 1)
+      const section = container!.querySelectorAll<HTMLElement>('[data-member-section]')[3]
+      section.focus()
+      finish()
+      await waitForCondition(() => errorText() === GENERIC_FAILURE)
+      await flushUi()
+      expect(document.activeElement).toBe(section)
+      expect(departmentSelect()!.value).toBe('dept-production-b')
+      expect(findButtonByText(container!, '刷新准入状态').disabled).toBe(false)
+    })
+
+    it('keeps the last section active when it is too short to reach the sticky header', async () => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      const panel = container!.querySelector<HTMLElement>('.user-admin__panel--detail')!
+      const headings = panel.querySelectorAll<HTMLElement>('[data-member-section]')
+      expect(headings).toHaveLength(5)
+      headings.forEach((heading, i) => {
+        heading.getBoundingClientRect = () => new DOMRect(0, (i - 3) * 140, 240, 26)
+      })
+      Object.defineProperties(panel, { scrollHeight: { value: 1200 }, clientHeight: { value: 600 } })
+      panel.scrollTop = 599.5
+      panel.dispatchEvent(new Event('scroll'))
+      await flushUi()
+      expect(panel.querySelector('nav [aria-current]')?.textContent).toBe('管理范围')
+      panel.scrollTop = 570
+      panel.dispatchEvent(new Event('scroll'))
+      await flushUi()
+      expect(panel.querySelector('nav [aria-current]')?.textContent).toBe('插件使用')
+    })
+
+    it.each(['success', 'failure'])('keeps the profile submission pending when an older refresh finishes first (%s)', async (outcome) => {
+      let releaseWrite!: () => void
+      const write = new Promise<void>(resolve => { releaseWrite = resolve })
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: async () => {
+          await write
+          return createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' } })
+        },
+      })
+      await mountPage()
+      let releaseRead!: () => void
+      const read = new Promise<void>(resolve => { releaseRead = resolve })
+      const previous = apiFetchMock.getMockImplementation()!
+      let held = false
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        const response = await previous(input, init)
+        if (!held && String(input).endsWith(ADMISSION_PATH)) {
+          held = true
+          await read
+          if (outcome === 'failure') return createJsonResponse({ ok: false }, 503)
+        }
+        return response
+      })
+      findButtonByText(container!, '刷新准入状态').click()
+      await waitForCondition(() => held)
+      await chooseAndOpen()
+      confirmButton()!.click()
+      await waitForCondition(() => profileCalls.length === 1)
+      releaseRead()
+      await flushUi(12)
+      const stillPending = confirmButton()?.disabled
+      const blocked = findButtonByText(container!, '刷新插件准入').disabled
+      releaseWrite()
+      await flushUi(20)
+      expect(stillPending).toBe(true)
+      expect(blocked).toBe(true)
+      expect(profileCalls).toHaveLength(1)
+      expect(container!.textContent).toContain('已补建本地目录档案')
+      expect(container!.querySelector('[data-testid="member-admission-load-failure"]')).toBeNull()
+    })
+
+    it('does not show a success receipt for a profile archived before readback', async () => {
+      installLocalProfile({ departments: DEPARTMENTS, archivedOnReadback: true })
+      await mountPage()
+      await chooseAndOpen()
+      confirmButton()!.click()
+      await waitForCondition(() => container!.textContent?.includes('档案状态：停用') ?? false)
+      await flushUi()
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(container!.textContent).not.toContain('本次主部门为')
+      expect(profileCalls).toHaveLength(1)
+    })
+
+    it('keeps member navigation local and lets Escape return from confirmation to the selected department', async () => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      const drawer = container!.querySelector('.user-admin__panel--detail')!
+      const nav = drawer.querySelector('nav[aria-label="成员详情分区"]')!
+      const sections = Array.from(nav.querySelectorAll('button'))
+      expect(sections.map(item => item.textContent?.trim())).toEqual(['基础资料', '角色权限', '成员准入', '插件使用', '管理范围'])
+      const before = window.location.href
+      sections[2].click()
+      expect(document.activeElement?.textContent?.trim()).toBe('成员准入')
+      expect(window.location.href).toBe(before)
+      await chooseAndOpen()
+      expect(confirmPanel()!.contains(document.activeElement)).toBe(true)
+      expect(departmentSelect()!.closest('[hidden]')).not.toBeNull()
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushUi(3)
+      expect(drawer.classList.contains('user-admin__panel--detail-open')).toBe(true)
+      expect(confirmPanel()).toBeNull()
+      expect(departmentSelect()!.value).toBe('dept-production-b')
+      expect(departmentSelect()!.closest('[hidden]')).toBeNull()
+      expect(document.activeElement).toBe(openButton())
+      expect(profileCalls).toEqual([])
+    })
+
+    it.each(['success', '503', 'throw'])('ignores a late %s from an earlier refresh after the profile is saved', async (outcome) => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      let held = false
+      const previous = apiFetchMock.getMockImplementation()!
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        const response = await previous(input, init)
+        if (!held && String(input).endsWith(ADMISSION_PATH)) {
+          held = true
+          await gate
+          if (outcome === '503') return createJsonResponse({ ok: false }, 503)
+          if (outcome === 'throw') throw new Error('stale admission read failed')
+        }
+        return response
+      })
+      findButtonByText(container!, '刷新准入状态').click()
+      await waitForCondition(() => held)
+      await chooseAndOpen()
+      confirmButton()!.click()
+      await waitForCondition(() => container!.textContent?.includes('本地目录档案 1') ?? false)
+      await flushUi(12)
+      expect(profileCalls).toHaveLength(1)
+      release()
+      await flushUi(12)
+      expect(container!.textContent).toContain('本地目录档案 1')
+      expect(profilePanel()).toBeNull()
+      expect(container!.querySelector('[data-testid="member-admission-load-failure"]')).toBeNull()
+      expect(profileCalls).toHaveLength(1)
+    })
+
+    it.each(['organization', 'administrator', 'before notification'])('drops the old profile confirmation on switch (%s)', async (mode) => {
+      onTestFinished(() => localStorage.removeItem('tenantId'))
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      await chooseAndOpen()
+      const submit = confirmButton()!
+      if (mode === 'administrator') {
+        authState.adminId = 'second-admin'
+        localStorage.setItem('auth_token', 'second-admin-session')
+        notifyAuthPrincipalChange()
+      } else {
+        localStorage.setItem('tenantId', 'beta')
+        if (mode === 'organization') window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+      }
+      await flushUi()
+      if (mode !== 'before notification') expect(confirmPanel()).toBeNull()
+      submit.click()
+      await flushUi()
+      expect(profileCalls).toEqual([])
+      expect(confirmPanel()).toBeNull()
+      expect(container!.querySelector('.user-admin__panel--detail-open')).toBeNull()
+    })
+
+    it.each([true, false])('discards the profile receipt when the administrator changes while saving (notified=%s)', async (notified) => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: async () => {
+          await held
+          return createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' } })
+        },
+      })
+      await mountPage()
+      await chooseAndOpen()
+      const loadsBefore = admissionLoads()
+      confirmButton()!.click()
+      await waitForCondition(() => profileCalls.length === 1)
+      const request = apiFetchMock.mock.calls.find(([url]) => url === PROFILE_PATH)?.[1] as ApiFetchOptions
+      const original = new Headers(authHeaders())
+      expect(() => request.assertSession!(original)).not.toThrow()
+      authState.adminId = 'second-admin'
+      localStorage.setItem('auth_token', 'second-admin-session')
+      if (notified) notifyAuthPrincipalChange()
+      expect(() => request.assertSession!(original)).toThrow()
+      release()
+      await flushUi(20)
+      expect(admissionLoads()).toBe(loadsBefore)
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(profilePanel()).toBeNull()
+      expect(profileCalls).toHaveLength(1)
+    })
+
+    it('requires an explicit department, distinguishes duplicate names, confirms the target, and refreshes after a matched receipt', async () => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      await waitForCondition(() => profilePanel() !== null)
+      const loadsBefore = admissionLoads()
+
+      expect(openButton()!.disabled).toBe(true)
+      expect(Array.from(departmentSelect()!.options).map((option) => option.textContent?.trim())).toEqual([
+        '请选择主部门',
+        '生产部（dept-production-a）',
+        '生产部（dept-production-b）',
+        '质量部',
+      ])
+      await chooseAndOpen()
+      expect(profileCalls).toEqual([])
+      expect(openButton()).toBeNull()
+      expect(departmentSelect()!.disabled).toBe(true)
+      expect(confirmPanel()!.getAttribute('role')).toBe('dialog')
+      expect(confirmPanel()!.textContent).toContain('目标用户：Alpha（user-1）')
+      expect(confirmPanel()!.textContent).toContain('主部门：生产部（dept-production-b）')
+      expect(confirmPanel()!.textContent).toContain('核对完整编号')
+      expect(confirmPanel()!.textContent).toContain('用户 ID：user-1')
+      expect(confirmPanel()!.textContent).toContain('部门 ID：dept-production-b')
+      expect(confirmPanel()!.textContent).toContain('补建档案后，主部门将参与通讯录的号码可见性判断。组织归属和主管设置保持不变。')
+      expect(confirmPanel()!.textContent).not.toContain('部门权限')
+      expect(confirmPanel()!.textContent).not.toContain('；')
+
+      confirmButton()!.click()
+      await waitForCondition(() => admissionLoads() > loadsBefore)
+      await flushUi(12)
+
+      expect(profileCalls).toEqual([{
+        method: 'POST',
+        body: { localUserId: 'user-1', departmentId: 'dept-production-b' },
+      }])
+      expect(container!.textContent).toContain('已补建本地目录档案')
+      const receipt = container!.querySelector('[data-testid="member-admission-organizations"] [role="status"]')!
+      expect(receipt.querySelector('strong')?.textContent).toBe('已补建本地目录档案')
+      expect(receipt.querySelector('span')?.textContent).toBe('本次主部门为生产部（dept-production-b）')
+      expect(container!.textContent?.match(/已补建本地目录档案/g)).toHaveLength(1)
+      expect(container!.textContent).toContain('本地目录档案 1')
+      expect(container!.textContent).not.toContain('目录已链接 1')
+      expect(container!.textContent).not.toContain('local_member_profile')
+      expect(errorText()).toBe('')
+      expect(profilePanel()).toBeNull()
+      container!.querySelector<HTMLButtonElement>('[aria-label="关闭成员详情"]')!.click()
+      await flushUi()
+      await openListedUser(container!, 'Alpha')
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(container!.textContent).toContain('本地目录档案 1')
+    })
+
+    it('checks the saved profile on manual refresh after an incomplete receipt without resubmitting', async () => {
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: () => createJsonResponse({ ok: true, data: {} }),
+      })
+      await mountPage()
+      await chooseAndOpen()
+      const loadsBefore = admissionLoads()
+      confirmButton()!.click()
+      await waitForCondition(() => errorText() !== '')
+      expect(errorText()).toBe(GENERIC_FAILURE)
+      expect(admissionLoads()).toBe(loadsBefore)
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+
+      findButtonByText(container!, '刷新准入状态').click()
+      await waitForCondition(() => profilePanel() === null)
+      await flushUi()
+      expect(admissionLoads()).toBe(loadsBefore + 1)
+      expect(profileCalls).toHaveLength(1)
+      expect(container!.textContent).toContain('本地目录档案 · Alpha')
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(errorText()).toBe('')
+    })
+
+    it('does not attach a department receipt to a different directory account in the refreshed details', async () => {
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: () => createJsonResponse({
+          ok: true, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'unmatched-account' },
+        }),
+      })
+      await mountPage()
+      await chooseAndOpen()
+      const loadsBefore = admissionLoads()
+      confirmButton()!.click()
+      await waitForCondition(() => admissionLoads() > loadsBefore)
+      await flushUi(12)
+      expect(container!.textContent).toContain('本地目录档案 1')
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(container!.textContent).not.toContain('本次主部门')
+      expect(profileCalls).toHaveLength(1)
+    })
+
+    it('uses unique short UUID prefixes, falls back on prefix collisions, and keeps full IDs in expandable details', async () => {
+      const collisionA = '123e4567-e89b-42d3-a456-426614174000'
+      const collisionB = '123e4567-0000-42d3-a456-426614174001'
+      const unique = 'abcdef12-e89b-42d3-a456-426614174002'
+      installLocalProfile({
+        departments: [
+          { id: collisionA, name: '生产部' },
+          { id: collisionB, name: '生产部' },
+          { id: unique, name: '生产部' },
+        ],
+      })
+      await mountPage()
+      await waitForCondition(() => departmentSelect() !== null)
+
+      expect(Array.from(departmentSelect()!.options).map((option) => option.textContent?.trim())).toEqual([
+        '请选择主部门',
+        `生产部（${collisionA}）`,
+        `生产部（${collisionB}）`,
+        '生产部（abcdef12）',
+      ])
+      await chooseAndOpen(unique)
+      expect(confirmPanel()!.textContent).toContain('主部门：生产部（abcdef12）')
+      expect(confirmPanel()!.textContent).toContain(`部门 ID：${unique}`)
+      expect(confirmPanel()!.querySelector('details summary')?.textContent?.trim()).toBe('核对完整编号')
+
+      findButtonByText(confirmPanel()!, '取消').click()
+      await flushUi()
+      await chooseAndOpen(collisionA)
+      expect(confirmPanel()!.textContent).toContain(`主部门：生产部（${collisionA}）`)
+      expect(confirmPanel()!.textContent).toContain(`部门 ID：${collisionA}`)
+      expect(profileCalls).toEqual([])
+    })
+
+    for (const [label, respond] of [
+      ['a server failure', () => createJsonResponse({ ok: false, error: { message: SERVER_TEXT } }, 500)],
+      ['an unavailable response', () => createJsonResponse({ ok: false, error: { message: SERVER_TEXT } }, 503)],
+      ['payload ok false', () => createJsonResponse({ ok: false, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' }, error: { message: SERVER_TEXT } })],
+      ['a different local user', () => createJsonResponse({ ok: true, data: { localUserId: 'user-2', departmentId: 'dept-production-b', accountId: 'local-account-1' } })],
+      ['a different department', () => createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-quality', accountId: 'local-account-1' } })],
+      ['a blank account id', () => createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: ' ' } })],
+      ['a missing receipt', () => createJsonResponse({ ok: true, data: { message: SERVER_TEXT } })],
+      ['a network failure', () => Promise.reject(new Error(SERVER_TEXT))],
+    ] as const) {
+      it(`uses fixed Chinese feedback and does not refresh for ${label}`, async () => {
+        installLocalProfile({ departments: DEPARTMENTS, respond })
+        await mountPage()
+        await chooseAndOpen()
+        const loadsBefore = admissionLoads()
+
+        confirmButton()!.click()
+        await waitForCondition(() => errorText() === GENERIC_FAILURE)
+        await flushUi(12)
+
+        expect(profileCalls).toHaveLength(1)
+        expect(admissionLoads()).toBe(loadsBefore)
+        expect(container!.textContent).not.toContain(SERVER_TEXT)
+        expect(container!.textContent).not.toContain('已补建本地目录档案')
+        expect(profilePanel()).not.toBeNull()
+        expect(document.activeElement).toBe(departmentSelect())
+      })
+    }
+
+    it.each(['关闭成员详情', '关闭用户详情'])('reopens at the first section without reviving the confirmation after %s', async (label) => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      const drawer = container!.querySelector<HTMLElement>('.user-admin__panel--detail')!
+      const name = drawer.querySelector<HTMLInputElement>('input[placeholder="姓名"]')!
+      name.value = 'Edited name'
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+      await chooseAndOpen()
+      const stale = confirmButton()!
+      drawer.scrollTop = 640
+      container!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()
+      await flushUi()
+      expect(document.activeElement).toBe(findUserRow(container!, 'Alpha').querySelector('.user-admin__user-body'))
+      await openListedUser(container!, 'Alpha')
+      await flushUi()
+
+      expect(confirmPanel()).toBeNull()
+      expect(departmentSelect()!.value).toBe('dept-production-b')
+      expect(drawer.querySelector<HTMLInputElement>('input[placeholder="姓名"]')!.value).toBe('Edited name')
+      expect(drawer.scrollTop).toBe(0)
+      expect(drawer.querySelector('nav [aria-current]')?.textContent).toBe('基础资料')
+      expect(drawer.contains(document.activeElement)).toBe(true)
+      stale.click()
+      await flushUi()
+      expect(profileCalls).toEqual([])
+      openButton()!.click()
+      await flushUi()
+      expect(confirmPanel()).not.toBeNull()
+    })
+
+    it.each(['open', 'reopened', 'closed'])('prevents duplicate submissions while the matched request is in flight (%s)', async (mode) => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: async () => {
+          await held
+          return createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' } })
+        },
+      })
+      await mountPage()
+      await chooseAndOpen()
+
+      confirmButton()!.click()
+      confirmButton()!.click()
+      await waitForCondition(() => profileCalls.length === 1)
+      expect(confirmButton()!.disabled).toBe(true)
+      expect(departmentSelect()!.disabled).toBe(true)
+      if (mode !== 'open') {
+        container!.querySelector<HTMLButtonElement>('[aria-label="关闭成员详情"]')!.click()
+        await flushUi()
+        if (mode === 'reopened') {
+          await openListedUser(container!, 'Alpha')
+          await flushUi()
+          expect(confirmButton()?.disabled).toBe(true)
+          confirmButton()!.click()
+          expect(profileCalls).toHaveLength(1)
+        }
+      }
+      release()
+      await waitForCondition(() => container!.textContent?.includes('本地目录档案 1') ?? false)
+      if (mode === 'closed') {
+        await openListedUser(container!, 'Alpha')
+        await flushUi()
+        expect(container!.textContent).not.toContain('已补建本地目录档案')
+      } else {
+        await waitForCondition(() => container!.textContent?.includes('已补建本地目录档案') ?? false)
+      }
+      expect(profilePanel()).toBeNull()
+      expect(profileCalls).toHaveLength(1)
+    })
+
+    it('does not submit a confirmation opened for another selected user', async () => {
+      installLocalProfile({ departments: DEPARTMENTS })
+      await mountPage()
+      await chooseAndOpen()
+      const staleSubmit = confirmButton()!
+
+      await openListedUser(container!, 'Bravo')
+      staleSubmit.click()
+      await flushUi(12)
+
+      expect(profileCalls).toEqual([])
+      expect(departmentSelect()!.value).toBe('')
+      expect(openButton()!.disabled).toBe(true)
+      expect(confirmPanel()).toBeNull()
+    })
+
+    it('ignores a late matched receipt after switching users and does not refresh or announce it under the new user', async () => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      installLocalProfile({
+        departments: DEPARTMENTS,
+        respond: async () => {
+          await held
+          return createJsonResponse({ ok: true, data: { localUserId: 'user-1', departmentId: 'dept-production-b', accountId: 'local-account-1' } })
+        },
+      })
+      await mountPage()
+      await chooseAndOpen()
+      confirmButton()!.click()
+      await waitForCondition(() => profileCalls.length === 1)
+
+      await openListedUser(container!, 'Bravo')
+      const loadsBefore = admissionLoads()
+      release()
+      await flushUi(20)
+
+      expect(admissionLoads()).toBe(loadsBefore)
+      expect(container!.textContent).not.toContain('已补建本地目录档案')
+      expect(errorText()).toBe('')
+      expect(departmentSelect()!.value).toBe('')
+      expect(profileCalls).toHaveLength(1)
+    })
   })
 
   describe('#6163: a failed DingTalk-access or member-admission load is shown inside its block', () => {
@@ -6551,7 +7524,7 @@ describe('UserManagementView authorization handlers', () => {
       expect.stringContaining('来源未记录'),
       expect.stringContaining('来源未记录'),
     ])
-    expect(root.textContent).toContain('不是最终业务访问结论')
+    expect(root.querySelector('[data-testid="member-authorization-outline"]')?.textContent).toContain('不是最终业务访问结论')
 
     window.history.replaceState({}, '', '/admin/users')
     await flushUi(8)
