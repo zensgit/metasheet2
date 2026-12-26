@@ -1594,7 +1594,8 @@ async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
   if (mine !== listGeneration || !peopleIdentityHolds()) return
   if (!automatic) refreshingList.value = false
   if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
-  listDay = day
+  // After a failed read the day stays open, so the day check reads again.
+  if (result.kind !== 'error') listDay = day
   if (result.kind === 'ok') {
     listResult.value =
       result.items.length === 0

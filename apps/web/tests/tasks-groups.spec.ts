@@ -3767,6 +3767,28 @@ describe('/tasks — the due filter, the order and the board', () => {
     }
   })
 
+  it('a failed day check itself is tried again until it succeeds', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'today')
+      await choose(el, 'tasks-group-by', 'due')
+      h_.tasksReply.mockImplementationOnce(() => jsonResponse(500, {}))
+      const before = taskReads().length
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flush()
+      expect(taskReads().length).toBe(before + 1)
+      must(el, 'tasks-list-error')
+      await vi.advanceTimersByTimeAsync(180_000)
+      await flush()
+      expect(taskReads().length).toBe(before + 2)
+      expect(shown(el, 'tasks-list-error')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('rows read again during a move leave the board standing', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
