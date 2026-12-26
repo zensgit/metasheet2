@@ -80,13 +80,11 @@ const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
 const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 const MAX_PAGE_INDEX = 10
-/** Both spellings an existing action would silently render as blank: a template, and a bare path expression. */
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
 const ROW_TEMPLATE = /\{\{\s*row\s*\./
 /** The picked row's value, whole value only (ADR §5.2). */
 const ROW_REFERENCE = /^\{\{row\.([A-Za-z_][A-Za-z0-9_]{0,63})\}\}$/
 export const ROW_INPUT_MAX_COLUMNS = 16
-const BARE_STEP_PATH = /^\s*steps\.\w+\./
 /** A step that suspends resumes without the values this run read (ADR §5.4). */
 const SUSPENDING_TYPES: ReadonlySet<string> = new Set(['start_approval', 'wait_for_callback'])
 
@@ -458,8 +456,9 @@ export function ruleTakesPickedRow(shape: CallConnectionRuleShape): boolean {
   return scopedSteps(topLevelSteps(shape)).some((step) => step.type === CALL_CONNECTION_ACTION_TYPE && isRecord(step.config) && step.config.rowInput !== undefined)
 }
 
+/** Both spellings an existing action would silently render as blank: a template, and a text that is nothing but a reference. */
 export function usesStepOutput(value: unknown): boolean {
-  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || BARE_STEP_PATH.test(text))
+  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || stepConditionField(text.trim()) !== null)
 }
 
 function holdsText(value: unknown, matches: (text: string) => boolean): boolean {
