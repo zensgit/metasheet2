@@ -83,7 +83,7 @@ interface SwitchSpec {
 // Every reader is called inside an arrow, never referenced here: this list is built when the module loads.
 const SWITCHES: readonly SwitchSpec[] = [
   { key: 'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED', requirement: 'on', enabled: () => isStockPreparationTenantClaimRequired() },
-  { key: 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', requirement: 'on', enabled: () => isDingTalkIntegrationScopedCredentialsEnabled() },
+  { key: 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', requirement: 'on', enabled: () => false },
   { key: 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', requirement: 'on', enabled: () => isRealtimeRevalidationEnabled() },
   { key: 'DINGTALK_AUTH_AUTO_LINK_EMAIL', requirement: 'off', enabled: () => shouldAutoLinkEmail() },
   { key: 'DINGTALK_AUTH_AUTO_PROVISION', requirement: 'off', enabled: () => shouldAutoProvision() },
