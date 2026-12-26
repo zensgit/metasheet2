@@ -1599,11 +1599,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     key: 'MULTI_ORG_ENABLED',
     type: 'boolean',
     activationValue: 'true',
-    dependsOn: [
-      'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
-      'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
-      'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
-    ],
+    dependsOn: [],
     conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'],
     danger: 'high',
     purpose:
