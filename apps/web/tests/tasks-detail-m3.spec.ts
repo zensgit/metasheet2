@@ -27,6 +27,9 @@ const h_ = vi.hoisted(() => ({
   getParentCandidates: vi.fn(),
   addAssignee: vi.fn(),
   removeAssignee: vi.fn(),
+  replaceAssignee: vi.fn(),
+  searchPeople: vi.fn(),
+  getTaskPeople: vi.fn(),
   setCompletionMode: vi.fn(),
   addFollower: vi.fn(),
   removeFollower: vi.fn(),
@@ -69,7 +72,8 @@ vi.mock('../src/tasks/tasksApi', async () => {
     getTask: h_.getTask,
     // Package 1b: the detail page reads the names on the task; a bare stub answers undefined,
     // which the page reads as "no names" and leaves the ids as they are.
-    getTaskPeople: vi.fn(),
+    getTaskPeople: h_.getTaskPeople,
+    searchPeople: h_.searchPeople,
     listTasks: h_.listTasks,
     createTask: h_.createTask,
     completeTask: h_.completeTask,
@@ -82,6 +86,7 @@ vi.mock('../src/tasks/tasksApi', async () => {
     isPathSafeSegment: actual.isPathSafeSegment,
     addAssignee: h_.addAssignee,
     removeAssignee: h_.removeAssignee,
+    replaceAssignee: h_.replaceAssignee,
     setCompletionMode: h_.setCompletionMode,
     addFollower: h_.addFollower,
     removeFollower: h_.removeFollower,
@@ -273,6 +278,9 @@ beforeEach(() => {
   h_.getParentCandidates.mockReset().mockResolvedValue({ kind: 'ok', items: [] })
   h_.addAssignee.mockReset()
   h_.removeAssignee.mockReset()
+  h_.replaceAssignee.mockReset()
+  h_.searchPeople.mockReset()
+  h_.getTaskPeople.mockReset()
   h_.setCompletionMode.mockReset()
   h_.addFollower.mockReset()
   h_.removeFollower.mockReset()
@@ -1298,6 +1306,352 @@ describe('TasksView detail — complete and reopen a subtask', () => {
 // ---------------------------------------------------------------------------------------------
 // Assignees / completion mode (§3.3, §3.4)
 // ---------------------------------------------------------------------------------------------
+
+describe('TasksView detail — assignee replacement', () => {
+  const replace = 'tasks-detail-assignee-replace'
+  const yes = 'tasks-detail-membership-confirm-yes'
+  const prompt = 'tasks-detail-membership-prompt'
+  const notice = 'tasks-detail-membership-notice'
+  const error = 'tasks-detail-membership-error'
+  const picker = 'task-people-picker'
+  const done = [
+    { userId: 'u1', completedAt: '2026-09-28T08:00:00Z' },
+    { userId: 'u2', completedAt: '2026-09-28T09:30:00Z' },
+  ]
+  const old = { userId: 'u3', completedAt: null }
+  const next = { userId: 'u4', completedAt: null }
+  const updated = () => taskDetail({ assignees: [...done, next] })
+  const rows = (el: HTMLElement) => shownAll(el, 'tasks-detail-assignee').map(row => row.dataset.assigneeId)
+  const check = (el: HTMLElement, id: string) => el.querySelector<HTMLInputElement>(`[data-person-id="${id}"] input`)!
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    h_.getTask.mockImplementation(async (id: string) => ({ kind: 'ok', task: taskDetail({ id, assignees: [...done, old] }) }))
+    h_.getTaskPeople.mockResolvedValue({ kind: 'ok', people: new Map([['u3', { name: 'Alex', status: 'inactive' }]]) })
+    h_.searchPeople.mockResolvedValue({
+      kind: 'ok', hasMore: false, requiresQuery: false,
+      items: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].map(id => ({ id, name: id === 'u4' ? 'Sam' : id, detail: '', canUseTasks: id !== 'u6' })),
+    })
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  async function search(el: HTMLElement, term = 'a'): Promise<void> {
+    typeInto(el, 'task-people-picker-search', term)
+    await vi.advanceTimersByTimeAsync(300)
+    await flush()
+  }
+
+  async function pick(el: HTMLElement, confirm = true): Promise<void> {
+    clickOn(el, replace)
+    await flush()
+    await search(el)
+    check(el, 'u4').click()
+    await flush()
+    if (confirm) {
+      clickOn(el, 'task-people-picker-confirm')
+      await flush()
+      expect(shown(el, yes)).toBeTruthy()
+    }
+    expect(h_.replaceAssignee).not.toHaveBeenCalled()
+  }
+
+  it.each([
+    ['manager', 'open', false, true, true],
+    ['list editor', 'open', true, false, false],
+    ['legacy editor', 'open', true, undefined, true],
+    ['legacy reader', 'open', false, undefined, false],
+    ['done task', 'done', true, true, false],
+  ] as const)('offers only unfinished rows for the %s', async (_case, status, canEdit, canManageMembers, visible) => {
+    const task = { ...taskDetail({ status, assignees: [...done, old] }), canEdit, canManageMembers }
+    h_.getTask.mockResolvedValue({ kind: 'ok', task })
+    const el = await mountAt('/tasks/t1')
+    expect(shownAll(el, replace).map(button => button.closest('li')?.dataset.assigneeId)).toEqual(visible ? ['u3'] : [])
+    expect(shownAll(el, 'tasks-detail-assignee-remove')).toHaveLength((canManageMembers ?? canEdit) ? 3 : 0)
+  })
+
+  it('limits the assignee picker to one eligible outsider across searches and resets on cancel', async () => {
+    const el = await mountAt('/tasks/t1')
+    await pick(el, false)
+    expect(shown(el, picker)?.getAttribute('aria-label')).toBe('选择接手人')
+    for (const id of ['u1', 'u2', 'u3', 'u5', 'u6']) expect(check(el, id).disabled).toBe(true)
+    check(el, 'u4').click()
+    await flush()
+    for (const id of ['u1', 'u2', 'u3', 'u6']) expect(check(el, id).disabled).toBe(true)
+    expect(check(el, 'u5').disabled).toBe(false)
+    check(el, 'u4').click()
+    h_.searchPeople.mockResolvedValueOnce({ kind: 'ok', items: [{ id: 'u7', name: 'May', canUseTasks: true }] })
+    await search(el, 'May')
+    expect(check(el, 'u7').disabled).toBe(true)
+    clickOn(el, 'task-people-picker-cancel')
+    await flush()
+    expect(document.activeElement).toBe(shown(el, replace))
+    expect(shown(el, yes)).toBeNull()
+    clickOn(el, 'tasks-detail-pick-assignee')
+    await flush()
+    await search(el)
+    expect(check(el, 'u3').disabled).toBe(false)
+    expect(h_.addAssignee).not.toHaveBeenCalled()
+  })
+
+  it('names the handoff, guards Enter and double clicks, and cancels back to the row', async () => {
+    const el = await mountAt('/tasks/t1')
+    const opener = shown(el, replace)!
+    expect(opener.textContent).toBe('换人')
+    expect(opener.getAttribute('aria-label')).toBe('换人，原负责人「Alex」')
+    await pick(el)
+    expect(shown(el, prompt)?.textContent).toBe('把「Alex」未完成的部分交给「Sam」？')
+    const button = shown(el, yes)!
+    expect(button.getAttribute('aria-describedby')).toBe(shown(el, prompt)!.id)
+    expect(document.activeElement).toBe(button)
+    for (const control of [opener, button]) {
+      const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+      control.dispatchEvent(held)
+      expect(held.defaultPrevented).toBe(true)
+    }
+    isZh.value = false
+    await flush()
+    expect(opener.getAttribute('aria-label')).toBe('Replace assignee "Alex"')
+    expect(shown(el, prompt)?.textContent).toBe('Transfer unfinished work from "Alex" to "Sam"?')
+    vi.advanceTimersByTime(1)
+    button.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(document.activeElement).toBe(opener)
+    await pick(el)
+    clickOn(el, 'tasks-detail-membership-confirm-cancel')
+    await flush()
+    expect(document.activeElement).toBe(opener)
+    expect(h_.replaceAssignee).not.toHaveBeenCalled()
+    expect(h_.addAssignee).not.toHaveBeenCalled()
+    expect(h_.removeAssignee).not.toHaveBeenCalled()
+  })
+
+  it('shows the returned roster before the reread and keeps both completion times and the draft', async () => {
+    const el = await mountAt('/tasks/t1')
+    const completed = () => shownAll(el, 'tasks-detail-assignee-status').slice(0, 2).map(row => row.textContent)
+    const before = completed()
+    const read = deferred<unknown>()
+    h_.getTask.mockReturnValueOnce(read.promise)
+    h_.replaceAssignee.mockResolvedValue({ kind: 'ok', task: updated() })
+    typeInto(el, 'tasks-detail-comment-input', 'draft')
+    await pick(el)
+    const confirm = shown(el, yes)!
+    confirm.click()
+    confirm.click()
+    await flush()
+    expect(h_.replaceAssignee.mock.calls).toEqual([['t1', 'u3', 'u4']])
+    expect(h_.addAssignee).not.toHaveBeenCalled()
+    expect(h_.removeAssignee).not.toHaveBeenCalled()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(rows(el)).toEqual(['u1', 'u2', 'u4'])
+    expect(completed()).toEqual(before)
+    expect((shown(el, replace) as HTMLButtonElement).disabled).toBe(true)
+    read.resolve({ kind: 'ok', task: { ...updated(), canManageMembers: false } })
+    await flush()
+    expect(shown(el, replace)).toBeNull()
+    expect(shown(el, notice)?.textContent).toBe('已换人。')
+    expect(shown(el, notice)?.parentElement?.getAttribute('role')).toBe('status')
+    expect(document.activeElement).toBe(el.querySelector('[data-assignee-id="u4"]'))
+    expect((shown(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('draft')
+    expect(unloadPrevented()).toBe(true)
+    await discardAndGo(el, '/tasks')
+  })
+
+  it('does not take focus back after the viewer moved away', async () => {
+    const el = await mountAt('/tasks/t1')
+    const result = deferred<unknown>()
+    h_.replaceAssignee.mockReturnValue(result.promise)
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: updated() })
+    await pick(el)
+    clickOn(el, yes)
+    const other = shown(el, 'tasks-detail-back-link')!
+    other.focus()
+    other.blur()
+    result.resolve({ kind: 'ok', task: updated() })
+    await flush()
+    expect(document.activeElement).toBe(document.body)
+    expect(shown(el, notice)).toBeTruthy()
+  })
+
+  it('distinguishes identical names and allows long rows and prompts to wrap at 390 px', async () => {
+    const name = 'Alex'.repeat(40)
+    h_.getTaskPeople.mockResolvedValue({ kind: 'ok', people: new Map([['u3', { name, status: 'active' }]]) })
+    h_.searchPeople.mockResolvedValue({ kind: 'ok', items: [{ id: 'u4', name, canUseTasks: true }] })
+    const el = await mountAt('/tasks/t1')
+    await pick(el)
+    expect(shown(el, prompt)?.textContent).toBe(`把「${name} · u3」未完成的部分交给「${name} · u4」？`)
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/@media \(max-width: 720px\)[\s\S]*?\.tasks-view__detail-assignee\s*\{[^}]*flex-wrap:\s*wrap;/)
+    expect(source).toMatch(/\.tasks-view__detail-assignee-id\s*\{[^}]*overflow-wrap:\s*anywhere;/)
+    expect(source).toMatch(/#tasks-detail-membership-prompt\s*\{[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
+  it('keeps unsaved edits and the leave warning after a conflict refresh', async () => {
+    const fields = { version: 1, description: 'old', startDate: null, startTime: null, remindAt: null }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...taskDetail({ assignees: [...done, old] }), ...fields } })
+      .mockResolvedValue({ kind: 'ok', task: { ...updated(), ...fields, version: 2, description: 'changed' } })
+    h_.replaceAssignee.mockResolvedValue({ kind: 'conflict', code: 'ASSIGNEES_CHANGED' })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, 'tasks-detail-editor-description', 'unsaved')
+    await pick(el)
+    clickOn(el, yes)
+    await flush()
+    expect((shown(el, 'tasks-detail-editor-description') as HTMLTextAreaElement).value).toBe('unsaved')
+    expect(shown(el, 'tasks-detail-editor-server-updated')).toBeTruthy()
+    expect(unloadPrevented()).toBe(true)
+    await discardAndGo(el, '/tasks/t2')
+  })
+
+  it.each([
+    ['picker', 'task'], ['confirmation', 'task'],
+    ['picker', 'account'], ['confirmation', 'account'],
+    ['picker', 'roster'], ['confirmation', 'roster'],
+  ])('drops the %s when the %s changes', async (stage, change) => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      const el = await mountAt('/tasks/t1')
+      await pick(el, stage === 'confirmation')
+      const stale = shown(el, stage === 'confirmation' ? yes : 'task-people-picker-confirm')!
+      if (change === 'task') {
+        await router!.push('/tasks/t2')
+        await router!.push('/tasks/t1')
+      } else if (change === 'account') {
+        localStorage.setItem('auth_token', 'new-viewer')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      } else {
+        h_.addFollower.mockResolvedValue({ kind: 'ok', task: { followers: ['f1'] } })
+        h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ assignees: [done[0], old] }) })
+        typeInto(el, 'tasks-detail-add-follower-input', 'f1')
+        submitForm(el, 'tasks-detail-add-follower-form')
+      }
+      await flush()
+      expect(h_.getTask.mock.calls.length).toBeGreaterThan(1)
+      expect(shown(el, picker)).toBeNull()
+      expect(shown(el, yes)).toBeNull()
+      stale.click()
+      await flush()
+      expect(shown(el, yes)).toBeNull()
+      expect(h_.replaceAssignee).not.toHaveBeenCalled()
+      expect(h_.addAssignee).not.toHaveBeenCalled()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('ignores a late success after leaving and returning to the same task', async () => {
+    const el = await mountAt('/tasks/t1')
+    const write = deferred<unknown>()
+    h_.replaceAssignee.mockReturnValue(write.promise)
+    await pick(el)
+    clickOn(el, yes)
+    await router!.push('/tasks/t2')
+    await router!.push('/tasks/t1')
+    await flush()
+    write.resolve({ kind: 'ok', task: updated() })
+    await flush()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(h_.getTask).toHaveBeenCalledTimes(3)
+    expect(rows(el)).toEqual(['u1', 'u2', 'u3'])
+    expect(shown(el, notice)).toBeNull()
+  })
+
+  it.each([
+    ['ASSIGNEES_CHANGED', '负责人名单已变化，请核对后重新选择。'],
+    ['ASSIGNEE_COMPLETED', '此人或任务已完成，不能换人。'],
+  ])('rereads once without retry on %s', async (code, message) => {
+    const el = await mountAt('/tasks/t1')
+    h_.replaceAssignee.mockResolvedValue({ kind: 'conflict', code })
+    const task = code === 'ASSIGNEES_CHANGED' ? updated() : taskDetail({ assignees: [...done, { ...old, completedAt: done[0].completedAt }] })
+    h_.getTask.mockResolvedValue({ kind: 'ok', task })
+    await pick(el)
+    clickOn(el, yes)
+    await flush()
+    expect(shown(el, error)?.textContent).toBe(message)
+    expect(shown(el, error)?.getAttribute('role')).toBe('alert')
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, yes)).toBeNull()
+    expect(el.querySelector('[data-assignee-id="u3"] [data-testid="tasks-detail-assignee-replace"]')).toBeNull()
+    expect(h_.replaceAssignee).toHaveBeenCalledTimes(1)
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['INACTIVE_ORG_MEMBER', '该用户不在当前组织或已停用'],
+    ['ASSIGNEE_TASK_ACCESS_REQUIRED', '对方还不能使用任务功能，请管理员先为其开通任务权限。'],
+  ])('uses the add error for %s', async (code, message) => {
+    const el = await mountAt('/tasks/t1')
+    h_.replaceAssignee.mockResolvedValue({ kind: 'validation', code })
+    await pick(el)
+    clickOn(el, yes)
+    await flush()
+    expect(shown(el, error)?.textContent).toBe(message)
+    expect(h_.getTask).toHaveBeenCalledTimes(1)
+    expect(rows(el)).toEqual(['u1', 'u2', 'u3'])
+    expect(shown(el, notice)).toBeNull()
+  })
+
+  it.each([0, 200, 503])('uses the reread roster for an uncertain result (%i)', async (status) => {
+    const el = await mountAt('/tasks/t1')
+    h_.replaceAssignee.mockResolvedValue({ kind: 'error', status })
+    if (status !== 503) h_.getTask.mockResolvedValue({ kind: 'ok', task: updated() })
+    await pick(el)
+    clickOn(el, yes)
+    await flush()
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(rows(el)).toEqual(['u1', 'u2', status === 503 ? 'u3' : 'u4'])
+    expect(shown(el, error)?.textContent).toBe('未收到明确的换人结果，请核对负责人名单。')
+    expect(shown(el, notice)).toBeNull()
+    expect(h_.replaceAssignee).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['ok', 'not_found', 'forbidden', 'error'])('checks a replacement 404 against a fresh detail (%s)', async kind => {
+    const el = await mountAt('/tasks/t1')
+    h_.replaceAssignee.mockResolvedValue({ kind: 'not_found' })
+    const read = deferred<unknown>()
+    h_.getTask.mockReturnValueOnce(read.promise)
+    await pick(el)
+    clickOn(el, yes)
+    await flush()
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    expect(shown(el, error)).toBeNull()
+    read.resolve({ kind, task: taskDetail({ assignees: [...done, old] }) })
+    await flush()
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    if (kind === 'ok') {
+      expect(shown(el, error)?.textContent).toBe('当前服务版本不支持换人，请分别添加和移除')
+      expect(shown(el, 'tasks-detail-not-found')).toBeNull()
+      expect(shown(el, 'tasks-action-error')).toBeNull()
+      isZh.value = false
+      await flush()
+      expect(shown(el, error)?.textContent).toContain('Add and remove them separately')
+    } else {
+      expect(shown(el, `tasks-detail-${kind.replace('_', '-')}`)).toBeTruthy()
+      expect(el.textContent).not.toContain('当前服务版本')
+    }
+    expect(h_.addAssignee).not.toHaveBeenCalled()
+    expect(h_.removeAssignee).not.toHaveBeenCalled()
+    expect(h_.replaceAssignee).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['not_found', 'forbidden'])('warns before replacing myself and drops inaccessible detail (%s)', async kind => {
+    h_.getCurrentUserId.mockResolvedValue('u3')
+    const el = await mountAt('/tasks/t1')
+    h_.replaceAssignee.mockResolvedValue({ kind: 'ok', task: updated() })
+    h_.getTask.mockResolvedValue({ kind })
+    typeInto(el, 'tasks-detail-comment-input', 'draft')
+    await pick(el)
+    expect(shown(el, prompt)?.textContent).toContain('换掉自己后，你可能无法再查看此任务。请先保存更改。')
+    clickOn(el, yes)
+    await flush()
+    expect(shown(el, 'tasks-detail')).toBeNull()
+    expect(shown(el, `tasks-detail-${kind.replace('_', '-')}`)).toBeTruthy()
+    expect((shown(el, 'tasks-detail-comment-draft') as HTMLTextAreaElement).value).toBe('draft')
+    expect(unloadPrevented()).toBe(true)
+    expect(el.textContent).not.toContain('当前服务版本')
+  })
+})
 
 describe('TasksView detail — assignees and completion mode', () => {
   const done = { userId: 'u1', completedAt: '2026-09-28T00:00:00.000Z' }

@@ -511,6 +511,8 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   completedAt: ['2026-10-01 17:30'],
   membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
+  assigneeReplaceNamed: ['u2'],
+  assigneeReplacePrompt: ['u2', 'u3'],
   followerRemoveNamed: ['u2'],
   commentEditNamed: ['u2'],
   commentDeleteNamed: ['u2'],
@@ -567,26 +569,35 @@ describe('labels — every value is in its own language', () => {
     const label = 'Shared label · u2'
     expect([
       TASKS_FMT_ZH.assigneeRemoveNamed(label),
+      TASKS_FMT_ZH.assigneeReplaceNamed(label),
       TASKS_FMT_ZH.followerRemoveNamed(label),
       TASKS_FMT_ZH.commentEditNamed(label),
       TASKS_FMT_ZH.commentDeleteNamed(label),
     ]).toEqual([
       '移除负责人「Shared label · u2」',
+      '换人，原负责人「Shared label · u2」',
       '移除关注人「Shared label · u2」',
       '编辑「Shared label · u2」的评论',
       '删除「Shared label · u2」的评论',
     ])
     expect([
       TASKS_FMT_EN.assigneeRemoveNamed(label),
+      TASKS_FMT_EN.assigneeReplaceNamed(label),
       TASKS_FMT_EN.followerRemoveNamed(label),
       TASKS_FMT_EN.commentEditNamed(label),
       TASKS_FMT_EN.commentDeleteNamed(label),
     ]).toEqual([
       'Remove assignee "Shared label · u2"',
+      'Replace assignee "Shared label · u2"',
       'Remove follower "Shared label · u2"',
       'Edit comment by "Shared label · u2"',
       'Delete comment by "Shared label · u2"',
     ])
+  })
+
+  it('names both sides of the replacement in order in both languages', () => {
+    expect(TASKS_FMT_ZH.assigneeReplacePrompt('Alex', 'Sam')).toBe('把「Alex」未完成的部分交给「Sam」？')
+    expect(TASKS_FMT_EN.assigneeReplacePrompt('Alex', 'Sam')).toBe('Transfer unfinished work from "Alex" to "Sam"?')
   })
 
   it('every ZH string contains CJK', () => {
@@ -711,6 +722,15 @@ describe('codeMessage', () => {
     expect(codeMessage('ASSIGNEE_TASK_ACCESS_REQUIRED', TASKS_ZH)).toBe('对方还不能使用任务功能，请管理员先为其开通任务权限。')
     expect(codeMessage('ASSIGNEE_TASK_ACCESS_REQUIRED', TASKS_EN)).toBe(
       "This person can't use tasks yet. Ask an administrator to give them task access.",
+    )
+  })
+
+  it('distinguishes replacement conflicts in both languages', () => {
+    expect(codeMessage('ASSIGNEES_CHANGED', TASKS_ZH)).toBe('负责人名单已变化，请核对后重新选择。')
+    expect(codeMessage('ASSIGNEES_CHANGED', TASKS_EN)).toBe('The assignee list has changed. Check it and choose again.')
+    expect(codeMessage('ASSIGNEE_COMPLETED', TASKS_ZH)).toBe('此人或任务已完成，不能换人。')
+    expect(codeMessage('ASSIGNEE_COMPLETED', TASKS_EN)).toBe(
+      "This assignee's part or the entire task is already complete. You can no longer replace this assignee.",
     )
   })
 })

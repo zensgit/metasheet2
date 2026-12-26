@@ -151,6 +151,11 @@ export const TASKS_ZH = {
   remove: '移除',
   addAssigneePlaceholder: '添加负责人（用户ID）',
   addAssignee: '添加负责人',
+  replaceAssignee: '换人',
+  replaceSelfWarning: '换掉自己后，你可能无法再查看此任务。请先保存更改。',
+  assigneeReplaced: '已换人。',
+  replacementUnknown: '未收到明确的换人结果，请核对负责人名单。',
+  replacementUnsupported: '当前服务版本不支持换人，请分别添加和移除',
   switchModeLabel: '切换完成模式：',
   createModeLabel: '完成方式',
   membershipCompletes: '这会把整个任务标记为完成。',
@@ -217,6 +222,8 @@ export const TASKS_ZH = {
   peopleCannotUseTasksHint: '需管理员为其开通任务权限后才能被指派',
   peopleListMemberNoAccessHint: '加入清单不会自动开通任务权限',
   peopleAlreadyMember: '已是成员',
+  peopleAlreadyAssignee: '已是负责人',
+  pickReplacement: '选择接手人',
   peoplePendingMember: '待添加',
   peopleLoadFailed: '加载人员失败，请稍后重试',
   peopleRateLimited: '搜索过于频繁，请稍后再试',
@@ -525,6 +532,8 @@ export const TASKS_ZH = {
   codeInactiveOrgMember: '该用户不在当前组织或已停用',
   // Task create and assignee adds: the named person cannot use the task feature yet.
   codeAssigneeTaskAccessRequired: '对方还不能使用任务功能，请管理员先为其开通任务权限。',
+  codeAssigneesChanged: '负责人名单已变化，请核对后重新选择。',
+  codeAssigneeCompleted: '此人或任务已完成，不能换人。',
   // Package 2, a create sent from a multitable record (the task page never sends a source). Each says
   // only that this request created nothing.
   codeInvalidSource: '来源记录信息无效，这次没有创建任务',
@@ -656,6 +665,11 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   remove: 'Remove',
   addAssigneePlaceholder: 'Add assignee (user ID)',
   addAssignee: 'Add assignee',
+  replaceAssignee: 'Replace',
+  replaceSelfWarning: 'You may lose access to this task after replacing yourself. Save any changes first.',
+  assigneeReplaced: 'Assignee replaced.',
+  replacementUnknown: 'The response did not confirm the replacement. Check the assignee list.',
+  replacementUnsupported: 'This server version does not support replacing assignees. Add and remove them separately.',
   switchModeLabel: 'Completion mode:',
   createModeLabel: 'Completion mode',
   membershipCompletes: 'This will mark the entire task as complete.',
@@ -719,6 +733,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   peopleCannotUseTasksHint: 'An administrator must give them task access before they can be assigned',
   peopleListMemberNoAccessHint: 'Joining the list does not automatically grant task access.',
   peopleAlreadyMember: 'Already a member',
+  peopleAlreadyAssignee: 'Already an assignee',
+  pickReplacement: 'Choose who takes over',
   peoplePendingMember: 'Pending',
   peopleLoadFailed: 'Could not load people. Try again later.',
   peopleRateLimited: 'Too many searches. Try again in a moment.',
@@ -976,6 +992,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   codeInvalidRole: 'Invalid role',
   codeInactiveOrgMember: 'This user is not in the current organization or has been deactivated',
   codeAssigneeTaskAccessRequired: "This person can't use tasks yet. Ask an administrator to give them task access.",
+  codeAssigneesChanged: 'The assignee list has changed. Check it and choose again.',
+  codeAssigneeCompleted: "This assignee's part or the entire task is already complete. You can no longer replace this assignee.",
   codeInvalidSource: 'The source record details are not valid, so no task was created this time',
   codeInvalidDispatchKey: 'The dispatch identifier is not valid, so no task was created this time',
   codeSourceNotReadable: 'The source record could not be confirmed, so no task was created this time',
@@ -1000,6 +1018,8 @@ export const TASKS_FMT_ZH = {
   completedAt: (when: string): string => `已完成于 ${when}`,
   /** Accessible name of the assignee remove button using the displayed person label. */
   assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
+  assigneeReplaceNamed: (name: string): string => `换人，原负责人「${name}」`,
+  assigneeReplacePrompt: (from: string, to: string): string => `把「${from}」未完成的部分交给「${to}」？`,
   /** Accessible name of the follower remove button using the displayed person label. */
   followerRemoveNamed: (name: string): string => `移除关注人「${name}」`,
   /** Accessible name of the comment edit button using the displayed author label. */
@@ -1077,6 +1097,8 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   completedAt: (when) => `Completed at ${when}`,
   /** Accessible name of the assignee remove button using the displayed person label. */
   assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,
+  assigneeReplaceNamed: (name) => `Replace assignee "${name}"`,
+  assigneeReplacePrompt: (from, to) => `Transfer unfinished work from "${from}" to "${to}"?`,
   /** Accessible name of the follower remove button using the displayed person label. */
   followerRemoveNamed: (name) => `Remove follower "${name}"`,
   /** Accessible name of the comment edit button using the displayed author label. */
@@ -1171,6 +1193,10 @@ export const TASKS_CODE_KEYS = {
   INVALID_ROLE: 'codeInvalidRole',
   INACTIVE_ORG_MEMBER: 'codeInactiveOrgMember',
   ASSIGNEE_TASK_ACCESS_REQUIRED: 'codeAssigneeTaskAccessRequired',
+  ASSIGNEES_CHANGED: 'codeAssigneesChanged',
+  ASSIGNEE_COMPLETED: 'codeAssigneeCompleted',
+  REPLACEMENT_UNKNOWN: 'replacementUnknown',
+  REPLACEMENT_UNSUPPORTED: 'replacementUnsupported',
   INVALID_SOURCE: 'codeInvalidSource',
   INVALID_DISPATCH_KEY: 'codeInvalidDispatchKey',
   SOURCE_NOT_READABLE: 'codeSourceNotReadable',

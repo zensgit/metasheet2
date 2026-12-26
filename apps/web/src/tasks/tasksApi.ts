@@ -876,7 +876,7 @@ export async function getParentCandidates(id: string): Promise<ParentCandidatesR
 
 // ---- 3.3 assignees, 3.4 completion-mode ------------------------------------------------------
 
-/** The shared success shape of `addAssignee`/`removeAssignee`/`setCompletionMode` (§3.3/§3.4):
+/** The shared success shape of assignee writes and `setCompletionMode` (§3.3/§3.4):
  *  membership + completion state, NOT a full `TaskDetail` — no `parentId`/`children`/`canComplete`/
  *  `canReopen`. Callers that need those reload via `getTask` (this repo's chosen refetch policy —
  *  see the M3 frontend design doc — because removing yourself as an assignee can change YOUR OWN
@@ -939,6 +939,29 @@ export async function removeAssignee(id: string, userId: string): Promise<Member
     return { kind: 'error', status: 0 }
   }
   return membershipCall(response)
+}
+
+export async function replaceAssignee(id: string, userId: string, replacementUserId: string): Promise<MembershipResult> {
+  if (!isPathSafeSegment(id)) return { kind: 'not_found' }
+  if (!isPathSafeSegment(userId) || !isPathSafeSegment(replacementUserId) || userId === replacementUserId) {
+    return { kind: 'validation', code: 'INVALID_ASSIGNEES' }
+  }
+  let response: Response
+  try {
+    response = await apiFetch(
+      `/api/tasks/${encodeURIComponent(id)}/assignees/${encodeURIComponent(userId)}/replacement`,
+      { method: 'POST', body: JSON.stringify({ userId: replacementUserId }), assertAuthSession: todoSessionGuard() },
+    )
+  } catch {
+    return { kind: 'error', status: 0 }
+  }
+  const result = await membershipCall(response)
+  if (result.kind === 'ok' && (result.task.id !== id
+    || result.task.assignees.some(row => row.userId === userId)
+    || !result.task.assignees.some(row => row.userId === replacementUserId))) {
+    return { kind: 'error', status: response.status }
+  }
+  return result
 }
 
 /** `PATCH /api/tasks/:id/completion-mode` — `INVALID_MODE` for anything other than

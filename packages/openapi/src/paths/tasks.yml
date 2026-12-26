@@ -726,6 +726,57 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/TaskError' }
                   - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/assignees/{userId}/replacement:
+    post:
+      summary: Hand an assignee's open part over to someone else
+      operationId: replaceTaskAssignee
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskMemberInput' }
+      responses:
+        '200':
+          description: Task status, completion mode and assignees
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskMembership' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: The assignees have changed, or the task or this assignee's part is already completed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
   /api/tasks/{id}/completion-mode:
     patch:
       summary: Update the completion mode of a task

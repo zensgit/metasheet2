@@ -16,7 +16,7 @@
 
         <div data-testid="tasks-detail-membership-live" role="status">
           <p v-if="membershipNotice" data-testid="tasks-detail-membership-notice">
-            {{ membershipNotice === 'done' ? t.membershipCompleted : t.membershipReopened }}
+            {{ membershipNotice === 'replaced' ? t.assigneeReplaced : membershipNotice === 'done' ? t.membershipCompleted : t.membershipReopened }}
           </p>
         </div>
         <div
@@ -136,6 +136,7 @@
                 v-for="assignee in detailResult.task.assignees"
                 :key="assignee.userId"
                 :data-assignee-id="assignee.userId"
+                tabindex="-1"
                 class="tasks-view__detail-assignee"
                 data-testid="tasks-detail-assignee"
               >
@@ -161,6 +162,15 @@
                   :disabled="detailActionPending"
                   @click="requestMembershipChange({ kind: 'remove', userId: assignee.userId })"
                 >{{ t.remove }}</button>
+                <button
+                  v-if="canManageTaskMembers && detailResult.task.status === 'open' && assignee.completedAt === null"
+                  type="button"
+                  data-testid="tasks-detail-assignee-replace"
+                  :aria-label="fmt.assigneeReplaceNamed(personName(assignee.userId))"
+                  :disabled="detailActionPending"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="$event.detail < 2 && openPicker($event, 'assignee', assignee.userId)"
+                >{{ t.replaceAssignee }}</button>
               </li>
             </ul>
 
@@ -223,7 +233,7 @@
                 aria-describedby="tasks-detail-membership-prompt"
                 :disabled="detailActionPending"
                 @keydown.enter="ignoreHeldKey"
-                @click="confirmMembershipChange"
+                @click="$event.detail < 2 && confirmMembershipChange()"
               >{{ t.peopleConfirm }}</button>
               <button type="button" data-testid="tasks-detail-membership-confirm-cancel" :disabled="detailActionPending" @click="cancelMembershipConfirm">{{ t.cancel }}</button>
             </div>
@@ -531,11 +541,12 @@
             <TaskPeoplePicker
               v-if="canManageTaskMembers"
               :visible="pickerMode !== null"
-              :mode="pickerMode ?? 'assignee'"
+              :mode="replacementFrom !== null ? 'replacement' : pickerMode ?? 'assignee'"
+              :member-ids="assigneeIds"
               :before-request="peopleIdentityHolds"
               @identity-change="peopleIdentityHolds"
               @confirm="onPickerConfirm"
-              @close="pickerMode = null"
+              @close="closePicker"
             />
 
             <!-- M3 §3.6: comments. Tombstones render as 已删除; edit/delete gated by
@@ -1221,6 +1232,7 @@ import {
   removeFollower,
   removeTaskFromList,
   reopenTask,
+  replaceAssignee,
   resolveViewerTimeZone,
   setCompletionMode,
   setParent,
@@ -1646,10 +1658,7 @@ const parentError = ref<string | null>(null)
 const parentPickerOpen = ref(false)
 const setParentByIdOpen = ref(false)
 
-// Assignees / completion mode. Both reuse `detailResult.task.assignees` for rendering — neither
-// keeps a separate local copy — because a successful mutation always reloads via `loadDetail`
-// (see `onAddAssignee` etc. below): the membership response alone does not carry `canComplete`/
-// `canReopen`, and removing yourself as an assignee can change YOUR OWN value for those two.
+// Membership writes can change our abilities, which only the full detail read returns.
 const newAssigneeId = ref('')
 const membershipError = ref<string | null>(null)
 
@@ -1672,6 +1681,7 @@ const followerError = ref<string | null>(null)
 // (`GET /api/tasks/:id/people`). The names are kept only from an `ok` answer; anything else leaves
 // the ids as they are.
 const pickerMode = ref<TaskPeoplePickerMode | null>(null)
+const replacementFrom = ref<string | null>(null)
 const pickAssigneeRef = ref<HTMLButtonElement | null>(null)
 const pickFollowerRef = ref<HTMLButtonElement | null>(null)
 const assigneesHeadingRef = ref<HTMLElement | null>(null)
@@ -2142,15 +2152,17 @@ let detailGeneration = 0
 // True while `loadDetail` stores the answer of a subtask action's reload.
 let childReload = false
 
-async function loadDetail(id: string, childAction?: { token: number; assertSession: () => void }): Promise<boolean> {
+async function loadDetail(id: string, childAction?: { token: number; assertSession: () => void }, keepVisible = false): Promise<boolean> {
   if (!peopleIdentityHolds()) return false
   const mine = ++detailGeneration
+  if (replacementFrom.value !== null) closePicker()
+  if (membershipConfirm.value?.kind === 'replace') membershipConfirm.value = null
   childConfirm.value = null
   // The message describes the rows of the last subtask action, not those of a later read.
   if (!childAction) childMessage.value = null
   // A secondary action can refresh this same task while the editor still has invalid text, and a
   // subtask action while the viewer types elsewhere on the page. Keep it mounted for that read.
-  const keep = childAction !== undefined || detailEditor.value?.entryInvalid
+  const keep = keepVisible || childAction !== undefined || detailEditor.value?.entryInvalid
   if (!keep || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
     detailResult.value = { kind: 'loading' }
   }
@@ -3158,12 +3170,13 @@ async function onMakeIndependent(): Promise<void> {
 type MembershipChange =
   | { kind: 'mode'; mode: CompletionMode }
   | { kind: 'remove'; userId: string }
+  | { kind: 'replace'; userId: string; nextId: string; name: string }
   | { kind: 'add'; userId: string; fromInput: boolean }
   | { kind: 'pick'; picked: TaskPeoplePicked; retry?: 'retry' | 'skip' }
 
 const viewRef = ref<HTMLElement | null>(null)
 const membershipConfirm = shallowRef<MembershipChange | null>(null)
-const membershipNotice = ref<TaskStatus | null>(null)
+const membershipNotice = ref<TaskStatus | 'replaced' | null>(null)
 watch(detailActionPending, (pending) => {
   if (pending) membershipNotice.value = null
 })
@@ -3173,6 +3186,15 @@ const membershipPrompt = computed(() => {
   if (!change) return ''
   if (change.kind === 'mode') return `${t.value.switchModeLabel}${t.value.modeAny} — ${t.value.membershipCompletes}`
   if (change.kind === 'remove') return `${fmt.value.assigneeRemoveNamed(personName(change.userId))} — ${t.value.membershipCompletes}`
+  if (change.kind === 'replace') {
+    const from = personName(change.userId)
+    const to = change.name
+    const prompt = fmt.value.assigneeReplacePrompt(
+      from === to ? `${from} · ${change.userId}` : from,
+      from === to ? `${to} · ${change.nextId}` : to,
+    )
+    return change.userId === currentUserId.value ? `${prompt} ${t.value.replaceSelfWarning}` : prompt
+  }
   const names = change.kind === 'add' ? change.userId : pickedNames(change.picked).join(nameSeparator.value)
   return `${t.value.addAssignee} ${names} — ${t.value.membershipReopens}`
 })
@@ -3184,6 +3206,9 @@ function needsMembershipConfirm(change: MembershipChange): boolean {
   if (change.kind === 'mode') return canEditTask.value && modeChangeCompletesTask(task, change.mode)
   if (!canManageTaskMembers.value) return false
   if (change.kind === 'remove') return removalCompletesTask(task, change.userId)
+  if (change.kind === 'replace') return task.status === 'open'
+    && task.assignees.some(row => row.userId === change.userId && row.completedAt === null)
+    && !task.assignees.some(row => row.userId === change.nextId)
   if (change.kind === 'add' && newAssigneeId.value.trim() !== change.userId) return false
   return additionReopensTask(task, change.kind === 'add' ? [change.userId] : change.picked.ids)
 }
@@ -3208,6 +3233,7 @@ function requestMembershipChange(change: MembershipChange): void {
   membershipNotice.value = null
   if (change.kind === 'add' || (change.kind === 'pick' && !change.retry)) stoppedBatch.value = null
   if (!needsMembershipConfirm(change)) {
+    if (change.kind === 'replace') return
     sendMembershipChange(change, detailResult.value.task.status)
     return
   }
@@ -3221,9 +3247,10 @@ function cancelMembershipConfirm(): void {
   membershipConfirm.value = null
   const control = change.kind === 'mode' ? 'completion-mode-select'
     : change.kind === 'remove' ? 'assignee-remove'
+    : change.kind === 'replace' ? 'assignee-replace'
     : change.kind === 'add' ? (change.fromInput ? 'add-assignee-input' : 'add-assignee-submit')
     : change.retry ? `batch-${change.retry}` : 'pick-assignee'
-  const row = change.kind === 'remove' ? { attr: 'data-assignee-id', value: change.userId } : undefined
+  const row = change.kind === 'remove' || change.kind === 'replace' ? { attr: 'data-assignee-id', value: change.userId } : undefined
   void focusAfterSwap(() => viewRef.value, `tasks-detail-${control}`, row)
 }
 
@@ -3239,6 +3266,7 @@ function sendMembershipChange(change: MembershipChange, before?: TaskStatus): vo
   switch (change.kind) {
     case 'mode': void onSetCompletionMode(change.mode, before); break
     case 'remove': void onRemoveAssignee(change.userId, before); break
+    case 'replace': void onReplaceAssignee(change.userId, change.nextId); break
     case 'add': void onAddAssignee(before); break
     case 'pick': void addPickedMembers('assignee', change.picked, !!change.retry, before); break
   }
@@ -3286,7 +3314,17 @@ function cancelPickerFocus(): void {
   window.removeEventListener('blur', cancelPickerFocus)
 }
 
-async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number): Promise<void> {
+function holdPickerFocus(token: number, retry = false): void {
+  // A refresh can remove the control the user moved to and leave focus on the body again.
+  const active = document.activeElement
+  if (retry || active === document.body || active?.closest('.task-people-picker, [data-testid="tasks-detail-membership-confirm"]')) {
+    pickerFocusToken = token
+    document.addEventListener('focusin', cancelPickerFocus, true)
+    window.addEventListener('blur', cancelPickerFocus)
+  }
+}
+
+async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number, replacementId?: string): Promise<void> {
   // The refresh can replace the button, and Vue still needs to remove its disabled attribute.
   await nextTick()
   if (pickerFocusToken !== token) return
@@ -3294,7 +3332,9 @@ async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number): Pr
   if (!detailActionHolds(token) || document.activeElement !== document.body) return
   const button = kind === 'assignee' ? pickAssigneeRef.value : pickFollowerRef.value
   const heading = kind === 'assignee' ? assigneesHeadingRef.value : followersHeadingRef.value
-  const target = button ?? heading ?? detailHeadingRef.value
+  const row = replacementId ? Array.from(viewRef.value?.querySelectorAll<HTMLElement>('[data-assignee-id]') ?? [])
+    .find(element => element.dataset.assigneeId === replacementId) : undefined
+  const target = row ?? button ?? heading ?? detailHeadingRef.value
   target?.focus()
 }
 
@@ -3314,15 +3354,19 @@ function pickedNames(picked: TaskPeoplePicked): string[] {
   return picked.ids.map((id) => personLabel(id, names.get(id) ?? '', byName))
 }
 
+function membershipOutcomeUnknown(failure: WriteFailure): boolean {
+  // A lost response, an unreadable success or a server error can follow a committed write.
+  return failure.kind === 'error' && (
+    !failure.status || (failure.status >= 200 && failure.status < 300) || failure.status >= 500
+  )
+}
+
 const batchReport = computed(() => {
   const batch = stoppedBatch.value
   if (!batch) return null
   const { kind, picked, index, failure } = batch
   const names = pickedNames(picked)
-  // A lost response, an unreadable success or a server error can follow a committed write.
-  const unknown = failure.kind === 'error' && (
-    !failure.status || (failure.status >= 200 && failure.status < 300) || failure.status >= 500
-  )
+  const unknown = membershipOutcomeUnknown(failure)
   const reason = unknown ? t.value.batchUnknownReason
     : 'code' in failure ? codeMessage(failure.code, t.value)
     : failure.kind === 'forbidden' ? t.value.actionForbidden
@@ -3367,13 +3411,7 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
-  // A refresh can remove the control the user moved to and leave focus on the body again.
-  const active = document.activeElement
-  if (retry || active === document.body || active?.closest('.task-people-picker, [data-testid="tasks-detail-membership-confirm"]')) {
-    pickerFocusToken = token
-    document.addEventListener('focusin', cancelPickerFocus, true)
-    window.addEventListener('blur', cancelPickerFocus)
-  }
+  holdPickerFocus(token, retry)
   let added = 0
   let failed = false
   try {
@@ -3423,18 +3461,65 @@ function clearPickedBatch(): void {
 
 /** A pick button: focused first (a click does not focus a button in macOS Safari), so the picker hands
  *  focus back to it on close. */
-function openPicker(event: MouseEvent, mode: TaskPeoplePickerMode): void {
+function openPicker(event: MouseEvent, mode: TaskPeoplePickerMode, from: string | null = null): void {
+  if (from !== null && (!currentActionTask() || detailActionPending.value)) return
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
   membershipNotice.value = null
   clearPickedBatch()
+  if (from !== null || membershipConfirm.value?.kind === 'replace') membershipConfirm.value = null
+  if (from !== null) membershipError.value = null
+  replacementFrom.value = from
   pickerMode.value = mode
 }
 
+function closePicker(): void {
+  pickerMode.value = null
+  replacementFrom.value = null
+}
+
+const assigneeIds = computed(() => new Set(detailResult.value.kind === 'ok' ? detailResult.value.task.assignees.map((row) => row.userId) : []))
+
 function onPickerConfirm(picked: TaskPeoplePicked): void {
   const kind = pickerMode.value
-  pickerMode.value = null
-  if (kind === 'assignee') requestMembershipChange({ kind: 'pick', picked })
+  const userId = replacementFrom.value
+  closePicker()
+  if (userId !== null) {
+    if (picked.ids.length !== 1) return
+    const [nextId] = picked.ids
+    requestMembershipChange({ kind: 'replace', userId, nextId, name: pickedNames(picked)[0] })
+  } else if (kind === 'assignee') requestMembershipChange({ kind: 'pick', picked })
   else if (kind) void addPickedMembers(kind, picked)
+}
+
+async function onReplaceAssignee(userId: string, nextId: string): Promise<void> {
+  const id = currentActionTask()
+  if (!id || detailActionPending.value || detailResult.value.kind !== 'ok') return
+  membershipError.value = null
+  actionErrorKind.value = null
+  const token = ++detailActionToken
+  detailActionPending.value = true
+  holdPickerFocus(token)
+  try {
+    const result = await replaceAssignee(id, userId, nextId)
+    if (result.kind === 'ok') notifyTasksChanged()
+    if (!detailActionHolds(token)) return
+    if (result.kind === 'ok') {
+      // Show the committed rows while the full read checks our remaining access and abilities.
+      detailResult.value.task.assignees = result.task.assignees
+      membershipNotice.value = 'replaced'
+      await loadDetail(id, undefined, true)
+    } else if (result.kind === 'not_found') {
+      if (await loadDetail(id) && detailActionHolds(token)) membershipError.value = 'REPLACEMENT_UNSUPPORTED'
+    } else if (result.kind === 'conflict' || membershipOutcomeUnknown(result)) {
+      membershipError.value = result.kind === 'conflict' ? result.code : 'REPLACEMENT_UNKNOWN'
+      await loadDetail(id)
+    } else {
+      applyDetailFailure(result, (code) => { membershipError.value = code })
+    }
+  } finally {
+    if (token === detailActionToken) detailActionPending.value = false
+    await restorePickerFocus('assignee', token, nextId)
+  }
 }
 
 async function onRemoveAssignee(userId: string, before?: TaskStatus): Promise<void> {
@@ -4430,7 +4515,7 @@ function resetPageState(): void {
   followersState.value = null
   newFollowerId.value = ''
   followerError.value = null
-  pickerMode.value = null
+  closePicker()
   addAssigneeByIdOpen.value = false
   addFollowerByIdOpen.value = false
   parentPickerOpen.value = false

@@ -8,7 +8,8 @@
   for a person who cannot use tasks yet, a 还不能使用任务 tag. In `assignee` mode such a row cannot be
   ticked, since the assignee write would refuse it; in `follower` mode it can (followers need no task
   access), the tag stays as information. A list member needs no task access either. The list dialog
-  supplies the current members, the people waiting to be added and the slots still available.
+  supplies the current members, the people waiting to be added and the slots still available. In
+  `replacement` mode one person who can use tasks is chosen, never one of `memberIds`.
 
   A blank term sends nothing and shows the "type a name" hint, never "no one matches". A term is sent
   300ms after the last keystroke; an answer to an older term is dropped. `beforeRequest`, when given,
@@ -87,7 +88,7 @@
                   <span class="task-people-picker__name" data-testid="task-people-picker-name">{{ row.name || row.id }}</span>
                   <span class="task-people-picker__detail" data-testid="task-people-picker-detail">{{ subtitle(row) }}</span>
                 </span>
-                <span v-if="isMember(row.id)" class="task-people-picker__tag" data-testid="task-people-picker-member">{{ t.peopleAlreadyMember }}</span>
+                <span v-if="isMember(row.id)" class="task-people-picker__tag" data-testid="task-people-picker-member">{{ mode === 'replacement' ? t.peopleAlreadyAssignee : t.peopleAlreadyMember }}</span>
                 <span v-else-if="isPending(row.id)" class="task-people-picker__tag" data-testid="task-people-picker-pending">{{ t.peoplePendingMember }}</span>
                 <span v-if="!row.canUseTasks" class="task-people-picker__tag" data-testid="task-people-picker-no-access">{{ t.peopleCannotUseTasks }}</span>
               </label>
@@ -126,7 +127,7 @@ export interface TaskPeoplePicked {
 
 const props = defineProps<{
   visible: boolean
-  mode: TaskPeoplePickerMode | 'list-member'
+  mode: TaskPeoplePickerMode | 'list-member' | 'replacement'
   memberIds?: ReadonlySet<string>
   pendingIds?: ReadonlySet<string>
   remainingSlots?: number
@@ -151,7 +152,10 @@ type PickerState =
 const { isZh } = useLocale()
 const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
 const inputId = `${useId()}-people-search`
+const hasRoster = computed(() => props.mode === 'list-member' || props.mode === 'replacement')
+const slots = computed(() => (props.mode === 'replacement' ? 1 : props.remainingSlots ?? Infinity))
 const title = computed(() => {
+  if (props.mode === 'replacement') return t.value.pickReplacement
   if (props.mode === 'list-member') return t.value.pickListMember
   return props.mode === 'assignee' ? t.value.pickAssignee : t.value.pickFollower
 })
@@ -222,7 +226,7 @@ onBeforeUnmount(() => {
 const okState = computed(() => (state.value.kind === 'ok' ? state.value : null))
 
 function isMember(id: string): boolean {
-  return props.mode === 'list-member' && props.memberIds?.has(id) === true
+  return hasRoster.value && props.memberIds?.has(id) === true
 }
 
 function isPending(id: string): boolean {
@@ -231,16 +235,14 @@ function isPending(id: string): boolean {
 
 // The roster may change while the picker is open. A person now on it no longer takes a tick.
 const selected = computed(() => {
-  if (props.mode !== 'list-member') return picked.value
+  if (!hasRoster.value) return picked.value
   return new Map([...picked.value].filter(([id]) => !isMember(id) && !isPending(id)))
 })
 
 function isBlocked(row: PersonOption): boolean {
-  if (props.mode === 'list-member') {
-    return isMember(row.id) || isPending(row.id)
-      || (!selected.value.has(row.id) && selected.value.size >= (props.remainingSlots ?? Infinity))
-  }
-  return props.mode === 'assignee' && !row.canUseTasks
+  if (hasRoster.value && (isMember(row.id) || isPending(row.id)
+    || (!selected.value.has(row.id) && selected.value.size >= slots.value))) return true
+  return (props.mode === 'assignee' || props.mode === 'replacement') && !row.canUseTasks
 }
 
 /** The detail, or the id when there is none; with the id appended when another row on screen has
@@ -362,7 +364,7 @@ function onInput(event: Event): void {
 function toggle(row: PersonOption, event: Event): void {
   if (isBlocked(row)) {
     // A second click can arrive before Vue has disabled the remaining boxes.
-    if (props.mode === 'list-member' && event.target instanceof HTMLInputElement) event.target.checked = selected.value.has(row.id)
+    if (hasRoster.value && event.target instanceof HTMLInputElement) event.target.checked = selected.value.has(row.id)
     return
   }
   const next = new Map(selected.value)
@@ -374,7 +376,7 @@ function toggle(row: PersonOption, event: Event): void {
 // Only ids that can be placed in a request path leave the picker.
 const confirmable = computed(() => {
   const rows = Array.from(selected.value.values()).filter((row) => isPathSafeSegment(row.id) && !isBlocked(row))
-  if (props.mode === 'list-member' && rows.length > (props.remainingSlots ?? Infinity)) return []
+  if (hasRoster.value && rows.length > slots.value) return []
   return rows
 })
 

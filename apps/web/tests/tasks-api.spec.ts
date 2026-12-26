@@ -21,6 +21,7 @@ import {
   listTasks,
   listTaskListItems,
   reopenTask,
+  replaceAssignee,
 } from '../src/tasks/tasksApi'
 import { listTaskActivity } from '../src/tasks/taskActivityApi'
 
@@ -502,6 +503,59 @@ describe('createTask', () => {
   it('resolves error when apiFetch rejects (network failure)', async () => {
     h.apiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
     await expect(createTask({ title: 'x' })).resolves.toEqual({ kind: 'error', status: 0 })
+  })
+})
+
+describe('replaceAssignee', () => {
+  const done = { userId: 'done', completedAt: '2026-12-18T00:00:00Z' }
+  const next = { userId: 'new / 名', completedAt: null }
+  const task = { id: 't / 1', status: 'open', completionMode: 'all', assignees: [done, next] }
+  const replace = () => replaceAssignee(task.id, 'old / 人', next.userId)
+
+  it('posts one replacement and preserves the returned roster and completion times', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, task))
+    await expect(replace()).resolves.toEqual({ kind: 'ok', task })
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+    const [path, options] = lastCall()
+    expect(path).toBe('/api/tasks/t%20%2F%201/assignees/old%20%2F%20%E4%BA%BA/replacement')
+    expect(options?.method).toBe('POST')
+    expect(JSON.parse(options?.body as string)).toEqual({ userId: next.userId })
+    expect(options?.assertAuthSession).toEqual(expect.any(Function))
+  })
+
+  it('rejects invalid ids and replacing someone with themselves before sending', async () => {
+    await expect(replaceAssignee('..', 'old', 'new')).resolves.toEqual({ kind: 'not_found' })
+    for (const [from, to] of [['.', 'new'], ['old', ''], ['old', 'old']]) {
+      await expect(replaceAssignee('t', from, to)).resolves.toEqual({ kind: 'validation', code: 'INVALID_ASSIGNEES' })
+    }
+    expect(h.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [409, 'ASSIGNEES_CHANGED', 'conflict'],
+    [409, 'ASSIGNEE_COMPLETED', 'conflict'],
+    [422, 'INACTIVE_ORG_MEMBER', 'validation'],
+    [422, 'ASSIGNEE_TASK_ACCESS_REQUIRED', 'validation'],
+  ] as const)('preserves %i %s', async (status, code, kind) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(status, { error: { code } }))
+    await expect(replace()).resolves.toEqual({ kind, code })
+  })
+
+  it('reports a 404 or an unknown outcome without sending another write', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(404, null)).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(replace()).resolves.toEqual({ kind: 'not_found' })
+    await expect(replace()).resolves.toEqual({ kind: 'error', status: 0 })
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { ...task, id: 'other' },
+    { ...task, assignees: [done] },
+    { ...task, assignees: [next, { userId: 'old / 人', completedAt: null }] },
+    { ...task, assignees: [next, { userId: 'done' }] },
+  ])('treats an unconfirmed replacement as unknown %#', async (body) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, body))
+    await expect(replace()).resolves.toEqual({ kind: 'error', status: 200 })
   })
 })
 
