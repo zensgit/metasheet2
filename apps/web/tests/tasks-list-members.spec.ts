@@ -2469,6 +2469,25 @@ describe('members dialog — adding by name', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it('a member removed while also waiting to be added is not added back, and the transfer question is gone', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u7')
+    rosters.tl_1.push(member('u7', 'read'))
+    await pick(roleSelect(el, 'u3'), 'edit')
+    await click(rowOf(el, 'u7'), 'tasks-list-member-transfer')
+    await click(rowOf(el, 'u7'), 'tasks-list-member-remove')
+    expect(staged(el)).toEqual(['u8'])
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u8', role: 'read' })])
+    await stageMembers(el, 'u7')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(shown(rowOf(el, 'u7'), 'tasks-list-member-transfer')).toBeTruthy()
+    expect(shown(el, 'tasks-list-member-transfer-confirm-yes')).toBeNull()
+  })
+
   it('merges picks without writing, distinguishes namesakes and focuses the next removal or the opener', async () => {
     h_.searchReply.mockImplementation(() => searchAnswer([['u1', '陈一'], ['u7', '陈明'], ['u8', '陈明'], ['u9', '']]))
     const el = await openDialog()

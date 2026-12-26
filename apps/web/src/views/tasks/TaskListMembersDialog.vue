@@ -881,6 +881,10 @@ async function onRemove(userId: string): Promise<void> {
     const result = await removeTaskListMember(props.listId, userId)
     if (token !== writeToken || !writeAccountHolds()) return
     if (result.kind === 'ok') {
+      // Left waiting, the person would be added back by the next batch.
+      pendingPeople.value = pendingPeople.value.filter((person) => person.id !== userId)
+      if (newMemberId.value.trim() === userId) newMemberId.value = ''
+      if (confirmingTransferId.value === userId) confirmingTransferId.value = null
       replaceRoster(result.members)
       return
     }
