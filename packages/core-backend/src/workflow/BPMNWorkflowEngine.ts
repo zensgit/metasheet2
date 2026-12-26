@@ -22,6 +22,7 @@ import { BpmnTimerPollerDisabledError, isBpmnTimerPollerEnabled } from './bpmnTi
 // Types for optional dependencies
 type ScheduledTaskType = { start: () => void; stop: () => void }
 type CronModule = {
+  validate: (expression: string) => boolean
   schedule: (expression: string, callback: () => void | Promise<void>) => ScheduledTaskType
 }
 type Xml2JsModule = {
@@ -390,6 +391,7 @@ export class BPMNWorkflowEngine extends EventEmitter {
       if (!isBpmnTimerPollerEnabled() && this.definitionHasPollerDependentTimer(parsed)) {
         throw new BpmnTimerPollerDisabledError()
       }
+      this.validateTimerCycles(parsed)
 
       // Create process instance
       await db
@@ -1939,6 +1941,21 @@ export class BPMNWorkflowEngine extends EventEmitter {
 
     const timerDefs = this.findElementsByType(process, 'bpmn:timerEventDefinition')
     return timerDefs.some((timerDef) => Boolean(timerDef?.['bpmn:timeDuration'] || timerDef?.['bpmn:timeDate']))
+  }
+
+  private validateTimerCycles(parsed: BPMNParsedDefinition): void {
+    const process = parsed.definitions?.process?.[0]
+    if (!process) return
+
+    for (const event of this.findElementsByType(process, 'bpmn:intermediateCatchEvent')) {
+      const timer = event['bpmn:timerEventDefinition']?.[0]
+      // Match findActivity's precedence when more than one timer form is present.
+      if (!timer?.['bpmn:timeCycle'] || timer['bpmn:timeDuration'] || timer['bpmn:timeDate']) continue
+      const expression: unknown = timer['bpmn:timeCycle'][0]
+      if (typeof expression !== 'string' || !cron?.validate(expression)) {
+        throw new Error('BPMN_INVALID_TIME_CYCLE')
+      }
+    }
   }
 
   /**
