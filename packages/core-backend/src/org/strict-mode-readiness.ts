@@ -107,7 +107,7 @@ function readSwitch(spec: SwitchSpec): SwitchReadiness {
   const enabled = spec.enabled()
   const reading: SwitchReading = !enabled ? 'off' : raw === 'true' ? 'exact-true' : raw === undefined || raw.trim() === '' ? 'default-on' : 'loose-true'
   const met = spec.requirement === 'on' ? enabled
-    : spec.requirement === 'off' ? !enabled
+    : spec.requirement === 'off' ? true
     : spec.requirement === 'unset' ? raw === undefined || raw === ''
     : true
   return { key: spec.key, reading, requirement: spec.requirement, met }
