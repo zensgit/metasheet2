@@ -287,6 +287,7 @@ function mockAdminJumpQueries(options: {
     if (statement.startsWith('INSERT INTO approval_records')) {
       return { rows: [], rowCount: 1 }
     }
+    if (statement.startsWith('DELETE FROM approval_reads')) return { rows: [], rowCount: 0 }
     throw new Error(`Unhandled client query: ${statement}`)
   })
 }
@@ -331,6 +332,7 @@ function mockDispatchQueriesForOldAssignee() {
         rowCount: 1,
       }
     }
+    if (statement.startsWith('DELETE FROM approval_reads')) return { rows: [], rowCount: 0 }
     throw new Error(`Unhandled client query: ${statement}`)
   })
 }

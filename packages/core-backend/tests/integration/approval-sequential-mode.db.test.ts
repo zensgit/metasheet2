@@ -360,6 +360,75 @@ describeIfDatabase('Approval Lock-1 K6 sequential mode', () => {
     await expectHandoverCanAdvance(instanceId, target, next)
   })
 
+  it('keeps the timeout of the node running after the first of the queue approves', async () => {
+    const [first, second, target] = ['first', 'second', 'target'].map((name) => `k6-keep-${name}-${suffix}`)
+    const graph = linearGraph([first, second], 'sequential')
+    const node = graph.nodes.find((candidate) => candidate.key === 'approval_seq')!
+    node.config = { ...node.config, timeout: { afterMinutes: 60, effect: 'transfer', transferToUserId: target } }
+    const instanceId = await create(await publish(graph, 'sequential-timeout-kept'))
+    const timeout = async () => (await poolManager.get().query(
+      'SELECT current_node_deadline_at AS at, current_node_timeout_effect AS effect FROM approval_metrics WHERE instance_id = $1',
+      [instanceId],
+    )).rows[0]
+    const before = await timeout()
+    expect(before).toEqual({ at: expect.any(Date), effect: 'transfer' })
+
+    expect((await act(instanceId, first, { action: 'approve' })).status).toBe(200)
+    await new Promise((resolve) => setTimeout(resolve, 500)) // metric writes are not awaited by the request
+    expect(await timeout()).toEqual(before)
+
+    await poolManager.get().query("UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute' WHERE instance_id = $1", [instanceId])
+    expect(await new ApprovalProductService().applyNodeTimeoutEffect(instanceId, 'transfer')).toBe('applied')
+    expect((await sequentialRows(instanceId)).filter((row) => row.is_active).map((row) => row.assignee_id)).toEqual([target])
+    expect((await act(instanceId, target, { action: 'approve' })).status).toBe(200)
+  })
+
+  it('is unread again for whoever it newly waits for, in the queue and after a return', async () => {
+    const [first, second, last] = ['first', 'second', 'last'].map((name) => `k6-unread-${name}-${suffix}`)
+    const instanceId = await create(await publish(linearGraph([first, second], 'sequential', last), 'unread-again'))
+    const read = async (userId: string) => {
+      const response = await request(baseUrl, `/api/approvals/${instanceId}/mark-read`, await authToken(baseUrl, userId), { method: 'POST', body: {} })
+      expect(response.status).toBe(200)
+    }
+    const pending = async (userId: string) => {
+      const response = await request(baseUrl, '/api/approvals/pending-count', await authToken(baseUrl, userId))
+      const body = await response.json() as { count: number; unreadCount: number }
+      return [body.count, body.unreadCount]
+    }
+    await read(first)
+    await read(second)
+    expect(await pending(first)).toEqual([1, 0])
+    expect((await act(instanceId, first, { action: 'approve' })).status).toBe(200)
+    expect(await pending(second)).toEqual([1, 1])
+    await read(second)
+    expect((await act(instanceId, second, { action: 'approve' })).status).toBe(200)
+    expect((await act(instanceId, last, { action: 'return', targetNodeKey: 'approval_seq', comment: 'again' })).status).toBe(200)
+    expect(await pending(first)).toEqual([1, 1])
+    await read(first)
+    expect(await pending(first)).toEqual([1, 0])
+  })
+
+  it('the requester can withdraw after a return to a node that approved before, until someone acts there again', async () => {
+    const [first, last, other] = ['first', 'last', 'other'].map((name) => `k6-back-${name}-${suffix}`)
+    const templateId = await publish(linearGraph([first], 'all', last), 'withdraw-after-return')
+    const returned = async () => {
+      const instanceId = await create(templateId)
+      expect((await act(instanceId, first, { action: 'approve' })).status).toBe(200)
+      expect((await act(instanceId, last, { action: 'return', targetNodeKey: 'approval_seq', comment: 'again' })).status).toBe(200)
+      return instanceId
+    }
+    const withdrawn = await act(await returned(), requester, { action: 'revoke' })
+    expect(withdrawn.status).toBe(200)
+    expect((await withdrawn.json() as { status: string }).status).toBe('revoked')
+
+    const handedOver = await returned()
+    await ensureActiveUser(other)
+    expect((await act(handedOver, first, { action: 'transfer', targetUserId: other })).status).toBe(200)
+    const refused = await act(handedOver, requester, { action: 'revoke' })
+    expect(refused.status).toBe(409)
+    expect((await refused.json() as { error?: { code?: string } }).error?.code).toBe('APPROVAL_REVOKE_WINDOW_CLOSED')
+  })
+
   it('fails closed and rolls back the head decision when persisted queue ordering is corrupt', async () => {
     const templateId = await publish(linearGraph(approvers, 'sequential'), 'sequential-corrupt')
     const instanceId = await create(templateId)

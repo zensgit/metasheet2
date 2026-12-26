@@ -13026,7 +13026,14 @@ export class ApprovalProductService {
            FROM approval_records
            WHERE instance_id = $1
              AND action IN ('approve', 'reject', 'transfer', 'handle')
-             AND metadata->>'nodeKey' = $2`,
+             AND metadata->>'nodeKey' = $2
+             -- Only since the node was last entered: what was done here before a return or a jump no longer counts.
+             AND id > COALESCE((
+               SELECT MAX(id) FROM approval_records
+                WHERE instance_id = $1
+                  AND metadata->>'nextNodeKey' = $2
+                  AND (action IN ('return', 'jump') OR COALESCE(metadata->>'nodeKey', '') <> $2)
+             ), 0)`,
           [id, currentNodeKey],
         )
         if (Number.parseInt(handledResult.rows[0]?.count || '0', 10) > 0) {
@@ -13677,7 +13684,7 @@ export class ApprovalProductService {
           await this.enqueueApprovalTaskCreatedEventsInTxn(client, id, queueAdvance.createdTasks)
           await commitTransaction()
           await this.emitApprovalTaskCreatedEventsPostCommit(id, queueAdvance.createdTasks)
-          this.emitNodeDecisionMetric(id, currentNodeKey, actor.userId)
+          // The node is not decided yet: closing its metric here would clear the timeout for whoever is next.
           return (await this.getApproval(id, actor.userId, actor.roles))!
         }
       } else if (approvalMode === 'all') {
@@ -14397,8 +14404,8 @@ export class ApprovalProductService {
    * Dispatch order alone does not decide that race (both hooks queue, then two separate connections
    * race their `SELECT … FOR UPDATE`); awaiting the close makes the order a fact of the code path.
    *
-   * The remaining `emitNodeDecisionMetric` call sites stay fire-and-forget on purpose: reject /
-   * sequential-queue-advance emit no activation after them, and the approve path's activation is
+   * The remaining `emitNodeDecisionMetric` call sites stay fire-and-forget on purpose: reject
+   * emits no activation after it, and the approve path's activation is
    * guarded by `resolution.currentNodeKey !== currentNodeKey`, so its close and its activation
    * address different nodes and the close's scope guard is false whichever lands first.
    */
@@ -14891,7 +14898,21 @@ export class ApprovalProductService {
         })
       }
     }
+    await this.markUnread(client, instanceId, createdTasks)
     return createdTasks
+  }
+
+  /** Whoever the approval newly waits for has it unread again, also when they opened it before. */
+  private async markUnread(
+    client: { query: typeof pool.query },
+    instanceId: string,
+    tasks: readonly ApprovalTaskCreatedTaskSnapshot[],
+  ): Promise<void> {
+    if (tasks.length === 0) return
+    await client.query(
+      'DELETE FROM approval_reads WHERE instance_id = $1 AND user_id = ANY($2::text[])',
+      [instanceId, tasks.map((task) => task.assigneeUserId)],
+    )
   }
 
   private async advanceSequentialQueue(
@@ -15013,10 +15034,12 @@ export class ApprovalProductService {
         'APPROVAL_SEQUENTIAL_QUEUE_INVALID',
       )
     }
+    const createdTasks: ApprovalTaskCreatedTaskSnapshot[] = next.assignment_type === 'user'
+      ? [{ nodeKey, entryEpoch, assigneeUserId: next.assignee_id, sourceStep: next.source_step }]
+      : []
+    await this.markUnread(client, instanceId, createdTasks)
     return {
-      createdTasks: next.assignment_type === 'user'
-        ? [{ nodeKey, entryEpoch, assigneeUserId: next.assignee_id, sourceStep: next.source_step }]
-        : [],
+      createdTasks,
       remainingAssignments: activeQueue.length - activeQueue.position,
     }
   }
