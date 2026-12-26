@@ -1016,7 +1016,8 @@ export function useMultitableGrid(opts: {
   // ref — the active widths flow down from the workbench as a prop, so this seam is gone here.
 
   // Undo/redo
-  const editHistory = ref<CellEdit[]>([])
+  const editHistory = ref<Array<CellEdit & { order?: number }>>([])
+  let lastEditOrder = 0
   const historyIndex = ref(-1)
   const canUndo = computed(() => historyIndex.value >= 0)
   const canRedo = computed(() => historyIndex.value < editHistory.value.length - 1)
@@ -2042,6 +2043,8 @@ export function useMultitableGrid(opts: {
       rejectRowEdit()
       return null
     }
+    // Take the edit's place before it waits for its record. A replacement gets its own, later place.
+    const order = replay ? 0 : ++lastEditOrder
     const row = rows.value.find((r) => r.id === recordId)
     const entryLinkSummaries = options?.previousLinkSummaries ?? linkSummaries.value[recordId]?.[fieldId]
     const write: QueuedCellWrite = {
@@ -2248,13 +2251,17 @@ export function useMultitableGrid(opts: {
       if (!replay && sameGridWriteIdentity(writeIdentity, rowsIdentity)
         && contextId === rangeContextId && !(manualWrite?.required && isClearingCellValue(write.oldValue))
         && (write.shownOn || (options && 'previousValue' in options))) {
-        editHistory.value = editHistory.value.slice(0, historyIndex.value + 1)
-        editHistory.value.push({
-          recordId, fieldId, oldValue: write.oldValue, newValue: value, version: committedVersion ?? expectedVersion,
+        // Cut off redo only on success. Other records may already have answered for later edits.
+        const history = editHistory.value.slice(0, historyIndex.value + 1)
+        let at = history.length
+        while (at > 0 && (history[at - 1].order ?? 0) > order) at--
+        history.splice(at, 0, {
+          order, recordId, fieldId, oldValue: write.oldValue, newValue: value, version: committedVersion ?? expectedVersion,
           oldLinkSummaries: write.oldLinkSummaries, newLinkSummaries: nextLinkSummaries,
           ...(manualWrite ? { route: 'manual' as const } : {}),
         })
-        historyIndex.value = editHistory.value.length - 1
+        editHistory.value = history
+        historyIndex.value = history.length - 1
       }
       if (contended) await reloadRecord()
     } catch (e: any) {
@@ -2530,6 +2537,7 @@ export function useMultitableGrid(opts: {
       versions.set(change.recordId, change.expectedVersion!)
       return { ...change, value: cloneRangeValue(change.value) }
     })
+    const historyCutoff = lastEditOrder
     activeGridWrites++
     try {
       checkSession()
@@ -2555,7 +2563,16 @@ export function useMultitableGrid(opts: {
       if (sameContext()) {
         const applicable = applyBulkPatchResult(result, captured)
         lastBatchId.value = result.batchId ?? null
-        if (updated.length) clearEditHistory()
+        if (updated.length) {
+          // A fill starts with no writes pending, but later cell saves can finish before it.
+          // Keep those edits and their version chains, including any already undone.
+          const firstLater = editHistory.value.findIndex(edit => (edit.order ?? 0) > historyCutoff)
+          if (firstLater < 0) clearEditHistory()
+          else if (firstLater > 0) {
+            editHistory.value = editHistory.value.slice(firstLater)
+            historyIndex.value = Math.max(-1, historyIndex.value - firstLater)
+          }
+        }
         const personFields = new Set(fields.value.filter(field => field.type === 'person').map(field => field.id))
         const refreshIds = [...new Set(captured.filter(cell => applicable.has(cell.recordId) && personFields.has(cell.fieldId)).map(cell => cell.recordId))]
         for (let offset = 0; offset < refreshIds.length && sameContext(); offset += 4) {
