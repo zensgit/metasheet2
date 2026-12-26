@@ -1261,6 +1261,12 @@ async function moduleDateFallbacksKeepUsableRows() {
   assert.deepEqual(demandCells(failed), ['待核对', '2026-12-25'])
   assert.equal(failed.rows[0][columnIndex('procurementReplyDate')], '旧文本')
   assert.equal(JSON.stringify(failed).includes('synthetic'), false)
+  // A date kept for review is not a confirmed date. The file must not look more certain than the grid.
+  const review = await run(async () => ({
+    available: true, manualDateFieldId: target.fieldIdMap.demandDate,
+    dates: [{ recordId: 'one', valid: false, status: 'needs_review', effectiveDemandDate: '2026-12-20' }],
+  }))
+  assert.deepEqual(demandCells(review), ['2026-12-20（待核对）', '2026-12-25'])
   // A sheet without the grid projection keeps its original cells. A different
   // physical field cannot supply a date, even for the same record id.
   for (const available of [false, true]) {
