@@ -1,5 +1,6 @@
 import type { MetaField } from '../types'
-import { importCancelled, importDateTimeInvalid, importResolverMissing, importValueResolveFailed } from '../utils/meta-import-labels'
+import { checkboxFromCellText, numberFromCellText } from './cell-values'
+import { importCancelled, importCheckboxInvalid, importDateTimeInvalid, importNumberInvalid, importResolverMissing, importValueResolveFailed } from '../utils/meta-import-labels'
 import { isLinkField, isNativePersonField, isPersonField } from '../utils/link-fields'
 import { formatDateOnlyValue, parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from '../utils/business-timezone'
 
@@ -41,21 +42,32 @@ export type ImportBuildResult = {
 
 export type ImportFieldOverrides = Record<number, Record<string, unknown>>
 
+/**
+ * Where the quoted cell opened at `open` ends (its closing quote), or -1 when nothing closes it. A quote only opens a cell
+ * as its first character: elsewhere (`1/2"`) it is text, and so is one that is never closed.
+ */
+function closingQuote(text: string, open: number): number {
+  for (let i = open + 1; i < text.length; i += 1) {
+    if (text[i] !== '"') continue
+    if (text[i + 1] === '"') i += 1
+    else return i
+  }
+  return -1
+}
+
 function countDelimiter(text: string, delimiter: ',' | '\t'): number {
   let count = 0
-  let inQuotes = false
+  let cellStart = true
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
-    if (ch === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        i += 1
-      } else {
-        inQuotes = !inQuotes
-      }
-      continue
+    const close = cellStart && ch === '"' ? closingQuote(text, i) : -1
+    cellStart = false
+    if (close >= 0) i = close
+    else if (ch === '\n') break
+    else if (ch === delimiter) {
+      count += 1
+      cellStart = true
     }
-    if (!inQuotes && ch === delimiter) count += 1
-    if (!inQuotes && (ch === '\n' || ch === '\r')) break
   }
   return count
 }
@@ -103,36 +115,37 @@ export function extractImportTokens(rawValue: string): string[] {
 }
 
 export function parseDelimitedText(input: string): DelimitedParseResult {
-  const text = input.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
-  if (!text) return { delimiter: '\t', rows: [] }
+  // Blank lines around the table go; an empty first or last cell stays, or its row would move one column.
+  const text = input.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').replace(/^(?:[^\S\n]*\n)+/, '').replace(/(?:\n[^\S\n]*)+$/, '')
+  if (!text.trim()) return { delimiter: '\t', rows: [] }
 
   const delimiter = detectDelimiter(text)
   const rows: string[][] = []
   let cell = ''
   let row: string[] = []
-  let inQuotes = false
+  let cellStart = true
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
-    if (ch === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        cell += '"'
-        i += 1
-      } else {
-        inQuotes = !inQuotes
-      }
+    const close = cellStart && ch === '"' ? closingQuote(text, i) : -1
+    cellStart = false
+    if (close >= 0) {
+      cell = text.slice(i + 1, close).replace(/""/g, '"')
+      i = close
       continue
     }
-    if (!inQuotes && ch === delimiter) {
+    if (ch === delimiter) {
       row.push(cell)
       cell = ''
+      cellStart = true
       continue
     }
-    if (!inQuotes && ch === '\n') {
+    if (ch === '\n') {
       row.push(cell)
       rows.push(row)
       row = []
       cell = ''
+      cellStart = true
       continue
     }
     cell += ch
@@ -182,9 +195,25 @@ export async function buildImportedRecords(params: {
       }
       const val = row[Number(colIdx)] ?? ''
       const field = fields.find((f) => f.id === fieldId)
-      if (field?.type === 'number' && val !== '') data[fieldId] = Number(val)
-      else if (field?.type === 'boolean') data[fieldId] = val.toLowerCase() === 'true' || val === '1'
-      else if (field?.type === 'date' && val !== '') {
+      if (field?.type === 'number') {
+        // Text that is not a number fails the row: stored, it would be an empty cell nobody was told about.
+        const parsed = numberFromCellText(val)
+        if (parsed === null && val.trim()) {
+          rowFailure = importNumberInvalid(field.name, isZh)
+          failingField = field
+          break
+        }
+        data[fieldId] = parsed
+      } else if (field?.type === 'currency') data[fieldId] = numberFromCellText(val) ?? val
+      else if (field?.type === 'boolean') {
+        const checked = checkboxFromCellText(val)
+        if (checked === null) {
+          rowFailure = importCheckboxInvalid(field.name, isZh)
+          failingField = field
+          break
+        }
+        data[fieldId] = checked
+      } else if (field?.type === 'date' && val !== '') {
         // A date-only field is a floating calendar day (#3417): the day AS WRITTEN, no timezone math. The
         // former `new Date(val).toISOString().split('T')[0]` moved a locally-parsed `9/24/26` (an Excel
         // date cell's text) to the previous day on every UTC+ browser (PR #6083 review item 2).
