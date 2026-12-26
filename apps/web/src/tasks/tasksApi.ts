@@ -1730,12 +1730,18 @@ export async function listTaskListMembers(id: string, options: ReadAllOptions = 
 // an owner transfers first.
 // ASSUMPTION(task-m4-fe): [own-14] (PR-3a) — a member leaves through the same DELETE.
 /** `POST /api/task-lists/:id/members` `{ userId, role }`. Codes: `INVALID_MEMBER` `INVALID_ROLE`
- *  `INACTIVE_ORG_MEMBER` `LIMIT`. Already a member is a no-op, still 200. */
+ *  `INACTIVE_ORG_MEMBER` `LIMIT`. Already a member is a no-op, still 200. A 200 for another list, or
+ *  one whose roster does not hold the person, is an `error`: whether they were added is unknown. */
 export async function addTaskListMember(id: string, userId: string, role: TaskListAssignableRole): Promise<TaskListMembersResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   if (!isPathSafeSegment(userId)) return { kind: 'validation', code: 'INVALID_MEMBER' }
-  const sent = await sendWrite(listPath(id, '/members'), 'POST', { userId, role })
-  return sent.ok ? membersResult(sent) : sent.failure
+  const sent = await sendWrite(listPath(id, '/members'), 'POST', { userId, role }, todoSessionGuard())
+  if (!sent.ok) return sent.failure
+  const result = membersResult(sent)
+  if (result.kind === 'ok' && (result.id !== id || !result.members.some((member) => member.userId === userId))) {
+    return { kind: 'error', status: sent.status }
+  }
+  return result
 }
 
 /** `PATCH /api/task-lists/:id/members/:userId` `{ role }`. A target that is not a member is a
