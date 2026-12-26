@@ -29,7 +29,26 @@ export interface PersonalConfigWriteClient {
   putPersonalViewConfig(viewId: string, overlay: PersonalViewConfigOverlay): Promise<unknown>
 }
 
-export async function writePersonalConfigMerged(
+// Every write is a read followed by a write of the whole row, so two of them for one view must not overlap: the second
+// would read the row without the first one's edit and put it back that way.
+const lastWrites = new Map<string, Promise<void>>()
+
+export function writePersonalConfigMerged(
+  client: PersonalConfigWriteClient,
+  viewId: string,
+  patch: PersonalViewConfigOverlay,
+): Promise<void> {
+  const send = () => readMergeWrite(client, viewId, patch)
+  const previous = lastWrites.get(viewId)
+  const write = previous ? previous.then(send) : send()
+  const settled: Promise<void> = write.then(() => undefined, () => undefined).then(() => {
+    if (lastWrites.get(viewId) === settled) lastWrites.delete(viewId)
+  })
+  lastWrites.set(viewId, settled)
+  return write
+}
+
+async function readMergeWrite(
   client: PersonalConfigWriteClient,
   viewId: string,
   patch: PersonalViewConfigOverlay,

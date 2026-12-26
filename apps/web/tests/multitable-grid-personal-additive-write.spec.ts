@@ -73,6 +73,48 @@ describe('writePersonalConfigMerged — additive personal writes', () => {
   })
 })
 
+describe('writePersonalConfigMerged — edits made while another is being saved', () => {
+  function storedRow() {
+    const stored: Record<string, object> = { v_queue: { filterInfo: { conjunction: 'and', conditions: [] } } }
+    const parked: Array<() => void> = []
+    const client: PersonalConfigWriteClient = {
+      getPersonalViewConfig: vi.fn(async (viewId) => ({ config: { ...stored[viewId] } as never })),
+      putPersonalViewConfig: vi.fn(async (viewId, overlay) => {
+        await new Promise<void>((resolve) => { parked.push(resolve) })
+        stored[viewId] = overlay
+      }),
+    }
+    return { client, parked, stored }
+  }
+
+  it('keeps both: moving a column, then hiding one before the move is saved', async () => {
+    const row = storedRow()
+    const move = writePersonalConfigMerged(row.client, 'v_queue', { fieldOrder: ['b', 'a'] })
+    const hide = writePersonalConfigMerged(row.client, 'v_queue', { hiddenFieldIds: ['c'] })
+    const elsewhere = writePersonalConfigMerged(row.client, 'v_other', { hiddenFieldIds: [] })
+    await vi.waitFor(() => expect(row.parked).toHaveLength(2)) // another view does not wait
+    row.parked.shift()!()
+    await move
+    row.parked.shift()!()
+    await elsewhere
+    await vi.waitFor(() => expect(row.parked).toHaveLength(1))
+    row.parked.shift()!()
+    await hide
+    expect(row.client.getPersonalViewConfig).toHaveBeenCalledTimes(3)
+    expect(row.stored.v_queue).toEqual({ filterInfo: { conjunction: 'and', conditions: [] }, fieldOrder: ['b', 'a'], hiddenFieldIds: ['c'] })
+  })
+
+  it('a failed write does not stop the next one', async () => {
+    const client = mockClient({ fieldOrder: ['a'] })
+    vi.mocked(client.putPersonalViewConfig).mockRejectedValueOnce(new Error('offline'))
+    const first = writePersonalConfigMerged(client, 'v_failed', { hiddenFieldIds: ['x'] })
+    const second = writePersonalConfigMerged(client, 'v_failed', { sortInfo: { rules: [] } })
+    await expect(first).rejects.toThrow('offline')
+    await second
+    expect(client.putPersonalViewConfig).toHaveBeenLastCalledWith('v_failed', { fieldOrder: ['a'], sortInfo: { rules: [] } })
+  })
+})
+
 // ---- grid wiring: personal in-place edit routes through the additive write; shared path unchanged ----
 
 function gridClient(personalConfig: unknown) {

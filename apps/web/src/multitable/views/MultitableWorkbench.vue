@@ -7231,6 +7231,7 @@ async function reorderPersonalFields(viewId: string, fromId: string, toId: strin
   if (!grid.isViewStateLoadedFor(viewId)) return
   let before = grid.fieldOrder.value
   let shown = before
+  const identity = grid.captureWriteIdentity()
   try {
     await reorderViewFields({
       fromId,
@@ -7239,7 +7240,16 @@ async function reorderPersonalFields(viewId: string, fromId: string, toId: strin
       viewId,
       sharedFields: grid.fields.value,
       visibleFieldIds: grid.visibleFields.value.map((f) => f.id),
-      client: workbench.client,
+      client: {
+        updateField: (fieldId, input) => workbench.client.updateField(fieldId, input),
+        getPersonalViewConfig: (id) => workbench.client.getPersonalViewConfig(id),
+        // It may have waited for an earlier write: never into another account's settings, nor after a reset to shared.
+        putPersonalViewConfig: async (id, overlay) => {
+          if (!personalView.isPersonalMode(id)) return
+          if (!grid.isRowsIdentity(identity)) throw Object.assign(new Error('The account changed before the column order was saved'), { code: 'SESSION_CHANGED' })
+          return workbench.client.putPersonalViewConfig(id, overlay)
+        },
+      },
       onSharedOrder: () => {},
       onPersonalOrder: (ids) => {
         grid.fieldOrder.value = ids
