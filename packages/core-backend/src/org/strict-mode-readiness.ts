@@ -109,7 +109,7 @@ function readSwitch(spec: SwitchSpec): SwitchReadiness {
 
 // Source keys are stored folded to lower case (zzzz20261223090000); the connection keeps the enterprise as entered.
 const BOUND_SOURCE_SQL = `SELECT 1 AS found FROM org_directory_sources
-  WHERE org_id = $1 AND provider = 'dingtalk' AND tenant_key = lower($2) AND state = 'bound'`
+  WHERE org_id = $1 AND provider = 'dingtalk' AND tenant_key = $2 AND state = 'bound'`
 // Both statements ask the registry only where there is one: MO-A2a adds `orgs`, and the report also reads a database
 // that migration has not reached.
 const OWNED_BY_ACTIVE_ORG = ` AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = $1 AND o.status = 'active')`
