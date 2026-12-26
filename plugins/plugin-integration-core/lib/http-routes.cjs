@@ -5626,9 +5626,9 @@ function requireStockPreparationAudit() {
   async function checkWholePlanTargetWithin(trx, bound, specRecords, { requireCheckout = false } = {}) {
     const target = bound.action.target
     const { tenantId, projectNo } = bound.scope
-    const scan = reader => tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+    const scan = async reader => (await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
       reader, target, projectNo, { protectSelectedAppends: true, specRecords },
-    )
+    )).specRefusal
     const host = context.services?.stockPreparationSelectedDispatchHost ?? selectedDispatch?.originalArchive
     const provisioning = context.api?.multitable?.provisioning
     if (typeof host?.readProjectWithin !== 'function' || typeof provisioning?.getObjectSheetId !== 'function'
@@ -11983,7 +11983,7 @@ function requireStockPreparationAudit() {
       const approvePullBatchProbe = pullBatchLanes.pullBatchProbeStanza(approvePullBatchLane, await tableActionInternals.assertTargetFieldsExist(snapshotAction, targetFieldExistenceForTenant(routeScope.tenantId), pullBatchLanes.pullBatchProbeOptions(approvePullBatchLane)))
       // #5860 at approval as well: a foreign project's active rows that landed between plan and
       // approval refuse here, before a checkpoint job that would write next to them exists.
-      await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+      const { assertPlanFits } = await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
         getMultitableRecordsApi(),
         snapshotAction.target,
         expansionJob.parameters && expansionJob.parameters.projectNo,
@@ -12002,6 +12002,7 @@ function requireStockPreparationAudit() {
         : null
       const job = await createLargeBomCheckpointApplyJob({
         storage: context.storage,
+        assertPlanFits,
         ...routeScope,
         actionId,
         jobId,
@@ -12153,11 +12154,12 @@ function requireStockPreparationAudit() {
       const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, async (projectWriteGuard) => {
         // Use the existing sheet scan inside the lease so a late append cannot slip between the
         // check and this chunk. A refused run leaves the stored job and its checkpoint untouched.
-        await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
+        const { assertPlanFits } = await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
           getMultitableRecordsApi(), runSnapshotAction.target, chunkPilotInput.projectNo, { protectSelectedAppends: true },
         )
         return pullMark.end(await runLargeBomCheckpointApplyJobChunk({
           storage: context.storage,
+          assertPlanFits,
           ...routeScope,
           actionId,
           applyJobId: pendingJob.jobId,

@@ -1365,6 +1365,8 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
   // Before the binder's bump and before the job is stored: the same expansion can be approved again with the yes.
   const duplicateResolutionAccepted = assertDuplicateResolutionAccepted(plan, input.acceptDuplicateResolution)
   const target = requireTargetSnapshot(sourceJob)
+  // Use the approved variant before superseding any earlier plan or storing a job.
+  input.assertPlanFits?.(plan)
   const applyJobId = safeEvidenceToken(
     (typeof input.createApplyJobId === 'function' ? input.createApplyJobId() : '') ||
       optionalString(input.applyJobId) ||
@@ -1609,11 +1611,14 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     // A job approved before the acknowledgement existed carries none: refused like `job_unbound` above, the job left as
     // it was. Its remedy is a NEW expansion, whose plan reads the rows it already wrote as existing rows.
     assertDuplicateResolutionAccepted(plan, isPlainObject(job.approval) && job.approval.acceptDuplicateResolution, { reason: 'job_unacknowledged' })
+    // Use the checkpoint reloaded under the lease. A resumed job already has
+    // some of its ADDs in the scan, even if its first chunk stopped midway.
+    const start = nextDecisionIndex(job)
+    if (start === 0) input.assertPlanFits?.(plan)
     // 批次标识 BI-1b (design §6.4): the route's pull-batch gate, INSIDE the lease and BEFORE the job turns `running`, on
     // every chunk (resumes and takeovers included): 409 INSTALL_IN_PROGRESS / JOB_REPLAN_REQUIRED and 503 leave the job
     // untouched. No gate (a direct lib caller) / switch off => null: the chunk is byte-identical.
     const pullBatchRun = typeof input.pullBatchGate === 'function' ? await input.pullBatchGate({ job: cloneJson(job) }) : null
-    const start = nextDecisionIndex(job)
     const decisions = plan.decisions
     // Keep original indexes for abort and resume. Skips need no host write, including those after the last write.
     let end = start

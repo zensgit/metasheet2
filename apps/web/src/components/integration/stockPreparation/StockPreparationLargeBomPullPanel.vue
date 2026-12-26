@@ -198,6 +198,7 @@ const statusText = computed<string>(() => {
 
 /** The failures that say what to do next. */
 const FAILURES_WITH_NEXT_STEP: readonly string[] = [
+  'TABLE_ACTION_CAPACITY_EXCEEDED',
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
   STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
   'WRITE_KEPT_DUPLICATES_NOT_SHOWN',

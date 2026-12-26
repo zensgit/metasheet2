@@ -306,9 +306,9 @@ test('a completion on the first page cannot hide an unverified second specificat
     fields: { componentSpec: { before: 'M1', after: 'M2' } } }))
   const rows = specRecords.map(({ recordId, key, recordVersion }, i) => ({ id: recordId, version: recordVersion,
     data: { projectNo: F.PROJECT_NO, idempotencyKey: key, active: true, parentSourceId: 'S-001', componentSpec: 'M1', warehouseDone: !i } }))
-  const scan = current => tableActions.__internals.assertTargetSheetHoldsNoForeignActiveRows({
+  const scan = async current => (await tableActions.__internals.assertTargetSheetHoldsNoForeignActiveRows({
     async queryRecords({ offset, limit }) { return current.slice(offset, offset + limit) },
-  }, { sheetId: 'sheet', fieldIdMap: { componentSpec: 'physical_spec' } }, F.PROJECT_NO, { specRecords, limit: 1 })
+  }, { sheetId: 'sheet', fieldIdMap: { componentSpec: 'physical_spec' } }, F.PROJECT_NO, { specRecords, limit: 1 })).specRefusal
   const [a, b] = rows
   assert.equal(await scan(rows), 'protected_spec_change')
   assert.equal(await scan([b, { ...a, data: { ...a.data, warehouseDone: false } }]), null)

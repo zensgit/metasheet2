@@ -205,6 +205,24 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(errorCode.textContent).toBe('LARGE_BOM_APPLY_TARGET_REQUIRED')
   })
 
+  it.each(['startApply', 'runApplyChunk'] as const)('explains a capacity refusal at %s and stops before writing', async (step) => {
+    const code = 'TABLE_ACTION_CAPACITY_EXCEEDED'
+    const api = doneApi({
+      [step]: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(422, step, { code, detailPartial: false })),
+    })
+    const root = mountPanel({ api })
+    await flushUi()
+
+    expect(phaseOf(root)).toBe('failed')
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')?.textContent
+    expect(status).toContain('停用')
+    expect(status).toContain('无法完整读取')
+    expect(status).toContain('联系备料管理员')
+    expect(status).not.toContain(code)
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-tech-error-code"]')?.textContent).toBe(code)
+    expect(api.runApplyChunk).toHaveBeenCalledTimes(step === 'startApply' ? 0 : 1)
+  })
+
   it('keeps completed chunk counts and explains the review when a later chunk finds batch splits', async () => {
     const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
     const api = doneApi({
