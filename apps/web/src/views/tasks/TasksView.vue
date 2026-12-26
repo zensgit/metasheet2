@@ -10,7 +10,7 @@
         <header class="tasks-view__header">
           <h1 id="tasks-view-title">{{ t.detailTitle }}</h1>
           <router-link class="tasks-view__back-link" :to="backPath" data-testid="tasks-detail-back-link">
-            &larr; {{ backPath === '/todo' ? t.backToTodos : t.backToList }}
+            &larr; {{ backPath === '/todo' ? t.backToTodos : backPath === '/tasks' ? t.backToList : t.backToTaskList }}
           </router-link>
         </header>
 
@@ -1056,6 +1056,7 @@ import {
 import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
+import { taskListOrigin } from '../../tasks/taskListReturn'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
@@ -1116,7 +1117,11 @@ import { todoSessionGuard } from '../../todo/session'
 
 const route = useRoute()
 const router = useRouter()
-const backPath = computed(() => cameFromTodo(route?.fullPath) ? '/todo' : '/tasks')
+const backPath = computed(() => {
+  if (cameFromTodo(route?.fullPath)) return '/todo'
+  const listId = taskListOrigin(route?.fullPath)
+  return listId ? `/task-lists/${encodeURIComponent(listId)}` : '/tasks'
+})
 
 /** `/tasks/:id`'s param, normalized: vue-router can hand back a `string[]` for a repeated segment,
  *  which this route never declares, but reading defensively costs nothing. */

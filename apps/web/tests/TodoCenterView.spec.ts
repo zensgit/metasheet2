@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createMemoryHistory, createRouter, isNavigationFailure, NavigationFailureType, type Router } from 'vue-router'
 import type { PendingItem } from '../src/todo/api'
+import { cameFromTodo, installTodoReturn, rememberTodoPosition, takeTodoPosition, type TodoPosition } from '../src/todo/todoReturn'
 import { compareTodoItems } from '../src/todo/todoSort'
 import { TOKEN_KEYS } from '../src/composables/authPrincipal'
 import { TASKS_SIGNAL_WINDOW_MS } from '../src/tasks/useTasksBadge'
@@ -251,6 +253,133 @@ describe('todo center view', () => {
     } finally {
       stop()
     }
+  })
+
+  describe('return to My to-dos', () => {
+    const task = '/tasks/t1'
+    const first: TodoPosition = { scrollTop: 31, query: '', source: 'all', sort: 'updated', page: 1 }
+    const second: TodoPosition = { scrollTop: 317, query: 'Task', source: 'task', sort: 'due', page: 2 }
+    let router: Router
+    let stop: () => void
+
+    beforeEach(async () => {
+      router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/todo', name: 'todo-center', component: {} },
+          { path: '/tasks/:id', name: 'task-detail', component: {} },
+        ],
+      })
+      stop = installTodoReturn(router)
+      await router.push('/todo')
+    })
+
+    afterEach(() => stop())
+
+    async function holdTask(href: string, position: TodoPosition | null) {
+      let release!: (error?: Error) => void
+      const stopGuard = router.beforeEach(() => new Promise<void>((resolve, reject) => {
+        release = error => error ? reject(error) : resolve()
+      }))
+      if (position) rememberTodoPosition(href, position)
+      const done = router.push(href)
+      await vi.waitFor(() => expect(release).toBeDefined())
+      stopGuard()
+      return { done, release }
+    }
+
+    async function navigateTwice(firstHref: string, secondPosition: TodoPosition | null, order: number[]) {
+      const navigations = [await holdTask(firstHref, first), await holdTask(task, secondPosition)]
+      for (const index of order) {
+        navigations[index].release()
+        await navigations[index].done
+      }
+      expect(isNavigationFailure(await navigations[0].done, NavigationFailureType.cancelled)).toBe(true)
+      expect(await navigations[1].done).toBeUndefined()
+    }
+
+    it.each([
+      ['same task twice, first click settles first', task, [0, 1]],
+      ['same task twice, first click settles last', task, [1, 0]],
+      ['another task first, first click settles first', '/tasks/t2', [0, 1]],
+      ['another task first, first click settles last', '/tasks/t2', [1, 0]],
+    ])('restores the position of the second click once (%s)', async (_name, href, order) => {
+      await navigateTwice(href, second, order)
+      expect(cameFromTodo(task)).toBe(true)
+      expect(takeTodoPosition()).toBeNull()
+      await router.push('/todo')
+      expect(takeTodoPosition()).toEqual(second)
+      expect(takeTodoPosition()).toBeNull()
+    })
+
+    it.each([
+      ['click settles first', [0, 1]],
+      ['click settles last', [1, 0]],
+    ])('does not give a replaced click to another navigation to the same task (%s)', async (_name, order) => {
+      await navigateTwice(task, null, order)
+      expect(cameFromTodo(task)).toBe(false)
+      await router.push('/todo')
+      expect(takeTodoPosition()).toBeNull()
+    })
+
+    it('forgets the click on a retry after a guard throws', async () => {
+      const stopErrors = router.onError(() => {})
+      const click = await holdTask(task, first)
+      click.release(new Error('guard failed'))
+      await expect(click.done).rejects.toThrow('guard failed')
+      stopErrors()
+      expect(await router.push(task)).toBeUndefined()
+      expect(cameFromTodo(task)).toBe(false)
+    })
+
+    it('forgets an in-flight click on a session reset with the same signature', async () => {
+      const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+      const click = await holdTask(task, first)
+      notifyAuthPrincipalChange()
+      click.release()
+      expect(await click.done).toBeUndefined()
+      expect(cameFromTodo(task)).toBe(false)
+      await router.push('/todo')
+      expect(takeTodoPosition()).toBeNull()
+    })
+
+    it('rejects a changed session at arrival even before a storage event', async () => {
+      const click = await holdTask(task, first)
+      localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+      click.release()
+      expect(await click.done).toBeUndefined()
+      // Restore the original signature so the check on read cannot hide a stale click.
+      localStorage.removeItem(TOKEN_KEYS[0])
+      expect(cameFromTodo(task)).toBe(false)
+    })
+
+    it('discards an unclaimed click on a duplicate navigation', async () => {
+      rememberTodoPosition(task, first)
+      expect(isNavigationFailure(await router.push('/todo'), NavigationFailureType.duplicated)).toBe(true)
+      await router.push(task)
+      expect(cameFromTodo(task)).toBe(false)
+    })
+
+    it('keeps the current return on duplicate and aborted navigations', async () => {
+      rememberTodoPosition(task, first)
+      await router.push(task)
+      expect(isNavigationFailure(await router.push(task), NavigationFailureType.duplicated)).toBe(true)
+      expect(cameFromTodo(task)).toBe(true)
+      const unblock = router.beforeEach(() => false)
+      expect(isNavigationFailure(await router.push('/todo'), NavigationFailureType.aborted)).toBe(true)
+      expect(cameFromTodo(task)).toBe(true)
+      unblock()
+      await router.push('/todo')
+      expect(takeTodoPosition()).toEqual(first)
+    })
+
+    it('lets a reinstalled hook claim the next click', async () => {
+      stop()
+      stop = installTodoReturn(router)
+      rememberTodoPosition(task, first)
+      await router.push(task)
+      expect(cameFromTodo(task)).toBe(true)
+    })
   })
 
   it.each([false, true])('restores the remounted list only after a same-session refresh (switch %s)', async (switchSession) => {

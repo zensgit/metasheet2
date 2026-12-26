@@ -23,6 +23,7 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
 const h_ = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   loadTasksContext: vi.fn(),
+  rememberTaskListOrigin: vi.fn(),
   notifyTasksChanged: vi.fn(),
   getCurrentUserId: vi.fn(),
   /** `GET /api/task-lists/:id` (decoded id) -> the response, or a promise of it. */
@@ -56,6 +57,10 @@ vi.mock('../src/utils/api', () => ({
 
 vi.mock('../src/tasks/tasksContext', () => ({
   loadTasksContext: h_.loadTasksContext,
+}))
+
+vi.mock('../src/tasks/taskListReturn', () => ({
+  rememberTaskListOrigin: h_.rememberTaskListOrigin,
 }))
 
 vi.mock('../src/tasks/tasksBadgeBus', () => ({
@@ -3371,5 +3376,44 @@ describe('creating a task in the current list', () => {
       expect(shown(el, 'tasks-list-detail-archived')).toBeNull()
       expect(bus).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('list page — task link origin', () => {
+  beforeEach(() => { h_.rememberTaskListOrigin.mockClear() })
+
+  it.each([
+    ['tl_1', 't1', '/tasks/t1'],
+    ['tl_2', 't+2', '/tasks/t%2B2'],
+  ])('a plain left click records the unchanged task href and list id on %s', async (listId, taskId, href) => {
+    items[listId] = [item(taskId, 'Task')]
+    const el = await mountAt(`/task-lists/${listId}`)
+    expect(must(el, 'tasks-list-detail-item-link').getAttribute('href')).toBe(href)
+    await click(el, 'tasks-list-detail-item-link')
+    expect(h_.rememberTaskListOrigin).toHaveBeenCalledTimes(1)
+    expect(h_.rememberTaskListOrigin).toHaveBeenCalledWith(href, listId)
+    await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe(href))
+  })
+
+  it.each([
+    ['ctrl', { ctrlKey: true }],
+    ['meta', { metaKey: true }],
+    ['shift', { shiftKey: true }],
+    ['alt', { altKey: true }],
+    ['middle button', { button: 1 }],
+  ] as const)('a click with %s records no list origin', async (_label, init) => {
+    const el = await mountAt('/task-lists/tl_1')
+    const link = must(el, 'tasks-list-detail-item-link')
+    link.addEventListener('click', event => event.preventDefault(), { once: true })
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }))
+    expect(h_.rememberTaskListOrigin).not.toHaveBeenCalled()
+  })
+
+  it('an already prevented click records no list origin', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    event.preventDefault()
+    must(el, 'tasks-list-detail-item-link').dispatchEvent(event)
+    expect(h_.rememberTaskListOrigin).not.toHaveBeenCalled()
   })
 })

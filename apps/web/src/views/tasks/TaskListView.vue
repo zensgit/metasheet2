@@ -136,7 +136,11 @@
               @org-missing="orgMissing = true"
             >
               <template #row="{ item }">
-                <router-link :to="`/tasks/${encodeURIComponent(item.id)}`" data-testid="tasks-list-detail-item-link">{{ item.title }}</router-link>
+                <router-link
+                  :to="`/tasks/${encodeURIComponent(item.id)}`"
+                  data-testid="tasks-list-detail-item-link"
+                  @click.capture="rememberOrigin($event, item.id)"
+                >{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
                 <TaskSubtaskProgress :progress="item.subtask_progress" />
                 <TaskRowDue :row="item" :overdue="overdueIds.has(item.id)" prefix="tasks-list-detail-item" />
@@ -428,6 +432,7 @@ import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
+import { rememberTaskListOrigin } from '../../tasks/taskListReturn'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
@@ -441,6 +446,11 @@ const listId = computed<string>(() => {
   if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0]
   return ''
 })
+
+function rememberOrigin(event: MouseEvent, taskId: string): void {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  rememberTaskListOrigin(`/tasks/${encodeURIComponent(taskId)}`, listId.value)
+}
 
 const { isZh } = useLocale()
 const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
