@@ -302,6 +302,7 @@
         </ShellNavMenu>
       </div>
     </nav>
+    <NewVersionNotice :enabled="!isPublicRoute && !isEmbedded" />
     <!-- CI trigger: lockfile update -->
     <main class="app-main">
       <!-- Epoch counts identity changes only. The token and session signature are not part of the key. -->
@@ -326,6 +327,7 @@ import WorkCenterNav from './todo/WorkCenterNav.vue'
 import { onTodoSessionChange } from './todo/session'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
+import NewVersionNotice from './components/NewVersionNotice.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
 import ShellOrgChip from './components/layout/ShellOrgChip.vue'
 import { assistantLauncherTargetKey } from './components/AssistantLauncher.vue'
@@ -334,6 +336,7 @@ import { isPlatformAppAccessible, isPlatformAppFeatureEnabled, type PlatformAppS
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
 import { purgeLegacyRecentBaseOpens } from './multitable/utils/base-local-state'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
+import { resolveMultitableRouteProps } from './router/multitableRoute'
 import { canReachStockPrepWorkbench } from './services/integration/stockPreparation/workbenchAccess'
 import { useFeatureFlags } from './stores/featureFlags'
 import { clearStoredAuthState, getApiBase } from './utils/api'
@@ -368,6 +371,7 @@ const showNav = computed(() => {
   return route.meta?.hideNavbar !== true
 })
 
+const isEmbedded = computed(() => resolveMultitableRouteProps({ params: {}, query: route.query ?? {} }).embedded)
 const isPublicRoute = computed(() => {
   return route.path === '/login'
     || route.meta?.requiresAuth === false
