@@ -93,7 +93,7 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'ENABLE_METRICS_STREAM', requirement: 'off', enabled: () => isMetricsStreamEnabled() },
   { key: 'DIRECTORY_DEPROVISION_ENABLED', requirement: 'report-only', enabled: () => isDirectoryDeprovisionEnabled() },
   { key: 'APPROVAL_S1_ORG_PIN_ENABLED', requirement: 'report-only', enabled: () => isOrgPinEnabled() },
-  { key: 'DINGTALK_CONTAINER_LOGIN_ENABLED', requirement: 'report-only', enabled: () => isDingTalkContainerLoginEnabled() },
+  { key: 'DINGTALK_CONTAINER_LOGIN_ENABLED', requirement: 'report-only', enabled: () => false },
 ]
 
 function readSwitch(spec: SwitchSpec): SwitchReadiness {
