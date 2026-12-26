@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { QueryFn } from '../../src/multitable/record-write-service'
+import type { QueryFn, RecordPatchInput, RecordWriteService } from '../../src/multitable/record-write-service'
 import type { HandoffConfig } from '../../src/multitable/stock-preparation-row-handoff'
 import { projectLightFillProgress } from '../../src/multitable/stock-preparation-light-fill'
 import { stockPreparationRowHandoffsRouter } from '../../src/routes/stock-preparation-row-handoffs'
@@ -119,13 +119,13 @@ function fixture() {
     throw new Error('Unexpected query')
   })
   const context = vi.fn(async (): Promise<RecordPatchRouteContext | null> => ctx)
-  const writer = vi.fn(() => { throw new Error('Unexpected write') })
-  const notify = vi.fn(async () => { throw new Error('Unexpected notification') })
+  const writer = vi.fn<[], RecordWriteService>(() => { throw new Error('Unexpected write') })
+  const notify = vi.fn<[], Promise<void>>(async () => { throw new Error('Unexpected notification') })
   const set = vi.fn()
   const router = stockPreparationRowHandoffsRouter({ context, withhold: async () => undefined, writer, notify, config: () => config, writeError: () => null })
-  function request(body: unknown = { recordIds: ['first', 'second'] }) {
+  function call(method: 'GET' | 'POST', url: string, body?: unknown) {
     return new Promise<{ status: number; body: unknown }>((resolve, reject) => {
-      const req = { method: 'POST', url: '/sheets/sheet/stock-prep-fill-progress', body } as Request
+      const req = { method, url, body } as Request
       const res = {
         locals: {}, statusCode: 200, set,
         status(code: number) { this.statusCode = code; return this },
@@ -134,7 +134,9 @@ function fixture() {
       router(req, res as unknown as Response, (error) => reject(error ?? new Error('Unmatched progress route')))
     })
   }
-  return { state, auth, ctx, config, rows, context, writer, notify, set, request }
+  const request = (body: unknown = { recordIds: ['first', 'second'] }) =>
+    call('POST', '/sheets/sheet/stock-prep-fill-progress', body)
+  return { state, auth, ctx, config, rows, context, writer, notify, set, request, call }
 }
 
 afterEach(() => {
@@ -205,6 +207,104 @@ describe('light fill projection', () => {
     expect(await request()).toMatchObject({ body: { data: { roles: [
       { mine: true, pendingIds: ['first', 'second'] }, { mine: true, pendingIds: ['first'] },
     ] } } })
+  })
+})
+
+describe('single choice in light fill and sequential handoffs', () => {
+  const key = 'stockPreparationStatus'
+  const id = col(key)
+  function selection() {
+    const { config, ctx, rows, request, call, writer, notify } = fixture()
+    config.steps.splice(2)
+    config.steps[1].editableFieldKeys = [key]
+    const field = { id, name: 'Status', type: 'select' as const }
+    const guard = { type: field.type, readOnly: false, hidden: false, options: ['ready', 'waiting'] }
+    ctx.fields.push(field)
+    ctx.readableEchoFields.push(field)
+    ctx.readableEchoFieldIds.add(id)
+    ctx.fieldPermissions[id] = { visible: true, readOnly: false }
+    ctx.fieldById.set(id, guard)
+    rows[0].data[id] = 'retired'
+    rows[1].data[id] = 'ready'
+
+    const batchId = '12345678-1234-4000-8000-123456789012'
+    const path = '/sheets/sheet/stock-prep-handoffs/' + batchId
+    const query = ports.query.getMockImplementation()!
+    ports.query.mockImplementation(async (sql, params) => {
+      if (sql.includes('FROM meta_records r')) return query(sql, params)
+      if (sql.includes('FROM meta_sheets')) return { rows: [{ deleted_at: null }] }
+      if (sql.includes('FROM stock_prep_row_handoffs')) return { rows: [{
+        id: batchId, creator: 'initiator', steps: config.steps, step_index: 1, status: 'open', version: 1,
+      }] }
+      if (sql.includes('FROM stock_prep_row_handoff_items')) return { rows: [
+        { record_id: 'first', status: 'active', version: 1, outcomes: {} },
+        { record_id: 'second', status: 'active', version: 1, outcomes: { process: { status: 'saved' } } },
+      ] }
+      if (/stock_prep_row_handoff_(events|notices|flows)|pg_advisory_xact_lock|set_config|^UPDATE stock_prep_row_handoff/.test(sql))
+        return { rows: [] }
+      return query(sql, params)
+    })
+    const patchRecords = vi.fn(async (input: RecordPatchInput) => input.preWriteGuard!(ports.query))
+    writer.mockReturnValue({ patchRecords } as unknown as RecordWriteService)
+    notify.mockResolvedValue(undefined)
+    const detail = () => call('GET', path)
+    const save = (value: string, fieldId = id) => call('POST', path + '/rows/first', {
+      operationId: '23456789-1234-4000-8000-123456789012', action: 'save', expectedVersion: 1,
+      recordVersion: 5, data: { [fieldId]: value },
+    })
+    return { ctx, config, guard, request, detail, save, patchRecords }
+  }
+
+  it('offers the same configured choice for fill, handling and correction without promoting retired values', async () => {
+    const { request, detail } = selection()
+    expect(await request()).toMatchObject({ body: { data: { roles: [{ fieldIds: [id], pendingIds: ['first'] }] } } })
+    const field = { id, type: 'select', options: ['ready', 'waiting'] }
+    expect(await detail()).toMatchObject({ status: 200, body: { data: { rows: [
+      { editableFields: [{ ...field, value: 'retired' }] },
+      { correctableSteps: [{ stepKey: 'process', editableFields: [{ ...field, value: 'ready' }] }] },
+    ] } } })
+  })
+
+  it.each(['ready', ''])('passes a valid choice or explicit clear through the writer and its transaction guard (%#)', async value => {
+    const { save, patchRecords } = selection()
+    expect((await save(value)).status).toBe(200)
+    expect(patchRecords.mock.calls[0][0].changesByRecord.get('first')).toEqual([{ fieldId: id, value, expectedVersion: 5 }])
+  })
+
+  it('refuses a submitted retired option without echoing it', async () => {
+    const { save, patchRecords } = selection()
+    const reply = await save('retired')
+    expect(reply).toMatchObject({ status: 422, body: { error: { code: 'VALIDATION_ERROR' } } })
+    expect(JSON.stringify(reply.body)).not.toContain('retired')
+    expect(patchRecords).not.toHaveBeenCalled()
+  })
+
+  it('rechecks options if the choice is retired before the transaction guard', async () => {
+    const { save, patchRecords, guard } = selection()
+    patchRecords.mockImplementationOnce(async input => {
+      guard.options = ['waiting']
+      await input.preWriteGuard!(ports.query)
+    })
+    expect((await save('ready')).status).toBe(422)
+  })
+
+  it.each(['no options', 'read-only', 'system', 'hidden', 'no permission', 'masked'])('omits %s choices but keeps other fields usable', async scenario => {
+    const { config, ctx, guard, detail, save } = selection()
+    config.steps[1].editableFieldKeys!.push('notes', 'demandDate')
+    ctx.fields[2].type = ctx.fieldById.get(col('demandDate'))!.type = 'multiSelect'
+    ctx.fieldPermissions[col('demandDate')].readOnly = false
+    if (scenario === 'no options') guard.options = []
+    if (scenario === 'read-only') ctx.fieldPermissions[id].readOnly = true
+    if (scenario === 'system') guard.readOnly = true
+    if (scenario === 'hidden') guard.hidden = true
+    if (scenario === 'no permission') delete ctx.fieldPermissions[id]
+    if (scenario === 'masked') ctx.readableEchoFieldIds.delete(id)
+    const notes = [{ id: col('notes') }]
+    expect(await detail()).toMatchObject({ status: 200, body: { data: { rows: [
+      { editableFields: notes }, { correctableSteps: [{ editableFields: notes }] },
+    ] } } })
+    expect((await save('ready')).status).toBe(403)
+    expect((await save('new note', col('notes'))).status).toBe(200)
   })
 })
 

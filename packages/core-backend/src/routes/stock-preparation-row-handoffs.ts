@@ -1,8 +1,11 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
+import { classifySelectCellValue } from '../multitable/field-codecs'
 import { canEditWhileLocked, lockableFromRow, type LockGuardRow } from '../multitable/record-lock'
+import { readRecordVersionRange } from '../multitable/record-version-range'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import {
   ensureRecordWriteAllowed,
@@ -184,18 +187,29 @@ function participant(s: Scope, b: HandoffBatch) {
 function summary(b: HandoffBatch) {
   return { id: b.id, projectNo: b.project_no, stepKey: b.steps[b.step_index].key, status: b.status }
 }
+function supportedFieldType(type: string, options?: string[]) {
+  return allowedTypes.has(type) || (type === 'select' && !!options?.length)
+}
 function fieldList(ctx: Context | null, s: Scope, step: HandoffStep): Field[] {
   if (!ctx) return []
   const ids = new Set(
     (step.editableFieldKeys ?? []).map((key) => getObjectFieldId(s.projectId, s.objectId, key)),
   )
-  return ctx.readableEchoFields.filter(
-    (f) =>
-      ids.has(f.id) &&
-      allowedTypes.has(f.type) &&
-      !ctx.fieldById.get(f.id)?.readOnly &&
-      !isFieldWriteForbidden(ctx.fieldPermissions[f.id]),
-  )
+  return ctx.readableEchoFields.filter((f) => {
+    const guard = ctx.fieldById.get(f.id)
+    return ids.has(f.id) && ctx.readableEchoFieldIds.has(f.id) &&
+      guard?.type === f.type && !guard.hidden && !guard.readOnly &&
+      supportedFieldType(f.type, guard.options) &&
+      !isFieldWriteForbidden(ctx.fieldPermissions[f.id])
+  })
+}
+function checkSelectValue(ctx: Context, id: string, value: unknown) {
+  const guard = ctx.fieldById.get(id)
+  if (guard?.type !== 'select') return
+  if (!ctx.readableEchoFieldIds.has(id) || guard.hidden || guard.readOnly ||
+      isFieldWriteForbidden(ctx.fieldPermissions[id]) || !guard.options?.length) denied()
+  if (classifySelectCellValue(value, guard.options) !== 'ok')
+    throw new HandoffRefusal(422, 'VALIDATION_ERROR', '请选择有效选项或清空该字段')
 }
 function validValue(type: string, value: unknown) {
   if (value === null) return true
@@ -230,7 +244,7 @@ function fillRoles(ctx: Context, s: Scope, steps: HandoffStep[]): FillRole[] | n
         !guard || guard.type !== field.type || guard.hidden || guard.readOnly ||
         (mine && isFieldWriteForbidden(permission)) ||
         (field.type === 'longText' && field.property?.rich === true) ||
-        (!allowedTypes.has(field.type) && !(field.type === 'select' && guard.options?.length))
+        !supportedFieldType(field.type, guard.options)
       ) return null
       assigned.add(id)
       fields.push({
@@ -349,6 +363,45 @@ async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean
       ]
     }),
   )
+}
+
+// Called only for a stale, outcome-only submission while holding the record lock.
+// A plugin refresh can patch every PLM column, even those whose values did not change.
+async function sameHandoffMaterial(q: QueryFn, s: Scope, row: RecordRow, expected: number) {
+  const distance = row.version - expected
+  if (distance <= 0 || distance > 500) return false
+  const { revisions, markers } = await readRecordVersionRange(q, {
+    sheetId: s.sheet, recordId: row.id, afterVersion: expected, uptoVersion: row.version,
+  })
+  const events = [...revisions, ...markers].sort((a, b) => a.version - b.version)
+  if (events.length !== distance || events.some((event, i) => event.version !== expected + i + 1)
+    || markers.some(m => m.kind !== 'lock' && m.kind !== 'unlock')
+    || revisions.some(r => r.action !== 'update')) return false
+  if (!revisions.length) return true
+
+  // Keep unknown columns (including customer extensions) in the comparison. Only
+  // refresh bookkeeping, ordering and modification stamps are immaterial.
+  const ignored = new Set([
+    'lastPlmRefreshRunId', 'lastPlmRefreshAt', 'lastPlmRefreshDecision', 'lastPlmConflictSummary',
+    'firstPullBatch', 'pullBatch', 'ext_componentSortNo', 'ext_parentSortNo',
+  ].map(key => getObjectFieldId(s.projectId, s.objectId, key)))
+  const stamps = await q("SELECT id FROM meta_fields WHERE sheet_id=$1 AND type IN ('lastModifiedTime','lastModifiedBy')", [s.sheet])
+  for (const field of stamps.rows as { id: string }[]) ignored.add(field.id)
+  const prior = (await q(
+    'SELECT action, snapshot FROM meta_record_revisions WHERE sheet_id=$1 AND record_id=$2 AND version=$3 LIMIT 2',
+    [s.sheet, row.id, expected],
+  )).rows as { action: string; snapshot: Record<string, unknown> | null }[]
+  // A lock marker or a legacy row may have no snapshot at the opened version.
+  // In that case every intervening update must name only bookkeeping columns.
+  if (!prior.length) return revisions.every(r => r.changedFieldIds.length > 0 && r.changedFieldIds.every(id => ignored.has(id)))
+  if (prior.length !== 1 || !['create', 'update'].includes(prior[0].action)) return false
+  const before = prior[0].snapshot
+  if (!before || typeof before !== 'object' || Array.isArray(before)) return false
+  const keys = new Set([...Object.keys(before), ...Object.keys(row.data)])
+  for (const id of keys) {
+    if (!ignored.has(id) && !isDeepStrictEqual(before[id], row.data[id])) return false
+  }
+  return true
 }
 
 async function admitHandoffSelection(q: QueryFn, s: Scope, ids: string[]) {
@@ -502,7 +555,10 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
       permission.canWithdraw = permission.canWithdraw && canWithdrawWhileWaiting
     }
     const values = (fs: Field[]) =>
-      fs.map((f) => ({ id: f.id, name: f.name, type: f.type, value: record.row?.data[f.id] ?? null }))
+      fs.map((f) => ({
+        id: f.id, name: f.name, type: f.type, value: record.row?.data[f.id] ?? null,
+        ...(f.type === 'select' ? { options: ctx?.fieldById.get(f.id)?.options } : {}),
+      }))
     const pastSteps = permission.canCorrect ? correctionSteps(batch, item, s.actor, s.admin) : []
     const label = fieldNames.has(s.ids.componentName) ? record.row?.data[s.ids.componentName] : null
     rows.push({
@@ -805,9 +861,15 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           if (!selected) conflict('所选步骤尚未办理或不可更正')
           targetStep = selected
         }
+        // Legacy result-only clients have no record version. Field edits always
+        // require the exact version, including in the record writer below.
+        if ((input.action === 'save' || input.action === 'correct' || input.action === 'skip')
+          && input.recordVersion !== undefined && input.recordVersion !== r.row.version
+          && (input.data || !(await sameHandoffMaterial(tx, authorized, r.row, input.recordVersion)))) {
+          throw new HandoffRefusal(409, 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', '物料已变化，请核对最新内容后再提交')
+        }
         let prior: Record<string, unknown> | null = null
         if (input.data) {
-          if (input.recordVersion !== r.row.version) conflict('物料已被修改，请刷新后再操作')
           const ctx = await deps.context(
             req,
             tx,
@@ -815,6 +877,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             authorized.auth.access,
             authorized.auth.capabilities,
           )
+          if (!ctx) denied()
           const fields = new Map(fieldList(ctx, authorized, targetStep).map((f) => [f.id, f]))
           prior = {}
           for (const [key, value] of Object.entries(input.data)) {
@@ -822,6 +885,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             if (!f) denied()
             if (!validValue(f.type, value))
               throw new HandoffRefusal(422, 'VALIDATION_ERROR', '填写值与字段类型不符')
+            checkSelectValue(ctx, key, value)
             prior[key] = r.row.data[key] ?? null
           }
           await tx("SELECT set_config('metasheet.stock_prep_handoff_record',$1,true)", [item.record_id])
@@ -833,6 +897,9 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         if (mode === 'change' && input.data) {
           const ctx = await deps.context(req, q, s.sheet, s.auth.access, s.auth.capabilities)
           if (!ctx) missing()
+          // The writer validates before its transaction and includes invalid options in its error.
+          // Give a values-free refusal here, then recheck the current options under the guard above.
+          for (const [key, value] of Object.entries(input.data)) checkSelectValue(ctx, key, value)
           await deps.writer(req).patchRecords({
             sheetId: s.sheet,
             actorId: s.actor,

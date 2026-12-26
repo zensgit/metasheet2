@@ -31,6 +31,7 @@ async function render(initial: HandoffBatch, summaries: HandoffSummary[] = [], i
   const client = {
     listStockPrepHandoffs: vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: summaries }),
     getStockPrepHandoff: vi.fn().mockResolvedValue(initial),
+    getRecord: vi.fn(),
     updateStockPrepHandoffRow: vi.fn(),
     completeStockPrepHandoff: vi.fn(),
     retryStockPrepFlow: vi.fn(),
@@ -138,7 +139,7 @@ describe('material handoff progress and actions', () => {
     button('确认保存办理结果')!.click()
     await flush()
     expect(client.updateStockPrepHandoffRow).toHaveBeenCalledWith('sheet', 'handoff-1', 'A', {
-      action: 'save', expectedVersion: 3, operationId: expect.any(String), result: '已核对',
+      action: 'save', expectedVersion: 3, recordVersion: 7, operationId: expect.any(String), result: '已核对',
     })
     expect(filter().value).toBe('mine')
     expect(materials()).toEqual([])
@@ -158,6 +159,96 @@ describe('material handoff progress and actions', () => {
     expect(cells('production')).toEqual(['生产', '当前步骤', '0', '0', '1'])
     expect(root.textContent).toContain('通知发送失败')
     expect(button('完成本步交接')).toBeUndefined()
+  })
+
+  it('keeps a stale result until the handler reviews the latest material and explicitly resubmits', async () => {
+    const { client, changed } = await render(batch([row('A', { canHandle: true })]))
+    client.updateStockPrepHandoffRow.mockRejectedValueOnce({
+      status: 409, code: 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', message: 'private-error',
+    })
+    client.getRecord.mockRejectedValueOnce(new Error('private-error')).mockResolvedValueOnce({
+      sheet: { id: 'sheet' }, record: { id: 'A', version: 8, data: { qty: 20, hidden: 'private-value' } },
+      fields: [{ id: 'qty', name: '总用量', type: 'number' }, { id: 'hidden', name: '隐藏列', type: 'string' }],
+      fieldPermissions: { hidden: { visible: false } },
+    })
+    button('保存办理结果')!.click()
+    await nextTick()
+    const result = () => root.querySelector<HTMLTextAreaElement>('form textarea')!
+    inputValue(result(), '已核对 10 件')
+    await nextTick()
+    button('确认保存办理结果')!.click()
+    await flush()
+    expect(client.updateStockPrepHandoffRow.mock.calls[0][3]).toMatchObject({ recordVersion: 7, result: '已核对 10 件' })
+    expect(root.textContent).toContain('物料已变化')
+    expect(result().value).toBe('已核对 10 件')
+    expect(button('确认保存办理结果')!.disabled).toBe(true)
+    expect(changed).not.toHaveBeenCalled()
+    expect(button('完成本步交接')).toBeUndefined()
+    button('重新读取物料')!.click()
+    await flush()
+    expect(client.getRecord).toHaveBeenLastCalledWith('A', { sheetId: 'sheet' })
+    expect(root.querySelector('form')?.textContent).toMatch(/总用量\s*20/)
+    expect(root.textContent).not.toContain('private-')
+    expect(result().value).toBe('已核对 10 件')
+    expect(client.updateStockPrepHandoffRow).toHaveBeenCalledTimes(1)
+    expect(button('确认保存办理结果')!.disabled).toBe(true)
+    root.querySelector<HTMLInputElement>('form input[type=checkbox]')!.click()
+    inputValue(result(), '已核对 20 件')
+    client.updateStockPrepHandoffRow.mockResolvedValueOnce(batch([row('A')]))
+    await nextTick()
+    button('确认保存办理结果')!.click()
+    await flush()
+    const [before, after] = client.updateStockPrepHandoffRow.mock.calls
+    expect(after[3]).toMatchObject({ action: 'save', expectedVersion: 3, recordVersion: 8, result: '已核对 20 件' })
+    expect(after[3].operationId).not.toBe(before[3].operationId)
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('also binds a skip to the material that was opened', async () => {
+    const { client } = await render(batch([row('A', { canHandle: true })]))
+    client.updateStockPrepHandoffRow.mockResolvedValueOnce(batch([row('A')]))
+    button('本步无需填写')!.click()
+    await nextTick()
+    button('确认本步无需填写')!.click()
+    await flush()
+    expect(client.updateStockPrepHandoffRow.mock.calls[0][3]).toEqual({
+      action: 'skip', expectedVersion: 3, recordVersion: 7, operationId: expect.any(String),
+    })
+  })
+
+  it('displays a retired choice without submitting it when only the result changes', async () => {
+    const { client } = await render(batch([row('A', { canHandle: true, editableFields: [
+      { id: 'status', type: 'select', name: '备料状态', options: ['待备料', '已备料'], value: '旧状态' },
+    ] })]))
+    client.updateStockPrepHandoffRow.mockResolvedValueOnce(batch([row('A')]))
+    button('保存办理结果')!.click()
+    await nextTick()
+    const status = root.querySelector<HTMLSelectElement>('form select')!
+    expect(status.value).toBe('旧状态')
+    expect(status.selectedOptions[0].disabled).toBe(true)
+    expect([...status.options].filter(o => !o.disabled).map(o => o.value)).toEqual(['', '待备料', '已备料'])
+    inputValue(root.querySelector<HTMLTextAreaElement>('form textarea')!, '已核对')
+    await nextTick()
+    button('确认保存办理结果')!.click()
+    await flush()
+    expect(client.updateStockPrepHandoffRow.mock.calls[0][3]).toEqual({
+      action: 'save', expectedVersion: 3, recordVersion: 7, operationId: expect.any(String), result: '已核对',
+    })
+  })
+
+  it.each(['已备料', ''])('submits a replacement or an explicit empty string for a retired choice (%#)', async value => {
+    const { client } = await render(batch([row('A', { canHandle: true, editableFields: [
+      { id: 'status', type: 'select', name: '备料状态', options: ['已备料'], value: '旧状态' },
+    ] })]))
+    client.updateStockPrepHandoffRow.mockResolvedValueOnce(batch([row('A')]))
+    button('保存办理结果')!.click()
+    await nextTick()
+    const status = root.querySelector<HTMLSelectElement>('form select')!
+    await select(value, status)
+    expect(status.value).toBe(value)
+    button('确认保存办理结果')!.click()
+    await flush()
+    expect(client.updateStockPrepHandoffRow.mock.calls[0][3]).toMatchObject({ data: { status: value } })
   })
 
   it('retains physical drafts, including explicit empty, false and zero, when the result changes or retry is needed', async () => {

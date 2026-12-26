@@ -8,8 +8,13 @@ export interface HandoffSummary {
 export interface HandoffField {
   id: string
   name: string
-  type: 'string' | 'longText' | 'number' | 'boolean' | 'date'
+  type: 'string' | 'longText' | 'number' | 'boolean' | 'date' | 'select'
+  options?: string[]
   value: string | number | boolean | null
+}
+export interface HandoffMaterialReview {
+  version: number
+  fields: Pick<HandoffField, 'id' | 'name' | 'value'>[]
 }
 export interface HandoffRow {
   recordId: string
@@ -77,6 +82,7 @@ export interface HandoffUpdate {
   result?: string
   reason?: string
   targetStepKey?: string
+  /** Material snapshot reviewed for save, correction or skip. Older result-only clients omit it. */
   recordVersion?: number
   data?: Record<string, HandoffField['value']>
 }

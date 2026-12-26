@@ -997,7 +997,7 @@ describe('material row handoffs', () => {
     reason.value = '型号修订'; reason.dispatchEvent(new Event('input')); await flush()
     root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await flush()
     expect(api.updateStockPrepHandoffRow).toHaveBeenCalledWith('sheet', 'batch-1', 'one', {
-      action: 'correct', targetStepKey: 'design', operationId: expect.any(String), expectedVersion: 2, reason: '型号修订', result: '已核对',
+      action: 'correct', targetStepKey: 'design', operationId: expect.any(String), expectedVersion: 2, recordVersion: 7, reason: '型号修订', result: '已核对',
     })
   })
 })
