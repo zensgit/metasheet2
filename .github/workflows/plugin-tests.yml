@@ -170,6 +170,11 @@ jobs:
         id: batch-config-reuse-ci-contract
         run: node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs
 
+      - name: Offline commercial license and open-core boundaries
+        run: |
+          node --test scripts/ops/commercial-license-tool.test.mjs
+          node scripts/ops/open-core-boundary-ratchet.mjs
+
       # Dockerfile.frontend builds apps/web from listed COPYs, and the image build runs only on push to
       # main. No deps, no DB: fails the required `test` check if apps/web/src reaches a file the
       # builder stage does not copy (the #6315 YiDa panel's plugin-lib imports red main this way).
