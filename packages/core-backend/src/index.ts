@@ -5910,7 +5910,7 @@ export class MetaSheetServer {
         } else if (err.code === 'EACCES') {
           this.logger.error(`Permission denied binding to port ${this.port}. Try a higher port or check permissions.`)
         } else {
-          reportBackgroundFailure('HTTP startup', err)
+          this.logger.error('HTTP server error', err)
         }
         reject(err)
       }
@@ -5989,7 +5989,7 @@ export class MetaSheetServer {
         } else if (err.code === 'EACCES') {
           this.logger.error(`Permission denied binding to port ${this.port}. Try a higher port or check permissions.`)
         } else {
-          reportBackgroundFailure('HTTP startup', err)
+          this.logger.error('HTTP server error', err)
         }
         reject(err)
       }

@@ -245,7 +245,6 @@ const EXPECTED: Record<string, Entry> = {
       // only while the session of the connection is still the one it was admitted with.
       'socket.on(<event>)',
       'socket.once(\'disconnect\')',
-      'socket.once(\'disconnect\')',
       'this.io.on(\'connection\')',
       'this.io.on(\'connection\')',
     ],
@@ -370,7 +369,7 @@ const EXPECTED: Record<string, Entry> = {
   },
   'plugins/plugin-view-gantt/src/index.ts': {
     role: 'PLUGIN BRIDGE CONSUMER. Registers a connection handler and sends through the bridge; in protected mode the handler receives the constrained connection after admission, its inbound handlers run only after the session was re-read, and its sends and room joins pass the delivery boundary.',
-    counts: { connectionHandler: 1, pluginBridge: 1, roomSend: 1, connectionRoomCall: 2, roomCall: 2, emit: 7 },
+    counts: { connectionHandler: 1, pluginBridge: 1, roomSend: 1, connectionRoomCall: 2, roomCall: 2, emit: 8 },
     inbound: [
       'api.events.on(\'gantt:dependency:created\')',
       'api.events.on(\'gantt:dependency:deleted\')',

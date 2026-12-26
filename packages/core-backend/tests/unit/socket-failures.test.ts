@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { Server, type Socket } from 'socket.io'
+import ts from 'typescript'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { YjsSyncService } from '../../src/collab/yjs-sync-service'
 import { YjsWebSocketAdapter } from '../../src/collab/yjs-websocket-adapter'
@@ -64,35 +66,39 @@ it('settles a rejected handshake once with a retryable refusal', async () => {
   await handshake(socket, next)
   expect(next).toHaveBeenCalledTimes(1)
   expect(next).toHaveBeenCalledWith(expect.objectContaining({ data: { code: 'REALTIME_UNAVAILABLE', retry: true } }))
-  expect(log.mock.calls).toEqual([['Yjs handshake failed errorClass=TypeError']])
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('Yjs handshake failed (TypeError)'))
 })
 
-it('handles rejected Yjs work and rejected room operations without exposing details', async () => {
+it('contains a rejected Yjs presence handler without exposing details', async () => {
   const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
-  const { connect, inbound, send, leave } = yjsSocket()
+  const { connect, inbound, send } = yjsSocket()
   connect()
   send.mockImplementation(() => { throw new TypeError('private detail') })
   await inbound.listeners('yjs:presence')[0]({ recordId: 'test' })
-  leave.mockRejectedValue(new Error('room detail'))
-  inbound.emit('yjs:unsubscribe', { recordId: 'test' })
-  await Promise.resolve()
-  expect(log.mock.calls).toEqual([['Yjs handler failed errorClass=TypeError'], ['Socket operation failed errorClass=Error']])
+  expect(send).toHaveBeenCalledOnce()
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('Yjs handler failed (TypeError)'))
+  expect(log.mock.calls[0][0]).not.toContain('private detail')
 })
 
-it('observes rejected ordinary joins and plugin connection callbacks', async () => {
+it('contains both throwing and rejecting plugin connections and rejected sheet handlers', async () => {
   const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
-  const service = new CollabService({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }, new EventBus())
+  const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  const service = new CollabService(logger, new EventBus())
   service.setTokenVerifier(async () => null)
   service.initialize(createServer())
   const io = service.getIO()!
   servers.push(io)
+  const failure = new Error('sync detail')
+  service.onConnection(() => { throw failure })
   service.onConnection(async () => { throw new TypeError('plugin detail') })
   const { socket, inbound } = fakeSocket()
   vi.spyOn(service as unknown as { handleJoinSheet(): Promise<void> }, 'handleJoinSheet').mockRejectedValue(new Error('join detail'))
   for (const listener of io.of('/').listeners('connection')) listener(socket)
   inbound.emit('join-sheet', 'test')
-  await Promise.resolve()
-  expect(log.mock.calls).toEqual([['Socket operation failed errorClass=TypeError'], ['Socket operation failed errorClass=Error']])
+  expect(logger.warn).toHaveBeenCalledWith('Plugin connection handler failed', failure)
+  await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(2))
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('Socket operation failed (TypeError)'))
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('Socket operation failed (Error)'))
 })
 
 it('observes a rejected plugin listener after checking its connection identity', async () => {
@@ -106,5 +112,36 @@ it('observes a rejected plugin listener after checking its connection identity',
   const plugin = bridge.constrainedPluginSocket(socket, { userId: 'test' })
   plugin.on('sample', async () => { throw new TypeError('private detail') })
   inbound.emit('sample')
-  await vi.waitFor(() => expect(log.mock.calls).toEqual([['WebSocket handler failed errorClass=TypeError']]))
+  await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('WebSocket handler failed (TypeError)')))
+})
+
+it('ignores malformed Gantt requests and contains a failed initial query', async () => {
+  // The source checkout omits the plugin's route and event modules. Neither participates in socket registration.
+  const source = readFileSync(new URL('../../../../plugins/plugin-view-gantt/src/index.ts', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
+  const pluginModule = {} as { default: new () => { registerWebSocketEvents(): void } }
+  new Function('exports', 'require', outputText)(pluginModule, () => ({}))
+  const { socket, inbound, send, leave } = fakeSocket()
+  const join = vi.fn()
+  socket.join = join
+  const updateTask = vi.fn()
+  const getGanttData = vi.fn().mockRejectedValue(new Error('query detail'))
+  const onConnection = (connect: (client: Socket) => void) => connect(socket)
+  const plugin = Object.assign(new pluginModule.default(), {
+    context: { api: { websocket: { onConnection } }, logger: { info: vi.fn() } }, getGanttData, updateTask,
+  })
+  plugin.registerWebSocketEvents()
+  for (const event of ['gantt:subscribe', 'gantt:unsubscribe', 'gantt:task:update']) {
+    for (const payload of [undefined, null, {}, { viewId: {} }, { viewId: ' ' }]) await inbound.listeners(event)[0](payload)
+  }
+  const update = inbound.listeners('gantt:task:update')[0]
+  await update({ viewId: 'test', taskId: 1, updates: {} })
+  await update({ viewId: 'test', taskId: 'task', updates: [] })
+  expect(updateTask).not.toHaveBeenCalled()
+  expect(leave).not.toHaveBeenCalled()
+  expect(join).not.toHaveBeenCalled()
+  expect(getGanttData).not.toHaveBeenCalled()
+  await inbound.listeners('gantt:subscribe')[0]({ viewId: 'test' })
+  expect(getGanttData).toHaveBeenCalledWith('test')
+  expect(send.mock.calls).toEqual([['gantt:error', { error: 'Failed to load Gantt data' }]])
 })

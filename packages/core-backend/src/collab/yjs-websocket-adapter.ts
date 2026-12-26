@@ -12,7 +12,7 @@ import { bindingKey, type RealtimeSessionBinding } from '../realtime-authz/sessi
 import { cellInputError } from '../multitable/cell-input'
 import { canEditWhileLocked } from '../multitable/record-lock'
 import { mergeVisibilityOf, type YjsMergeVisibility } from './yjs-merge-visibility'
-import { observeSocketTask, reportBackgroundFailure } from '../core/background-failure'
+import { reportBackgroundFailure } from '../core/background-failure'
 
 function guarded<Payload>(handler: (payload: Payload) => Promise<void>) {
   return (payload: Payload) => handler(payload).catch(error => reportBackgroundFailure('Yjs handler', error))
@@ -23,7 +23,8 @@ function isRecordPayload(payload: unknown): payload is { recordId: string; data?
     && 'recordId' in payload && typeof payload.recordId === 'string' && payload.recordId.length > 0
 }
 
-function isByteArray(data: unknown): data is number[] {
+function isByteArray(data: unknown): data is number[] | Uint8Array {
+  if (data instanceof Uint8Array) return data.length > 0
   return Array.isArray(data) && data.length > 0 && data.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)
 }
 
@@ -728,10 +729,10 @@ export class YjsWebSocketAdapter {
   private leaveRecordRooms(socket: Socket, recordId: string): void {
     const owners = this.subscriptionOwners.get(socket)
     const owner = owners?.get(recordId)
-    if (owner) observeSocketTask(socket.leave(incarnationRoom(owner)))
-    if (owner?.epoch && owner.openedVersion !== undefined) observeSocketTask(socket.leave(generationRoom(owner, owner.epoch, owner.openedVersion)))
+    if (owner) socket.leave(incarnationRoom(owner))
+    if (owner?.epoch && owner.openedVersion !== undefined) socket.leave(generationRoom(owner, owner.epoch, owner.openedVersion))
     owners?.delete(recordId)
-    observeSocketTask(socket.leave(`yjs:${recordId}`))
+    socket.leave(`yjs:${recordId}`)
   }
 
   private subscribedToDoc(socket: Socket, recordId: string, doc?: Y.Doc): boolean {
@@ -1333,17 +1334,17 @@ export class YjsWebSocketAdapter {
           }
           const owners = this.subscriptionOwners.get(socket) ?? new Map<string, YjsRecordIncarnation>()
           const previous = owners.get(recordId)
-          if (previous && previous.incarnation !== owner.incarnation) observeSocketTask(socket.leave(incarnationRoom(previous)))
+          if (previous && previous.incarnation !== owner.incarnation) socket.leave(incarnationRoom(previous))
           if (previous?.epoch && previous.openedVersion !== undefined && (previous.epoch !== owner.epoch ||
               previous.incarnation !== owner.incarnation || previous.openedVersion !== owner.openedVersion)) {
-            observeSocketTask(socket.leave(generationRoom(previous, previous.epoch, previous.openedVersion)))
+            socket.leave(generationRoom(previous, previous.epoch, previous.openedVersion))
           }
           owners.set(recordId, owner)
           this.subscriptionOwners.set(socket, owners)
-          observeSocketTask(socket.join(incarnationRoom(owner)))
-          if (owner.epoch && owner.openedVersion !== undefined) observeSocketTask(socket.join(generationRoom(owner, owner.epoch, owner.openedVersion)))
+          socket.join(incarnationRoom(owner))
+          if (owner.epoch && owner.openedVersion !== undefined) socket.join(generationRoom(owner, owner.epoch, owner.openedVersion))
         }
-        observeSocketTask(socket.join(room))
+        socket.join(room)
         this.upsertPresence(recordId, socket.id, userId, null)
         if (claimed === null) {
           let claims = this.emptyClaims.get(socket.id)
@@ -1494,7 +1495,7 @@ export class YjsWebSocketAdapter {
           }
           // Applied to the shared document, and relayed to the other clients of the room, only
           // after the sender was checked for the fields this update touches.
-          this.acceptIncomingUpdate(socket, recordId, update, data)
+          this.acceptIncomingUpdate(socket, recordId, update, Array.isArray(data) ? data : Array.from(data))
         }),
       )
 

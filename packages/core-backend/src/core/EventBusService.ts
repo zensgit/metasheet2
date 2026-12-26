@@ -1130,7 +1130,7 @@ export class EventBusService extends EventEmitter {
         await this.processEvent(event, true)
       }
     } catch (error) {
-      reportBackgroundFailure('Event replay', error)
+      this.logger.error('Replay failed', error instanceof Error ? error : undefined)
     }
 
     await db

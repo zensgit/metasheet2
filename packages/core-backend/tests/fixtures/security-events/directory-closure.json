@@ -7903,6 +7903,14 @@
     },
     {
       "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "onSocketAdmitted",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "d89659908f5530b2d1ddab1586ddc429827295d61ecd9197640ce20cc589b192",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
       "symbol": "next",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -7911,10 +7919,42 @@
     },
     {
       "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "resolveTrustedUserId",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "4a43387227bfba34c5c922c8325b837505d30c914ddf1d92b56bab685feba45c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "joinAuthenticatedUserRoom",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "d89659908f5530b2d1ddab1586ddc429827295d61ecd9197640ce20cc589b192",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
       "symbol": "denySheetJoin",
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "6ebb932ad941f08858963e512519daa73f82d081f7dbedb1bacc141b1edc3251",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "handleJoinSheet",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "d143e090c2e9a6bd50f6d23b2e01bdb939def6134028a5fa729c0416a5f4c21e",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "authorizeCommentRoomAccess",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "f9c54807b2bb907148085ab26619ae6f1eced2229e4058609e37919556cbef60",
       "coverage": "pending_other_source"
     },
     {
@@ -7987,6 +8027,22 @@
       "category": "warning-or-error",
       "ordinal": 2,
       "sha256": "4e06ebe54681d666f445095234b6b19fab98ffd6a6069fe442bc80306ab1bd88",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "runPluginHandlerAtBaseline",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "8a671996c0c235325267b2ce60b4f22f576aa62d60276b2aec77d941c7ca8510",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "onConnection",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "8a671996c0c235325267b2ce60b4f22f576aa62d60276b2aec77d941c7ca8510",
       "coverage": "pending_other_source"
     },
     {
@@ -8507,6 +8563,22 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "0470b141671599e56201c6cf98a7dfacb0ee176d85773ea310c4c9cba9f57322",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/SchedulerService.ts",
+      "symbol": "scheduleCronJob",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "a488679957c9c38c363b0f9dab49c70f8cc442876651a89afa9f816f64d8abbd",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/SchedulerService.ts",
+      "symbol": "executeJob",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "a4ab115db43a94914d3c0ae85ae7be9037a478be2a27c84534d808dda4050b93",
       "coverage": "pending_other_source"
     },
     {

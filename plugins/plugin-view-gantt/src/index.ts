@@ -202,32 +202,41 @@ export default class GanttPlugin implements PluginLifecycle {
    */
   private registerWebSocketEvents(): void {
     const { api } = this.context
+    const hasView = (data: unknown): data is { viewId: string } =>
+      typeof data === 'object' && data !== null && !Array.isArray(data) && 'viewId' in data
+      && typeof data.viewId === 'string' && data.viewId.trim().length > 0
 
     api.websocket.onConnection((socket: any) => {
       // Handle subscribe requests
-      socket.on('gantt:subscribe', async (data: any) => {
+      socket.on('gantt:subscribe', async (data: unknown) => {
+        if (!hasView(data)) return
         const { viewId } = data
-        socket.join(`gantt:${viewId}`)
-
-        // Send initial data
-        const ganttData = await this.getGanttData(viewId)
-        socket.emit('gantt:data', ganttData)
+        try {
+          socket.join(`gantt:${viewId}`)
+          const ganttData = await this.getGanttData(viewId)
+          socket.emit('gantt:data', ganttData)
+        } catch {
+          socket.emit('gantt:error', { error: 'Failed to load Gantt data' })
+        }
       })
 
       // Handle unsubscribe
-      socket.on('gantt:unsubscribe', (data: any) => {
+      socket.on('gantt:unsubscribe', (data: unknown) => {
+        if (!hasView(data)) return
         const { viewId } = data
         socket.leave(`gantt:${viewId}`)
       })
 
       // Handle task updates via WebSocket
-      socket.on('gantt:task:update', async (data: any) => {
+      socket.on('gantt:task:update', async (data: unknown) => {
+        if (!hasView(data) || !('taskId' in data) || !('updates' in data)) return
         const { viewId, taskId, updates } = data
+        if (typeof taskId !== 'string' || !taskId.trim() || !updates || typeof updates !== 'object' || Array.isArray(updates)) return
         try {
           await this.updateTask(viewId, taskId, updates)
           socket.to(`gantt:${viewId}`).emit('gantt:task:updated', { taskId, updates })
         } catch (error) {
-          socket.emit('gantt:error', { error: error.message })
+          socket.emit('gantt:error', { error: error instanceof Error ? error.message : 'Failed to update task' })
         }
       })
     })
