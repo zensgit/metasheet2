@@ -28776,6 +28776,25 @@ export interface components {
             count: number;
             sources: components["schemas"]["TodoSources"];
         };
+        TaskNamedListRow: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completion_mode: "all" | "any";
+            created_by: string;
+            /** Format: date-time */
+            due_at: string | null;
+            /** Format: date */
+            due_date: string | null;
+            due_time: string | null;
+            time_zone: string | null;
+            subtask_progress: {
+                done: number;
+                total: number;
+            };
+        };
         TaskRow: {
             id: string;
             title: string;
@@ -28794,6 +28813,13 @@ export interface components {
                 done: number;
                 total: number;
             };
+            /** @description True only when the viewer is an assignee who has completed their part, regardless of the task's status. */
+            readonly viewerCompleted: boolean;
+        };
+        TaskNamedListPage: {
+            items: components["schemas"]["TaskNamedListRow"][];
+            total: number;
+            nextCursor: string | null;
         };
         TaskPage: {
             items: components["schemas"]["TaskRow"][];
@@ -38845,7 +38871,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPage"];
+                    "application/json": components["schemas"]["TaskNamedListPage"];
                 };
             };
             401: components["responses"]["Unauthorized"];
