@@ -103,6 +103,26 @@ describeIfDatabase('multitable config-revisions recording — T9-R1 (real DB)', 
     expect(revs[0].batch_id).toBeTruthy()
   })
 
+  test('a new field is listed even when the read that follows its create fails', async () => {
+    const listed = async () => (await request(app).get(`/api/multitable/view?sheetId=${SHEET}`))
+      .body?.data?.fields?.map((field: { name: string }) => field.name)
+    await createField({ name: 'First', type: 'string' })
+    expect(await listed()).toEqual(['First']) // now the list is cached
+
+    const pool = poolManager.get()
+    const query = pool.query.bind(pool)
+    const spy = vi.spyOn(pool, 'query').mockImplementation(((sql: string, ...rest: never[]) =>
+      sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE id = $1'
+        ? Promise.reject(new Error('connection lost'))
+        : query(sql, ...rest)) as never)
+    try {
+      expect((await createField({ name: 'Second', type: 'string' })).status).toBe(500)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(await listed()).toEqual(['First', 'Second'])
+  })
+
   test('field RENAME → action update, changed_keys=[name] only, before/after the name', async () => {
     const fid = (await createField({ name: 'Old', type: 'string' })).body?.data?.field?.id
     await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [SHEET]) // isolate the update
