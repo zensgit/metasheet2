@@ -682,6 +682,52 @@ describe('snapshot GET response binding', () => {
       .resolves.toEqual({ rowCount: 0, heldRowCount: 0, rows: [] })
   })
 
+  it('keeps a previously full comparison readable when one move splits into two rows', async () => {
+    const { BATCH_OBJECT_ID, RUN_OBJECT_ID, LINE_OBJECT_ID } = snapshotReads
+    const batches = [pair.baseSnapshotBatchId, GOOD_BATCH].map((snapshotBatchId, i) => ({
+      projectId: scope.projectId, snapshotBatchId, snapshotVersion: i + 1, syncRunId: 'run-' + i,
+    }))
+    const request = snapshotRequest({
+      [BATCH_OBJECT_ID]: batches,
+      [RUN_OBJECT_ID]: batches.map(batch => ({ runId: batch.syncRunId })),
+      [LINE_OBJECT_ID]: batches.flatMap(({ snapshotBatchId }, side) => Array.from({ length: 2000 }, (_, i) => ({
+        snapshotBatchId, childDrawingNo: SECRET, childVersion: 'A', designQty: 1,
+        pathKey: JSON.stringify([String(i), String(i === 1999 ? side : i % 2)]),
+      }))),
+    })
+    // The strict physical-record fake returns all matches. Apply the requested page here.
+    const api = request.recordsApi as { queryRecords(input: { offset: number, limit: number }): Promise<object[]> }
+    const readAll = api.queryRecords.bind(api)
+    api.queryRecords = async input => (await readAll(input)).slice(input.offset, input.offset + input.limit)
+    fetch.mockImplementation(async url => {
+      const query = new URLSearchParams(url.split('?')[1])
+      try {
+        const data = await snapshotReads.listSnapshotDiffRows({
+          ...request, baseSnapshotBatchId: query.get('baseSnapshotBatchId'), diffType: query.get('diffType'),
+        })
+        return Response.json({ ok: true, data })
+      } catch (error) {
+        const { status, code, details } = error as { status: number, code: string, details: object }
+        return Response.json({ ok: false, error: { code, details } }, { status })
+      }
+    })
+    const result = await listStockPreparationSnapshotDiffRows(GOOD_BATCH, scope, { baseSnapshotBatchId: pair.baseSnapshotBatchId })
+    expect([result.rowCount, result.heldRowCount]).toEqual([2001, 2])
+    expect(result.rows.filter(row => row.reviewStatus === 'held').map(row => row.diffType).sort()).toEqual(['added', 'removed'])
+    expect(JSON.stringify(result).includes(SECRET)).toBe(false)
+  })
+
+  it('rejects incomplete type groups and never retries an ordinary over-limit response', async () => {
+    const filters = { baseSnapshotBatchId: pair.baseSnapshotBatchId }
+    const tooLarge = (details: object) => Response.json({ ok: false, error: { code: 'SNAPSHOT_READS_ROWS_TOO_LARGE', details } }, { status: 422 })
+    fetch.mockResolvedValueOnce(tooLarge({ maxRows: 2000 }))
+    await expect(listStockPreparationSnapshotDiffRows(GOOD_BATCH, scope, filters)).rejects.toMatchObject({ status: 422 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    fetch.mockResolvedValueOnce(tooLarge({ maxRows: 2000, byDiffType: { added: 1, removed: 1, unchanged: 1999 }, heldRowCount: 2 }))
+    for (let i = 0; i < 3; i++) reply({ ...pair, rowCount: 0, heldRowCount: 2, rows: [] })
+    await expect(listStockPreparationSnapshotDiffRows(GOOD_BATCH, scope, filters)).rejects.toThrow(SNAPSHOT_DIFF_ROWS_MALFORMED)
+  })
+
   it.each([
     { label: 'wrong current', expected: 'base-a', echo: { snapshotBatchId: SECRET } },
     { label: 'missing current', expected: 'base-a', echo: { snapshotBatchId: undefined } },
