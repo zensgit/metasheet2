@@ -1345,7 +1345,11 @@ const createdHiddenText = computed(() => {
 const listMainRef = ref<HTMLElement | null>(null)
 const createdNoticeRef = ref<HTMLElement | null>(null)
 const statusSwitcherRef = ref<HTMLElement | null>(null)
-let noticeFocus: { id: string; page: number } | undefined
+let noticeFocus: { id: string; page: number; showOpen: boolean } | undefined
+
+function focusCurrentStatus(): void {
+  statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
+}
 
 // The notice can disappear before the read starts showing rows, or when a later read finds the task.
 watch([createdHidden, listResult], async ([notice, list], [previous]) => {
@@ -1354,14 +1358,18 @@ watch([createdHidden, listResult], async ([notice, list], [previous]) => {
     return
   }
   if (previous && !notice && createdNoticeRef.value?.contains(document.activeElement)) {
-    noticeFocus = { id: previous.id, page: listPageToken }
+    const showOpen = document.activeElement instanceof HTMLButtonElement && currentStatus.value === 'open'
+    noticeFocus = { id: previous.id, page: listPageToken, showOpen }
   }
   if (!noticeFocus || list.kind === 'loading') return
-  const { id, page } = noticeFocus
-  noticeFocus = undefined
+  const pending = noticeFocus
   await nextTick()
-  if (page !== listPageToken || document.activeElement !== document.body) return
-  focusRow(taskRows().find((row) => row.dataset.taskId === id))
+  if (noticeFocus !== pending) return
+  noticeFocus = undefined
+  if (pending.page !== listPageToken || document.activeElement !== document.body) return
+  const row = taskRows().find((row) => row.dataset.taskId === pending.id)
+  if (row) focusRow(row)
+  else if (pending.showOpen) focusCurrentStatus()
 })
 
 // ---------------------------------------------------------------------------------------------
@@ -2202,6 +2210,8 @@ function releaseRow(id: string, reader: number): void {
 
 // A reload removes even the row the viewer moved to while the write was pending.
 let focusedRowId: string | undefined
+// Either write can finish last, so both reloads need the last action's displayed order.
+let rowFocusOrder: string[] = []
 function rowIdAt(target: EventTarget | null): string | undefined {
   return target instanceof Element && listMainRef.value?.contains(target)
     ? target.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
@@ -2229,19 +2239,19 @@ function focusRow(row: HTMLElement | undefined): void {
 function holdRowFocus(id: string): () => Promise<void> {
   focusedRowId = rowIdAt(document.activeElement)
   const page = listPageToken
-  const ids = taskRows().map((element) => element.dataset.taskId)
+  const ids = taskRows().map((element) => element.dataset.taskId!)
   const at = ids.indexOf(id)
-  const nearest = [...ids.slice(at), ...ids.slice(0, at).reverse()]
+  rowFocusOrder = [...ids.slice(at), ...ids.slice(0, at).reverse()]
   return async () => {
     await nextTick()
     if (page !== listPageToken || !focusedRowId || document.activeElement !== document.body) return
     const rows = taskRows()
     const byId = new Map(rows.map((row) => [row.dataset.taskId, row]))
-    if (focusedRowId !== id) {
+    if (focusedRowId !== rowFocusOrder[0]) {
       focusRow(byId.get(focusedRowId))
       return
     }
-    const target = byId.get(nearest.find((wanted) => byId.has(wanted)))
+    const target = byId.get(rowFocusOrder.find((wanted) => byId.has(wanted)))
     const first = rows[0]
     if (target) {
       focusRow(target)
@@ -2252,8 +2262,8 @@ function holdRowFocus(id: string): () => Promise<void> {
         first.addEventListener('blur', () => { delete first.dataset.focusFirst }, { once: true })
       }
       focusRow(first)
-    } else if (listResult.value.kind === 'empty') {
-      statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
+    } else if (listResult.value.kind === 'empty' || listResult.value.kind === 'error') {
+      focusCurrentStatus()
     }
   }
 }

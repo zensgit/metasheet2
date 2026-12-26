@@ -315,6 +315,36 @@ describe('G2-core status switch — switching', () => {
     expect(h.completeTask).toHaveBeenCalledWith('t1')
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'all')
   })
+
+  it.each([
+    ['open', 'stay'],
+    ['all', 'stay'],
+    ['done', 'stay'],
+    ['open', 'left during load'],
+  ] as const)('focuses the current %s switch after a failed row reload (%s)', async (status, move) => {
+    window.localStorage.setItem(KEY, status)
+    const done = status === 'done'
+    const item = taskItem({ status: done ? 'done' : 'open', completion_mode: 'any' })
+    const pending = deferred<{ kind: 'error'; status: number }>()
+    h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [item] }).mockReturnValueOnce(pending.promise)
+    h.completeTask.mockResolvedValue({ kind: 'ok' })
+    h.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const el = await mountReady()
+    const action = shown(el, done ? 'tasks-reopen-button' : 'tasks-complete-button')!
+    action.focus()
+    action.click()
+    await flush()
+    expect(shown(el, 'tasks-list-loading')).not.toBeNull()
+    if (move === 'left during load') {
+      const search = shown(el, 'tasks-search-input')!
+      search.focus()
+      search.blur()
+    }
+    pending.resolve({ kind: 'error', status: 500 })
+    await flush()
+    expect(shown(el, 'tasks-list-error')).not.toBeNull()
+    expect(document.activeElement).toBe(move === 'stay' ? statusButton(el, status) : document.body)
+  })
 })
 
 describe('G2-core status switch — remembered per browser', () => {
@@ -1264,6 +1294,37 @@ describe('title search on the list page', () => {
       expect(shown(el, 'tasks-create-hidden-show-open')).not.toBeNull()
       expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
     })
+
+    it.each(['new row', 'other row', 'empty', 'failed', 'left during load'] as const)(
+      'keyboard Show open keeps the search and focuses the new row or the open switch (%s)', async (result) => {
+        window.localStorage.setItem(KEY, 'done')
+        const el = await mountReady()
+        await search(el, '采购')
+        const title = result === 'new row' ? '采购计划' : '发货计划'
+        await create(el, title)
+        const pending = deferred<{ kind: 'ok'; items: ReturnType<typeof taskItem>[] } | { kind: 'error'; status: number }>()
+        h.listTasks.mockReturnValueOnce(pending.promise)
+        const showOpen = shown(el, 'tasks-create-hidden-show-open')!
+        showOpen.focus()
+        showOpen.click()
+        await flush()
+        expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open', '采购')
+        expect(shown(el, 'tasks-list-loading')).not.toBeNull()
+        expect(document.activeElement).toBe(document.body)
+        if (result === 'left during load') {
+          box(el).focus()
+          box(el).blur()
+        }
+        const items = result === 'empty' ? [] : [taskItem({ title: '采购清单' })]
+        if (result === 'new row') items.push(taskItem({ id: 'n1', title }))
+        pending.resolve(result === 'failed' ? { kind: 'error', status: 500 } : { kind: 'ok', items })
+        await flush()
+        expect(box(el).value).toBe('采购')
+        const expected = result === 'new row' ? el.querySelector('[data-task-id="n1"]')
+          : result === 'left during load' ? document.body : statusButton(el, 'open')
+        expect(document.activeElement).toBe(expected)
+      },
+    )
 
     it('search|fe|hidden|a pasted leading zero-width mark in the box does not make the notice contradict the list', async () => {
       const el = await mountReady()
