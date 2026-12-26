@@ -523,7 +523,7 @@ export class APIGateway extends EventEmitter {
               }
 
               // 使用AuthService验证基础认证
-              const loginResult = await authService.login(email, password, ...strictOptions(req))
+              const loginResult = await authService.login(email, password, { multiOrgStrict: false })
               if (!loginResult) {
                 return res.status(401).json({ error: 'Invalid credentials' })
               }
