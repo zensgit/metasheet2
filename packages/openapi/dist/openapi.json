@@ -21300,6 +21300,22 @@
           }
         }
       },
+      "TaskCommentCreate": {
+        "type": "object",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "createKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "description": "Retry identity for one comment. Reuse it only with the same text after an uncertain response. A resend returns the comment already made, as it is now."
+          }
+        }
+      },
       "TaskComment": {
         "type": "object",
         "additionalProperties": false,
@@ -72594,14 +72610,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TaskCommentInput"
+                "$ref": "#/components/schemas/TaskCommentCreate"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Created comment",
+            "description": "Created comment, or the one an earlier send with this createKey made",
             "content": {
               "application/json": {
                 "schema": {
@@ -72640,8 +72656,18 @@
               }
             }
           },
+          "409": {
+            "description": "The createKey stands for another text or for a deleted comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskError"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "Unprocessable entity",
+            "description": "Unprocessable entity, including an invalid createKey",
             "content": {
               "application/json": {
                 "schema": {

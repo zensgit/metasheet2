@@ -949,10 +949,10 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/TaskCommentInput' }
+            schema: { $ref: '#/components/schemas/TaskCommentCreate' }
       responses:
         '200':
-          description: Created comment
+          description: Created comment, or the one an earlier send with this createKey made
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskComment' }
@@ -970,8 +970,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: The createKey stands for another text or for a deleted comment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '422':
-          description: Unprocessable entity
+          description: Unprocessable entity, including an invalid createKey
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }

@@ -79,6 +79,11 @@ export function fingerprintTaskCreate(input: {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
+/** The text as first stored. A later edit of the comment does not change what its key stands for. */
+export function fingerprintCommentCreate(body: string): string {
+  return createHash('sha256').update(JSON.stringify({ body })).digest('hex')
+}
+
 function rejectAssignees(): never {
   throw Object.assign(new Error('INVALID_ASSIGNEES'), { status: 422, code: 'INVALID_ASSIGNEES' })
 }

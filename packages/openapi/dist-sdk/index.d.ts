@@ -29074,6 +29074,11 @@ export interface components {
         TaskCommentInput: {
             body: string;
         };
+        TaskCommentCreate: {
+            body: string;
+            /** @description Retry identity for one comment. Reuse it only with the same text after an uncertain response. A resend returns the comment already made, as it is now. */
+            createKey?: string;
+        };
         TaskComment: {
             id: string;
             taskId: string;
@@ -41167,11 +41172,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TaskCommentInput"];
+                "application/json": components["schemas"]["TaskCommentCreate"];
             };
         };
         responses: {
-            /** @description Created comment */
+            /** @description Created comment, or the one an earlier send with this createKey made */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -41199,7 +41204,16 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description The createKey stands for another text or for a deleted comment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity, including an invalid createKey */
             422: {
                 headers: {
                     [name: string]: unknown;

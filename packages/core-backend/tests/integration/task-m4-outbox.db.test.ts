@@ -483,6 +483,18 @@ describe('M4-b: recipients (RULED(2026-10-07): [R05] [D13])', () => {
     expect(rows.map(([user]) => user)).not.toContain(f.b)
   })
 
+  it('a comment resent under its key notifies once', async () => {
+    const f = await fixture('commentkey')
+    const send = () => addComment({
+      orgId: f.orgId, actorId: f.follower, taskId: f.taskId, body: { body: '已核对', createKey: 'comment-key-1' },
+    })
+    const first = await send()
+    const rows = await outboxOf(f.taskId)
+    expect(rows.length).toBeGreaterThan(0)
+    for (const again of await Promise.all([send(), send()])) expect(again).toEqual(first)
+    expect(await outboxOf(f.taskId)).toEqual(rows)
+  })
+
   it('a list read member gets commented as list_member, a member of an archived list too; the commenter gets nothing', async () => {
     const f = await fixture('lists')
     const reader = `usrR_lists_${stampOf()}`

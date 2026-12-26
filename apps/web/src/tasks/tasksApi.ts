@@ -1134,14 +1134,15 @@ async function commentActionCall(response: Response): Promise<CommentActionResul
 
 /** `POST /api/tasks/:id/comments` — `COMMENT_BLANK` / `COMMENT_TOO_LONG` per §3.6's
  *  `normalizeCommentBody`. See `checkCommentBody` below for the client-side pre-check that
- *  mirrors these same two codes without a round trip. */
-export async function createComment(id: string, body: string): Promise<CommentActionResult> {
+ *  mirrors these same two codes without a round trip. Sending the same `createKey` with the same
+ *  text again returns the comment already made; a server without the key support ignores it. */
+export async function createComment(id: string, body: string, createKey?: string): Promise<CommentActionResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/comments`, {
       method: 'POST',
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(createKey === undefined ? { body } : { body, createKey }),
       // An answer to the previous account must not sign the new one out.
       assertAuthSession: todoSessionGuard(),
     })

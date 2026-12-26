@@ -1242,6 +1242,7 @@ import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
 import { onTodoSessionChange, todoSessionGuard } from '../../todo/session'
+import { randomUuid } from '../../utils/uuid'
 
 const route = useRoute()
 const router = useRouter()
@@ -1682,7 +1683,7 @@ const newCommentComposing = ref(false)
 const commentError = ref<string | null>(null)
 type CommentPost = { token: number; body: string } & (
   | { state: 'refused' }
-  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null }
+  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string | null }
 )
 const commentPosts = ref(new Set<CommentPost & { previous?: CommentPost }>())
 const matchedCommentIds = new Set<string>()
@@ -3319,6 +3320,22 @@ function commentRetry(body: string): CommentPost | undefined {
     ?? posts.find((post) => normalizeUserText(post.body) === text)
 }
 
+/** The key of an earlier send of this text whose outcome is still open: sending it again is a retry. */
+function openCommentKey(body: string): string | null {
+  const text = normalizeUserText(body)
+  for (const post of commentPosts.value) {
+    if (post.state !== 'refused' && post.createKey && normalizeUserText(post.body) === text) return post.createKey
+  }
+  return null
+}
+
+/** Once a key has its comment, an original still kept for copying must not lend it to a new post. */
+function retireCommentKey(createKey: string | null): void {
+  for (const post of commentPosts.value) {
+    if (post.state !== 'refused' && post.createKey === createKey) post.createKey = null
+  }
+}
+
 function finishCommentPost(body: string, commentId: string, post?: CommentPost): void {
   if (post) {
     commentPosts.value.delete(post)
@@ -3358,8 +3375,10 @@ function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed'
     const text = normalizeUserText(body)
     const match = commentsResult.value.items.find((item) => !before.has(item.id) && !matchedCommentIds.has(item.id) && item.taskId === id
       && !item.deleted && item.authorId === authorId && normalizeUserText(item.body ?? '') === text)
-    if (match) finishCommentPost(body, match.id, post)
-    else if (source === 'read') {
+    if (match) {
+      retireCommentKey(post.createKey)
+      finishCommentPost(body, match.id, post)
+    } else if (source === 'read') {
       post.state = 'missing'
       if (post.previous) {
         commentPosts.value.add(post.previous)
@@ -3406,17 +3425,24 @@ async function onCreateComment(): Promise<void> {
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    const result = await createComment(id, body).catch(() => ({ kind: 'error' as const, status: 0 }))
+    const createKey = openCommentKey(body) ?? randomUuid()
+    const result = await createComment(id, body, createKey).catch(() => ({ kind: 'error' as const, status: 0 }))
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
     if (result.kind === 'ok') {
       if (commentsResult.value.kind === 'ok') {
-        // A list read that was still out can already hold it.
-        const others = commentsResult.value.items.filter((comment) => comment.id !== result.comment.id)
-        commentsResult.value = { kind: 'ok', items: [...others, result.comment] }
+        // A list read that was still out can already hold it, and a retry can return an older comment.
+        const { items } = commentsResult.value
+        commentsResult.value = {
+          kind: 'ok',
+          items: items.some((comment) => comment.id === result.comment.id)
+            ? items.map((comment) => (comment.id === result.comment.id ? result.comment : comment))
+            : [...items, result.comment],
+        }
       }
+      retireCommentKey(createKey)
       reconcileCommentPosts(id, { body, comment: result.comment })
       if (commentsResult.value.kind !== 'ok') {
         // The list is still loading or failed to load, so there is nothing to append to: re-read
@@ -3433,8 +3459,17 @@ async function onCreateComment(): Promise<void> {
       const retry = commentRetry(body)
       const previous = retry?.state === 'missing' ? retry : undefined
       if (previous) commentPosts.value.delete(previous)
-      commentPosts.value.add({ token, body, before, state: 'unchecked', previous })
+      commentPosts.value.add({ token, body, before, state: 'unchecked', createKey, previous })
       await loadComments(id)
+      return
+    }
+    if (result.kind === 'conflict' && result.code === 'CREATE_KEY_CONFLICT') {
+      // The earlier send did arrive, so its key is spent. The text stays in the box for a new post.
+      for (const post of commentPosts.value) {
+        if (post.state !== 'refused' && post.createKey === createKey) commentPosts.value.delete(post)
+      }
+      commentError.value = 'COMMENT_RESEND'
+      void loadComments(id)
       return
     }
     if (newCommentComposing.value || newCommentBody.value !== body) {

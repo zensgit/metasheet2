@@ -468,6 +468,7 @@ export const TASKS_ZH = {
   codeCommentBlank: '评论内容不能为空',
   codeCommentTooLong: '评论内容过长',
   codeCommentInvalidChar: '评论包含无法保存的字符',
+  codeCommentResend: '这条评论之前已经发出，后来被删除了。要再发一条，请重新点击发布。',
   codeHasChildren: '请先删除子任务',
   codeTaskBusy: '任务正在被修改，请稍后重试',
   // PR-3a contract, task editing (S4). `VERSION_CONFLICT` carries a version number and is the
@@ -901,6 +902,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   codeCommentBlank: 'The comment cannot be empty',
   codeCommentTooLong: 'The comment is too long',
   codeCommentInvalidChar: 'The comment contains characters that cannot be saved',
+  codeCommentResend: 'This comment was already posted and later deleted. To post it again, press Post once more.',
   codeHasChildren: 'Delete the subtasks first',
   codeTaskBusy: 'The task is being changed. Please try again later.',
   codeInvalidVersion: 'Version information is missing. Please refresh the page.',
@@ -1088,6 +1090,7 @@ export const TASKS_CODE_KEYS = {
   COMMENT_BLANK: 'codeCommentBlank',
   COMMENT_TOO_LONG: 'codeCommentTooLong',
   COMMENT_INVALID_CHAR: 'codeCommentInvalidChar',
+  COMMENT_RESEND: 'codeCommentResend',
   COMMENT_UNCONFIRMED: 'commentUnconfirmed',
   HAS_CHILDREN: 'codeHasChildren',
   TASK_BUSY: 'codeTaskBusy',

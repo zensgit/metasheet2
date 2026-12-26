@@ -11205,6 +11205,15 @@ components:
       required: [body]
       properties:
         body: { type: string }
+    TaskCommentCreate:
+      type: object
+      required: [body]
+      properties:
+        body: { type: string }
+        createKey:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{8,64}$'
+          description: Retry identity for one comment. Reuse it only with the same text after an uncertain response. A resend returns the comment already made, as it is now.
     TaskComment:
       type: object
       additionalProperties: false

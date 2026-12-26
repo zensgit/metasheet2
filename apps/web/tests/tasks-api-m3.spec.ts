@@ -548,6 +548,12 @@ describe('createComment / editComment / deleteComment', () => {
     expect(result).toEqual({ kind: 'ok', comment: liveComment })
   })
 
+  it('sends a create key only when it is given one, and reports a spent one as a conflict', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))
+    await expect(createComment('t1', 'hello', 'key-12345')).resolves.toEqual({ kind: 'conflict', code: 'CREATE_KEY_CONFLICT' })
+    expect(JSON.parse(lastCall()[1]?.body as string)).toEqual({ body: 'hello', createKey: 'key-12345' })
+  })
+
   it('create resolves validation COMMENT_BLANK for a 422 with that code', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(422, { error: { code: 'COMMENT_BLANK' } }))
     await expect(createComment('t1', '   ')).resolves.toEqual({ kind: 'validation', code: 'COMMENT_BLANK' })
