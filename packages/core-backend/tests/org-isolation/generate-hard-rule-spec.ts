@@ -113,7 +113,7 @@ export function covers(scan: string, ref: string): boolean {
     if (step === undefined) return false
     if (s[i] === '.*' ? !step.startsWith('.') : s[i] !== step) return false
   }
-  return s.length === r.length
+  return s.length <= r.length
 }
 
 /** Paths of `refs` rows that no scan path reads and no `skip` explains. */
