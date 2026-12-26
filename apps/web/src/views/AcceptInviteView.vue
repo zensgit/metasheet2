@@ -6,6 +6,12 @@
         <p class="invite-subtitle">正在校验邀请链接，请稍候。</p>
       </template>
 
+      <template v-else-if="loginRequired && preview">
+        <h1>密码已设置</h1>
+        <p class="invite-subtitle">自动登录失败。现在可以用邮箱 {{ preview.user.email }} 和新密码登录。</p>
+        <a :href="preview.onboarding.loginUrl">前往登录</a>
+      </template>
+
       <template v-else-if="preview">
         <h1>{{ preview.onboarding.welcomeTitle || '欢迎加入 MetaSheet' }}</h1>
         <p class="invite-subtitle">
@@ -124,6 +130,7 @@ const { setToken, primeSession } = useAuth()
 
 const loadingPreview = ref(true)
 const submitting = ref(false)
+const loginRequired = ref(false)
 const error = ref('')
 const preview = ref<InvitePreview | null>(null)
 const name = ref('')
@@ -180,7 +187,7 @@ async function loadPreview(): Promise<void> {
 }
 
 async function submit(): Promise<void> {
-  if (submitting.value) return
+  if (submitting.value || loginRequired.value) return
   error.value = ''
 
   const token = currentInviteToken()
@@ -218,6 +225,12 @@ async function submit(): Promise<void> {
     const acceptedToken = typeof data.token === 'string' ? data.token : ''
 
     if (!response.ok || payload.success !== true || !acceptedToken) {
+      if (payload.code === 'INVITE_ACCEPTED_LOGIN_REQUIRED') {
+        loginRequired.value = true
+        password.value = ''
+        confirmPassword.value = ''
+        return
+      }
       const details = Array.isArray(payload.details) ? `：${payload.details.join('；')}` : ''
       const nestedDetails = payload.error && typeof payload.error === 'object' && Array.isArray((payload.error as Record<string, unknown>).details)
         ? `：${((payload.error as Record<string, unknown>).details as string[]).join('；')}`

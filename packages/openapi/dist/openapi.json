@@ -11088,6 +11088,18 @@
           "sheetId": {
             "type": "string"
           },
+          "deletedCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of readable records deleted from this sheet. They are omitted from rows and require no result. Absent when zero."
+          },
+          "labelFieldIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When present, only these readable columns may contribute to row labels. Excludes fixed post results."
+          },
           "viewId": {
             "type": "string",
             "description": "View the source table opens in. Absent when the caller has no view of it to open."
@@ -41861,6 +41873,9 @@
           "400": {
             "$ref": "#/components/responses/ValidationError"
           },
+          "403": {
+            "description": "Self-registration is disabled"
+          },
           "409": {
             "description": "Conflict"
           },
@@ -55463,6 +55478,33 @@
                           "position": {
                             "type": "integer",
                             "minimum": 0
+                          },
+                          "pendingOverlap": {
+                            "type": "object",
+                            "description": "Present only for rows also in other pending approvals on this sheet. Does not prevent submission.",
+                            "required": [
+                              "count",
+                              "latestSentAt"
+                            ],
+                            "properties": {
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "Number of distinct overlapping records in this group."
+                              },
+                              "latestSentAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "description": "Start time of the most recent overlapping pending approval."
+                              }
+                            }
+                          },
+                          "labelFieldIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "When present, only these readable columns may contribute to row labels. Excludes fixed post results."
                           },
                           "preview": {
                             "$ref": "#/components/schemas/MultitableBatchRoutePreview"

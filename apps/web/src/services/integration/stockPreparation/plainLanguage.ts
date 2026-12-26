@@ -287,7 +287,7 @@ export function stockPrepAcceptancePlain(id: string): StockPrepPlainEntry | null
 // ---------------------------------------------------------------------------
 
 /**
- * The seven codes from `PREFLIGHT_BLOCKER_CODES` (plugin-integration-core/lib/
+ * The codes from `PREFLIGHT_BLOCKER_CODES` (plugin-integration-core/lib/
  * stock-preparation-preflight.cjs). Each carries WHAT is missing and WHAT TO DO — the code and the
  * route's own paste-able `fix.run` line still render, verbatim, in the disclosure beside it.
  */
@@ -317,10 +317,10 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
     enNext: 'Start install fills them in; running it again is safe.',
   }),
   STOCK_PREP_EXT_FIELD_MAPPING_NOT_CONFIGURED: Object.freeze({
-    zh: '还没说源系统的字段对应到哪一列',
-    en: 'Nothing says which source field lands in which column',
-    zhNext: '同样是部署机上的一份文件。缺它不会装坏,只是拉不到数据。',
-    enNext: 'Another file on the deployment machine. Missing it breaks nothing — it just means no data arrives.',
+    zh: '还没说明附加列的内容从源系统的哪个字段取',
+    en: 'Nothing says which source fields fill the additional columns',
+    zhNext: '同样是部署机上的一份文件。没有它照样能拉取数据,只是要靠它取值的附加列会空着。',
+    enNext: 'Another file on the deployment machine. Data can be pulled without it; only the additional columns that take their value through it stay empty.',
   }),
   STOCK_PREP_SANDBOX_MODE_NOT_ENABLED: Object.freeze({
     zh: '试运行模式没打开',
@@ -333,6 +333,19 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
     en: 'The target table is not on the list of tables that may be written',
     zhNext: '把这张表加进允许清单 —— 否则列装得上,数据写不进。',
     enNext: 'Add the table to the allowlist, or the columns install but no row can be written.',
+  }),
+  // Neither is reported on a site with one table per project, as long as the binding names the table of the column list.
+  STOCK_PREP_CARRY_TARGET_NOT_OWNED: Object.freeze({
+    zh: '系统没法确认服务器上绑定的备料主表属于您的工厂',
+    en: 'The system cannot confirm that the stock-preparation table bound on the server belongs to your factory',
+    zhNext: '所有项目共用这张主表时,结转、导出和通知下一步都会被拒绝。每个项目有自己的备料表时,这一条不影响这三项,但新建项目表和写入数据可能失败,新表也可能缺少客户自己的列。拉取不做这项检查,已有数据没有变化。请让部署人员核对服务器上备料主表的绑定,在本页点「开始安装」解决不了。',
+    enNext: 'Where all projects share this table, carry-over, export and notifying the next person are refused. Where every project has its own sheet this does not affect these three, but creating a project sheet or writing to it may fail, and a new sheet may lack the customer’s own columns. A pull does not make this check, and existing data has not changed. Ask the people who run the server to check the table binding there — “Start install” on this page cannot fix it.',
+  }),
+  STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND: Object.freeze({
+    zh: '有些人工填写的列,在服务器的配置里没有对应到备料主表',
+    en: 'Some columns that people fill in are not matched to the stock-preparation table in the server configuration',
+    zhNext: '拉取照常进行,已有数据没有变化。所有项目共用这张主表时,零件换了位置、变成新的一行,这些列里填好的内容就带不过去,结转也会被拒绝;每个项目有自己的备料表时不受影响。请先让部署人员在服务器的配置里补全这些列。',
+    enNext: 'Pulls still run and existing data has not changed. Where all projects share this table, a part that moves and becomes a new row leaves behind what was filled into these columns, and carrying it over is refused; projects with their own sheets are not affected. Ask the people who run the server to add these columns to the configuration first.',
   }),
 })
 
@@ -1355,6 +1368,13 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '点上面的「刷新列表」再试一次;如果一直这样,把下面的报错代码给管理员。',
     enNext: 'Press 刷新列表 above to try again; if it keeps happening, give an administrator the code below.',
   }),
+  // The decision was saved, only the list read right after it failed: 「没有保存成功」 would make people save again.
+  STOCK_PREPARATION_DECISION_SAVED_LIST_UNREAD: Object.freeze({
+    zh: '这一条已经保存好了,只是最新的列表没有读回来。',
+    en: 'This one is saved; only the updated list did not come back.',
+    zhNext: '不用再保存一次。点「刷新列表」看现在的情况。',
+    enNext: 'There is no need to save it again. Press Refresh the list to see how things stand now.',
+  }),
   FORBIDDEN: Object.freeze({
     zh: '当前账号没有做这件事的权限。',
     en: 'This account is not allowed to do that.',
@@ -1381,6 +1401,26 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '点一下「刷新」,按最新的再决定一次。',
     enNext: 'Press refresh and decide again against what it says now.',
   }),
+  // Three answers to saving a decision on a row that changed after it was read. Not pending covers both a row
+  // that somebody decided and one a sync closed; the row itself shows which.
+  CONFIRMATION_DECISION_NOT_PENDING: Object.freeze({
+    zh: '这一行已经定过了,或者因为数据变了已经作废。您这次选的没有保存,原来的结果没有变。',
+    en: 'This row has already been decided, or was closed because the data changed. Your choice was not saved, and the earlier result is unchanged.',
+    zhNext: '不用再点保存。看列表里这一行的「进展」就知道结果;如果还显示在等确认,点「刷新列表」。',
+    enNext: 'There is no need to save again. "Where it stands" on this row shows the result; if it still says waiting, press Refresh the list.',
+  }),
+  CONFIRMATION_DECISION_REVISION_MISMATCH: Object.freeze({
+    zh: '这一行的数据在您打开之后变了,您这次选的没有保存。',
+    en: 'The data behind this row changed after you opened it, so your choice was not saved.',
+    zhNext: '点「刷新列表」,按最新的情况重新定一次。',
+    enNext: 'Press Refresh the list and decide again from what it shows now.',
+  }),
+  CONFIRMATION_DECISION_NOT_FOUND: Object.freeze({
+    zh: '系统里找不到这一行了。如果您刚才点的是保存,没有存进去。',
+    en: 'This row can no longer be found in the system. If you were saving it, it was not saved.',
+    zhNext: '点「刷新列表」看现在还有哪些行;如果这一行还在、还是这样,把这条报错代码给管理员。',
+    enNext: 'Press Refresh the list to see which rows are left; if this one is still there and this happens again, give an administrator this error code.',
+  }),
   // The client-side code the export helper raises when the request itself did not come back. It is a
   // READ that produces a file: the important half is that no prep data moved.
   STOCK_PREPARATION_EXPORT_REQUEST_FAILED: Object.freeze({
@@ -1398,8 +1438,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   PREP_LINE_EXPORT_PROJECT_NOT_FOUND: Object.freeze({
     zh: '这个项目还没有写入过备料行,所以没有可导出的清单。',
     en: 'This project has never had a stock-preparation row written to it, so there is nothing to export yet.',
-    zhNext: '先把「数据冲突确认」里待确认的行处理完,再回「项目接入」同步一次写入,然后再导出。',
-    enNext: 'Clear the pending rows in “Data Conflicts” first, then go back to project onboarding and sync once to write the rows, and export again.',
+    zhNext: '先把「数据冲突确认」里待确认的行处理完,再请拉取人员从「项目列表」打开这个项目,点「从PLM拉取数据」把行写入,然后再导出。',
+    enNext: 'Clear the pending rows in “Data Conflicts” first, then ask a puller to open this project from “Projects” and press “Pull data from PLM” to write the rows, and export again.',
   }),
   // The SAME 404, read off the status line instead of the body — raised by the export client when a
   // 404 comes back with no readable `error.code` (a proxy's own HTML 404, a stripped body). It cannot
@@ -1409,8 +1449,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   STOCK_PREPARATION_EXPORT_NOT_FOUND: Object.freeze({
     zh: '没有找到可以导出的清单,文件没有下载,数据也没有变化。',
     en: 'There was no list to export; no file was downloaded and nothing in your data changed.',
-    zhNext: '最常见的原因是这个项目还没有写入过备料行:先把「数据冲突确认」里待确认的行处理完,再回「项目接入」同步一次写入,然后再导出。如果这个项目确实已经写入过行,请把这条报错给管理员(可能是服务地址没通),重复点击不会有变化。',
-    enNext: 'The usual cause is that this project has never had stock-preparation rows written to it: clear the pending rows in “Data Conflicts”, sync once from project onboarding, then export again. If this project definitely has rows already, give an administrator this error — the export address may not be reachable — and note that pressing the button again will not change the answer.',
+    zhNext: '最常见的原因是这个项目还没有写入过备料行:先把「数据冲突确认」里待确认的行处理完,再请拉取人员从「项目列表」打开这个项目,点「从PLM拉取数据」把行写入,然后再导出。如果这个项目确实已经写入过行,请把这条报错给管理员(可能是服务地址没通),重复点击不会有变化。',
+    enNext: 'The usual cause is that this project has never had stock-preparation rows written to it: clear the pending rows in “Data Conflicts”, ask a puller to open this project from “Projects” and press “Pull data from PLM”, then export again. If this project definitely has rows already, give an administrator this error — the export address may not be reachable — and note that pressing the button again will not change the answer.',
   }),
   // THE EXPORT'S TENANT WALL. The export now checks, before reading a single row, that the 备料主表
   // this deployment is bound to belongs to the caller's own factory (the same check 结转 runs). None
@@ -1468,21 +1508,21 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
   // deployment configuration. Without a row here they fell through to the generic write sentence and
   // its 「过一会儿再点一次」, which is the one instruction that is wrong for all three. Each says what
   // happened to the CHAIN — the turn did not move, nobody was told — and that no prep row changed.
-  // The admin's first step is 「看看还缺什么」 (the preflight on 数据来源与体检): the preflight asks the
+  // The admin's first step is 「体检：这套部署缺什么」 (the preflight on 数据来源与体检): it asks the
   // same ownership question (blocker STOCK_PREP_CARRY_TARGET_NOT_OWNED, whose detail quotes this
   // route's code), so the admin checks the fact the operator was refused on.
   // Values-free: no table id, no factory id.
   STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH: Object.freeze({
     zh: '这台系统绑定的备料主表不属于您的工厂,为保护数据没有通知下一步;交接没有发生,备料数据也没有变化。',
     en: 'The stock-preparation table this system is bound to does not belong to your factory, so the next person was not notified, to protect the data; the turn did not move and nothing in your prep data changed.',
-    zhNext: '这不是您操作的问题,再点也一样 —— 请把这条报错代码给管理员,请他们核对备料主表的绑定(先在「数据来源与体检」里跑一次「看看还缺什么」)。',
-    enNext: 'This is not something you did, and pressing again will not change it — give an administrator this error code and ask them to check the stock-preparation table binding (run "See what is missing" under Sources & Health Check first).',
+    zhNext: '这不是您操作的问题,再点也一样 —— 请把这条报错代码给管理员,请他们核对备料主表的绑定(先打开「数据来源与体检」,看「体检：这套部署缺什么」这一栏)。',
+    enNext: 'This is not something you did, and pressing again will not change it — give an administrator this error code and ask them to check the stock-preparation table binding (first look at "Health check: what this deployment is missing" under Sources & Health Check).',
   }),
   STOCK_PREPARATION_HANDOFF_TARGET_OWNER_UNKNOWN: Object.freeze({
     zh: '系统没法确认这台系统绑定的备料主表属于哪家工厂,为保护数据没有通知下一步;交接没有发生,备料数据也没有变化。',
     en: 'The system could not establish which factory the bound stock-preparation table belongs to, so the next person was not notified, to protect the data; the turn did not move and nothing in your prep data changed.',
-    zhNext: '再点也一样 —— 请把这条报错代码给管理员,请他们重新核对并登记备料主表的归属(先在「数据来源与体检」里跑一次「看看还缺什么」)。',
-    enNext: 'Pressing again will not change it — give an administrator this error code and ask them to re-check and register who owns the stock-preparation table (run "See what is missing" under Sources & Health Check first).',
+    zhNext: '再点也一样 —— 请把这条报错代码给管理员,请他们重新核对并登记备料主表的归属(先打开「数据来源与体检」,看「体检：这套部署缺什么」这一栏)。',
+    enNext: 'Pressing again will not change it — give an administrator this error code and ask them to re-check and register who owns the stock-preparation table (first look at "Health check: what this deployment is missing" under Sources & Health Check).',
   }),
   STOCK_PREPARATION_HANDOFF_PROVISIONING_UNAVAILABLE: Object.freeze({
     zh: '这台服务器缺少核对备料主表归属的功能,为保护数据没有通知下一步;交接没有发生,备料数据也没有变化。',
@@ -2267,8 +2307,8 @@ export const STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN: Record<string, StockPrepPl
 export function stockPrepLargeBomErrorPlain(code: string, reason?: string | null): StockPrepPlainEntry {
   return (reason ? lookup(STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN, `${code}/${reason}`) : undefined)
     ?? lookup(STOCK_PREP_LARGE_BOM_ERROR_PLAIN, code)
-    // The page's own stops over 「几条都留着」 read as they do on the ordinary sync.
-    ?? (code.startsWith('WRITE_KEPT_DUPLICATES_') ? stockPrepSyncReasonPlain(code) : null)
+    // The page's own stops over 「几条都留着」 and renamed parts read as they do on the ordinary sync.
+    ?? (/^WRITE_(KEPT_DUPLICATES|IDENTITY_CHANGES)_/.test(code) ? stockPrepSyncReasonPlain(code) : null)
     ?? stockPrepErrorPlain(code)
 }
 
@@ -3754,8 +3794,14 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   PLAN_HELD_FOR_CONFIRMATION: Object.freeze({
     zh: '算好了,但其中有几行系统拿不准',
     en: 'Planned, but the system is unsure about some rows',
-    zhNext: '这些行会先交给人确认,不会跟着这次一起写进去。',
-    enNext: 'Those rows go to a person first and are not written with this run.',
+    zhNext: '有这样的行在,整个项目这次都先不写。怎么处理,看第②、③步的说明。',
+    enNext: 'While there are such rows, nothing in the project is written this time. Steps 2 and 3 say what to do.',
+  }),
+  PLAN_IDENTITY_CHANGES: Object.freeze({
+    zh: '算好了,其中有几行在 PLM 里改了名称、图号、材料或源版本',
+    en: 'Planned; some rows got another name, code, material or version in PLM',
+    zhNext: '写入前会先请您确认这几行,不用去「数据冲突确认」。',
+    enNext: 'You are asked about these rows before anything is written; there is nothing to do in “Data Conflicts”.',
   }),
   PLAN_PROJECT_NOT_FOUND: Object.freeze({
     zh: 'PLM 里没有找到这个项目号',
@@ -3988,10 +4034,20 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     en: 'Nothing needed confirming this time',
   }),
   CONFIRMATIONS_QUEUED: Object.freeze({
-    zh: '拿不准的行已经放进「数据冲突确认」',
-    en: 'The uncertain rows are now in “Data Conflicts”',
+    zh: '等人定的行已经放进「数据冲突确认」',
+    en: 'The rows waiting for a decision are now in “Data Conflicts”',
     zhNext: '到「数据冲突确认」逐条拿主意,处理完再回来同步一次。',
     enNext: 'Work through them in “Data Conflicts”, then sync again.',
+  }),
+  CONFIRMATIONS_NONE_WAITING: Object.freeze({
+    zh: '「数据冲突确认」里现在没有等人定的行',
+    en: 'No row is waiting for a decision in “Data Conflicts”',
+    zhNext: '为什么还没写入,看下一步的说明。',
+    enNext: 'The next step says why nothing was written yet.',
+  }),
+  CONFIRMATIONS_ASKED_AT_WRITE: Object.freeze({
+    zh: '在 PLM 里改了内容的行,写入前直接在这里问您',
+    en: 'You are asked here, before the write, about the rows that changed in PLM',
   }),
   RECONCILE_UNAVAILABLE: Object.freeze({
     zh: '这次没能刷新「数据冲突确认」',
@@ -4065,6 +4121,19 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     en: 'Not written yet — waiting for you to decide the uncertain rows',
     zhNext: STOCK_PREP_KEPT_ROWS_COPY.held.zh,
     enNext: STOCK_PREP_KEPT_ROWS_COPY.held.en,
+  }),
+  // The two ways a plan stays held with nothing left to answer on 「数据冲突确认」 (projectSync.ts).
+  WRITE_HELD_ALREADY_DECIDED: Object.freeze({
+    zh: '没有写入 ——「数据冲突确认」里的行都已经定过了,但按定好的办法还不能写',
+    en: 'Not written — the rows in “Data Conflicts” are all decided, but what was decided does not let them be written yet',
+    zhNext: '只要有一条选了「按现在这条算」或「先挂起」,整个项目就都先不写;选过的不能改,要等源系统的数据改了再同步。如果全部选的是「几条都留着」,请联系管理员。',
+    enNext: 'If any row was set to “Go with the current one” or “Park it for now”, nothing in the project is written. A saved choice cannot be changed; sync again after the source data changes. If every row was set to “Keep them all”, contact an administrator.',
+  }),
+  WRITE_HELD_NO_PAGE: Object.freeze({
+    zh: '没有写入 —— 有几行系统拿不准,现在还没有页面能处理它们',
+    en: 'Not written — the system is unsure about some rows, and no page can settle them yet',
+    zhNext: '有这样的行在,整个项目都先不写,数据没变就再同步也一样。请把这一页截图发给平台管理员。「数据冲突确认」里如果还有等您定的行,可以先定,但只定那些还是写不进去。',
+    enNext: 'While there are such rows, nothing in the project is written, and syncing again on the same data changes nothing. Send a screenshot of this page to a platform administrator. If rows are still waiting in “Data Conflicts” you can decide them now, but that alone does not let the write through.',
   }),
   WRITE_NO_PLAN: Object.freeze({
     zh: '没有可以执行的计划,所以没有写入',
@@ -4191,6 +4260,19 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     en: 'Some materials are set to “keep them all”, but you were not asked to confirm them this time, so the system wrote nothing and nothing changed',
     zhNext: '请重新同步一次:重新试算后会先列出有几组、几行,您看过并点「确认写入」才会写。如果没有出现这段说明又停在这里,请把这一页截图发给平台管理员。',
     enNext: 'Sync again: after a fresh preview you are shown how many groups and rows there are, and they are written only when you press “Write it”. If that note does not appear and it stops here again, send a screenshot of this page to a platform administrator.',
+  }),
+  // Parts renamed in PLM: written only on the operator's yes to a prompt that names the rows.
+  WRITE_IDENTITY_CHANGES_DECLINED: Object.freeze({
+    zh: '看完在 PLM 里改了内容的行后您选择了先不写,这次什么都没写入',
+    en: 'You read which rows changed in PLM and chose not to write, so nothing was written',
+    zhNext: '这个项目其他的新数据也都没有写。需要时再同步一次,看过说明后点「确认写入」。',
+    enNext: 'The other new data of this project was not written either. Sync again when you are ready, read the note, then press “Write it”.',
+  }),
+  WRITE_IDENTITY_CHANGES_NOT_SHOWN: Object.freeze({
+    zh: '有几行在 PLM 里改了内容,但页面没有先请您确认,所以没有写入,数据没有变化',
+    en: 'Some rows changed in PLM, but this page did not ask you about them first, so nothing was written and nothing changed',
+    zhNext: '请刷新页面后再同步一次;还是这样,请把这一页截图发给平台管理员。',
+    enNext: 'Refresh the page and sync again; if it stays like this, send a screenshot of this page to a platform administrator.',
   }),
   // PR-7 — the apply's batch-refresh refusals (plugin stock-preparation-refresh-lanes.cjs).
   WRITE_PULL_SUSPENDED: Object.freeze({
@@ -4473,12 +4555,32 @@ export const STOCK_PREP_PROTECTED_SPEC_REOPENED: StockPrepPlainEntry = Object.fr
   enNext: 'This batch is pending again. Review the changes or defer the items.',
 })
 
-/** The `not_written` headline when what was declined is a plan with kept duplicates (the sheet may hold rows already). */
-export const STOCK_PREP_KEPT_DUPLICATES_DECLINED: StockPrepPlainEntry = Object.freeze({
-  zh: '这次没有写入:您看过「几条都留着」的说明后选择了先不写,表里什么都没有改动。',
-  en: 'Nothing was written: you read the “keep them all” note and chose not to, and nothing in the table changed.',
-  zhNext: '需要时再同步一次,看过说明后点「确认写入」。',
-  enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
+/** Headlines that depend on how the write step ended, where the verdict's own sentence would not be true. */
+const STOCK_PREP_SYNC_WRITE_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  WRITE_KEPT_DUPLICATES_DECLINED: Object.freeze({
+    zh: '这次没有写入:您看过「几条都留着」的说明后选择了先不写,表里什么都没有改动。',
+    en: 'Nothing was written: you read the “keep them all” note and chose not to, and nothing in the table changed.',
+    zhNext: '需要时再同步一次,看过说明后点「确认写入」。',
+    enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
+  }),
+  WRITE_IDENTITY_CHANGES_DECLINED: Object.freeze({
+    zh: '这次没有写入:您看过在 PLM 里改了内容的行后选择了先不写,表里什么都没有改动。',
+    en: 'Nothing was written: you read which rows changed in PLM and chose not to, and nothing in the table changed.',
+    zhNext: '需要时再同步一次,看过说明后点「确认写入」。',
+    enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
+  }),
+  WRITE_HELD_ALREADY_DECIDED: Object.freeze({
+    zh: '这次什么都没有写入:「数据冲突确认」里的行都已经定过了,不用再定,但按定好的办法还不能写。',
+    en: 'Nothing was written: the rows in “Data Conflicts” are all decided and need no further answer, but what was decided does not let them be written yet.',
+    zhNext: '这不是出错。原因和下一步,看下面第③步的说明。',
+    enNext: 'This is not an error. Step 3 below says why and what to do next.',
+  }),
+  WRITE_HELD_NO_PAGE: Object.freeze({
+    zh: '这次什么都没有写入:有几行系统拿不准,现在还没有页面能处理它们。',
+    en: 'Nothing was written: the system is unsure about some rows, and no page can settle them yet.',
+    zhNext: '请把这一页截图发给平台管理员,不用反复点。',
+    enNext: 'Send a screenshot of this page to a platform administrator instead of pressing again.',
+  }),
 })
 
 /**
@@ -4572,8 +4674,8 @@ export const STOCK_PREP_SYNC_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> 
   }),
 })
 
-export function stockPrepSyncVerdictPlain(verdict: string): StockPrepPlainEntry | null {
-  return lookup(STOCK_PREP_SYNC_VERDICT_PLAIN, verdict)
+export function stockPrepSyncVerdictPlain(verdict: string, writeReason?: string): StockPrepPlainEntry | null {
+  return lookup(STOCK_PREP_SYNC_WRITE_VERDICT_PLAIN, writeReason) ?? lookup(STOCK_PREP_SYNC_VERDICT_PLAIN, verdict)
 }
 
 // ---------------------------------------------------------------------------
@@ -5254,6 +5356,36 @@ export function stockPrepKeptDuplicatesPromptText(
     en: `${kept.groupCount} group(s) of materials are written under “keep them all”: ${kept.rowCount} rows in total, into project ${projectNo}’s preparation sheet.`,
     zhNext: '这些行会一行一行分开写,数量各算各的,不会合并;表里已经有的不会重复写。请确认它们都要备料;拿不准就点「先不写」,这次什么都不会写入。',
     enNext: 'Each row is written on its own with its own quantity; nothing is merged, and rows already in the sheet are not written twice. Make sure all of them are needed. If you are not sure, press “Not now” and nothing is written this time.',
+  }
+}
+
+/** Under the reason of a held write: renamed parts wait as well, and nobody has to look for them on another page. */
+export function stockPrepIdentityChangesWaitText(rowCount: number): StockPrepPlainText {
+  return {
+    zh: `另外还有 ${rowCount} 行在 PLM 里改了内容,不用去别处找:等别的行不再拦着,拉取时会直接在这里问您。`,
+    en: `Another ${rowCount} row(s) changed in PLM. You need not look for them elsewhere: once no other row holds the project, the pull asks you about them here.`,
+  }
+}
+
+/** The write prompt's note about parts that kept their place but were renamed in PLM. Rows and columns only. */
+export function stockPrepIdentityChangesPromptText(
+  changes: { rowCount: number; fields: readonly { fieldId: string; rowCount: number }[]; clearedSpecCount?: number },
+): StockPrepPlainEntry {
+  const { rowCount, fields, clearedSpecCount = 0 } = changes
+  const label = (fieldId: string): StockPrepPlainText => lookup(STOCK_PREP_REFRESH_FIELD_PLAIN, fieldId) ?? { zh: fieldId, en: fieldId }
+  // With several rows and columns, not every row changed in every column, so each column gets its own count.
+  const everyRow = fields.every((field) => field.rowCount === rowCount)
+  return {
+    zh: everyRow
+      ? `有 ${rowCount} 行在 PLM 里改了${fields.map((field) => label(field.fieldId).zh).join('、')}。`
+      : `有 ${rowCount} 行在 PLM 里改了内容:${fields.map((field) => `${label(field.fieldId).zh} ${field.rowCount} 行`).join('、')}(同一行可能改了几处)。`,
+    en: everyRow
+      ? `${rowCount} row(s) changed in PLM: ${fields.map((field) => label(field.fieldId).en).join(', ')}.`
+      : `${rowCount} rows changed in PLM: ${fields.map((field) => `${label(field.fieldId).en} in ${field.rowCount}`).join(', ')} (one row can change in several columns).`,
+    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,由人填写的列保留不变。${clearedSpecCount > 0
+      ? `其中 ${clearedSpecCount} 行的「${label('componentSpec').zh}」会清空,因为新名称里没有规格了。` : ''}拿不准就点「先不写」,这次什么都不会写入。`,
+    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and the columns that people fill in stay as they are. ${clearedSpecCount > 0
+      ? `In ${clearedSpecCount} of them “${label('componentSpec').en}” is emptied, because the new name no longer contains one. ` : ''}If you are not sure, press “Not now” and nothing is written this time.`,
   }
 }
 

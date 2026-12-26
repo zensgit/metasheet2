@@ -1280,7 +1280,8 @@ const COVERED: Record<string, CoveredFile> = {
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
         'await loadBatchSources(query, access, req.params.sheetId, [])', 'FROM multitable_batch_pushes p'),
       'GET /batch-pushes/:pushId': batchPlanRoute(),
-      'POST /batch-pushes/:pushId/route-preview': batchPlanRoute('await product.previewApprovalRoute('),
+      'POST /batch-pushes/:pushId/route-preview': batchPlanRoute(
+        'await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.data.groupIds)', 'await product.previewApprovalRoute('),
       'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
       'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
         'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
@@ -1289,10 +1290,11 @@ const COVERED: Record<string, CoveredFile> = {
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',
         'const ids = group.records.map(record => record.id)',
-        'await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)', 'await completedBatchResults('),
+        'const readableIds = ids.filter(id => !invisible.has(id))',
+        'await loadBatchSources(query, requestAccess, group.sheet_id, readableIds, false, true)', 'await completedBatchResults('),
       'POST /batch-push-context/:instanceId/results': batchContextRoute(
         'const storedGroup = await resultGroup(query, req.params.instanceId)', 'const group = { ...storedGroup,',
-        'await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)',
+        'await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false, true)',
         'input.rows.some(row => !group.records.some(member => member.id === row.id))',
         'await activeResultRound(', 'const preWriteGuard = async', 'await resultAuthority(req, q, group, [row.id])', 'await receipt.insert('),
     },
