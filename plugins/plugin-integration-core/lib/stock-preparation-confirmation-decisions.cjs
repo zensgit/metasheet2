@@ -158,10 +158,10 @@
 // records API — no ledger write can be made conditional on the lease row — so
 // bounded abort is the ceiling here; idempotent replay (A-01) makes the write
 // that landed before the abort harmless to the takeover reconciler.
-// The human CONFIRM path needs no lease: it patches exactly one existing row
-// and refuses any row that is not pending; simultaneous confirms of the SAME
-// decision can last-write-win on the records service, which still leaves one
-// confirmed row with one action (never a duplicate decision).
+// Human duplicate decisions need no lease. Confirm patches only the version
+// read as pending. A competing confirm or a reconcile that changes that row
+// makes the stale request fail with CONFIRMATION_DECISION_NOT_PENDING (409),
+// so one operator's action cannot inherit another's optional values or notes.
 // ---------------------------------------------------------------------------
 
 const crypto = require('node:crypto')
@@ -1319,6 +1319,14 @@ async function readConfirmationDecisionProjectNo({ recordsApi, provisioning, tar
   return { decisionId: id, projectNo: auditableProjectNo(readCell(matches[0], 'projectNo')) }
 }
 
+function decisionNotPendingError() {
+  return new StockPreparationConfirmationDecisionError(
+    409,
+    'CONFIRMATION_DECISION_NOT_PENDING',
+    'only a pending decision can be confirmed',
+  )
+}
+
 // `assertProjectWritable` (S4, ADR §6, register R-38) is an OPTIONAL hook the route passes only while
 // the project-sheets switch is on: called with the located row's own project cell (trimmed, or null)
 // after the row is found and BEFORE any check of its state or any patch, so a refusal from it leaves
@@ -1370,11 +1378,7 @@ async function confirmConfirmationDecision({ recordsApi, provisioning, targetPro
     await assertProjectWritable(optionalString(readCell(record, 'projectNo')))
   }
   if (optionalString(readCell(record, 'status')) !== STATUSES.PENDING) {
-    throw new StockPreparationConfirmationDecisionError(
-      409,
-      'CONFIRMATION_DECISION_NOT_PENDING',
-      'only a pending decision can be confirmed',
-    )
+    throw decisionNotPendingError()
   }
   if (optionalString(readCell(record, 'inputFingerprint')) !== fingerprint) {
     throw new StockPreparationConfirmationDecisionError(
@@ -1414,7 +1418,18 @@ async function confirmConfirmationDecision({ recordsApi, provisioning, targetPro
   if (normalizedNotes) changes.notes = normalizedNotes
   if (valueEntry.resolvedValue) changes.resolvedValue = valueEntry.resolvedValue
   if (valueEntry.resolvedAuxValue) changes.resolvedAuxValue = valueEntry.resolvedAuxValue
-  await scoped.patchRecord({ recordId: record.id, changes })
+  // An undefined expectedVersion disables the host's version check.
+  if (!Number.isSafeInteger(record.version) || record.version < 1) {
+    throw new StockPreparationConfirmationDecisionError(500, 'CONFIRMATION_DECISION_RECORDS_API_INVALID', 'queryRecords must return a valid record version')
+  }
+  try {
+    await scoped.patchRecord({ recordId: record.id, expectedVersion: record.version, changes })
+  } catch (error) {
+    if (error && (error.code === 'VERSION_CONFLICT' || error.name === 'MultitableRecordVersionConflictError')) {
+      throw decisionNotPendingError()
+    }
+    throw error
+  }
   return {
     ok: true,
     mode: 'confirmation_decision_confirmed',
