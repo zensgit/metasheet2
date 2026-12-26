@@ -5121,10 +5121,6 @@ async function onDrawerPatch(fieldId: string, value: unknown, recordId?: string,
   const record = recordId ? drawerRecordById(recordId) : selectedRecordResolved.value
   if (!record) return
   const shown = record.id === selectedRecordResolved.value?.id
-  // A remove or clear-all that ended after the drawer moved on names the ids it took out: they come out of the
-  // record's list as it is now (the delete's reload, or its update of a deep-linked copy, refreshed it, and it may
-  // hold an attachment added meanwhile), not the list it started from. With none of them left in it, there is
-  // nothing to write.
   let patchValue = value
   if (added?.length) {
     // An upload that adds to the list names the ids it added: they go after the record's list as it is now (each id
@@ -5144,7 +5140,9 @@ async function onDrawerPatch(fieldId: string, value: unknown, recordId?: string,
       return
     }
     patchValue = next
-  } else if (removed && !shown) {
+  } else if (removed) {
+    // DELETE normally already updated the row or its deep-linked copy. Recheck the latest list
+    // even for the shown row, since it can change before the panel receives its new props.
     const raw = record.data[fieldId]
     const current = Array.isArray(raw) ? raw.map(String) : raw ? [String(raw)] : []
     const next = current.filter((id) => !removed.includes(id))
