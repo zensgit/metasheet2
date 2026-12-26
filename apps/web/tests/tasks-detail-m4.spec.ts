@@ -3570,6 +3570,28 @@ describe('package 1b — account switches on the detail page', () => {
     expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
   })
 
+  it('a silent switch first seen by a superseded parent title resets the whole page', async () => {
+    const titles = [deferred<Response>(), deferred<Response>()]
+    let asked = 0
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'any', depth: 1 }
+    h_.detailReply.mockImplementation((id: string) => id === 'p1' ? titles[asked++]?.promise ?? jsonResponse(404, {})
+      : id === 't2' ? jsonResponse(200, detailBody({ ...child, parentId: 't1', assignees: [], canComplete: true }))
+      : jsonResponse(200, memberBody({}, { parentId: 'p1', children: [child], title: localStorage.getItem('auth_token') === TOKEN_B ? 'Reader B title' : 'Reader A title' })))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-child-toggle')
+    expect(h_.completeReply).toHaveBeenCalledTimes(1)
+    expect(asked).toBe(2)
+    titles[1].resolve(jsonResponse(200, detailBody({ id: 'p1', title: 'Parent of A' })))
+    await flush()
+    expect(el.textContent).toContain('Parent of A')
+    signInSilently(TOKEN_B)
+    titles[0].resolve(jsonResponse(200, detailBody({ id: 'p1', title: 'Parent of A' })))
+    await flush()
+    expect(el.textContent).toContain('Reader B title')
+    expect(el.textContent).not.toContain('Reader A title')
+    expect(el.textContent).not.toContain('Parent of A')
+  })
+
   it('a silent switch first seen by a late parent title resets the whole page', async () => {
     const title = deferred<Response>()
     h_.detailReply.mockImplementation((id: string) => id === 'p1' ? title.promise

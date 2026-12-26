@@ -69,12 +69,14 @@ async function loadParent(): Promise<void> {
   } catch {
     result = undefined
   }
-  if (disposed || mine !== generation) return
-  // The page is asked first, so that an account change seen here resets the whole page.
+  if (disposed) return
+  // The page is asked first, so that an account change seen here resets the whole page. Even a
+  // superseded answer asks.
   if ((props.beforeRequest && !props.beforeRequest()) || identityChanged()) {
     invalidate()
     return
   }
+  if (mine !== generation) return
   if (result?.kind === 'ok' && result.task.id === id && result.task.title.trim() !== '') {
     title.value = result.task.title
   } else {
