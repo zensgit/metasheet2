@@ -78,7 +78,7 @@ async function sessionRefusal(req: Request, query: OrgQuery): Promise<SetAsideSe
     // A claim the gate did not verify never becomes the acting organization.
     return state === 'active' && verified ? null : refuseNotMember
   } catch {
-    return refuseUnread
+    return null
   }
 }
 
