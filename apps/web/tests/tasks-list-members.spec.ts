@@ -41,6 +41,7 @@ const h_ = vi.hoisted(() => ({
   transferReply: vi.fn(),
   /** `GET /api/tasks/people?ids=…` (query): the people lookup that names the roster. */
   peopleReply: vi.fn(),
+  searchReply: vi.fn(),
 }))
 
 vi.mock('../src/utils/api', () => ({
@@ -71,6 +72,8 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import TaskListView from '../src/views/tasks/TaskListView.vue'
+import TaskListMembersDialog from '../src/views/tasks/TaskListMembersDialog.vue'
+import { parseTaskList } from '../src/tasks/tasksApi'
 import { onListsChanged } from '../src/tasks/tasksListsBus'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
@@ -168,7 +171,10 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
     if (method === 'DELETE') return h_.removeMemberReply(id, userId)
   }
   // The people lookup that names the roster (`h_.peopleReply`; names nobody by default).
-  if (method === 'GET' && pathname === '/api/tasks/people') return h_.peopleReply(query)
+  if (method === 'GET' && pathname === '/api/tasks/people') {
+    const term = new URLSearchParams(query).get('q')
+    return term === null ? h_.peopleReply(query) : h_.searchReply(term)
+  }
   if (method === 'POST' && (match = /^\/api\/task-lists\/([^/]+)\/transfer-owner$/.exec(pathname))) {
     return h_.transferReply(decodeURIComponent(match[1]), init?.body)
   }
@@ -306,8 +312,8 @@ async function pick(select: HTMLSelectElement, value: string): Promise<void> {
   await flush()
 }
 
-function keydown(target: Element, key: string, shiftKey = false): KeyboardEvent {
-  const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
+function keydown(target: Element, key: string, shiftKey = false, more: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true, ...more })
   target.dispatchEvent(event)
   return event
 }
@@ -415,6 +421,7 @@ beforeEach(() => {
     return jsonResponse(200, rosterBody(id))
   })
   h_.peopleReply.mockReset().mockImplementation(() => jsonResponse(200, { items: [], truncated: false }))
+  h_.searchReply.mockReset()
 })
 
 afterEach(() => {
@@ -648,6 +655,7 @@ describe('members dialog — controls by role (design §5.1)', () => {
   it('the add form: its labels, the role picker (read / edit, read first) and the leave button copy', async () => {
     viewAs('u2', { myRole: 'edit' })
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     const form = must(el, 'tasks-list-add-member-form')
     expect(Array.from(form.querySelectorAll('label')).map((label) => label.textContent?.trim())).toEqual(['添加成员（用户 ID）', '角色'])
     expect(must(el, 'tasks-list-add-member-input').getAttribute('placeholder')).toBe('用户 ID')
@@ -668,6 +676,7 @@ describe('members dialog — requests and their ok', () => {
   it('add: the trimmed id with the default role read; the input clears and the rows are the response', async () => {
     const bus = watchBus()
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
     await typeInto(el, 'tasks-list-add-member-input', '  u7  ')
     expect(disabled(el, 'tasks-list-add-member-submit')).toBe(false)
@@ -688,6 +697,7 @@ describe('members dialog — requests and their ok', () => {
 
   it('add with the edit role picked sends it', async () => {
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u8')
     await pick(must(el, 'tasks-list-add-member-role') as HTMLSelectElement, 'edit')
     await submit(el, 'tasks-list-add-member-form')
@@ -697,6 +707,7 @@ describe('members dialog — requests and their ok', () => {
 
   it('a blank id sends nothing, even through the form submit', async () => {
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', '   ')
     expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
     await submit(el, 'tasks-list-add-member-form')
@@ -715,6 +726,7 @@ describe('members dialog — requests and their ok', () => {
       }),
     )
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(rows(el)).toEqual([
@@ -822,6 +834,7 @@ describe('members dialog — transfer', () => {
       return reads === 2 ? reread.promise : jsonResponse(200, lists[id])
     })
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await click(rowOf(el, 'u2'), 'tasks-list-member-transfer')
     await click(el, 'tasks-list-member-transfer-confirm-yes')
     // The transfer answered; the list re-read is still out.
@@ -904,6 +917,7 @@ async function perform(action: Action, reply: () => Response | Promise<Response>
   replyMock.mockImplementation(reply)
   const el = await openDialog()
   if (action === 'add') {
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
   } else if (action === 'role') {
@@ -1049,6 +1063,7 @@ describe('members dialog — each code lands next to what caused it (design §5.
     must(el, 'tasks-list-members-error')
     await pick(roleSelect(el, 'u3'), 'edit')
     expect(errorSpots(el)).toEqual({ 'row:u3': '无效的角色' })
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(errorSpots(el)).toEqual({})
@@ -1057,6 +1072,7 @@ describe('members dialog — each code lands next to what caused it (design §5.
   it('the next write clears the leave error', async () => {
     const el = await perform('leave', () => code422('OWNER_MUST_TRANSFER'))
     must(el, 'tasks-list-leave-error')
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(errorSpots(el)).toEqual({})
@@ -1067,12 +1083,12 @@ describe('members dialog — each code lands next to what caused it (design §5.
     const el = await openDialog()
     expect(rows(el)).toHaveLength(100)
     expect(text(el, 'tasks-list-add-member-cap')).toBe('成员数已达上限')
-    expect(disabled(el, 'tasks-list-add-member-input')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-pick')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-toggle')).toBe(true)
+    await click(el, 'tasks-list-add-member-toggle')
+    expect(shown(el, 'tasks-list-add-member-input')).toBeNull()
     expect(disabled(el, 'tasks-list-add-member-role')).toBe(true)
     expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
-    const input = must(el, 'tasks-list-add-member-input') as HTMLInputElement
-    input.value = 'u7'
-    input.dispatchEvent(new Event('input'))
     await submit(el, 'tasks-list-add-member-form')
     expect(writes()).toEqual([])
   })
@@ -1081,6 +1097,7 @@ describe('members dialog — each code lands next to what caused it (design §5.
     rosters.tl_1 = [member('u1', 'owner'), ...Array.from({ length: 98 }, (_, i) => member(`m${String(i).padStart(3, '0')}`, 'read'))]
     const el = await openDialog()
     expect(shown(el, 'tasks-list-add-member-cap')).toBeNull()
+    await click(el, 'tasks-list-add-member-toggle')
     expect(disabled(el, 'tasks-list-add-member-input')).toBe(false)
   })
 })
@@ -1114,6 +1131,7 @@ describe('members dialog — the role select follows the server', () => {
     const pending = deferred<Response>()
     h_.addMemberReply.mockImplementation(() => pending.promise)
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(disabled(rowOf(el, 'u3'), 'tasks-list-member-role-select')).toBe(true)
@@ -1134,6 +1152,7 @@ describe('members dialog — one write at a time with the page', () => {
     const pending = deferred<Response>()
     h_.removeMemberReply.mockImplementation(() => pending.promise)
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await click(rowOf(el, 'u3'), 'tasks-list-member-remove')
     expect(pageControlsDisabled(el)).toEqual({
       'tasks-list-detail-rename': true,
@@ -1179,7 +1198,10 @@ describe('members dialog — one write at a time with the page', () => {
     expect(roleSelect(el, 'u3').disabled).toBe(true)
     expect(disabled(rowOf(el, 'u3'), 'tasks-list-member-remove')).toBe(true)
     expect(disabled(rowOf(el, 'u3'), 'tasks-list-member-transfer')).toBe(true)
-    await typeInto(el, 'tasks-list-add-member-input', 'u7')
+    expect(disabled(el, 'tasks-list-add-member-pick')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-toggle')).toBe(true)
+    await click(el, 'tasks-list-add-member-toggle')
+    expect(shown(el, 'tasks-list-add-member-input')).toBeNull()
     await submit(el, 'tasks-list-add-member-form')
     expect(writes()).toHaveLength(1)
     pending.resolve(jsonResponse(200, { ...lists.tl_1, archivedAt: '2031-02-01T00:00:00.000Z' }))
@@ -1262,6 +1284,7 @@ describe('members dialog — closing and focus', () => {
   // it takes focus out of the dialog. Every Tab is moved by the trap instead.
   it('every Tab between two controls is moved here too: Tab and Shift+Tab step through each usable control in order, buttons included', async () => {
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     // The add button is disabled while the id field is empty, so it is not in the cycle.
     expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
     const order = [
@@ -1271,6 +1294,8 @@ describe('members dialog — closing and focus', () => {
       roleSelect(el, 'u3'),
       inRow(el, 'u3', 'tasks-list-member-transfer'),
       inRow(el, 'u3', 'tasks-list-member-remove'),
+      must(el, 'tasks-list-add-member-pick'),
+      must(el, 'tasks-list-add-member-toggle'),
       must(el, 'tasks-list-add-member-input'),
       must(el, 'tasks-list-add-member-role'),
       must(el, 'tasks-list-members-close'),
@@ -1314,9 +1339,11 @@ describe('members dialog — closing and focus', () => {
     expect(keydown(close, 'Tab', true).defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(close)
     // From the title (outside the set) Tab goes to the first control and Shift+Tab to the last; the
-    // disabled add field and role select come before the close button, so both land on it only if
+    // disabled add controls come before the close button, so both land on it only if
     // they are left out.
-    expect(disabled(el, 'tasks-list-add-member-input')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-pick')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-toggle')).toBe(true)
+    expect(shown(el, 'tasks-list-add-member-input')).toBeNull()
     expect(disabled(el, 'tasks-list-add-member-role')).toBe(true)
     const title = must(el, 'tasks-list-members-title')
     title.focus()
@@ -1329,6 +1356,7 @@ describe('members dialog — closing and focus', () => {
 
   it('keys other than Tab and Escape are left alone', async () => {
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     const input = must(el, 'tasks-list-add-member-input')
     input.focus()
     expect(keydown(input, 'a').defaultPrevented).toBe(false)
@@ -1343,6 +1371,7 @@ describe('members dialog — closing and focus', () => {
 
   it('a Tab the input method took (keyCode 229) in the add field is left to it; one it did not take is moved', async () => {
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     const input = must(el, 'tasks-list-add-member-input')
     input.focus()
     for (const init of [{ keyCode: 229, isComposing: true }, { keyCode: 229 }, { keyCode: 229, shiftKey: true }]) {
@@ -1359,6 +1388,7 @@ describe('members dialog — closing and focus', () => {
 
   it('an Escape the input method may be using in the add field leaves the dialog open and goes no further; a plain Escape closes it', async () => {
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     const input = must(el, 'tasks-list-add-member-input')
     input.focus()
     const reachedDocument: string[] = []
@@ -1396,6 +1426,7 @@ describe('members dialog — closing and focus', () => {
     const pending = deferred<Response>()
     h_.addMemberReply.mockImplementation(() => pending.promise)
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     const input = must(el, 'tasks-list-add-member-input') as HTMLInputElement
     input.focus()
@@ -1429,6 +1460,7 @@ describe('members dialog — closing and focus', () => {
     const pending = deferred<Response>()
     h_.addMemberReply.mockImplementation(() => pending.promise)
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     ;(must(el, 'tasks-list-add-member-input') as HTMLInputElement).focus()
     await submit(el, 'tasks-list-add-member-form')
@@ -1439,12 +1471,16 @@ describe('members dialog — closing and focus', () => {
     expect(rows(el)).toHaveLength(100)
     expect(disabled(el, 'tasks-list-add-member-input')).toBe(true)
     expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+    await typeInto(el, 'tasks-list-add-member-input', 'u8')
+    await submit(el, 'tasks-list-add-member-form')
+    expect(writes()).toHaveLength(1)
   })
 
   it('[fe-48] focus that is inside the dialog when a write lands stays where it is', async () => {
     const pending = deferred<Response>()
     h_.addMemberReply.mockImplementation(() => pending.promise)
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     ;(must(el, 'tasks-list-add-member-input') as HTMLInputElement).focus()
     await submit(el, 'tasks-list-add-member-form')
@@ -1573,6 +1609,7 @@ describe('members dialog — another list, and results that land late', () => {
     const pending = deferred<Response>()
     h_.addMemberReply.mockImplementation(() => pending.promise)
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     await go('/task-lists/tl_2')
@@ -1903,6 +1940,7 @@ describe('members dialog — names', () => {
   it('a typed add looks up the new id only', async () => {
     const el = await openDialog()
     h_.peopleReply.mockImplementation(() => named([['u7', '孙七']]))
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(lookups()).toEqual([['u1', 'u2', 'u3'], ['u7']])
@@ -1912,6 +1950,7 @@ describe('members dialog — names', () => {
   it('a 403 lookup leaves the ids, and a typed add after it looks up nothing', async () => {
     h_.peopleReply.mockImplementation(() => jsonResponse(403, { error: 'Insufficient permissions' }))
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(lookups()).toEqual([['u1', 'u2', 'u3']])
@@ -2071,6 +2110,7 @@ describe('members dialog — scoped names', () => {
       })
     })
     const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await typeInto(el, 'tasks-list-add-member-input', 'u7')
     await submit(el, 'tasks-list-add-member-form')
     expect(lookups()).toEqual([['u7']])
@@ -2292,5 +2332,1051 @@ describe('members dialog — scoped names', () => {
       expect(idTexts(el)).toEqual(['新主人', 'u4'])
       expect(lookups()).toEqual([])
     })
+  })
+})
+
+// Keep the same dialog mounted when changing a prop, so unmount cannot mask a missing guard.
+async function mountMembersOnly() {
+  const list = ref(parseTaskList(lists.tl_1)!)
+  const pending = ref(false)
+  const changes: boolean[] = []
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  app = createApp({
+    render: () => h(TaskListMembersDialog, {
+      listId: list.value.id,
+      list: list.value,
+      currentUserId: 'u1',
+      currentUserStatus: 'known',
+      pending: pending.value,
+      reloadList: async () => undefined,
+      'onUpdate:pending': (value: boolean) => {
+        changes.push(value)
+        pending.value = value
+      },
+    }),
+  })
+  app.mount(container)
+  await flush()
+  return { el: container, list, changes }
+}
+
+function searchAnswer(people: Array<[string, string, boolean?]>): Response {
+  return jsonResponse(200, {
+    items: people.map(([id, name, canUseTasks = true]) => ({ id, name, detail: '', canUseTasks })),
+    hasMore: false,
+    requiresQuery: false,
+  })
+}
+
+function personBox(el: HTMLElement, id: string): HTMLInputElement {
+  const row = shownAll(el, 'task-people-picker-row').find((node) => node.dataset.personId === id)
+  expect(row, id).toBeDefined()
+  return must(row!, 'task-people-picker-check') as HTMLInputElement
+}
+
+async function searchMembers(el: HTMLElement): Promise<void> {
+  await click(el, 'tasks-list-add-member-pick')
+  await typeInto(el, 'task-people-picker-search', '陈')
+  await vi.advanceTimersByTimeAsync(300)
+  await flush()
+}
+
+async function stageMembers(el: HTMLElement, ...ids: string[]): Promise<void> {
+  await searchMembers(el)
+  for (const id of ids) personBox(el, id).click()
+  await flush()
+  await click(el, 'task-people-picker-confirm')
+  expect(shown(el, 'task-people-picker')).toBeNull()
+}
+
+function staged(el: HTMLElement): Array<string | undefined> {
+  return shownAll(el, 'tasks-list-add-member-pending').map((row) => row.dataset.pendingId)
+}
+
+function addBodies(): Array<string | undefined> {
+  return requests('POST', '/api/task-lists/tl_1/members').map(([, init]) => init?.body)
+}
+
+function addAnswer(userId: string, role: Role = 'read'): Response {
+  rosters.tl_1.push(member(userId, role))
+  return jsonResponse(200, rosterBody('tl_1'))
+}
+
+describe('members dialog — adding by name', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    signIn(TOKEN_A)
+    h_.searchReply.mockImplementation(() => searchAnswer([
+      ['u1', '陈一'], ['u7', '陈七'], ['u8', '陈八', false], ['u9', '陈九'],
+    ]))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    localStorage.removeItem('auth_token')
+  })
+
+  it('folds the ID field out of the form and never submits a hidden draft', async () => {
+    const el = await openDialog()
+    const toggle = must(el, 'tasks-list-add-member-toggle')
+    expect(text(el, 'tasks-list-add-member-pick')).toBe('按姓名选择')
+    expect(toggle.textContent?.trim()).toBe('按用户 ID 添加')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(shown(el, 'tasks-list-add-member-input')).toBeNull()
+    await click(el, 'tasks-list-add-member-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    await typeInto(el, 'tasks-list-add-member-input', 'u8')
+    await pick(must(el, 'tasks-list-add-member-role') as HTMLSelectElement, 'edit')
+    await click(el, 'tasks-list-add-member-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(shown(el, 'tasks-list-add-member-input')).toBeNull()
+    await submit(el, 'tasks-list-add-member-form')
+    expect(writes()).toEqual([])
+    await stageMembers(el, 'u7')
+    expect(shownAll(el, 'tasks-list-add-member-role')).toHaveLength(1)
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u7', role: 'edit' })])
+  })
+
+  it('keeps Enter, Tab, Shift+Tab and Escape in the picker and returns focus to its button', async () => {
+    const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u8')
+    const opener = must(el, 'tasks-list-add-member-pick')
+    must(el, 'tasks-list-members-title').focus()
+    opener.click()
+    expect(document.activeElement).toBe(opener)
+    await flush()
+    const picker = must(el, 'task-people-picker')
+    expect(picker.closest('.tasks-list-members__backdrop')).toBe(must(el, 'tasks-list-members-dialog').parentElement)
+    expect(picker.closest('form')).toBeNull()
+    const input = must(picker, 'task-people-picker-search')
+    const cancel = must(picker, 'task-people-picker-cancel')
+    expect(document.activeElement).toBe(input)
+    expect(keydown(input, 'Enter').defaultPrevented).toBe(true)
+    expect(keydown(input, 'Tab', true).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cancel)
+    expect(keydown(cancel, 'Tab').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(input)
+    expect(keydown(input, 'Escape').defaultPrevented).toBe(true)
+    await flush()
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+    expect(writes()).toEqual([])
+    await click(el, 'tasks-list-add-member-pick')
+    await click(el, 'task-people-picker-cancel')
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('a member removed while also waiting to be added is not added back, and the transfer question is gone', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u7')
+    rosters.tl_1.push(member('u7', 'read'))
+    await pick(roleSelect(el, 'u3'), 'edit')
+    await click(rowOf(el, 'u7'), 'tasks-list-member-transfer')
+    await click(rowOf(el, 'u7'), 'tasks-list-member-remove')
+    expect(staged(el)).toEqual(['u8'])
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u8', role: 'read' })])
+    await stageMembers(el, 'u7')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(shown(rowOf(el, 'u7'), 'tasks-list-member-transfer')).toBeTruthy()
+    expect(shown(el, 'tasks-list-member-transfer-confirm-yes')).toBeNull()
+  })
+
+  it('merges picks without writing, distinguishes namesakes and focuses the next removal or the opener', async () => {
+    h_.searchReply.mockImplementation(() => searchAnswer([['u1', '陈一'], ['u7', '陈明'], ['u8', '陈明'], ['u9', '']]))
+    const el = await openDialog()
+    await stageMembers(el, 'u8')
+    expect(document.activeElement).toBe(must(el, 'tasks-list-add-member-pick'))
+    expect(staged(el)).toEqual(['u8'])
+    expect(el.querySelector('#tasks-list-pending-title')?.textContent).toBe('待添加')
+    expect(text(el, 'tasks-list-add-member-pending')).toContain('陈明')
+    await searchMembers(el)
+    expect(h_.searchReply.mock.calls).toEqual([['陈'], ['陈']])
+    expect(personBox(el, 'u1').disabled).toBe(true)
+    expect(personBox(el, 'u8').disabled).toBe(true)
+    expect(text(el, 'task-people-picker-member')).toBe('已是成员')
+    expect(text(el, 'task-people-picker-pending')).toBe('待添加')
+    personBox(el, 'u8').click()
+    personBox(el, 'u7').click()
+    personBox(el, 'u9').click()
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    expect(staged(el)).toEqual(['u8', 'u7', 'u9'])
+    const remove = shownAll(el, 'tasks-list-add-member-discard')
+    expect(remove.map((node) => node.getAttribute('aria-label'))).toEqual([
+      '从待添加名单移除「陈明 · u8」', '从待添加名单移除「陈明 · u7」', '从待添加名单移除「u9」',
+    ])
+    expect(shownAll(el, 'tasks-list-add-member-pending').map((row) => row.querySelector('span')?.textContent))
+      .toEqual(['陈明 · u8', '陈明 · u7', 'u9'])
+    remove[0].focus()
+    remove[0].click()
+    await flush()
+    expect(staged(el)).toEqual(['u7', 'u9'])
+    expect(document.activeElement).toBe(remove[1])
+    expect(remove[1].getAttribute('aria-label')).toBe('从待添加名单移除「陈明」')
+    remove[2].focus()
+    remove[2].click()
+    await flush()
+    expect(document.activeElement).toBe(must(el, 'tasks-list-add-member-pick'))
+    expect(staged(el)).toEqual(['u7'])
+    await click(el, 'tasks-list-add-member-discard')
+    expect(document.activeElement).toBe(must(el, 'tasks-list-add-member-pick'))
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
+    expect(writes()).toEqual([])
+  })
+
+  it('reserves the last slot at 99 and focuses the title when the picker button is disabled', async () => {
+    rosters.tl_1 = [member('u1', 'owner'), ...Array.from({ length: 98 }, (_, i) => member(`m${i}`, 'read'))]
+    const el = await openDialog()
+    await searchMembers(el)
+    personBox(el, 'u7').click()
+    await flush()
+    expect(personBox(el, 'u8').disabled).toBe(true)
+    expect(personBox(el, 'u7').disabled).toBe(false)
+    await click(el, 'task-people-picker-confirm')
+    expect(staged(el)).toEqual(['u7'])
+    expect(disabled(el, 'tasks-list-add-member-pick')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-toggle')).toBe(true)
+    expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+    await click(el, 'tasks-list-add-member-discard')
+    expect(document.activeElement).toBe(must(el, 'tasks-list-add-member-pick'))
+    await stageMembers(el, 'u8')
+    expect(writes()).toEqual([])
+    await click(el, 'tasks-list-add-member-submit')
+    expect(rows(el)).toHaveLength(100)
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u8', role: 'read' })])
+  })
+
+  it('sends three exact bodies in tick order, one at a time, and holds the page across both clicks', async () => {
+    const first = deferred<Response>()
+    const second = deferred<Response>()
+    const third = deferred<Response>()
+    h_.addMemberReply.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
+    const el = await openDialog()
+    await stageMembers(el, 'u9', 'u7', 'u8')
+    expect(staged(el)).toEqual(['u9', 'u7', 'u8'])
+    expect(writes()).toEqual([])
+    await pick(must(el, 'tasks-list-add-member-role') as HTMLSelectElement, 'edit')
+    const submitButton = must(el, 'tasks-list-add-member-submit')
+    submitButton.click()
+    submitButton.click()
+    await flush()
+    const bodies = ['u9', 'u7', 'u8'].map((userId) => JSON.stringify({ userId, role: 'edit' }))
+    expect(addBodies()).toEqual(bodies.slice(0, 1))
+    expect(Object.values(pageControlsDisabled(el))).toEqual([true, true, true, true, true])
+    for (const control of ['pick', 'toggle', 'role', 'submit', 'discard']) {
+      expect(disabled(el, `tasks-list-add-member-${control}`)).toBe(true)
+    }
+    first.resolve(addAnswer('u9', 'edit'))
+    await flush()
+    expect(rows(el)).toContainEqual(['u9', 'edit'])
+    expect(staged(el)).toEqual(['u7', 'u8'])
+    expect(addBodies()).toEqual(bodies.slice(0, 2))
+    expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('true')
+    must(el, 'tasks-list-detail-archive').dispatchEvent(new MouseEvent('click'))
+    await pick(roleSelect(el, 'u3'), 'edit')
+    expect(writes()).toHaveLength(2)
+    second.resolve(addAnswer('u7', 'edit'))
+    await flush()
+    expect(rows(el)).toContainEqual(['u7', 'edit'])
+    expect(staged(el)).toEqual(['u8'])
+    expect(addBodies()).toEqual(bodies)
+    expect(disabled(el, 'tasks-list-detail-archive')).toBe(true)
+    third.resolve(addAnswer('u8', 'edit'))
+    await flush()
+    expect(rows(el)).toContainEqual(['u8', 'edit'])
+    expect(staged(el)).toEqual([])
+    expect(writes()).toHaveLength(3)
+    expect(memberReads()).toBe(1)
+    expect(disabled(el, 'tasks-list-detail-archive')).toBe(false)
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选 3 人都已在清单中')
+    expect(must(el, 'tasks-list-add-member-result').getAttribute('role')).toBe('status')
+  })
+
+  it('stops at the second failure, then retries only the two still pending under one lock per batch', async () => {
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockReturnValueOnce(code422('INACTIVE_ORG_MEMBER'))
+    const { el, changes } = await mountMembersOnly()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    await click(el, 'tasks-list-add-member-submit')
+    const bodies = ['u7', 'u8', 'u9'].map((userId) => JSON.stringify({ userId, role: 'read' }))
+    expect(addBodies()).toEqual(bodies.slice(0, 2))
+    expect(changes).toEqual([true, false])
+    expect(rows(el)).toContainEqual(['u7', 'read'])
+    expect(staged(el)).toEqual(['u8', 'u9'])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 1 人已在清单中，添加「陈八」失败，1 人未处理')
+    expect(text(el, 'tasks-list-add-member-error')).toBe('该用户不在当前组织或已停用')
+    expect(must(el, 'tasks-list-add-member-error').getAttribute('role')).toBe('alert')
+    expect(memberReads()).toBe(1)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(addBodies()).toEqual(bodies.slice(0, 2))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual([bodies[0], bodies[1], bodies[1], bodies[2]])
+    expect(changes).toEqual([true, false, true, false])
+    expect(staged(el)).toEqual([])
+    expect(errorSpots(el)).toEqual({})
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选 2 人都已在清单中')
+  })
+
+  it('skips a pick already in the last response and only uses directory names for new rows', async () => {
+    rosters.tl_1 = [member('u1', 'owner', '清单姓名'), member('u2', 'edit', null)]
+    h_.peopleReply.mockImplementation(() => named([['u7', '目录姓名'], ['u8', '另一个姓名']]))
+    h_.addMemberReply.mockImplementationOnce(() => {
+      rosters.tl_1.push(member('u8', 'edit'))
+      return addAnswer('u7')
+    })
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    expect(lookups()).toEqual([])
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u7', 'u9'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+    expect(lookups()).toEqual([['u7', 'u8'], ['u9']])
+    expect(idTexts(el)).toEqual(['清单姓名', 'u2', '目录姓名', '另一个姓名', 'u9'])
+    expect(rows(el)).toContainEqual(['u8', 'edit'])
+    expect(staged(el)).toEqual([])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选 3 人都已在清单中；1 人保留原有角色')
+  })
+
+  it('stops when a response fills the list and keeps the unsent pick', async () => {
+    rosters.tl_1 = [member('u1', 'owner'), ...Array.from({ length: 97 }, (_, i) => member(`m${i}`, 'read'))]
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    rosters.tl_1.push(member('somebody-else', 'read'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(rows(el)).toHaveLength(100)
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u7', role: 'read' })])
+    expect(staged(el)).toEqual(['u8'])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 1 人已在清单中，1 人未处理')
+    expect(text(el, 'tasks-list-add-member-cap')).toBe('成员数已达上限')
+    await submit(el, 'tasks-list-add-member-form')
+    expect(writes()).toHaveLength(1)
+  })
+
+  it.each([
+    ['a network failure', () => Promise.reject(new TypeError('offline'))],
+    ['a timeout', () => Promise.reject(new DOMException('Timeout', 'TimeoutError'))],
+    ['a server error', () => jsonResponse(503, {})],
+    ['an inconsistent 200', () => jsonResponse(200, rosterBody('tl_1'))],
+  ] as const)('quietly reconciles %s before unlocking and never repeats an answered member', async (_reason, reply) => {
+    const reread = deferred<Response>()
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    h_.membersReply.mockReturnValueOnce(reread.promise)
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockImplementationOnce(reply)
+    await click(el, 'tasks-list-add-member-submit')
+    expect(writes()).toHaveLength(2)
+    expect(memberReads()).toBe(2)
+    expect(shown(el, 'tasks-list-members-loading')).toBeNull()
+    expect(rows(el)).toContainEqual(['u7', 'read'])
+    expect(disabled(el, 'tasks-list-detail-archive')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
+    expect(must(el, 'tasks-list-members-error').getAttribute('role')).toBe('alert')
+    rosters.tl_1.push(member('u8', 'read', '名单上的陈八'))
+    reread.resolve(page(rosters.tl_1, 'offset=0'))
+    await flush()
+    expect(inRow(el, 'u8', 'tasks-list-member-id').textContent).toBe('名单上的陈八')
+    expect(staged(el)).toEqual(['u9'])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 2 人已在清单中，1 人未处理')
+    expect(errorSpots(el)).toEqual({})
+    expect(disabled(el, 'tasks-list-detail-archive')).toBe(false)
+    expect(writes()).toHaveLength(2)
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u7', 'u8', 'u9'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+    expect(memberReads()).toBe(2)
+  })
+
+  it('keeps an unconfirmed person and reports the unknown result separately from unprocessed people', async () => {
+    h_.addMemberReply.mockReturnValueOnce(jsonResponse(500, {}))
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(memberReads()).toBe(2)
+    expect(staged(el)).toEqual(['u7', 'u8'])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 0 人已在清单中，「陈七」的添加结果未知，1 人未处理')
+    expect(text(el, 'tasks-list-members-error')).toBe('操作失败，请稍后重试')
+    expect(writes()).toHaveLength(1)
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u7', 'u7', 'u8'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+  })
+
+  it('blocks both submission routes when a page write starts with the ID field already open', async () => {
+    const archive = deferred<Response>()
+    h_.archiveReply.mockReturnValueOnce(archive.promise)
+    const el = await openDialog()
+    await stageMembers(el, 'u8')
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u7')
+    await click(el, 'tasks-list-detail-archive')
+    expect(disabled(el, 'tasks-list-add-member-input')).toBe(true)
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
+    await submit(el, 'tasks-list-add-member-form')
+    expect(writes()).toHaveLength(1)
+    expect(addBodies()).toEqual([])
+    archive.resolve(jsonResponse(200, lists.tl_1))
+    await flush()
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u8', 'u7'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+  })
+
+  it('drops the draft and result on close and counts a typed duplicate only once', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u8', 'u7')
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u8')
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u8')).mockReturnValueOnce(code422('INVALID_MEMBER'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(staged(el)).toEqual(['u7'])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 1 人已在清单中，添加「陈七」失败，0 人未处理')
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('')
+    await click(el, 'tasks-list-members-close')
+    await click(el, 'tasks-list-detail-members')
+    expect(staged(el)).toEqual([])
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+    expect(shown(el, 'tasks-list-add-member-input')).toBeNull()
+    expect(writes()).toHaveLength(2)
+  })
+
+  it('discarding a pick also removes its duplicate from the ID field', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u8')
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', ' u8 ')
+    await click(el, 'tasks-list-add-member-discard')
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('')
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
+    await submit(el, 'tasks-list-add-member-form')
+    expect(writes()).toEqual([])
+  })
+
+  it('does not mark the still-unsent ID invalid when a picked name fails first', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7')
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u8')
+    h_.addMemberReply.mockReturnValueOnce(code422('INVALID_MEMBER'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 0 人已在清单中，添加「陈七」失败，1 人未处理')
+    expect(must(el, 'tasks-list-add-member-input').getAttribute('aria-invalid')).toBeNull()
+    expect(must(el, 'tasks-list-add-member-input').getAttribute('aria-describedby')).toBeNull()
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u7', role: 'read' })])
+  })
+
+  it('keeps the last roster and the retry when the quiet read also fails', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockReturnValueOnce(jsonResponse(500, {}))
+    h_.membersReply.mockRejectedValueOnce(new TypeError('offline'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(memberReads()).toBe(2)
+    expect(rows(el)).toContainEqual(['u7', 'read'])
+    expect(staged(el)).toEqual(['u8', 'u9'])
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 1 人已在清单中，「陈八」的添加结果未知，1 人未处理')
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(false)
+    expect(writes()).toHaveLength(2)
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u7', 'u8', 'u8', 'u9'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+  })
+
+  it('checks the page lock again at search time, after the picker has opened', async () => {
+    const archive = deferred<Response>()
+    h_.archiveReply.mockReturnValueOnce(archive.promise)
+    const el = await openDialog()
+    await click(el, 'tasks-list-add-member-pick')
+    await typeInto(el, 'task-people-picker-search', '陈')
+    await click(el, 'tasks-list-detail-archive')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(h_.searchReply).not.toHaveBeenCalled()
+    await click(el, 'task-people-picker-cancel')
+    expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+    archive.resolve(jsonResponse(200, lists.tl_1))
+    await flush()
+    expect(disabled(el, 'tasks-list-add-member-pick')).toBe(false)
+  })
+
+  it.each([
+    ['account', TOKEN_B],
+    ['organization', fakeToken({ sub: 'u1', tenantId: 'other-org', exp: 4102444800 })],
+  ])('a silent %s switch during the second write drops its answer and never sends the third', async (_what, token) => {
+    const second = deferred<Response>()
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockReturnValueOnce(second.promise)
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(writes()).toHaveLength(2)
+    signIn(token)
+    second.resolve(addAnswer('u8'))
+    await flush()
+    expect(writes()).toHaveLength(2)
+    expect(lookups()).toEqual([['u1', 'u2', 'u3'], ['u7']])
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    expect(disabled(el, 'tasks-list-detail-archive')).toBe(false)
+    await click(el, 'tasks-list-detail-members')
+    expect(staged(el)).toEqual([])
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+  })
+
+  it('checks the reader again between accepting a roster and sending the next person', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    h_.peopleReply.mockImplementationOnce(() => {
+      signIn(TOKEN_B)
+      return named([])
+    })
+    await click(el, 'tasks-list-add-member-submit')
+    expect(lookups()).toEqual([['u1', 'u2', 'u3'], ['u7']])
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u7', role: 'read' })])
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+  })
+
+  it('unmounts on a route change and ignores the old batch after the next dialog opens', async () => {
+    const second = deferred<Response>()
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockReturnValueOnce(second.promise)
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(writes()).toHaveLength(2)
+    await go('/task-lists/tl_2')
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    expect(disabled(el, 'tasks-list-detail-archive')).toBe(false)
+    await click(el, 'tasks-list-detail-members')
+    const before = fetchCalls().length
+    second.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(fetchCalls().slice(before)).toEqual([])
+    expect(rows(el)).toEqual([['u1', 'owner'], ['u4', 'read']])
+    expect(staged(el)).toEqual([])
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+    expect(errorSpots(el)).toEqual({})
+  })
+
+  it.each(['list', 'permission'] as const)('a %s change in place stops an outstanding batch even if management returns', async (change) => {
+    const second = deferred<Response>()
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockReturnValueOnce(second.promise)
+    const { el, list, changes } = await mountMembersOnly()
+    await stageMembers(el, 'u7', 'u8', 'u9')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(writes()).toHaveLength(2)
+    if (change === 'list') list.value = parseTaskList(lists.tl_2)!
+    else list.value.myRole = 'read'
+    await flush()
+    if (change === 'permission') {
+      expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+      list.value.myRole = 'edit'
+      await flush()
+    }
+    expect(staged(el)).toEqual([])
+    const before = fetchCalls().length
+    second.resolve(addAnswer('u8'))
+    await flush()
+    expect(fetchCalls().slice(before)).toEqual([])
+    expect(changes).toEqual([true, false])
+    expect(rows(el)).not.toContainEqual(['u8', 'read'])
+    expect(rows(el)).toContainEqual(change === 'list' ? ['u4', 'read'] : ['u7', 'read'])
+    expect(staged(el)).toEqual([])
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+    expect(errorSpots(el)).toEqual({})
+  })
+
+  it('names the right one of two namesakes when the other has just been added', async () => {
+    h_.searchReply.mockImplementation(() => searchAnswer([['u7', '陈明'], ['u8', '陈明']]))
+    const el = await openDialog()
+    h_.peopleReply.mockReturnValue(new Promise(() => undefined))
+    await stageMembers(el, 'u7', 'u8')
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7')).mockReturnValueOnce(code422('INVALID_MEMBER'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toContain('添加「陈明 · u8」失败')
+  })
+
+  it('says so when someone who had already joined kept another role', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7')
+    await pick(must(el, 'tasks-list-add-member-role') as HTMLSelectElement, 'edit')
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u7', 'read'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选 1 人都已在清单中；1 人保留原有角色')
+  })
+
+  it('keeps the people waiting when the roster cannot be read again after a 404', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    h_.addMemberReply.mockReturnValueOnce(jsonResponse(404, {}))
+    h_.membersReply.mockRejectedValueOnce(new TypeError('offline'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(memberReads()).toBe(2)
+    expect(staged(el)).toEqual(['u7', 'u8'])
+  })
+
+  it('sends an ID that is only on the roster read before the batch', async () => {
+    const el = await openDialog()
+    rosters.tl_1 = rosters.tl_1.filter((row) => row.userId !== 'u3')
+    h_.addMemberReply.mockImplementationOnce(() => addAnswer('u3'))
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u3')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u3', role: 'read' })])
+  })
+
+  it('reads the roster again when the viewer is given the edit role', async () => {
+    lists.tl_1 = listBody('tl_1', { name: 'Groceries', myRole: 'read' })
+    rosters.tl_1[0].role = 'read'
+    const { el, list } = await mountMembersOnly()
+    expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+    const reads = memberReads()
+    rosters.tl_1[0].role = 'edit'
+    list.value = { ...list.value, myRole: 'edit' }
+    await flush()
+    expect(memberReads()).toBe(reads + 1)
+    expect(rows(el)).toContainEqual(['u1', 'edit'])
+    expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+  })
+
+  describe('when a list refresh gives the viewer the edit role', () => {
+    async function openAsReader(): Promise<HTMLElement> {
+      viewAs('u2', { myRole: 'read' })
+      rosters.tl_1[1].role = 'read'
+      return openDialog()
+    }
+    async function refreshAsEditor(): Promise<void> {
+      lists.tl_1 = listBody('tl_1', { name: 'Groceries', myRole: 'edit' })
+      rosters.tl_1[1].role = 'edit'
+      window.dispatchEvent(new Event('focus'))
+      await flush(80)
+    }
+
+    it('a roster read still out does not undo a removal made meanwhile', async () => {
+      const el = await openAsReader()
+      const late = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(late.promise)
+      await refreshAsEditor()
+      const old = page([...rosters.tl_1], 'offset=0')
+      await click(inRow(el, 'u3', 'tasks-list-member-remove').parentElement as HTMLElement, 'tasks-list-member-remove')
+      expect(rows(el).map(([id]) => id)).toEqual(['u1', 'u2'])
+      late.resolve(old)
+      await flush()
+      expect(rows(el).map(([id]) => id)).toEqual(['u1', 'u2'])
+    })
+
+    it('leaves a first read that is still out alone', async () => {
+      viewAs('u2', { myRole: 'read' })
+      const el = await mountAt('/task-lists/tl_1')
+      const first = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(first.promise)
+      await click(el, 'tasks-list-detail-members')
+      await refreshAsEditor()
+      expect(memberReads()).toBe(1)
+      first.resolve(page(rosters.tl_1, 'offset=0'))
+      await flush()
+      expect(rows(el)).toHaveLength(3)
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+    })
+
+    it('reads again at the next refresh after a failed read', async () => {
+      const el = await openAsReader()
+      h_.membersReply.mockRejectedValueOnce(new TypeError('offline'))
+      await refreshAsEditor()
+      expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+      await refreshAsEditor()
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+      const reads = memberReads()
+      await refreshAsEditor()
+      expect(memberReads()).toBe(reads)
+    })
+
+    it.each([
+      ['edit', ['u7', 'u8'], 'u99'],
+      ['read', [], ''],
+    ] as const)("the viewer's id arriving late keeps the draft until a new roster answers %s", async (role, people, typed) => {
+      const viewer = deferred<string>()
+      viewAs('u2', { myRole: 'read' })
+      h_.getCurrentUserId.mockReturnValue(viewer.promise)
+      rosters.tl_1[1].role = 'read'
+      const el = await openDialog()
+      await refreshAsEditor()
+      await stageMembers(el, 'u7', 'u8')
+      await click(el, 'tasks-list-add-member-toggle')
+      await typeInto(el, 'tasks-list-add-member-input', 'u99')
+      must(el, 'tasks-list-add-member-input').focus()
+      const reread = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(reread.promise)
+      const reads = memberReads()
+      viewer.resolve('u2')
+      await flush()
+      expect(memberReads()).toBe(reads + 1)
+      expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+      reread.resolve(page([member('u1', 'owner'), member('u2', role)], 'offset=0'))
+      await flush()
+      expect(memberReads()).toBe(reads + 1)
+      if (role === 'read') {
+        expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+        await refreshAsEditor()
+        await click(el, 'tasks-list-add-member-toggle')
+      }
+      expect(staged(el)).toEqual(people)
+      expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe(typed)
+    })
+
+    /** An editor by the list, read-only in the roster on screen, and not yet known to be `u2`. */
+    async function openBeforeViewerIsKnown() {
+      const viewer = deferred<string>()
+      viewAs('u2', { myRole: 'read' })
+      h_.getCurrentUserId.mockReturnValue(viewer.promise)
+      rosters.tl_1[1].role = 'read'
+      const el = await openDialog()
+      await refreshAsEditor()
+      return { el, viewer }
+    }
+
+    it.each(['ok', 404, 503] as const)("the viewer's id arriving while an add is out does not drop its answer: %s", async (answer) => {
+      const { el, viewer } = await openBeforeViewerIsKnown()
+      await stageMembers(el, 'u7', 'u8')
+      const first = deferred<Response>()
+      h_.addMemberReply.mockReturnValueOnce(first.promise)
+      await click(el, 'tasks-list-add-member-submit')
+      viewer.resolve('u2')
+      await flush()
+      rosters.tl_1[1].role = 'edit'
+      first.resolve(answer === 'ok' ? addAnswer('u7') : (rosters.tl_1.push(member('u7', 'read')), answer === 404 ? NOT_FOUND() : jsonResponse(503, {})))
+      await flush(80)
+      expect(rows(el)).toContainEqual(['u7', 'read'])
+      expect(staged(el)).toEqual(answer === 'ok' ? [] : ['u8'])
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+      expect(h_.addMemberReply).toHaveBeenCalledTimes(answer === 'ok' ? 2 : 1)
+    })
+
+    it("the viewer's id arriving closes a people picker that can no longer confirm, and keeps the draft", async () => {
+      const { el, viewer } = await openBeforeViewerIsKnown()
+      await stageMembers(el, 'u7')
+      await click(el, 'tasks-list-add-member-pick')
+      expect(document.querySelector('[data-testid="task-people-picker"]')).toBeTruthy()
+      const reread = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(reread.promise)
+      viewer.resolve('u2')
+      await flush()
+      expect(document.querySelector('[data-testid="task-people-picker"]')).toBeNull()
+      expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+      reread.resolve(page([member('u1', 'owner'), member('u2', 'edit')], 'offset=0'))
+      await flush()
+      expect(staged(el)).toEqual(['u7'])
+    })
+
+    it('reads once more when the first read answers with the role from before the refresh', async () => {
+      viewAs('u2', { myRole: 'read' })
+      const el = await mountAt('/task-lists/tl_1')
+      const first = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(first.promise)
+      await click(el, 'tasks-list-detail-members')
+      await refreshAsEditor()
+      first.resolve(page([member('u1', 'owner'), member('u2', 'read'), member('u3', 'read')], 'offset=0'))
+      await flush()
+      expect(memberReads()).toBe(2)
+      expect(rows(el)).toContainEqual(['u2', 'edit'])
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+    })
+
+    it('reads again once a page write ends when the list refresh came during that write', async () => {
+      viewAs('u2', { myRole: 'read', createdBy: 'u2' })
+      rosters.tl_1[1].role = 'read'
+      const el = await openDialog()
+      lists.tl_1 = { ...lists.tl_1, myRole: 'edit' }
+      rosters.tl_1[1].role = 'edit'
+      const archived = deferred<Response>()
+      h_.archiveReply.mockReturnValueOnce(archived.promise)
+      await click(el, 'tasks-list-detail-archive')
+      window.dispatchEvent(new Event('focus'))
+      await flush(80)
+      expect(memberReads()).toBe(1)
+      archived.resolve(jsonResponse(200, lists.tl_1))
+      await flush(80)
+      expect(memberReads()).toBe(2)
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+    })
+
+    it('reads only once per refresh while the roster keeps saying read-only', async () => {
+      const el = await openAsReader()
+      h_.membersReply.mockImplementation(() => page([member('u1', 'owner'), member('u2', 'read')], 'offset=0'))
+      await refreshAsEditor()
+      expect(memberReads()).toBe(2)
+      await refreshAsEditor()
+      expect(memberReads()).toBe(3)
+      expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+    })
+
+    it('a first read that failed is tried again at each refresh until it succeeds', async () => {
+      h_.membersReply.mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new TypeError('offline'))
+      const el = await openAsReader()
+      must(el, 'tasks-list-members-load-error')
+      await refreshAsEditor()
+      expect(memberReads()).toBe(2)
+      must(el, 'tasks-list-members-load-error')
+      await refreshAsEditor()
+      expect(rows(el)).toHaveLength(3)
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+      await refreshAsEditor()
+      expect(memberReads()).toBe(3)
+    })
+
+    it('focus goes to the title when the new roster drops the focused row, and Escape still closes', async () => {
+      const el = await openAsReader()
+      h_.membersReply.mockRejectedValueOnce(new TypeError('offline'))
+      await refreshAsEditor()
+      inRow(el, 'u3', 'tasks-list-member-remove').focus()
+      rosters.tl_1 = rosters.tl_1.filter((row) => row.userId !== 'u3')
+      await refreshAsEditor()
+      expect(rows(el)).toHaveLength(2)
+      expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+      keydown(document.activeElement!, 'Escape')
+      await flush()
+      expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    })
+  })
+
+  it.each([
+    ['removal', () => jsonResponse(200, { id: 'tl_1', members: [{ userId: 'u1', role: 'owner' }, { userId: 'u2', role: 'edit' }] })],
+    ['refusal', () => jsonResponse(403, {})],
+  ])('a %s from the previous list leaves the next list alone when the dialog is given another list', async (_what, answer) => {
+    const old = deferred<Response>()
+    const next = deferred<Response>()
+    const { el, list, changes } = await mountMembersOnly()
+    h_.removeMemberReply.mockReturnValueOnce(old.promise)
+    await click(rowOf(el, 'u3'), 'tasks-list-member-remove')
+    h_.membersReply.mockReturnValueOnce(next.promise)
+    list.value = parseTaskList(lists.tl_2)!
+    await flush()
+    expect(changes).toEqual([true, false])
+    old.resolve(answer())
+    await flush()
+    expect(rows(el)).toEqual([])
+    next.resolve(page(rosters.tl_2, 'offset=0'))
+    await flush()
+    expect(rows(el)).toEqual([['u1', 'owner'], ['u4', 'read']])
+    expect(errorSpots(el)).toEqual({})
+    expect(changes).toEqual([true, false])
+  })
+
+  it.each([
+    ['picked', '陈九'],
+    ['typed', 'u9'],
+  ] as const)('keeps a %s person for retry when an earlier answer showed them and a later one does not', async (how, label) => {
+    const el = await openDialog()
+    if (how === 'picked') await stageMembers(el, 'u7', 'u8', 'u9')
+    else {
+      await stageMembers(el, 'u7', 'u8')
+      await click(el, 'tasks-list-add-member-toggle')
+      await typeInto(el, 'tasks-list-add-member-input', 'u9')
+    }
+    h_.addMemberReply
+      .mockImplementationOnce(() => {
+        rosters.tl_1.push(member('u9', 'read'))
+        return addAnswer('u7')
+      })
+      .mockImplementationOnce(() => {
+        rosters.tl_1 = rosters.tl_1.filter((row) => row.userId !== 'u9')
+        return addAnswer('u8')
+      })
+      .mockReturnValueOnce(code422('INVALID_MEMBER'))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe(`所选人员中 2 人已在清单中，添加「${label}」失败，0 人未处理`)
+    expect(staged(el)).toEqual(how === 'picked' ? ['u9'] : [])
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies().slice(3)).toEqual([JSON.stringify({ userId: 'u9', role: 'read' })])
+    expect(rows(el)).toContainEqual(['u9', 'read'])
+  })
+
+  it('a held Escape closes the picker only; pressing it again closes the dialog', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7')
+    await click(el, 'tasks-list-add-member-pick')
+    keydown(must(el, 'task-people-picker-search'), 'Escape')
+    await flush()
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(document.activeElement).toBe(must(el, 'tasks-list-add-member-pick'))
+    keydown(document.activeElement!, 'Escape', false, { repeat: true })
+    await flush()
+    expect(staged(el)).toEqual(['u7'])
+    keydown(document.activeElement!, 'Escape')
+    await flush()
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+  })
+
+  // jsdom does not submit or click on Enter by itself, so this checks that the browser is told not to.
+  it('an Enter held past a refused add is stopped; a new press and one the input method uses are not', async () => {
+    const answer = deferred<Response>()
+    h_.addMemberReply.mockReturnValueOnce(answer.promise)
+    const el = await openDialog()
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u99')
+    const input = must(el, 'tasks-list-add-member-input')
+    input.focus()
+    expect(keydown(input, 'Enter').defaultPrevented).toBe(false)
+    await submit(el, 'tasks-list-add-member-form')
+    answer.resolve(code422('INVALID_MEMBER'))
+    await flush()
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(false)
+    expect(keydown(input, 'Enter', false, { repeat: true }).defaultPrevented).toBe(true)
+    expect(keydown(input, 'Enter', false, { repeat: true, isComposing: true }).defaultPrevented).toBe(false)
+    expect(keydown(input, 'Enter').defaultPrevented).toBe(false)
+  })
+
+  it('an Enter held while opening the transfer confirmation does not confirm it', async () => {
+    const el = await openDialog()
+    await click(rowOf(el, 'u2'), 'tasks-list-member-transfer')
+    const confirm = inRow(el, 'u2', 'tasks-list-member-transfer-confirm-yes')
+    expect(document.activeElement).toBe(confirm)
+    expect(keydown(confirm, 'Enter', false, { repeat: true }).defaultPrevented).toBe(true)
+    expect(keydown(confirm, 'Enter').defaultPrevented).toBe(false)
+  })
+
+  it('counts a person as added when the roster read after a 404 shows them', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    h_.addMemberReply.mockImplementationOnce(() => {
+      rosters.tl_1.push(member('u7', 'read'))
+      return NOT_FOUND()
+    })
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 1 人已在清单中，1 人未处理')
+    expect(staged(el)).toEqual(['u8'])
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u7', 'u8'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+  })
+
+  it('keeps an ID that only the roster before a 404 shows when the roster cannot be read again', async () => {
+    const el = await openDialog()
+    rosters.tl_1 = rosters.tl_1.filter((row) => row.userId !== 'u3')
+    h_.addMemberReply.mockReturnValueOnce(NOT_FOUND())
+    h_.membersReply.mockRejectedValueOnce(new TypeError('offline'))
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u3')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe('所选人员中 0 人已在清单中，添加「u3」失败，0 人未处理')
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('u3')
+    expect(staged(el)).toEqual([])
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual(['u3', 'u3'].map((userId) => JSON.stringify({ userId, role: 'read' })))
+  })
+
+  it.each([
+    ['refused', () => code422('INACTIVE_ORG_MEMBER'), '添加「u3」失败'],
+    ['unknown', () => jsonResponse(500, {}), '「u3」的添加结果未知'],
+  ] as const)('does not call a %s ID a member because an older roster shows it', async (_how, reply, copy) => {
+    const el = await openDialog()
+    rosters.tl_1 = rosters.tl_1.filter((row) => row.userId !== 'u3')
+    h_.addMemberReply.mockImplementationOnce(reply)
+    h_.membersReply.mockRejectedValue(new TypeError('offline'))
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u3')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe(`所选人员中 0 人已在清单中，${copy}，0 人未处理`)
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('u3')
+  })
+
+  it('losing management closes the picker, cancels a search and clears the failed selection and result', async () => {
+    const { el, list } = await mountMembersOnly()
+    h_.addMemberReply.mockReturnValueOnce(code422('INVALID_MEMBER'))
+    await stageMembers(el, 'u7')
+    await click(el, 'tasks-list-add-member-submit')
+    must(el, 'tasks-list-add-member-result')
+    await click(el, 'tasks-list-add-member-pick')
+    await typeInto(el, 'task-people-picker-search', '未发送')
+    list.value.myRole = 'read'
+    await flush()
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+    expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(h_.searchReply.mock.calls).toEqual([['陈']])
+    list.value.myRole = 'edit'
+    await flush()
+    expect(staged(el)).toEqual([])
+    expect(disabled(el, 'tasks-list-add-member-submit')).toBe(true)
+    expect(errorSpots(el)).toEqual({})
+  })
+
+  it('a roster showing the editor as read-only stops the batch before another send', async () => {
+    viewAs('u2', { myRole: 'edit' })
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    rosters.tl_1[1].role = 'read'
+    await click(el, 'tasks-list-add-member-submit')
+    expect(addBodies()).toEqual([JSON.stringify({ userId: 'u7', role: 'read' })])
+    expect(rows(el)).toContainEqual(['u2', 'read'])
+    expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+    expect(disabled(el, 'tasks-list-members-close')).toBe(false)
+  })
+
+  it('stops the 404 recovery before another roster request if the list now says read-only', async () => {
+    viewAs('u2', { myRole: 'edit' })
+    const el = await openDialog()
+    await stageMembers(el, 'u7', 'u8')
+    lists.tl_1 = { ...lists.tl_1, myRole: 'read' }
+    h_.addMemberReply.mockReturnValueOnce(NOT_FOUND())
+    await click(el, 'tasks-list-add-member-submit')
+    expect(listReads()).toBe(2)
+    expect(memberReads()).toBe(1)
+    expect(writes()).toHaveLength(1)
+    expect(text(el, 'tasks-list-members-error')).toBe('清单不可用或你已不是成员')
+    expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+  })
+
+  it('changing the list in place clears the picker, pending names, result and banner', async () => {
+    const { el, list } = await mountMembersOnly()
+    await stageMembers(el, 'u7')
+    h_.addMemberReply.mockReturnValueOnce(jsonResponse(403, {}))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(staged(el)).toEqual(['u7'])
+    expect(text(el, 'tasks-list-members-error')).toBe('您没有权限修改此清单')
+    must(el, 'tasks-list-add-member-result')
+    await click(el, 'tasks-list-add-member-pick')
+    list.value = parseTaskList(lists.tl_2)!
+    await flush()
+    expect(rows(el)).toEqual([['u1', 'owner'], ['u4', 'read']])
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(staged(el)).toEqual([])
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
+    expect(errorSpots(el)).toEqual({})
+  })
+
+  it('refuses a search due after a silent switch and clears the old draft', async () => {
+    const el = await openDialog()
+    await stageMembers(el, 'u7')
+    await click(el, 'tasks-list-add-member-pick')
+    await typeInto(el, 'task-people-picker-search', '未发送')
+    signIn(TOKEN_B)
+    await vi.advanceTimersByTimeAsync(300)
+    await flush()
+    expect(h_.searchReply.mock.calls).toEqual([['陈']])
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
+    await click(el, 'tasks-list-detail-members')
+    expect(staged(el)).toEqual([])
+    expect(writes()).toEqual([])
+  })
+
+  it('discards the quiet reread if permission is lost before it lands', async () => {
+    const reread = deferred<Response>()
+    const { el, list, changes } = await mountMembersOnly()
+    await stageMembers(el, 'u7', 'u8')
+    h_.membersReply.mockReturnValueOnce(reread.promise)
+    h_.addMemberReply.mockReturnValueOnce(jsonResponse(500, {}))
+    await click(el, 'tasks-list-add-member-submit')
+    expect(memberReads()).toBe(2)
+    expect(changes).toEqual([true])
+    list.value.myRole = 'read'
+    await flush()
+    reread.resolve(page([member('u7', 'read', '迟到的姓名')], 'offset=0'))
+    await flush()
+    expect(rows(el)).toEqual([['u1', 'owner'], ['u2', 'edit'], ['u3', 'read']])
+    expect(changes).toEqual([true, false])
+    expect(writes()).toHaveLength(1)
+    expect(shown(el, 'tasks-list-add-member-result')).toBeNull()
   })
 })

@@ -1,5 +1,5 @@
 <!--
-  选择负责人 / 选择关注人 — the people picker of the task pages (task usability package 1b).
+  The task pages use this picker for assignees, followers and list members.
 
   Searches the active members of the viewer's org by name (`searchPeople`, `GET /api/tasks/people`)
   and lets the viewer tick several; confirm hands the parent the chosen ids, which it sends through
@@ -7,7 +7,8 @@
   detail (a masked email; the id when two rows would read the same, or when there is no detail) and,
   for a person who cannot use tasks yet, a 还不能使用任务 tag. In `assignee` mode such a row cannot be
   ticked, since the assignee write would refuse it; in `follower` mode it can (followers need no task
-  access), the tag stays as information.
+  access), the tag stays as information. A list member needs no task access either. The list dialog
+  supplies the current members, the people waiting to be added and the slots still available.
 
   A blank term sends nothing and shows the "type a name" hint, never "no one matches". A term is sent
   300ms after the last keystroke; an answer to an older term is dropped. `beforeRequest`, when given,
@@ -27,7 +28,13 @@
   focusable element around the picker before the click closes it, and focus would stay there.
 -->
 <template>
-  <div v-if="visible" class="task-people-picker__overlay" @mousedown.self.prevent @click.self="emit('close')">
+  <div
+    v-if="visible"
+    class="task-people-picker__overlay"
+    :class="{ 'task-people-picker__overlay--list-member': mode === 'list-member' }"
+    @mousedown.self.prevent
+    @click.self="emit('close')"
+  >
     <div
       ref="panelRef"
       class="task-people-picker"
@@ -68,18 +75,20 @@
               data-testid="task-people-picker-row"
               :data-person-id="row.id"
             >
-              <label class="task-people-picker__row-label" :title="row.canUseTasks ? undefined : t.peopleCannotUseTasksHint">
+              <label class="task-people-picker__row-label" :title="row.canUseTasks ? undefined : noAccessHint">
                 <input
                   type="checkbox"
                   data-testid="task-people-picker-check"
-                  :checked="picked.has(row.id)"
+                  :checked="selected.has(row.id)"
                   :disabled="isBlocked(row)"
-                  @change="toggle(row)"
+                  @change="toggle(row, $event)"
                 />
                 <span class="task-people-picker__text">
                   <span class="task-people-picker__name" data-testid="task-people-picker-name">{{ row.name || row.id }}</span>
                   <span class="task-people-picker__detail" data-testid="task-people-picker-detail">{{ subtitle(row) }}</span>
                 </span>
+                <span v-if="isMember(row.id)" class="task-people-picker__tag" data-testid="task-people-picker-member">{{ t.peopleAlreadyMember }}</span>
+                <span v-else-if="isPending(row.id)" class="task-people-picker__tag" data-testid="task-people-picker-pending">{{ t.peoplePendingMember }}</span>
                 <span v-if="!row.canUseTasks" class="task-people-picker__tag" data-testid="task-people-picker-no-access">{{ t.peopleCannotUseTasks }}</span>
               </label>
             </li>
@@ -88,7 +97,7 @@
         </template>
       </div>
       <div class="task-people-picker__footer">
-        <span class="task-people-picker__count" data-testid="task-people-picker-count">{{ t.peopleSelectedLabel }}{{ picked.size }}</span>
+        <span class="task-people-picker__count" data-testid="task-people-picker-count">{{ t.peopleSelectedLabel }}{{ selected.size }}</span>
         <div class="task-people-picker__actions">
           <button type="button" data-testid="task-people-picker-cancel" @click="emit('close')">{{ t.cancel }}</button>
           <button type="button" data-testid="task-people-picker-confirm" :disabled="confirmable.length === 0" @click="onConfirm">{{ t.peopleConfirm }}</button>
@@ -117,7 +126,10 @@ export interface TaskPeoplePicked {
 
 const props = defineProps<{
   visible: boolean
-  mode: TaskPeoplePickerMode
+  mode: TaskPeoplePickerMode | 'list-member'
+  memberIds?: ReadonlySet<string>
+  pendingIds?: ReadonlySet<string>
+  remainingSlots?: number
   /** Asked right before every search; nothing is sent when it answers false. */
   beforeRequest?: () => boolean
 }>()
@@ -139,7 +151,11 @@ type PickerState =
 const { isZh } = useLocale()
 const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
 const inputId = `${useId()}-people-search`
-const title = computed(() => (props.mode === 'assignee' ? t.value.pickAssignee : t.value.pickFollower))
+const title = computed(() => {
+  if (props.mode === 'list-member') return t.value.pickListMember
+  return props.mode === 'assignee' ? t.value.pickAssignee : t.value.pickFollower
+})
+const noAccessHint = computed(() => props.mode === 'list-member' ? t.value.peopleListMemberNoAccessHint : t.value.peopleCannotUseTasksHint)
 
 const panelRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
@@ -205,7 +221,25 @@ onBeforeUnmount(() => {
 
 const okState = computed(() => (state.value.kind === 'ok' ? state.value : null))
 
+function isMember(id: string): boolean {
+  return props.mode === 'list-member' && props.memberIds?.has(id) === true
+}
+
+function isPending(id: string): boolean {
+  return props.mode === 'list-member' && props.pendingIds?.has(id) === true
+}
+
+// The roster may change while the picker is open. A person now on it no longer takes a tick.
+const selected = computed(() => {
+  if (props.mode !== 'list-member') return picked.value
+  return new Map([...picked.value].filter(([id]) => !isMember(id) && !isPending(id)))
+})
+
 function isBlocked(row: PersonOption): boolean {
+  if (props.mode === 'list-member') {
+    return isMember(row.id) || isPending(row.id)
+      || (!selected.value.has(row.id) && selected.value.size >= (props.remainingSlots ?? Infinity))
+  }
   return props.mode === 'assignee' && !row.canUseTasks
 }
 
@@ -311,9 +345,9 @@ function returnFocus(): void {
 
 function onInput(event: Event): void {
   clearTimer()
+  generation += 1
   const query = (event.target as HTMLInputElement).value.trim()
   if (query.length === 0) {
-    generation += 1
     state.value = { kind: 'idle' }
     return
   }
@@ -323,16 +357,24 @@ function onInput(event: Event): void {
   }, SEARCH_DEBOUNCE_MS)
 }
 
-function toggle(row: PersonOption): void {
-  if (isBlocked(row)) return
-  const next = new Map(picked.value)
+function toggle(row: PersonOption, event: Event): void {
+  if (isBlocked(row)) {
+    // A second click can arrive before Vue has disabled the remaining boxes.
+    if (props.mode === 'list-member' && event.target instanceof HTMLInputElement) event.target.checked = selected.value.has(row.id)
+    return
+  }
+  const next = new Map(selected.value)
   if (next.has(row.id)) next.delete(row.id)
   else next.set(row.id, row)
   picked.value = next
 }
 
 // Only ids that can be placed in a request path leave the picker.
-const confirmable = computed(() => Array.from(picked.value.values()).filter((row) => isPathSafeSegment(row.id) && !isBlocked(row)))
+const confirmable = computed(() => {
+  const rows = Array.from(selected.value.values()).filter((row) => isPathSafeSegment(row.id) && !isBlocked(row))
+  if (props.mode === 'list-member' && rows.length > (props.remainingSlots ?? Infinity)) return []
+  return rows
+})
 
 function onConfirm(): void {
   if (identityChanged()) return
@@ -347,12 +389,15 @@ function onConfirm(): void {
 
 <style scoped>
 .task-people-picker__overlay { position: fixed; inset: 0; z-index: 130; background: rgba(0,0,0,.2); display: flex; align-items: center; justify-content: center; padding: 0 16px; }
+.task-people-picker__overlay--list-member { z-index: 1001; }
 .task-people-picker { background: #fff; border-radius: 6px; width: min(480px, calc(100vw - 32px)); max-height: 70vh; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; box-shadow: 0 10px 40px rgba(0,0,0,.18); }
 .task-people-picker__label { font-size: 12px; color: #909399; }
 .task-people-picker__input { border: 1px solid #dcdfe6; border-radius: 4px; padding: 8px; font-size: 16px; min-width: 0; }
 .task-people-picker__body { overflow-y: auto; min-height: 80px; }
 .task-people-picker__list { list-style: none; margin: 0; padding: 0; }
 .task-people-picker__row-label { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.task-people-picker__overlay--list-member .task-people-picker__row-label { flex-wrap: wrap; }
+.task-people-picker__overlay--list-member .task-people-picker__text { flex-basis: 100px; }
 .task-people-picker__row--blocked .task-people-picker__row-label { cursor: not-allowed; color: #909399; }
 .task-people-picker__text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .task-people-picker__name { overflow-wrap: anywhere; }

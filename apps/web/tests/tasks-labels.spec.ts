@@ -76,6 +76,7 @@ const h_ = vi.hoisted(() => ({
   listTaskListItems: vi.fn(),
   listTaskListEvents: vi.fn(),
   // FE-6: the members dialog on the list page.
+  searchPeople: vi.fn(),
   listTaskListMembers: vi.fn(),
   addTaskListMember: vi.fn(),
   changeTaskListMemberRole: vi.fn(),
@@ -154,6 +155,7 @@ vi.mock('../src/tasks/tasksApi', async () => {
     listTaskListItems: h_.listTaskListItems,
     listTaskListEvents: h_.listTaskListEvents,
     // FE-6: the members dialog on the list page.
+    searchPeople: h_.searchPeople,
     listTaskListMembers: h_.listTaskListMembers,
     addTaskListMember: h_.addTaskListMember,
     changeTaskListMemberRole: h_.changeTaskListMemberRole,
@@ -439,6 +441,7 @@ beforeEach(() => {
   h_.unarchiveTaskList.mockReset().mockResolvedValue({ kind: 'ok', list: listFixture('tl_1', 'List One', 'owner') })
   h_.listTaskListItems.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
   h_.listTaskListEvents.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
+  h_.searchPeople.mockReset()
   h_.listTaskListMembers.mockReset().mockResolvedValue({ kind: 'ok', items: [], total: 0 })
   h_.addTaskListMember.mockReset().mockResolvedValue({ kind: 'ok', id: 'tl_1', members: [] })
   h_.changeTaskListMemberRole.mockReset().mockResolvedValue({ kind: 'ok', id: 'tl_1', members: [] })
@@ -504,6 +507,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   completedAt: ['2026-10-01 17:30'],
+  membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
   followerRemoveNamed: ['u2'],
   commentEditNamed: ['u2'],
@@ -520,6 +524,10 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   membersRemoveNamed: ['u2'],
   membersTransferNamed: ['u2'],
   membersTransferPrompt: ['u2'],
+  membersRemovePending: ['Alex'],
+  membersAddResult: [2, 0],
+  membersAddFailed: [1, 'Alex', 2],
+  membersAddUnknown: [1, 'Alex', 2],
   groupsItemCount: [3],
   groupsMoveUpNamed: ['Task One'],
   groupsMoveDownNamed: ['Task One'],
@@ -2159,6 +2167,13 @@ describe('labels — the members dialog format functions', () => {
       expect(TASKS_FMT_EN[key]('u_42'), key).toContain('u_42')
     }
   })
+
+  it('distinguishes a failed addition from an unknown outcome and includes both counts', () => {
+    expect(TASKS_FMT_ZH.membersAddFailed(1, 'Alex', 2)).toBe('所选人员中 1 人已在清单中，添加「Alex」失败，2 人未处理')
+    expect(TASKS_FMT_EN.membersAddFailed(1, 'Alex', 2)).toBe('Of the people chosen, 1 is on the list, "Alex" could not be added, and 2 were not processed.')
+    expect(TASKS_FMT_ZH.membersAddUnknown(2, 'Alex', 1)).toBe('所选人员中 2 人已在清单中，「Alex」的添加结果未知，1 人未处理')
+    expect(TASKS_FMT_EN.membersAddUnknown(2, 'Alex', 1)).toBe('Of the people chosen, 2 are on the list, the result for "Alex" is unknown, and 1 was not processed.')
+  })
 })
 
 describe('EN locale — the members dialog renders no CJK', () => {
@@ -2187,6 +2202,9 @@ describe('EN locale — the members dialog renders no CJK', () => {
     expect(must(u2, 'tasks-list-member-remove').textContent?.trim()).toBe('Remove')
     expect(must(u2, 'tasks-list-member-transfer').getAttribute('aria-label')).toBe('Transfer ownership to "u2"')
     expect(must(u2, 'tasks-list-member-transfer').textContent?.trim()).toBe('Make owner')
+    expect(must(el, 'tasks-list-add-member-pick').textContent?.trim()).toBe('Choose by name')
+    expect(must(el, 'tasks-list-add-member-toggle').textContent?.trim()).toBe('Add by user ID')
+    await click(el, 'tasks-list-add-member-toggle')
     expect(must(el, 'tasks-list-add-member-input').getAttribute('placeholder')).toBe('User ID')
     expect(must(el, 'tasks-list-add-member-submit').textContent?.trim()).toBe('Add member')
     expect(must(el, 'tasks-list-members-close').textContent?.trim()).toBe('Close')
@@ -2242,6 +2260,7 @@ describe('EN locale — the members dialog renders no CJK', () => {
 
   it('errors — the add form (five kinds), a row, the leave button and the banner (404, 403, failure)', async () => {
     const el = await openMembersDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     for (const [result, copy] of [
       [{ kind: 'validation', code: 'INVALID_MEMBER' }, 'Invalid user'],
       [{ kind: 'validation', code: 'INVALID_ROLE' }, 'Invalid role'],
@@ -2310,10 +2329,66 @@ describe('ZH locale — the members dialog renders CJK (positive control)', () =
 })
 
 describe('locale flip after mount — the members dialog', () => {
+  it('the picker, pending names, failure and retry result follow the current locale', async () => {
+    h_.listTaskListMembers.mockResolvedValue({ kind: 'ok', items: FE6_ROSTER, total: 3 })
+    h_.searchPeople.mockResolvedValue({
+      kind: 'ok',
+      items: [
+        { id: 'u7', name: 'Alex', detail: '', canUseTasks: false },
+        { id: 'u1', name: 'Alexander', detail: '', canUseTasks: true },
+      ],
+      hasMore: false,
+      requiresQuery: false,
+    })
+    h_.addTaskListMember.mockResolvedValueOnce({ kind: 'validation', code: 'INVALID_MEMBER' })
+      .mockResolvedValueOnce({ kind: 'ok', id: 'tl_1', members: [...FE6_ROSTER, memberRow('u7', 'read')] })
+    const el = await openMembersDialog()
+    expect(must(el, 'tasks-list-add-member-pick').textContent?.trim()).toBe('按姓名选择')
+    await click(el, 'tasks-list-add-member-pick')
+    const picker = must(el, 'task-people-picker')
+    expect(picker.getAttribute('aria-label')).toBe('选择清单成员')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      typeInto(picker, 'task-people-picker-search', 'Alex')
+      await vi.advanceTimersByTimeAsync(300)
+      await flush()
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(picker.textContent).toContain('已是成员')
+    const label = must(picker, 'task-people-picker-no-access').closest('label')
+    expect(label?.title).toBe('加入清单不会自动开通任务权限')
+    setLocale('en')
+    await flush()
+    expect(picker.getAttribute('aria-label')).toBe('Choose list members')
+    expect(picker.textContent).toContain('Already a member')
+    expect(label?.title).toBe('Joining the list does not automatically grant task access.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    await click(picker, 'task-people-picker-check')
+    await click(picker, 'task-people-picker-confirm')
+    expect(must(el, 'tasks-list-add-member-discard').getAttribute('aria-label')).toBe('Remove "Alex" from pending members')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('Of the people chosen, 0 are on the list, "Alex" could not be added, and 0 were not processed.')
+    expect(must(el, 'tasks-list-add-member-error').textContent?.trim()).toBe('Invalid user')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    setLocale('zh-CN')
+    await flush()
+    expect(must(el, 'tasks-list-add-member-discard').getAttribute('aria-label')).toBe('从待添加名单移除「Alex」')
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('所选人员中 0 人已在清单中，添加「Alex」失败，0 人未处理')
+    expect(must(el, 'tasks-list-add-member-error').textContent?.trim()).toBe('无效的用户')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('所选 1 人都已在清单中')
+    setLocale('en')
+    await flush()
+    expect(must(el, 'tasks-list-add-member-result').textContent?.trim()).toBe('Of the people chosen, 1 is on the list.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
   it('the title, the row copy, the accessible names, the add form and a row error re-render', async () => {
     h_.listTaskListMembers.mockResolvedValue({ kind: 'ok', items: FE6_ROSTER, total: 3 })
     h_.removeTaskListMember.mockResolvedValue({ kind: 'validation', code: 'CREATED_BY_IMMUTABLE' })
     const el = await openMembersDialog()
+    await click(el, 'tasks-list-add-member-toggle')
     await click(rowNode(el, 'u3'), 'tasks-list-member-remove')
     await flush(12)
     expect(must(rowNode(el, 'u3'), 'tasks-list-member-error').textContent?.trim()).toBe('清单创建人不能被移除')

@@ -1228,6 +1228,35 @@ describe('member writes', () => {
     expect(result).toStrictEqual({ kind: 'ok', id: 'tlst_1', members: membersOk.members })
   })
 
+  it.each([
+    ['another list', { ...membersOk, id: 'tlst_2' }],
+    ['a roster without the requested user', { ...membersOk, members: [membersOk.members[0]] }],
+  ])('addTaskListMember resolves error for a 200 with %s', async (_label, body) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, body))
+    await expect(addTaskListMember('tlst_1', 'u2', 'edit')).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('addTaskListMember accepts an existing member who kept their role', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, membersOk))
+    await expect(addTaskListMember('tlst_1', 'u2', 'read')).resolves.toStrictEqual({ kind: 'ok', ...membersOk })
+  })
+
+  it('addTaskListMember guards a delayed denial against a change of session', async () => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'first-writer')
+      h.apiFetch.mockResolvedValue(jsonResponse(401, null))
+      await addTaskListMember('tlst_1', 'u2', 'read')
+      const guard = lastCall()[1]?.assertAuthSession as () => void
+      expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'second-writer')
+      expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it.each(['INVALID_MEMBER', 'INVALID_ROLE', 'INACTIVE_ORG_MEMBER', 'LIMIT'])('addTaskListMember resolves validation %s', async (code) => {
     h.apiFetch.mockResolvedValue(jsonResponse(422, { error: { code } }))
     await expect(addTaskListMember('tlst_1', 'u2', 'read')).resolves.toEqual({ kind: 'validation', code })

@@ -136,6 +136,7 @@ export const TASKS_ZH = {
   // Package 1b — the people picker (TaskPeoplePicker.vue) and the names on the detail page.
   pickAssignee: '选择负责人',
   pickFollower: '选择关注人',
+  pickListMember: '选择清单成员',
   addByIdToggle: '按用户 ID 添加',
   peopleSearchLabel: '搜索人员',
   peopleSearchPlaceholder: '输入姓名或用户 ID',
@@ -144,6 +145,9 @@ export const TASKS_ZH = {
   peopleNoMatch: '没有匹配的人员',
   peopleCannotUseTasks: '还不能使用任务',
   peopleCannotUseTasksHint: '需管理员为其开通任务权限后才能被指派',
+  peopleListMemberNoAccessHint: '加入清单不会自动开通任务权限',
+  peopleAlreadyMember: '已是成员',
+  peoplePendingMember: '待添加',
   peopleLoadFailed: '加载人员失败，请稍后重试',
   peopleRateLimited: '搜索过于频繁，请稍后再试',
   peopleSelectedLabel: '已选人数：',
@@ -337,6 +341,7 @@ export const TASKS_ZH = {
   membersCreatorMark: '创建人',
   membersTransfer: '设为所有者',
   membersTransferConfirm: '确认转让',
+  membersPickByName: '按姓名选择',
   membersAddLabel: '添加成员（用户 ID）',
   membersAddPlaceholder: '用户 ID',
   membersAddRoleLabel: '角色',
@@ -533,6 +538,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   addFollower: 'Add follower',
   pickAssignee: 'Choose assignees',
   pickFollower: 'Choose followers',
+  pickListMember: 'Choose list members',
   addByIdToggle: 'Add by user ID',
   peopleSearchLabel: 'Search people',
   peopleSearchPlaceholder: 'Name or user ID',
@@ -541,6 +547,9 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   peopleNoMatch: 'No one matches',
   peopleCannotUseTasks: "Can't use tasks yet",
   peopleCannotUseTasksHint: 'An administrator must give them task access before they can be assigned',
+  peopleListMemberNoAccessHint: 'Joining the list does not automatically grant task access.',
+  peopleAlreadyMember: 'Already a member',
+  peoplePendingMember: 'Pending',
   peopleLoadFailed: 'Could not load people. Try again later.',
   peopleRateLimited: 'Too many searches. Try again in a moment.',
   peopleSelectedLabel: 'Selected: ',
@@ -700,6 +709,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   membersCreatorMark: 'Creator',
   membersTransfer: 'Make owner',
   membersTransferConfirm: 'Confirm transfer',
+  membersPickByName: 'Choose by name',
   membersAddLabel: 'Add a member (user ID)',
   membersAddPlaceholder: 'User ID',
   membersAddRoleLabel: 'Role',
@@ -812,6 +822,14 @@ export const TASKS_FMT_ZH = {
   membersRemoveNamed: (userId: string): string => `移除成员「${userId}」`,
   membersTransferNamed: (userId: string): string => `将所有权转让给「${userId}」`,
   membersTransferPrompt: (userId: string): string => `确认将所有权转让给「${userId}」？转让后你将成为可编辑成员`,
+  membersRemovePending: (name: string): string => `从待添加名单移除「${name}」`,
+  membersAddResult: (count: number, remaining: number): string =>
+    remaining === 0 ? `所选 ${count} 人都已在清单中` : `所选人员中 ${count} 人已在清单中，${remaining} 人未处理`,
+  membersAddFailed: (count: number, name: string, remaining: number): string =>
+    `所选人员中 ${count} 人已在清单中，添加「${name}」失败，${remaining} 人未处理`,
+  membersAddUnknown: (count: number, name: string, remaining: number): string =>
+    `所选人员中 ${count} 人已在清单中，「${name}」的添加结果未知，${remaining} 人未处理`,
+  membersRoleKept: (count: number): string => `；${count} 人保留原有角色`,
   /** The grouping board (design §6): a group's row count, the accessible names of a row's move
    *  controls, the live-region sentences after a move and the group controls' names and prompt. */
   groupsItemCount: (count: number): string => `${count} 项`,
@@ -836,6 +854,10 @@ export const TASKS_FMT_ZH = {
 
 export type TasksFmt = typeof TASKS_FMT_ZH
 
+function membersOnList(count: number): string {
+  return `Of the people chosen, ${count} ${count === 1 ? 'is' : 'are'} on the list`
+}
+
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
@@ -859,6 +881,14 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   membersRemoveNamed: (userId) => `Remove member "${userId}"`,
   membersTransferNamed: (userId) => `Transfer ownership to "${userId}"`,
   membersTransferPrompt: (userId) => `Transfer ownership to "${userId}"? You will stay on the list with the edit role.`,
+  membersRemovePending: (name) => `Remove "${name}" from pending members`,
+  membersAddResult: (count, remaining) =>
+    remaining === 0 ? `${membersOnList(count)}.` : `${membersOnList(count)}, and ${remaining} ${remaining === 1 ? 'was' : 'were'} not processed.`,
+  membersAddFailed: (count, name, remaining) =>
+    `${membersOnList(count)}, "${name}" could not be added, and ${remaining} ${remaining === 1 ? 'was' : 'were'} not processed.`,
+  membersAddUnknown: (count, name, remaining) =>
+    `${membersOnList(count)}, the result for "${name}" is unknown, and ${remaining} ${remaining === 1 ? 'was' : 'were'} not processed.`,
+  membersRoleKept: (count) => ` ${count} kept the role they already had.`,
   groupsItemCount: (count) => (count === 1 ? '1 task' : `${count} tasks`),
   groupsMoveUpNamed: (title) => `Move "${title}" up one place`,
   groupsMoveDownNamed: (title) => `Move "${title}" down one place`,
