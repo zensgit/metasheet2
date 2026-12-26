@@ -232,7 +232,7 @@ const emit = defineEmits<{
   (e: 'open-comments', recordId: string): void
   (e: 'open-field-comments', payload: { recordId: string; fieldId: string }): void
   (e: 'create-record', data: Record<string, unknown>): void
-  (e: 'update-view-config', input: { config: Record<string, unknown> }): void
+  (e: 'update-view-config', input: { configPatch: Record<string, unknown> }): void
   (e: 'patch-dates', payload: {
     recordId: string
     version: number
@@ -435,7 +435,7 @@ function emitConfigUpdate(next: Partial<Required<MetaTimelineViewConfig>>) {
   })
   pendingConfigKey.value = JSON.stringify(normalized)
   emit('update-view-config', {
-    config: normalized,
+    configPatch: normalized,
   })
 }
 

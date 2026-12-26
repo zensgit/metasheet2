@@ -346,7 +346,7 @@ describe('MetaGanttView', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith({
-      config: expect.objectContaining({ groupFieldId: 'fld_status' }),
+      configPatch: expect.objectContaining({ groupFieldId: 'fld_status' }),
       groupInfo: { fieldId: 'fld_status' },
     })
 
@@ -1076,7 +1076,7 @@ describe('MetaGanttView: in-place settings belong to one view and to a write tha
     expect(selects(view.container).some((control) => control.disabled || control.hasAttribute('title'))).toBe(false)
     const monthTicks = ticks(view.container)
     await changeControl(selects(view.container)[6], 'week')
-    expect(view.emitted).toEqual([{ config: config('fld_end', 'week'), groupInfo: {} }])
+    expect(view.emitted).toEqual([{ configPatch: config('fld_end', 'week'), groupInfo: {} }])
     expect(ticks(view.container)).toBeGreaterThan(monthTicks)
     view.state.viewConfigRefusals += 1
     await nextTick()
@@ -1088,7 +1088,7 @@ describe('MetaGanttView: in-place settings belong to one view and to a write tha
     await nextTick()
     expect(selects(view.container)[1].value).toBe('fld_due')
     await changeControl(selects(view.container)[2], '')
-    expect(view.emitted[2]).toEqual({ config: { ...config('fld_due', 'month'), titleFieldId: null }, groupInfo: {} })
+    expect(view.emitted[2]).toEqual({ configPatch: { ...config('fld_due', 'month'), titleFieldId: null }, groupInfo: {} })
     view.unmount()
   })
 })

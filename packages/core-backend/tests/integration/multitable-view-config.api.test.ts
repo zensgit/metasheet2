@@ -325,10 +325,9 @@ describe('Multitable view config API', () => {
         .toMatchObject({ columnWidths: stored.columnWidths, aggregations: { fld_owner: 'count' }, rowDensity: 'compact' })
     })
 
-    test('replaces any other setting as a whole, and null removes it', async () => {
-      const { saved } = await patchView({ configPatch: { frozenLeftColumnIds: [], rowDensity: null } })
-      expect(saved).toMatchObject({ frozenLeftColumnIds: [], columnWidths: stored.columnWidths })
-      expect(saved).not.toHaveProperty('rowDensity')
+    test('replaces any other setting as a whole, and stores null', async () => {
+      const { saved } = await patchView({ configPatch: { frozenLeftColumnIds: [], groupFieldId: null } })
+      expect(saved).toMatchObject({ frozenLeftColumnIds: [], groupFieldId: null, rowDensity: 'compact', columnWidths: stored.columnWidths })
     })
 
     test('config still replaces everything, and the two cannot be sent together', async () => {

@@ -550,7 +550,7 @@ const emit = defineEmits<{
   (e: 'create-view', input: { sheetId: string; name: string; type: string }): void
   (e: 'update-view', viewId: string, input: {
     name?: string
-    config?: Record<string, unknown>
+    configPatch?: Record<string, unknown>
     filterInfo?: Record<string, unknown>
     sortInfo?: Record<string, unknown>
     groupInfo?: Record<string, unknown>
@@ -1079,24 +1079,6 @@ function toggleFieldSelection(values: string[], fieldId: string) {
   values.splice(0, values.length, ...next)
 }
 
-// The per-type config builders below pass a FRESH config object (no spread of the
-// existing config), so any config key the builder doesn't know about would be
-// dropped on save. Re-inject BOTH conditional-formatting families. NOTE: each key
-// is checked independently — a view that has scale rules but NO operator rules
-// (or vice-versa) must not lose the family it does have. (Bug A5: the prior
-// early-return on the operator key alone silently dropped scale rules.)
-function preserveConditionalFormattingRules(target: MetaView, config: Record<string, unknown>): Record<string, unknown> {
-  const existingConfig = target.config ?? {}
-  const next = { ...config }
-  if (Object.prototype.hasOwnProperty.call(existingConfig, 'conditionalFormattingRules')) {
-    next.conditionalFormattingRules = existingConfig.conditionalFormattingRules
-  }
-  if (Object.prototype.hasOwnProperty.call(existingConfig, 'conditionalFormattingScaleRules')) {
-    next.conditionalFormattingScaleRules = existingConfig.conditionalFormattingScaleRules
-  }
-  return next
-}
-
 const UNARY_FILTER_OPERATORS = new Set(['isEmpty', 'isNotEmpty'])
 
 function isUnaryFilterOperator(operator: string): boolean {
@@ -1291,39 +1273,39 @@ function saveConfig() {
     const fieldIds = galleryDraft.fieldIds.filter((fieldId) => validFieldIds.value.has(fieldId))
     emit('update-view', target.id, {
       ...commonPayload,
-      config: preserveConditionalFormattingRules(target, {
+      configPatch: {
         titleFieldId: galleryDraft.titleFieldId && validStringFieldIds.value.has(galleryDraft.titleFieldId) ? galleryDraft.titleFieldId : null,
         coverFieldId: galleryDraft.coverFieldId && validAttachmentFieldIds.value.has(galleryDraft.coverFieldId) ? galleryDraft.coverFieldId : null,
         fieldIds,
         columns: galleryDraft.columns,
         cardSize: galleryDraft.cardSize,
-      }),
+      },
     })
   } else if (target.type === 'calendar') {
     emit('update-view', target.id, {
       ...commonPayload,
-      config: preserveConditionalFormattingRules(target, {
+      configPatch: {
         dateFieldId: calendarDraft.dateFieldId && validDateLikeFieldIds.value.has(calendarDraft.dateFieldId) ? calendarDraft.dateFieldId : null,
         endDateFieldId: calendarDraft.endDateFieldId && validDateLikeFieldIds.value.has(calendarDraft.endDateFieldId) ? calendarDraft.endDateFieldId : null,
         titleFieldId: calendarDraft.titleFieldId && validFieldIds.value.has(calendarDraft.titleFieldId) ? calendarDraft.titleFieldId : null,
         defaultView: calendarDraft.defaultView,
         weekStartsOn: calendarDraft.weekStartsOn,
-      }),
+      },
     })
   } else if (target.type === 'timeline') {
     emit('update-view', target.id, {
       ...commonPayload,
-      config: preserveConditionalFormattingRules(target, {
+      configPatch: {
         startFieldId: timelineDraft.startFieldId && validDateFieldIds.value.has(timelineDraft.startFieldId) ? timelineDraft.startFieldId : null,
         endFieldId: timelineDraft.endFieldId && validDateFieldIds.value.has(timelineDraft.endFieldId) ? timelineDraft.endFieldId : null,
         labelFieldId: timelineDraft.labelFieldId && validFieldIds.value.has(timelineDraft.labelFieldId) ? timelineDraft.labelFieldId : null,
         zoom: timelineDraft.zoom,
-      }),
+      },
     })
   } else if (target.type === 'gantt') {
     emit('update-view', target.id, {
       ...commonPayload,
-      config: preserveConditionalFormattingRules(target, {
+      configPatch: {
         startFieldId: ganttDraft.startFieldId && validDateFieldIds.value.has(ganttDraft.startFieldId) ? ganttDraft.startFieldId : null,
         endFieldId: ganttDraft.endFieldId && validDateFieldIds.value.has(ganttDraft.endFieldId) ? ganttDraft.endFieldId : null,
         titleFieldId: ganttDraft.titleFieldId && validFieldIds.value.has(ganttDraft.titleFieldId) ? ganttDraft.titleFieldId : null,
@@ -1331,7 +1313,7 @@ function saveConfig() {
         groupFieldId: ganttDraft.groupFieldId && validGroupableFieldIds.value.has(ganttDraft.groupFieldId) ? ganttDraft.groupFieldId : null,
         dependencyFieldId: ganttDraft.dependencyFieldId && validDependencyFieldIds.value.has(ganttDraft.dependencyFieldId) ? ganttDraft.dependencyFieldId : null,
         zoom: ganttDraft.zoom,
-      }),
+      },
     })
   } else if (target.type === 'kanban') {
     const groupFieldId = kanbanDraft.groupFieldId && validSelectFieldIds.value.has(kanbanDraft.groupFieldId)
@@ -1340,22 +1322,22 @@ function saveConfig() {
     const cardFieldIds = kanbanDraft.cardFieldIds.filter((fieldId) => validFieldIds.value.has(fieldId))
     emit('update-view', target.id, {
       ...commonPayload,
-      config: preserveConditionalFormattingRules(target, {
+      configPatch: {
         groupFieldId,
         cardFieldIds,
-      }),
+      },
       groupInfo: groupFieldId ? { fieldId: groupFieldId } : {},
     })
   } else if (target.type === 'hierarchy') {
     const defaultExpandDepth = Math.max(0, Math.min(8, Math.round(Number(hierarchyDraft.defaultExpandDepth) || 0)))
     emit('update-view', target.id, {
       ...commonPayload,
-      config: preserveConditionalFormattingRules(target, {
+      configPatch: {
         parentFieldId: hierarchyDraft.parentFieldId && validLinkFieldIds.value.has(hierarchyDraft.parentFieldId) ? hierarchyDraft.parentFieldId : null,
         titleFieldId: hierarchyDraft.titleFieldId && validFieldIds.value.has(hierarchyDraft.titleFieldId) ? hierarchyDraft.titleFieldId : null,
         defaultExpandDepth,
         orphanMode: hierarchyDraft.orphanMode === 'hidden' ? 'hidden' : 'root',
-      }),
+      },
     })
   } else {
     emit('update-view', target.id, commonPayload)
@@ -1403,9 +1385,7 @@ function closeConditionalFormatting() {
 function onSaveConditionalFormatting(rules: ConditionalFormattingRule[]) {
   const target = conditionalFormattingTargetView.value
   if (!target) return
-  const nextConfig: Record<string, unknown> = { ...(target.config ?? {}) }
-  nextConfig.conditionalFormattingRules = rules
-  emit('update-view', target.id, { config: nextConfig })
+  emit('update-view', target.id, { configPatch: { conditionalFormattingRules: rules } })
   closeConditionalFormatting()
 }
 
@@ -1424,11 +1404,7 @@ function closeScaleFormatting() {
 function onSaveScaleFormatting(rules: ConditionalFormattingScaleRule[]) {
   const target = scaleFormattingTargetView.value
   if (!target) return
-  // Start from the existing config so a scale save preserves operator rules
-  // (conditionalFormattingRules) and any other config keys.
-  const nextConfig: Record<string, unknown> = { ...(target.config ?? {}) }
-  nextConfig.conditionalFormattingScaleRules = rules
-  emit('update-view', target.id, { config: nextConfig })
+  emit('update-view', target.id, { configPatch: { conditionalFormattingScaleRules: rules } })
   closeScaleFormatting()
 }
 

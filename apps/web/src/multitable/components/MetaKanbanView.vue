@@ -182,7 +182,7 @@ const emit = defineEmits<{
   (e: 'open-field-comments', payload: { recordId: string; fieldId: string }): void
   (e: 'patch-cell', recordId: string, fieldId: string, value: unknown, version: number): void
   (e: 'create-record', data: Record<string, unknown>): void
-  (e: 'update-view-config', input: { config: Record<string, unknown>; groupInfo?: Record<string, unknown> }): void
+  (e: 'update-view-config', input: { configPatch: Record<string, unknown>; groupInfo?: Record<string, unknown> }): void
 }>()
 
 const pendingConfigKey = ref<string | null>(null)
@@ -394,15 +394,14 @@ function emitConfigUpdate(next: Partial<Required<MetaKanbanViewConfig>>) {
   kanbanDraft.swimlaneFieldId = normalized.swimlaneFieldId
   kanbanDraft.cardFieldIds = normalized.cardFieldIds
   pendingConfigKey.value = JSON.stringify(normalized)
-  // Byte-identical wire for legacy (no-swimlane) configs: only persist the swimlane key when it's set, so
-  // existing kanban views serialize exactly as before and don't churn.
-  const config: Record<string, unknown> = {
+  // Views that never had a swimlane do not get the key.
+  const configPatch: Record<string, unknown> = {
     groupFieldId: normalized.groupFieldId,
     cardFieldIds: normalized.cardFieldIds,
   }
-  if (normalized.swimlaneFieldId) config.swimlaneFieldId = normalized.swimlaneFieldId
+  if (normalized.swimlaneFieldId || props.viewConfig?.swimlaneFieldId) configPatch.swimlaneFieldId = normalized.swimlaneFieldId
   emit('update-view-config', {
-    config,
+    configPatch,
     groupInfo: normalized.groupFieldId ? { fieldId: normalized.groupFieldId } : {},
   })
 }

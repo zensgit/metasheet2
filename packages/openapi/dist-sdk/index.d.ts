@@ -16674,7 +16674,7 @@ export interface paths {
                         config?: {
                             [key: string]: unknown;
                         };
-                        /** @description Changes only the listed settings and keeps the rest. columnWidths and aggregations are merged per column. null removes a setting or a column's entry. */
+                        /** @description Changes only the listed settings and keeps the rest. columnWidths and aggregations are merged per column. null removes a column's entry; for any other setting null is stored. */
                         configPatch?: {
                             [key: string]: unknown;
                         };

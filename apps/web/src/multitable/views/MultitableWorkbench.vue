@@ -5754,7 +5754,7 @@ async function onCreateView(input: {
 
 async function onUpdateView(viewId: string, input: {
   name?: string
-  config?: Record<string, unknown>
+  configPatch?: Record<string, unknown>
   filterInfo?: Record<string, unknown>
   sortInfo?: Record<string, unknown>
   groupInfo?: Record<string, unknown>
@@ -5768,7 +5768,6 @@ async function onUpdateView(viewId: string, input: {
 }
 
 async function onPersistActiveViewConfig(input: {
-  config?: Record<string, unknown>
   configPatch?: Record<string, unknown>
   filterInfo?: Record<string, unknown>
   sortInfo?: Record<string, unknown>
@@ -5798,7 +5797,7 @@ async function onPersistActiveViewConfig(input: {
 const viewConfigRefusals = ref(0)
 const viewConfigEdits = new Map<string, { newest: number; open: number; refused: boolean; accepted: number; read: number }>()
 
-// The grid's own settings below send only what changed. Another member may have saved the rest of this view's config
+// Every view sends only the settings it edits (`configPatch`). Another member may have saved the rest of this view's config
 // since this page read it, and realtime events do not refresh it.
 // frozen columns (left-prefix) — read via narrow helper
 const activeFrozenLeftColumnIds = computed(() => parseFrozenIds(workbench.activeView.value?.config))
