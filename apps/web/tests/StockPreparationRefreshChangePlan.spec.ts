@@ -1328,6 +1328,56 @@ describe('Single-row dispatch from the current change plan', () => {
     await typeInto(root, 'stock-prep-reduction-project', PROJECT)
   }
 
+  it.each([false, true])('keeps independent 5 to 4 read-only alongside the original supplement (old preflight=%s)', async legacy => {
+    const selection = { ...boundSelection, demandId: 'demand:v1:' + 'b'.repeat(64) }
+    const model = { model: 'M1', quantity: 5, protectedQuantity: 0, unknownQuantity: 4, maxReduction: 1 }
+    const prior = { fingerprint: preflight.fingerprint,
+      rows: [{ ...selection.references[0], model: 'M1', quantity: 5, maxReduction: 1 }] }
+    const independent = { ...labeledCandidates[1], selection, effect: 'review_reduction', delta: -1,
+      reduction: { ...reduction, incomingModel: 'M1', models: [model], protectedQuantity: 0, unknownQuantity: 4,
+        maxReduction: 1, ...(legacy ? { preflight: prior } : {}) } }
+    const state = reductionState([{ ...labeledCandidates[0], delta: 2 }, independent], ['supplement', 'independent'],
+      { totalQuantity: { before: 2, after: 4 } }, 4)
+    const root = await mountView(state)
+    const summary = q(root, 'stock-prep-selected-reduction-summary')?.textContent
+    expect(summary).toContain('需减 1 件')
+    expect(summary).toContain('仅供核对')
+    await click(control(root, 'stock-prep-selected-dispatch-open'))
+    const note = q(root, 'stock-prep-selected-reduction-next-step')?.textContent
+    expect(note).toContain('这里只能扣减原需求及其补差')
+    expect(note).toMatch(/待确认.*发起人/)
+    expect(q(root, 'stock-prep-selected-reduction')?.querySelector('tfoot td:last-child')?.textContent).toBe('1')
+    expect(q(root, 'stock-prep-reduction-edit')).toBeNull()
+    expect(q(root, preflightControl)).toBeNull()
+    expect(q(root, 'stock-prep-selected-reduction-apply')).toBeNull()
+    const field = q(root, 'stock-prep-selected-dispatch-choice') as HTMLSelectElement
+    expect(Array.from(field.options, option => option.disabled)).toEqual([true, false, true, false])
+    await choose(root, 'independent')
+    expect(q(root, 'stock-prep-selected-dispatch-basis')?.textContent).not.toContain('原需求的减量')
+    await choose(root, 'supplement-0')
+    await typeInto(root, 'stock-prep-selected-dispatch-project-no', PROJECT)
+    expect(control(root, 'stock-prep-selected-dispatch-submit').disabled).toBe(false)
+    expect(state.requests.filter(request => request.method === 'POST')).toHaveLength(0)
+  })
+
+  it.each(['preflight', 'apply'])('explains an independent reduction refusal during %s without offering recovery', async stage => {
+    const state = reductionState([preflightCandidate], [])
+    const root = await mountView(state)
+    await openAndFillPreflight(root)
+    if (stage === 'apply') {
+      state.postAnswer = { status: 200, body: { ok: true, data: { ...verifiedPreflight, applyEnabled: true } } }
+      await click(control(root, preflightControl))
+      await tick(root, '[data-testid="stock-prep-reduction-confirm"]')
+    }
+    state.postAnswer = { status: 409, body: { ok: false, error: { code: 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED',
+      message: SENTINEL, details: { reason: 'independent_reduction', partial: false } } } }
+    await click(control(root, stage === 'apply' ? 'stock-prep-selected-reduction-apply' : preflightControl))
+    expect(q(root, 'stock-prep-refresh-notice')?.textContent).toMatch(/独立需求.*扣减.*待确认.*发起人/)
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(q(root, 'stock-prep-reduction-recover')).toBeNull()
+    expect(q(root, 'stock-prep-selected-reduction-apply')).toBeNull()
+  })
+
   it.each(['ok', 'wrong-version', 'wrong-operation', 'wrong-amount'])('requires separate confirmation and a matching reduction receipt (%s)', async scenario => {
     const state = reductionState([preflightCandidate], [])
     const root = await mountView(state)

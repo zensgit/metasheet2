@@ -5,6 +5,7 @@ const { attest } = require('./fixtures/selected-execution-evidence.cjs')
 const test = require('node:test')
 const decisions = require('../lib/stock-preparation-refresh-decisions.cjs')
 const { createSelectedDispatchService } = require('../lib/stock-preparation-selected-dispatch-service.cjs')
+const { verifyReduction } = require('../lib/stock-preparation-selected-reduction.cjs')
 const { resolveSelectedRuntimeProof, readSelectedHistorySources } = require('../lib/stock-preparation-selected-runtime-proof.cjs')
 const { buildSelectedAppendData } = require('../lib/stock-preparation-selected-append-data.cjs')
 const { holdFingerprint } = require('../lib/stock-preparation-continuation-pairing.cjs')
@@ -319,6 +320,64 @@ for (const [quantity, effect] of [[4, 'review_reduction'], [5, 'no_change']]) {
     assert.deepEqual(f.calls, [])
   })
 }
+
+for (const priorMode of [undefined, 'supplement', 'independent']) {
+  test(`attested 5 to 4 reduction keeps only eligible actions (${priorMode ?? 'original'})`, async t => {
+    const f = await fixture(t, { priorMode, originalQuantity: priorMode ? 2 : 5,
+      priorSupplement: { quantity: 5, spec: 'M1' }, incomingQuantity: 4 })
+    const { source, demands } = f.evidence
+    const row = demands.at(-1).rows.at(-1)
+    if (!priorMode) row.row.warehouseDone = false
+    attest(row, source, 1)
+    const [{ holdId, candidates }] = (await f.describe()).holds
+    const candidate = candidates.at(-1)
+    const { reduction, selection } = candidate
+    assert.deepEqual([candidate.basis, candidate.delta, reduction.requestedReduction, reduction.maxReduction], [5, -1, 1, 1])
+    if (priorMode === 'independent') {
+      assert.ok(selection.demandId.startsWith('demand:v1:'))
+      assert.equal(Object.hasOwn(reduction, 'preflight'), false)
+      assert.match(candidate.basisLabel, /第 2 批独立需求.*不能在此扣减.*发起人/)
+      assert.deepEqual(selection, f.offer.holds[0].candidates.at(-1).selection)
+      assert.equal((await f.run()).receipt.quantity, 2)
+      assert.equal(f.calls[0].demandId, candidates[0].demandId)
+    } else {
+      const { fingerprint, rows } = reduction.preflight
+      const allocations = rows.map(({ recordId, recordVersion, maxReduction }) => ({ recordId, recordVersion, reduceBy: maxReduction }))
+      const verified = verifyReduction({ mode: 'reduce', treatment: 'keep', holdId, comparisonSelection: selection,
+        fingerprint, allocations }, candidates, { ...f.evidence, scope: f.ctx.scope })
+      assert.equal(verified?.status, 'verified')
+    }
+  })
+}
+
+test('an old independent preflight cannot authorize a reduction or reach the writer', async t => {
+  const f = await fixture(t, { priorMode: 'independent', incomingQuantity: 4 })
+  const { source, demands } = f.evidence
+  attest(demands.at(-1).rows[0], source, 1)
+  const [{ holdId, candidates }] = (await f.describe()).holds
+  const candidate = candidates.at(-1)
+  const comparisonSelection = candidate.selection
+  const [ref] = comparisonSelection.references
+  const fingerprint = 'a'.repeat(64)
+  const disposition = { holdId, mode: 'reduce', treatment: 'keep', comparisonSelection, fingerprint,
+    allocations: [{ ...ref, reduceBy: 1 }] }
+  const legacy = { ...candidate, reduction: { ...candidate.reduction,
+    preflight: { fingerprint, rows: [{ ...ref, model: 'M1', quantity: 5, maxReduction: 1 }] } } }
+  assert.ok(verifyReduction(disposition, [legacy], f.evidence) === null)
+
+  const unexpected = () => assert.fail('independent reduction must be refused before locking or writing')
+  const service = createSelectedDispatchService({
+    host: { ...f.host, reduceWithin: unexpected, findReductionWithin: unexpected }, withWriteFence: unexpected,
+    observeWithin: unexpected, readReductionWithin: unexpected, findReduction: () => null,
+  })
+  const body = { ...f.body, confirmProjectNo: f.ctx.scope.projectNo, disposition }
+  const refusal = { status: 409, code: 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED',
+    message: /独立需求.*不能.*扣减.*待确认.*发起人/, details: { reason: 'independent_reduction', partial: false } }
+  const allow = async () => true
+  await assert.rejects(service.preflightReduction(f.ctx, body, allow), refusal)
+  await assert.rejects(service.applyReduction(f.ctx, { ...body, confirmReduction: true,
+    operationId: '00000000-0000-4000-8000-000000000001' }, allow), refusal)
+})
 
 test('points out which models apply to the original row and added quantity, with explicit consent for the change', async t => {
   const f = await fixture(t, { incomingQuantity: 6, originalQuantity: 4, incomingSpec: 'M2' })

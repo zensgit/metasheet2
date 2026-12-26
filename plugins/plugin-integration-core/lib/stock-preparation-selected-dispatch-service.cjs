@@ -1,6 +1,6 @@
 'use strict'
 
-const { reductionPreflight, verifyReduction, reductionRequestDigest, reductionWriteInput,
+const { isIndependentDemand, reductionPreflight, verifyReduction, reductionRequestDigest, reductionWriteInput,
   matchesReductionReceipt, publicReductionReceipt, recoveredReduction } = require('./stock-preparation-selected-reduction.cjs')
 const { randomUUID } = require('node:crypto')
 const { isDeepStrictEqual } = require('node:util')
@@ -82,7 +82,23 @@ function reductionSummary(candidate, evidence) {
   if (modelLabel(incomingModel)) reduction.incomingModel = incomingModel
   const preflight = reductionPreflight(candidate, evidence, result)
   if (preflight) reduction.preflight = preflight
-  return { ...candidate, reduction }
+  const review = { ...candidate, reduction }
+  // Older pages discard the error message but reread this label after a refused submission.
+  if (isIndependentDemand(candidate.demandId) && review.basisLabel && maxReduction === requestedReduction) {
+    review.basisLabel += '（不能在此扣减，请联系发起人）'
+  }
+  return review
+}
+
+function reductionHold(ctx, { holdId, comparisonSelection }) {
+  if (isIndependentDemand(comparisonSelection.demandId)) {
+    throw new decisions.StockPreparationRefreshDecisionError(409, codes.CHANGE_PLAN_NOT_ALLOWED,
+      '独立需求单独下发，不能在这里扣减。请保留为待确认，与发起人核对减量安排。',
+      { reason: 'independent_reduction', partial: false })
+  }
+  const hold = ctx.consult.holds.find(h => h.id === holdId)
+  if (!hold || hold.kind !== 'content_change' || !hold.detail?.fields?.totalQuantity) fail('selected_hold')
+  return hold
 }
 
 function alternateSelectionFor(evidence, selection, locked, binding, hold) {
@@ -157,8 +173,7 @@ function createSelectedDispatchService({ host, withWriteFence, observeWithin, re
       || !isPlainObject(disposition.comparisonSelection) || !Array.isArray(disposition.allocations)
       || body.confirmProjectNo !== ctx.scope.projectNo) fail('reduction_request', 400)
     const { holdId, comparisonSelection } = disposition
-    const hold = ctx.consult.holds.find(h => h.id === holdId)
-    if (!hold || hold.kind !== 'content_change' || !hold.detail?.fields?.totalQuantity) fail('selected_hold')
+    const hold = reductionHold(ctx, disposition)
     let summary
     const checked = await decisions.preflightSelectedReduction(ctx, body, recheckAccess, {
       holdId, snapshotBatchId: comparisonSelection.snapshotBatchId, snapshotVersion: comparisonSelection.snapshotVersion,
@@ -196,7 +211,7 @@ function createSelectedDispatchService({ host, withWriteFence, observeWithin, re
     if (confirmReduction !== true || !isPlainObject(disposition) || disposition.mode !== 'reduce'
       || disposition.treatment !== 'keep' || !isPlainObject(disposition.comparisonSelection)
       || !Array.isArray(disposition.allocations) || body.confirmProjectNo !== ctx.scope.projectNo) fail('reduction_request', 400)
-    const { holdId, comparisonSelection: selection } = disposition
+    const { comparisonSelection: selection } = disposition
     const { tenantId, projectNo, sheetId } = ctx.scope
     const scope = { tenantId, projectNo, sheetId, actorId: ctx.actorId, registrationId: ctx.registrationId }
     const digest = reductionRequestDigest(scope, request)
@@ -211,8 +226,7 @@ function createSelectedDispatchService({ host, withWriteFence, observeWithin, re
       await recheckAccess()
       return recovered
     }
-    const hold = ctx.consult.holds.find(h => h.id === holdId)
-    if (!hold || hold.kind !== 'content_change' || !hold.detail?.fields?.totalQuantity) fail('selected_hold')
+    const hold = reductionHold(ctx, disposition)
     return withWriteFence({ ctx, operationId }, async writeFence => {
       let summary
       const result = await decisions.executeSelectedChangePlan(ctx, body, recheckAccess, {
