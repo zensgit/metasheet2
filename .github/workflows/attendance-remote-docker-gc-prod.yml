@@ -53,38 +53,16 @@ jobs:
           cat > look.sh <<'LOOK'
           set -uo pipefail
           echo "=== LOOK START (reads only) ==="
-          df -Pm / | awk 'NR==2 {print "disk: size_mb=" $2 " used_mb=" $3 " free_mb=" $4}'
-          echo "root: $([ "$(id -u)" = 0 ] && echo yes || echo no), sudo without a password: $(sudo -n true 2>/dev/null && echo yes || echo no)"
-          own() { awk -F'|' -v OFS='|' '{ if ($1 ~ /metasheet2-(backend|web)/) { sub(/.*metasheet2-/, "", $1) } else $1 = "other project"; print }'; }
-          echo "--- images: name | version | size | only this image | containers"
-          docker system df -v --format '{{range .Images}}{{.Repository}}|{{.Tag}}|{{.Size}}|{{.UniqueSize}}|{{.Containers}}{{println}}{{end}}' 2>/dev/null | own | awk -F'|' '$1 != "other project" {print "  " $1 " | " substr($2, 1, 12) " | " $3 " | " $4 " | " $5} $1 == "other project" {n++; if ($5 == 0) z++} END {print "  images of other projects: " n+0 ", without a container: " z+0}'
-          echo "--- stopped containers whose image is ours: image | days since they were made"
-          docker ps -a --filter status=exited --filter status=created --format '{{.Image}}|{{.CreatedAt}}' | own | awk -F'|' '$1 != "other project" {print "  " substr($1, 1, 24) " | " substr($2, 1, 10)} $1 == "other project" {n++} END {print "  stopped containers of other projects: " n+0}'
-          D="$HOME/window-runner-backups"; db="$(docker exec metasheet-staging-postgres sh -c 'printf %s "$POSTGRES_DB"')"
-          echo "--- $(find "$D" -maxdepth 1 -type f | wc -l) backup files of the staging runner: day | kind | MB | made from a database with the staging database's name | made on the staging server version"
-          sv="$(docker exec metasheet-staging-postgres sh -c 'psql -X -A -t -U "$POSTGRES_USER" -d postgres -c "show server_version"' | cut -d' ' -f1)"
-          find "$D" -maxdepth 1 -type f -printf '%TY-%Tm-%Td|%f|%s\n' | sort | while IFS='|' read -r day name size; do
-            kind="$(sed -E 's/[-_.]?[0-9].*$//' <<<"$name")"; [[ "$kind" =~ ^[a-z-]{1,30}$ ]] || kind=other
-            toc="$(timeout 5 docker exec -i metasheet-staging-postgres pg_restore -l < "$D/$name" 2>/dev/null | head -20)"
-            from="$(sed -n 's/^; *dbname: //p' <<<"$toc")"; ver="$(sed -n 's/^; *Dumped from database version: *//p' <<<"$toc" | cut -d' ' -f1)"
-            printf '  %s | %s | %d | %s | %s\n' "$day" "$kind" "$((size / 1048576))" "$([ -z "$from" ] && echo unreadable || { [ "$from" = "$db" ] && echo yes || echo no; })" "$([ "$ver" = "$sv" ] && echo yes || echo "${ver:-?}")"
-          done
-          word() { awk -F'\t' '{ p = $2; n = split(p, a, "/"); o = ""; for (i = 1; i <= n; i++) { w = a[i]; ok = w ~ /^\.?(window-runner|soak|logs?|backups?|dumps?|storage|uploads?|attachments|attendance|imports?|csv|images?|releases|artifacts|cache|tmp|elearning|courses?|videos?|media|recovery|archive|data|share|lib|bin|state|pnpm|python[0-9.]*|node|npm|docker|containers|claude|codex|journal|nginx|apache2|postgresql|redis|apt|fail2ban|installer|unattended-upgrades|(syslog|auth\.log|kern\.log|btmp|wtmp|dpkg\.log|ufw\.log|mail\.log|daemon\.log|messages|cloud-init[a-z-]*\.log)[.0-9gz-]*)$/; o = o (i > 1 ? "/" : "") (ok ? w : (w == "" || w == "." ? "." : "(other)")) } printf "  %6d  %s\n", $1, o }'; }
-          echo "--- our settings folder in the home folder, MB"
-          (cd "$HOME/.metasheet2" && timeout 40 du -xm --max-depth=2 . 2>/dev/null | sort -rn | head -14 | word)
-          echo "--- ~/.local, MB"
-          (cd "$HOME/.local" && timeout 20 du -xm --max-depth=2 . 2>/dev/null | sort -rn | head -6 | word)
-          echo "--- ~/backups: day | MB | kind"
-          (cd "$HOME/backups" && for e in *; do printf '%s|%s|%s\n' "$(date -r "$e" +%F)" "$(du -xsm "$e" 2>/dev/null | cut -f1)" "$([ -d "$e" ] && echo folder || echo "file .${e##*.}")"; done | sort | tail -14 | sed 's/|/ | /g; s/^/  /')
-          echo "--- system logs, MB (only what this account can read)"
-          (cd /var/log && timeout 40 du -xam --max-depth=1 . 2>/dev/null | sort -rn | head -12 | word)
-          echo "--- volumes that no container uses: month | volumes | with a name | made by a compose project of ours"
-          docker volume ls -qf dangling=true | xargs -r docker volume inspect -f '{{.CreatedAt}}|{{.Name}}|{{index .Labels "com.docker.compose.project"}}' | awk -F'|' '{m = substr($1, 1, 7); n[m]++; if ($2 !~ /^[0-9a-f]{64}$/) a[m]++; if ($3 ~ /metasheet/) o[m]++} END {for (m in n) print "  " m " | " n[m] " | " a[m]+0 " | " o[m]+0}' | sort
-          echo "--- staging database server"
-          docker exec -i metasheet-staging-postgres sh -c 'psql -X -A -t -U "$POSTGRES_USER" -d postgres' <<'SQL'
-          select '  rehearsal copy present: ' || count(*) || coalesce(', ' || max(pg_size_pretty(pg_database_size(oid))), '') from pg_database where datname = 'window_runner_rehearsal';
-          select '  write-ahead log: ' || pg_size_pretty(sum(size)) from pg_ls_waldir();
-          SQL
+          df -Pm / | awk 'NR==2 {print "disk: free_mb=" $4}'
+          # Only words of this list are printed; any other word appears as its length.
+          mask() { awk '{ line = $0; out = ""; while (match(line, /[A-Za-z]+/)) { w = substr(line, RSTART, RLENGTH); l = tolower(w); ok = l ~ /^(metasheet|staging|prod|production|assistant|assistants|business|learning|elearning|training|hire|new|compose|release|releases|build|builds|node|modules|src|source|sources|repo|checkout|worktree|worktrees|web|backend|frontend|apps|packages|plugins|canary|lifecycle|stream|uat|https|gateway|oauth|config|dingtalk|postgres|redis|volume|volumes|snapshot|snapshots|backup|backups|dump|dumps|bak|old|tmp|temp|window|runner|soak|image|images|docker|tar|gz|tgz|zip|sql|db|data|store|storage|media|video|cache|pnpm|npm|trial|test|rehearsal|migrate|migration|deploy|deployment|candidate|rollback|before|after|current|previous|state|logs|log|trash|uv|nvm|fnm|virtualenv|virtualenvs|pipx|claude|codex|versions|share|main|rc|sha|git|objects|org|multi|attendance|approval|recovery|archive|time|machine|offline|package|onprem|model|models|ollama|api|server|service|yida|stock|prep|mo|a|b|c|d|e|f|v|t|z)$/; out = out substr(line, 1, RSTART - 1) (ok ? w : "<" RLENGTH ">"); line = substr(line, RSTART + RLENGTH) } print out line }'; }
+          list() { find "$1" -mindepth 1 -maxdepth 1 -printf '%TY-%Tm-%Td %TH:%TM|%u|%y|%f\n' | while IFS='|' read -r day user type name; do mb="$(timeout 30 du -xsm "$1/$name" 2>/dev/null | cut -f1)"; [ "${mb:-0}" -ge "$2" ] && printf '%6d MB | %s | %s | %s | %s\n' "$mb" "$day" "$([ "$user" = "$(id -un)" ] && echo own || echo other-account)" "$type" "$(mask <<<"$name")"; done | sort -rn | head -"$3"; }
+          echo "--- our settings folder"; list "$HOME/.metasheet2" 5 16
+          for d in $(cd "$HOME/.metasheet2" && du -xm --max-depth=1 . 2>/dev/null | sort -rn | sed -n '2,7p' | cut -f2); do echo "--- inside $(mask <<<"${d#./}")"; list "$HOME/.metasheet2/$d" 20 6; done
+          echo "--- .local/share"; list "$HOME/.local/share" 50 5
+          echo "--- home folder"; list "$HOME" 150 12
+          echo "--- who made what lately: files and folders of the home folder's first two levels changed in the last 3 days"
+          find "$HOME" -mindepth 1 -maxdepth 2 -newermt '3 days ago' -printf '%TY-%Tm-%Td %TH:%TM %y %P\n' 2>/dev/null | sort | tail -25 | sed -E 's/^([0-9-]+ [0-9:]+ .) (.*)$/\1\t\2/' | while IFS=$'\t' read -r a b; do echo "  $a $(mask <<<"$b")"; done
           echo "=== LOOK END ==="
           LOOK
           ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s < look.sh 2>&1 | cut -c1-300
