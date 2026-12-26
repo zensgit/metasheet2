@@ -7281,7 +7281,7 @@ function requireStockPreparationAudit() {
   // governedAi above and for the same reason — the plugin has no `xlsx` dependency of its own (it is
   // not resolvable from this package's node_modules under the workspace's strict pnpm layout) and must
   // not add one; the ONE existing xlsx builder is reused via this host-provided seam instead. Duck-typed
-  // to { buildWorkbookBuffer({ sheetName, headers, rows }) => Promise<Buffer> }.
+  // with buildWorkbookBuffer and, on current hosts, datesFor(req, scope) for the grid's dates.
   const stockPreparationXlsxExport = (services && services.stockPreparationXlsxExport) || null
   // 一线看得见自己工厂的项目: the host TENANT PRINCIPAL DIRECTORY (packages/core-backend
   // tenant-principal-directory-boundary.ts), same INJECTED-per-plugin shape as governedAi and
@@ -16365,9 +16365,10 @@ function requireStockPreparationAudit() {
             if (!governed && await projectWriteUnfinished(action, tenantId, projectNo)) {
               throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last background write of this project did not finish; pull again before exporting', { reason: 'write_unfinished', partial: false })
             }
-            // The export rows FIRST (today's read, byte for byte for a not-governed project)...
+            // Read the rows and their caller-scoped grid dates inside the same export gate.
             const exportResult = await exportStockPreparationPrepLines({
               recordsApi: exportRecordsApi,
+              dates: stockPreparationXlsxExport.datesFor?.(req, exportScope),
               target: action.target,
               projectNo,
               permission: 'admin',

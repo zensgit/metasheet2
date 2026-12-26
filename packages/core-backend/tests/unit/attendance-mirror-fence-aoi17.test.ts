@@ -1579,9 +1579,9 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       'routes/stock-preparation-row-handoffs.ts::function executionCheck#1': 'ids',
       'routes/stock-preparation-row-handoffs.ts::function failure#1': 'plain', // a row change's prior values
       'routes/stock-preparation-row-handoffs.ts::function failure#2': 'writes',
-      'routes/stock-preparation-row-handoffs.ts::post /sheets/:sheetId/stock-prep-effective-demand-dates#1': 'raw',
+      'routes/stock-preparation-row-handoffs.ts::function readDemandDates#1': 'raw', // grid and formal project workbook
       'routes/stock-preparation-row-handoffs.ts::get /stock-prep-flow-context/:instanceId#1': 'raw',
-      'routes/univer-meta.ts::function univerMetaRouter#1': 'hands-on', // context: buildRecordPatchContext (the row handoffs)
+      'routes/univer-meta.ts::function stockPreparationReadDependencies#1': 'hands-on', // row handoffs and formal project workbook
       'routes/univer-meta.ts::post /templates#1': 'hands-on', // loadReadableFieldIds (the batch capture)
       'routes/univer-meta.ts::post /templates#2': 'hands-on', // buildPatchContext (the batch capture)
       'routes/univer-meta.ts::post /sheets/:sheetId/records/:recordId/restore-preview#1': 'ids',
@@ -1671,9 +1671,11 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     const start = ai.indexOf('function resolvePersistedShortcutConfig(')
     const body = start < 0 ? '' : ai.slice(start, ai.indexOf('\n}\n', start))
     const recheck = body.includes('findAttendanceMirrorTracedShortcutSource(')
-    // The row handoff routes' withhold is the fence's own.
-    const wiring = /stockPreparationRowHandoffsRouter\(\{[^}]*\bwithhold: \(req, query, sheetId, ids, fields\) => withholdAttendanceMirrorFieldIds\(req, query, sheetId, ids, \{ fields \}\),/
-      .test(readFileSync(join(srcRoot, 'routes', 'univer-meta.ts'), 'utf8'))
+    // The grid and workbook must both receive the fence's own withhold.
+    const meta = readFileSync(join(srcRoot, 'routes', 'univer-meta.ts'), 'utf8')
+    const wiring = /function stockPreparationReadDependencies\(\)[^}]*\bwithhold: \(req, query, sheetId, ids, fields\) => withholdAttendanceMirrorFieldIds\(req, query, sheetId, ids, \{ fields \}\),\s*}/.test(meta)
+      && /stockPreparationRowHandoffsRouter\(\{\s*\.\.\.stockPreparationReadDependencies\(\),\s*writeError: sendManualRowWriteError,\s*writer: createManualRecordWriter,\s*}/.test(meta)
+      && meta.includes('export const stockPreparationExportDates = createStockPreparationExportDates(stockPreparationReadDependencies())')
     expect({ promptWithout, rawWithout, nameCalls, renamed, handOnElsewhere, recheck, wiring }).toEqual({ promptWithout: [], rawWithout: [], nameCalls: [], renamed: [], handOnElsewhere: [], recheck: true, wiring: true })
   })
 
