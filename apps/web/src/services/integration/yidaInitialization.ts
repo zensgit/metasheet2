@@ -74,6 +74,8 @@ export interface YidaFormFieldDefinition {
   readonly parentId: string | null
   /** Only a positive declaration is authoritative. Absence leaves the decision to the reviewer. */
   readonly required?: true
+  /** Option values of a choice field. Absent when the form's list could not be read with certainty. */
+  readonly options?: readonly string[]
 }
 /** Issue #7062: why DingTalk refused the field read; values-free (category, HTTP status, DingTalk code identifiers). */
 export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
@@ -259,6 +261,16 @@ function rejection(value: unknown): YidaFormReadRejection {
     code: upstreamCodes.has(row.code) ? row.code as string : null,
     subcode: upstreamCodes.has(row.subcode) ? row.subcode as string : null })
 }
+const choiceComponents: readonly string[] = ['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField']
+export function validYidaOption(value: unknown): value is string {
+  return typeof value === 'string' && !!value && value.length <= 128 && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
+}
+function fieldOptions(field: Row): readonly string[] {
+  const list = field.options
+  if (!Array.isArray(list) || list.length < 1 || list.length > 64 || !list.every(validYidaOption) || new Set(list).size !== list.length
+    || field.parentId !== null || !choiceComponents.includes(field.componentName as string)) invalid()
+  return Object.freeze([...list])
+}
 function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnectionTestResult['formRead']> {
   const withRejection = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'rejection')
   const row = object(value, withRejection ? ['outcome', 'fields', 'rejection'] : ['outcome', 'fields'])
@@ -269,7 +281,7 @@ function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnect
   const reason = withRejection ? rejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map((item) => {
-    const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required'])
+    const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required', 'options'])
     if (Object.prototype.hasOwnProperty.call(field, 'required') && field.required !== true) invalid()
     if (typeof field.fieldId !== 'string' || !fieldIdPattern.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !componentPattern.test(field.componentName)
@@ -277,7 +289,8 @@ function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnect
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !fieldIdPattern.test(field.parentId)))) invalid()
     seen.add(field.fieldId)
     return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null,
-      ...(field.required === true ? { required: true as const } : {}) })
+      ...(field.required === true ? { required: true as const } : {}),
+      ...(Object.prototype.hasOwnProperty.call(field, 'options') ? { options: fieldOptions(field) } : {}) })
   })
   return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
     ...(reason === undefined ? {} : { rejection: reason }) })
@@ -509,7 +522,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
   // A setup-draft request (issue #7066) is independent of the slot's state: it neither waits for nor blocks the one
   // initialization/test/connection request in flight, so an autosave never refuses an operator click.
   async function request<T>(method: 'GET' | 'POST', path: string, expectedStatus: number, body: unknown, signal: AbortSignal | undefined,
-    parse: (data: unknown) => T, includeFormReadReason = false, independent = false): Promise<T> {
+    parse: (data: unknown) => T, includeFormReadDetail = false, independent = false): Promise<T> {
     assertCurrentSession()
     if (!independent && pending) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
     if (!independent) pending = true
@@ -525,7 +538,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         response = await fetch(path, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
           headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-            ...(includeFormReadReason ? { 'X-MetaSheet-Yida-Form-Read-Version': '2' } : {}) },
+            ...(includeFormReadDetail ? { 'X-MetaSheet-Yida-Form-Read-Version': '2', 'X-MetaSheet-Yida-Form-Read-Options': '1' } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
       } catch { current(); throw new YidaInitializationClientError('YIDA_INITIALIZATION_UNAVAILABLE') }

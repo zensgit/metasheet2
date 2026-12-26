@@ -20,9 +20,9 @@ describe('宜搭字段选项配置与本地试算', () => {
     expect(network).not.toHaveBeenCalled()
   })
 
-  function mount(control: YidaSheetMapping['control'] = 'select', disabled = false) {
+  function mount(control: YidaSheetMapping['control'] = 'select', disabled = false, extra: Partial<YidaSheetMapping> = {}) {
     const row = reactive<YidaSheetMapping>({ target: 'stage', source: 'projectNo', label: '处理状态',
-      fieldId: 'syntheticColumn', control, optionsText: '待核对\n已核对', yidaRequired: true, requiredByForm: true })
+      fieldId: 'syntheticColumn', control, optionsText: '待核对\n已核对', yidaRequired: true, requiredByForm: true, ...extra })
     app = createApp(() => h(StockPreparationYidaOptions, { row, disabled, sourceLabel: '项目号', onChange: patch => Object.assign(row, patch) }))
     app.mount(root)
     return row
@@ -112,8 +112,60 @@ describe('宜搭字段选项配置与本地试算', () => {
     expect(row.selection).toEqual({ mode: 'map', entries: [{ from: 'SYN-A', values: ['已核对'] }] })
   })
 
+  const note = () => root.querySelector('[data-testid="sp-choice-form-stage"]')?.textContent
+  const unchecked = '系统不会与宜搭核对这些选项'
+
+  it('without options from the form it says that nothing is checked', () => {
+    mount()
+    expect(note()).toBeUndefined()
+    expect(root.textContent).toContain(unchecked)
+    expect(input('use-form-stage')).toBeNull()
+  })
+
+  it('says a list equal to the form came from the form, in any order, and stays editable', async () => {
+    const row = mount('select', false, { formOptions: ['已核对', '待核对'] })
+    expect(note()).toContain('选项已从宜搭表单读取，共 2 个')
+    expect(root.textContent).not.toContain(unchecked)
+    expect(input('use-form-stage')).toBeNull()
+    await type('options-stage', '待核对')
+    expect(row.optionsText).toBe('待核对')
+    expect(note()).toContain('表单里有、上面没有：已核对')
+  })
+
+  it('does not call a list with a repeated line equal to the form, and offers the form list', async () => {
+    const row = mount('select', false, { formOptions: ['待核对', '已核对'], optionsText: '待核对\n待核对\n已核对' })
+    expect(note()).toContain('上面重复填写：待核对')
+    expect(note()).not.toContain('与上面一致')
+    expect(root.textContent).toContain('宜搭选项不能重复。')
+    input('use-form-stage').click()
+    await nextTick()
+    expect(row.optionsText).toBe('待核对\n已核对')
+    expect(note()).toContain('与上面一致')
+    expect(root.textContent).not.toContain('宜搭选项不能重复。')
+  })
+
+  it('shows what differs, changes nothing by itself, and takes the form list only on the button', async () => {
+    const row = mount('select', false, { formOptions: ['待核对', '已退回'], selection: { mode: 'fixed', values: ['已核对'] } })
+    expect(row.optionsText).toBe('待核对\n已核对')
+    expect(note()).toContain('表单里有、上面没有：已退回')
+    expect(note()).toContain('上面有、表单里没有：已核对')
+    expect(note()).not.toContain('选项已从宜搭表单读取')
+    expect(root.textContent).not.toContain(unchecked)
+    expect(root.textContent).not.toContain('已不在宜搭选项中')
+    input('use-form-stage').focus()
+    input('use-form-stage').click()
+    await nextTick()
+    expect(row.optionsText).toBe('待核对\n已退回')
+    expect(input('use-form-stage')).toBeNull()
+    await nextTick()
+    expect(document.activeElement).toBe(input('options-stage'))
+    expect(row.selection).toEqual({ mode: 'fixed', values: ['已核对'] })
+    expect(root.textContent).toContain('已不在宜搭选项中：已核对')
+    expect(note()).toContain('选项已从宜搭表单读取')
+  })
+
   it('lets a viewer read an existing fixed selection while every editor is disabled', async () => {
-    const row = mount('multiSelect', true)
+    const row = mount('multiSelect', true, { formOptions: ['待核对'] })
     row.selection = { mode: 'fixed', values: ['待核对'] }
     await nextTick()
     expect(input('mode-stage').value).toBe('fixed')

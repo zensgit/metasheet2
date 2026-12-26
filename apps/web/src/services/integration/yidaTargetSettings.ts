@@ -1,7 +1,7 @@
 import { validateYidaStaticConfig, type YidaSelection, type YidaProtocolCatalogEntry, type YidaProtocolConfig } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { buildYidaSetupConfig, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
   type YidaSetupControl, type YidaSetupMappingRow } from './yidaSetupMapping'
-import type { YidaFormFieldDefinition } from './yidaInitialization'
+import { validYidaOption, type YidaFormFieldDefinition } from './yidaInitialization'
 import type { MetaField } from '../../multitable/types'
 
 export type YidaTargetConfig = Extract<YidaProtocolConfig, { intent: 'create' }>
@@ -26,6 +26,8 @@ export interface YidaSheetMapping extends YidaSetupMappingRow {
   label: string
   fieldId: string
   requiredByForm: boolean
+  /** The form's own list from the latest read, when it could be read. */
+  formOptions?: readonly string[]
   selection?: YidaSelection
 }
 
@@ -45,13 +47,18 @@ export function isYidaChoice(control: YidaSetupControl): control is Exclude<Yida
 export function yidaTargetOptions(text: string): string[] {
   return text.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)
 }
+/** How the written list differs from the form's. The order means nothing to YiDa. */
+export function yidaOptionDifference(text: string, form: readonly string[]) {
+  const lines = yidaTargetOptions(text), written = [...new Set(lines)]
+  return { added: form.filter(value => !written.includes(value)), gone: written.filter(value => !form.includes(value)),
+    repeated: written.filter(value => lines.indexOf(value) !== lines.lastIndexOf(value)) }
+}
 // `identity`: the row is one of the 产品资料表 identity fields. A record already in the form is known by these
 // values, so the server refuses every push that would change one or send it as a list; refused when saving.
 export function yidaChoiceIssue(row: YidaSheetMapping, identity = false): string {
   const options = yidaTargetOptions(row.optionsText)
-  const valid = (value: string) => !!value && value.length <= 128 && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
   if (!options.length) return '请填写宜搭中已有的选项值，每行一个。'
-  if (options.length > 64 || options.some(value => !valid(value))) return '最多填写 64 个选项，每项限 128 个字符，不能含控制字符。'
+  if (options.length > 64 || !options.every(validYidaOption)) return '最多填写 64 个选项，每项限 128 个字符，不能含控制字符。'
   if (new Set(options).size !== options.length) return '宜搭选项不能重复。'
   const selection = row.selection
   const multiple = row.control === 'multiSelect' || row.control === 'checkbox'
@@ -69,7 +76,7 @@ export function yidaChoiceIssue(row: YidaSheetMapping, identity = false): string
   if (!selection.entries.length || selection.entries.length > 64) return '请填写 1 至 64 条对应关系。'
   const used = new Set<string>()
   for (const { from, values } of selection.entries) {
-    if (!valid(from)) return '请填写备料表中的值，限 128 个字符，首尾不能带空格。'
+    if (!validYidaOption(from)) return '请填写备料表中的值，限 128 个字符，首尾不能带空格。'
     if (used.has(from)) return '一个备料值只能对应一条规则。'
     used.add(from)
     const issue = check(values)
@@ -190,9 +197,11 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
   const rows = mappableYidaFields(catalog.fields).map((field): YidaSheetMapping => {
     const target = field.fieldId, control = yidaControlOf(field.componentName)!
     const label = field.label || target, requiredByForm = field.required === true
+    const formOptions = field.options, formText = formOptions?.join('\n') ?? ''
     const typed = draft.find(row => row.target === target)
     if (typed?.control === control) {
-      return { ...typed, label, requiredByForm, yidaRequired: requiredByForm || typed.yidaRequired }
+      return { ...typed, label, requiredByForm, formOptions, yidaRequired: requiredByForm || typed.yidaRequired,
+        optionsText: typed.optionsText.trim() ? typed.optionsText : formText }
     }
     // A field that changed type starts blank. Its saved mapping was made for the old type too.
     const base = typed ? undefined : previous
@@ -201,7 +210,7 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
     const source = saved?.source ?? (primary ? '' : nextSource())
     const fieldId = base?.columns.find(col => col.source === saved?.source)?.fieldId ?? ''
     return { source, target, control, label, fieldId,
-      optionsText: prior?.options?.join('\n') ?? '', requiredByForm,
+      optionsText: prior?.options?.join('\n') ?? formText, requiredByForm, formOptions,
       ...(prior && 'selection' in prior && prior.selection
         ? { selection: JSON.parse(JSON.stringify(prior.selection)) as YidaSelection } : {}),
       yidaRequired: requiredByForm || prior?.required === true }
@@ -213,7 +222,9 @@ export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly M
 
 /** Labels of the filled-in rows a re-read could not keep: the field is gone or has another type now. */
 export function droppedYidaRows(draft: readonly YidaSheetMapping[], rows: readonly YidaSheetMapping[]): string[] {
-  return draft.filter(old => (old.fieldId || old.optionsText.trim() || old.selection)
+  // A list this page only copied from the form is nothing the administrator filled in.
+  const written = (row: YidaSheetMapping) => row.optionsText.trim() !== '' && row.optionsText !== row.formOptions?.join('\n')
+  return draft.filter(old => (old.fieldId || written(old) || old.selection)
     && !rows.some(row => row.target === old.target && row.control === old.control)).map(old => old.label)
 }
 

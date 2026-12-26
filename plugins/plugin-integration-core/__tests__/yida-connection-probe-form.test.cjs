@@ -165,6 +165,95 @@ test('typed multi-choice fields require an explicit editable machine control and
   assert.doesNotMatch(JSON.stringify(result), /not projected|props/)
 })
 
+// The option shape is not documented; every entry here is synthetic.
+const entry = (value, extra = {}) => ({ text: { zh_CN: value, en_US: 'Synthetic', type: 'i18n' }, value, sid: 'synthetic', defaultChecked: false, disable: false, ...extra })
+async function readOptions(rows) {
+  const h = harness(() => Response.json({ success: true, result: rows.map((row, n) => ({ fieldId: 'f' + n, componentName: 'SelectField', behavior: 'NORMAL', ...row })) }))
+  const result = await h.probe.probeForm(credentials(), form(), { signal: signal(), schema: 'formFields' })
+  assert.equal(result.form.outcome, 'ok')
+  assert.equal(result.form.fields.length, rows.length)
+  assert.equal(h.calls.length, 2)
+  return result.form.fields
+}
+
+// What a public form tool writes on every list typed by hand (openyida, lib/app/create-form.js).
+const customSource = (list, extra = {}) => ({ customStashOptions: [], complexType: 'custom', options: list,
+  formula: { data: [], event: { 'onPageReady,onChange': [] } }, url: '',
+  searchConfig: { afterFetch: '', type: 'JSONP', beforeFetch: '', url: '' }, ...extra })
+const customSearch = (extra = {}) => ({ dataType: 'jsonp', url: '', beforeFetch: 'function willFetch(params) { return params }',
+  afterFetch: 'function didFetch(content) { return content }', ...extra })
+const typedList = (list, extra = {}) => ({ dataSource: list, dataSourceType: 'custom', defaultDataSource: customSource(list), linkage: '',
+  dataSourceLinkage: '', filterLocal: true, showSearch: true, searchConfig: customSearch(), valueType: 'custom', formula: '', ...extra })
+
+test('a certain static list becomes frozen option values, from object or JSON-string props', async () => {
+  const dataSource = [entry('甲'), entry('乙')]
+  const props = { dataSource, showSearch: true, filterLocal: true, searchConfig: {}, remote: false, label: 'synthetic-private' }
+  const fields = await readOptions([
+    ...['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'].map(componentName => ({ componentName, props })),
+    { props: JSON.stringify(props) },
+    ...['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'].map(componentName => ({ componentName, props: typedList(dataSource) })),
+    { props: { dataSource: [{ text: '甲', value: '甲' }, { value: '乙' }] } },
+    { props: { dataSource: [entry('甲', { text: JSON.stringify({ zh_CN: '甲', type: 'i18n' }) }), entry('乙', { text: '乙' })] } },
+  ])
+  for (const field of fields) {
+    assert.deepEqual(field.options, ['甲', '乙'], field.fieldId)
+    assert.equal(Object.isFrozen(field.options), true)
+  }
+  assert.doesNotMatch(JSON.stringify(fields), /synthetic|Synthetic|dataSource|props|custom|Fetch/)
+  const [full] = await readOptions([{ props: { dataSource: Array.from({ length: 64 }, (_, n) => entry('v' + n)) } }])
+  assert.equal(full.options.length, 64)
+})
+
+test('an uncertain list gives no options key, and never fails the read', async () => {
+  const list = [entry('甲'), entry('乙')]
+  const withEntry = value => ({ dataSource: [entry('甲'), value] })
+  const cases = {
+    'no props': undefined, 'null props': null, 'array props': list, 'broken JSON': '{"dataSource":[', 'JSON null': 'null', 'JSON array': '[]',
+    'deep JSON': '['.repeat(50000), 'no list': {}, 'empty list': { dataSource: [] },
+    'expression list': { dataSource: { type: 'JSExpression', value: 'state.synthetic' } }, 'string list': { dataSource: JSON.stringify(list) },
+    '65 entries': { dataSource: Array.from({ length: 65 }, (_, n) => entry('v' + n)) },
+    'huge list': { dataSource: Array(20000).fill(1) },
+    duplicate: withEntry(entry('甲')), 'different text': withEntry(entry('乙', { text: '丙' })),
+    'different i18n text': withEntry(entry('乙', { text: { zh_CN: '丙', type: 'i18n' } })),
+    'English text only': withEntry(entry('乙', { text: { en_US: '乙' } })), 'empty text': withEntry(entry('乙', { text: '' })),
+    'broken JSON text': withEntry(entry('乙', { text: '{broken' })),
+    'number value': withEntry(entry('1', { value: 1 })), 'no value': withEntry({ text: '乙' }), 'empty value': withEntry(entry('')),
+    'padded value': withEntry(entry('乙 ')), 'long value': withEntry(entry('x'.repeat(129))), 'line break': withEntry(entry('乙\n丙')),
+    'invisible character': withEntry(entry('乙\u200b丙')), 'lone surrogate': withEntry(entry('乙\ud800')),
+    'plain string entry': withEntry('乙'), 'null entry': withEntry(null), 'array entry': withEntry(['乙']),
+    disabled: withEntry(entry('乙', { disable: true })), 'odd disabled flag': withEntry(entry('乙', { disable: 'false' })),
+    'other disabled flag': withEntry(entry('乙', { disabled: true })), hidden: withEntry(entry('乙', { hidden: true })), 'unknown flag': withEntry(entry('乙', { visible: false })),
+    'search configuration': { dataSource: list, searchConfig: { type: 'JSExpression', value: 'synthetic' } },
+    'server filter': { dataSource: list, filterLocal: false }, 'remote flag': { dataSource: list, remote: true },
+    'linked list': { dataSource: list, dataSourceLinkage: 'synthetic' }, 'other source': { dataSource: list, defaultDataSource: { complexType: 'formula' } },
+    ...Object.fromEntries(['dataSourceId', 'data_source_id', 'remoteMethod', 'linkage', 'relatedField', 'searchApi', 'asyncLoad', 'requestName', 'beforeFetch', 'optionUrl']
+      .map(key => ['list source key ' + key, typedList(list, { [key]: 'synthetic' })])),
+    'other source type': typedList(list, { dataSourceType: 'remote' }), 'unknown source type': typedList(list, { dataSourceType: { value: 'custom' } }),
+    'search address': typedList(list, { searchConfig: customSearch({ url: '/synthetic' }) }),
+    'search expression address': typedList(list, { searchConfig: customSearch({ url: { type: 'JSExpression', value: 'synthetic' } }) }),
+    'search without address key': typedList(list, { searchConfig: { dataType: 'jsonp' } }),
+    'unknown search setting': typedList(list, { searchConfig: customSearch({ api: 'synthetic' }) }),
+    ...Object.fromEntries(Object.entries({ 'formula source': { complexType: 'formula' }, 'source without type': { complexType: undefined },
+      'source address': { url: '/synthetic' }, 'source search address': { searchConfig: { type: 'JSONP', url: '/synthetic' } },
+      'formula text': { formula: 'synthetic' }, 'formula data': { formula: { data: ['synthetic'], event: {} } },
+      'formula event': { formula: { data: [], event: { onChange: ['synthetic'] } } }, 'unknown source setting': { api: 'synthetic' },
+      'another list': { options: [entry('甲'), entry('丙')] }, 'shorter list': { options: [entry('甲')] }, 'no source list': { options: [] },
+    }).map(([name, extra]) => [name, typedList(list, { defaultDataSource: customSource(list, extra) })])),
+  }
+  const fields = await readOptions(Object.values(cases).map(props => ({ props })))
+  Object.keys(cases).forEach((name, n) => assert.equal(Object.hasOwn(fields[n], 'options'), false, name))
+})
+
+test('only an editable top-level choice control carries options, and only in the typed schema', async () => {
+  const props = { dataSource: [entry('甲')] }
+  const fields = await readOptions([{ componentName: 'TextField', props }, { behavior: 'READONLY', props }, { behavior: undefined, props },
+    { parentId: 'tableField_a', props }, { props }])
+  assert.deepEqual(fields.map(field => Object.hasOwn(field, 'options')), [false, false, false, false, true])
+  const h = harness(() => Response.json({ result: [{ fieldId: 'a', componentName: 'SelectField', props }] }))
+  const untyped = await h.probe.probeForm(credentials(), form(), { signal: signal() })
+  assert.equal(Object.hasOwn(untyped.form.fields[0], 'options'), false)
+})
+
 test('typed fields exclude a flattened child even if it precedes its table; ordinary layout children do not exclude main fields', async () => {
   const field = fieldId => ({ fieldId, componentName: 'NumberField', behavior: 'NORMAL' })
   const result = [field('duplicate'), field('ordinary'),
