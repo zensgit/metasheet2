@@ -24,6 +24,7 @@ const {
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
+const { hasReparentedPrepFields } = require('./stock-preparation-reparented-prep-fields.cjs')
 const {
   applyStockPreparationPlan,
   assertHostFencedWriteSupported,
@@ -1806,6 +1807,30 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     carryPolicy: job.actionSnapshot && job.actionSnapshot.carryPolicy,
   })
   const plan = planWith(false, input.plannedAt)
+  // The interactive replacement needs the predecessor's version and one atomic write.
+  // A JSON snapshot and independent chunks cannot provide either. A manual_confirm
+  // acknowledgement could still release the rest of the plan, so refuse the whole pull.
+  if (!job.actionSnapshot?.carryPolicy && plan.counts.inactive > 0) {
+    const inactiveKeys = new Set(plan.decisions.filter((d) => d.decision === 'inactive').map((d) => d.idempotencyKey))
+    if (hasReparentedPrepFields(existingRows, expandedRows, inactiveKeys)) {
+      // A re-plan after someone filled an old row must not leave the earlier plan approvable.
+      if (job.planArtifact) {
+        delete job.planArtifact
+        delete job.planRevision
+        delete job.planEvidence
+        delete job.planWriteObservation
+        delete job.governanceVerdict
+        delete job.pullBatchPlan
+        await storage.set(key, job)
+      }
+      throw new StockPreparationLargeBomJobError(
+        'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED',
+        'a background pull cannot safely transfer filled preparation fields to a new BOM position',
+        { partial: false },
+        409,
+      )
+    }
+  }
   // The existing rows are not kept with the job, so what a yes at approval would write is planned here, from the same
   // rows, and waits beside the held plan. Nothing reads it without that yes (createLargeBomCheckpointApplyJob).
   const heldIdentityChanges = heldIdentityChangesOf(plan)

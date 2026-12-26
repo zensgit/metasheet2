@@ -2284,6 +2284,12 @@ export function stockPrepAccountRefusalPlain(code: string | null | undefined): S
  * Every other code reads exactly as `stockPrepErrorPlain`.
  */
 export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
+  LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED: Object.freeze({
+    zh: '有零件换了父件，后台分批写入时无法把旧行已填的备料信息安全转到新行。本批没有写入任何数据。',
+    en: 'Some parts have a new parent. A background pull writes in batches and cannot safely transfer the entries to the new rows. Nothing was written.',
+    zhNext: '请保留旧行的填写内容，联系平台管理员核对系统容量并调整普通拉取上限。调整后，重新从 PLM 完整拉取，再到「备料填写视图」核对新行的填写内容。',
+    enNext: 'Keep the entries on the original rows. Ask a platform administrator to check system capacity and adjust the regular pull limit. Then run a full pull from PLM again and check the new rows in Stock Preparation Fill.',
+  }),
   STOCK_PREP_PROJECT_PLAN_SUPERSEDED: Object.freeze({
     zh: 'BOM 已有更新的试算或写入，请重新展开后再规划。',
     en: 'This BOM has a newer preview or write; expand it again before planning.',
