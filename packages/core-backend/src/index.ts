@@ -5515,7 +5515,7 @@ export class MetaSheetServer {
         // JWT token verifier: verify token, extract trusted userId
         yjsWsAdapter.setTokenVerifier(async (token: string) => {
           try {
-            const user = await authService.verifyToken(token, ...this.strictTokenOptions())
+            const user = await authService.verifyToken(token, { multiOrgStrict: false })
             return user?.id?.toString() ?? null
           } catch {
             return null
