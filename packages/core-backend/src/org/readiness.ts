@@ -1,6 +1,6 @@
 /**
  * Readiness report (ADR v5 C.1): the directory-sources section of MO-A1a, the registry and isolation sections of
- * MO-A2a.
+ * MO-A2a, the strict-mode switches of MO-S1 (strict-mode-readiness.ts).
  *
  * Read-only and counts only: what turning `directory_sources` from `shadow` to `enforcing` would refuse today.
  * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2, as replaced by the
@@ -10,6 +10,7 @@
  * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
  */
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
+import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
 
 export interface DirectorySourcesBlockers {
   /** Source rows whose claim number is not 0: another organization claimed the (case-folded) enterprise earlier.
@@ -288,18 +289,20 @@ export async function readHomeOrganizationReadiness(query: IsolationRulesQuery):
 }
 
 /** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a) and the
- *  home organization section (null before MO-A3a). */
+ *  home organization section (null before MO-A3a), and the strict-mode switches. */
 export type ReadinessReport = DirectorySourcesReadiness & {
   registry: RegistryReadiness | null
   isolation: IsolationReadiness | null
   home: HomeOrganizationReadiness | null
+  strictMode: StrictModeReadiness
 }
 
 export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
   const sources = await readDirectorySourcesReadiness(query)
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
-  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home }
+  const strictMode = await readStrictModeReadiness(query, organization !== null)
+  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode }
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
