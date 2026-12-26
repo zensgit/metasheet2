@@ -142,6 +142,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/db/migrations/zzzz20261031120000_add_users_recycle_bin.ts': { sites: { write: 1 }, state: 'migration' },
   'packages/core-backend/src/db/migrations/zzzz20261102150000_dingtalk_login_repairs.ts': { sites: { rowLock: 3 }, state: 'migration' },
   'packages/core-backend/src/db/migrations/zzzz20261118090000_admin_grant_actor_inputs.ts': { sites: { rowLock: 1 }, state: 'migration' },
+  'packages/core-backend/src/db/migrations/zzzz20261209210000_attendance_roster_edit.ts': { sites: { factWrite: 4 }, state: 'migration' },
   'packages/core-backend/src/db/migrations/zzzz20261223220000_org_home_organization.ts': { sites: { factWrite: 3 }, state: 'migration' },
   'packages/core-backend/src/directory/access-graph-mutex.ts': { sites: { rowLock: 1, write: 1, lockHelper: 1, declaration: 1 }, state: 'row-helper', note: 'Row locks and generation writes for callers that have declared the same users at their own entry.' },
   'packages/core-backend/src/directory/connection-disable.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'Updates directory_integrations config, sync_enabled and updated_at under the source freeze lock.' },
@@ -175,6 +176,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/admin-user-batch.ts': { sites: { write: 4, factHelper: 3, lockHelper: 2, declaration: 2 }, state: 'declares', note: 'Declared: batch update and batch status change, one user per transaction.' },
   'packages/core-backend/src/routes/admin-users.ts': { sites: { rowLock: 1, write: 3, factHelper: 7, lockHelper: 2, declaration: 6 }, state: 'declares', note: 'Declared: single and bulk grant switch, status change (subject exclusive, operator shared), password reset, the delegated role change (subject exclusive, operator shared) and the profile update that locks the user row. Not declared: the profile update of one statement, which locks no row first, and the transactions that lock the operator row and write no table of user facts: scope templates, delegation activation, member groups.' },
   'packages/core-backend/src/routes/attendance-admin.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/routes/attendance-roster.ts': { sites: { rowLock: 2, write: 1, declaration: 1 }, state: 'declares', note: 'Department edits declare the operator shared and the target exclusive before reading current permissions and membership.' },
   'packages/core-backend/src/routes/auth.ts': { sites: { rowLock: 1, write: 2, declaration: 2 }, state: 'declares', note: 'Declared: forced password change (exclusive) and the ordinary DingTalk session issue (shared, the account is only read). Not declared: the password sign-in session, registered by one statement of its own, and the last sign-in time write.' },
   'packages/core-backend/src/routes/elearning-assignment-results.ts': {
     sites: { rowLock: 1, declaration: 1 },

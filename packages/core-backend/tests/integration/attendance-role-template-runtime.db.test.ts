@@ -131,7 +131,7 @@ describeIfDatabase('attendance template runtime handlers (real PostgreSQL, rollb
       await client.query("SET LOCAL lock_timeout = '3s'")
       expect(baseline.roles.filter(row => templateRoleIds.includes(row.id)).map(row => row.id)).toEqual(templateRoleIds)
       expect(baseline.permissions.filter(row => String(row.code).startsWith('attendance:')).map(row => row.code))
-        .toEqual(['attendance:admin', 'attendance:approve', 'attendance:import', 'attendance:read', 'attendance:write'])
+        .toEqual(['attendance:admin', 'attendance:approve', 'attendance:import', 'attendance:read', 'attendance:roster-edit', 'attendance:write'])
       expect(baseline.mappings.filter(row => templateRoleIds.includes(row.role_id)).map(row => [row.role_id, row.permission_code]))
         .toEqual(templateMappings)
       expect(baseline.roles.filter(row => row.id === 'admin').map(row => row.id)).toEqual(['admin'])

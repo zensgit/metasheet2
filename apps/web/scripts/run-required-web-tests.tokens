@@ -720,6 +720,7 @@ tests/api.spec.ts
 tests/App.spec.ts
 tests/attendance-rules-me-contract-sync.spec.ts
 tests/AttendanceReportFieldsSection.spec.ts
+tests/AttendanceRoster.spec.ts
 tests/AttendanceSessionOrgSwitcher.spec.ts
 tests/authorizationAuditFeed.spec.ts
 tests/delete-fallback.spec.ts
