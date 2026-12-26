@@ -1001,6 +1001,8 @@ export async function loadFieldPermissionScopeMap(
 /**
  * #18 read-deny: the per-sheet opt-in flag. When true, a 'none' record_permission DENIES read on its
  * record. Default-off → the deny is inert and the read model stays grant-additive (#2787).
+ * Only a table or column that is not there yet means "off"; every other failed read is thrown, so that
+ * no caller answers as if the sheet had no restriction.
  */
 export async function loadRowLevelReadDenyEnabled(query: QueryFn, sheetId: string): Promise<boolean> {
   if (!sheetId) return false
@@ -1017,10 +1019,19 @@ export async function loadRowLevelReadDenyEnabled(query: QueryFn, sheetId: strin
     const row = r.rows[0] as { enabled?: boolean; base_id?: string } | undefined
     if (isApprovalProjectionBaseId(row?.base_id)) return true
     return row?.enabled === true
-  } catch {
-    return false
+  } catch (err) {
+    if (
+      isUndefinedTableError(err, 'meta_sheets')
+      || isUndefinedColumnError(err, 'row_level_read_permissions_enabled')
+    ) {
+      return false
+    }
+    throw err
   }
 }
+
+/** The same function; the name is kept for its callers. */
+export const loadRowLevelReadDenyEnabledStrict = loadRowLevelReadDenyEnabled
 
 /**
  * T36-1 (Plan A): of the given sheet ids, the approval-projection sheets where `userId` is a
@@ -1073,36 +1084,6 @@ export async function isRecordReadDeniedForUser(
   if (!(await loadRowLevelReadDenyEnabled(query, sheetId))) return false
   // Bound the deny evaluation to the single requested record (no full-sheet scan).
   return (await loadDeniedRecordIds(query, sheetId, userId, [recordId])).has(recordId)
-}
-
-/**
- * FWB-0 Layer 2 (record-link submit no-oracle): strict flag lookup that does NOT swallow
- * unexpected DB errors into `false` (unlike `loadRowLevelReadDenyEnabled`, which is inert on any
- * error for generic multitable surfaces). Only pre-feature absence (undefined table/column) is
- * treated as flag-off; every other query failure rethrows so the submit path can fail closed.
- */
-export async function loadRowLevelReadDenyEnabledStrict(
-  query: QueryFn,
-  sheetId: string,
-): Promise<boolean> {
-  if (!sheetId) return false
-  try {
-    const r = await query(
-      'SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1',
-      [sheetId],
-    )
-    const row = r.rows[0] as { enabled?: boolean; base_id?: string } | undefined
-    if (isApprovalProjectionBaseId(row?.base_id)) return true
-    return row?.enabled === true
-  } catch (err) {
-    if (
-      isUndefinedTableError(err, 'meta_sheets')
-      || isUndefinedColumnError(err, 'row_level_read_permissions_enabled')
-    ) {
-      return false
-    }
-    throw err
-  }
 }
 
 /**
@@ -1241,7 +1222,7 @@ export async function loadRecordPermissionScopeMap(
   // exactly like an explicit 'none' grant. Actor-independent; admins bypass at the call site (same as #18).
   // FLAG-GATED (matching #18): a flag-off sheet does ZERO rule work — no rule query is issued, so callers
   // of the derive path on non-opted-in sheets are byte-identical to pre-2b (loadRowLevelReadDenyEnabled
-  // returns false on any error, so an absent column/flag is inert, never a 500).
+  // returns false for an absent column, so that is inert, never a 500).
   if (await loadRowLevelReadDenyEnabled(query, sheetId)) {
     for (const rid of await loadRuleDeniedRecordIds(query, sheetId, recordIds)) {
       const existing = scopes.get(rid)
@@ -1504,7 +1485,7 @@ export async function hasRecordPermissionAssignments(
   // 2b: a sheet with conditional read-deny rules also needs the derive-path scope check — but ONLY when
   // the read-deny flag is on (matching #18 + loadRecordPermissionScopeMap). Flag-off → the rules are inert,
   // so we don't even issue the conditional_read_rules query: a non-opted-in sheet is byte-identical to
-  // pre-2b. loadRowLevelReadDenyEnabled returns false on any error, so an absent column/flag is inert
+  // pre-2b. loadRowLevelReadDenyEnabled returns false for an absent column, so that is inert
   // (never a 500). record_permissions above stays unconditional (it is not flag-gated); only the 2b rule
   // check is gated here.
   if (!(await loadRowLevelReadDenyEnabled(query, sheetId))) return false

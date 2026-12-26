@@ -2217,7 +2217,10 @@ function workbenchConnectionErrorPrefix(context: WorkbenchConnectionErrorContext
 }
 
 function formatWorkbenchConnectionError(error: unknown, context: WorkbenchConnectionErrorContext, side?: WorkbenchSide): string {
-  return `${workbenchConnectionErrorPrefix(context, side)}：${friendlyConnectionErrorMessage(rawErrorMessage(error))}`
+  const text = integrationApiErrorCode(error) === 'CONNECTION_TEST_OWNER_ONLY'
+    ? '只有连接的所有者能测试这个连接。'
+    : friendlyConnectionErrorMessage(rawErrorMessage(error))
+  return `${workbenchConnectionErrorPrefix(context, side)}：${text}`
 }
 
 function selectedSystemForSide(side: WorkbenchSide): WorkbenchExternalSystem | null {

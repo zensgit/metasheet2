@@ -786,6 +786,7 @@
               :key="`toggle-${toggleRenderEpoch}`"
               class="meta-automation__toggle"
               :model-value="rule.enabled"
+              :disabled="switchingRules.has(rule.id) || isRuleBeingSaved(rule.id)"
               data-automation-toggle="true"
               @change="onToggle(rule)"
             >
