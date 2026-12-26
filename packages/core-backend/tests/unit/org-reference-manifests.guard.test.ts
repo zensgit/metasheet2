@@ -19,11 +19,11 @@ import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, createPayloadProgram, payloadTypeDigest, payloadWriterDigest, type PayloadBinding } from '../org-isolation/payload-digest'
 import { unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
 import { OWNERSHIP_RESOLVERS, ownershipBasis, parentChain } from '../org-isolation/ownership'
-import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn } from '../org-isolation/manifest-checks'
+import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn, unboundAcceptanceProblems, unboundReasonProblems } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
-import { UNBOUND_JSON_WRITERS } from '../org-isolation/manifests/unbound-json-writers'
+import { UNBOUND_JSON_WRITERS, UNBOUND_OWNER_ACCEPTANCE, UNBOUND_REASONS } from '../org-isolation/manifests/unbound-json-writers'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
 const backend = path.resolve(__dirname, '../..')
@@ -228,7 +228,7 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
   it('E11 acceptance (field property, real writer path): a helper that adds a person field changes the output and turns the row red', () => {
     const key = 'meta_fields.property'
     const row = PERSISTED_REFERENCES[key]
-    expect(row.writer).toMatchObject({ kind: 'function', symbol: 'sanitizeFieldProperty' })
+    expect(([] as PayloadBinding[]).concat(row.writer!)).toContainEqual(expect.objectContaining({ kind: 'function', symbol: 'sanitizeFieldProperty' }))
     const scratch = scratchBackend()
     try {
       const rows = { [key]: row }
@@ -285,15 +285,71 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(known).toEqual([...known].sort())
   }, 300_000)
 
-  it('E11 closed world: the rows of attack round 4 have every writer bound (approval snapshots completely, meta_records.data its record write services)', () => {
-    const closed = ['approval_instances.policy_snapshot', 'approval_instances.metadata']
-    expect(UNBOUND_JSON_WRITERS.filter(site => closed.includes(site.split(' | ')[0]))).toEqual([])
-    const records = UNBOUND_JSON_WRITERS.filter(site => site.startsWith('meta_records.data | '))
-    expect(records.length).toBeGreaterThan(0)
-    for (const service of ['RecordService.createRecord', 'RecordService.patchRecord', 'RecordService.restoreRecord', 'RecordWriteService.patchRecords']) {
-      expect(records.some(site => site.split(' | ')[2] === service), service).toBe(false)
-    }
+  it('E11 closed world: no write of a bound column is left outside a binding', () => {
+    // The closed-world case above compares the backlog with what it finds; MO-H0 bound what was left of it.
+    expect(UNBOUND_JSON_WRITERS).toEqual([])
+    expect(UNBOUND_OWNER_ACCEPTANCE).toEqual({})
   })
+
+  it('E11 write binding: it follows what flows into the bound column of one write, and nothing else of the handler', () => {
+    const scratch = scratchBackend()
+    try {
+      const probe = 'packages/core-backend/src/services/e11-probe-slice.ts'
+      const sql = "    await query('UPDATE approval_instances SET policy_snapshot = $2::jsonb, updated_by = $3 WHERE id = $1', ['apv', JSON.stringify(payload), actor])"
+      const kysely = "    await db.updateTable('approval_instances').set({ policy_snapshot: JSON.stringify(payload), updated_by: actor }).execute()"
+      const handler = (write: string, over: { built?: string; changed?: string; actor?: string; after?: string } = {}) => [
+        'type Query = (sql: string, params: unknown[]) => Promise<unknown>',
+        `function probePayload(userId: string): Record<string, unknown> { return ${over.built ?? '{ userId }'} }`,
+        `function probeActor(): string { return ${over.actor ?? "'a'"} }`,
+        'export const probeRoutes = (query: Query, db: any, on: (handler: (body: { userId: string }) => Promise<void>) => void) => {',
+        '  on(async (body) => {',
+        '    const actor = probeActor()',
+        '    const payload = probePayload(body.userId)',
+        `    if (body.userId) ${over.changed ?? 'payload.seen = true'}`,
+        write,
+        over.after ?? '',
+        '  })',
+        '}',
+        '',
+      ].join('\n')
+      const key = 'approval_instances.policy_snapshot'
+      const rows = { [key]: PERSISTED_REFERENCES[key] }
+      for (const write of [sql, kysely]) {
+        const save = (source: string) => fs.writeFileSync(path.join(scratch, probe), source)
+        save(handler(write))
+        // One program over the whole scratch backend serves the three checks of this source.
+        const program = programOf(scratch, rows)
+        const found = unboundJsonWriterSites(scratch, rows, program)
+        expect(found).toHaveLength(1)
+        const [, file, symbol, id] = found[0].split(' | ')
+        expect([file, symbol]).toEqual([probe, 'probeRoutes'])
+        const binding: PayloadBinding = { kind: 'write', file, symbol, write: id, column: 'policy_snapshot' }
+        const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), binding] } }
+        expect(unboundJsonWriterSites(scratch, bound, program)).toEqual([])
+        // A binding of another column of the same write holds nothing of this one.
+        const other = { [key]: { ...rows[key], writer: [...bindingsOf(rows), { ...binding, column: 'metadata' }] } }
+        expect(unboundJsonWriterSites(scratch, other, program)).toHaveLength(1)
+
+        const digest = () => payloadWriterDigest(scratch, binding)
+        const first = digest()
+        expect(first).toMatch(/^[0-9a-f]{64}$/)
+        // A field added by the helper that builds the value, or by a later change of the local, is seen.
+        save(handler(write, { built: '{ userId, reviewerUserId: userId }' }))
+        expect(digest()).not.toBe(first)
+        save(handler(write, { changed: 'payload.reviewerUserId = body.userId' }))
+        expect(digest()).not.toBe(first)
+        // What another column takes is not part of this one.
+        save(handler(write, { actor: "'b'" }))
+        expect(digest()).toBe(first)
+        // A second identical write is held by the same binding, and moves the digest.
+        save(handler(write, { after: write }))
+        expect(digest()).not.toBe(first)
+        // A write whose own text changed is another write: the binding no longer finds it.
+        save(handler(write.replace('WHERE id = $1', 'WHERE id = $1 AND true').replace('updated_by: actor }', 'updated_by: actor, note: null }')))
+        expect(digest()).toBeNull()
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
 
   it('E11 closed world: a new writer of a bound column outside its binding is reported in every shape, and binding it clears it (negative case)', () => {
     const scratch = scratchBackend()
@@ -344,6 +400,39 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       expect(unboundJsonWriterSites(scratch, bound, programOf(scratch, bound))).toEqual([])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   }, 300_000)
+
+  it('E11 closed world: every row left in the backlog says why, naming the functions, and no reason is left over', () => {
+    expect(unboundReasonProblems(UNBOUND_JSON_WRITERS, UNBOUND_REASONS)).toEqual([])
+  })
+
+  it('E11 closed world: every owner slice of an unbound row has its acceptance on record', () => {
+    expect(unboundAcceptanceProblems(UNBOUND_JSON_WRITERS, PERSISTED_REFERENCES, UNBOUND_OWNER_ACCEPTANCE)).toEqual([])
+    const sites = ['alpha.data | src/a.ts | f | 1']
+    const json = { 'alpha.data': { refs: 'none' as const, owner: 'MO-H1' } }
+    expect(unboundAcceptanceProblems(sites, json, {})).toEqual(['MO-H1: rows left unbound without an acceptance record'])
+    expect(unboundAcceptanceProblems(sites, json, { 'MO-H1': 'yes', 'MO-H2': 'pending' }))
+      .toEqual(['MO-H1: "yes" is neither pending nor accepted: <who, when>', 'MO-H2: an acceptance record without a backlog row'])
+    expect(unboundAcceptanceProblems(sites, json, { 'MO-H1': 'accepted: MO-H1 2027-01-02' })).toEqual([])
+  })
+
+  it('E11 closed world: a backlog row without a reason, a reason without a row and an unnamed function are reported (negative case)', () => {
+    const sites = [
+      'alpha.data | src/a.ts | bigRouter | 00000001',
+      'alpha.data | src/a.ts | Service.write | 00000002',
+      'beta.meta | src/b.ts | <module> | 00000003',
+    ]
+    const reasons = {
+      'alpha.data': 'bigRouter: 900 lines; Service.write: 400 lines',
+      'beta.meta': '<module>: an anonymous route handler, no declaration to bind',
+    }
+    expect(unboundReasonProblems(sites, reasons)).toEqual([])
+    expect(unboundReasonProblems(sites, { 'alpha.data': reasons['alpha.data'] })).toEqual(['beta.meta: no reason'])
+    expect(unboundReasonProblems(sites, { ...reasons, 'beta.meta': '  ' })).toEqual(['beta.meta: no reason'])
+    expect(unboundReasonProblems(sites, { ...reasons, 'gamma.data': 'bound since' })).toEqual(['gamma.data: a reason without a backlog row'])
+    // A write in a further function of a listed row is not covered by the old reason; a longer name does not count.
+    expect(unboundReasonProblems(sites, { ...reasons, 'alpha.data': 'bigRouter: 900 lines; Service.writeAll: 400 lines' }))
+      .toEqual(['alpha.data: the reason does not name Service.write'])
+  })
 
   // Final review (2026-12-20): one entry per function hid a second write beside a listed one. Every write is an entry of
   // its own: a further write in the same function is a new entry (red against a list that held the first), an identical

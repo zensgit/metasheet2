@@ -14,47 +14,21 @@
  *     the table name also behind a type assertion (`'data_sources' as never`, attack round 5); values handed over as a
  *     variable count for every bound json column of the table.
  * A site is bound when one of its enclosing declarations (function, method, class, variable statement) is in the
- * closure of its row's writer (payload-digest.ts), so a change there changes the pinned digest. The sites that are not
+ * closure of its row's writer (payload-digest.ts), so a change there changes the pinned digest, or when a `write`
+ * binding of the row names it. The sites that are not
  * are named one by one, `<row key> | <file> | <enclosing function> | <id of the write>`; the guard compares them with the
  * known backlog (manifests/unbound-json-writers.ts), so a new unbound write turns it red and the backlog only shrinks.
  */
-import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 import type { PersistedReferenceEntry } from './manifests/types'
-import { closureEntry, payloadWriterClosure, type PayloadWriter } from './payload-digest'
+import { closureEntry, enclosingName, payloadWriterClosure, siteText, sqlText, writeId, type PayloadBinding, type PayloadWriter } from './payload-digest'
 
 export interface JsonWriterSite { key: string; file: string; fn: string; line: number; ancestors: string[]; text: string }
 
-const printer = ts.createPrinter({ removeComments: true })
-/** The write itself, as text that does not move with the lines around it: SQL with its whitespace collapsed, a Kysely
- *  call printed without comments. */
-const siteText = (node: ts.Node, source: ts.SourceFile): string => {
-  const sql = sqlText(node)
-  return (sql ?? printer.printNode(ts.EmitHint.Unspecified, node, source)).replace(/\s+/g, ' ').trim()
-}
-
 const SQL_INSERT = /INSERT INTO (?:public\.)?"?(\w+)"? ?\(([^)]*)\)/gi
 const SQL_UPDATE = /(?:^|[^\w])UPDATE (?:public\.)?"?(\w+)"?(?: (?:AS )?(?!SET\b)\w+)? SET (.*?)(?= WHERE | RETURNING | FROM |$)/gi
-
-function sqlText(node: ts.Node): string | null {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
-  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map(span => ` $X ${span.literal.text}`).join('')
-  return null
-}
-
-/** `Class.method` / `function` / `const` names from the outermost declaration in, for the site's name. */
-function enclosingName(node: ts.Node, source: ts.SourceFile): string {
-  const names: string[] = []
-  for (let at: ts.Node | undefined = node; at; at = at.parent) {
-    if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at) || ts.isPropertyDeclaration(at)) && at.name) names.push(at.name.getText(source))
-    else if (ts.isClassDeclaration(at) && at.name) names.push(at.name.text)
-    else if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && at.initializer
-      && (ts.isArrowFunction(at.initializer) || ts.isFunctionExpression(at.initializer))) names.push(at.name.text)
-  }
-  return names.reverse().join('.') || '<module>'
-}
 
 function ancestorsOf(root: string, node: ts.Node): string[] {
   const out: string[] = []
@@ -238,13 +212,17 @@ export function unboundJsonWriterSiteList(root: string, rows: Readonly<Record<st
     if (!closures.has(key)) closures.set(key, new Set(payloadWriterClosure(root, rows[key].writer as PayloadWriter, program) ?? []))
     return closures.get(key)!
   }
+  // A `write` binding holds exactly the writes it names; every other kind holds the writes inside its closure.
+  const named = (site: JsonWriterSite) => ([] as PayloadBinding[]).concat(rows[site.key].writer ?? [])
+    .some(b => b.kind === 'write' && b.file === site.file && b.symbol === site.fn && b.write === writeId(site.text)
+      && b.column === site.key.split('.')[1])
   const unbound = jsonWriterSites(root, rows, program)
-    .filter(site => !site.ancestors.some(entry => closureOf(site.key).has(entry)))
+    .filter(site => !named(site) && !site.ancestors.some(entry => closureOf(site.key).has(entry)))
     .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.key.localeCompare(b.key))
   const seen = new Map<string, number>()
   const out: Array<JsonWriterSite & { id: string }> = []
   for (const site of unbound) {
-    const base = `${site.key} | ${site.file} | ${site.fn} | ${createHash('sha256').update(site.text).digest('hex').slice(0, 8)}`
+    const base = `${site.key} | ${site.file} | ${site.fn} | ${writeId(site.text)}`
     const n = (seen.get(base) ?? 0) + 1
     seen.set(base, n)
     out.push({ ...site, id: n === 1 ? base : `${base}~${n}` })

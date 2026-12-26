@@ -245,6 +245,8 @@ const grantDbFiles = [
   'tests/integration/org-entry-points-matrix.db.test.ts',
   // MO-S1: the ways around the strict session gate (own scratch database).
   'tests/integration/strict-session-bypasses.db.test.ts',
+  // MO-H0 hard-rule scan (own scratch database, all migrations).
+  'tests/integration/org-hard-rule-scanner.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined

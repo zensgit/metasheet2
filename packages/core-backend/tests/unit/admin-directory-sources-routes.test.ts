@@ -20,22 +20,37 @@ vi.mock('../../src/rbac/service', async (importOriginal) => ({ ...(await importO
 const commandMocks = vi.hoisted(() => ({ unbindDirectorySource: vi.fn(), setDirectorySourcesEnforcement: vi.fn() }))
 vi.mock('../../src/directory/org-directory-sources', async (importOriginal) => ({ ...(await importOriginal<object>()), ...commandMocks }))
 
+// MO-H0: the scan has a connection of its own; its runner is replaced, its error classes are the real ones.
+const scanMocks = vi.hoisted(() => ({ runHardRuleScan: vi.fn() }))
+vi.mock('../../src/org/hard-rule-scan-run', async (importOriginal) => ({ ...(await importOriginal<object>()), ...scanMocks }))
+
 import { adminDirectoryRouter } from '../../src/routes/admin-directory'
+import { HardRuleScanBusyError, HardRuleScanCancelledError } from '../../src/org/hard-rule-scan-run'
 import { DirectorySourceRefusedError, DirectorySourceNotFoundError } from '../../src/directory/org-directory-sources'
 
-type Stub = { statusCode: number; body: unknown; status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub }
+type Stub = {
+  statusCode: number; body: unknown; destroyed?: boolean; writableEnded?: boolean; closers: Array<() => void>
+  status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub
+  on?(event: string, listener: () => void): Stub; off?(event: string, listener: () => void): Stub
+}
 type Layer = { route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (req: Request, res: Response, next: (e?: unknown) => void) => unknown }> } }
 
-async function call(path: '/sources' | '/sources/readiness', user: Record<string, unknown> | undefined): Promise<Stub> {
+async function call(
+  path: '/sources' | '/sources/readiness', user: Record<string, unknown> | undefined, params: Record<string, string> = {},
+  observe: (res: Stub) => void = () => undefined,
+): Promise<Stub> {
   const layer = (adminDirectoryRouter() as unknown as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods.get)
   if (!layer?.route) throw new Error(`GET ${path} is not registered`)
   const res: Stub = {
-    statusCode: 200, body: undefined,
+    statusCode: 200, body: undefined, destroyed: false, writableEnded: false, closers: [],
     status(code) { this.statusCode = code; return this },
-    json(body) { this.body = body; return this },
+    json(body) { this.body = body; this.writableEnded = true; return this },
     setHeader() { return this },
+    on(event, listener) { if (event === 'close') this.closers.push(listener); return this },
+    off(_event, listener) { this.closers = this.closers.filter(one => one !== listener); return this },
   }
-  const req = { method: 'GET', url: path, headers: {}, params: {}, query: {}, body: {}, user } as unknown as Request
+  observe(res)
+  const req = { method: 'GET', url: path, headers: {}, params: {}, query: params, body: {}, user } as unknown as Request
   let failure: unknown
   await layer.route.stack[layer.route.stack.length - 1].handle(req, res as unknown as Response, e => { failure = e })
   if (failure) throw failure
@@ -113,8 +128,9 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(res.statusCode).toBe(200)
     expect(statements[0]).toMatch(/SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY/)
     const data = (res.body as { ok: boolean; data: Record<string, unknown> }).data
-    expect(Object.keys(data).sort()).toEqual(['blockers', 'home', 'isolation', 'mode', 'neverSyncedSources', 'organizationsWithSeveralEnterprises',
-      'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
+    expect(Object.keys(data).sort()).toEqual(['blockers', 'hardRules', 'home', 'isolation', 'mode', 'neverSyncedSources',
+      'organizationsWithSeveralEnterprises', 'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
+    expect(data.hardRules).toBeNull()
     expect(Object.keys(data.strictMode as object).sort()).toEqual(['loginSource', 'platformAdministratorsWithoutOrganization', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
@@ -167,6 +183,53 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(statements.filter(sql => sql !== count[0]).some(sql => /FROM orgs|mo_scoped_table_blockers|FROM user_orgs/.test(sql))).toBe(false)
   })
 
+  const scanReport = { checks: 3, ran: 2, pending: { 'MO-H1': 1 }, partial: 0, incomplete: 0, clean: false,
+    violations: 0, dangling: 0, unresolved: 0, listed: 0, findings: [] }
+
+  it('/sources/readiness: the MO-H0 hard-rule scan runs only when asked for, and its counts join the report', async () => {
+    scanMocks.runHardRuleScan.mockResolvedValue(scanReport)
+    fakeSnapshot()
+    await call('/sources/readiness', PLATFORM_ADMIN, { scan: 'something-else' })
+    expect(scanMocks.runHardRuleScan).not.toHaveBeenCalled()
+
+    fakeSnapshot()
+    const res = await call('/sources/readiness', PLATFORM_ADMIN, { scan: 'hard-rules' })
+    expect(res.statusCode).toBe(200)
+    expect(scanMocks.runHardRuleScan).toHaveBeenCalledTimes(1)
+    expect(scanMocks.runHardRuleScan.mock.calls[0][0].signal.aborted).toBe(false)
+    expect((res.body as { data: { hardRules: unknown; mode: string } }).data).toMatchObject({ hardRules: scanReport, mode: 'shadow' })
+    expect(res.closers).toEqual([])
+  })
+
+  it('/sources/readiness: a second scan while one runs is refused', async () => {
+    scanMocks.runHardRuleScan.mockRejectedValue(new HardRuleScanBusyError())
+    fakeSnapshot()
+    const res = await call('/sources/readiness', PLATFORM_ADMIN, { scan: 'hard-rules' })
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toMatchObject({ error: { code: 'HARD_RULE_SCAN_RUNNING' } })
+  })
+
+  it('/sources/readiness: a caller that goes away cancels the scan and is sent nothing', async () => {
+    let stub: Stub | undefined
+    let signal: AbortSignal | undefined
+    scanMocks.runHardRuleScan.mockImplementation(async (options: { signal: AbortSignal }) => {
+      signal = options.signal
+      for (const close of [...stub!.closers]) close()
+      throw new HardRuleScanCancelledError()
+    })
+    fakeSnapshot()
+    const res = await call('/sources/readiness', PLATFORM_ADMIN, { scan: 'hard-rules' }, one => { stub = one })
+    expect(signal?.aborted).toBe(true)
+    expect(res.body).toBeUndefined()
+  })
+
+  it('/sources/readiness: the hard-rule scan is refused to an organization-level administrator before any read', async () => {
+    const res = await call('/sources/readiness', ORG_ADMIN, { scan: 'hard-rules' })
+    expect(res.statusCode).toBe(403)
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
+    expect(scanMocks.runHardRuleScan).not.toHaveBeenCalled()
+  })
+
   it('/sources: a platform administrator gets the source rows and the switch mode, not who changed it', async () => {
     fakeSnapshot()
     const res = await call('/sources', PLATFORM_ADMIN)
@@ -184,7 +247,7 @@ async function post(path: string, params: Record<string, string>, body: Record<s
   const layer = (adminDirectoryRouter() as unknown as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods.post)
   if (!layer?.route) throw new Error(`POST ${path} is not registered`)
   const res: Stub = {
-    statusCode: 200, body: undefined,
+    statusCode: 200, body: undefined, closers: [],
     status(code) { this.statusCode = code; return this },
     json(value) { this.body = value; return this },
     setHeader() { return this },

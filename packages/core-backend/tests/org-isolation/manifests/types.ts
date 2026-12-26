@@ -54,7 +54,7 @@ export interface ReferenceColumnEntry {
   seed?: true
 }
 
-export interface PayloadBinding { kind: 'type' | 'function' | 'method' | 'callers'; file: string; symbol: string; arg?: number }
+export interface PayloadBinding { kind: 'type' | 'function' | 'method' | 'callers' | 'write'; file: string; symbol: string; arg?: number; write?: string; column?: string }
 
 export interface PersistedReferenceEntry {
   /** `none` = holds no reference to organization data; a list = the JSON paths that do; `open` = untyped,

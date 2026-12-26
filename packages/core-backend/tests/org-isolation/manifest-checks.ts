@@ -54,6 +54,39 @@ export function tablesCreatedIn(dirs: string[]): Set<string> {
   return created
 }
 
+/** MO-H0 E11: every row of the unbound-writer backlog says why it stays, naming each function it excuses (so a further
+ *  write in another function cannot sit under an old reason), and no reason is left without a backlog row. */
+export function unboundReasonProblems(sites: readonly string[], reasons: Readonly<Record<string, string>>): string[] {
+  const rows = new Map<string, Set<string>>()
+  for (const site of sites) {
+    const [key, , fn] = site.split(' | ')
+    if (!rows.has(key)) rows.set(key, new Set())
+    rows.get(key)!.add(fn)
+  }
+  const problems: string[] = []
+  for (const [key, functions] of rows) {
+    const reason = reasons[key]
+    if (!reason?.trim()) { problems.push(`${key}: no reason`); continue }
+    for (const fn of functions) {
+      const named = new RegExp(`(?<![\\w.])${fn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.])`)
+      if (!named.test(reason)) problems.push(`${key}: the reason does not name ${fn}`)
+    }
+  }
+  for (const key of Object.keys(reasons)) if (!rows.has(key)) problems.push(`${key}: a reason without a backlog row`)
+  return problems
+}
+
+/** MO-H0 E11: each owner slice of a row left unbound has its acceptance on record ('pending' until it accepts). */
+export function unboundAcceptanceProblems(sites: readonly string[], json: Manifests['json'], acceptance: Readonly<Record<string, string>>): string[] {
+  const owners = new Set(sites.map(site => json[site.split(' | ')[0]]?.owner ?? '?'))
+  const problems = [...owners].filter(owner => !acceptance[owner]).map(owner => `${owner}: rows left unbound without an acceptance record`)
+  for (const [owner, state] of Object.entries(acceptance)) {
+    if (!owners.has(owner)) problems.push(`${owner}: an acceptance record without a backlog row`)
+    else if (state !== 'pending' && !/^accepted: \S/.test(state)) problems.push(`${owner}: "${state}" is neither pending nor accepted: <who, when>`)
+  }
+  return problems.sort()
+}
+
 /** Tables a migration creates with no table-class row and no retirement entry, and retirement entries gone stale. */
 export function migrationRegistrationProblems(created: Set<string>, classes: Manifests['classes'], retired: readonly string[]): { missing: string[]; staleRetired: string[] } {
   return {

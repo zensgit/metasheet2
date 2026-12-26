@@ -199,6 +199,9 @@ describe('source files that name a capability table', () => {
     'packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts',
     'packages/core-backend/src/integrations/integration-capability-evaluate.ts',
     'packages/core-backend/src/integrations/integration-capability-resolve-core.ts',
+    // MO-H0: the hard-rule readiness scan counts cross-organization references of the two capability tables
+    // (bound_org_id, integration_id); read-only, org-hard-rule-spec.guard.test.ts refuses a write statement there.
+    'packages/core-backend/src/org/hard-rule-spec-generated.ts',
     // R90 kit test fixture: a frozen list of migration file names. It runs no SQL.
     'scripts/ops/r90/fixtures/migration-names.txt',
   ]

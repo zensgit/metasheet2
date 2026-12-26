@@ -9,6 +9,7 @@
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
  */
+import type { HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
 
@@ -288,13 +289,16 @@ export async function readHomeOrganizationReadiness(query: IsolationRulesQuery):
   }
 }
 
-/** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a) and the
- *  home organization section (null before MO-A3a), and the strict-mode switches. */
+/** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a), the home
+ *  organization section (null before MO-A3a), the strict-mode switches and the hard-rule scan of MO-H0. */
 export type ReadinessReport = DirectorySourcesReadiness & {
   registry: RegistryReadiness | null
   isolation: IsolationReadiness | null
   home: HomeOrganizationReadiness | null
   strictMode: StrictModeReadiness
+  /** Null here: the scan reads every referencing row, so it runs on its own connection and only when asked for
+   *  (hard-rule-scan-run.ts), and on production it is an owner step (O-1). The route fills it in. */
+  hardRules: HardRuleReport | null
 }
 
 export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
@@ -302,7 +306,7 @@ export async function readReadiness(query: IsolationRulesQuery): Promise<Readine
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
   const strictMode = await readStrictModeReadiness(query, organization !== null)
-  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode }
+  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules: null }
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
