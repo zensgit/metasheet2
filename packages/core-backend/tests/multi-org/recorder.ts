@@ -294,3 +294,21 @@ export function testFileResults(report: VitestResults, root: string) {
   failures.sort((a, b) => a.file.localeCompare(b.file))
   return { files: report.testResults.length, passed, failed: failures.length, skipped, failures }
 }
+
+/**
+ * The files a lane was given set against what vitest reports, by name: a config can exclude a file it is given, and a
+ * suite can skip every case. Either way the file was not run, and nothing else would say so.
+ */
+export function unaccountedFiles(given: readonly string[], report: VitestResults, root: string): string[] {
+  const results = new Map(report.testResults.map(result => [path.relative(root, result.name), result]))
+  const skippedWhole = (result: VitestResults['testResults'][number]): boolean =>
+    result.status !== 'failed' && !result.assertionResults.some(one => one.status === 'passed' || one.status === 'failed')
+  return [
+    ...given.flatMap(file => {
+      const result = results.get(file)
+      if (!result) return [`${file}: no result`]
+      return skippedWhole(result) ? [`${file}: no case ran`] : []
+    }),
+    ...[...results.keys()].filter(file => !given.includes(file)).map(file => `${file}: not given to this lane`),
+  ]
+}

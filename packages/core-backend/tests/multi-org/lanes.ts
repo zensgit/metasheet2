@@ -55,6 +55,24 @@ export const SANDBOXED = named(
   'stock-preparation-yida-initialization-browser-realdb.test.ts', 'automation-synthetic-preview-browser-realdb.test.ts',
 )
 
+/**
+ * vitest.integration.config.ts excludes these: each has the config of its own CI step, which leaves token-claim trust
+ * off. Their lanes run that config with the recorder added (vitest.multi-org-*.config.ts).
+ */
+export const TASKS_ENABLEMENT = named('task-enablement-http.db.test.ts')
+export const PERMISSION_LIFECYCLE = named('permission-lifecycle-realdb.test.ts', 'permission-role-delete-realdb.test.ts')
+export const PERMISSION_UX_ADMIN = named('permission-ux-admin.db.test.ts')
+export const PERMISSION_UX_LEGACY = named('permission-ux-legacy.db.test.ts')
+export const PERMISSION_UX_WITNESS = named('permission-ux-scope-witness.db.test.ts')
+
+/** Authorization suites that no workflow and no runner names; each skips without its own database URL. */
+export const UNCOVERED_AUTHORIZATION = named(
+  'authorization-operation-http.db.test.ts', 'stock-preparation-guard-authorization.db.test.ts',
+)
+
+export const PERMISSION_BROWSER = named('permission-browser-realdb.test.ts')
+export const BUSINESS_CHECK = named('business-check-realdb.test.ts')
+
 const INTEGRATION_CONFIG = 'vitest.multi-org.config.ts'
 
 const realDatabase = ({ url, directory }: LaneContext): Record<string, string> => ({
@@ -67,16 +85,31 @@ const realDatabase = ({ url, directory }: LaneContext): Record<string, string> =
 })
 
 const authorizationFence = (file: string): boolean =>
-  /^tests\/integration\/(authorization-operation-[^/]+|authorization-exception-write|stock-preparation-guard-authorization)\.db\.test\.ts$/.test(file)
+  /^tests\/integration\/(authorization-operation-[^/]+|authorization-exception-write)\.db\.test\.ts$/.test(file)
 
 /** Files this run does not execute, with what the report says about each group. */
 export const NOT_RUN: ReadonlyArray<{ why: string; takes: (file: string) => boolean }> = [
   { why: 'run only inside the YiDa sandbox, on a database cluster it builds itself', takes: SANDBOXED },
   {
+    why: 'NOT covered anywhere: no CI workflow runs them (each skips without its own database URL and no runner names '
+      + 'the file), and they work through the authorization schema fence, which refuses a database carrying the recorder',
+    takes: UNCOVERED_AUTHORIZATION,
+  },
+  {
     // The fence attests the schema of the tables it locks, triggers included; the recorder adds triggers there.
     why: 'ask for databases by exact name and act through the authorization schema fence, which refuses a database '
       + 'carrying the recorder; permission-authorization-operation-realdb.yml runs them with one organization',
     takes: authorizationFence,
+  },
+  {
+    why: 'accepts only a database named permission_boundaries_synthetic, which the recorder does not take as disposable, '
+      + 'and commits through the authorization schema fence; plugin-tests.yml runs it with one organization',
+    takes: PERMISSION_BROWSER,
+  },
+  {
+    why: 'builds its own tables in a private schema, so it writes no table that is counted; '
+      + 'permission-business-check-realdb.yml runs it with one organization',
+    takes: BUSINESS_CHECK,
   },
   { why: 'needs a Redis server; writes no database', takes: named('redis-runtime-stores.integration.test.ts') },
   {
@@ -89,6 +122,32 @@ export const LANES: readonly Lane[] = [
   {
     name: 'attendance-timezone', database: 'mo_multiorg_attendance_timezone', config: INTEGRATION_CONFIG,
     env: realDatabase, counted: true, migrate: true, takes: ATTENDANCE_TIMEZONE,
+  },
+  // Before the tasks lane, whose pattern takes this file too.
+  {
+    name: 'tasks-enablement', database: 'mo_multiorg_tasks_enablement', config: 'vitest.multi-org-tasks-enablement.config.ts',
+    env: () => ({ EXPECT_DB: '1', RBAC_OPTIONAL: '' }), counted: true, migrate: true, takes: TASKS_ENABLEMENT,
+  },
+  {
+    name: 'permission-lifecycle', database: 'mo_multiorg_permission_lifecycle',
+    config: 'vitest.multi-org-permission-lifecycle.config.ts', env: () => ({ EXPECT_DB: '1' }),
+    counted: true, migrate: true, takes: PERMISSION_LIFECYCLE,
+  },
+  // The two ux suites ask for the admin review database name; the suffix keeps it named as disposable.
+  {
+    name: 'permission-ux-admin', database: 'admin_review_synthetic_ux_admin_mo_multiorg',
+    config: 'vitest.multi-org-permission-ux-admin.config.ts', env: () => ({ EXPECT_DB: '1', NODE_ENV: 'test' }),
+    counted: true, migrate: true, takes: PERMISSION_UX_ADMIN,
+  },
+  {
+    name: 'permission-ux-legacy', database: 'admin_review_synthetic_ux_legacy_mo_multiorg',
+    config: 'vitest.multi-org-permission-ux-legacy.config.ts', env: () => ({ EXPECT_DB: '1', NODE_ENV: 'test' }),
+    counted: true, migrate: true, takes: PERMISSION_UX_LEGACY,
+  },
+  {
+    name: 'permission-ux-witness', database: 'mo_multiorg_permission_ux_witness',
+    config: 'vitest.multi-org-permission-ux-witness.config.ts', env: () => ({ EXPECT_DB: '1', NODE_ENV: 'test' }),
+    counted: true, migrate: true, takes: PERMISSION_UX_WITNESS,
   },
   {
     name: 'tasks', database: 'mo_multiorg_tasks', config: INTEGRATION_CONFIG,
