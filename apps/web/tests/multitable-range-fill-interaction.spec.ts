@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App } from 'vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import { useLocale } from '../src/composables/useLocale'
+import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 import type { MetaField, MetaRecord, MetaRowActions } from '../src/multitable/types'
 import { serializeClipboardMatrix, type RangeChange } from '../src/multitable/utils/grid-range-fill'
 
@@ -22,6 +23,7 @@ function rows(): MetaRecord[] {
 type GridState = {
   rows: MetaRecord[]
   visibleFields: MetaField[]
+  effectiveDemandDates?: GridDemandDates
   rangeContextKey: string
   canEdit: boolean
   fieldReadOnlyIds: string[]
@@ -902,6 +904,113 @@ describe('grid paste without the async Clipboard API (plain-HTTP deployment)', (
     expect(viaButton.commits).toHaveLength(commits)
     expect(viaButton.patches).toEqual([])
     expect(viaKeyboard).toEqual(viaButton)
+  })
+})
+
+describe('stock-prep demand date fill', () => {
+  const day: MetaField = { id: 'day', name: 'Demand date', type: 'date' }
+  const calculated = { recordId: 'r1', effectiveDemandDate: '2026-12-23', status: 'calculated', valid: true } as const
+  const review = { recordId: 'r1', effectiveDemandDate: null, status: 'needs_review', valid: false } as const
+
+  it('freezes the displayed calculated date at handle press and writes it as a manual override', async () => {
+    const grid = await mountGrid({
+      visibleFields: [day],
+      rows: [
+        { id: 'r1', version: 5, data: { lead: 2 } },
+        { id: 'r2', version: 8, data: { day: '2026-12-30' } },
+      ],
+      effectiveDemandDates: { fieldId: day.id, byRecord: new Map([['r1', calculated]]) },
+    })
+    expect(grid.cell(0, 0).textContent).toContain('2026-12-23')
+    await clickCell(grid, 0, 0)
+    grid.get('[data-test="range-copy"]').click()
+    await settled(grid)
+    expect(writeText).toHaveBeenCalledWith('2026-12-23')
+    await mouse(grid.get('[data-test="range-fill-handle"]'), 'mousedown')
+    grid.state.effectiveDemandDates!.byRecord.clear()
+    await nextTick()
+    await mouse(grid.cell(1, 0), 'mouseup')
+    await settled(grid)
+    expect(grid.commitRange).toHaveBeenCalledWith([
+      { recordId: 'r2', fieldId: day.id, value: '2026-12-23', expectedVersion: 8 },
+    ])
+    expect(grid.state.rows[0].data).toEqual({ lead: 2 })
+  })
+
+  it('uses the displayed calculated and manual days as the two series seeds', async () => {
+    const initial = rows()
+    initial[0].data.day = null
+    initial[1].data.day = '2026-12-25'
+    initial[2].data.day = '2026-12-30'
+    const grid = await mountGrid({
+      rows: initial, visibleFields: [day],
+      effectiveDemandDates: { fieldId: day.id, byRecord: new Map([['r1', calculated]]) },
+    })
+    const mode = grid.get('[data-test="range-mode"]') as HTMLSelectElement
+    mode.value = 'series'
+    mode.dispatchEvent(new Event('change', { bubbles: true }))
+    await rectangle(grid, 0, 0, 1, 0)
+    await fill(grid, 3, 0)
+    expect(grid.commitRange).toHaveBeenCalledWith([
+      { recordId: 'r3', fieldId: day.id, value: '2026-12-27', expectedVersion: 11 },
+      { recordId: 'r4', fieldId: day.id, value: '2026-12-29', expectedVersion: 14 },
+    ])
+  })
+
+  it.each([
+    review,
+    { ...calculated, effectiveDemandDate: null },
+    { ...calculated, effectiveDemandDate: '2026-02-30' },
+  ])('skips an unresolved date ($status, $effectiveDemandDate) and explains why nothing was submitted', async date => {
+    useLocale().setLocale('zh-CN')
+    const initial = rows()
+    initial[1].data.day = '2026-12-30'
+    const grid = await mountGrid({
+      rows: initial, visibleFields: [day],
+      effectiveDemandDates: { fieldId: day.id, byRecord: new Map([['r1', date]]) },
+    })
+    await clickCell(grid, 0, 0)
+    await fill(grid, 1, 0)
+    await settled(grid)
+    expect(grid.commitRange).not.toHaveBeenCalled()
+    expect(grid.get('[data-test="range-status"]').textContent).toMatch(/需求日期.*跳过.*未提交/)
+  })
+
+  it.each(['copy', 'series'])('skips a review-only date but fills the neighboring number in %s mode', async mode => {
+    const initial = rows()
+    initial[1].data.day = '2026-12-30'
+    const grid = await mountGrid({
+      rows: initial, visibleFields: [day, fields()[2]],
+      effectiveDemandDates: { fieldId: day.id, byRecord: new Map([['r1', { ...review, effectiveDemandDate: '2026-12-19' }]]) },
+    })
+    const select = grid.get('[data-test="range-mode"]') as HTMLSelectElement
+    select.value = mode
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await rectangle(grid, 0, 0, 0, 1)
+    await fill(grid, 1, 1)
+    await settled(grid)
+    expect(grid.commitRange).toHaveBeenCalledWith([
+      { recordId: 'r2', fieldId: 'amount', value: mode === 'copy' ? 10 : 11, expectedVersion: 8 },
+    ])
+    expect(grid.get('[data-test="range-status"]').textContent).toMatch(/saved.*demand date.*skipped/i)
+  })
+
+  it('keeps a genuine blank distinct from a review-only date when repeating the same column', async () => {
+    const initial = rows()
+    initial[0].data.day = null
+    initial[2].data.day = '2026-12-30'
+    initial[3].data.day = '2026-12-31'
+    const grid = await mountGrid({
+      rows: initial, visibleFields: [day],
+      effectiveDemandDates: { fieldId: day.id, byRecord: new Map([['r2', { ...review, recordId: 'r2' }]]) },
+    })
+    await rectangle(grid, 0, 0, 1, 0)
+    await fill(grid, 3, 0)
+    await settled(grid)
+    expect(grid.commitRange).toHaveBeenCalledWith([
+      { recordId: 'r3', fieldId: day.id, value: null, expectedVersion: 11 },
+    ])
+    expect(grid.get('[data-test="range-status"]').textContent).toMatch(/demand date.*skipped/i)
   })
 })
 
