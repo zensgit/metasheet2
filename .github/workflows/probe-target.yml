@@ -1,7 +1,10 @@
 name: 探针目标
 on:
-  pull_request:
-    branches: [main, develop]
+  push:
+    branches:
+      - probe/7408-gate-unmounted
+permissions:
+  contents: read
 jobs:
   target:
     runs-on: ubuntu-22.04
