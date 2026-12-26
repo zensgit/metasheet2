@@ -19,7 +19,7 @@
       <p data-testid="sp-yida-draft-recheck">恢复只带回填写内容：测试连接、读取字段和预演都要重新做一遍；恢复本身不占用槽位、不代表确认、不授权、不写宜搭。</p>
       <p v-if="restoredDraft.credentialHint" data-testid="sp-yida-draft-credentials">{{ restoredDraft.credentialHint }}</p>
       <button type="button" data-testid="sp-yida-draft-continue" @click="restoredDraft = null">继续填写</button>
-      <button type="button" data-testid="sp-yida-draft-discard" :disabled="draftBusy" @click="discardDraft">丢弃草稿</button>
+      <button type="button" data-testid="sp-yida-draft-discard" :disabled="draftBusy || draftState === 'saving'" @click="discardDraft">丢弃草稿</button>
     </div>
     <p v-if="draftStatusText" data-testid="sp-yida-draft-status" :data-state="draftState">{{ draftStatusText }}</p>
     <button v-if="draftState === 'conflict'" type="button" data-testid="sp-yida-draft-overwrite" :disabled="draftBusy" @click="overwriteDraft">用本页内容覆盖草稿</button>
@@ -949,11 +949,12 @@ function applyDraft(content: YidaSetupDraftContent): void {
 }
 function scheduleDraft(): void {
   if (!draftsOn.value || !draftLoaded || invalidated.value || draftState.value === 'conflict') return
+  if (draftWriting) { draftAgain = true; return }
+  clearDraftTimer()
   const text = JSON.stringify(draftContent())
   if (text === lastSavedText || (draftVersion === 0 && text === blankDraftText)) { if (draftState.value === 'pending') draftState.value = draftVersion ? 'saved' : 'idle'; return }
   draftState.value = 'pending'
-  clearDraftTimer()
-  draftTimer = setTimeout(() => { draftTimer = null; void flushDraft() }, DRAFT_DELAY)
+  draftTimer = setTimeout(() => { draftTimer = null; if (!draftBusy.value) void flushDraft() }, DRAFT_DELAY)
 }
 async function flushDraft(): Promise<void> {
   if (draftWriting) { draftAgain = true; return }
@@ -964,11 +965,13 @@ async function flushDraft(): Promise<void> {
   draftWriting = true; draftState.value = 'saving'
   try {
     const saved = await sessionClient().writeDraft({ expectedVersion: draftVersion, content })
-    if (active !== generation) return
+    if (active !== generation || !draftLoaded) return
     draftVersion = saved.version; lastSavedText = text
-    draftSavedAt.value = clock(saved.updatedAt); draftState.value = 'saved'
+    draftSavedAt.value = clock(saved.updatedAt)
+    draftAgain = JSON.stringify(draftContent()) !== text
+    draftState.value = draftAgain ? 'pending' : 'saved'
   } catch (error) {
-    if (active !== generation) return
+    if (active !== generation || !draftLoaded) return
     const code = error instanceof YidaInitializationClientError ? error.code : ''
     draftState.value = code === 'YIDA_SETUP_DRAFT_CONFLICT' ? 'conflict' : 'error'
   } finally {
@@ -992,18 +995,24 @@ async function overwriteDraft(): Promise<void> {
   finally { if (active === generation) draftBusy.value = false }
 }
 async function discardDraft(): Promise<void> {
-  if (draftBusy.value) return
+  if (draftBusy.value || draftWriting) return
   const active = generation
   draftBusy.value = true
   try {
-    await sessionClient().discardDraft()
+    await sessionClient().discardDraft(draftVersion)
     if (active !== generation) return
     clearDraftTimer(); restoredDraft.value = null
     forgetTestedPair(); clearPrivate(); resetDraftInputs()
     draftVersion = 0; lastSavedText = JSON.stringify(draftContent()); draftTouched = false
     draftState.value = 'idle'
   } catch (error) {
-    if (active === generation) connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+    if (active !== generation) return
+    const code = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+    if (code === 'YIDA_SETUP_DRAFT_CONFLICT') { clearDraftTimer(); draftState.value = 'conflict' }
+    else {
+      connectionError.value = code
+      if (draftState.value === 'pending' && draftTimer === null) scheduleDraft()
+    }
   } finally { if (active === generation) draftBusy.value = false }
 }
 async function discardSavedDraft(): Promise<void> {

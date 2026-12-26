@@ -969,8 +969,10 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     })
   })))
   router.post('/initialization/draft/discard', whenSetupDrafts(route(200, async (req, owner) => {
-    const commandId = id(record(req.body, ['commandId']).commandId)
-    const result = await setupDraftPort!.discard(owner, { commandId })
+    const body = record(req.body, ['commandId'], ['expectedVersion'])
+    const commandId = id(body.commandId)
+    const result = await setupDraftPort!.discard(owner, { commandId,
+      ...(Object.hasOwn(body, 'expectedVersion') ? { expectedVersion: integer(body.expectedVersion, 1, 2147483647) } : {}) })
     return dto(() => {
       const row = record(result, ['commandId', 'discarded'])
       if (row.commandId !== commandId || row.discarded !== true) fail()
