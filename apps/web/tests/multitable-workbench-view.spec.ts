@@ -51,6 +51,7 @@ const { inspectorStubSeen, gridStubSeen, formStubSeen } = vi.hoisted(() => ({
     deleteAttachmentFn: undefined as ((attachmentId: string, context?: { recordId?: string; fieldId?: string }) => Promise<unknown>) | undefined,
     // The record the drawer shows (the grid's row, or the workbench's copy of it).
     record: null as { id: string; version: number; data: Record<string, unknown> } | null,
+    dateReverts: {} as Record<string, number>,
   },
   gridStubSeen: {
     fetchRecord: undefined as ((recordId: string) => Promise<unknown>) | undefined,
@@ -716,6 +717,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       // binding arrives as a typed prop and is rendered below as the same `[data-test=
       // drawer-field-error][data-field-id]` node the real MetaRecordFieldsPanel renders.
       fieldErrors: { type: Object as PropType<Record<string, string> | null>, default: null },
+      dateReverts: { type: Object as PropType<Record<string, number>>, default: undefined },
       // #5808: the comment-tab props the real inspector forwards to MetaCommentsPanel, declared so the
       // opt-in real panel below receives them typed (see `inspectorStubRealComments`).
       comments: { type: Array, default: () => [] },
@@ -766,6 +768,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       inspectorStubSeen.uploadFn = this.$props.uploadFn as typeof inspectorStubSeen.uploadFn
       inspectorStubSeen.deleteAttachmentFn = this.$props.deleteAttachmentFn as typeof inspectorStubSeen.deleteAttachmentFn
       inspectorStubSeen.record = (this.$props.record as typeof inspectorStubSeen.record) ?? null
+      inspectorStubSeen.dateReverts = { ...this.$props.dateReverts }
       if (inspectorStubRealComments.realInspector) {
         // #5813: stays mounted while hidden, like the real shell at the workbench call site.
         const shownRecordId = this.$props.visible ? (this.$props.record as { id?: string } | null)?.id ?? '' : ''
@@ -7834,6 +7837,19 @@ describe('MultitableWorkbench view wiring', () => {
       expect(showErrorSpy).toHaveBeenCalledTimes(1)
       expect(showErrorSpy).toHaveBeenCalledWith('Insufficient permissions')
       expect(fieldErrorEl('fld_title')).toBeNull()
+    })
+
+    it('a failed save with nothing shown under the field tells the field to go back to its stored value; an inline error does not', async () => {
+      await openRec1()
+      inspectorStubSeen.dateReverts = {}
+      rejectNextPatch('Title is too long', { status: 422, code: 'VALIDATION_ERROR', fieldErrors: { fld_title: 'Title is too long' } })
+      await patchTitle()
+      expect(inspectorStubSeen.dateReverts).toEqual({})
+      rejectNextPatch('Server error', { status: 500, code: 'INTERNAL_ERROR' })
+      await patchTitle()
+      expect(inspectorStubSeen.dateReverts).toEqual({ fld_title: 1 })
+      await patchTitle()
+      expect(inspectorStubSeen.dateReverts).toEqual({ fld_title: 2 })
     })
 
     it('a failure recorded for a DIFFERENT record/field is never attributed to this control — toast as before', async () => {

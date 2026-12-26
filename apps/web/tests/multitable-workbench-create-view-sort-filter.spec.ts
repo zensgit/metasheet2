@@ -1404,8 +1404,14 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
       expect(document.querySelector('.meta-toolbar__filter-panel')).toBeNull()
 
       const readsWhileEditable = env.loadView.mock.calls.length
-      gridTableProbe.emit!('set-page-size', 100)
-      await flushUi()
+      const blocked = 'A filter has an unfinished date or time. Correct or remove it first.'
+      for (const [event, value] of [['set-page-size', 100], ['go-to-page', 2], ['toggle-sort', 'fld_title']] as const) {
+        showErrorSpy.mockClear()
+        gridTableProbe.emit!(event, value)
+        await flushUi()
+        expect(showErrorSpy.mock.calls).toEqual([[blocked]])
+      }
+      showErrorSpy.mockClear()
       expect(env.loadView).toHaveBeenCalledTimes(readsWhileEditable)
       expect(env.updateView).not.toHaveBeenCalled()
       expect(env.workbenchUpdateView).not.toHaveBeenCalled()

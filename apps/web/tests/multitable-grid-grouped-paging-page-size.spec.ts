@@ -693,6 +693,9 @@ describe('MetaGridTable footer (客户反馈 2026-10-21)', () => {
     select.value = '200'
     select.dispatchEvent(new Event('change'))
     expect(onSetPageSize).toHaveBeenCalledWith(200)
+    // The parent refused it: the box shows the size in use.
+    await nextTick()
+    expect(select.value).toBe('50')
   })
 
   it('keeps the select when everything fits on one page at a non-default size (so it can be changed back); none without options or at default on one page', async () => {
