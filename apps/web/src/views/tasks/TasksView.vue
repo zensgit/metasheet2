@@ -118,6 +118,7 @@
                 type="text"
                 data-testid="tasks-detail-add-assignee-input"
                 :placeholder="t.addAssigneePlaceholder"
+                :aria-label="t.addAssigneePlaceholder"
               />
               <button
                 type="submit"
@@ -292,6 +293,7 @@
                   type="text"
                   data-testid="tasks-detail-set-parent-input"
                   :placeholder="t.setParentPlaceholder"
+                  :aria-label="t.setParentPlaceholder"
                 />
                 <button
                   type="submit"
@@ -372,6 +374,7 @@
                   type="text"
                   data-testid="tasks-detail-add-follower-input"
                   :placeholder="t.addFollowerPlaceholder"
+                  :aria-label="t.addFollowerPlaceholder"
                 />
                 <button
                   type="submit"
@@ -421,7 +424,7 @@
               <ul v-if="commentsResult.kind === 'ok'" data-testid="tasks-detail-comments-list">
                 <li v-for="comment in commentsResult.items" :key="comment.id" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
-                    <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input"></textarea>
+                    <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input" :aria-label="t.commentEditLabel"></textarea>
                     <button
                       type="button"
                       data-testid="tasks-detail-comment-edit-save"
@@ -437,7 +440,7 @@
                     <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ codeMessage(editCommentError, t) }}</p>
                   </template>
                   <template v-else>
-                    <span data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
+                    <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
                     <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
                     <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
                     <span
@@ -445,6 +448,7 @@
                       class="tasks-view__person-inactive"
                       data-testid="tasks-detail-comment-author-inactive"
                     >{{ t.memberInactiveMark }}</span>
+                    <time data-testid="tasks-detail-comment-time" :datetime="comment.createdAt">{{ formatViewerInstant(comment.createdAt, undefined, viewerLocale) }}</time>
                     <template v-if="canEditOwnComment(comment)">
                       <button
                         type="button"
@@ -465,7 +469,7 @@
                 </li>
               </ul>
               <form v-if="canCommentTask" class="tasks-view__create-comment" data-testid="tasks-detail-comment-form" @submit.prevent="onCreateComment">
-                <textarea v-model="newCommentBody" data-testid="tasks-detail-comment-input"></textarea>
+                <textarea v-model="newCommentBody" data-testid="tasks-detail-comment-input" :aria-label="t.commentNewLabel"></textarea>
                 <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
               </form>
               <p v-if="commentError" class="tasks-view__message" data-testid="tasks-detail-comment-error" role="alert">
@@ -2979,6 +2983,10 @@ onMounted(loadPageForReader)
 }
 
 .tasks-view__detail-description {
+  white-space: pre-wrap;
+}
+
+.tasks-view__comment-body {
   white-space: pre-wrap;
 }
 

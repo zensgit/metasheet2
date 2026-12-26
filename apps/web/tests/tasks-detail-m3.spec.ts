@@ -879,6 +879,51 @@ describe('TasksView detail — comments', () => {
     expect(rows[1].querySelector('[data-testid="tasks-detail-comment-body"]')?.textContent).toBe('已删除')
   })
 
+  it('preserves line breaks in the comment body', async () => {
+    const body = 'First line\n  Second line'
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment({ body })] })
+    const el = await mountAt('/tasks/t1')
+
+    const rendered = shown(el, 'tasks-detail-comment-body')
+    expect(rendered?.classList.contains('tasks-view__comment-body')).toBe(true)
+    expect(rendered?.textContent).toBe(body)
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/\.tasks-view__comment-body\s*\{\s*white-space:\s*pre-wrap;/)
+  })
+
+  it('shows the creation time on live and deleted comments', async () => {
+    const { formatViewerInstant } = await import('../src/tasks/tasksDateDisplay')
+    const items = [
+      comment({ id: 'c1', createdAt: '2026-09-28T10:15:00Z' }),
+      comment({ id: 'c2', deleted: true, body: null, createdAt: '2026-09-29T12:30:00+08:00' }),
+    ]
+    h_.listComments.mockResolvedValue({ kind: 'ok', items })
+    const el = await mountAt('/tasks/t1')
+
+    const rows = shownAll(el, 'tasks-detail-comment')
+    expect(rows).toHaveLength(items.length)
+    rows.forEach((row, index) => {
+      const { createdAt } = items[index]
+      const time = row.querySelector('time[data-testid="tasks-detail-comment-time"]')
+      expect(time?.getAttribute('datetime')).toBe(createdAt)
+      expect(time?.textContent).toBe(formatViewerInstant(createdAt, undefined, 'zh-CN'))
+    })
+  })
+
+  it('names both comment textareas and the three by-id inputs', async () => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()] })
+    const el = await mountAt('/tasks/t1')
+
+    expect(shown(el, 'tasks-detail-add-assignee-input')?.getAttribute('aria-label')).toBe('添加负责人（用户ID）')
+    expect(shown(el, 'tasks-detail-set-parent-input')?.getAttribute('aria-label')).toBe('设为子任务（填写父任务ID）')
+    expect(shown(el, 'tasks-detail-add-follower-input')?.getAttribute('aria-label')).toBe('添加关注人（用户ID）')
+    expect(shown(el, 'tasks-detail-comment-input')?.getAttribute('aria-label')).toBe('评论内容')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')?.getAttribute('aria-label')).toBe('编辑评论内容')
+  })
+
   it('a listComments error shows tasks-detail-comments-error WITHOUT blanking the rendered task', async () => {
     h_.listComments.mockResolvedValue({ kind: 'error', status: 500 })
     const el = await mountAt('/tasks/t1')
