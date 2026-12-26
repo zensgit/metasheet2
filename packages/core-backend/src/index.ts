@@ -1645,7 +1645,7 @@ export class MetaSheetServer {
         verifyToken: async (token: string) => {
           const sessionClass = classifyVerifiedSessionPayload(authService.readTokenPayload(token))
           if (sessionClass === 'strict' || sessionClass === 'conflict') return null
-          return await authService.verifyToken(token, ...this.strictTokenOptions())
+          return await authService.verifyToken(token, { multiOrgStrict: false })
         },
         checkPermission: (user: UserInfo, resource: string, action: string) => {
           // Convert UserInfo to User for authService
