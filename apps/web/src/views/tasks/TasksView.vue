@@ -422,7 +422,7 @@
                 data-testid="tasks-detail-comments-truncated"
               >{{ t.commentsTruncated }}</p>
               <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
-                <li v-for="comment in commentsResult.items" :key="comment.id" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
+                <li v-for="comment in commentsResult.items" :key="comment.id" class="tasks-view__comment" :data-comment-id="comment.id" :tabindex="comment.deleted ? -1 : undefined" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
                     <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input" :aria-label="t.commentEditLabel"></textarea>
                     <button
@@ -3047,13 +3047,19 @@ onMounted(loadPageForReader)
   white-space: pre-wrap;
 }
 
-.tasks-view__comment-body {
-  white-space: pre-wrap;
+.tasks-view__comment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 0;
 }
 
-/* The template drops the line breaks between these elements, so without a margin they touch. */
-.tasks-view__comment-body ~ * {
-  margin-left: 8px;
+.tasks-view__comment-body {
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__columns {
