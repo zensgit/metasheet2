@@ -79,7 +79,7 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
     const strictMode = isRequestStrict(req)
     const verifyOptions = {
       ...(readOnlyPermissionCheck ? { readOnlyPermissionCheck: true } : {}),
-      ...(strictMode ? { multiOrgStrict: true } : {}),
+
     }
     const user = Object.keys(verifyOptions).length > 0
       ? await authService.verifyToken(token, verifyOptions)
