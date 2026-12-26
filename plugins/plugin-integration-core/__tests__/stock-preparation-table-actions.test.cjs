@@ -17,6 +17,7 @@ const {
   resolveStockPrepApplySandboxPolicy,
   createStockPreparationTableActionRegistry,
   dryRunStockPreparationAction: rawDryRunStockPreparationAction,
+  largeBomBackgroundExpansionCaps,
   normalizeStockPreparationActionConfig,
   createTargetScopedRecordsApi,
   __internals: tableActionInternals,
@@ -28,6 +29,7 @@ const {
 const projectWriteLockHarness = require(path.join(__dirname, 'support', 'stock-preparation-project-write-lock-kit.cjs')).createLibWriteLockHarness()
 const applyStockPreparationAction = projectWriteLockHarness.wrapApply(rawApplyStockPreparationAction)
 const dryRunStockPreparationAction = projectWriteLockHarness.wrapDryRun(rawDryRunStockPreparationAction)
+const largeBomJobs = require('../lib/stock-preparation-large-bom-jobs.cjs')
 
 // A hand-forged token must also carry a CURRENT plan-generation binding (bumped the way an applicable
 // preview would) to get past the binding check — so the forgery tests below still prove what they always
@@ -1368,6 +1370,7 @@ function createReparentedPullFixture(configureUpperBom) {
   }
   return {
     records,
+    options,
     preview: () => dryRunStockPreparationAction(options),
     apply: (dryRun, extra = {}) => applyStockPreparationAction({
       ...options,
@@ -1420,6 +1423,129 @@ function reparentedPullFillViewRows(fixture) {
   })
   const filters = Object.fromEntries(view.filterInfo.conditions.map(({ fieldId, value }) => [fieldId, value]))
   return fixture.records.recordsApi.queryRecords({ sheetId: 'sheet_stock', filters })
+}
+
+// Use the same source and target as a full pull. Only the interactive row limit changes.
+async function startBoundedPull(options) {
+  const { parameters, sourceAdapter, recordsApi } = options
+  const action = normalizeStockPreparationActionConfig({ ...options.action, maxRows: 1 })
+  assert.equal((await dryRunStockPreparationAction({ ...options, action })).status, 'large_bom_bounded')
+  const scope = {
+    storage: { ...createMemoryStorage(), durable: true },
+    tenantId: 'synthetic-tenant', workspaceId: 'synthetic-workspace', principal: 'synthetic-user',
+  }
+  const { jobId } = await projectWriteLockHarness.wrapLargeExpansionStart(largeBomJobs.createLargeBomBackgroundExpansionJob)({
+    ...scope, action, parameters,
+  })
+  const job = { ...scope, jobId, actionId: action.actionId }
+  const expanded = await largeBomJobs.runLargeBomBackgroundExpansionJob({
+    ...job, sourceAdapter, expansionOptions: largeBomBackgroundExpansionCaps(action),
+  })
+  assert.equal(expanded.status, 'completed')
+  return {
+    async plan() {
+      const existingRows = await tableActionInternals.readExistingStockPreparationRows(recordsApi, action.target, parameters.projectNo)
+      return projectWriteLockHarness.wrapLargePlan(largeBomJobs.planLargeBomBackgroundExpansionJob)({ ...job, existingRows })
+    },
+    approve: (extra = {}) => projectWriteLockHarness.wrapLargeApprove(largeBomJobs.createLargeBomCheckpointApplyJob)({
+      ...job, permission: 'write', ...extra,
+    }),
+    chunk: (applyJobId) => projectWriteLockHarness.wrapLargeChunk(largeBomJobs.runLargeBomCheckpointApplyJobChunk)({
+      ...job, applyJobId, recordsApi, maxDecisionsPerChunk: 1,
+    }),
+  }
+}
+
+async function assertReparentRefused(pull, records) {
+  const before = clone(records.rows)
+  const calls = records.calls.length
+  await assert.rejects(pull.plan(), (error) => {
+    assert.equal(error.status, 409)
+    assert.equal(error.code, 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED')
+    assert.deepEqual(error.details, { partial: false })
+    assert.doesNotMatch(error.message, /P-001|PART-|synthetic-|2026-12-30/)
+    return true
+  })
+  await assert.rejects(pull.approve({ acceptManualConfirmHold: true }), { code: 'LARGE_BOM_PLAN_ARTIFACT_NOT_AUTHORITATIVE' })
+  assert.equal(records.calls.slice(calls).some(([name]) => name === 'createRecord' || name === 'patchRecord'), false)
+  assert.deepEqual(records.rows, before)
+}
+
+async function testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue() {
+  const data = childBomPlmData()
+  const order = data.DN_PDM_OrderDetailInfo[0]
+  Object.assign(order, { part_id: 'PART-B', quantity: '6' })
+  const records = createRecordsApi()
+  const options = {
+    action: baseAction(), parameters: { projectNo: 'P-001' }, tokenStore: createMemoryStorage(),
+    sourceAdapter: createSourceAdapter(data).adapter, recordsApi: records.recordsApi,
+  }
+  async function fullPull() {
+    const preview = await dryRunStockPreparationAction(options)
+    assert.equal(preview.status, 'ready')
+    await applyStockPreparationAction({ ...options, sandboxPolicy: SANDBOX_POLICY, permission: 'write', dryRunToken: preview.dryRunToken })
+  }
+  await fullPull()
+  const [old] = records.rows
+  assert.equal(old.data.totalQuantity, 6)
+  const changes = { leadTimeDays: 7, demandDate: '2026-12-30' }
+  await records.recordsApi.patchRecord({ sheetId: old.sheetId, recordId: old.id, changes })
+  Object.assign(order, { part_id: 'PART-A', quantity: '2' })
+  await assertReparentRefused(await startBoundedPull(options), records)
+  assert.equal(old.data.active, true)
+
+  await fullPull()
+  const visible = await reparentedPullFillViewRows({ records })
+  const successor = visible.find(({ data }) => data.componentSourceId === 'PART-B')
+  assert.equal(old.data.active, false)
+  assert.equal(successor.data.totalQuantity, 6)
+  assert.equal(successor.data.leadTimeDays, changes.leadTimeDays)
+  assert.equal(successor.data.demandDate, changes.demandDate)
+}
+
+function testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne() {
+  const { hasReparentedPrepFields } = require('../lib/stock-preparation-reparented-prep-fields.cjs')
+  const row = (path) => ({ projectNo: 'P-001', componentSourceId: path.at(-1), path: JSON.stringify(path), idempotencyKey: path.join('/') })
+  const old = { ...row(['PART-A', 'PART-B']), active: true, leadTimeDays: 7 }
+  const refused = (path) => hasReparentedPrepFields([old], [row(path)], new Set([old.idempotencyKey]))
+  assert.equal(refused(['PART-Z', 'PART-A', 'PART-B']), true)
+  // The same part under an unrelated parent is a removal and an addition, as in a full pull.
+  assert.equal(refused(['PART-Z', 'PART-Y', 'PART-B']), false)
+  assert.equal(refused(['PART-Z', 'PART-A', 'PART-C']), false)
+}
+
+async function testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch() {
+  for (const entry of [
+    null,
+    { leadTimeDays: 0 },
+    { demandDate: '2026-12-30' },
+    { materialType: 'metal' },
+    { blankType: 'bar' },
+    { stockPreparationStatus: 'ready' },
+  ]) {
+    const { records, options, preview, apply, pullFromUpperAssembly } = createReparentedPullFixture()
+    await apply(await preview())
+    const child = records.rows.find(({ data }) => data.componentSourceId === 'PART-B')
+    const patch = (changes) => records.recordsApi.patchRecord({ sheetId: child.sheetId, recordId: child.id, changes })
+    await patch({ materialType: '  ', blankType: null, stockPreparationStatus: '', demandDate: null, notes: 'unrelated' })
+    pullFromUpperAssembly()
+    const pull = await startBoundedPull(options)
+    const planned = await pull.plan()
+    assert.equal(planned.planEvidence.counts.add, 5) // Includes an unrelated new sibling.
+    if (entry) {
+      // Only the grandchild is filled. Refusing a re-plan must invalidate the earlier clean plan.
+      await patch(entry)
+      await assertReparentRefused(pull, records)
+      continue
+    }
+    const approved = await pull.approve()
+    let result = approved
+    for (let i = 0; i < approved.totalDecisions; i += 1) result = await pull.chunk(approved.jobId)
+    assert.equal(result.status, 'succeeded')
+    assert.equal(result.counts.created, 5)
+    assert.equal(result.counts.inactive, 3)
+    assert.equal(child.data.active, false)
+  }
 }
 
 async function testReparentedPullPreservesPrepValuesInFillView() {
@@ -1806,6 +1932,9 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 }
 
 async function main() {
+  await testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue()
+  testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne()
+  await testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch()
   await testExistingInactiveRowsRequireSeparateRepair()
   await testReparentedPullHoldsAssemblyWhenChildContentChanges()
   await testReparentedPullHoldsAssemblyWhenChildrenAreAddedOrRemoved()

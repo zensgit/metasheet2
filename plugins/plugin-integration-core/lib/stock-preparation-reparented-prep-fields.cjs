@@ -71,11 +71,15 @@ function hasCanonicalPosition(row, path) {
     && row.idempotencyKey === keyForPath(row.projectNo, path)
 }
 
+function componentKey(row) {
+  return JSON.stringify([row.projectNo, row.componentSourceId])
+}
+
 function byComponent(rows) {
   const groups = new Map()
   for (const row of rows) {
     if (isBlank(row.projectNo) || isBlank(row.componentSourceId)) continue
-    const key = JSON.stringify([row.projectNo, row.componentSourceId])
+    const key = componentKey(row)
     const group = groups.get(key) || []
     group.push({ row, path: pathOf(row) })
     groups.set(key, group)
@@ -87,6 +91,20 @@ function isNestedPosition(oldPath, newPath) {
   if (!oldPath || !newPath || newPath.length <= oldPath.length) return false
   const offset = newPath.length - oldPath.length
   return oldPath.every((token, index) => token === newPath[offset + index])
+}
+
+// Check only positions the background plan would retire. A descendant can keep
+// its immediate parent while the whole old path moves under a new assembly.
+function hasReparentedPrepFields(existingRows, expandedRows, inactiveKeys) {
+  const prepared = byComponent(existingRows.filter((row) => row.active === true && inactiveKeys.has(row.idempotencyKey)
+    && PREP_FIELD_IDS.some((field) => !isBlank(row[field]))))
+  if (prepared.size === 0) return false
+  return expandedRows.some((row) => {
+    const sources = prepared.get(componentKey(row))
+    if (!sources) return false
+    const path = pathOf(row)
+    return sources.some((source) => isNestedPosition(source.path, path))
+  })
 }
 
 function sameBomContent(oldRow, newRow, isOldRoot) {
@@ -247,4 +265,4 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   return { sources, successors, holds, protectedKeys }
 }
 
-module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, planReparentedPrepFields }
+module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, hasReparentedPrepFields, planReparentedPrepFields }

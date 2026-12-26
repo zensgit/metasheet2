@@ -205,6 +205,25 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(errorCode.textContent).toBe('LARGE_BOM_APPLY_TARGET_REQUIRED')
   })
 
+  it.each([
+    ['zh-CN', '换了父件', '本批没有写入任何数据', '保留旧行', '调整普通拉取上限', '重新从 PLM 完整拉取', '备料填写视图'],
+    ['en', 'new parent', 'Nothing was written', 'Keep the entries', 'adjust the regular pull limit', 'full pull from PLM', 'Stock Preparation Fill'],
+  ])('explains how to keep existing entries when a parent changes (%s)', async (locale, ...steps) => {
+    h.locale = locale
+    const code = 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED'
+    const api = doneApi({
+      planExpansion: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, 'plan', { code })),
+    })
+    const root = mountPanel({ api })
+    await flushUi()
+
+    expect(phaseOf(root)).toBe('failed')
+    expect(api.startApply).not.toHaveBeenCalled()
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')?.textContent ?? ''
+    for (const step of steps) expect(status).toContain(step)
+    expect(status).not.toContain(code)
+  })
+
   it('keeps completed chunk counts and explains the review when a later chunk finds batch splits', async () => {
     const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
     const api = doneApi({
