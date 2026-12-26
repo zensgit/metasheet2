@@ -2250,6 +2250,7 @@ exec npx vitest run \
   multitable-yjs-scalar-cell \
   myDelegationView \
   newTodoPill \
+  newVersionNotice.spec.ts \
   notificationApi.spec.ts \
   notificationLabels.spec.ts \
   notificationPreferences.spec.ts \

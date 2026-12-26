@@ -543,6 +543,7 @@ multitable-yjs-scalar-cell
 my-apps-landing-view
 myDelegationView
 newTodoPill
+newVersionNotice.spec.ts
 notificationApi.spec.ts
 notificationLabels.spec.ts
 notificationPreferences.spec.ts
