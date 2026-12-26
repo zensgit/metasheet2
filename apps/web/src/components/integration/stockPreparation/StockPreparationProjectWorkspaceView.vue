@@ -12,7 +12,7 @@
       :scope="scope"
       :armed-at="syncArmedAt"
       :fill-target="composedFillTarget"
-      @navigate-stage="(viewKey: string) => emit('navigate-stage', viewKey)"
+      @navigate-stage="(viewKey: string, projectNo?: string) => emit('navigate-stage', viewKey, projectNo)"
       @open-multitable="emit('open-multitable', composedFillTarget)"
       @synced="load"
       @project-target-changed="onProjectTargetChanged"
@@ -219,7 +219,7 @@ const emit = defineEmits<{
    * Forwarded from the 项目接入 panel. It reuses the shell's ONE tab-nav surface (the same event the
    * dashboard's stepper emits) rather than growing a second navigation of its own.
    */
-  (e: 'navigate-stage', viewKey: string): void
+  (e: 'navigate-stage', viewKey: string, projectNo?: string): void
   /**
    * 到多维表. CARRIES THE HANDLE the shell resolved, or null. It used to carry nothing, which left
    * the shell with only one destination it could name — the multitable home — for a button whose

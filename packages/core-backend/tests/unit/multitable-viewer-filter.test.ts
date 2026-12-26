@@ -116,6 +116,15 @@ describe('bomRelationsContextBlockOf', () => {
     })
   })
 
+  test('supplies the template project number only if readable and unique', () => {
+    const project = { id: phys('projectNo'), type: 'string', property: stanza('plm_system') }
+    const fields = [...templateFields(), project]
+    const readableFieldIds = new Set([...allReadable(), project.id])
+    expect(bomRelationsContextBlockOf({ ...base(), fields, readableFieldIds })?.projectNoFieldId).toBe(project.id)
+    expect(bomRelationsContextBlockOf({ ...base(), fields })?.projectNoFieldId).toBeUndefined()
+    expect(bomRelationsContextBlockOf({ ...base(), fields: [...fields, project], readableFieldIds })?.projectNoFieldId).toBeUndefined()
+  })
+
   const spec = { id: phys('componentSpec'), type: 'string', property: stanza('plm_system') }
   const quantity = { id: phys('totalQuantity'), type: 'number', property: stanza('plm_system') }
   const optional = { componentSpecFieldId: spec.id, totalQuantityFieldId: quantity.id }

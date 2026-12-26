@@ -12,7 +12,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,8 +21,9 @@ const scriptDir = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(scriptDir, '..', '..')
 const ecosystemConfigPath = join(repoRoot, 'ecosystem.config.cjs')
 
-function runLoader({ envFile, childEnv = {} }) {
+function runLoader({ envFile, childEnv = {}, platform = 'win32' }) {
   const sandbox = mkdtempSync(join(tmpdir(), 'ecosystem-env-loader-'))
+  const env = { ...process.env, METASHEET_ONPREM_ENV_FILE: undefined, ...childEnv }
   try {
     copyFileSync(ecosystemConfigPath, join(sandbox, 'ecosystem.config.cjs'))
     if (envFile !== null) {
@@ -31,21 +32,23 @@ function runLoader({ envFile, childEnv = {} }) {
     }
     const result = spawnSync(process.execPath, [
       '-e',
-      `require('./ecosystem.config.cjs'); console.log(JSON.stringify({
+      `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
+      require('./ecosystem.config.cjs'); console.log(JSON.stringify({
         DATABASE_URL: process.env.DATABASE_URL ?? null,
         JWT_SECRET: process.env.JWT_SECRET ?? null,
         EMPTY_VAL: process.env.EMPTY_VAL ?? null,
         WITH_EQUALS: process.env.WITH_EQUALS ?? null,
         OVERRIDE_ME: process.env.OVERRIDE_ME ?? null,
         COMMENT_VAR: process.env.COMMENT_VAR ?? null,
+        METASHEET_ONPREM_ENV_FILE: process.env.METASHEET_ONPREM_ENV_FILE ?? null,
       }))`,
     ], {
       cwd: sandbox,
-      env: { ...process.env, ...childEnv },
+      env,
       encoding: 'utf8',
     })
     assert.equal(result.status, 0, `loader crashed: stderr=${result.stderr}`)
-    return JSON.parse(result.stdout.trim().split('\n').pop())
+    return { ...JSON.parse(result.stdout.trim().split('\n').pop()), readFrom: join(realpathSync(sandbox), 'docker', 'app.env') }
   } finally {
     rmSync(sandbox, { recursive: true, force: true })
   }
@@ -106,11 +109,45 @@ describe('ecosystem.config.cjs env loader', () => {
     assert.equal(out.DATABASE_URL, 'postgres://from-file')
   })
 
+  it('records the file it read, which the installer checks ask for after a start without the start script', () => {
+    const out = runLoader({ envFile: 'DATABASE_URL=postgres://from-file\n' })
+    assert.equal(out.METASHEET_ONPREM_ENV_FILE, out.readFrom)
+    // Only Windows sites are started by a scheduled task, and only their installer reads the record.
+    const linux = runLoader({ envFile: 'DATABASE_URL=postgres://from-file\n', platform: 'linux' })
+    assert.equal(linux.DATABASE_URL, 'postgres://from-file')
+    assert.equal(linux.METASHEET_ONPREM_ENV_FILE, null)
+  })
+
+  it('does not record the file unless all of its settings are in effect', () => {
+    // A bootstrap script sourced another file first.
+    const sourced = runLoader({
+      envFile: 'DATABASE_URL=postgres://from-file\nJWT_SECRET=same\n',
+      childEnv: { DATABASE_URL: 'postgres://from-shell', JWT_SECRET: 'same' },
+    })
+    assert.equal(sourced.DATABASE_URL, 'postgres://from-shell')
+    assert.equal(sourced.METASHEET_ONPREM_ENV_FILE, null)
+    // The start scripts disagree on a key that is declared twice.
+    const twice = runLoader({ envFile: 'JWT_SECRET=first\nJWT_SECRET=second\n' })
+    assert.equal(twice.JWT_SECRET, 'first')
+    assert.equal(twice.METASHEET_ONPREM_ENV_FILE, null)
+    assert.equal(runLoader({ envFile: '# nothing set\n' }).METASHEET_ONPREM_ENV_FILE, null)
+  })
+
+  it('keeps the file that the start script selected', () => {
+    const selected = join(tmpdir(), 'selected', 'app.env')
+    const out = runLoader({
+      envFile: 'DATABASE_URL=postgres://from-file\n',
+      childEnv: { METASHEET_ONPREM_ENV_FILE: selected },
+    })
+    assert.equal(out.METASHEET_ONPREM_ENV_FILE, selected)
+  })
+
   it('is a silent no-op when docker/app.env is missing', () => {
     // The bootstrap scripts may have already exported env vars; missing file
     // is the expected path in dev / CI, and the loader must not throw.
     const out = runLoader({ envFile: null })
     assert.equal(out.DATABASE_URL, null)
     assert.equal(out.JWT_SECRET, null)
+    assert.equal(out.METASHEET_ONPREM_ENV_FILE, null)
   })
 })
