@@ -6,6 +6,7 @@ import {
   listIntegrationDeadLetters,
   listExternalSystemObjects,
   listIntegrationAdapters,
+  listAutomationConnections,
   listIntegrationPipelineRuns,
   listIntegrationProvenanceByRow,
   listIntegrationStagingDescriptors,
@@ -163,6 +164,15 @@ describe('integration workbench service', () => {
     expect(getDefaultIntegrationScope()).toEqual({
       tenantId: 'default',
       workspaceId: null,
+    })
+  })
+
+  it('requests only the automation connection view with the current scope', async () => {
+    apiFetchMock.mockResolvedValue(jsonResponse([{ id: 'sys_shared', access: 'shared' }]))
+    const result = await listAutomationConnections({ tenantId: 'default', workspaceId: 'ws_1' })
+    expect({ result, calls: apiFetchMock.mock.calls }).toEqual({
+      result: [{ id: 'sys_shared', access: 'shared' }],
+      calls: [['/api/integration/external-systems?tenantId=default&workspaceId=ws_1&view=automation&limit=500']],
     })
   })
 
@@ -613,7 +623,7 @@ describe('externalSystemScopeWriteBlock (回退来的行在当前作用域内改
 
   it('拦下:带 hint 的调用方看到的租户级行 —— 四个写动作服务端会 409/404 拒掉', () => {
     const message = externalSystemScopeWriteBlock({ workspaceId: null }, { workspaceId: 'default' })
-    expect(message).toContain('租户级')
+    expect(message).toContain('所有工作区共用这条连接')
     // 枚举四个动作,不准再用「只读」这种盖过测试连接的说法。
     for (const action of ['编辑', '停用', '启用', '删除']) {
       expect(message).toContain(action)
@@ -625,7 +635,9 @@ describe('externalSystemScopeWriteBlock (回退来的行在当前作用域内改
   it('文案必须说出测试连接仍会写这行 —— 置灰的量 ≠ 实际写不动的量', () => {
     const message = externalSystemScopeWriteBlock({ workspaceId: null }, { workspaceId: 'default' })
     expect(message).toContain('测试连接')
-    expect(message).toContain('status')
+    expect(message).toContain('测试结果会更新这条共享连接')
+    expect(message).toContain('实施人员在「实施设置」里修改')
+    expect(message).not.toMatch(/409|404|status|清空/)
   })
 
   it('拦下:另一个工作区的行', () => {

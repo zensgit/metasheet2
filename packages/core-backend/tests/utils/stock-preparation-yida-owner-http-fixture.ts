@@ -508,6 +508,9 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
         CREATE TABLE role_permissions(role_id text,permission_code text,PRIMARY KEY(role_id,permission_code));
         CREATE TABLE user_permissions(user_id text,permission_code text,PRIMARY KEY(user_id,permission_code));
         CREATE TABLE user_orgs(user_id text,org_id text,is_active boolean,PRIMARY KEY(user_id,org_id));
+        -- Session issuance cross-checks the home organization (MO-A3a); both stay empty, the rule in shadow.
+        CREATE TABLE org_isolation_rules(rule text,mode text);
+        CREATE TABLE user_home_org(user_id text,org_id text);
         CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean,source text,granted_by text,
           updated_by text,created_at timestamptz,updated_at timestamptz,PRIMARY KEY(user_id,namespace));
         CREATE TABLE user_session_revocations(user_id text PRIMARY KEY,revoked_after timestamptz,updated_at timestamptz,

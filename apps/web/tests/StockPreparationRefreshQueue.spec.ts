@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 
 // 备料分批拉取第一期 step 4 PR-7 — the COMPONENT half (design §13, §17 PR-7 row; plan §8, §9.5 U03-U04).
 //
-//   RQ-RENDER  「拉取待确认」's renderings: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused.
+//   RQ-RENDER  「物料变更确认」's renderings: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused.
 //   RQ-PAGE    the read receipt id rides every later read (更多, 下一页对照); confirm is disabled until EVERY pair page
 //              of the hold was served, plus the history acknowledgement and the typed project number.
 //   RQ-BODY    each body is EXACTLY within the server's closed allow-list (parsed out of the plugin source, so a server
@@ -657,7 +657,7 @@ describe('pull execution history on the authorized refresh queue', () => {
   })
 })
 
-describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () => {
+describe('「物料变更确认」 — StockPreparationRefreshQueueView (RQ)', () => {
   beforeEach(setup)
   afterEach(teardown)
 
@@ -1859,7 +1859,7 @@ const ALIGN_ACTORS: Array<{ name: string; roles: string[]; permissions: string[]
   { name: 'stock-prep:* wildcard', roles: [], permissions: ['stock-prep:*'] },
 ]
 
-describe('拉取待确认 says what it is for, what happens otherwise, and where the other queue is', () => {
+describe('物料变更确认 says what it is for, what happens otherwise, and where the other queue is', () => {
   beforeEach(setup)
   afterEach(teardown)
 
@@ -1869,24 +1869,31 @@ describe('拉取待确认 says what it is for, what happens otherwise, and where
   it('opens with one title and the consequence, in both languages and in every state', async () => {
     for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
       const root = await mountView(state, project)
-      expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['拉取待确认'])
-      expect(text(root, 'stock-prep-refresh-lead')).toBe('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。')
+      expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['物料变更确认'])
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('开启了分批拉取的项目，遇到需要确认的物料变更时，整次拉取会停住，确认前不会写入新数据。请在这里处理。PLM 里已移除的行不会让拉取停下，系统会把这些行标成无效。')
       teardown(); setup()
     }
     h.locale = 'en-US'
     const root = await mountView(serverState(), '')
     expect(text(root, 'stock-prep-refresh-lead')).toContain('the pull writes nothing new')
+    expect(text(root, 'stock-prep-refresh-lead')).toContain('Rows removed in PLM are marked inactive')
     expect(text(root, 'stock-prep-refresh-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('gives its old name in the notes, for people with the old manual', async () => {
+    const root = await mountView(serverState(), '')
+    expect(control(root, 'stock-prep-refresh-notes-old-name').closest('details')).not.toBeNull()
+    expect(text(root, 'stock-prep-refresh-notes-old-name')).toBe('这一页原来叫「拉取待确认」。')
   })
 
   it('without a project, offers the project list and says how to see only the waiting ones', async () => {
     const root = await mountView(serverState(), '')
-    expect(text(root, 'stock-prep-refresh-state')).toContain('只看拉取待确认')
+    expect(text(root, 'stock-prep-refresh-state')).toContain('只看物料变更确认')
     await click(control(root, 'stock-prep-refresh-go-projects'))
     expect(emitted).toEqual([{ event: 'navigate-stage', args: ['home'] }])
   })
 
-  it('points to 确认队列, keeping the open project', async () => {
+  it('points to 数据冲突确认, keeping the open project', async () => {
     let root = await mountView(serverState())
     emitted.length = 0
     expect(text(root, 'stock-prep-refresh-other-page')).toContain('先处理完这一页。再同步后')
@@ -2018,6 +2025,7 @@ async function mountBoard(options: { board?: () => Response; exportAnswer?: () =
     if (path.includes('/prep-lines/export')) return options.exportAnswer ? options.exportAnswer() : json(500, { ok: false })
     if (path.includes('/board')) return options.board ? options.board() : json(200, { ok: true, data: boardPayload() })
     if (path.includes('/handoff')) return new Response('', { status: 404 })
+    if (path.includes('/target')) return json(404, { ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } })
     return json(200, { ok: true, data: {} })
   })
   app = createApp(StockPreparationProjectBoardView as Component, {
@@ -2130,9 +2138,9 @@ describe('PB-RS — 项目备料页 and the refresh stanza', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')?.textContent).toContain('另一张备料表')
   })
 
-  // PR-9 (R-77 ⑥): a written change awaiting review sends a PULLER to 「拉取待确认」 (banner link + 「去复核」); the floor
+  // PR-9 (R-77 ⑥): a written change awaiting review sends a PULLER to 「物料变更确认」 (banner link + 「去复核」); the floor
   // gets the banner and the sentence, no link and no action (R-11).
-  it('PB-RS-11 (PR-9): change_pending_review — the banner links a puller to 拉取待确认 and the next step says 去复核; the floor gets neither', async () => {
+  it('PB-RS-11 (PR-9): change_pending_review — the banner links a puller to 物料变更确认 and the next step says 去复核; the floor gets neither', async () => {
     const review = stanza('change_pending_review', { counts: { pendingConfirm: 0, confirmable: 0, openExecutions: 0, pendingReviews: 1, continuations: 0 } })
     let root = await mountBoard({ board: boardWith(review) })
     expect(root.querySelector('[data-testid="stock-prep-project-board-refresh-banner"]')?.getAttribute('data-refresh-status')).toBe('change_pending_review')
@@ -2201,7 +2209,7 @@ describe('SP — the sync panel learns the batch refresh', () => {
   beforeEach(setup)
   afterEach(teardown)
 
-  it('SP-SUS-1: a suspended run says so with its count; the 拉取待确认 link is PULL-only; never the ledger queue link', async () => {
+  it('SP-SUS-1: a suspended run says so with its count; the 物料变更确认 link is PULL-only; never the ledger queue link', async () => {
     const suspended = panelApi({ dryRun: vi.fn().mockResolvedValue({ status: 'suspended', canApply: false, dryRunToken: null, counts: { add: 0, update: 0, skip: 2, inactive: 0, manual_confirm: 2 }, refreshHold: { held: true, holdCount: 2, confirmableCount: 1, kinds: {} } }) })
     let root = mountPanel({ api: suspended, canOpenRefreshQueue: true })
     await flush(2)
@@ -2210,7 +2218,7 @@ describe('SP — the sync panel learns the batch refresh', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict-count"]')?.textContent).toContain('2 项待拉取人员确认')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-queue"]'), 'never the ledger queue link').toBeNull()
     await click(root.querySelector('[data-testid="stock-prep-project-sync-open-refresh-queue"]') as HTMLElement)
-    expect(emitted.filter((entry) => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue'])
+    expect(emitted.filter((entry) => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue', PROJECT])
     expect(suspended.apply).not.toHaveBeenCalled()
     teardown(); setup()
     root = mountPanel({ api: panelApi({ dryRun: suspended.dryRun }), canOpenRefreshQueue: false })
@@ -2243,7 +2251,7 @@ describe('SP — the sync panel learns the batch refresh', () => {
       expect(words).toContain('原规格保留在原行')
       expect(words).toContain('本批已回到待确认，可重新核对或暂缓')
       await click(root.querySelector('[data-testid="stock-prep-project-sync-open-refresh-queue"]') as HTMLElement)
-      expect(emitted.filter(entry => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue'])
+      expect(emitted.filter(entry => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue', PROJECT])
     } else {
       expect(words).not.toMatch(/旧确认已失效|原规格保留在原行|本批已回到待确认/)
     }
@@ -2330,7 +2338,7 @@ describe('SP — the sync panel learns the batch refresh', () => {
     expect(link?.textContent).toContain('复核')
     expect(link?.textContent).toContain('(1)')
     await click(link)
-    expect(emitted.filter((entry) => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue'])
+    expect(emitted.filter((entry) => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue', PROJECT])
     expect(api.apply).not.toHaveBeenCalled()
     teardown(); setup()
     root = mountPanel({ api: panelApi({ dryRun: vi.fn().mockResolvedValue(reviewPlan) }), canOpenRefreshQueue: false })

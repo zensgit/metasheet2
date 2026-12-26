@@ -4,6 +4,7 @@
 # scope (round 2, 2026-09-22): the union of the positional filter tokens of every gating
 # `vitest run` logical line in apps/web/scripts/run-required-web-tests.sh — not only its final `exec` line.
 # See docs/development/required-web-lane-token-manifest-guard-design-20260922.md §1.
+AcceptInviteView.spec.ts
 accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
@@ -404,6 +405,7 @@ multitable-external-context-sync
 multitable-field-config-i18n
 multitable-field-config-panel
 multitable-field-display-i18n
+multitable-field-header-resize
 multitable-field-manager
 multitable-field-validation-panel
 multitable-field-visibility
@@ -643,6 +645,7 @@ StockPreparationRefreshState
 StockPreparationReviewOriginContract.spec.ts
 StockPreparationRouteFailedPlain
 StockPreparationRuleMatrix
+StockPreparationRulePlans
 StockPreparationScenarioBAcceptance
 StockPreparationSnapshotDiffView
 StockPreparationSourceBinding
@@ -659,6 +662,7 @@ StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
 StockPreparationYidaProjectSettings
 StockPreparationYidaPushHistory
+StockPreparationYidaSetupEntry
 StockPreparationYidaTargets
 StockPreparationYidaTargetSettings
 stockPrepDecisionSession.spec.ts
@@ -795,6 +799,7 @@ useAutoSumTotal
 useDingTalkPersonRecipientStatus
 usePlmExportActions
 userManagementAtomicAuthorization
+userManagementHomeOrg
 userManagementRoleMembership
 userManagementView
 uuid-no-bare-randomuuid

@@ -76,10 +76,10 @@ export const SYN_FINGERPRINT = 'synfingerprint0001'
  *   noProjects   —— 装完, but the operator's directory is empty: the `no_projects` home empty state.
  *   governed     —— 备料分批拉取第一期 step 4 PR-7: `ready`, but project A is a GOVERNED pilot project whose pull is
  *                   suspended — the board's `refresh` stanza says pending_confirmation with two open holds, and
- *                   「拉取待确认」 lists them (one candidate over two pair pages, one relationship to re-confirm).
+ *                   「物料变更确认」 lists them (one candidate over two pair pages, one relationship to re-confirm).
  *                   Every other world's board answers `not_governed` (the real server shape since PR-5).
  *   governedChangePlan —— 备料分批拉取第一期 step 5 PR-9: project A is a governed pilot with ONE open content change
- *                   (`content_change`); 「拉取待确认」's 「变更计划」 proposes it as one plan, and the confirm resolves it.
+ *                   (`content_change`); 「物料变更确认」's 「变更计划」 proposes it as one plan, and the confirm resolves it.
  *   governedBasisChoice —— 第三批收到 6 件，原需求 2 件与第二批独立需求 5 件仍分开比较。
  *   governedCoveredSupplement —— 上批补至 5 件，本批来源仍为 5 件，另一项继续暂缓。
  *   governedMixedReduction —— 旧型号 4 件、新型号 2 件，本批来源总量改为 5 件。
@@ -88,7 +88,7 @@ export const SYN_FINGERPRINT = 'synfingerprint0001'
  *   governedReview —— PR-9: project A has NO hold and one WRITTEN change awaiting its review (two record pages of one
  *                   row each, confirmed by this actor); after the review the board says 已执行待核对 (the 「核对」 step).
  *   governedRecovery —— 备料分批拉取第一期 step 6a-3 (S6-3, R-91): project A is a governed pilot whose last write did
- *                   not finish (失败待恢复); 「拉取待确认」's recovery card lists ONE unfinished execution, its verify
+ *                   not finish (失败待恢复); 「物料变更确认」's recovery card lists ONE unfinished execution, its verify
  *                   answers `mixed` with two pending rows, and the close (echoing the verify digest) leaves the project
  *                   已执行待核对. The pull-batch switch is OFF here: no `batch` key anywhere (N-SWITCH).
  *   archivedReceipts —— 两份完整快照。第三批接收两行，只有第二行有下发回执。
@@ -2353,7 +2353,7 @@ function resolveResponder(method: string, path: string): Responder | null {
       }
     }
   }
-  // PR-7: 「拉取待确认」's six routes. A project the world does not govern answers the not-governed page (no
+  // PR-7: 「物料变更确认」's six routes. A project the world does not govern answers the not-governed page (no
   // receipt, no holds); every decision answers `nextStep: 'preview_again'` and resolves the hold it decided.
   if (REFRESH_PATTERN.test(path)) {
     const match = REFRESH_PATTERN.exec(path)!
@@ -2582,7 +2582,7 @@ function resolveResponder(method: string, path: string): Responder | null {
     return ({ route, state }) => {
       const projectNo = decodeURIComponent(BOARD_PATTERN.exec(path)![1])
       const known = state.projects.some((row) => row.projectNo === projectNo)
-      if (!known) return json(route, 404, refusal('STOCK_PREPARATION_PROJECT_NOT_FOUND'))
+      if (!known) return json(route, 404, refusal('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND'))
       return json(route, 200, envelope(synBoard(projectNo, state)))
     }
   }
@@ -2953,8 +2953,8 @@ export interface StockPrepOpenOptions {
   /** `?projectNo=` — §2.3's 首页 ⇄ 工作区 state bit. */
   projectNo?: string
   /**
-   * Any FURTHER query parameters the shared link carries — P2-1's 项目查询 owns four of its own
-   * (`q` / `status` / `source` / `sel`). Kept as an open bag rather than four named options because
+   * Any FURTHER query parameters the shared link carries — 项目列表 owns several of its own
+   * (`q` / `status` / `source` / `sel` …). Kept as an open bag rather than four named options because
    * the harness passes the whole query through verbatim anyway; a named option per state bit would
    * be a second place to keep that list in step.
    */

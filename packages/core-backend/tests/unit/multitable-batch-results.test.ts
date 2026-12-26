@@ -6,7 +6,7 @@ const step = { operationId: '20000000-0000-4000-8000-000000000001', nodeKey: 'ch
 const previous = '20000000-0000-4000-8000-000000000002'
 const row = { id: 'one', version: 2, data: {} }
 const group = {
-  id: 'group', records: [{ id: 'two' }, { id: 'one' }], result_fields: [],
+  id: 'group', sheet_id: 'sheet', records: [{ id: 'two' }, { id: 'one' }], result_fields: [],
   handler_results: { definitionId: 'definition', byNode: { check: [
     { id: 'qty', type: 'number', required: true },
     { id: 'memo', type: 'string', required: false },
@@ -79,13 +79,31 @@ describe('independent receipt lifecycle', () => {
 
   it('requires personal receipts even without mapped fields while leaving shared checks unchanged', async () => {
     const query = vi.fn().mockResolvedValueOnce({ rows: [group] }).mockResolvedValueOnce({ rows: [receipts[0]] })
+      .mockResolvedValueOnce({ rows: [{ id: 'two' }] })
     expect(await batchResultsComplete(query, 'instance', 'empty', 4, 'actor')).toBe(false)
-    expect(query).toHaveBeenLastCalledWith(expect.stringContaining('actor_id=$4'), [group.id, 'empty', 4, 'actor'])
+    expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining('actor_id=$4'), [group.id, 'empty', 4, 'actor'])
     query.mockResolvedValueOnce({ rows: [group] }).mockResolvedValueOnce({ rows: receipts })
     expect(await batchResultsComplete(query, 'instance', 'empty', 4, 'actor')).toBe(true)
     query.mockResolvedValueOnce({ rows: [group] })
     expect(await batchResultsComplete(query, 'instance', 'empty', 4)).toBe(true)
-    expect(query).toHaveBeenCalledTimes(5)
+    expect(query).toHaveBeenCalledTimes(6)
+  })
+
+  it.each([undefined, 'actor'])('requires every live row even if hidden, but no deleted rows (actor %s)', async actor => {
+    const complete = async (live: string[], saved: string[]) => {
+      const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('FROM multitable_batch_push_groups')) return { rows: [group] }
+        if (sql.includes('FROM multitable_batch_results')) return { rows: saved.map(record_id => ({ record_id })) }
+        expect(sql).toContain('FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])')
+        expect(params[0]).toBe(group.sheet_id)
+        return { rows: live.filter(id => (params[1] as string[]).includes(id)) }
+      })
+      return batchResultsComplete(query, 'instance', 'check', 4, actor)
+    }
+    expect(await complete(['one', 'two'], ['one'])).toBe(false)
+    expect(await complete(['one'], ['one'])).toBe(true)
+    expect(await complete([], [])).toBe(true)
+    expect(await complete(['two'], ['one'])).toBe(false)
   })
 
   it('returns current personal operations and skips while masking hidden, retyped and unrelated fields', async () => {

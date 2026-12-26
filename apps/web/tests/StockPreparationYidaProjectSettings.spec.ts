@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 import StockPreparationYidaProjectSettings from '../src/components/integration/stockPreparation/StockPreparationYidaProjectSettings.vue'
 import { useLocale } from '../src/composables/useLocale'
-import { catalog, commandId, connection, fields, initialized, list, ok, setting, token } from './fixtures/yidaTargetSettings'
+import { catalog, commandId, connection, fields, initialized, list, ok, setting, settingsList, token } from './fixtures/yidaTargetSettings'
 
 const fetchSpy = vi.fn()
 const refuse = (code: string, status: number) => new Response(JSON.stringify({ ok: false, error: { code } }),
@@ -44,12 +44,11 @@ async function mount(changes: Record<string, unknown> = {}) {
   app.mount(root)
   await flush()
 }
-const lists = (...settings: unknown[]) => [ok(list([1, 2])), ok({ settings })]
-async function mountOpen(observed = {}, settings: unknown[] = [setting(1)]) {
+const lists = (...settings: unknown[]) => [ok(list([1, 2])), ok(settingsList(settings))]
+async function mountOpen(observed = {}, settings: unknown[] = [setting(1)], columnIds?: string[]) {
   await mount()
-  reply(ok({ ...initialized, ...observed }), ...lists(...settings))
+  reply(ok({ ...initialized, ...observed }), ok(list([1, 2])), ok(settingsList(settings, columnIds)))
   await click(part + '-toggle')
-  expect(shown()).toBe('ready')
 }
 async function openEditor() {
   reply(ok({ connections: [connection] }))
@@ -132,8 +131,8 @@ describe('StockPreparationYidaProjectSettings', () => {
     ['changed', { status: 'changed' }, '没有核对上', '-recheck'],
     ['changed', { ...readable, sheetId: 'sheet2' }, '没有核对上', '-recheck'],
     ['no-fields', { ...readable, fields: [] }, '列权限', '-retry'],
-    ['unavailable', { status: 'unavailable' }, '暂时读不到', '-retry'],
-    ['unavailable', new Error('synthetic'), '暂时读不到', '-retry'],
+    ['sheet-unavailable', { status: 'unavailable' }, '暂时读不到本项目的备料表', '-retry'],
+    ['sheet-unavailable', new Error('synthetic'), '暂时读不到本项目的备料表', '-retry'],
   ])('a problem with the sheet (%s) is explained and never reaches the YiDa routes', async (state, answer, sentence, action) => {
     if (answer instanceof Error) readYidaConfiguration.mockRejectedValue(answer)
     else readYidaConfiguration.mockResolvedValue(answer)
@@ -148,7 +147,7 @@ describe('StockPreparationYidaProjectSettings', () => {
   it('reads as unavailable on a client that cannot answer the question', async () => {
     await mount({ api: {} })
     await click(part + '-toggle')
-    expect(shown()).toBe('unavailable')
+    expect(shown()).toBe('sheet-unavailable')
   })
   it('never edits a sheet the registry has not confirmed to the page, even when the read finds one', async () => {
     await mount({ sheetId: '', sheetStatus: null })
@@ -214,8 +213,8 @@ describe('StockPreparationYidaProjectSettings', () => {
     ['multi-target-off', [ok({ ...initialized, multiTargetEnabled: false })], '没有开启多目标配置', ['-setup']],
     ['not-owner', [refuse('YIDA_INITIALIZATION_DENIED', 403)], '负责人账号', []],
     ['sheet-denied', listRefused('YIDA_INITIALIZATION_DENIED', 403), '服务器拒绝了本表', ['-retry']],
-    ['unavailable', [refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503)], '没有登记接入负责人', ['-retry']],
-    ['unavailable', listRefused('YIDA_OWNER_HTTP_UNAVAILABLE', 503), '网络问题', ['-retry']],
+    ['unavailable', [refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503)], '还没有开启宜搭', []],
+    ['list-unavailable', listRefused('YIDA_OWNER_HTTP_UNAVAILABLE', 503), '首次接入已完成', ['-retry']],
     ['session-changed', [refuse('UNAUTHORIZED', 401)], '请重新打开', ['-retry']],
   ])('explains %s and offers only what helps', async (state, answers, sentence, actions) => {
     await mount()
@@ -228,6 +227,24 @@ describe('StockPreparationYidaProjectSettings', () => {
       await click(part + '-setup')
       expect(events.onOpenSetup).toHaveBeenCalledOnce()
     }
+  })
+  it.each([
+    ['zh-CN', ['还没有开启宜搭', '没有登记接入负责人', '网络不通', '实施人员']],
+    ['en', ['not turned on', 'no setup owner', 'network is down', 'implementation team']],
+  ] as const)('names every reason the Yida settings cannot be read, most common first (%s)', async (language, causes) => {
+    useLocale().setLocale(language)
+    await mount()
+    reply(refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503))
+    await click(part + '-toggle')
+    const sentence = q(part + '-state').textContent ?? ''
+    let from = -1
+    for (const cause of causes) {
+      const at = sentence.indexOf(cause)
+      expect(at, cause).toBeGreaterThan(from)
+      from = at
+    }
+    expect(q(part + '-body').querySelectorAll('button')).toHaveLength(0)
+    useLocale().setLocale('zh-CN')
   })
   it.each([
     ['zh-CN', ['读取和导出权限', '所用的列是否已被删除或当前账号不能读取', '已归档', '分批拉取试点']],
@@ -282,10 +299,37 @@ describe('StockPreparationYidaProjectSettings', () => {
     expect(find('sp-target-add')).toBeNull()
     expect(find('sp-target-toggle-1')).not.toBeNull()
   })
-  it('warns when a saved mapping uses a column this account cannot see here', async () => {
-    readYidaConfiguration.mockResolvedValue({ ...readable, fields: fields.slice(1) })
-    await mountOpen()
-    expect(q(part + '-unseen').textContent).toContain('先到多维表核对')
+  it.each(['not readable', 'deleted'])('warns when a saved mapping uses a column that is %s', async cause => {
+    if (cause === 'deleted') readYidaConfiguration.mockResolvedValue({ ...readable, fields: fields.slice(1) })
+    await mountOpen({}, [setting(1)], cause === 'deleted' ? undefined : fields.slice(1).map(field => field.id))
+    expect(shown()).toBe('ready')
+    expect(q(part + '-unseen').textContent).toContain('这里没有列出的列')
+  })
+  it('says so when this account can read no column at all, and reads again on request', async () => {
+    await mountOpen({}, [], [])
+    expect(shown()).toBe('no-fields')
+    expect(find('sp-target-reload')).toBeNull()
+    reply(ok(initialized), ...lists())
+    await click(part + '-retry')
+    expect(shown()).toBe('ready')
+  })
+  it('saves the product form although the fill view hides one of its required columns', async () => {
+    const views = [{ id: 'view1', sheetId: 'sheet1', name: '备料填写', type: 'grid', hiddenFieldIds: ['column5'] }]
+    readYidaConfiguration.mockResolvedValue({ ...readable, views })
+    await mountOpen({}, [])
+    await openEditor()
+    reply(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true, tokenRetained: false, externalWriteAttempted: false,
+      canSend: false, formRead: { outcome: 'ok', fields: catalog(1).fields } }))
+    await click('sp-yida-reuse-read')
+    expect(q('sp-target-column-component5').value).toBe('column5')
+    // The range limits which records may be pushed, not which columns.
+    q('sp-target-view').value = 'view1'
+    q('sp-target-view').dispatchEvent(new Event('change', { bubbles: true })); await flush()
+    await click('sp-target-confirm')
+    reply(ok(setting(1, { viewId: 'view1' })))
+    await click('sp-target-save')
+    const [, saved] = fetchSpy.mock.calls.find(([url]) => String(url).endsWith('/target-settings/save'))!
+    expect(JSON.parse(saved.body)).toMatchObject({ viewId: 'view1', columns: setting(1).columns })
   })
 
   it('asks before unsaved input is collapsed, once, and guards the tab only while there is some', async () => {

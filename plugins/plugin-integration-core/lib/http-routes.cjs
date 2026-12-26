@@ -770,6 +770,8 @@ const {
   normalizeProjectFieldsPatch,
   // S3 fix round 1 (R10): a pull's refusal code as the registry may store it (UNKNOWN for a bad shape).
   normalizeProjectPullCode,
+  PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+  PROJECT_TARGET_PULL_CODE_HELD,
 } = require('./stock-preparation-project-target-store.cjs')
 // 备料分批拉取第一期 step 3 PR B: the pilot lane gate (large lane refused / over-cap preview refused for
 // a pilot project; an unreadable state is 503, never "not pilot") and the readiness evaluator the enable
@@ -804,6 +806,7 @@ const {
   ensureProjectOverviewSheet,
   findProjectOverviewSheet,
   grantProjectOverviewRoles,
+  recountChangedProjectSheets,
   updateProjectOverviewRow,
   PROJECT_OVERVIEW_REFRESH_COOLDOWN_MS,
   // S3 follow-ups 2 (item 1): the shorter cooldown an INCOMPLETE refresh leaves behind.
@@ -966,6 +969,7 @@ const { REFRESH_STORE_TABLES, UNFINISHED_EXECUTION_STATUSES: STOCK_PREP_UNFINISH
 // the settlement and the export share, and the ONE predicate every formal surface (export, handoff terminal hop)
 // keys on.
 const {
+  EXPORT_GATE_ERROR_CODES,
   StockPreparationExportGateError,
   auditableRefusalDetail,
   continuationExportInputOf,
@@ -1058,7 +1062,7 @@ const { persistStockPreparationErpMaterialSync } = require('./stock-preparation-
 const {
   listSnapshotBatches,
   readDispatchHistoryBatch,
-  readSnapshotChangeBase,
+  readSnapshotChangeComparison,
   projectSnapshotChanges,
   projectDispatchHistory,
   projectReceivedSnapshot,
@@ -2644,6 +2648,7 @@ function pullCountFields(operation, result) {
     Object.assign(counters, {
       created: written?.created, updated: written?.updated, skipped: written?.skipped,
       inactive: written?.inactive, held: written?.held, failed: written?.failed,
+      acceptedIdentityUpdates: plan?.acceptedIdentityUpdates,
       batchNo: batch?.batchNo, stampedRowCount: batch?.createdRowCount,
     })
     if (typeof batch?.stamped === 'boolean') fields.stamped = batch.stamped
@@ -5375,7 +5380,7 @@ function createHandlers(services, options = {}) {
     }
     try {
       const { version, deleted } = await deletion.deletionSnapshot({ tenantId, projectNos, boundTarget })
-      return { cache: { resolve: (key, run) => pullTargetScanCache.resolve(JSON.stringify([tenantId, version, key]), run) }, deleted }
+      return { cache: { resolve: (key, run, sheetId) => pullTargetScanCache.resolve(JSON.stringify([tenantId, version, key]), run, sheetId) }, deleted }
     } catch {
       // An unreadable audit or ambiguous project must neither erase local history nor serve a stale scan.
       return { cache: null, deleted: [] }
@@ -5700,7 +5705,7 @@ function requireStockPreparationAudit() {
     const registrationId = await activeRefreshRegistration(tenantId, projectNo, action)
     // The physical archives are immutable. Resolve both before entering the host transaction,
     // then verify the exact version receipts under the live project and sheet locks.
-    const comparison = changes ? await readSnapshotChangeBase(archive, batch) : null
+    const comparison = changes ? await readSnapshotChangeComparison(archive, batch) : null
     const actorId = operator.actorId
     const result = await history.transaction(async trx => {
       await lockDecisionRegistration(trx, scope, registrationId)
@@ -5719,10 +5724,14 @@ function requireStockPreparationAudit() {
           })
           if (verifyTarget) {
             if (retained === 1) registeredTarget = { projectNo, sheetId: scope.sheetId, registrationId }
-          } else if (retained !== 1) throw new HttpRouteError(404, prefix + '_NOT_FOUND', 'the snapshot is unavailable')
+          } else if (retained !== 1) {
+            // Only the prior side is explained, and only once the requested batch itself is proven.
+            throw new HttpRouteError(404, prefix + '_NOT_FOUND', 'the snapshot is unavailable',
+              source === batch ? {} : { reason: 'receipt_missing', target: 'base' })
+          }
         }
       }
-      if (changes && !comparison) throw new HttpRouteError(409, 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE', 'a complete consecutive snapshot pair cannot be verified')
+      if (comparison?.refusal) throw new HttpRouteError(409, 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE', 'a complete consecutive snapshot pair cannot be verified', comparison.refusal)
       const data = changes ? projectSnapshotChanges(batch, comparison.base, page)
         : received ? projectReceivedSnapshot(batch, page) : projectDispatchHistory(batch, receipts)
       if ((received || changes) && !data) throw new HttpRouteError(400, code, 'page is outside the snapshot', { field: 'page' })
@@ -5752,12 +5761,15 @@ function requireStockPreparationAudit() {
           throw new HttpRouteError(503, error.code, 'the snapshot confirmation history is unavailable')
         }
       }
+      const recordCount = changes
+        ? new Set([...data.rows, ...data.details.rows].map(row => row.snapshotLineId)).size + data.details.reviewItems.length
+        : received ? data.rows.length : data.dispatchedCount
       const operation = changes ? 'selected_snapshot_changes_read'
         : received ? 'selected_snapshot_received_read' : 'selected_dispatch_history_read'
       await audit.appendWithin(trx, {
         tenantId, action: readAction, actor: actorId, subjectId: snapshotBatchId, mode: operation,
         detail: { operation,
-          recordCount: received || changes ? data.rows.length : data.dispatchedCount,
+          recordCount,
           ...(protectedSpecReviews.length ? { protectedSpecReviewCount: protectedSpecReviews.length } : {}),
           ...(appliedSpecChanges.length ? { appliedSpecChangeCount: appliedSpecChanges.length } : {}),
           ...(appliedNameChanges.length ? { appliedNameChangeCount: appliedNameChanges.length } : {}),
@@ -6089,22 +6101,30 @@ function requireStockPreparationAudit() {
     }
     return { ready: true, byProjectNo }
   }
+  // Re-read inside each formal gate. The registration resolved before the gate may already be stale.
+  async function projectWriteUnfinished(action, tenantId, projectNo) {
+    if (!isPlainObject(action.projectTarget)) return false
+    const row = await stockPreparationProjectTargets.get({ tenantId, projectNo })
+    return row?.lastPullOutcome === 'failed' && row.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
+  }
   // PR-5 (design §7.1 row 25, D-17): the handoff's TERMINAL hop is a formal handover and is refused while the
   // project's refresh state is unfinished or unreadable — the ONE predicate the export keys on
-  // (`formalSurfaceVerdict`: a not-governed project passes; a governed one only when complete AND settled). The
+  // (`formalSurfaceVerdict`: a governed project must be complete AND settled). The
   // reader's own refusals (409 RETARGETED / TENANT_MISMATCH) propagate.
   // Pre-pilot fix batch 8(d) (register R-91): ONE consult is not enough (PR-5's stated residual — a whole failed run in
   // the consult's snapshot-to-lock-read gap let the chain complete and ping while the export then refused). The hop now
   // runs `runHandoffTerminalGate`: G0 lock generation -> C1 derived state -> (governed only) no lease at G0, and G1 with
-  // the same token AND fencing epoch and no lease. A not-governed project keeps today's answer (one consult, allowed).
+  // the same token AND fencing epoch and no lease. Other projects check the registry for an unfinished write.
   // The lock is required (501 by name, like the export). Refusals: 503 unreadable / 409 state | not_settled |
-  // lease_in_flight | state_changed, all STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE.
-  async function assertHandoffTerminalHopAllowed({ tenantId, projectNo, sheetId }) {
+  // lease_in_flight | state_changed | write_unfinished, all STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE.
+  async function assertHandoffTerminalHopAllowed({ tenantId, projectNo, action }) {
+    const sheetId = action.target.sheetId
     const services = requireStockPreparationRefreshServices()
     const lock = requireStockPreparationProjectWriteLock()
     const gate = await runHandoffTerminalGate({
       readGeneration: () => lock.readGeneration(sheetWriteScopeKey(sheetId)),
       readRefreshState: () => services.governance.readRefreshState({ tenantId, projectNo, sheetId }),
+      writeUnfinished: () => projectWriteUnfinished(action, tenantId, projectNo),
     })
     if (gate.allowed) return gate.state
     const state = gate.state
@@ -6881,6 +6901,55 @@ function requireStockPreparationAudit() {
       return null
     }
   }
+  // How long the project list waits for recounts. A sheet with 10,000 rows takes about a second.
+  const PROJECT_LIST_RECOUNT_WAIT_MS = 2500
+  // tenantId -> { waiting, tail } of the recounts below, in this process.
+  const projectSheetRecounts = new Map()
+  /**
+   * Bring the counts of edited project sheets up to date before the project list is read. Never throws, and never
+   * holds the list longer than PROJECT_LIST_RECOUNT_WAIT_MS: what is left goes on behind the answer, for the next
+   * opening. One run per tenant at a time; an opening joins only a run that has not started, so it sees every edit
+   * made before it.
+   */
+  async function recountChangedProjectSheetsBestEffort(tenantId) {
+    let entry = projectSheetRecounts.get(tenantId)
+    if (!entry) {
+      entry = { waiting: null, tail: Promise.resolve() }
+      projectSheetRecounts.set(tenantId, entry)
+    }
+    if (!entry.waiting) {
+      entry.waiting = entry.tail.then(async () => {
+        entry.waiting = null
+        let failure = null
+        try {
+          const result = await recountChangedProjectSheets({
+            provisioning: getMultitableProvisioning(),
+            recordsApi: getMultitableRecordsApi(),
+            store: stockPreparationProjectTargets,
+            tenantId,
+            projectId: resolveIntegrationStagingProjectId(tenantId, undefined),
+          })
+          failure = result.lastError
+          // The overview sheet shows the same counts; it follows behind the answer.
+          void (async () => {
+            for (const projectNo of result.changedProjectNos) await updateProjectOverviewRowBestEffort(tenantId, projectNo)
+          })().catch(() => {})
+        } catch (error) {
+          failure = error
+        }
+        if (failure && routeLogger && typeof routeLogger.warn === 'function') {
+          routeLogger.warn('[plugin-integration-core] stock-prep project counts could not be brought up to date; the next opening of the project list tries again', {
+            code: loggableOverviewUpdateCode(failure),
+          })
+        }
+      }).catch(() => {})
+      entry.tail = entry.waiting
+    }
+    let timer
+    const waited = new Promise((resolve) => { timer = setTimeout(resolve, PROJECT_LIST_RECOUNT_WAIT_MS) })
+    await Promise.race([entry.waiting, waited])
+    clearTimeout(timer)
+  }
   /**
    * S3 fix round 1 (R6 / R1): the PULL tier's overview provisioning — ensure-if-absent of the stamped
    * overview, then the G1 READ grant for the configured roles, each audited. Shared by the explicit
@@ -6947,13 +7016,11 @@ function requireStockPreparationAudit() {
       return { ensured: false, created: false, code }
     }
   }
-  /**
-   * S3 (ADR §1.2 `last_pull_*`; §5 「最近拉取」): stamp a pull's outcome on the registry row the overlay
-   * resolved. NEVER FAILS THE PULL: the registry row is a projection input, the pull result is the
-   * fact, so a stamp that cannot be written is logged (values-free) and the response stands. A no-op
-   * when no overlay was applied (switch off / env target) or the store cannot stamp.
-   */
-  async function stampProjectPullOutcome(action, tenantId, { outcome, code, missingComponentsCount } = {}) {
+  function projectPullNow() {
+    return stockPreparationProjectTargets?.now?.() ?? new Date()
+  }
+  // Only the mark before a background write requires a confirmed update. All other stamps are best effort.
+  async function stampProjectPullOutcome(action, tenantId, { code, ...facts } = {}) {
     if (!action || !isPlainObject(action.projectTarget) || !stockPreparationProjectTargets || typeof stockPreparationProjectTargets.recordPullOutcome !== 'function') return
     // S3 fix round 1 (R10): a refusal whose code does not have error-code shape is recorded as UNKNOWN —
     // never a throw over a shape, never the shape itself in the registry or the log.
@@ -6962,16 +7029,15 @@ function requireStockPreparationAudit() {
       routeLogger.warn('[plugin-integration-core] stock-prep pull outcome carried a code without error-code shape; recorded as UNKNOWN')
     }
     try {
-      await stockPreparationProjectTargets.recordPullOutcome({
+      return await stockPreparationProjectTargets.recordPullOutcome({
+        ...facts,
         tenantId,
         projectNo: action.projectTarget.projectNo,
-        outcome,
         code: pullCode.code,
-        ...(Number.isInteger(missingComponentsCount) && missingComponentsCount >= 0 ? { missingComponentsCount } : {}),
       })
     } catch (error) {
       if (routeLogger && typeof routeLogger.warn === 'function') {
-        routeLogger.warn('[plugin-integration-core] stock-prep pull outcome could not be stamped on the project registry; the pull result stands')
+        routeLogger.warn('[plugin-integration-core] stock-prep pull outcome could not be stamped on the project registry')
       }
     }
   }
@@ -6998,6 +7064,50 @@ function requireStockPreparationAudit() {
     const raw = dominant ? dominant.code : fallback
     return { outcome: 'failed', code: raw ? raw.trim().toUpperCase() : 'APPLY_FAILED' }
   }
+  /**
+   * The last-pull facts around ONE batch of a background write. The page asks for the batches one by one and can go away
+   * between two of them, so the project says "not finished" from before the first change until the job ends. `begin` and
+   * `end` run inside the write lease, where no other write of this sheet can come between; a request for a job that has
+   * already ended, or that a newer plan replaced, never reaches `begin` and so changes nothing.
+   */
+  function largeWritePullMark(action, tenantId, pendingJob, startedAt) {
+    let writtenThrough
+    let begun = false
+    let ended = true
+    return {
+      async begin(changesRows) {
+        if (changesRows && isPlainObject(action.projectTarget)) {
+          writtenThrough = projectPullNow()
+          const stored = await stampProjectPullOutcome(action, tenantId, { outcome: 'failed', code: PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED, at: writtenThrough })
+          if (stored !== true) {
+            throw new HttpRouteError(503, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE', 'the project registry could not mark the write. Retry this batch', { partial: false })
+          }
+        } else if (!changesRows && pendingJob.plan.decisions.some((entry) => entry.decision !== 'skip')) {
+          // An older checkpoint can leave only skips. Its own mark predates the saved checkpoint.
+          writtenThrough = new Date(pendingJob.updatedAt)
+        }
+        begun = true
+      },
+      async end(job) {
+        if (begun && job.counts && ['created', 'updated', 'inactive'].some(key => job.counts[key] > 0)) {
+          pullTargetScanCache.forgetSheet(pendingJob.target.sheetId)
+        }
+        ended = job.status !== 'paused'
+        if (begun && ended) {
+          await stampProjectPullOutcome(action, tenantId, {
+            ...projectPullOutcomeForApply({ apply: { counts: job.counts, errorCodes: job.evidence && job.evidence.errorCodes } }),
+            startedAt, writtenThrough, wroteNothing: writtenThrough === undefined,
+          })
+        }
+        return job
+      },
+      // Counting reads the whole sheet: once when the job ends or a batch breaks off, not after every batch.
+      async updateOverview() {
+        if (!begun || !isPlainObject(action.projectTarget) || !(ended || pendingJob.status === 'queued')) return
+        await updateProjectOverviewRowBestEffort(tenantId, action.projectTarget.projectNo, { recount: ended })
+      },
+    }
+  }
   /** The run's DISTINCT missing-component count, off the result's values-free evidence (the board's number). */
   function distinctMissingComponentCount(result) {
     if (!isPlainObject(result)) return undefined
@@ -7007,13 +7117,20 @@ function requireStockPreparationAudit() {
     const expansion = isPlainObject(dryRunEvidence.expansion) ? dryRunEvidence.expansion : null
     return expansion && Number.isInteger(expansion.missingComponentDistinctCount) ? expansion.missingComponentDistinctCount : undefined
   }
-  /** PR-3a: the code a `previewed` stamp carries for the two preview statuses that say "this pull will not apply". */
+  /** PR-3a: the code a `previewed` stamp carries for the preview statuses that say "this pull will not apply". */
   function previewStampCode(status) {
+    // Rows wait for a decision: nothing is written, so the table keeps the earlier data.
+    if (status === 'manual_confirm_required') return { code: PROJECT_TARGET_PULL_CODE_HELD }
     if (status === 'suspended') return { code: 'STOCK_PREP_PULL_SUSPENDED' }
     if (status === 'recovery_pending') return { code: 'STOCK_PREP_REFRESH_RECOVERY_PENDING' }
     // Step 5 PR-8: a written change awaits its review (the apply would answer REVIEW_PENDING).
     if (status === 'review_pending') return { code: 'STOCK_PREP_REFRESH_REVIEW_PENDING' }
     return {}
+  }
+  /** A complete preview that found the table equal to the PLM data. */
+  function previewFoundNothingToWrite(result) {
+    const counts = isPlainObject(result.counts) ? result.counts : {}
+    return result.status === 'ready' && ['add', 'update', 'inactive', 'manual_confirm'].every((name) => counts[name] === 0)
   }
   const tableActions = createStockPreparationTableActionRegistry({
     actions: configuredTableActions,
@@ -9165,6 +9282,7 @@ function requireStockPreparationAudit() {
   }
 
   async function runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents) {
+    const startedAt = projectPullNow()
     // S1: the project number rides into the lookup so the registry overlay can resolve THIS
     // project's sheet (switch on) — a pure read of the same body field `normalizeActionParameters`
     // validates a few lines down; with the switch off the registry ignores it.
@@ -9315,9 +9433,9 @@ function requireStockPreparationAudit() {
         throw error
       }
       // PR-3a (AMB-6): a SUSPENDED preview is stamped `previewed` WITH the suspension code, and (review round 1) a
-      // preview awaiting RECOVERY with the recovery code (shape-only; no vocabulary migration); every other
-      // preview's stamp is unchanged.
-      await stampProjectPullOutcome(action, dryRunTenantId, { outcome: 'previewed', missingComponentsCount: distinctMissingComponentCount(dryRunResult), ...previewStampCode(dryRunResult.status) })
+      // preview awaiting RECOVERY with the recovery code (shape-only; no vocabulary migration). A preview with held
+      // rows carries its own code as well; every other one carries none.
+      await stampProjectPullOutcome(action, dryRunTenantId, { outcome: 'previewed', startedAt, missingComponentsCount: distinctMissingComponentCount(dryRunResult), complete: dryRunResult.status === 'ready', nothingToWrite: previewFoundNothingToWrite(dryRunResult), ...previewStampCode(dryRunResult.status) })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(dryRunTenantId, action.projectTarget.projectNo, { recount: true })
       return dryRunResult
     }
@@ -9614,13 +9732,17 @@ function requireStockPreparationAudit() {
     return { input: { ...scope, principal: principal.principalId, runAs: principal.runAs }, connectionId: stored.connectionId }
   }
 
+  function mayAutomate(req) {
+    const permissions = listUserPermissions(getUser(req))
+    return ['role:admin', 'workflow:all', 'workflow:write', 'workflow:create', 'workflow:execute'].some(code => permissions.includes(code))
+  }
+
   async function automationGrant(req, tenantId, system) {
     if (!connectionShares?.enabled() || !system || !isAutomationCallableKind(system.kind)) return null
     const ownerId = connectionOwnerIdFor(system.kind, system.config)
     if (!ownerId || ownerId === requestPrincipal(req)) return null
     if (resolveVerifiedClaimTenantId(req) !== tenantId) return null
-    const permissions = listUserPermissions(getUser(req))
-    if (!['role:admin', 'workflow:all', 'workflow:write', 'workflow:create', 'workflow:execute'].some(code => permissions.includes(code))) {
+    if (!mayAutomate(req)) {
       throw new HttpRouteError(403, 'FORBIDDEN', 'automation permission required')
     }
     try {
@@ -9703,6 +9825,34 @@ function requireStockPreparationAudit() {
     } catch {
       throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
     }
+  }
+
+  /**
+   * Whose connection a rule of this person would read through. Only labels a choice: saving and every run check
+   * again. One entry for each system of the page, so that a caller can tell a short page from a filtered one.
+   */
+  async function automationAccess(req, systems) {
+    // Without a verified tenant nothing is shared; the person's own connections stay.
+    const tenantId = req.authenticatedTenantId
+    const viewerId = requestPrincipal(req)
+    const readable = systems.filter(system => isAutomationCallableKind(system.kind) && system.status !== 'inactive')
+    let shared = new Set()
+    if (tenantId && connectionShares && mayAutomate(req)) {
+      try {
+        shared = await connectionShares.sharedSystemIds(tenantId, readable.filter(system => system.tenantId === tenantId))
+      } catch {
+        throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
+      }
+    }
+    return systems.map((system) => {
+      const access = () => {
+        if (!isAutomationCallableKind(system.kind)) return 'unsupported'
+        if (system.status === 'inactive') return 'inactive'
+        if (viewerId && connectionOwnerIdFor(system.kind, system.config) === viewerId) return 'own'
+        return shared.has(system.id) ? 'shared' : 'none'
+      }
+      return { id: system.id, access: access() }
+    })
   }
 
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
@@ -9848,6 +9998,7 @@ function requireStockPreparationAudit() {
       const query = requestQuery(req)
       // The catalog cards need this one boolean, not the stored config and failure text of every connection.
       const sharingOnly = query.view === 'sharing'
+      const forAutomation = query.view === 'automation'
       if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
@@ -9855,6 +10006,7 @@ function requireStockPreparationAudit() {
         limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
+      if (forAutomation) return sendOk(res, await automationAccess(req, systems))
       const listed = await withSharingStatus(req, systems)
       return sendOk(res, sharingOnly
         ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
@@ -11272,6 +11424,7 @@ function requireStockPreparationAudit() {
       // (409 STOCK_PREP_PROJECT_WRITE_LOCKED) costs no B2a claim, no adapter load and no token; a lock
       // store that cannot be read or written refuses 503 (fail closed), and no lock service at all 501.
       const applyB2aRunId = b2aRunId('table-action-apply')
+      const applyStartedAt = projectPullNow()
       // S3 (ADR §5: apply 结束): the registry row the overlay resolved gets `last_pull_*` stamped —
       // `applied` with the run's distinct missing-component count, or `refused` with the typed code.
       // The stamp runs AFTER the lease is released (S12), so a slow stamp never holds the sheet.
@@ -11304,6 +11457,8 @@ function requireStockPreparationAudit() {
               dryRunToken: confirm.dryRunToken,
               acceptManualConfirmHold: confirm.acceptManualConfirmHold === true,
               acceptDuplicateResolution: confirm.acceptDuplicateResolution === true,
+              acceptIdentityUpdates: confirm.acceptIdentityUpdates === true,
+              clearedSpecCount: confirm.clearedSpecCount,
               permission: applyPermissionForUser(user),
               sourceAdapter,
               // Same projection the dry-run route resolved, resolved the same way: apply recomputes the
@@ -11364,7 +11519,9 @@ function requireStockPreparationAudit() {
               // 批次标识 BI-1b: band + switch + ledger + THIS lease's holder assert (built inside the lease callback).
               pullBatch: pullBatchContextFor(applyTenantId, action.target, { guard: projectWriteGuard }),
             })
+            if (applyResult.apply.written > 0) pullTargetScanCache.forgetSheet(action.target.sheetId)
           } catch (error) {
+            if (error.details?.partial === true) pullTargetScanCache.forgetSheet(action.target.sheetId)
             applyFailure = error
           }
         })
@@ -11378,7 +11535,7 @@ function requireStockPreparationAudit() {
         // A run the fence STOPPED after some rows landed is a failed pull, not a refusal: rows are on
         // the sheet. Everything else that threw wrote nothing and keeps its `refused` stamp.
         const partial = Boolean(applyFailure.details && applyFailure.details.partial === true)
-        await stampProjectPullOutcome(action, applyTenantId, { outcome: partial ? 'failed' : 'refused', code: applyFailure && applyFailure.code })
+        await stampProjectPullOutcome(action, applyTenantId, { outcome: partial ? 'failed' : 'refused', code: applyFailure.code, startedAt: applyStartedAt, stopped: partial })
         // S3 fix round 1 (R5): the project's overview row follows its outcome; best-effort, never the answer.
         if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, partial ? { recount: true } : undefined)
         throw applyFailure
@@ -11386,7 +11543,7 @@ function requireStockPreparationAudit() {
       // G1 field defect (R67): `applied` only when no row failed; otherwise `failed` + the dominant row code.
       // Either way the overview row is RECOUNTED, so its 「物料行数」 is what actually landed on the sheet.
       const applyOutcome = projectPullOutcomeForApply(applyResult)
-      await stampProjectPullOutcome(action, applyTenantId, { outcome: applyOutcome.outcome, code: applyOutcome.code, missingComponentsCount: distinctMissingComponentCount(applyResult) })
+      await stampProjectPullOutcome(action, applyTenantId, { ...applyOutcome, startedAt: applyStartedAt, missingComponentsCount: distinctMissingComponentCount(applyResult) })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, { recount: true })
       // #6475: WHICH source this write read — the tenant and source `action` was resolved under here,
       // with this request's workspace hint — as the values-free token mvp-persist checks itself
@@ -11440,6 +11597,7 @@ function requireStockPreparationAudit() {
       const expansionWriteScope = stockPreparationProjectWriteLock ? sheetWriteScopeKey(action.target.sheetId) : null
       const job = await createLargeBomBackgroundExpansionJob({
         storage: context.storage,
+        now: projectPullNow,
         ...routeScope,
         action,
         parameters,
@@ -11586,16 +11744,13 @@ function requireStockPreparationAudit() {
       // small lane's, and the §6 table puts 大 BOM with dry-run / apply: an archived project refuses
       // 409 STOCK_PREPARATION_PROJECT_ARCHIVED here, before the field probe and the existing-row read,
       // instead of planning a write that apply-start would then refuse. (Was 'read' in S1.)
-      assertLargeBomJobTargetMatchesProjectTarget(
-        action.target,
-        await tableActions.getTableAction({
-          ...routeScope,
-          actionId,
-          projectNo: job.parameters && job.parameters.projectNo,
-          targetPurpose: 'write',
-        }),
-        'expansion',
-      )
+      const planProjectAction = await tableActions.getTableAction({
+        ...routeScope,
+        actionId,
+        projectNo: job.parameters && job.parameters.projectNo,
+        targetPurpose: 'write',
+      })
+      assertLargeBomJobTargetMatchesProjectTarget(action.target, planProjectAction, 'expansion')
       // PR B (L01): a pilot project is refused here — after the staleness check, before the field probe and
       // the existing-row read — by project number and by the snapshot's sheet.
       await assertLargeLaneAllowedForPilot({ tenantId: routeScope.tenantId, projectNo: job.parameters && job.parameters.projectNo, sheetId: action.target.sheetId }, 'large_plan')
@@ -11684,6 +11839,11 @@ function requireStockPreparationAudit() {
         // 批次标识 BI-1b: present only while the switch is on and the sheet stamps (or pauses on gap rows).
         ...(planPullBatch && planPullBatch.pullBatchPlanFor ? { pullBatchPlanFor: planPullBatch.pullBatchPlanFor } : {}),
       })
+      // The page does not go on to write a plan with held rows, so the pull ends here. A plan without any is the complete
+      // preview of a large project: whatever an earlier pull was held by is gone, also when the person does not write now.
+      const heldPlan = planned.planEvidence.counts.manual_confirm > 0
+      await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, { outcome: 'previewed', startedAt: new Date(job.createdAt), complete: !heldPlan, ...(heldPlan ? previewStampCode('manual_confirm_required') : {}) })
+      if (isPlainObject(planProjectAction.projectTarget)) await updateProjectOverviewRowBestEffort(routeScope.tenantId, planProjectAction.projectTarget.projectNo)
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicBackgroundExpansionJob(planned)), planPullBatch && planPullBatch.preview))
     },
 
@@ -11770,6 +11930,9 @@ function requireStockPreparationAudit() {
         principal: requestPrincipal(req),
         permission: applyPermissionForUser(user),
         acceptManualConfirmHold: confirm.acceptManualConfirmHold === true,
+        acceptDuplicateResolution: confirm.acceptDuplicateResolution === true,
+        acceptIdentityUpdates: confirm.acceptIdentityUpdates === true,
+        clearedSpecCount: confirm.clearedSpecCount,
         installedFieldProperties: await resolveInstalledFieldProperties(req, snapshotAction),
         // P1-b: the bump is CONDITIONAL on what the expansion observed and the plan re-checked (token AND
         // fencing epoch, pinned in the CAS): stale -> 409 PLAN_SUPERSEDED `expansion_stale`, no job.
@@ -11908,13 +12071,14 @@ function requireStockPreparationAudit() {
       // no lock service -> 501. The chunk refuses a job whose approval binding is no longer current.
       const chunkWriteLock = requireStockPreparationProjectWriteLock()
       const chunkWriteScope = sheetWriteScopeKey(pendingJob.target && pendingJob.target.sheetId)
+      const pullMark = largeWritePullMark(runProjectAction, routeScope.tenantId, pendingJob, new Date(runExpansionJob.createdAt))
       const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, async (projectWriteGuard) => {
         // Use the existing sheet scan inside the lease so a late append cannot slip between the
         // check and this chunk. A refused run leaves the stored job and its checkpoint untouched.
         await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
           getMultitableRecordsApi(), runSnapshotAction.target, chunkPilotInput.projectNo, { protectSelectedAppends: true },
         )
-        return runLargeBomCheckpointApplyJobChunk({
+        return pullMark.end(await runLargeBomCheckpointApplyJobChunk({
           storage: context.storage,
           ...routeScope,
           actionId,
@@ -11925,8 +12089,9 @@ function requireStockPreparationAudit() {
           // 批次标识 BI-1b (design §6.4): inside the lease, before `running` (see largeChunkPullBatchGate).
           pullBatchGate: ({ job: chunkJob }) => pullBatchLanes.largeChunkPullBatchGate({ lane: pullBatchLaneInLease(chunkPullBatchLane, projectWriteGuard), probe: chunkPullBatchProbe, job: chunkJob, projectNo: chunkPilotInput.projectNo, writeFence: projectWriteGuard, logger: routeLogger }),
           projectWriteGuard,
-        })
-      })
+          onRunAdmitted: pullMark.begin,
+        }))
+      }).finally(pullMark.updateOverview)
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicCheckpointApplyJob(job)), pullBatchLanes.largeChunkAnswerOf(chunkPullBatchLane, job)))
     },
 
@@ -13661,6 +13826,7 @@ function requireStockPreparationAudit() {
           rowCountBounded: null,
           lastPulledAt: null,
           lastPullOutcome: null,
+          lastPullCode: null,
           archivedAt: null,
           may: { create: canPull, archive: false, restore: false },
         })
@@ -13689,6 +13855,7 @@ function requireStockPreparationAudit() {
         rowCountBounded: rowFacts ? rowFacts.bounded === true : null,
         lastPulledAt: row.lastPullAt,
         lastPullOutcome: row.lastPullOutcome,
+        lastPullCode: row.lastPullCode,
         archivedAt: row.archivedAt,
         may: {
           create: false,
@@ -15112,6 +15279,7 @@ function requireStockPreparationAudit() {
         tenantPrincipalDirectory,
       })
       const store = requireStockPreparationProjectTargets()
+      await recountChangedProjectSheetsBestEffort(scope.tenantId)
       const rows = await store.list({ tenantId: scope.tenantId })
       // S3: the overview's handles for the home page. Fix round 1 (R8b): a handle is issued ONLY for a
       // sheet the host reports as the STAMPED overview — never for whatever sits at the derived id — so the
@@ -15523,6 +15691,7 @@ function requireStockPreparationAudit() {
         effectiveExternalSystemId: effective ? effective.externalSystemId : null,
         effectiveSourceKind: effective ? effective.kind : null,
         origin: binding ? 'persisted' : (effective ? 'deploy_default' : 'unconfigured'),
+        projectSheetsEnabled: stockPreparationProjectSheetsEnabled(process.env),
         persistedBinding: binding,
         // `null` when the current source is readable; otherwise the closed reason token saying why it
         // is not, so the screen can name the problem instead of leaving the admin to discover it on
@@ -16175,6 +16344,12 @@ function requireStockPreparationAudit() {
           readGeneration: () => exportLock.readGeneration(sheetWriteScopeKey(action.target.sheetId)),
           readRefreshState: () => refreshServices.governance.readRefreshState(exportScope),
           readData: async (read, { governed }) => {
+            // A background write that stopped part-way left only some of the rows: such a file would look complete.
+            // Inside the bracket, so a write that starts after this read is refused at G1. A governed project never takes
+            // that path; the state read above speaks for it.
+            if (!governed && await projectWriteUnfinished(action, tenantId, projectNo)) {
+              throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last background write of this project did not finish; pull again before exporting', { reason: 'write_unfinished', partial: false })
+            }
             // The export rows FIRST (today's read, byte for byte for a not-governed project)...
             const exportResult = await exportStockPreparationPrepLines({
               recordsApi: exportRecordsApi,
@@ -16826,7 +17001,7 @@ function requireStockPreparationAudit() {
 
       // PR-5 (design §7.1 row 25, D-17): the TERMINAL hop is a formal handover — refused 409 (503 unreadable)
       // STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE while the project's refresh state is unfinished, through the
-      // ONE predicate the formal export keys on; a not-governed project passes as today. Non-terminal hops are
+      // same checks as the formal export. Non-terminal hops are
       // untouched (no consult). Before the cursor, the trail row, the claim and the ping.
       // Pre-pilot fix batch 8(d) (R-91): a REFUSED terminal hop leaves ONE values-free trail row (mode
       // `terminal_refused`: the code and the closed reason / status / governed / store tokens, the cursor integers)
@@ -16835,7 +17010,7 @@ function requireStockPreparationAudit() {
       // error instead, still with nothing moved.
       if (terminal) {
         try {
-          await assertHandoffTerminalHopAllowed({ tenantId, projectNo, sheetId: action.target.sheetId })
+          await assertHandoffTerminalHopAllowed({ tenantId, projectNo, action })
         } catch (refusal) {
           if (refusal instanceof HttpRouteError && refusal.code === 'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE') {
             await audit.append({

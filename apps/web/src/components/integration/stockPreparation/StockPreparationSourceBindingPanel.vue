@@ -1,25 +1,13 @@
 <template>
-  <section class="stock-prep-source" data-testid="stock-prep-source-binding">
-    <h3 class="stock-prep-source__h3">
+  <section
+    class="stock-prep-source"
+    :class="{ 'stock-prep-source--embedded': props.embedded }"
+    data-testid="stock-prep-source-binding"
+    :aria-label="bi('数据从哪里来', 'Where the data comes from')"
+  >
+    <h3 v-if="!props.embedded" class="stock-prep-source__h3">
       {{ bi('数据从哪里来', 'Where the data comes from') }}
     </h3>
-    <p class="stock-prep-source__intro" data-testid="stock-prep-source-intro">
-      {{ bi(
-        '备料要读贵司的 BOM,得先知道去哪个库读。这里选一个已经登记好的只读数据库连接就行 —— 只是「读哪里」,不会改动那个库里的任何东西。',
-        '备料 reads your BOM, so it needs to know which database to read. Pick one of the read-only database connections already registered here — this only chooses WHERE to read; nothing in that database is ever changed.',
-      ) }}
-    </p>
-
-    <!-- The affordance this whole change exists to be able to show. Rendered from the SERVER's own
-         `takesEffectWithoutRestart`, not asserted by the page on its own authority: if a future
-         deployment could not honour it, the line would disappear rather than lie. -->
-    <p
-      v-if="view?.takesEffectWithoutRestart"
-      class="stock-prep-source__no-restart"
-      data-testid="stock-prep-source-no-restart"
-    >
-      {{ bi(noRestart.zh, noRestart.en) }}
-    </p>
 
     <p v-if="errorStatus !== null" class="stock-prep-source__error" data-testid="stock-prep-source-error">
       <span v-if="refusalText">{{ bi(refusalText.zh, refusalText.en) }}</span>
@@ -88,10 +76,20 @@
         </button>
       </div>
 
+      <!-- Rendered from the SERVER's own `takesEffectWithoutRestart`: a deployment that cannot honour
+           it drops the line instead of making a promise. -->
+      <p
+        v-if="view?.takesEffectWithoutRestart"
+        class="stock-prep-source__no-restart"
+        data-testid="stock-prep-source-no-restart"
+      >
+        {{ bi(noRestart.zh, noRestart.en) }}
+      </p>
+
       <p v-if="candidates.length === 0" class="stock-prep-source__empty" data-testid="stock-prep-source-empty">
         {{ bi(
-          '这里没有可选的连接 —— 请先在「对接」里登记一个只读数据库连接并启用它。已登记但不属于您管理的连接不会出现在这里。',
-          'There are no connections to choose from — register a read-only database connection under 对接 and activate it first. Connections you do not manage are not listed here.',
+          '这里没有可选的连接 —— 请先在「数据工厂」里新增一个只读数据库连接并启用它。已登记但不属于您管理的连接不会出现在这里。',
+          'There are no connections to choose from — add a read-only database connection in Data Factory and activate it first. Connections you do not manage are not listed here.',
         ) }}
       </p>
 
@@ -107,7 +105,7 @@
         <p class="stock-prep-source__confirm-note">{{ bi(noRestart.zh, noRestart.en) }}</p>
         <button
           type="button"
-          class="stock-prep-source__save"
+          class="stock-prep-source__save stock-prep-source__save--confirm"
           data-testid="stock-prep-source-confirm-save"
           :disabled="busy"
           @click="save"
@@ -169,7 +167,7 @@
 // VALUES-FREE. Ids, kinds, status enums, operator-authored connection names, and committed
 // plain-language constants. No server message text ever reaches the DOM — only an HTTP status and a
 // closed reason token — so nothing here can quote a customer value or a credential.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -184,11 +182,16 @@ import {
   STOCK_PREP_SOURCE_ADMIN_ONLY,
   STOCK_PREP_SOURCE_NO_RESTART,
   STOCK_PREP_SOURCE_ORIGIN_TEXT,
+  type StockPrepSourcePanelStatus,
   type StockPreparationSourceBindingView,
   type StockPreparationSourceCandidate,
 } from '../../../services/integration/stockPreparation/sourceBinding'
 
-const props = defineProps<{ scope: IntegrationScope }>()
+const props = defineProps<{
+  scope: IntegrationScope
+  /** Inside a wizard step, which already carries the title and the frame. */
+  embedded?: boolean
+}>()
 
 /**
  * WHAT THE SERVER SAID ABOUT THE BINDING, handed upward so the getting-started wizard's steps
@@ -202,6 +205,7 @@ const props = defineProps<{ scope: IntegrationScope }>()
  */
 const emit = defineEmits<{
   (event: 'binding-read', binding: StockPrepGettingStartedBinding | null): void
+  (event: 'status', status: StockPrepSourcePanelStatus): void
 }>()
 
 const { locale } = useLocale()
@@ -246,6 +250,22 @@ const currentName = computed(() => {
 })
 
 const pendingName = computed(() => pending.value?.name || pending.value?.externalSystemId || '')
+
+const status = computed<StockPrepSourcePanelStatus>(() => {
+  const externalSystemId = view.value?.effectiveExternalSystemId || null
+  let state: StockPrepSourcePanelStatus['state'] = 'ready'
+  if (!canBind.value) state = 'admin-only'
+  else if (!view.value) state = errorStatus.value === null ? 'loading' : 'failed'
+  return {
+    state,
+    name: externalSystemId ? currentName.value : null,
+    externalSystemId,
+    unreadable: Boolean(view.value?.effectiveSourceProblem),
+    needsAttention: !canBind.value || errorStatus.value !== null || pending.value !== null
+      || Boolean(view.value?.effectiveSourceProblem),
+  }
+})
+watch(status, (next) => emit('status', next), { immediate: true })
 
 /** Name first, kind in words, id last — the #5391 order. */
 function optionLabel(candidate: StockPreparationSourceCandidate): string {
@@ -345,117 +365,128 @@ defineExpose({ load })
 
 <style scoped>
 .stock-prep-source {
-  margin-bottom: var(--ms-space-4);
-  padding: var(--ms-space-3);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 22px clamp(16px, 2.1vw, 30px);
   border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
+  border-radius: 12px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-2);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.stock-prep-source--embedded {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.stock-prep-source p {
+  margin: 0;
 }
 
 .stock-prep-source__h3 {
-  margin: 0 0 var(--ms-space-2);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.stock-prep-source__intro,
-.stock-prep-source__origin,
-.stock-prep-source__empty,
-.stock-prep-source__readonly {
-  margin: 0 0 var(--ms-space-2);
-  color: var(--ms-text-2);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.stock-prep-source__no-restart {
-  margin: 0 0 var(--ms-space-2);
-  color: var(--el-color-success, #4c9a5a);
-  font-size: 13px;
+  margin: 0;
+  color: var(--ms-text-1);
+  font-size: 17px;
+  font-weight: 650;
 }
 
 .stock-prep-source__current {
-  margin: 0 0 var(--ms-space-1);
+  color: var(--ms-text-1);
+  font-size: 15px;
+}
+
+.stock-prep-source__no-restart,
+.stock-prep-source__origin {
   font-size: 13px;
 }
 
 .stock-prep-source__error {
-  margin: 0 0 var(--ms-space-2);
-  color: var(--el-color-danger, #c45656);
-  font-size: 13px;
+  color: light-dark(#b13435, #ff9a95);
 }
 
 .stock-prep-source__problem {
-  margin: 0 0 var(--ms-space-2);
-  color: var(--el-color-warning, #b88230);
-  font-size: 13px;
-  line-height: 1.6;
+  color: light-dark(#985300, #f8c36c);
+}
+
+.stock-prep-source__saved {
+  color: light-dark(#067451, #72dfb0);
 }
 
 .stock-prep-source__token {
-  margin-left: var(--ms-space-1);
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--ms-bg-hover);
-  color: var(--ms-text-3);
+  margin-left: 6px;
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
-.stock-prep-source__picker {
+.stock-prep-source__picker,
+.stock-prep-source__confirm {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--ms-space-2);
+  gap: 10px;
   align-items: center;
-  margin-bottom: var(--ms-space-2);
-}
-
-.stock-prep-source__label {
-  font-size: 13px;
-  color: var(--ms-text-2);
-}
-
-.stock-prep-source__select {
-  min-width: 260px;
-  padding: 4px 6px;
-  border: 1px solid var(--ms-border-light);
-  border-radius: 4px;
-  font-size: 13px;
-}
-
-.stock-prep-source__save,
-.stock-prep-source__cancel {
-  padding: 4px 12px;
-  border: 1px solid var(--ms-border-light);
-  border-radius: 4px;
-  background: var(--ms-bg-page);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.stock-prep-source__save:disabled,
-.stock-prep-source__cancel:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 
 .stock-prep-source__confirm {
-  margin-bottom: var(--ms-space-2);
-  padding: var(--ms-space-2);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 6px;
-  background: var(--ms-bg-hover);
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #eb9b18 12%, var(--ms-bg-card));
+  color: var(--ms-text-1);
 }
 
 .stock-prep-source__confirm-text,
 .stock-prep-source__confirm-note {
-  margin: 0 0 var(--ms-space-2);
-  font-size: 13px;
-  line-height: 1.6;
+  flex-basis: 100%;
 }
 
-.stock-prep-source__saved {
-  margin: 0;
-  color: var(--el-color-success, #4c9a5a);
-  font-size: 13px;
+.stock-prep-source__select {
+  flex: 0 1 320px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
+}
+
+.stock-prep-source__save,
+.stock-prep-source__cancel {
+  min-height: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.stock-prep-source__save--confirm {
+  border-color: var(--ms-color-primary);
+  color: var(--sp-accent, var(--ms-color-primary));
+  font-weight: 600;
+}
+
+.stock-prep-source :is(button, select):enabled:hover {
+  border-color: var(--ms-color-primary);
+}
+
+.stock-prep-source :is(button, select):focus-visible {
+  outline: 2px solid var(--sp-accent, var(--ms-color-primary));
+  outline-offset: 2px;
+}
+
+.stock-prep-source :is(button, select):disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 </style>

@@ -2612,45 +2612,41 @@ function theRailVocabularyAndTheLandingRuleHold() {
       assert.ok(STOCK_PREP_RAIL_GATES.includes(group.advancedGate), 'rail: 深度工具 names a known gate')
     }
   }
-  // 【工作】 — its composition and ORDER, item by item. P2-1 put 项目查询 between 项目备料 and
-  // 确认队列 (设计稿 §2.2 / §6.3), and the rail renders the manifest's order verbatim, so the order
-  // is a contract rather than a detail. Its gate is the OPERATOR tier: the panel reads the same U2
-  // directory union 今天要处理 reads plus the selected project's own board, and a `stock-prep:read`
-  // queue watcher must not be handed a page of project numbers.
+  // 【工作】 — its composition and ORDER, item by item: the rail renders the manifest's order verbatim, so
+  // the order is a contract. 项目查询 was the third item until 2026-12-25, when it was merged into 项目列表
+  // (`home`), which rides the same OPERATOR gate — so nobody lost their entry and nobody gained one.
   const work = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'work')
-  // 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): 拉取待确认 is appended LAST, on the PULL gate — exactly the
+  // 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): 物料变更确认 is appended LAST, on the PULL gate — exactly the
   // six refresh routes' own `requireAccess(req, STOCK_PREP_PULL)`.
   assert.deepEqual(
     work.items.map((item) => item.key),
-    ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue'],
-    'rail: 【工作】 lists 项目查询 between 项目备料 and 确认队列, and 拉取待确认 last',
+    ['home', 'project-board', 'confirmation-queue', 'refresh-queue'],
+    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, and 物料变更确认 last',
   )
   assert.deepEqual(
     work.items.map((item) => item.gate),
     [
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
-      STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_ROUTE,
       STOCK_PREP_RAIL_GATE_PULL,
     ],
-    'rail: 项目查询 rides the operator tier, like the two items it sits beside; 拉取待确认 rides PULL',
+    'rail: 项目列表 and 项目备料 ride the operator tier; 物料变更确认 rides PULL',
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 
   // The remaining legacy MVP keys are FOLDED into 深度工具 and still on the platform-admin gate they
   // were always on. 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were
-  // retired on 2026-10-27 (owner: 「不用就去掉」); their backend routes and tables stay.
+  // retired on 2026-10-27 (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and 「单位换算确认」
+  // (unit-conversion) on 2026-12-24; their backend routes and tables stay.
   const deploy = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'deploy')
   assert.deepEqual(deploy.items.find(item => item.key === 'material-rules'),
     { key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }, 'rail: 物料变更规则 stays on the PULL tier')
   assert.equal(deploy.advancedGate, 'platform-admin', 'rail: 深度工具 stays platform-admin')
   assert.deepEqual([...deploy.advanced].sort(), [
     'bom-snapshot-diff',
-    'material-mapping',
     'project-workspace',
-    'unit-conversion',
-  ], 'rail: the four remaining legacy MVP tabs are folded; dashboard, prep-line and exception-queue are retired')
+  ], 'rail: the two remaining legacy MVP tabs are folded; dashboard, prep-line, exception-queue, material-mapping and unit-conversion are retired')
 
   // THE GATE RESOLVER. Per actor, per token, plus the refusal an unknown token must produce for
   // EVERYONE — a mistyped gate must hide a group, never open one.
@@ -2659,7 +2655,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
     { name: 'read', permissions: [STOCK_PREP_READ], expected: { route: true, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     { name: 'orphan operate', permissions: [STOCK_PREP_OPERATE], expected: { route: false, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     { name: 'confirm', permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE], expected: { route: true, 'operator-board': true, 'workbench-admin': false, 'platform-admin': false, pull: false } },
-    // The puller additionally opens 拉取待确认 and 物料变更规则.
+    // The puller additionally opens 物料变更确认 and 物料变更规则.
     { name: 'puller', permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL], expected: { route: true, 'operator-board': true, 'workbench-admin': false, 'platform-admin': false, pull: true } },
     { name: 'orphan pull', permissions: [STOCK_PREP_PULL], expected: { route: false, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     // The legacy write tier is NOT the pull tier (design §13's "or legacy integration:write" corrected, R-62 ①).
@@ -2707,7 +2703,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
     assert.equal(
       stockPrepWorkbenchLandingKey([STOCK_PREP_READ], posture),
       'confirmation-queue',
-      `D2: 只读档保持确认队列 @ ${String(posture)}`,
+      `D2: 只读档保持数据冲突确认 @ ${String(posture)}`,
     )
     assert.equal(
       stockPrepWorkbenchLandingKey([], posture),

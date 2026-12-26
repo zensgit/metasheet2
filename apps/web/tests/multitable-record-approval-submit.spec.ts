@@ -286,7 +286,8 @@ describe('batch workflow recipient preview', () => {
     expect(document.querySelector('[data-testid="record-approval-field-reason"]')).not.toBeNull()
   })
   it('preselects the configured workflow, hides managed owners and previews actual groups through the batch callback', async () => {
-    const preview = vi.fn().mockResolvedValue({ route: [{ nodeKey: 'a:handle', nodeLabel: 'Group A', assignees: [{ id: 'a', name: 'Alex', assignmentType: 'user' }] }, { nodeKey: 'b:handle', nodeLabel: 'Group B', assignees: [{ id: 'b', name: 'Blair', assignmentType: 'user' }] }], truncated: false })
+    const batchGroups = [{ position: 0 }, { position: 2, pendingOverlap: { count: 3, latestSentAt: '2026-12-25T13:39:00Z' } }]
+    const preview = vi.fn().mockResolvedValue({ batchGroups, route: [{ nodeKey: 'a:handle', nodeLabel: 'Group A', assignees: [{ id: 'a', name: 'Alex', assignmentType: 'user' }] }, { nodeKey: 'b:handle', nodeLabel: 'Group B', assignees: [{ id: 'b', name: 'Blair', assignmentType: 'user' }] }], truncated: false })
     const submitBatch = vi.fn().mockResolvedValue(undefined)
     const generic = vi.spyOn(approvalApi, 'previewApprovalRoute')
     const client = fakeApiClient({ getApprovalTemplate: vi.fn().mockResolvedValue({ ...SIMPLE_FORM, formFields: [...SIMPLE_FORM.formFields, { id: 'batch_handler_users', type: 'user', label: 'Managed owners', required: true }] }) })
@@ -300,6 +301,9 @@ describe('batch workflow recipient preview', () => {
     document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
     expect(generic).not.toHaveBeenCalled(); expect(preview).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { reason: 'Owner batch', urgent: false } })
     expect(document.querySelector('[data-testid="batch-route-preview"]')?.textContent).toContain('Blair')
+    const notices = document.querySelectorAll('[data-testid="batch-pending-overlap"]')
+    expect(notices).toHaveLength(1)
+    expect(notices[0].textContent).toContain('Group 3 · 3 records are already in a pending workflow')
     document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
     expect(submitBatch).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { reason: 'Owner batch', urgent: false } })
   })

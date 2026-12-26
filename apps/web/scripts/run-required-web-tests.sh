@@ -962,7 +962,7 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 #
 # 备料分批拉取第一期 step 4 PR-7 (batch-refresh, register R-62, 2026-10-27): TWO tokens added,
 # `StockPreparationRefreshQueue` — the NEW spec (apps/web/tests/StockPreparationRefreshQueue.spec.ts) for the
-# puller's 「拉取待确认」 page (renderings, read receipt, allow-listed bodies parsed out of the plugin source,
+# puller's 「物料变更确认」 page (renderings, read receipt, allow-listed bodies parsed out of the plugin source,
 # end / keep / re-confirm, hold-id churn, values staying in the page), RQ-ALIGN through the real shell for the
 # six refresh controls the permission matrix defers to, and the board / sync-panel consumers of the refresh
 # stanza — and `StockPreparationRefreshState` — the NEW spec (apps/web/tests/StockPreparationRefreshState.spec.ts)
@@ -975,7 +975,7 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 #
 # 备料分批拉取第一期 step 5 PR-9 (batch-refresh, register R-77, 2026-11-06): ONE token added,
 # `StockPreparationRefreshChangePlan` — the NEW spec (apps/web/tests/StockPreparationRefreshChangePlan.spec.ts) for
-# 「拉取待确认」's 「变更计划」 / 「变更复核」 sections (fail-closed reads, allow-listed bodies parsed out of the plugin
+# 「物料变更确认」's 「变更计划」 / 「变更复核」 sections (fail-closed reads, allow-listed bodies parsed out of the plugin
 # source and fed to its real normalizers, the read receipt over every named hold and every written-plan page, C11 /
 # C12, values staying in the page) and CP-ALIGN through the real shell for the three change-plan controls the
 # permission matrix defers to. Substring collision checked in BOTH directions: no existing token is a substring of it
@@ -985,7 +985,7 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 #
 # 备料分批拉取第一期 step 6a-3 (batch-refresh S6-3, register R-91, 2026-11-10): ONE token added,
 # `StockPreparationRefreshRecovery` — the NEW spec (apps/web/tests/StockPreparationRefreshRecovery.spec.ts) for
-# 「拉取待确认」's recovery card (dormancy outside 失败待恢复, verify / paged pending list / close echoing the last digest,
+# 「物料变更确认」's recovery card (dormancy outside 失败待恢复, verify / paged pending list / close echoing the last digest,
 # UNPROVABLE and the admin's runbook close, allow-listed bodies parsed out of the plugin source and fed to its real
 # normalizers, N-SWITCH by key presence, values staying in the page, the live-vocabulary words) and RC-ALIGN through the
 # real shell for the three recovery controls the permission matrix defers to. Substring collision checked in BOTH
@@ -1620,6 +1620,11 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # finds none (`adminAccess.spec.ts` carries its suffix and does not match the new file; `roleMembers` matches
 # roleMembersAtomicAuthorization.spec.ts, not this one). Neither is mirrored into admin-users-web-guard.yml, whose run
 # line names three files. The manifest was regenerated with the same command.
+# Home organization line (MO-A3a, 2026-12-24): ONE token added, `userManagementHomeOrg` — the new spec of the line on
+# the user detail that names the user's home organization (apps/web/tests/userManagementHomeOrg.spec.ts). Inserted
+# between `userManagementAtomicAuthorization` and `userManagementRoleMembership`; it matches exactly that file. Not
+# mirrored into admin-users-web-guard.yml, whose run line names three files. The manifest was regenerated with the same
+# command.
 # Outdated page notice (2026-11-24): ONE token added, `yjs-client-outdated-notice.spec.ts` — the new spec of the notice
 # that realtime record editing was refused because the page is older than the server: said once per page load, kept
 # for the first listener, and shown by the workbench through its error toast. Inserted at its case-insensitive position
@@ -1765,7 +1770,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceAdminEndpointCompatibility`. It is the full file name at its case-insensitive position, it matches
 # exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds
 # none. The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Invitation page (2026-12-26): ONE token added, `AcceptInviteView.spec.ts`, the new spec of
+# src/views/AcceptInviteView.vue, which no CI entry ran before. Inserted at its case-insensitive position, before
+# `accountAvatar.spec.ts`. It matches exactly one file under apps/web/tests, and a substring check in BOTH directions
+# over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
@@ -2111,6 +2122,7 @@ exec npx vitest run \
   multitable-external-context-sync \
   multitable-field-config-i18n \
   multitable-field-display-i18n \
+  multitable-field-header-resize \
   multitable-field-manager \
   multitable-field-validation-panel \
   multitable-field-visibility \
@@ -2342,6 +2354,7 @@ exec npx vitest run \
   StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
   StockPreparationRuleMatrix \
+  StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -2358,6 +2371,7 @@ exec npx vitest run \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
+  StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
   StockPreparationYidaTargetSettings \
   stockPrepDecisionSession.spec.ts \
@@ -2448,6 +2462,7 @@ exec npx vitest run \
   useDingTalkPersonRecipientStatus \
   usePlmExportActions \
   userManagementAtomicAuthorization \
+  userManagementHomeOrg \
   userManagementRoleMembership \
   userManagementView \
   uuid-no-bare-randomuuid \

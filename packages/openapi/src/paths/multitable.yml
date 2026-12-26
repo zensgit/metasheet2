@@ -197,6 +197,17 @@ paths:
                       properties:
                         groupId: { type: string, format: uuid }
                         position: { type: integer, minimum: 0 }
+                        pendingOverlap:
+                          type: object
+                          description: Present only for rows also in other pending approvals on this sheet. Does not prevent submission.
+                          required: [count, latestSentAt]
+                          properties:
+                            count: { type: integer, minimum: 1, description: Number of distinct overlapping records in this group. }
+                            latestSentAt: { type: string, format: date-time, description: Start time of the most recent overlapping pending approval. }
+                        labelFieldIds:
+                          type: array
+                          items: { type: string }
+                          description: When present, only these readable columns may contribute to row labels. Excludes fixed post results.
                         preview: { $ref: '#/components/schemas/MultitableBatchRoutePreview' }
         '400': { description: Invalid request or ineligible template or form values, content: *batchErrorContent }
         '401': { $ref: '#/components/responses/Unauthorized' }

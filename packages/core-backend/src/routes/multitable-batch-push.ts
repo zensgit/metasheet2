@@ -4,30 +4,29 @@ import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
-import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
+import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
-import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
-import { isBatchOrgMember } from '../multitable/batch-rows'
+import { batchLabelFields, batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
+import { isBatchOrgMember, loadHiddenBatchDeletions, readsAsPostHandler } from '../multitable/batch-rows'
 import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
 import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
 import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-lock'
 import { assertFrozenWorkflowPosts, batchTemplateLinkSchema, linkChanged, presentWorkflowLinks, readWorkflowLinks, resolveWorkflowLink, saveWorkflowLinks, workflowLinksSchema } from '../multitable/batch-workflow-links'
 import { linkedProject, workflowSelection } from '../multitable/batch-workflow-selection'
 import { BATCH_OWNER_FIELD, type BatchTemplateLink, batchOwnerIds, type BatchWorkflowConfig } from '../multitable/batch-workflow'
-import { loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
+import { assertWorkflowReadable, loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
 import { deletePendingBatchConfigProposal, InvalidStoredBatchConfigProposalError, readPendingBatchWorkflowProposal } from '../multitable/batch-config-proposals'
 import { assertBindingsCoveredByLockedFields, batchConfigTemplateId, lockSharedBatchConfig } from '../multitable/batch-config-capture'
 import { batchWorkflowReferencesUnreadableField } from '../multitable/template-batch-workflow'
 import { createPersonMemberResolver, personRestrictGroupIds } from '../multitable/person-field-restriction'
 import { VersionConflictError, RecordValidationError, RecordFieldForbiddenError } from '../multitable/record-write-service'
 import { loadAuthorizedApprovalActor } from '../multitable/automation-approval-bridge-service'
-import { canReadApprovalTemplateForAutomation } from '../multitable/automation-approval-template-access'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery, lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import { ApprovalProductService } from '../services/ApprovalProductService'
-import { BATCH_GROUP_TYPES, BatchPushError, BatchStaleError, batchGroupRevision, createBatchPlan, isSavedBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
+import { BATCH_GROUP_TYPES, BatchPushError, BatchStaleError, batchGroupRevision, createBatchPlan, isSavedBatchPlan, pendingBatchOverlaps, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
 
 const id = z.string().min(1).max(200)
 const planSchema = z.object({ operationId: z.string().uuid(), recordIds: z.array(id).min(1).max(500), groupFieldIds: z.array(id).max(3).default([]), templateLink: batchTemplateLinkSchema.optional() }).strict()
@@ -57,7 +56,7 @@ async function actor(req: Request) {
 }
 
 /** Current DB authority and the shared field mask, both on the caller's transaction.
- * allowDeleted leaves deleted records out of rows. An unreadable record is still refused. */
+ * Only handling an existing batch may omit unreadable deletions. Sender plans expose frozen IDs. */
 export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited<ReturnType<typeof actor>>, sheetId: string, recordIds: string[], submit = true, allowDeleted = false) {
   const access = { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
   if (!access.userId) denied()
@@ -65,30 +64,26 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
   if (!auth.capabilities.canRead || (submit && !auth.capabilities.canSubmitApproval)) denied()
   if (auth.sheetLiveness !== 'live') missing()
   const grants = await loadRecordPermissionScopeMap(query, sheetId, recordIds, access.userId!)
-  const respectDeny = await loadRowLevelReadDenyEnabled(query, sheetId)
-  if (!access.isAdminRole && recordIds.some(recordId => !deriveRecordPermissions(recordId, auth.capabilities, grants, respectDeny).canRead)) denied()
-  if (respectDeny && !access.isAdminRole && recordIds.length && (await loadDeniedRecordIds(query, sheetId, access.userId!, recordIds)).size) denied()
+  const respectDeny = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+  const hidden = respectDeny ? await loadDeniedRecordIds(query, sheetId, access.userId!, recordIds) : new Set<string>()
+  if (!access.isAdminRole) {
+    for (const id of recordIds) if (!deriveRecordPermissions(id, auth.capabilities, grants, respectDeny).canRead) hidden.add(id)
+  }
+  if (hidden.size && (submit || !allowDeleted)) denied()
   const allowed = await loadReadableRecordFieldIdsForAccess(query, sheetId, access, auth.capabilities)
   const fields = (await query('SELECT id,name,type FROM meta_fields WHERE sheet_id=$1 ORDER BY "order",id', [sheetId])).rows as BatchField[]
   const found = (await query('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds])).rows as BatchSource[]
+  if (found.some(row => hidden.has(row.id))) denied()
   const byId = new Map(found.map(row => [row.id, row]))
   const deleted = recordIds.filter(recordId => !byId.has(recordId))
   if (!allowDeleted && deleted.length) missing()
-  // The read rules above are evaluated on live rows only, so a record hidden by a rule would be reported once
-  // it is deleted. The rule is evaluated on its recycle-bin values instead. With no values left there, a sheet
-  // that has rules cannot show the record was readable: refused as well.
-  if (deleted.length && respectDeny && !access.isAdminRole) {
-    // A restore can come between these reads. So a record only counts as readable through a recycle-bin row
-    // that is there before and after the rules are evaluated: such a row is never changed, and the rules saw it.
-    const trashed = async () => (await query('SELECT id::text AS id, record_id FROM meta_records_trash WHERE sheet_id=$1 AND record_id=ANY($2::text[])', [sheetId, deleted])).rows as Array<{ id: string; record_id: string }>
-    const before = new Set((await trashed()).map(row => row.id))
-    const ruled = (await query("SELECT 1 FROM meta_sheets WHERE id=$1 AND jsonb_array_length(COALESCE(conditional_read_rules,'[]'::jsonb))>0", [sheetId])).rows.length > 0
-    const hidden = await loadRuleDeniedTrashRecordIds(query, sheetId, deleted)
-    const kept = new Set((await trashed()).filter(row => before.has(row.id)).map(row => row.record_id))
-    if (hidden.size || (ruled && deleted.some(recordId => !kept.has(recordId)))) denied()
+  if (deleted.length && respectDeny) {
+    for (const id of await loadHiddenBatchDeletions(query, sheetId, deleted)) hidden.add(id)
+    if (submit && hidden.size) denied()
   }
   return {
     access, fields: fields.filter(field => allowed.has(field.id)),
+    hidden, deletedCount: deleted.filter(id => !hidden.has(id)).length,
     rows: recordIds.filter(recordId => byId.has(recordId)).map(recordId => {
       const row = byId.get(recordId)!
       return { ...row, version: Number(row.version), data: Object.fromEntries(Object.entries(row.data).filter(([key]) => allowed.has(key))) }
@@ -459,13 +454,18 @@ export function createMultitableBatchPushRoutes(): Router {
       const input = parsed.data
       const access = await actor(req)
       const pool = poolManager.get(); const query = pool.query.bind(pool)
-      const storedGroup = await resultGroup(query, req.params.instanceId)
-      if (!storedGroup) return missing()
-      const post = postFor(storedGroup, input.nodeKey, access.userId!)
-      if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
-      if (post) await verifyPostTenant(query, req.params.instanceId, access)
-      const group = { ...storedGroup, result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey) }
-      await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)
+      const { group, post } = await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const storedGroup = await resultGroup(query, req.params.instanceId)
+        if (!storedGroup) return missing()
+        const post = postFor(storedGroup, input.nodeKey, access.userId!)
+        if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
+        if (post) await verifyPostTenant(query, req.params.instanceId, access)
+        const group = { ...storedGroup, result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey) }
+        const source = await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false, true)
+        if (input.rows.some(row => source.hidden.has(row.id))) denied()
+        return { group, post }
+      })
       if (input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
       // Choose a write path from the frozen graph only. The transaction checks the seat and mode again.
       const active = await activeResultRound(query, req.params.instanceId, access.userId!)
@@ -671,24 +671,35 @@ export function createMultitableBatchPushRoutes(): Router {
       const input = sendSchema.extend({ groupIds: z.array(z.string().uuid()).min(1).max(100) }).safeParse(req.body)
       if (!input.success) throw new BatchPushError(400, 'VALIDATION_ERROR', '请选择需要下推的组')
       const access = await actor(req)
-      const query = poolManager.get().query.bind(poolManager.get())
-      const loaded = await loadPlan(query, req.params.pushId, access)
-      const groups = input.data.groupIds.map(id => loaded.groups.find(group => group.id === id && !group.instance_id))
-      if (groups.some(group => !group)) return missing()
-      for (const group of groups as BatchGroup[]) checkDeleted(group, loaded.source)
-      if (!await canReadApprovalTemplateForAutomation(query, input.data.templateId, access.userId!)) denied()
+      const pool = poolManager.get()
+      const { loaded, groups, overlaps } = await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const loaded = await loadPlan(query, req.params.pushId, access)
+        const groups = input.data.groupIds.map(id => {
+          const group = loaded.groups.find(item => item.id === id && !item.instance_id)
+          if (!group) return missing()
+          checkDeleted(group, loaded.source)
+          return group
+        })
+        await assertWorkflowReadable(query, input.data.templateId, access.userId!)
+        const overlaps = await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.data.groupIds)
+        return { loaded, groups, overlaps }
+      })
+      const query = pool.query.bind(pool)
       const requester = await loadAuthorizedApprovalActor(access.userId!)
       const link = loaded.plan.workflow_config.templateLink
-      await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
+      const bindings = await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
+      const labelFieldIds = bindings && batchLabelFields(loaded.source.fields, bindings.posts).map(field => field.id)
       if (link) await workflowSelection(query, loaded.plan.sheet_id, loaded.source, link)
       await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
       const data = []
-      for (const group of groups as BatchGroup[]) {
+      for (const group of groups) {
         await checkOwners(query, loaded.plan.sheet_id, loaded.plan.workflow_config, group, loaded.source)
         const request = effectiveRequest(loaded.plan.workflow_config, group, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData })!
         await checkRequestDefinition(query, request, access.userId!)
         const preview = await product.previewApprovalRoute(request, requester)
-        data.push({ groupId: group.id, position: group.position, preview })
+        data.push({ groupId: group.id, position: group.position, preview, pendingOverlap: overlaps.get(group.id),
+          ...(labelFieldIds ? { labelFieldIds } : {}) })
       }
       await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
       await checkRequestDefinition(query, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData }, access.userId!)
@@ -726,7 +737,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const effective = effectiveRequest(loaded.plan.workflow_config, group, request)
       const chosen = effective ?? group.request
       if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
-      if (!(await canReadApprovalTemplateForAutomation(query, chosen.templateId, access.userId!))) denied()
+      await assertWorkflowReadable(query, chosen.templateId, access.userId!)
       const requester = await loadAuthorizedApprovalActor(access.userId!)
       await submitBatchGroup(query, group, effective, {
         createApproval: (body, binding) => product.createApproval(body, requester, binding),
@@ -812,7 +823,9 @@ export function createMultitableBatchPushRoutes(): Router {
         const ids = group.records.map(record => record.id)
         const invisible = hasPosts && !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, group.sheet_id)
           ? await loadDeniedRecordIds(query, group.sheet_id, access.userId, ids) : new Set<string>()
-        const source = await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)
+        const readableIds = ids.filter(id => !invisible.has(id))
+        const source = await loadBatchSources(query, requestAccess, group.sheet_id, readableIds, false, true)
+        const { deletedCount } = source
         const visible = { ...group, records: source.rows }
         const round = access.isAdminRole || hasPermission(access.permissions, 'approvals:act')
           ? await activeResultRound(query, req.params.instanceId, access.userId!) : null
@@ -838,16 +851,23 @@ export function createMultitableBatchPushRoutes(): Router {
             ? await personalBatchResults(query, visible, readable, round.nodeKey, round.entryEpoch, access.userId!)
             : { savedRecordIds: source.rows.map(row => row.id).filter(id => savedIds.has(id)) }
           const fields = authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id && result.type === field.type))
+          // A rule that hides a record outlives it, so ask whether one of the hidden records still exists.
+          const hiddenLive = !!post && invisible.size > 0
+            && (await query('SELECT 1 FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[]) LIMIT 1', [group.sheet_id, [...invisible]])).rows.length > 0
+          const writeDenied = (source.rows.length > 0 && !authority.editable.length)
+            || (post && (!sourceActive || hiddenLive || authority.editable.length !== source.rows.length))
           handling = { fields,
             requiredFieldIds: scoped.result_fields.filter(field => field.required && fields.some(current => current.id === field.id)).map(field => field.id),
             round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,
-            blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && (!authority.editable.length || (post && (!sourceActive || invisible.size || authority.editable.length !== group.records.length))) ? 'source_write_denied' : null }
+            blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && writeDenied ? 'source_write_denied' : null }
         }
         const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId)).get(req.params.instanceId) : undefined
         const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
         const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
         // A post handler fills the batch from their own page, so they get no link to the whole table.
         const view = viewPost ? null : await sourceView(query, group.sheet_id, source.access)
+        // Also at a later ordinary step: the link would be refused. The hidden columns still apply to this page.
+        const linkedView = view && !deletedCount && !(await readsAsPostHandler(query, req.params.instanceId, access.userId!, group.actor_id, posts)) ? view : null
         const shown = (ids: string[]) => ids.filter(id => scope.fields.some(field => field.id === id))
         const hiddenFieldIds = shown(view?.hiddenFieldIds ?? [])
         const grouping = (await query('SELECT group_field_ids AS ids FROM multitable_batch_pushes WHERE id=$1', [group.push_id])).rows[0] as { ids: string[] } | undefined
@@ -856,7 +876,9 @@ export function createMultitableBatchPushRoutes(): Router {
         const approvalStep = (await query(`SELECT 1 FROM approval_instances i JOIN approval_published_definitions d ON d.id=i.published_definition_id
           WHERE i.id=$1 AND i.status='pending'
             AND d.runtime_graph->'nodes' @> jsonb_build_array(jsonb_build_object('key',i.current_node_key,'type','approval'))`, [req.params.instanceId])).rows.length > 0
-        return { groupId: group.id, sheetId: group.sheet_id, ...(view ? { viewId: view.id } : {}),
+        return { groupId: group.id, sheetId: group.sheet_id, ...(linkedView ? { viewId: linkedView.id } : {}),
+          ...(deletedCount ? { deletedCount } : {}),
+          ...(hasPosts && !viewPost ? { labelFieldIds: batchLabelFields(scope.fields, posts).map(field => field.id) } : {}),
           ...(hiddenFieldIds.length ? { hiddenFieldIds } : {}), ...(groupFieldIds.length ? { groupFieldIds } : {}),
           ...(approvalStep ? { approvalStep } : {}),
           fields: scope.fields, rows: scope.rows, handling,

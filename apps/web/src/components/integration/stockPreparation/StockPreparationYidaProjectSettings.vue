@@ -40,11 +40,11 @@
           {{ bi('正在保存，完成后才能收起或离开。', 'Saving. Wait for it to finish before collapsing or leaving.') }}
         </p>
         <p v-if="unseenColumns" role="status" data-testid="stock-prep-project-yida-unseen">
-          {{ bi('有配置用到了这里看不到的列。修改前请先到多维表核对，避免覆盖原来的对应。',
-            'A saved mapping uses a column you cannot see here. Check it in the multitable before editing, so the mapping is not overwritten.') }}
+          {{ bi('有配置用到了这里没有列出的列：可能刚刚新增、已被删除，或当前账号不能查看。修改前请先收起再打开核对，避免覆盖原来的对应。',
+            'A saved mapping uses a column that is not listed here: it may be new, deleted, or not visible to your account. Collapse this and open it again before editing, so the mapping is not overwritten.') }}
         </p>
         <StockPreparationYidaTargetSettingsPanel
-          ref="panel" :controller="controller" :sheet-id="sheetId" :fields="configured.fields" :views="configured.views"
+          ref="panel" :controller="controller" :sheet-id="sheetId" :views="configured.views"
         >
           <template #edit-hint>
             <p data-testid="stock-prep-project-yida-switches">{{ switchHint }}</p>
@@ -80,7 +80,7 @@ const emit = defineEmits<{ (e: 'open-sheet'): void; (e: 'open-setup'): void; (e:
 const { locale } = useLocale()
 const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 
-type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields'
+type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields' | 'sheet-unavailable' | 'list-unavailable'
 interface Message { zh: string; en: string; action?: 'recheck' | 'retry' }
 const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   reading: { zh: '正在读取宜搭配置…', en: 'Reading the Yida settings…' },
@@ -89,6 +89,7 @@ const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   'sheets-disabled': { zh: '当前部署没有启用按项目建表，不能在这里配置宜搭。', en: 'This deployment does not use project sheets, so Yida cannot be configured here.' },
   changed: { zh: '暂时没有核对上本项目的备料表。', en: 'This project’s sheet could not be confirmed.', action: 'recheck' },
   unreadable: { zh: '当前账号不能打开这张备料表，请核对读取权限。', en: 'Your account cannot open this sheet. Check its read permission.' },
+  'sheet-unavailable': { zh: '暂时读不到本项目的备料表。', en: 'This project’s sheet cannot be read right now.', action: 'retry' },
   'no-fields': { zh: '这张备料表没有当前账号可见的列，请核对列权限。', en: 'Your account cannot see any column of this sheet. Check the column permissions.', action: 'retry' },
   'no-export': { zh: '配置宜搭需要这张表的导出权限，当前账号没有。', en: 'Configuring Yida needs export permission on this sheet. Your account does not have it.' },
   'export-closed': { zh: '本表已启用分批拉取试点，通用导出已关闭，因此不能配置或推送宜搭。', en: 'This sheet is in the batched-pull pilot, which closes export. Yida cannot be configured or used for it.' },
@@ -96,7 +97,8 @@ const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   'multi-target-off': { zh: '首次接入已完成，但服务器没有开启多目标配置。请联系实施人员开启。', en: 'First-time setup is finished, but the server has not turned on multiple targets. Ask the implementation team.' },
   'not-owner': { zh: '只有首次接入时登记的负责人账号可以配置宜搭，并且该账号需要集成管理员权限。', en: 'Only the owner account registered at first-time setup can configure Yida. It also needs integration administrator permission.' },
   'sheet-denied': { zh: '服务器拒绝了本表的宜搭配置。请核对读取和导出权限、所用的列是否已被删除或当前账号不能读取，以及本表是否已归档或启用分批拉取试点。', en: 'The server refused Yida settings for this sheet. Check read and export permission, whether a column it uses was deleted or cannot be read by your account, and whether the sheet is archived or in the batched-pull pilot.', action: 'retry' },
-  unavailable: { zh: '暂时读不到宜搭配置。可能是网络问题，也可能是服务器还没有登记接入负责人。', en: 'The Yida settings cannot be read right now. It may be the network, or the server has no registered setup owner yet.', action: 'retry' },
+  unavailable: { zh: '读不到宜搭配置。多半是还没有开启宜搭，也可能是没有登记接入负责人，或者网络不通。请联系实施人员。', en: 'The Yida settings cannot be read. Most often Yida is not turned on. It can also mean no setup owner was registered, or the network is down. Ask the implementation team.' },
+  'list-unavailable': { zh: '首次接入已完成，但暂时读不到本表的宜搭配置。请重新读取；还是不行，请联系实施人员。', en: 'First-time setup is finished, but the Yida settings of this sheet cannot be read right now. Read them again. If that does not help, ask the implementation team.', action: 'retry' },
   'session-changed': { zh: '登录状态已变化，请重新打开。', en: 'Your sign-in changed. Open this again.', action: 'retry' },
 }
 
@@ -109,11 +111,15 @@ const configured = computed(() => answer.value?.status === 'ready' ? answer.valu
 const shown = computed<Shown>(() => {
   if (props.sheetStatus === 'absent' || props.sheetStatus === 'archived') return props.sheetStatus
   if (!answer.value) return 'reading'
-  if (answer.value.status !== 'ready') return answer.value.status
+  // A failed read of the sheet says nothing about YiDa, and reading again can help.
+  if (answer.value.status !== 'ready') return answer.value.status === 'unavailable' ? 'sheet-unavailable' : answer.value.status
   // Only a sheet the registry confirmed to the page gets an editor. A later confirmation would remount this part.
   if (answer.value.sheetId !== props.sheetId) return 'changed'
   if (!answer.value.fields.length) return 'no-fields'
   const access = controller.value?.access.value ?? 'checking'
+  // Once the setup status was read, YiDa is known to be on and to have an owner.
+  if (access === 'unavailable' && controller.value?.state.value) return 'list-unavailable'
+  if (access === 'ready' && controller.value?.loaded.value && !controller.value.columns.value.length) return 'no-fields'
   return access === 'idle' || access === 'checking' ? 'reading' : access
 })
 const message = computed<Message>(() => {
@@ -130,7 +136,7 @@ const switchHint = computed(() => {
     `You can view, enable and disable. Adding or editing also needs: ${missing.map(item => item.en).join(', ')}.`)
 })
 const unseenColumns = computed(() => controller.value?.settings.value.some(setting =>
-  setting.columns.some(column => !configured.value?.fields.some(field => field.id === column.fieldId))))
+  setting.columns.some(column => !controller.value?.columns.value.some(field => field.id === column.fieldId))))
 
 let attempt = 0
 /** Has this attempt read the sheet, or begun to? An absent or archived one needs no read. */
@@ -153,7 +159,7 @@ async function begin() {
   if (mine !== attempt) return
   answer.value = read ?? { status: 'unavailable' }
   if (read?.status !== 'ready' || read.sheetId !== props.sheetId || !read.fields.length) return
-  const next = useYidaTargetSettings({ sheetId: () => props.sheetId, active: () => open.value })
+  const next = useYidaTargetSettings({ sheetId: () => props.sheetId, fields: () => read.fields, active: () => open.value })
   controller.value = next
   await next.start()
   if (next.access.value === 'ready') await next.load()

@@ -275,6 +275,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 log() { :; }
 note() { printf '%s\n' "$*" >> "$OUTPUT_DIR/events.txt"; }
 require_sha() { :; }
+assert_free_disk_space() { :; }
 prepare_container_runner() { :; }
 materialize_target_migration_env() { :; }
 assert_migration_rollout_flags_off() { :; }

@@ -12,10 +12,13 @@
     <p data-testid="stock-prep-project-material-rules-governance">
       <template v-if="governance === 'yes'">
         {{ bi('有物料变更需要确认时，会按这些规则分级。', 'Material changes that need confirmation are graded by these rules.') }}
-        <template v-if="pendingCount > 0">{{ bi(`现在有 ${pendingCount} 项拉取待确认。`, `${pendingCount} pulled item(s) are waiting for confirmation.`) }}</template>
+        <template v-if="pendingCount > 0">{{ bi(`现在有 ${pendingCount} 项物料变更等着确认。`, `${pendingCount} material change(s) are waiting for confirmation.`) }}</template>
       </template>
       <template v-else-if="governance === 'no'">
         {{ bi('本项目未启用分批拉取。规则可以按项目保存，但拉取后不会出现逐项核对。', 'This project does not use batched pulls. Rules can be stored for it, but pulls will not show an item-by-item check.') }}
+      </template>
+      <template v-else-if="noData">
+        {{ bi('这个项目的表里还没有数据。拉取写入以后，这里会写明规则是否参与确认。', 'This project’s sheet has no data yet. Once a pull has written some, this says whether the rules take part in confirmation.') }}
       </template>
       <template v-else>
         {{ bi('暂时读不到本项目的拉取状态，不能确定规则是否参与确认。', 'The pull status of this project cannot be read, so it is unknown whether the rules take part in confirmation.') }}
@@ -27,7 +30,7 @@
       type="button"
       data-testid="stock-prep-project-material-rules-open-queue"
       @click="emit('open-queue')"
-    >{{ bi('去「拉取待确认」', 'Open “Pull holds”') }}</button>
+    >{{ bi('去「物料变更确认」', 'Open Material Changes') }}</button>
     <template v-if="open">
       <p v-if="registrationUnread" role="status" data-testid="stock-prep-project-material-rules-unread">
         {{ bi('本项目的登记暂时没有核对上。已打开的规则和未保存的修改都还在，保存时会再核对一次。',
@@ -63,6 +66,8 @@ const props = defineProps<{
   sheetId: string
   /** The server's own refresh state for this project; null when it was not read. */
   refresh: StockPrepRefreshStanza | null
+  /** The server has no data for this project yet, so it did not send a refresh state either. */
+  noData?: boolean
   /** The last read of the registration gave no answer. The editor stays: it checks again before saving. */
   registrationUnread: boolean
 }>()

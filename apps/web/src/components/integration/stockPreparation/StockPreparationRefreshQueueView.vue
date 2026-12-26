@@ -10,7 +10,7 @@
     data-testid="stock-prep-refresh-queue"
     :data-refresh-rendering="rendering"
   >
-    <!-- 备料分批拉取第一期 step 4 PR-7 (design §13; plan §8 / §9.5 U03-U04) — 「拉取待确认」: the puller's holds of a
+    <!-- 备料分批拉取第一期 step 4 PR-7 (design §13; plan §8 / §9.5 U03-U04) — 「物料变更确认」: the puller's holds of a
          governed project, one by one, with the comparison and the demand evidence, and the three decisions (确认沿用 /
          暂不处理 / 结束沿用关系). Every control below carries its manifest control id (workbenchAccess.ts); each is
          PRESENT whenever a hold that OFFERS it is shown (this tab exists only for the PULL tier) and DISABLED — never
@@ -20,23 +20,23 @@
          PR-7b (review N2 / N8): every server token on this page is shown in words (plainLanguage.ts
          STOCK_PREP_REFRESH_*_PLAIN); an unrecognised token reads 「未识别」 with the token apart from the sentence. -->
     <header class="sp-refresh__header">
-      <h2>{{ bi('拉取待确认', 'Pull Holds') }}</h2>
+      <h2>{{ bi('物料变更确认', 'Material Changes') }}</h2>
       <p class="sp-refresh__lead" data-testid="stock-prep-refresh-lead">
-        {{ bi('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。', 'For projects using batch refresh, a pull stops as a whole when materials do not match last time. Handle them here; until then the pull writes nothing new.') }}
+        {{ bi('开启了分批拉取的项目，遇到需要确认的物料变更时，整次拉取会停住，确认前不会写入新数据。请在这里处理。PLM 里已移除的行不会让拉取停下，系统会把这些行标成无效。', 'For projects using batch refresh, changes requiring confirmation pause the entire pull. Until you resolve them here, the pull writes nothing new. Rows removed in PLM are marked inactive without pausing the pull.') }}
       </p>
       <p class="sp-refresh__other" data-testid="stock-prep-refresh-other-page">
         {{ bi('先处理完这一页。再同步后，同一个物料出现好几行、系统拿不准的，到另一页处理：', 'Finish this page first. After the next sync, rows where one material appears several times are handled on the other page:') }}
         <button
           type="button" class="sp-refresh__link" data-testid="stock-prep-refresh-go-confirmation"
           @click="goConfirmationQueue"
-        >{{ bi('去「确认队列」', 'Open Confirmation Queue') }}</button>
+        >{{ bi('去「数据冲突确认」', 'Open Data Conflicts') }}</button>
       </p>
     </header>
 
     <div v-if="rendering === 'no_project'" class="sp-refresh__state sp-refresh__state--empty">
       <p data-testid="stock-prep-refresh-state">
         {{ bi(plainFor('no_project').zh, plainFor('no_project').en) }}
-        <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目。有项目在等时，点列表上方的「只看拉取待确认」就能只看它们。', 'Open a project from Projects first. When some are waiting, Pull confirmations only above the list shows just those.') }}</span>
+        <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目。有项目在等时，点列表上方的「只看物料变更确认」就能只看它们。', 'Open a project from Projects first. When some are waiting, “Material changes only” above the list shows just those.') }}</span>
       </p>
       <button
         type="button" class="sp-refresh__button sp-refresh__button--primary"
@@ -503,7 +503,8 @@
         <p>{{ bi('确认后要重新试算并写入。变更写入后，再回来完成变更复核。', 'After confirming, preview again and write. Once a change is written, come back to complete the change review.') }}</p>
         <p>{{ bi('升级为专项修复的，项目会一直停住，直到专项处理完。', 'An item escalated to specialist repair keeps the project stopped until that repair is finished.') }}</p>
         <p>{{ bi('「暂不处理」只是先记下，这一项还在等，拉取仍然停住。「变更计划」里能打开「下发本行」的物料，可以单独下发。', 'Keep for now only makes a note: the item is still waiting and the pull is still stopped. Materials that offer "Dispatch this row" in the change plan can be dispatched separately.') }}</p>
-        <p>{{ bi('处理完再同步时，如果还有系统拿不准的行，会到「确认队列」。', 'When you sync after this, any rows still uncertain go to Confirmation Queue.') }}</p>
+        <p>{{ bi('处理完再同步时，如果还有系统拿不准的行，会到「数据冲突确认」。', 'When you sync after this, any rows still uncertain go to Data Conflicts.') }}</p>
+        <p data-testid="stock-prep-refresh-notes-old-name">{{ bi('这一页原来叫「拉取待确认」。', 'This page used to be called Pull Holds.') }}</p>
         <p>{{ bi('在这里确认的结果只写进本系统自己的表，不会写到 ERP/K3。', 'What you confirm here is saved only in this system\'s own tables, never in ERP/K3.') }}</p>
       </div>
     </details>
@@ -511,7 +512,7 @@
 </template>
 
 <script setup lang="ts">
-// 「拉取待确认」 (备料分批拉取第一期 step 4 PR-7). VALUES: hold payloads, evidence and relationship details live in this
+// 「物料变更确认」 (备料分批拉取第一期 step 4 PR-7). VALUES: hold payloads, evidence and relationship details live in this
 // component's refs ONLY — cleared when the project changes and on unmount; never written to localStorage /
 // sessionStorage, never put in an emit payload, the error banner or a clipboard string (only codes are copyable).
 import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
