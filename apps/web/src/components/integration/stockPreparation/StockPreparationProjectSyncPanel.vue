@@ -1536,8 +1536,7 @@ function resetRunState(): void {
   lastRunOnProjectSheet.value = false
   sharedRecreated.value = false
   missingComponentsCopyState.value = 'idle'
-  restorePrompt.value = false
-  restoreTyped.value = ''
+  closeRestorePrompt()
   restoreRefusal.value = null
 }
 
@@ -1652,19 +1651,21 @@ function landPullOutcome(
 }
 
 // ── S4 (R-38) — 「恢复并重新拉取」 ───────────────────────────────────────────────────────────────────
-const restorePrompt = ref(false)
+const restorePrompt = ref<{ targetId: string | null } | null>(null)
 const restoreTyped = ref('')
 const restoreRefusal = ref<Exclude<StockPrepProjectLifecycleOutcome, { kind: 'done' }> | null>(null)
 const restoreTypedMatches = computed<boolean>(() => stockPrepProjectNumbersMatch(submittedProjectNo.value, restoreTyped.value))
 
 function openRestorePrompt(): void {
-  restorePrompt.value = true
+  const notice = targetNotice.value
+  if (notice?.kind !== 'archived') return
+  restorePrompt.value = { targetId: notice.state.targetId ?? null }
   restoreTyped.value = ''
   restoreRefusal.value = null
 }
 
 function closeRestorePrompt(): void {
-  restorePrompt.value = false
+  restorePrompt.value = null
   restoreTyped.value = ''
 }
 
@@ -1679,12 +1680,13 @@ const restoreRefusalText = computed<StockPrepPlainEntry>(() => {
 /** RESTORE, then this same pull again — the restored sheet is active, so the run asks 「重新拉取」. */
 async function onRestoreAndRepull(): Promise<void> {
   const target = submittedProjectNo.value
-  if (!target || busy.value || !canRun.value || writingProjectNo.value) return
+  const prompt = restorePrompt.value
+  if (!prompt || !target || busy.value || !canRun.value || writingProjectNo.value) return
   const ticket = runGuard.ticket()
   busy.value = true
   let outcome: StockPrepProjectLifecycleOutcome
   try {
-    outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: resolveTargetApi(), canPull: canRun.value }, 'restore', target, restoreTyped.value)
+    outcome = await changeStockPreparationProjectTargetLifecycle({ targetApi: resolveTargetApi(), canPull: canRun.value }, 'restore', target, restoreTyped.value, prompt.targetId)
   } finally {
     busy.value = false
   }

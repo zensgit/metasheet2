@@ -342,7 +342,7 @@ check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation �
     const body = CODE.slice(start, CODE.indexOf('\n    },', start))
     assert.match(body, /^ {4}async [A-Za-z]+\(req, res\) \{\n {6}const user = requireAccess\(req, STOCK_PREP_PULL\)\n {6}requireProjectSheetsEnabled\(\)\n/, `${handler}: the PULL gate is the first statement and the switch the second`)
     const switchAt = body.indexOf('requireProjectSheetsEnabled()')
-    const confirmAt = body.indexOf('stockPreparationProjectTargetLifecycleRequest(req)')
+    const confirmAt = body.indexOf('const { projectNo, expectedTargetId } = stockPreparationProjectTargetLifecycleRequest(req)')
     const scopeAt = body.indexOf('resolveOperatorValueScope({')
     const firstAwait = body.indexOf('await ')
     const transitionAt = body.indexOf(spec.call)
@@ -350,7 +350,7 @@ check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation �
     assert.ok(confirmAt > switchAt, `${handler}: the confirmation is checked after the switch`)
     assert.ok(confirmAt < firstAwait && confirmAt < scopeAt, `${handler}: the confirmation is checked before ANY IO and before the scope`)
     assert.ok(scopeAt !== -1 && scopeAt < transitionAt, `${handler}: the tenant comes from the host-vouched scope, before the transition`)
-    assert.match(body, /store\.(archive|restore)\(\{ tenantId, projectNo, actorId: actor \}\)/, `${handler}: the transition is keyed by the scope's tenant and the path number only`)
+    assert.ok(body.includes(`${spec.call}{ tenantId, projectNo, expectedTargetId, actorId: actor })`), `${handler}: the transition must also match the confirmed registration`)
     assert.ok(transitionAt !== -1 && appendAt > transitionAt, `${handler}: the audit row follows the transition`)
     assert.equal((body.match(/audit\.append\(/g) || []).length, 1, `${handler}: exactly ONE audit row`)
     assert.ok(body.includes(`action: ${spec.action},`), `${handler}: audited under the 088 action`)
@@ -359,10 +359,13 @@ check('C-10 (S4) archive / restore: PULL gate → switch → pure confirmation �
       assert.ok(!body.includes(forbidden), `${handler}: must not reach ${forbidden} — archiving never touches the sheet, its grants or a request-steerable tenant`)
     }
   }
-  const request = CODE.slice(CODE.indexOf('function stockPreparationProjectTargetLifecycleRequest(req) {'), CODE.indexOf('function stockPreparationProjectTargetLifecycleResponse('))
-  assert.match(request, /VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS/, 'the body is the closed allowlist')
+  const request = CODE.slice(CODE.indexOf('function stockPreparationProjectConfirmation(req, allowedKeys) {'), CODE.indexOf('function stockPreparationProjectTargetLifecycleResponse('))
+  assert.match(request, /normalizeStockPreparationConfirmBody\(\s*requestBody\(req\),\s*allowedKeys,/, 'the body is checked against its closed allowlist')
+  assert.match(request, /stockPreparationProjectConfirmation\(req, VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS\)/, 'archive and restore use their own allowlist')
   assert.match(request, /if \(confirmProjectNo !== projectNo\) \{/, 'the confirmation must equal the path number exactly')
-  assert.match(CODE, /const VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS = new Set\(\['confirmProjectNo'\]\)/, 'the allowlist is the one key')
+  assert.match(request, /if \(typeof expectedTargetId !== 'string' \|\| !expectedTargetId\.trim\(\)\) \{/, 'a registration handle is required before IO')
+  assert.match(CODE, /const VALID_STOCK_PREPARATION_PROJECT_TARGET_LIFECYCLE_BODY_KEYS = new Set\(\['confirmProjectNo', 'expectedTargetId'\]\)/, 'only the typed number and registration handle')
+  assert.match(CODE, /const VALID_STOCK_PREPARATION_PROJECT_PILOT_ENABLE_BODY_KEYS = new Set\(\['confirmProjectNo'\]\)/, 'pilot enable still accepts only the typed number')
 })
 
 check('C-11 (S4) confirm: the archived-project hook is wired only with the switch on and runs inside the write, before the patch', () => {

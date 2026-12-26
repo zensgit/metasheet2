@@ -112,9 +112,9 @@ const PULLER = Object.freeze({ id: 'u_s4_pull', tenantId: TENANT, permissions: [
 const WORKBENCH_ADMIN = Object.freeze({ id: 'u_s4_wb', tenantId: TENANT, permissions: [STOCK_PREP_ADMIN] })
 const PLATFORM_ADMIN = Object.freeze({ id: 'u_s4_admin', tenantId: TENANT, roles: ['admin'], permissions: ['integration:admin'] })
 
-const confirm = (projectNo = PROJECT) => ({ confirmProjectNo: projectNo })
-const archive = (h, user, projectNo = PROJECT, body = confirm(projectNo)) => projectSheet.call(h.routes, 'POST', ARCHIVE_PATH, { user, params: { projectNo }, body })
-const restore = (h, user, projectNo = PROJECT, body = confirm(projectNo)) => projectSheet.call(h.routes, 'POST', RESTORE_PATH, { user, params: { projectNo }, body })
+const confirm = (h, projectNo) => ({ confirmProjectNo: projectNo, expectedTargetId: h.registryRows().find(row => row.project_no === projectNo)?.id ?? 'missing' })
+const archive = (h, user, projectNo = PROJECT, body = confirm(h, projectNo)) => projectSheet.call(h.routes, 'POST', ARCHIVE_PATH, { user, params: { projectNo }, body })
+const restore = (h, user, projectNo = PROJECT, body = confirm(h, projectNo)) => projectSheet.call(h.routes, 'POST', RESTORE_PATH, { user, params: { projectNo }, body })
 const getTarget = (h, user, projectNo = PROJECT) => projectSheet.call(h.routes, 'GET', TARGET_PATH, { user, params: { projectNo }, query: { tenantId: TENANT } })
 const dryRun = (h, user = PULLER, projectNo = PROJECT) => projectSheet.call(h.routes, 'POST', DRY_RUN_PATH, { user, params: { actionId: ACTION_ID }, body: { parameters: { projectNo } }, query: { tenantId: TENANT } })
 
@@ -220,7 +220,7 @@ test('A-03 the typed confirmation: mismatch / missing / folded / prefix / non-st
     assert.deepEqual(h.auditAppends, [])
     assert.deepEqual(h.registryRows().map((row) => row.status), ['active', 'active'])
     // The same trim the path value gets: surrounding whitespace is not a mismatch.
-    const trimmed = await archive(h, PULLER, PROJECT, { confirmProjectNo: ` ${PROJECT} ` })
+    const trimmed = await archive(h, PULLER, PROJECT, { ...confirm(h, PROJECT), confirmProjectNo: ` ${PROJECT} ` })
     assert.equal(trimmed.statusCode, 200, JSON.stringify(trimmed.body))
     assert.deepEqual(h.registryRows().map((row) => row.status), ['archived', 'active'], 'only the confirmed project moved')
   } finally { h.restore() }
@@ -254,10 +254,12 @@ test('A-04 archive changes the registry row and writes one audit row — no host
     assert.equal(snapshotObject(h, objectId), sheetBefore, 'the sheet is exactly as it was')
     // GET target still names the same sheet; the floor can still open it, only a puller may restore.
     const asPuller = await getTarget(h, PULLER)
+    assert.equal(asPuller.body.data.targetId, row.id)
     assert.equal(asPuller.body.data.status, 'archived')
     assert.equal(asPuller.body.data.sheetId, sheetId)
     assert.deepEqual(asPuller.body.data.may, { create: false, archive: false, restore: true })
     const asFloor = await getTarget(h, FLOOR)
+    assert.ok(!('targetId' in asFloor.body.data))
     assert.equal(asFloor.body.data.sheetId, sheetId)
     assert.equal(typeof asFloor.body.data.viewId, 'string', 'the floor keeps the deep link')
     assert.deepEqual(asFloor.body.data.may, { create: false, archive: false, restore: false })
@@ -313,6 +315,63 @@ test('A-06 restore: archived → active on the SAME sheet, one audit row, and th
     assert.equal(pulled.statusCode, 200, `the pull works again after restore: ${JSON.stringify(pulled.body)}`)
     assert.equal(pulled.body.data.status, 'ready')
   } finally { h.restore() }
+})
+
+test('A-11 a confirmation cannot follow a project number onto a new registration, even on the same sheet', async () => {
+  const h = mount()
+  try {
+    const create = () => projectSheet.call(h.routes, 'POST', TARGET_PATH, { user: WORKBENCH_ADMIN, params: { projectNo: PROJECT }, body: {} })
+    const read = async () => (await getTarget(h, PULLER)).body.data
+    // As on the wire, a GET that omits the handle can only supply the old, number-only confirmation.
+    const confirmed = (target) => ({ confirmProjectNo: target.projectNo, ...(target.targetId && { expectedTargetId: target.targetId }) })
+    assert.equal((await create()).statusCode, 201)
+    const oldActive = await read()
+    assert.equal((await archive(h, PULLER, PROJECT, confirmed(oldActive))).statusCode, 200)
+    const oldArchived = await read()
+
+    // Permanent deletion removes the registration and its sheet. Recreating derives the same sheet id.
+    h.registryRows().splice(0)
+    h.provisioning.objects.clear()
+    assert.equal((await create()).statusCode, 201)
+    const fresh = await read()
+    assert.equal(fresh.sheetId, oldActive.sheetId)
+
+    for (const [run, prior] of [[archive, oldActive], [restore, oldArchived]]) {
+      const before = { ...h.registryRows()[0] }
+      assert.equal(before.status, prior.status)
+      const auditCount = h.auditAppends.length
+      const refused = await run(h, PULLER, PROJECT, confirmed(prior))
+      assert.equal(refused.statusCode, 409)
+      assert.equal(fresh.targetId, h.registryRows()[0].id)
+      assert.notEqual(fresh.targetId, prior.targetId)
+      assert.equal(refused.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+      assert.deepEqual({ ...refused.body.error.details }, { field: 'expectedTargetId' })
+      for (const value of [TENANT, PROJECT, prior.targetId, fresh.targetId, fresh.sheetId]) {
+        assert.ok(!JSON.stringify(refused.body).includes(value), 'a refusal must not echo any handle or project value')
+      }
+      assert.deepEqual(h.registryRows()[0], before)
+      assert.equal(h.auditAppends.length, auditCount)
+      if (run === archive) assert.equal((await dryRun(h)).statusCode, 200, 'the new registration remains pullable')
+      assert.equal((await run(h, PULLER, PROJECT, confirmed(await read()))).statusCode, 200, 'reopening permits the transition')
+    }
+  } finally { h.restore() }
+})
+
+test('A-12 old pages and malformed registration handles cannot confirm by project number alone', async () => {
+  for (const run of [archive, restore]) {
+    const h = mount()
+    try {
+      h.seedRegistryRow(PROJECT, { archived: run === restore })
+      for (const extra of [{}, { expectedTargetId: '' }, { expectedTargetId: ' ' }, { expectedTargetId: 1 }]) {
+        const res = await run(h, PULLER, PROJECT, { confirmProjectNo: PROJECT, ...extra })
+        assert.equal(res.statusCode, 409)
+        assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED')
+        assert.match(res.body.error.message, /reload/i)
+      }
+      assert.deepEqual(h.db.calls, [])
+      assert.deepEqual(h.auditAppends, [])
+    } finally { h.restore() }
+  }
 })
 
 test('A-07 the 200 cap counts archived rows: a new create is 409 LIMIT; archiving frees nothing; restore at the cap is not re-checked', async () => {
@@ -699,7 +758,7 @@ test('A-09 confirm 裁决: archived → 409 ARCHIVED with the ledger untouched; 
     const readBack = await projectSheet.call(m.routes, 'GET', VALUE_ENTRY_PATH, { user: FLOOR, query: { decisionId: DECISION_ID } })
     assert.equal(readBack.statusCode, 200, JSON.stringify(readBack.body))
     // RESTORE (the store's own transition) → the very same confirm goes through.
-    await m.store.restore({ tenantId: TENANT, projectNo: PROJECT, actorId: PULLER.id })
+    await m.store.restore({ tenantId: TENANT, projectNo: PROJECT, expectedTargetId: 'seed-ledger', actorId: PULLER.id })
     const after = await confirmDecision(m)
     assert.equal(after.statusCode, 200, JSON.stringify(after.body))
     assert.equal(ledgerStatus(m), STATUSES.CONFIRMED)

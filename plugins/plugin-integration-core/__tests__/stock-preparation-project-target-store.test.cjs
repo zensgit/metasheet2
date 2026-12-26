@@ -215,7 +215,7 @@ test('S-03 the public projection carries handles, enums, counts and clocks — n
   assert.deepEqual(Object.keys(row).sort(), [
     'activeRowCount', 'archivedAt', 'countsAt', 'countsBounded', 'createdAt', 'createdBy', 'lastPullAt', 'lastPullCode',
     'lastPullOutcome', 'missingComponentsCount', 'objectId', 'procurementOpenCount', 'projectNo', 'restoredAt', 'rowCount',
-    'sheetId', 'status', 'tenantId', 'updatedAt', 'warehouseOpenCount',
+    'sheetId', 'status', 'targetId', 'tenantId', 'updatedAt', 'warehouseOpenCount',
   ])
   const serialized = JSON.stringify(row)
   for (const forbidden of ['某负责人', '自由文本备注', '2026-12-31', 'responsible', 'note', 'planned']) {
@@ -304,13 +304,13 @@ test('S-08 (S4) archive: ONE transaction, the tenant lock, the row FOR UPDATE, a
   await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-ARC', sheetId: 'sheet_s4_arc', createdBy: 'u_creator', maxPerTenant: 200 })
   const before = { ...db.rows[0] }
   db.calls.length = 0
-  const archived = await store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: ' P-ARC ', actorId: 'u_puller' })
+  const archived = await store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: ' P-ARC ', expectedTargetId: before.id, actorId: 'u_puller' })
   const key = { tenant_id: LIFECYCLE_BASE.tenantId, project_no: 'P-ARC' }
   assert.deepEqual(db.calls, [
     ['transaction'],
     ['trx.advisoryXactLock', `${PROJECT_TARGET_CREATE_LOCK_PREFIX}${LIFECYCLE_BASE.tenantId}`],
     ['trx.selectOneForUpdate', PROJECT_TARGET_TABLE, key],
-    ['trx.updateRow', PROJECT_TARGET_TABLE, { ...key, status: 'active' }, ['archived_at', 'archived_by', 'status', 'updated_at']],
+    ['trx.updateRow', PROJECT_TARGET_TABLE, { ...key, id: before.id, status: 'active' }, ['archived_at', 'archived_by', 'status', 'updated_at']],
   ], 'lock → FOR UPDATE → compare-and-set, every statement on the transaction handle; the SAME lock key as create')
   assert.equal(archived.status, 'archived')
   assert.equal(archived.archivedAt, CLOCK.toISOString())
@@ -333,16 +333,17 @@ test('S-08 (S4) archive: ONE transaction, the tenant lock, the row FOR UPDATE, a
 test('S-09 (S4) restore: archived → active, archived_at cleared in the same statement, restored_* stamped, archived_by kept', async () => {
   const db = makeMemoryDb()
   const store = makeStore(db)
-  await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-RES', sheetId: 'sheet_s4_res' })
-  await store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-RES', actorId: 'u_archiver' })
+  const { targetId } = await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-RES', sheetId: 'sheet_s4_res' })
+  const scope = { tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-RES', expectedTargetId: targetId }
+  await store.archive({ ...scope, actorId: 'u_archiver' })
   db.calls.length = 0
-  const restored = await store.restore({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-RES', actorId: 'u_restorer' })
+  const restored = await store.restore({ ...scope, actorId: 'u_restorer' })
   const key = { tenant_id: LIFECYCLE_BASE.tenantId, project_no: 'P-RES' }
   assert.deepEqual(db.calls, [
     ['transaction'],
     ['trx.advisoryXactLock', `${PROJECT_TARGET_CREATE_LOCK_PREFIX}${LIFECYCLE_BASE.tenantId}`],
     ['trx.selectOneForUpdate', PROJECT_TARGET_TABLE, key],
-    ['trx.updateRow', PROJECT_TARGET_TABLE, { ...key, status: 'archived' }, ['archived_at', 'restored_at', 'restored_by', 'status', 'updated_at']],
+    ['trx.updateRow', PROJECT_TARGET_TABLE, { ...key, id: targetId, status: 'archived' }, ['archived_at', 'restored_at', 'restored_by', 'status', 'updated_at']],
   ], 'no count: the cap is NOT re-checked on restore (the row was counted while archived)')
   assert.equal(restored.status, 'active')
   assert.equal(restored.archivedAt, null)
@@ -353,16 +354,16 @@ test('S-09 (S4) restore: archived → active, archived_at cleared in the same st
   assert.equal(row.archived_by, 'u_archiver', 'the last archiver stays as a fact')
   assertArchivedCheckHolds(db)
   // ...and the row can be archived again: the lifecycle is a cycle, not a one-way door.
-  assert.equal((await store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-RES', actorId: 'u_archiver' })).status, 'archived')
+  assert.equal((await store.archive({ ...scope, actorId: 'u_archiver' })).status, 'archived')
   assertArchivedCheckHolds(db)
 })
 
 test('S-10 (S4) preconditions: ALREADY_ARCHIVED / NOT_ARCHIVED / ABSENT are typed 409s with no update statement; another tenant is never touched', async () => {
   const db = makeMemoryDb()
   const store = makeStore(db)
-  await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-PRE', sheetId: 'sheet_s4_pre' })
+  const { targetId } = await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-PRE', sheetId: 'sheet_s4_pre' })
   await store.create({ ...LIFECYCLE_BASE, tenantId: 'tenant-s4-foreign', projectNo: 'P-FOREIGN', sheetId: 'sheet_s4_foreign' })
-  const scope = { tenantId: LIFECYCLE_BASE.tenantId, actorId: 'u_puller' }
+  const scope = { tenantId: LIFECYCLE_BASE.tenantId, actorId: 'u_puller', expectedTargetId: targetId }
 
   db.calls.length = 0
   await expectStoreError(store.restore({ ...scope, projectNo: 'P-PRE' }), 409, 'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED')
@@ -394,6 +395,22 @@ test('S-10 (S4) preconditions: ALREADY_ARCHIVED / NOT_ARCHIVED / ABSENT are type
   assertArchivedCheckHolds(db)
 })
 
+test('S4 checks the confirmed registration on the locked row before considering its status', async () => {
+  const db = makeMemoryDb()
+  const store = makeStore(db)
+  const scope = { ...LIFECYCLE_BASE, projectNo: 'P-REBUILT', sheetId: 'sheet_s4_rebuilt' }
+  await store.create(scope)
+  const expectedTargetId = db.rows[0].id
+  db.rows.length = 0
+  await store.create(scope)
+  for (const transition of ['archive', 'restore']) {
+    db.calls.length = 0
+    await expectStoreError(store[transition]({ ...scope, expectedTargetId }), 409, 'STOCK_PREPARATION_PROJECT_TARGET_REPLACED')
+    assert.deepEqual(db.calls.map(([method]) => method), ['transaction', 'trx.advisoryXactLock', 'trx.selectOneForUpdate'])
+    assert.equal(db.rows[0].status, 'active')
+  }
+})
+
 test('S-11 (S4) the compare-and-set backstop: an update that matches nothing is the typed 409, never a silent success', async () => {
   const db = makeMemoryDb()
   const store = makeStore(db)
@@ -405,14 +422,14 @@ test('S-11 (S4) the compare-and-set backstop: an update that matches nothing is 
   db.rows[0].archived_at = CLOCK
   const original = db.transaction
   db.transaction = async (fn) => original.call(db, (trx) => fn({ ...trx, selectOneForUpdate: async () => stale }))
-  await expectStoreError(store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-CAS', actorId: 'u_late' }), 409, 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED')
+  await expectStoreError(store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-CAS', expectedTargetId: stale.id, actorId: 'u_late' }), 409, 'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED')
   assert.equal(db.rows[0].archived_by, null, 'the row was not re-stamped by the late transition')
 })
 
 test('S-12 (S4 fix round 1) withActiveRowLocked: lock → FOR UPDATE → active check → callback; archived / absent refuse without calling it', async () => {
   const db = makeMemoryDb()
   const store = makeStore(db)
-  await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-LOCK', sheetId: 'sheet_s4_lock' })
+  const { targetId } = await store.create({ ...LIFECYCLE_BASE, projectNo: 'P-LOCK', sheetId: 'sheet_s4_lock' })
   db.calls.length = 0
   const seen = []
   const out = await store.withActiveRowLocked({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK' }, async (row) => {
@@ -423,14 +440,14 @@ test('S-12 (S4 fix round 1) withActiveRowLocked: lock → FOR UPDATE → active 
   assert.deepEqual(seen, [['transaction', 'trx.advisoryXactLock', 'trx.selectOneForUpdate']], 'the callback runs AFTER the lock and the FOR UPDATE read, inside the transaction')
   assert.equal(db.calls[1][1], `${PROJECT_TARGET_CREATE_LOCK_PREFIX}${LIFECYCLE_BASE.tenantId}`, 'the SAME lock key create / archive / restore take')
 
-  await store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK', actorId: 'u_archiver' })
+  await store.archive({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK', expectedTargetId: targetId, actorId: 'u_archiver' })
   let called = 0
   const archived = await expectStoreError(store.withActiveRowLocked({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK' }, async () => { called += 1 }), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
   assert.deepEqual(archived.details, { field: 'projectNo' })
   await expectStoreError(store.withActiveRowLocked({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-NONE' }, async () => { called += 1 }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
   assert.equal(called, 0, 'the callback never runs for an archived or missing row')
 
-  await store.restore({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK', actorId: 'u_restorer' })
+  await store.restore({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK', expectedTargetId: targetId, actorId: 'u_restorer' })
   await assert.rejects(store.withActiveRowLocked({ tenantId: LIFECYCLE_BASE.tenantId, projectNo: 'P-LOCK' }, async () => { throw new Error('heal failed') }), /heal failed/)
 })
 
@@ -745,10 +762,10 @@ test('material history: migration starts with an empty window and preserves only
   await store.updateMaterialChangeRules({ ...request, expectedVersion: 8, rules: defaultMaterialChangeRules() })
   const expected = [{ version: 8, active: request.rules.active }]
   assert.deepEqual((await read()).history, expected)
-  await store.archive(scope)
+  await store.archive({ ...scope, expectedTargetId: row.id })
   assert.deepEqual((await read()).history, expected)
   await expectStoreError(store.updateMaterialChangeRules({ ...request, expectedVersion: 9 }), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
-  await store.restore(scope)
+  await store.restore({ ...scope, expectedTargetId: row.id })
   await store.updateMaterialChangeRules({ ...request, expectedVersion: 9 })
   assert.deepEqual((await read()).history, [{ version: 9, active: defaultMaterialChangeRules().active }, ...expected])
 })
@@ -798,10 +815,10 @@ test('material change rules: reject cross-tenant, wrong sheet, archive, recreate
   }
   await expectStoreError(store.updateMaterialChangeRules({ ...request, tenantId: OTHER_TENANT }), 409, 'STOCK_PREPARATION_PROJECT_ABSENT')
   await expectStoreError(store.updateMaterialChangeRules({ ...request, expectedTargetId: 'retired' }), 409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
-  await store.archive(scope)
+  await store.archive({ ...scope, expectedTargetId: row.id })
   assert.equal((await store.getMaterialChangeRules(scope)).status, 'archived')
   await expectStoreError(store.updateMaterialChangeRules(request), 409, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
-  await store.restore(scope)
+  await store.restore({ ...scope, expectedTargetId: row.id })
   const transaction = db.transaction
   db.transaction = fn => transaction(trx => fn({ ...trx, updateRow: async () => [] }))
   await expectStoreError(store.updateMaterialChangeRules(request), 409, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT')
