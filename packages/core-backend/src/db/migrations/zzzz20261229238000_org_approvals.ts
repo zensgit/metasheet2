@@ -154,6 +154,10 @@ END $$`,
 
   `ALTER TABLE approval_delegations ADD COLUMN org_id text REFERENCES orgs (org_id)`,
   ...FILL_DELEGATIONS,
+  // Beside the deployment-wide key too. Once that one is gone, somebody who moved delegates in the new organization,
+  // whatever still stands in the old one.
+  `CREATE UNIQUE INDEX uq_approval_delegations_org_active
+    ON approval_delegations (org_id, delegator_user_id, scope, COALESCE(scope_template_id, '')) WHERE active`,
   `CREATE TRIGGER approval_delegations_org_fill BEFORE INSERT ON approval_delegations
     FOR EACH ROW EXECUTE FUNCTION mo.mo_org_fill('forbidden')`,
   `CREATE TRIGGER approval_delegations_org_immutable BEFORE UPDATE OF org_id ON approval_delegations

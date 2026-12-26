@@ -428,6 +428,22 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     await refused(q, () => insert(null, 'legacy'), { constraint: 'approval_templates_system_key' })
   }))
 
+  it('keeps one active delegation of a person and scope in the deployment, and below that in the organization', inTransaction(async q => {
+    await secondOrg(q)
+    const insert = (id: string, org: string, active = true, templateId: string | null = null) =>
+      q(`INSERT INTO approval_delegations (id, delegator_user_id, delegatee_user_id, scope, scope_template_id, start_at, end_at, active, org_id)
+        VALUES ($1, 'moved', 'stand-in', $2, $3, now(), now() + interval '1 day', $4, $5)`, [id, templateId ? 'template' : 'all', templateId, active, org])
+    await insert('before', 'default')
+    await refused(q, () => insert('after', 'other'), { constraint: 'uq_approval_delegations_active' })
+    // Somebody who moved delegates in the new organization, whatever stands in the old one.
+    await q('DROP INDEX uq_approval_delegations_active')
+    await insert('after', 'other')
+    await refused(q, () => insert('twice', 'other'), { constraint: 'uq_approval_delegations_org_active' })
+    await insert('ended', 'other', false)
+    await insert('one template', 'other', true, 'template')
+    await refused(q, () => insert('same template', 'other', true, 'template'), { constraint: 'uq_approval_delegations_org_active' })
+  }))
+
   // The command commits its own transactions, so this case comes last in the database it shares with the others.
   it('gives every organization its own copy of a template several of them use, only when told to', async () => {
     const pool = new Pool({ connectionString: scratch.url, max: 2 })
