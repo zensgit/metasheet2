@@ -20,7 +20,7 @@
           </p>
         </div>
         <div
-          v-if="descriptionLeave"
+          v-if="descriptionLeave || commentEditChange"
           class="tasks-view__batch"
           data-testid="tasks-description-leave"
           role="group"
@@ -32,7 +32,13 @@
             {{ t.editorSaving }}
           </div>
           <template v-else>
-            <div id="tasks-description-prompt">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
+            <div id="tasks-description-prompt">
+              <template v-if="commentEditChange">{{ t.commentEditLeavePrompt }}</template>
+              <template v-else>
+                <div v-if="editorState.dirty">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
+                <div v-if="commentDirty">{{ t.commentLeavePrompt }}</div>
+              </template>
+            </div>
             <button
               type="button"
               data-testid="tasks-description-continue"
@@ -42,7 +48,7 @@
             <button
               type="button"
               data-testid="tasks-description-discard"
-              @click="settleDescriptionLeave(true)"
+              @click="discardChanges"
             >{{ t.descriptionDiscard }}</button>
           </template>
         </div>
@@ -571,7 +577,7 @@
                       type="button"
                       data-testid="tasks-detail-comment-edit-cancel"
                       :disabled="detailActionPending"
-                      @click="onCancelEditComment"
+                      @click="requestCommentEdit(null)"
                     >{{ t.cancel }}</button>
                     <p v-if="editCommentError" data-testid="tasks-detail-comment-edit-error" role="alert">{{ codeMessage(editCommentError, t) }}</p>
                   </template>
@@ -611,7 +617,7 @@
                           data-testid="tasks-detail-comment-edit"
                           :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
                           :disabled="detailActionPending"
-                          @click="onStartEditComment(comment)"
+                          @click="requestCommentEdit(comment)"
                         >{{ t.edit }}</button>
                         <button
                           type="button"
@@ -1782,11 +1788,32 @@ const commentPosts = ref(new Map<string, CommentPost>())
 const matchedCommentIds = new Set<string>()
 const commentOriginals = computed(() => Array.from(commentPosts.value.values()))
 const needsCommentCheck = computed(() => commentOriginals.value.some((post) => post.state === 'unchecked' || post.state === 'partial'))
-const editingCommentId = ref<string | null>(null)
+// A reread can remove the row while its draft still belongs to this visit.
+const editingComment = shallowRef<Comment | null>(null)
+const editingCommentId = computed(() => editingComment.value?.id ?? null)
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
 const editCommentComposing = ref(false)
 const editCommentError = ref<string | null>(null)
+const commentEditChange = shallowRef<{ nextId: string | null } | null>(null)
+const postingCommentBody = ref<string | null>(null)
+const savingEditBody = ref<string | null>(null)
+const editCommentDirty = computed(() => editingComment.value !== null
+  && editingCommentBody.value !== (editingComment.value.body ?? '')
+  && editingCommentBody.value !== savingEditBody.value)
+const commentDirty = computed(() => {
+  if (editCommentDirty.value) return true
+  const body = newCommentBody.value
+  const text = normalizeUserText(body)
+  if (!text || body === postingCommentBody.value) return false
+  // A retry can confirm a post that has since been edited or deleted.
+  const post = commentPosts.value.get(text)
+  return !post || post.state === 'refused' || post.body !== body
+})
+
+watch(editCommentDirty, (dirty) => {
+  if (!dirty) commentEditChange.value = null
+})
 
 // Read the viewer from the app session once per identity for the creator checkbox, comment controls and Leave.
 // An unavailable identity keeps the existing comment fallback, but cannot identify a follower
@@ -3623,6 +3650,7 @@ async function onCreateComment(): Promise<void> {
   }
   const token = ++detailActionToken
   detailActionPending.value = true
+  postingCommentBody.value = body
   try {
     const createKey = retry?.createKey ?? randomUuid()
     const result = await createComment(id, body, createKey).catch(() => ({ kind: 'error' as const, status: 0 }))
@@ -3666,21 +3694,31 @@ async function onCreateComment(): Promise<void> {
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
-    if (token === detailActionToken) detailActionPending.value = false
+    if (token === detailActionToken) {
+      postingCommentBody.value = null
+      detailActionPending.value = false
+    }
   }
 }
 
-function onStartEditComment(comment: Comment): void {
-  clearCommentDeleteFailure()
-  confirmingCommentDeleteId.value = null
-  editingCommentId.value = comment.id
-  editingCommentBody.value = comment.body ?? ''
-  editCommentError.value = null
+function requestCommentEdit(comment: Comment | null): void {
+  if (!peopleIdentityHolds() || descriptionLeave.value) return
+  if (editCommentDirty.value) {
+    commentEditChange.value = { nextId: comment?.id ?? null }
+    void focusAfterSwap(() => viewRef.value, 'tasks-description-continue')
+    return
+  }
+  setCommentEditor(comment)
 }
 
-function onCancelEditComment(): void {
-  editingCommentId.value = null
-  editingCommentBody.value = ''
+function setCommentEditor(comment: Comment | null): void {
+  if (comment) {
+    clearCommentDeleteFailure()
+    confirmingCommentDeleteId.value = null
+  }
+  commentEditChange.value = null
+  editingComment.value = comment
+  editingCommentBody.value = comment?.body ?? ''
   editCommentError.value = null
 }
 
@@ -3697,6 +3735,7 @@ async function onSaveEditComment(commentId: string): Promise<void> {
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
+  savingEditBody.value = body
   try {
     const result = await editComment(id, commentId, body)
     if (!detailActionHolds(token)) {
@@ -3707,8 +3746,9 @@ async function onSaveEditComment(commentId: string): Promise<void> {
       orgMissingFromAction.value = false
       // Text changed while the request was out stays open for another save.
       if (!editCommentComposing.value && editingCommentId.value === commentId && editingCommentBody.value === body) {
-        editingCommentId.value = null
-        editingCommentBody.value = ''
+        setCommentEditor(null)
+      } else if (editingCommentId.value === commentId) {
+        editingComment.value = result.comment
       }
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
@@ -3721,7 +3761,10 @@ async function onSaveEditComment(commentId: string): Promise<void> {
     }
     applyDetailFailure(result, (code) => { editCommentError.value = code })
   } finally {
-    if (token === detailActionToken) detailActionPending.value = false
+    if (token === detailActionToken) {
+      savingEditBody.value = null
+      detailActionPending.value = false
+    }
   }
 }
 
@@ -3887,7 +3930,20 @@ const conflictDraft = computed(() => {
     ? state.draft : null
 })
 const descriptionLeave = shallowRef<{ resolve: (leave: boolean) => void; origin: HTMLElement | null } | null>(null)
+const hasUnsavedChanges = computed(() => editorState.value.dirty || commentDirty.value)
 let historyDelta = 0
+
+function discardChanges(): void {
+  if (!peopleIdentityHolds()) return
+  const change = commentEditChange.value
+  if (!change) return settleDescriptionLeave(true)
+  const previousId = editingCommentId.value
+  const next = commentsResult.value.kind === 'ok'
+    ? commentsResult.value.items.find((comment) => comment.id === change.nextId) : undefined
+  setCommentEditor(next && canEditOwnComment(next) ? next : null)
+  if (editingCommentId.value) void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit-input')
+  else if (previousId) void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit', { attr: 'data-comment-id', value: previousId })
+}
 
 function settleDescriptionLeave(leave: boolean): void {
   const pending = descriptionLeave.value
@@ -3911,7 +3967,13 @@ function continueDescription(event?: KeyboardEvent): void {
   if (event && isInputMethodKey(event)) return
   event?.preventDefault()
   event?.stopPropagation()
-  if (!descriptionLeave.value || !peopleIdentityHolds()) return
+  if (!peopleIdentityHolds()) return
+  if (commentEditChange.value) {
+    commentEditChange.value = null
+    void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-edit-input')
+    return
+  }
+  if (!descriptionLeave.value) return
   const { origin } = descriptionLeave.value
   // The list return hook consumes its link even on a cancelled navigation.
   cancelledListId.value ??= taskListOrigin(route.fullPath)
@@ -3927,7 +3989,7 @@ function warnBeforeUnload(event: BeforeUnloadEvent): void {
   event.returnValue = true
 }
 
-watch(() => editorState.value.dirty, (changed, _previous, onCleanup) => {
+watch(hasUnsavedChanges, (changed, _previous, onCleanup) => {
   if (!changed) {
     if (descriptionLeave.value) cancelledListId.value ??= taskListOrigin(route.fullPath)
     settleDescriptionLeave(false)
@@ -3943,9 +4005,10 @@ watch(() => editorState.value.dirty, (changed, _previous, onCleanup) => {
     const origin = descriptionLeave.value?.origin ?? document.activeElement
     // Let the router cancel the old guard without moving the address back.
     settleDescriptionLeave(true)
-    if (!editorState.value.dirty || !peopleIdentityHolds()) return
+    if (!hasUnsavedChanges.value || !peopleIdentityHolds()) return
     if (to.path === '/login' || to.path === '/force-password-change' || to.meta.requiresGuest) return
     if (to.matched[to.matched.length - 1] === from.matched[from.matched.length - 1] && to.params.id === from.params.id) return
+    commentEditChange.value = null
     return new Promise<boolean>((resolve) => {
       descriptionLeave.value = { resolve, origin: origin instanceof HTMLElement ? origin : null }
     })
@@ -4126,7 +4189,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
-      settleDescriptionLeave(true)
+      if (!commentDirty.value) settleDescriptionLeave(true)
       editorState.value = createDetailEditorState()
       if (touchesBadge) notifyTasksChanged()
       await loadDetail(id)
@@ -4350,12 +4413,12 @@ function resetPageState(): void {
   taskPeopleReady.value = false
   authorScope = undefined
   newCommentBody.value = ''
+  postingCommentBody.value = null
+  savingEditBody.value = null
   commentPosts.value.clear()
   matchedCommentIds.clear()
   commentError.value = null
-  editingCommentId.value = null
-  editingCommentBody.value = ''
-  editCommentError.value = null
+  setCommentEditor(null)
   confirmingCommentDeleteId.value = null
   commentsResult.value = { kind: 'loading' }
   commentsTruncated.value = false
