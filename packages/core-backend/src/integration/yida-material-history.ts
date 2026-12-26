@@ -66,7 +66,7 @@ function value(row: Row, key: string): Value {
 // Only the original server-selected, single-row projection may be compared. Do not return
 // the snapshot, credentials, business keys, other columns, raw remote responses or payloads.
 async function changesFor(deps: HistoryDependencies, actor: Actor, setting: Setting, delivery: Row,
-  binding: YidaSourceRowBinding, rowsText: string): Promise<Change[] | null> {
+  binding: YidaSourceRowBinding, read: NonNullable<Read>): Promise<Change[] | null> {
   try {
     const sealed = delivery.snapshot_encrypted
     if (typeof sealed !== 'string' || !sealed.startsWith('enc:')) return null
@@ -87,11 +87,14 @@ async function changesFor(deps: HistoryDependencies, actor: Actor, setting: Sett
       || prior.projectNo !== binding.projectNo || !isDeepStrictEqual(prior.fieldBindings, binding.fieldBindings)
       || !isDeepStrictEqual(source.config.fieldMap, setting.config.fieldMap)) return null
     const previous = JSON.parse(source.rowsText)
-    const [current] = JSON.parse(rowsText)
+    const [current] = JSON.parse(read.rowsText)
     if (!Array.isArray(previous) || previous.length !== 1 || previous[0].idempotencyKey !== binding.keyValue) return null
     const changes: Change[] = []
     for (const { fieldId, source: alias } of setting.columns) {
-      const before = value(previous[0], alias), after = value(current, alias)
+      // Before date projection, rowsText itself held the original cell. Keep comparing
+      // raw values across upgrades, including edits that stay on the same business day.
+      const before = value(source.sourceBinding.rawDates ?? {}, alias) ?? value(previous[0], alias)
+      const after = value(read.binding?.rawDates ?? {}, alias) ?? value(current, alias)
       if (before !== after) changes.push({ fieldId, before, after })
     }
     return changes
@@ -208,7 +211,7 @@ export async function projectYidaHistory(trx: Queryable, deps: HistoryDependenci
         if (delivery.source_digest !== read.sourceDigest) item.sourceChanged = true
       }
       if (item.status === 'acknowledged') {
-        const changes = await changesFor(deps, actor, setting, delivery, binding, read.rowsText)
+        const changes = await changesFor(deps, actor, setting, delivery, binding, read)
         item.comparison = changes === null ? 'unavailable' : 'unchanged'
         if (changes?.length) {
           item.changes = changes

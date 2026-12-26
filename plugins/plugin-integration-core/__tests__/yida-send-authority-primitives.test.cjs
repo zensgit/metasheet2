@@ -1337,6 +1337,31 @@ function identityChoiceSource(example, fields = CHOICE_FIELDS, cell = choiceCell
   return { registration, source: { ...registration, sourceBinding } }
 }
 
+test('a managed date replays the previewed option at execution and refuses an ambiguous legacy mapping', async () => {
+  const [, , { createYidaProtocolExample }] = await modules
+  const day = '2026-09-18', iso = '2026-09-17T16:00:00.000Z'
+  const choice = { id: 'due', column: 'day', control: 'select', options: ['A', 'B'],
+    selection: { mode: 'map', entries: [{ from: day, values: ['B'] }] } }
+  const { registration, source } = identityChoiceSource(createYidaProtocolExample(), [choice], () => day)
+  const f = await fixture('original', undefined, registration)
+  source.rowsText = JSON.stringify([JSON.parse(source.rowsText)[0]])
+  source.sourceBinding.records = source.sourceBinding.records.slice(0, 1)
+  source.sourceBinding.rawDates = { day: iso }
+  const mixed = structuredClone(source)
+  mixed.config.fieldCatalog.at(-1).selection.entries.push({ from: iso, values: ['A'] })
+  assert.deepEqual(f.port.validateDraftSource(mixed), { valid: false, code: 'SOURCE_OPTION_UNMAPPED' })
+  const draft = await f.port.prepareDraftInTransaction(f.trx, source)
+  const request = { operationId: draft.operationId, rowKey: draft.rows[0].rowKey }
+  const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+  const preview = await f.port.previewInTransaction(f.trx, request)
+  assert.equal(preview.payload.due, 'B')
+  assert.equal(selected.selectedRow.day, day)
+  assert.equal(selected.source.sourceBinding.rawDates.day, iso)
+  assert.doesNotMatch(JSON.stringify([selected.selectedRow, selected.sourceBinding, preview]), /rawDates|T16:00/)
+  assert.deepEqual((await runnerPlan(selected)).payload, preview.payload)
+  assert.equal(f.port.executionPayloadDigest(selected, grant()), oracleExecutionDigest(selected, grant(), preview.payload))
+})
+
 test('#7366 source identity: every choice control passes the draft budget, preview, digest and admission; the snapshot row holds no unmapped column', async () => {
   const [, , { createYidaProtocolExample }] = await modules
   const { registration, source } = identityChoiceSource(createYidaProtocolExample())
