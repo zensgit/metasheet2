@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, effectScope, nextTick, ref, shallowRef, type App, type EffectScope } from 'vue'
+import { createApp, effectScope, nextTick, ref, shallowRef, watch, type App, type EffectScope } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
 const mocks = vi.hoisted(() => ({
@@ -718,6 +718,15 @@ describe('task rows grouped by due date', () => {
     const now = '2026-12-23T18:00:00Z'
     expect(grouped([allDay('a', '2026-12-24', NEW_YORK)], now, SHANGHAI)).toEqual({ today: ['a'] })
     expect(grouped([allDay('a', '2026-12-24', SHANGHAI)], now, NEW_YORK)).toEqual({ tomorrow: ['a'] })
+    // The server also sends the end of that day in the task zone, already the 25th in Shanghai.
+    const stored = { ...allDay('a', '2026-12-24', NEW_YORK), due_at: '2026-12-25T04:59:59.999Z' }
+    expect(grouped([stored], now, SHANGHAI)).toEqual({ today: ['a'] })
+  })
+
+  it('places timed rows whose year does not have four digits on the right side of today', () => {
+    expectEachInOwnGroup(
+      [timed('earlier', '0999-06-01T12:00:00Z'), timed('later', '9999-12-31T20:00:00Z')], '2026-12-23T18:00:00Z', SHANGHAI,
+    )
   })
 
   it.each([
@@ -870,6 +879,37 @@ describe('task rows grouped by due date', () => {
       expect(vi.getTimerCount()).toBe(1)
     })
 
+    it('checks at each UTC minute boundary, not at a fixed interval from the start', () => {
+      vi.setSystemTime(new Date('2026-12-23T15:59:45.250Z'))
+      const { groups } = start([allDay('a', '2026-12-24')])
+      vi.advanceTimersByTime(14_749)
+      expect(byKey(groups.value)).toEqual({ tomorrow: ['a'] })
+      vi.advanceTimersByTime(1)
+      expect(byKey(groups.value)).toEqual({ today: ['a'] })
+      const timeout = vi.spyOn(globalThis, 'setTimeout')
+      try {
+        vi.advanceTimersByTime(59_999)
+        expect(timeout).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(1)
+        expect(timeout.mock.calls.map(([, delay]) => delay)).toEqual([60_000])
+      } finally {
+        timeout.mockRestore()
+      }
+    })
+
+    it('waits at most 60 seconds when the clock is set back during a check', () => {
+      vi.setSystemTime(new Date('2026-12-23T15:55:30Z'))
+      const now = vi.spyOn(Date, 'now').mockReturnValueOnce(Date.parse('2026-12-23T16:00:30Z'))
+      try {
+        const { groups } = start([allDay('a', '2026-12-24')])
+        expect(byKey(groups.value)).toEqual({ today: ['a'] })
+        vi.advanceTimersByTime(60_000)
+        expect(byKey(groups.value)).toEqual({ tomorrow: ['a'] })
+      } finally {
+        now.mockRestore()
+      }
+    })
+
     it('reads the viewer zone again on each check', () => {
       vi.setSystemTime(new Date('2026-12-23T18:00:30Z'))
       const { groups } = start([allDay('a', '2026-12-24')])
@@ -941,6 +981,28 @@ describe('task rows grouped by due date', () => {
         added.mockRestore()
         removed.mockRestore()
       }
+    })
+
+    it('leaves no timer when a synchronous watcher of the groups stops the scope', () => {
+      vi.setSystemTime(new Date('2026-12-23T15:59:30Z'))
+      const { groups } = start([allDay('a', '2026-12-24')])
+      const stopWatching = watch(groups, () => scope.stop(), { flush: 'sync' })
+      try {
+        vi.advanceTimersByTime(30_000)
+        expect(byKey(groups.value)).toEqual({ today: ['a'] })
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        stopWatching()
+      }
+    })
+
+    it('follows a new order of the same rows inside one group', async () => {
+      vi.setSystemTime(new Date('2026-12-23T04:00:00Z'))
+      const [a, b] = [allDay('a', '2026-12-24'), allDay('b', '2026-12-24')]
+      const { source, groups } = start([a, b])
+      source.value = [b, a]
+      await nextTick()
+      expect(byKey(groups.value)).toEqual({ tomorrow: ['b', 'a'] })
     })
 
     it('keeps the same value while nothing changed and replaces it for a reloaded row', async () => {
