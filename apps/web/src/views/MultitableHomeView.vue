@@ -890,15 +890,14 @@ onMounted(loadHomeData)
 }
 
 .multitable-home__card-title h3 { min-width: 0; }
-.multitable-home__card-title .multitable-home__open,
-.multitable-home__card-meta {
+.multitable-home__card-title .multitable-home__open {
   display: block;
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.multitable-home__card-meta { margin-top: 4px; color: #64748b; font-size: 12px; }
+.multitable-home__card-meta { margin-top: 4px; color: #64748b; font-size: 12px; overflow-wrap: anywhere; }
 
 .multitable-home__rename {
   flex-shrink: 0;
