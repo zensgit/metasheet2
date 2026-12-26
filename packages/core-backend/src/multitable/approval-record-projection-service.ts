@@ -40,8 +40,9 @@
  *
  *  STRICT MODE — every organization has a base of its own, registered in `approval_projection_bases` with the first
  *  approval it projects, and a row lies in the base of its approval's organization. An approval without an active
- *  organization is left out, and so is one whose row still lies in the base of another organization: only the operator's
- *  command `scripts/move-approval-projection-rows.ts` takes it out there.
+ *  organization is left out, and so is one whose row still lies in the base of another organization, or in the sheet of a
+ *  template it stood under before: only the operator's command `scripts/move-approval-projection-rows.ts` takes it out
+ *  there.
  */
 
 import { createHash, randomBytes } from 'node:crypto'
@@ -128,6 +129,13 @@ export function deriveProjectionSheetId(templateId: string, orgId: string = DEFA
     ? templateId
     : createHash('sha256').update(`${templateId}:${orgId}`).digest('hex').slice(0, 32)
   return `${APPROVAL_PROJECTION_SHEET_ID_PREFIX}${family}`
+}
+
+/** The same in SQL, for the row `instance` of `approval_instances`; NULL without a template or an organization. */
+export function projectionSheetIdSql(instance: string): string {
+  const template = `${instance}.template_id::text`
+  return `'${APPROVAL_PROJECTION_SHEET_ID_PREFIX}' || CASE ${instance}.org_id WHEN '${DEFAULT_ORG_ID}' THEN ${template}
+            ELSE left(encode(sha256(convert_to(${template} || ':' || ${instance}.org_id, 'UTF8')), 'hex'), 32) END`
 }
 
 export function deriveProjectionRecordId(instanceId: string): string {
@@ -356,11 +364,13 @@ export class ApprovalRecordProjectionService {
       isMultiOrgStrict() ? `SELECT i.id
          FROM approval_instances i
          LEFT JOIN approval_record_projection pr ON pr.instance_id = i.id
-         LEFT JOIN meta_bases b ON b.id = pr.base_id
+         LEFT JOIN meta_records r ON r.id = pr.record_id
          LEFT JOIN orgs o ON o.org_id = i.org_id AND o.status = 'active'
+         CROSS JOIN LATERAL (SELECT ${projectionSheetIdSql('i')} AS sheet_id) own
         WHERE i.template_id IS NOT NULL
           AND (pr.instance_id IS NULL OR i.version > pr.projected_version)
-        ORDER BY (o.org_id IS NOT NULL AND COALESCE(b.org_id = i.org_id, pr.instance_id IS NULL)) DESC, i.updated_at ASC
+        ORDER BY (o.org_id IS NOT NULL AND COALESCE(pr.sheet_id = own.sheet_id, true)
+                  AND COALESCE(r.sheet_id = own.sheet_id, true)) DESC, i.updated_at ASC
         LIMIT $1` : `SELECT i.id
          FROM approval_instances i
          LEFT JOIN approval_record_projection pr ON pr.instance_id = i.id
@@ -388,7 +398,7 @@ export class ApprovalRecordProjectionService {
     return { scanned: instanceIds.length, reconciled }
   }
 
-  /** Whether the row of this instance, or the mapping, is of another sheet than the one of its organization. */
+  /** Whether the row of this instance, or the mapping, is of another sheet than the one of its template and organization. */
   private async liesElsewhere(client: PoolClient, instanceId: string, recordId: string, sheetId: string): Promise<boolean> {
     const { rows } = await client.query(
       `SELECT 1 FROM meta_records WHERE id = $1 AND sheet_id <> $3

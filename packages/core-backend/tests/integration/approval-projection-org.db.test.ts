@@ -301,6 +301,56 @@ describe.skipIf(!url)('projected approvals of several organizations', () => {
     expect(await move({ apply: true })).toEqual({ found: 1, moved: 0, left: 1, failed: 0 })
     expect(await stored(fx.db)).toEqual(before)
   })
+
+  // The command that divides templates goes through the whole database, so this case comes last.
+  it('leaves the row of an approval that got a copy of its template to the operator too', async () => {
+    const { deriveProjectionSheetId } = await import('../../src/multitable/approval-record-projection-service')
+    const { copySharedApprovalTemplates } = await import('../../scripts/copy-shared-approval-templates')
+    const template = await storeTemplate(fx.db)
+    const [kept, written, deleted] = [await storeInstance(fx.db, fx.orgs.a, { template }),
+      await storeInstance(fx.db, fx.orgs.a, { template }), await storeInstance(fx.db, fx.orgs.a, { template })] as const
+    const approvals = [kept, written, deleted]
+    // The organization with most approvals keeps the template.
+    for (let count = 0; count < 4; count += 1) await storeInstance(fx.db, fx.orgs.b, { template })
+    for (const id of approvals) expect(await service.reconcile(id)).toMatchObject({ status: 'projected' })
+    await copySharedApprovalTemplates(fx.db, { apply: true })
+    const copies = (await fx.db.query<{ id: string }>(
+      'SELECT DISTINCT template_id AS id FROM approval_instances WHERE id = ANY($1::text[])', [approvals])).rows
+    expect(copies).toHaveLength(1)
+    const copy = copies[0]!.id
+    expect(copy).not.toBe(template)
+    const goOn = (id: string) =>
+      fx.db.query('UPDATE approval_instances SET version = version + 1, updated_at = $2 WHERE id = $1', [id, '2000-01-01'])
+
+    // A server that still serves one organization writes the mapping anew and leaves the row where it is. Somebody else
+    // deleted a row, so only the mapping is left of it.
+    vi.stubEnv('MULTI_ORG_ENABLED', 'false')
+    await goOn(written)
+    expect(await service.reconcile(written)).toMatchObject({ status: 'projected' })
+    vi.unstubAllEnvs()
+    await fx.db.query('DELETE FROM meta_records WHERE id = $1', [record(deleted)])
+    const [oldSheet, newSheet] = [deriveProjectionSheetId(template), deriveProjectionSheetId(copy)]
+    expect(await placeOf(kept)).toMatchObject({ mapped_sheet: oldSheet, sheet: oldSheet })
+    expect(await placeOf(written)).toMatchObject({ mapped_sheet: newSheet, sheet: oldSheet })
+    expect(await placeOf(deleted)).toMatchObject({ mapped_sheet: oldSheet, sheet: null })
+
+    // The base is the right one in every case, and yet none of them is written, and none holds up another approval.
+    for (const id of approvals) {
+      await goOn(id)
+      expect(await service.reconcile(id)).toEqual({ status: 'skipped', reason: 'misplaced' })
+    }
+    const next = await storeInstance(fx.db, fx.orgs.a, { template: copy, updatedAt: '2000-01-02' })
+    expect(await service.sweep({ limit: 1 })).toEqual({ scanned: 1, reconciled: 1 })
+    expect(await placeOf(next)).toMatchObject({ base: DEFAULT_BASE, sheet: newSheet })
+
+    const { found, moved, left, failed } = await move({ apply: true })
+    expect({ failed, rest: found - moved - left }).toEqual({ failed: 0, rest: 0 })
+    for (const id of approvals) {
+      expect(await placeOf(id)).toEqual(await placeOf(next))
+      expect(await service.reconcile(id)).toMatchObject({ status: 'noop' })
+    }
+    expect(await move({ apply: false })).toMatchObject({ found: left, left })
+  })
 })
 
 describe.skipIf(!url)('projected approvals of a deployment with one organization', () => {
@@ -401,7 +451,7 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
       { cwd: path.resolve(__dirname, '../..'), env: { ...process.env, DATABASE_URL: scratch.url }, encoding: 'utf8', timeout: 60_000 },
     )
     const counted = start()
-    expect(counted.stdout).toContain('[dry-run] 1 row(s) in a base of another organization: 0 to move, 1 without a base to go to')
+    expect(counted.stdout).toContain('[dry-run] 1 row(s) in a base or sheet that is not their approval\'s: 0 to move, 1 without one to go to')
     expect(counted.status).toBe(0)
     const refused = start('--apply')
     expect(refused.stderr).toContain('MULTI_ORG_ENABLED=true')

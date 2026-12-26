@@ -1,10 +1,12 @@
 /**
- * Moves projected approvals into the projection base of their approval's organization.
+ * Moves projected approvals into the projection base of their approval's organization, and there into the sheet of their
+ * template.
  *
  * While a deployment serves one organization, every projected approval lies in one base. The server writes into the
  * base of the approval's organization once it serves several, and leaves the older rows where they are: only this
- * command moves them. Run it when no server process works in single-organization mode any more: such a process would
- * write the moved rows back.
+ * command moves them. The same holds for the row of an approval that `copy-shared-approval-templates.ts` pointed to a
+ * copy of its template: it lies in the sheet of the kept one. So run it after that command, and when no server process
+ * works in single-organization mode any more: such a process would write the moved rows back.
  *
  * Without `--apply` it only counts. Each row is moved in a transaction of its own and written anew from its approval
  * under the same record id; what people added to it in the old base (comments, links, attachments, columns of their
@@ -17,12 +19,12 @@
  */
 import type { PoolClient } from 'pg'
 import { pool } from '../src/db/pg'
-import { ApprovalRecordProjectionService } from '../src/multitable/approval-record-projection-service'
+import { ApprovalRecordProjectionService, projectionSheetIdSql } from '../src/multitable/approval-record-projection-service'
 import { fenceWriterEntry } from '../src/multitable/canonical-sheet-fence'
 import { isMultiOrgStrict } from '../src/org/multi-org-mode'
 
 export interface MoveSummary {
-  /** Rows that lie in a base of another organization than their approval's. */
+  /** Rows that lie in another base than the one of their approval's organization, or in the sheet of another template. */
   found: number
   moved: number
   /** Of those, rows with nowhere to go: their approval has no active organization or no template. */
@@ -63,8 +65,10 @@ export async function moveApprovalProjectionRows(
        LEFT JOIN meta_records r ON r.id = p.record_id
        LEFT JOIN meta_sheets s ON s.id = r.sheet_id
        LEFT JOIN meta_bases b ON b.id = s.base_id
+       CROSS JOIN LATERAL (SELECT ${projectionSheetIdSql('i')} AS sheet_id) own
       WHERE mapped.org_id IS DISTINCT FROM i.org_id
          OR (r.id IS NOT NULL AND b.org_id IS DISTINCT FROM i.org_id)
+         OR p.sheet_id <> own.sheet_id OR r.sheet_id <> own.sheet_id
       ORDER BY p.instance_id`,
   )
   const summary: MoveSummary = { found: rows.length, moved: 0, left: 0, failed: 0 }
@@ -94,8 +98,8 @@ async function main(): Promise<void> {
   try {
     const { found, moved, left, failed } = await moveApprovalProjectionRows({ apply, log: (message) => console.log(message) })
     console.log(
-      `${apply ? '' : '[dry-run] '}${found} row(s) in a base of another organization: `
-      + `${apply ? `${moved} moved` : `${found - left} to move`}, ${left} without a base to go to, ${failed} failed`,
+      `${apply ? '' : '[dry-run] '}${found} row(s) in a base or sheet that is not their approval's: `
+      + `${apply ? `${moved} moved` : `${found - left} to move`}, ${left} without one to go to, ${failed} failed`,
     )
     if (failed > 0) process.exitCode = 1
   } finally {
