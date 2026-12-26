@@ -23,7 +23,7 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', '..', 'lib')
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 const { REFRESH_DECISION_AUDIT } = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
-const { STOCK_PREP_AUDIT_ACTIONS, __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
+const { AUDIT_TABLE, STOCK_PREP_AUDIT_ACTIONS, __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
 const { createStockPreparationProjectTargetStore } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
 const { createStockPreparationMaterialRulePlanStore } = require(path.join(LIB, 'stock-preparation-material-rule-plan-store.cjs'))
 const { RULE_PLAN_TABLE } = require(path.join(LIB, 'stock-preparation-material-rule-plans.cjs'))
@@ -106,9 +106,24 @@ function makeMemoryDb() {
       }
     },
     async selectOne(table, where) { calls.push(`selectOne:${table}`); return rowsOf(table).find((r) => matches(r, where)) || null },
-    async select(table, { where, limit } = {}) {
+    async select(table, { where, limit, orderBy, sinceLastProjectDelete } = {}) {
       calls.push(`select:${table}`)
-      const found = rowsOf(table).filter((r) => matches(r, where))
+      let found = rowsOf(table).filter((r) => matches(r, where))
+      if (table === AUDIT_TABLE) {
+        // The insert stub stamps Dates. Seeded UTC fixtures can carry all six fractional digits.
+        const at = row => {
+          const iso = row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at
+          return iso.replace(/(?:\.(\d+))?Z$/, (_suffix, fraction = '') => `.${fraction.padEnd(6, '0')}Z`)
+        }
+        if (sinceLastProjectDelete === true) {
+          const deletes = rowsOf(table).filter(r => r.action === 'project_delete' && r.mode === 'confirmed')
+          found = found.filter(r => !deletes.some(d =>
+            d.tenant_id === r.tenant_id && d.project_id === r.project_id && at(d) > at(r)))
+        }
+        if (orderBy?.[0] === 'created_at' && orderBy[1] === 'DESC') {
+          found.sort((a, b) => at(b).localeCompare(at(a)))
+        }
+      }
       return typeof limit === 'number' ? found.slice(0, limit) : found
     },
     async insertOne(table, row) {

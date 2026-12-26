@@ -44,6 +44,8 @@ const path = require('node:path')
 const LIB = path.join(__dirname, '..', 'lib')
 
 const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
+const { AUDIT_TABLE, createStockPreparationAuditStore } = require('../lib/stock-preparation-audit-store.cjs')
+const { makeMemoryDb } = require('./support/stock-preparation-project-sheet-harness.cjs')
 // Batch-refresh step 4 PR-5: the directory's `pendingDecisionCount` is the UNION of the confirmation ledger and the
 // open refresh holds, counted through the REAL continuation store over the kit's empty step-4 tables (=> zero
 // holds, `ledgerReady` as before), wired here with a lock for the reader's generation read.
@@ -1784,6 +1786,32 @@ async function main() {
     assert.equal(auditListCalls[0].projectId, undefined)
     assert.equal(auditListCalls[0].action, 'prep_line_export')
     assert.equal(auditListCalls[0].tenantId, TENANT_A)
+  })
+
+  await run('a shared-sheet rebuild cannot crowd another project out of the export window', async () => {
+    const { routes, services } = mount({ mainTableRows: [{ projectNo: PROJECT_A3_NO }, { projectNo: PROJECT_A4_NO }] })
+    const db = makeMemoryDb()
+    services.stockPreparationAuditStore.list = createStockPreparationAuditStore({ db }).list
+    const old = '2026-10-01T00:00:00.000001Z'
+    const cutoff = '2026-10-01T00:00:00.000002Z'
+    const exported = { tenant_id: TENANT_A, action: 'prep_line_export', mode: 'export' }
+    const deleted = { tenant_id: TENANT_A, action: 'project_delete', mode: 'confirmed', created_at: cutoff }
+    db.rowsOf(AUDIT_TABLE).push(
+      ...Array.from({ length: EXPORT_AUDIT_WINDOW }, () => ({ ...exported, project_id: PROJECT_A3_NO, created_at: old })),
+      { ...deleted, project_id: PROJECT_A3_NO },
+      { ...exported, action: 'project_target_create', mode: 'shared_recreated', project_id: PROJECT_A3_NO, created_at: cutoff },
+      { ...exported, project_id: PROJECT_A4_NO, created_at: EXPORT_AT_A_OLDER },
+      { ...deleted, project_id: PROJECT_A4_NO, tenant_id: TENANT_B },
+      { ...deleted, project_id: PROJECT_A4_NO, mode: 'preview' },
+      { ...deleted, project_id: PROJECT_A_NO },
+      { ...exported, project_id: PROJECT_A_NO, created_at: cutoff },
+    )
+    const res = await call(routes, 'GET', DIRECTORY_PATH, { user: OPERATOR_A, query: UNION_QUERY })
+    assert.equal(res.statusCode, 200)
+    const byNo = new Map(res.body.data.projects.map(project => [project.projectNo, project.lastExportAt]))
+    assert.deepEqual([byNo.get(PROJECT_A3_NO), byNo.get(PROJECT_A4_NO), byNo.get(PROJECT_A_NO)], [null, EXPORT_AT_A_OLDER, cutoff])
+    assert.equal(res.body.data.lastExportAtMayBeIncomplete, false)
+    assert.equal(db.calls.filter(call => call === `select:${AUDIT_TABLE}`).length, 1)
   })
 
   await run('N6-d a SATURATED export window is declared, so a null is not read as "never exported"', async () => {
