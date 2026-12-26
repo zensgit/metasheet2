@@ -1642,7 +1642,8 @@ describe('Attendance self-service dashboard', () => {
 
   // Helper codes with no classifyStatusError branch of their own. Excluded:
   // ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED (the narrow banner) and
-  // ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT (its own branch).
+  // ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT and ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT
+  // (each has its own branch).
   // ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT has its own branch and is not a helper code.
   it.each([
     ['en', 'ATTENDANCE_TIMEZONE_DEFAULT_MISSING'],

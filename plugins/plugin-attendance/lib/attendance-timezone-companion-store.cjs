@@ -214,4 +214,44 @@ function createAttendanceTimezoneCompanionStore({ HttpError, validateFrozenConte
   return { readLegacyFrozenV2, readEligibleLegacyRepair, readEligibleOpen, readForWorkDate, readForWorkDates, assertTarget, bindFirst }
 }
 
-module.exports = { createAttendanceTimezoneCompanionStore, isPreCompanionLegacyTarget, admitsPreCompanionLegacyTarget }
+// A real calendar day written YYYY-MM-DD, which PostgreSQL always reads as that day.
+function isCalendarDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '0001') return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
+}
+
+// The frozen timezone of each given employee's day and of the day before it, keyed `user:YYYY-MM-DD`; work
+// date attribution also reads the day before. A text that is not a calendar day is not looked up, so it
+// cannot fail here; assertFrozenTimezones still checks the day PostgreSQL would write for it.
+// Database errors pass through unchanged: the importer retries 40001 and 40P01.
+async function readFrozenTimezones(trx, { orgId, days }) {
+  const wanted = days.filter(day => isCalendarDay(day.workDate))
+  if (wanted.length === 0) return new Map()
+  const rows = await trx.query(`SELECT user_id,work_date::text AS work_date,timezone
+    FROM attendance_timezone_context_companions
+    WHERE org_id=$1 AND (user_id,work_date) IN (SELECT w.user_id,w.work_date-back
+      FROM unnest($2::text[],$3::date[]) AS w(user_id,work_date),generate_series(0,1) AS back)`,
+  [orgId,wanted.map(day => day.userId),wanted.map(day => day.workDate)])
+  return new Map(rows.map(row => [`${row.user_id}:${row.work_date}`,row.timezone]))
+}
+
+// Refuses a legacy write that would move a frozen day to another zone. The caller binds each work
+// date exactly as its write does, so the day compared is the day PostgreSQL would write.
+async function assertFrozenTimezones(trx, HttpError, { orgId, writes }) {
+  if (writes.length === 0) return
+  const conflicts = await trx.query(`SELECT c.record_id
+    FROM attendance_timezone_context_companions c
+    JOIN unnest($2::text[],$3::date[],$4::text[]) AS w(user_id,work_date,timezone)
+      ON c.user_id=w.user_id AND c.work_date=w.work_date
+    WHERE c.org_id=$1 AND c.timezone IS DISTINCT FROM w.timezone LIMIT 1`,
+  [orgId,writes.map(write => write.userId),writes.map(write => write.workDate),writes.map(write => write.timezone)])
+  if (conflicts.length > 0) {
+    throw new HttpError(409,'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT','ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')
+  }
+}
+
+module.exports = {
+  createAttendanceTimezoneCompanionStore, isPreCompanionLegacyTarget, admitsPreCompanionLegacyTarget,
+  readFrozenTimezones, assertFrozenTimezones,
+}

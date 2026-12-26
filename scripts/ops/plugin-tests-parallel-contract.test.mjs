@@ -738,6 +738,14 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(timezoneDisplayAddition).length - 1, 1, 'Timezone display browser DB suite must run exactly once')
         assert.ok(step.run.includes(timezoneDisplayPredecessor + timezoneDisplayAddition), 'Keep the timezone display browser suite right after the multi-timezone browser suite')
         step.run = step.run.replace(timezoneDisplayAddition, '')
+        // Frozen timezone writers suite: explicit additive suite. It is listed whole-file in the attendance timezone
+        // command right after the read-context suite whose frozen-context readers it protects (a position in the
+        // command, not a run order); the frozen original command is otherwise preserved byte-for-byte.
+        const frozenWritersPredecessor = '  tests/integration/attendance-timezone-read-context.db.test.ts \\\n'
+        const frozenWritersAddition = '  tests/integration/attendance-timezone-frozen-writers.db.test.ts \\\n'
+        assert.equal(step.run.split(frozenWritersAddition).length - 1, 1, 'Frozen timezone writers DB suite must run exactly once')
+        assert.ok(step.run.includes(frozenWritersPredecessor + frozenWritersAddition), 'Keep the frozen timezone writers suite right after the read-context suite')
+        step.run = step.run.replace(frozenWritersAddition, '')
       }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
@@ -997,6 +1005,7 @@ for (const [file, predecessor] of [
   ['tests/integration/attendance-cancel-round-decision-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-mirror-fence-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
+  ['tests/integration/attendance-timezone-frozen-writers.db.test.ts', 'tests/integration/attendance-timezone-read-context.db.test.ts'],
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
     const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')

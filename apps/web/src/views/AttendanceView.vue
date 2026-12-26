@@ -22446,6 +22446,9 @@ function classifyStatusError(
     message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
     meta.hint = tr('Try again when no employee is on a scheduled shift, for example at night or at the weekend when nobody is scheduled.', '可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
     meta.action = defaultAction
+  } else if (code === 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
+    meta.action = defaultAction
   } else if (code === 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT') {
     message = tr('This leave spans multiple attendance dates or shifts. Please split it into separate requests.', '该请假跨越多个考勤日期或班次，请拆分申请')
   } else if (code === 'COMMIT_TOKEN_INVALID' || code === 'COMMIT_TOKEN_REQUIRED') {

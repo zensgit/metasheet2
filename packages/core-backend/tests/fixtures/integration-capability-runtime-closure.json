@@ -791,7 +791,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "b7974f50f848de1f1296b22f5294f408c003b7adea48b22ab3cbd6d4c4b81b16",
+      "sourceHash": "52d42fc2cfb5125b48a7af6d18e7c508a6d589722abab701bc8984e63b25956c",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
