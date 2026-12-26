@@ -20124,6 +20124,7 @@
           "due_time",
           "time_zone",
           "subtask_progress",
+          "assignee_progress",
           "viewerCompleted",
           "viewerAssigned"
         ],
@@ -20171,6 +20172,26 @@
           },
           "subtask_progress": {
             "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "done",
+              "total"
+            ],
+            "properties": {
+              "done": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "assignee_progress": {
+            "type": "object",
+            "readOnly": true,
+            "description": "The number of assignees who have completed their part and the total number of assignees.",
             "additionalProperties": false,
             "required": [
               "done",

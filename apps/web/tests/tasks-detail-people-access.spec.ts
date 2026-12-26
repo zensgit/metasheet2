@@ -110,8 +110,15 @@ async function mount(): Promise<void> {
 async function refreshDetail(): Promise<void> {
   const button = host!.querySelector<HTMLButtonElement>('[data-testid="tasks-detail-complete-button"]')!
   expect(button.disabled).toBe(false)
+  const sent = mocks.completeTask.mock.calls.length
   button.click()
   await flush()
+  expect(mocks.completeTask).toHaveBeenCalledTimes(sent)
+  // Focusing the confirmation queues a zero-delay selectionchange in jsdom.
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+  host!.querySelector<HTMLButtonElement>('[data-testid="tasks-detail-complete-confirm-yes"]')!.click()
+  await flush()
+  expect(mocks.completeTask).toHaveBeenCalledTimes(sent + 1)
 }
 
 async function refreshWithNewFollower(): Promise<void> {

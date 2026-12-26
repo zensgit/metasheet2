@@ -3711,6 +3711,193 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
   })
 })
 
+describe('/tasks — assignee progress and whole-task completion', () => {
+  const progress = { done: 2, total: 3 }
+  const shared = (id: string) => row(id, { completion_mode: 'any', assignee_progress: { done: 0, total: 2 } })
+
+  it.each([true, false])('associates the visible create mode label with its select in a wrapping field (zh %s)', async (zh) => {
+    h_.isZh = zh
+    const el = await mountAt('/tasks')
+    const mode = must(el, 'tasks-create-completion-mode') as HTMLSelectElement
+    const label = mode.labels?.[0]
+    expect(label?.textContent).toBe(zh ? '完成方式' : 'Completion mode')
+    expect(label?.hidden).toBe(false)
+    expect(mode.closest('.tasks-view__list-choice')?.contains(label!)).toBe(true)
+  })
+
+  it.each([true, false])('separates assignee and subtask counts on both layouts (zh %s)', async (zh) => {
+    h_.isZh = zh
+    assigned = [
+      row('waiting', { viewerCompleted: true, assignee_progress: progress, subtask_progress: { done: 1, total: 4 } }),
+      row('start', { assignee_progress: { done: 0, total: 2 } }),
+      row('done', { status: 'done', assignee_progress: { done: 3, total: 3 } }),
+      row('one', { assignee_progress: { done: 0, total: 1 } }), row('old'),
+      row('bad', { assignee_progress: { done: 4, total: 3 } }), shared('any'),
+    ]
+    const el = await mountAt('/tasks')
+    for (const layout of ['board', 'flat']) {
+      if (layout === 'flat') await click(el, 'tasks-view-switch-following')
+      expect(shownAll(el, 'tasks-list-item')).toHaveLength(assigned.length)
+      expect(shownAll(el, 'task-assignee-progress')).toHaveLength(2)
+      const waiting = rowOf(el, 'waiting')
+      expect(text(waiting, 'task-assignee-progress')).toBe(zh ? '负责人 2/3' : 'Assignees 2/3')
+      expect(must(waiting, 'task-assignee-progress').getAttribute('aria-label')).toBe(
+        zh ? '3 位负责人中 2 位已完成' : '2 of 3 assignees have completed their part',
+      )
+      expect(text(waiting, 'task-subtask-progress')).toBe(zh ? '子任务已完成 1/4' : 'Subtasks completed 1/4')
+      expect(text(rowOf(el, 'start'), 'task-assignee-progress')).toBe(zh ? '负责人 0/2' : 'Assignees 0/2')
+      expect(text(rowOf(el, 'any'), 'tasks-complete-button')).toBe(zh ? '完成整项' : 'Complete for everyone')
+    }
+  })
+
+  it.each(['board', 'flat'])('confirms only one row, blocks held Enter and double clicks, and restores focus on cancel (%s)', async (layout) => {
+    assigned = [shared('a'), shared('b')]
+    const el = await mountAt('/tasks')
+    if (layout === 'flat') await click(el, 'tasks-view-switch-created')
+    const open = inRow(el, 'a', 'tasks-complete-button')
+    expect(open.getAttribute('aria-label')).toContain('完成整项 Title-a')
+    open.focus()
+    open.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flush()
+    const yes = inRow(el, 'a', 'tasks-complete-confirm-yes')
+    expect(document.activeElement).toBe(yes)
+    expect(yes.getAttribute('aria-describedby')).toBe('tasks-complete-prompt')
+    // Vue drops a key that reaches a button in the millisecond the button appeared.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(document.getElementById('tasks-complete-prompt')?.textContent).toBe('这会完成所有负责人的部分。确认完成吗？')
+    expect(yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true }))).toBe(false)
+    expect(yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: false, cancelable: true, bubbles: true }))).toBe(true)
+    yes.dispatchEvent(new MouseEvent('click', { detail: 2, bubbles: true }))
+    await flush()
+    expect(writes()).toEqual([])
+    await clickIn(el, 'b', 'tasks-complete-button')
+    expect(shownAll(el, 'tasks-complete-confirm')).toEqual([inRow(el, 'b', 'tasks-complete-confirm')])
+    expect(document.activeElement).toBe(inRow(el, 'b', 'tasks-complete-confirm-yes'))
+    yes.click()
+    await clickIn(el, 'b', 'tasks-complete-confirm-cancel')
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(inRow(el, 'b', 'tasks-complete-button'))
+    expect(writes()).toEqual([])
+  })
+
+  it.each(['board', 'flat', 'moved'])('submits once after confirmation and follows row focus unless the viewer moved (%s)', async (layout) => {
+    assigned = [shared('a'), shared('b')]
+    const el = await mountAt('/tasks')
+    if (layout === 'flat') await click(el, 'tasks-view-switch-created')
+    const reply = deferred<Response>()
+    h_.completeReply.mockReturnValueOnce(reply.promise)
+    await clickIn(el, 'a', 'tasks-complete-button')
+    expect(writes()).toEqual([])
+    const yes = inRow(el, 'a', 'tasks-complete-confirm-yes')
+    yes.click()
+    yes.click()
+    await flush()
+    expect(writes()).toEqual(['POST /api/tasks/a/complete'])
+    const search = must(el, 'tasks-search-input')
+    if (layout === 'moved') search.focus()
+    assigned = [shared('b')]
+    reply.resolve(jsonResponse(200, { done: true }))
+    await flush()
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(layout === 'moved' ? search : rowOf(el, 'b'))
+  })
+
+  it('completes directly for missing, invalid, zero and single assignee counts', async () => {
+    assigned = [undefined, { done: -1, total: 3 }, { done: 0, total: 0 }, { done: 0, total: 1 }]
+      .map((assignee_progress, i) => row(String(i), { completion_mode: 'any', assignee_progress }))
+    const el = await mountAt('/tasks')
+    for (const { id } of assigned) {
+      expect(text(rowOf(el, id), 'tasks-complete-button')).toBe('完成')
+      await clickIn(el, id, 'tasks-complete-button')
+      expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    }
+    expect(h_.completeReply.mock.calls).toEqual([['0'], ['1'], ['2'], ['3']])
+  })
+
+  it('dismisses on a quiet reread, even before the same task returns', async () => {
+    assigned = [shared('a')]
+    const el = await mountAt('/tasks')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    const yes = must(el, 'tasks-complete-confirm-yes')
+    const reply = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(reply.promise)
+    await click(el, 'tasks-groups-refresh')
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(inRow(el, 'a', 'tasks-complete-button'))
+    yes.click()
+    reply.resolve(page(assigned, ''))
+    await flush()
+    expect(text(el, 'tasks-complete-button')).toBe('完成整项')
+    expect(writes()).toEqual([])
+  })
+
+  it('dismisses on view, status, grouping, search and account changes and ignores stale confirmations', async () => {
+    assigned = [shared('a')]
+    const el = await mountAt('/tasks')
+    try {
+      for (const change of ['view', 'status', 'group', 'search', 'account']) {
+        await clickIn(el, 'a', 'tasks-complete-button')
+        const old = must(el, 'tasks-complete-confirm-yes')
+        if (change === 'view') await click(el, 'tasks-view-switch-created')
+        if (change === 'status') await click(el, 'tasks-status-switch-all')
+        if (change === 'group') {
+          const group = must(el, 'tasks-group-by') as HTMLSelectElement
+          group.value = 'due'
+          group.dispatchEvent(new Event('change'))
+        }
+        if (change === 'search') await typeInto(must(el, 'tasks-search-input'), 'Title')
+        if (change === 'account') {
+          localStorage.setItem('auth_token', 'group-reader-b')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        }
+        await flush()
+        expect(shown(el, 'tasks-complete-confirm'), change).toBeNull()
+        if (change === 'account') expect(h_.loadTasksContext).toHaveBeenCalledTimes(2)
+        old.click()
+        expect(writes(), change).toEqual([])
+      }
+    } finally {
+      localStorage.removeItem('auth_token')
+      localStorage.removeItem('metasheet.tasks.statusFilter')
+    }
+  })
+
+  it('drops a confirmation when the viewer resolves to a follower', async () => {
+    const viewer = deferred<string>()
+    h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
+    assigned = [{ ...shared('a'), viewerAssigned: false, created_by: 'other' }]
+    const el = await mountAt('/tasks')
+    await clickIn(el, 'a', 'tasks-complete-button')
+    const old = must(el, 'tasks-complete-confirm-yes')
+    viewer.resolve('u1')
+    await flush()
+    expect(shown(el, 'tasks-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-complete-button')).toBeNull()
+    old.click()
+    expect(writes()).toEqual([])
+  })
+
+  it('leaves focus alone when it moves before opening or cancelling renders', async () => {
+    assigned = [shared('a')]
+    const el = await mountAt('/tasks')
+    const search = must(el, 'tasks-search-input')
+    must(el, 'tasks-complete-button').click()
+    search.focus()
+    await flush()
+    expect(document.activeElement).toBe(search)
+    await click(el, 'tasks-complete-confirm-cancel')
+    expect(document.activeElement).toBe(search)
+    await click(el, 'tasks-complete-button')
+    const cancel = must(el, 'tasks-complete-confirm-cancel')
+    cancel.focus()
+    cancel.click()
+    search.focus()
+    await flush()
+    expect(document.activeElement).toBe(search)
+    expect(writes()).toEqual([])
+  })
+})
+
 describe('/tasks — group loaded rows by due date', () => {
   const wednesday = 23
 

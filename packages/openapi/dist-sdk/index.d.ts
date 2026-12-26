@@ -28813,6 +28813,11 @@ export interface components {
                 done: number;
                 total: number;
             };
+            /** @description The number of assignees who have completed their part and the total number of assignees. */
+            readonly assignee_progress: {
+                done: number;
+                total: number;
+            };
             /** @description True only when the viewer is an assignee who has completed their part, regardless of the task's status. */
             readonly viewerCompleted: boolean;
             /** @description Whether the viewer is an assignee of the task. */

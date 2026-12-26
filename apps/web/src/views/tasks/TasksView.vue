@@ -232,13 +232,15 @@
                  (scope `all`), to every viewer the detail's `canReopen` permits, as the server
                  does; the first button keeps reopening the viewer's own part (scope `self`). -->
             <template v-if="detailResult.task.status === 'open' && detailResult.task.canComplete">
+              <CompleteConfirmation v-if="completeConfirm === detailResult.task" :task="detailResult.task" />
               <button
+                v-else
                 type="button"
                 data-testid="tasks-detail-complete-button"
                 :disabled="detailActionPending || detailCompleteNoop !== null"
                 :aria-describedby="detailCompleteNoop !== null ? 'tasks-detail-complete-reason' : undefined"
-                @click="$event.detail < 2 && onDetailComplete()"
-              >{{ t.complete }}</button>
+                @click="$event.detail < 2 && requestCompletion(detailResult.task)"
+              >{{ completesForEveryone(detailResult.task) ? t.completeWhole : t.complete }}</button>
               <p
                 v-if="detailCompleteNoop !== null"
                 id="tasks-detail-complete-reason"
@@ -873,10 +875,13 @@
                 data-testid="tasks-create-title"
                 :placeholder="t.createTitlePlaceholder"
               />
-              <select v-model="newCompletionMode" data-testid="tasks-create-completion-mode">
-                <option value="all">{{ t.modeAll }}</option>
-                <option value="any">{{ t.modeAny }}</option>
-              </select>
+              <span class="tasks-view__list-choice">
+                <label for="tasks-create-completion-mode">{{ t.createModeLabel }}</label>
+                <select id="tasks-create-completion-mode" v-model="newCompletionMode" data-testid="tasks-create-completion-mode">
+                  <option value="all">{{ t.modeAll }}</option>
+                  <option value="any">{{ t.modeAny }}</option>
+                </select>
+              </span>
               <fieldset class="tasks-view__create-assignees" :disabled="creating">
                 <legend>{{ t.createAssigneesLabel }}</legend>
                 <label>
@@ -1037,6 +1042,12 @@
                 >{{ task.title }}</router-link>
                 <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
                 <TaskSubtaskProgress :progress="task.subtask_progress" />
+                <span
+                  v-if="task.status === 'open' && task.completion_mode === 'all' && hasMultipleAssignees(task)"
+                  data-testid="task-assignee-progress"
+                  role="img"
+                  :aria-label="fmt.assigneeProgressLabel(task.assignee_progress.done, task.assignee_progress.total)"
+                >{{ fmt.assigneeProgress(task.assignee_progress.done, task.assignee_progress.total) }}</span>
                 <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                 <template v-if="offersRowActions(task)">
                   <router-link
@@ -1044,14 +1055,15 @@
                     :to="`/tasks/${encodeURIComponent(task.id)}`"
                     data-testid="tasks-row-detail-action"
                   >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
+                  <CompleteConfirmation v-else-if="completeConfirm === task" :task="task" />
                   <button
                     v-else-if="task.status === 'open'"
                     type="button"
                     data-testid="tasks-complete-button"
                     :disabled="rowActionPending.has(task.id)"
-                    :aria-label="fmt.rowCompleteNamed(task.title)"
-                    @click="$event.detail < 2 && onComplete(task.id)"
-                  >{{ t.complete }}</button>
+                    :aria-label="completesForEveryone(task) ? `${t.completeWhole} ${task.title}` : fmt.rowCompleteNamed(task.title)"
+                    @click="$event.detail < 2 && requestCompletion(task)"
+                  >{{ completesForEveryone(task) ? t.completeWhole : t.complete }}</button>
                   <button
                     v-else
                     type="button"
@@ -1078,6 +1090,12 @@
                   >{{ task.title }}</router-link>
                   <span :id="waitingStatusId(task)" class="tasks-view__item-status">{{ rowStatus(task) }}</span>
                   <TaskSubtaskProgress :progress="task.subtask_progress" />
+                  <span
+                    v-if="task.status === 'open' && task.completion_mode === 'all' && hasMultipleAssignees(task)"
+                    data-testid="task-assignee-progress"
+                    role="img"
+                    :aria-label="fmt.assigneeProgressLabel(task.assignee_progress.done, task.assignee_progress.total)"
+                  >{{ fmt.assigneeProgress(task.assignee_progress.done, task.assignee_progress.total) }}</span>
                   <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
                   <template v-if="offersRowActions(task)">
                     <router-link
@@ -1085,14 +1103,15 @@
                       :to="`/tasks/${encodeURIComponent(task.id)}`"
                       data-testid="tasks-row-detail-action"
                     >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
+                    <CompleteConfirmation v-else-if="completeConfirm === task" :task="task" />
                     <button
                       v-else-if="task.status === 'open'"
                       type="button"
                       data-testid="tasks-complete-button"
                       :disabled="rowActionPending.has(task.id)"
-                      :aria-label="fmt.rowCompleteNamed(task.title)"
-                      @click="$event.detail < 2 && onComplete(task.id)"
-                    >{{ t.complete }}</button>
+                      :aria-label="completesForEveryone(task) ? `${t.completeWhole} ${task.title}` : fmt.rowCompleteNamed(task.title)"
+                      @click="$event.detail < 2 && requestCompletion(task)"
+                    >{{ completesForEveryone(task) ? t.completeWhole : t.complete }}</button>
                     <button
                       v-else
                       type="button"
@@ -1161,7 +1180,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -1181,6 +1200,7 @@ import {
   editComment,
   getTask,
   getTaskPeople,
+  isAssigneeProgress,
   leaveTask,
   listAllTaskLists,
   listComments,
@@ -1193,6 +1213,7 @@ import {
   resolveViewerTimeZone,
   setCompletionMode,
   setParent,
+  type AssigneeProgress,
   type Comment,
   type CompletionMode,
   type ListTasksResult,
@@ -1386,6 +1407,11 @@ const dueGroupLabels: Record<TaskDueGroup['key'], keyof TasksText> = {
   later: 'dueGroupLater',
   earlier: 'dueGroupEarlier',
   none: 'noDueDate',
+}
+
+function hasMultipleAssignees(task: TaskListItem): task is TaskListItem & { assignee_progress: AssigneeProgress } {
+  const progress = task.assignee_progress
+  return progress !== undefined && isAssigneeProgress(progress) && progress.total > 1
 }
 
 function waitingForOthers(task: TaskListItem): boolean {
@@ -1873,6 +1899,7 @@ function viewerDayChanged(): boolean {
 
 /** Every page uses the current view, status, title search, due filter and order. */
 function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
+  if (completeConfirm.value) swapCompletion(completeConfirm.value, false)
   const q = activeSearch.value
   if (listQuery.value) return listTasks(currentView.value, page, currentStatus.value, q, listQuery.value)
   return q === ''
@@ -2511,7 +2538,9 @@ function rowIdAt(target: EventTarget | null): string | undefined {
     : undefined
 }
 
+let focusRevision = 0
 function rememberFocus(event: FocusEvent): void {
+  focusRevision += 1
   boardRefreshFocus = undefined
   noticeFocus = undefined
   if (!rowActionPending.value.size) return
@@ -2632,6 +2661,81 @@ function currentActionTask(): string | undefined {
 
 function detailActionHolds(token: number): boolean {
   return token === detailActionToken && peopleIdentityHolds()
+}
+
+type CompletionTarget = TaskListItem | TaskDetail
+const completeConfirm = shallowRef<CompletionTarget | null>(null)
+
+function completesForEveryone(task: CompletionTarget): boolean {
+  return 'completion_mode' in task
+    ? task.completion_mode === 'any' && hasMultipleAssignees(task)
+    : task.completionMode === 'any' && task.assignees.length > 1
+}
+
+function canConfirmCompletion(task: CompletionTarget): boolean {
+  if (orgMissingFromAction.value || task.status !== 'open' || !completesForEveryone(task)) return false
+  if ('completion_mode' in task) {
+    return !taskId.value && listResult.value.kind === 'ok' && listResult.value.items.includes(task)
+      && offersRowActions(task) && !rowActionPending.value.has(task.id)
+  }
+  return taskId.value === task.id && detailResult.value.kind === 'ok' && detailResult.value.task === task
+    && task.canComplete && !detailActionPending.value
+}
+
+watch([listResult, detailResult, groupBy, searchInput], () => { completeConfirm.value = null })
+watch(() => completeConfirm.value && canConfirmCompletion(completeConfirm.value), (available) => {
+  if (!available) completeConfirm.value = null
+})
+
+function swapCompletion(task: CompletionTarget, opening: boolean): void {
+  const row = 'completion_mode' in task ? { attr: 'data-task-id', value: task.id } : undefined
+  const prefix = row ? 'tasks-complete' : 'tasks-detail-complete'
+  completeConfirm.value = opening ? task : null
+  if (!opening && document.activeElement !== document.body && !document.activeElement?.closest('.tasks-view__complete-confirm')) return
+  const revision = focusRevision
+  void focusAfterSwap(
+    () => revision === focusRevision ? viewRef.value : null,
+    `${prefix}-${opening ? 'confirm-yes' : 'button'}`,
+    row,
+  )
+}
+
+function requestCompletion(task: CompletionTarget, confirmed = false): void {
+  if (confirmed) {
+    if (completeConfirm.value !== task || !canConfirmCompletion(task)) return
+    completeConfirm.value = null
+  } else if (completesForEveryone(task)) {
+    if (canConfirmCompletion(task) && peopleIdentityHolds()) swapCompletion(task, true)
+    return
+  }
+  if ('completion_mode' in task) void onComplete(task.id)
+  else void onDetailComplete()
+}
+
+function CompleteConfirmation({ task }: { task: CompletionTarget }) {
+  const prefix = 'completion_mode' in task ? 'tasks-complete' : 'tasks-detail-complete'
+  const prompt = `${prefix}-prompt`
+  const cancel = () => {
+    if (completeConfirm.value === task) swapCompletion(task, false)
+  }
+  return h('span', {
+    class: 'tasks-view__complete-confirm',
+    'data-testid': `${prefix}-confirm`,
+    onKeydown: (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancelOnEscape(event, cancel)
+    },
+  }, [
+    h('span', { id: prompt, 'data-testid': prompt }, t.value.childCompletePrompt),
+    h('button', {
+      type: 'button',
+      'data-testid': `${prefix}-confirm-yes`,
+      'aria-describedby': prompt,
+      'aria-label': `${t.value.childConfirmComplete} ${task.title}`,
+      onKeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') ignoreHeldKey(event) },
+      onClick: (event: MouseEvent) => { if (event.detail < 2) requestCompletion(task, true) },
+    }, t.value.childConfirmComplete),
+    h('button', { type: 'button', 'data-testid': `${prefix}-confirm-cancel`, onClick: cancel }, t.value.cancel),
+  ])
 }
 
 const subtasksRef = ref<HTMLElement | null>(null)
@@ -4175,6 +4279,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  completeConfirm.value = null
   settleDescriptionLeave(false)
   cancelledListId.value = null
   pendingPrefill.value = null
@@ -4294,7 +4399,8 @@ onMounted(loadPageForReader)
 
 <style scoped>
 .tasks-view__child,
-.tasks-view__child-confirm {
+.tasks-view__child-confirm,
+.tasks-view__complete-confirm {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4614,6 +4720,7 @@ onMounted(loadPageForReader)
     align-items: center;
   }
 
+  .tasks-view__create .tasks-view__list-choice,
   .tasks-view__detail-assignee {
     flex-wrap: wrap;
   }
