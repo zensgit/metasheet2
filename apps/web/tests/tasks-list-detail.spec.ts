@@ -3656,6 +3656,23 @@ describe('creating a task in the current list', () => {
     expect(shown(el, 'list-create-message')).toBeNull()
   })
 
+  it('sends no create while the list is read again', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(404, { error: { code: 'NOT_FOUND' } }))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const read = deferred<Response>()
+    h_.listReply.mockReturnValueOnce(read.promise)
+    await click(el, 'list-create-reload')
+    expect((must(el, 'list-create-submit') as HTMLButtonElement).disabled).toBe(true)
+    await submit(el, 'list-create-form')
+    expect(h_.createReply).toHaveBeenCalledTimes(1)
+    read.resolve(jsonResponse(200, lists.tl_1))
+    await flush()
+    await click(el, 'list-create-submit')
+    expect(h_.createReply).toHaveBeenCalledTimes(2)
+    expect(titleInput(el).value).toBe('')
+  })
+
   it('waits for creation, adds the returned task once, and keeps write controls busy until the refreshed rows arrive', async () => {
     lists.tl_1.myRole = 'edit'
     const create = deferred<Response>()

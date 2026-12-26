@@ -266,7 +266,7 @@
               :current-user-id="currentUserId"
               :current-user-status="currentUserStatus"
               :identity-holds="actorNames.identityHolds"
-              :pending="pending"
+              :pending="pending || retryingItems"
               :run-write="runListTaskCreation"
               @add-failed="showCreateRetryBanner"
               @reload-list="retryItems"
@@ -1265,8 +1265,22 @@ function onTaskPicked(picked: TaskPicked): void {
   void addTaskById(picked.id, { clearInput: false })
 }
 
+// A create sent while the list is read again would be answered after its form had been given up.
+const retryingList = ref<string | null>(null)
+const retryingItems = computed(() => retryingList.value === listId.value)
+
 async function retryItems(): Promise<void> {
-  if (pending.value || !actorNames.identityHolds()) return
+  if (pending.value || retryingItems.value || !actorNames.identityHolds()) return
+  const id = listId.value
+  retryingList.value = id
+  try {
+    await rereadItems()
+  } finally {
+    if (retryingList.value === id) retryingList.value = null
+  }
+}
+
+async function rereadItems(): Promise<void> {
   titleRef.value?.focus()
   const id = listId.value
   // The role first: a member who can only read now must not get the kept form back.
@@ -1282,7 +1296,7 @@ async function refreshListItems(): Promise<void> {
 async function runListTaskCreation(
   action: (id: string, isCurrent: () => boolean) => Promise<string | null>,
 ): Promise<void> {
-  if (pending.value || !canCreateInList.value || !actorNames.identityHolds()) return
+  if (pending.value || retryingItems.value || !canCreateInList.value || !actorNames.identityHolds()) return
   const id = listId.value
   hiddenCreatedId.value = null
   banner.value = null
