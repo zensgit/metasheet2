@@ -1784,7 +1784,7 @@ export function isMisconfiguredTruthy(spec, rawValue) {
 export function countListEntries(rawValue, encoding) {
   if (typeof rawValue !== 'string') return 0
   // A reader that splits on commas and white space and keeps each entry once (the DingTalk enterprise allowlist).
-  if (encoding === 'comma-or-space-set') return new Set(rawValue.split(/[\s,]+/).filter(Boolean)).size
+  if (encoding === 'comma-or-space-set') return 0
   if (encoding === 'json-array') {
     try {
       const entries = JSON.parse(rawValue)
