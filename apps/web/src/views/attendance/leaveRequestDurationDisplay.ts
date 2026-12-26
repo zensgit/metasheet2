@@ -49,6 +49,17 @@ export function minutesFromDateTimeRange(
   return snapMinutesToHalfHour((end - start) / 60_000)
 }
 
+export function minutesFromResolvedLeaveRange(
+  times: { requestedInAt: string; requestedOutAt: string } | null,
+): number | null {
+  const absolute = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+  if (!times || !absolute.test(times.requestedInAt) || !absolute.test(times.requestedOutAt)) return null
+  const start = Date.parse(times.requestedInAt)
+  const end = Date.parse(times.requestedOutAt)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null
+  return snapMinutesToHalfHour((end - start) / 60_000)
+}
+
 export function hoursFromLeaveMinutes(
   minutes: number | string | null | undefined,
 ): number | null {

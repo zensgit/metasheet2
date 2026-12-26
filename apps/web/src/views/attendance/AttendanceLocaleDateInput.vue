@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useAttrs, watch, watchPostEffect } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import MsCalendarPanel from '../../shared/date/MsCalendarPanel.vue'
 
 defineOptions({ inheritAttrs: false })
 
@@ -33,26 +34,14 @@ watchPostEffect(() => {
     : '')
 })
 const root = ref<HTMLElement | null>(null)
-const viewYear = ref(new Date().getFullYear())
-const viewMonth = ref(new Date().getMonth())
-
-const weekdayHeaders = computed(() => (
-  isZh.value
-    ? ['一', '二', '三', '四', '五', '六', '日']
-    : ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
-))
-
-const monthTitle = computed(() => {
-  if (isZh.value) return `${viewYear.value}年${viewMonth.value + 1}月`
-  const names = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-  return `${names[viewMonth.value]} ${viewYear.value}`
-})
 
 const placeholder = computed(() => {
   const fromAttrs = attrs.placeholder
   if (typeof fromAttrs === 'string' && fromAttrs) return fromAttrs
   return isZh.value ? '年-月-日' : 'yyyy-mm-dd'
 })
+
+const selectedIso = computed(() => (parseIso(props.modelValue) ? String(props.modelValue).trim() : ''))
 
 function parseIso(value?: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((value || '').trim())
@@ -74,33 +63,9 @@ function toIso(date: Date): string {
   return `${date.getFullYear()}-${month}-${day}`
 }
 
-function syncView(value?: string): void {
-  const parsed = parseIso(value) || new Date()
-  viewYear.value = parsed.getFullYear()
-  viewMonth.value = parsed.getMonth()
-}
-
-watch(() => props.modelValue, (value) => {
-  if (open.value) syncView(value)
-})
-
-const cells = computed(() => {
-  const first = new Date(viewYear.value, viewMonth.value, 1)
-  const startOffset = isZh.value ? (first.getDay() + 6) % 7 : first.getDay()
-  const gridStart = new Date(viewYear.value, viewMonth.value, 1 - startOffset)
-  const selected = parseIso(props.modelValue)
-  return Array.from({ length: 42 }, (_, index) => {
-    const date = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + index)
-    return {
-      iso: toIso(date),
-      label: String(date.getDate()),
-      outside: date.getMonth() !== viewMonth.value,
-      disabled: isOutsideRange(toIso(date)),
-      selected: Boolean(selected && toIso(selected) === toIso(date)),
-    }
-  })
-})
-
+// Other attendance pages submit this model directly. Typed text, including text
+// the calendar cannot accept, must reach the parent. Holding the previous ISO
+// or clearing it here would write the old value or start an empty action.
 function commit(value: string, event?: Event): void {
   if (blocked.value) return
   emit('update:modelValue', value)
@@ -108,25 +73,19 @@ function commit(value: string, event?: Event): void {
 }
 
 function onTextInput(event: Event): void {
-  commit((event.target as HTMLInputElement).value, event)
+  const target = event.target
+  if (!(target instanceof HTMLInputElement) || blocked.value) return
+  commit(target.value, event)
 }
 
 function showCalendar(): void {
   if (blocked.value) return
   open.value = true
-  syncView(props.modelValue)
 }
 
 function toggle(): void {
   if (blocked.value) return
   open.value = !open.value
-  if (open.value) syncView(props.modelValue)
-}
-
-function shiftMonth(delta: number): void {
-  const next = new Date(viewYear.value, viewMonth.value + delta, 1)
-  viewYear.value = next.getFullYear()
-  viewMonth.value = next.getMonth()
 }
 
 function pick(iso: string): void {
@@ -142,6 +101,10 @@ function clearValue(): void {
 
 function pickToday(): void {
   pick(toIso(new Date()))
+}
+
+function closeCalendar(): void {
+  open.value = false
 }
 
 function onFocusOut(event: FocusEvent): void {
@@ -190,27 +153,14 @@ onBeforeUnmount(() => {
       </svg>
     </button>
     <span v-if="open" class="attendance-locale-date__popup" data-attendance-locale-date-popup @pointerdown.stop>
-      <span class="attendance-locale-date__nav">
-        <button type="button" :aria-label="isZh ? '上个月' : 'Previous month'" @click="shiftMonth(-1)">‹</button>
-        <strong>{{ monthTitle }}</strong>
-        <button type="button" :aria-label="isZh ? '下个月' : 'Next month'" @click="shiftMonth(1)">›</button>
-      </span>
-      <span class="attendance-locale-date__weekdays">
-        <span v-for="label in weekdayHeaders" :key="label">{{ label }}</span>
-      </span>
-      <span class="attendance-locale-date__grid">
-        <button
-          v-for="cell in cells"
-          :key="cell.iso + cell.label"
-          type="button"
-          :data-date="cell.iso"
-          :disabled="cell.disabled"
-          :class="{ 'is-outside': cell.outside, 'is-selected': cell.selected }"
-          @click="pick(cell.iso)"
-        >
-          {{ cell.label }}
-        </button>
-      </span>
+      <MsCalendarPanel
+        :selected="selectedIso"
+        :min="props.min"
+        :max="props.max"
+        :native-range-disabled="true"
+        @select="pick"
+        @cancel="closeCalendar"
+      />
       <span class="attendance-locale-date__actions">
         <button type="button" data-attendance-locale-date-clear @click="clearValue">{{ isZh ? '清除' : 'Clear' }}</button>
         <button type="button" :disabled="isOutsideRange(toIso(new Date()))" data-attendance-locale-date-today @click="pickToday">{{ isZh ? '今天' : 'Today' }}</button>
@@ -271,7 +221,6 @@ onBeforeUnmount(() => {
   box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
 }
 
-.attendance-locale-date__nav,
 .attendance-locale-date__actions {
   display: flex;
   align-items: center;
@@ -279,39 +228,10 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.attendance-locale-date__nav button,
-.attendance-locale-date__actions button,
-.attendance-locale-date__grid button {
+.attendance-locale-date__actions button {
   border: 0;
   background: transparent;
   color: var(--ms-text-1, #1f2329);
   cursor: pointer;
-}
-
-.attendance-locale-date__weekdays,
-.attendance-locale-date__grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
-  text-align: center;
-  font-size: 12px;
-}
-
-.attendance-locale-date__weekdays span {
-  color: var(--ms-text-3, #667085);
-}
-
-.attendance-locale-date__grid button {
-  min-height: 28px;
-  border-radius: 6px;
-}
-
-.attendance-locale-date__grid .is-outside {
-  color: #98a2b3;
-}
-
-.attendance-locale-date__grid .is-selected {
-  background: #2563eb;
-  color: #fff;
 }
 </style>

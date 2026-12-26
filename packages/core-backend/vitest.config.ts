@@ -1491,6 +1491,8 @@ export default defineConfig({
       'tests/integration/attendance-business-trip.db.test.ts',
       'tests/integration/attendance-multitimezone-browser.db.test.ts',
       'tests/integration/attendance-timezone-display-browser.db.test.ts',
+      // Runs on its own disposable PostgreSQL service in attendance-d6-browser.yml.
+      'tests/attendance-d6/attendance-d6-dates-browser.db.test.ts',
       'tests/integration/attendance-timezone-policy-write-routes.db.test.ts',
       'tests/integration/attendance-timezone-target-routes.db.test.ts',
       'tests/integration/attendance-timezone-read-context.db.test.ts',

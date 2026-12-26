@@ -52,7 +52,8 @@ export interface AttendanceLeaveQuickFillResult {
 }
 
 const WORK_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
-const TIME_TEXT_PATTERN = /^(\d{1,2}):(\d{2})$/
+// The work-date rule may return PostgreSQL times with an explicit zero seconds field.
+const TIME_TEXT_PATTERN = /^(\d{1,2}):(\d{2})(?::00)?$/
 
 function parseTimeToMinutes(value: string | null | undefined): number | null {
   if (typeof value !== 'string') return null
