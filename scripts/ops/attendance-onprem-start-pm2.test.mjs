@@ -671,6 +671,45 @@ test('fresh plans check the PM2 list and verified starts never replace a differe
   assert.deepEqual(disagreement.verbs, ['jlist', 'describe'])
 })
 
+test('an upgrade is refused, with the next step, while a sign-in setting differs between the file and the backend', { timeout: 180000 }, t => {
+  const fixture = createFixture(t)
+  const selected = path.join(fixture.root, 'docker/app.env')
+  const verify = (file, top, nested = top, mode = [], bound = selected) => {
+    fs.rmSync(fixture.logPath, { force: true })
+    writeUtf8(selected, Object.entries(file).map(([k, v]) => k + '=' + v).join('\n'))
+    const app = matchingApp(fixture.root, { ...top, status: 'online', env: { ...nested, METASHEET_ONPREM_ENV_FILE: bound } })
+    writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(app)) })
+    return runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig', ...mode])
+  }
+  const db = { DATABASE_URL: 'synthetic' }
+  const same = verify(db, db)
+  assert.equal(same.status, 0, same.output)
+  for (const [key, value, other] of [['AUTH_SELF_REGISTRATION_ENABLED', 'true', 'false'], ['AUTH_TRUSTED_PROXY_COUNT', '2', '1']]) {
+    const wanted = { ...db, [key]: value }
+    const agreed = verify(wanted, wanted)
+    assert.equal(agreed.status, 0, agreed.output)
+    // Before activation, and after it (-VerifyStartedConfig). A value that only one PM2 view has counts as missing.
+    for (const [file, top, nested, mode] of [
+      [wanted, db, db], [wanted, { ...db, [key]: other }, { ...db, [key]: other }, ['-VerifyStartedConfig']],
+      [wanted, wanted, { ...db, [key]: other }], [db, wanted, db], [db, db, wanted],
+      [wanted, wanted, db], [wanted, db, wanted],
+    ]) {
+      const result = verify(file, top, nested, mode)
+      assertFailedWithoutReady(result)
+      assert.deepEqual(result.verbs, ['jlist'])
+      const text = result.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '')
+      assert.ok(text.includes('PACKAGE_PM2_CONFIG_MISMATCH:' + key), result.output)
+      assert.ok(text.includes('restartthebackendwithattendance-onprem-start-pm2.ps1'), result.output)
+    }
+    // The backend runs with another file: never advise a restart that would take the selected one.
+    const wrongFile = verify(wanted, db, db, [], path.join(fixture.root, 'other.env'))
+    assertFailedWithoutReady(wrongFile)
+    const text = wrongFile.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '')
+    assert.ok(text.includes('backendusesadifferentconfigurationfile'), wrongFile.output)
+    assert.ok(!text.includes('restartthebackend'), wrongFile.output)
+  }
+})
+
 test('PM2 rollback accepts only missing YiDa keys reset to literal false, never other drift', { timeout: 120000 }, t => {
   const fixture = createFixture(t)
   const selected = path.join(fixture.root, 'docker/app.env')

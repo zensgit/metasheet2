@@ -593,7 +593,7 @@ import MetaFieldHeader from './MetaFieldHeader.vue'
 import MetaGridRangeToolbar from './MetaGridRangeToolbar.vue'
 import { useGridRangeSelection } from '../composables/useGridRangeSelection'
 import { isGridRangeFillEnabled } from '../utils/grid-range-fill-flags'
-import { parseClipboardMatrix, serializeClipboardMatrix, type RangeChange } from '../utils/grid-range-fill'
+import { clipboardValue, parseClipboardMatrix, serializeClipboardMatrix, type RangeChange } from '../utils/grid-range-fill'
 import MetaCommentAffordance from './MetaCommentAffordance.vue'
 import {
   handleCommentAffordanceKeydown,
@@ -1924,7 +1924,7 @@ const NATIVE_CONTEXT_TARGET = 'input, textarea, button, a, select, [contentedita
 // The row's own controls (checkbox, lock, expand, comments) have no useful browser menu: a right-click there means the row.
 const NATIVE_ROW_CONTEXT_TARGET = 'input:not([type="checkbox"]), textarea, a, select, [contenteditable]:not([contenteditable="false"])'
 const FOCUSED_CONTEXT_EDITOR = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select, [contenteditable]:not([contenteditable="false"])'
-const TEXT_PASTE_TYPES = new Set(['string', 'number', 'date', 'dateTime', 'select'])
+const TEXT_PASTE_TYPES = new Set(['string', 'number', 'boolean', 'date', 'dateTime', 'select'])
 
 const contextAvailable = computed(() => !props.analysisOnly && !props.loading && !editCell.value)
 
@@ -2642,7 +2642,8 @@ function singleCellClipboardText(text: string): string {
 function pasteFocusedCell(text: string) {
   const row = displayRows.value[focusRow.value]
   const field = props.visibleFields[focusCol.value]
-  if (row && field) pasteCellText(row, field, text)
+  if (!row || !field || text === '') return
+  if (!pasteCellText(row, field, text)) contextClipboardStatus.value = 'grid.contextPasteInvalid'
 }
 
 function pasteCellText(row: MetaRecord, field: MetaField, text: string): boolean {
@@ -2659,6 +2660,7 @@ function pasteCellText(row: MetaRecord, field: MetaField, text: string): boolean
     let value: unknown = field.type === 'number' ? (cellText.trim() === '' ? null : Number(cellText)) : cellText
     // NaN or Infinity would be serialized as null, clearing an existing number.
     if (typeof value === 'number' && !Number.isFinite(value)) return false
+    if (field.type === 'boolean') value = clipboardValue(cellText, field)
     // 客户反馈 2026-09-24 #4c (S1): pasted date-time text is a BUSINESS wall clock (zone rule: explicit
     // non-UTC field zone, else the business zone), converted here to the UTC instant — never read in the
     // browser's zone. Text the parser rejects is sent as-is: the server applies the same grammar and
