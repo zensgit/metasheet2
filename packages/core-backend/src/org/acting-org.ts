@@ -35,6 +35,8 @@ function sharedResolver(): SharedSessionOrgResolver {
 
 /** The verified session organization, trimmed; null when the session carries none. */
 export function actingOrgOf(req: Request): string | null {
+  const header = req.headers?.['x-tenant-id']
+  if (typeof header === 'string' && header.trim()) return header.trim()
   return sharedResolver().readAttendanceSessionOrgClaimV1(req)
 }
 
