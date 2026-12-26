@@ -120,7 +120,7 @@ describe('manual parent identity across the recycle bin', () => {
 
   it.each([
     'cycle', 'inactive', 'other sheet', 'wrong identity', 'stale label', 'denied', 'malformed identity',
-    'reassigned anchor', 'missing tables',
+    'reassigned anchor', 'missing tables', 'another deletion',
   ])('restores for review on %s', async reason => {
     const f = fixture()
     await f.remove('C')
@@ -136,6 +136,10 @@ describe('manual parent identity across the recycle bin', () => {
     if (reason === 'reassigned anchor') {
       f.family.component_record_id = 'B'
       f.family.code = 'P'
+    }
+    if (reason === 'another deletion') {
+      const saved = [...f.fake.trash.values()][0].data.__stockPrepParentV1 as Record<string, unknown>
+      saved.revisionId = 'an-earlier-deletion'
     }
     if (reason === 'malformed identity') {
       const saved = [...f.fake.trash.values()][0].data.__stockPrepParentV1 as Record<string, unknown>
