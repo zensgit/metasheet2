@@ -723,6 +723,8 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       commentReplyToId: { type: String, default: null },
       commentDraft: { type: String, default: '' },
       commentEditingId: { type: String, default: null },
+      commentSubmitting: { type: Boolean, default: false },
+      commentUpdatingIds: { type: Array as PropType<string[]>, default: () => [] },
       commentComposerInitialMentions: { type: Array, default: () => [] },
       currentUserId: { type: String, default: null },
       canComment: { type: Boolean, default: false },
@@ -784,6 +786,8 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
             commentTargetFieldId: this.$props.commentTargetFieldId,
             commentDraft: this.$props.commentDraft,
             commentEditingId: this.$props.commentEditingId,
+            commentSubmitting: this.$props.commentSubmitting,
+            commentUpdatingIds: this.$props.commentUpdatingIds,
             currentUserId: this.$props.currentUserId,
             mentionSuggestions: this.$props.mentionSuggestions,
             mentionSearch: this.$props.mentionSearch,
@@ -5652,6 +5656,87 @@ describe('MultitableWorkbench view wiring', () => {
           roomHandlers.get('joined-comment-record')!(room)
           await flushUi()
         }
+
+        async function prepareEdit() {
+          const item = apiComment('c1', 'Original', [], {})
+          const other = apiComment('c2', 'First', [], {})
+          vi.spyOn(api, 'listComments').mockResolvedValue({ comments: [item, other] })
+          const pending = createDeferred<{ comment: typeof item }>()
+          const update = vi.spyOn(api, 'updateComment')
+            .mockReturnValueOnce(pending.promise)
+            .mockImplementation(async (id, { content }) => ({ comment: { ...item, id, content } }))
+          await mountRealInspector()
+          container!.querySelector<HTMLButtonElement>('[data-open-comments="rec_1"]')!.click()
+          await flushUi()
+          const action = (label: string) => Array.from(container!.querySelectorAll<HTMLButtonElement>('.meta-comments-drawer__reply'))
+            .find(button => button.textContent?.trim() === label)!
+          action('Edit').click()
+          await flushUi()
+          await typeInto(composerTextarea()!, 'First')
+          const save = container!.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!
+          return { pending, update, save, action, saved: { comment: { ...item, content: 'First' } } }
+        }
+
+        it('blocks repeat saves before render and keeps a newer draft editable after the first save', async () => {
+          const { pending, update, save, saved } = await prepareEdit()
+          save.click()
+          // A final input event can arrive before Vue disables the composer.
+          const typing = typeInto(composerTextarea()!, ' Second ')
+          save.click()
+          await typing
+          expect(update).toHaveBeenCalledTimes(1)
+          expect(save.disabled).toBe(true)
+          expect(composerTextarea()!.disabled).toBe(true)
+          pending.resolve(saved)
+          await flushUi()
+          expect(composerTextarea()!.value).toBe(' Second ')
+          expect(composerTextarea()!.disabled).toBe(false)
+          await submitComposer()
+          expect(update).toHaveBeenLastCalledWith('c1', { content: 'Second', mentions: [] })
+          expect(composerTextarea()!.value).toBe('')
+        })
+
+        it('keeps the edit and allows a retry after a failed save', async () => {
+          const { pending, update } = await prepareEdit()
+          await submitComposer()
+          pending.reject(new Error('Offline'))
+          await flushUi()
+          expect(composerTextarea()!.value).toBe('First')
+          expect(composerTextarea()!.disabled).toBe(false)
+          await submitComposer()
+          expect(update).toHaveBeenCalledTimes(2)
+          expect(composerTextarea()!.value).toBe('')
+        })
+
+        it.each(['Edit', 'Reply', 'New'])('a pending save leaves a different %s target with identical text alone', async (mode) => {
+          const { pending, update, action, saved } = await prepareEdit()
+          const next = createDeferred<typeof saved>()
+          const create = vi.spyOn(api, 'createComment').mockReturnValue(next.promise)
+          await submitComposer()
+          update.mockReturnValueOnce(next.promise)
+          if (mode === 'New') {
+            container!.querySelector<HTMLButtonElement>('.meta-comments-drawer__reply-cancel')!.click()
+            await flushUi()
+            await typeInto(composerTextarea()!, 'First')
+          } else {
+            action(mode).click()
+            await flushUi()
+          }
+          expect(composerTextarea()!.disabled).toBe(false)
+          await submitComposer()
+          if (mode === 'Edit') {
+            expect(update).toHaveBeenLastCalledWith('c2', { content: 'First', mentions: [] })
+          } else {
+            expect(create).toHaveBeenCalledTimes(1)
+            expect(create.mock.calls[0][0].parentId).toBe(mode === 'Reply' ? 'c1' : undefined)
+          }
+          pending.resolve(saved)
+          await flushUi()
+          expect(composerTextarea()!.value).toBe('First')
+          next.resolve({ comment: apiComment(mode === 'Edit' ? 'c2' : 'c3', 'First', [], {}) })
+          await flushUi()
+          expect(composerTextarea()!.value).toBe('')
+        })
 
         it.each(['manual', 'grid'])('joins the visible thread on %s entry and leaves on keyboard exit', async (entry) => {
           vi.spyOn(api, 'listComments').mockResolvedValue({ comments: [] })
