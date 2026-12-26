@@ -54,8 +54,8 @@ export function markRequestStrict(req: object, strict: boolean): void {
   (req as { [REQUEST_STRICT]?: boolean })[REQUEST_STRICT] = strict
 }
 
-export function isRequestStrict(req: object): boolean {
-  return (req as { [REQUEST_STRICT]?: boolean })[REQUEST_STRICT] ?? isMultiOrgStrict()
+export function isRequestStrict(_req: object): boolean {
+  return isMultiOrgStrict()
 }
 
 /**
