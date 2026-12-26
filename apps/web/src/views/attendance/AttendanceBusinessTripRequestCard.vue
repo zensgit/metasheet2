@@ -23,9 +23,9 @@
           <label v-if="resolved[field.key].kind === 'fold'">
             {{ tr('This time occurs twice. Confirm its offset.', '该时间出现两次，请确认偏移。') }}
             <select v-model="selected[field.key]" :data-trip-fold="field.key">
-              <option value="" disabled>{{ tr('Confirm offset', '确认偏移') }}</option>
+              <option value="" disabled>{{ tr('Which of the two repeated times do you mean?', '这个时间出现两次，你指的是哪一次？') }}</option>
               <option v-for="choice in resolved[field.key].choices" :key="choice.instant" :value="choice.instant">
-                {{ choice.offsetLabel }}
+                {{ formatAttendanceWallTimeChoiceLabel(resolved[field.key], choice, isZh) }}
               </option>
             </select>
           </label>
@@ -48,7 +48,7 @@ import { randomUuid } from '../../utils/uuid'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 import { useLocale } from '../../composables/useLocale'
 import { buildTimezoneOptions, formatTimezoneOptionLabel } from './attendanceTimezones'
-import { resolveAttendanceWallTime, type AttendanceWallTimeResult } from './attendanceWallTime'
+import { formatAttendanceWallTimeChoiceLabel, resolveAttendanceWallTime, type AttendanceWallTimeResult } from './attendanceWallTime'
 
 const props = defineProps<{
   tr: (en: string, zh: string) => string

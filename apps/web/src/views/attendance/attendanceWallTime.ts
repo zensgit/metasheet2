@@ -70,3 +70,23 @@ export function resolveAttendanceWallTime(local: string, timezone: string): Atte
   if (choices.length > 2) return invalid
   return { kind: choices.length === 0 ? 'gap' : choices.length === 1 ? 'unique' : 'fold', choices }
 }
+
+export function formatAttendanceWallTimeChoiceLabel(
+  result: AttendanceWallTimeResult,
+  choice: AttendanceWallTimeChoice,
+  isZh: boolean,
+): string {
+  if (result.choices.length !== 2) return choice.offsetLabel
+  const index = result.choices.findIndex(item => item.instant === choice.instant)
+  if (index === 0) {
+    return isZh
+      ? `第一次（拨回之前，${choice.offsetLabel}）`
+      : `First time (before the clocks go back, ${choice.offsetLabel})`
+  }
+  if (index === 1) {
+    return isZh
+      ? `第二次（拨回之后，${choice.offsetLabel}）`
+      : `Second time (after the clocks go back, ${choice.offsetLabel})`
+  }
+  return choice.offsetLabel
+}
