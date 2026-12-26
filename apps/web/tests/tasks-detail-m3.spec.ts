@@ -911,6 +911,64 @@ describe('TasksView detail — comments', () => {
     })
   })
 
+  it('keeps the next comment typed while a comment is being sent, and shows the sent one once', async () => {
+    const sent = comment({ id: 'c9', body: 'First' })
+    const first = deferred<{ kind: 'ok'; comment: typeof sent }>()
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [sent] })
+    h_.createComment.mockReturnValueOnce(first.promise)
+    const el = await mountAt('/tasks/t1')
+    const input = shown(el, 'tasks-detail-comment-input') as HTMLTextAreaElement
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flush()
+    }
+    const send = async () => {
+      shown(el, 'tasks-detail-comment-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    await type('First')
+    await send()
+    await type('Second')
+    first.resolve({ kind: 'ok', comment: sent })
+    await flush()
+    expect(input.value).toBe('Second')
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(1)
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'c10', body: 'Second' }) })
+    await send()
+    expect(h_.createComment.mock.calls.map(([, body]) => body)).toEqual(['First', 'Second'])
+    expect(input.value).toBe('')
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(2)
+  })
+
+  it('keeps an edit changed while it is being saved open, and closes it once saved as it stands', async () => {
+    const saved = (body: string) => ({ kind: 'ok', comment: comment({ id: 'c1', body }) })
+    const first = deferred<ReturnType<typeof saved>>()
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment({ id: 'c1', body: 'Old' })] })
+    h_.editComment.mockReturnValueOnce(first.promise)
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    const input = shown(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flush()
+    }
+    await type('New')
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    await type('Newer')
+    first.resolve(saved('New'))
+    await flush()
+    expect((shown(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe('Newer')
+    h_.editComment.mockResolvedValueOnce(saved('Newer'))
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-edit-input')).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('Newer')
+  })
+
   it('names both comment textareas and the three by-id inputs', async () => {
     h_.getCurrentUserId.mockResolvedValue('u1')
     h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment()] })

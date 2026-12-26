@@ -2340,9 +2340,12 @@ async function onCreateComment(): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
-      newCommentBody.value = ''
+      // Text typed while the request was out is the next comment.
+      if (newCommentBody.value === body) newCommentBody.value = ''
       if (commentsResult.value.kind === 'ok') {
-        commentsResult.value = { kind: 'ok', items: [...commentsResult.value.items, result.comment] }
+        // A list read that was still out can already hold it.
+        const others = commentsResult.value.items.filter((comment) => comment.id !== result.comment.id)
+        commentsResult.value = { kind: 'ok', items: [...others, result.comment] }
       } else {
         // The list is still loading or failed to load, so there is nothing to append to: re-read
         // it (bumping the generation also discards a stale in-flight read that predates this post).
@@ -2392,8 +2395,11 @@ async function onSaveEditComment(commentId: string): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
-      editingCommentId.value = null
-      editingCommentBody.value = ''
+      // Text changed while the request was out stays open for another save.
+      if (editingCommentId.value === commentId && editingCommentBody.value === body) {
+        editingCommentId.value = null
+        editingCommentBody.value = ''
+      }
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
           kind: 'ok',
