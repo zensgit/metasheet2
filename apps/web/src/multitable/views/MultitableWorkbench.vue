@@ -4070,7 +4070,7 @@ async function onDeleteRecord() {
   const seenVersion = drawerRecordById(deletingId)?.version
   // ADR §12.7 ①: deleting a manual row other manual rows name as their parent asks first.
   const manualIds = manualRowIdsForDependentsCheck([deletingId])
-  if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
+  if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds, 'delete'))) return
   if (!grid.isWriteIdentityCurrent(writeIdentity)) {
     showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
     return
@@ -4791,8 +4791,7 @@ async function refreshRecordAfterManualParentSave(recordId: string): Promise<voi
   }
 }
 
-// ADR §12.7 ①: the count of manual rows that name a manual row's 图号 as their parent, asked before that 图号 changes or
-// the row is deleted. Wherever the manual-row edit route works (the dependents route shares its gate).
+// Count manual rows linked to the parent or matching its code before a code change or deletion.
 function manualRowDependentsCheckable(): boolean {
   return !capabilitiesStale.value && manualRowsEditEnabled(manualRowsBlock.value)
 }
@@ -4807,12 +4806,14 @@ function manualRowCodeChangeChecked(recordId: string, fieldId: string, value: un
   const codeFieldId = manualRowDependentsCodeFieldId.value
   if (!codeFieldId || fieldId !== codeFieldId || !manualRowDependentsCheckable() || !isManualRowRecord(recordId)) return false
   const record = drawerRecordById(recordId)
-  return !!record && manualRowCodeChangeNeedsDependentsCheck(record.data[fieldId], value)
+  return !!record && manualRowCodeChangeNeedsDependentsCheck(record.data[fieldId], value, manualRowsBlock.value?.stableParentOptions)
 }
 
-function confirmManualRowDependents(recordIds: readonly string[]): Promise<boolean> {
+function confirmManualRowDependents(recordIds: readonly string[], action: 'edit' | 'delete' = 'edit'): Promise<boolean> {
   return confirmManualRowParentDependents({
     recordIds,
+    action,
+    stableParentOptions: manualRowsBlock.value?.stableParentOptions,
     count: (recordId) => workbench.client.countManualRowParentDependents(recordId),
     confirm: (message) => window.confirm(message),
     isZh: isZh.value,
@@ -8088,7 +8089,7 @@ async function onBulkDelete(recordIds: string[]) {
   const seenVersions = recordIds.map((recordId) => drawerRecordById(recordId)?.version)
   // ADR §12.7 ①: one question for the whole selection, with the manual rows' dependents summed.
   const manualIds = manualRowIdsForDependentsCheck(recordIds)
-  if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds))) return
+  if (manualIds.length > 0 && !(await confirmManualRowDependents(manualIds, 'delete'))) return
   if (!grid.isWriteIdentityCurrent(writeIdentity)) {
     showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
     return

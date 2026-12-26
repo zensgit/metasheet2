@@ -148,6 +148,9 @@ describe('MP-U the pure rules', () => {
     expect(manualRowCodeChangeNeedsDependentsCheck('A', ' A ')).toBe(false)
     expect(manualRowCodeChangeNeedsDependentsCheck('', 'B')).toBe(false)
     expect(manualRowCodeChangeNeedsDependentsCheck(null, 'B')).toBe(false)
+    expect(manualRowCodeChangeNeedsDependentsCheck(null, 'B', true)).toBe(true)
+    expect(manualRowCodeChangeNeedsDependentsCheck('A', ' A ', true)).toBe(true)
+    expect(manualRowCodeChangeNeedsDependentsCheck('A', 'A', true)).toBe(false)
   })
 })
 
@@ -584,13 +587,16 @@ describe('MP-C the §12.7 ① confirm', () => {
     const confirm = vi.fn().mockReturnValue(false)
     const count = vi.fn(async (id: string) => {
       if (id === 'bad') throw new Error('x')
-      return { count: id === 'a' ? 2 : id === 'b' ? 1 : 0 }
+      const boundCount = id === 'a' ? 2 : 0
+      const textOnlyCount = id === 'b' ? 1 : 0
+      return { count: boundCount + textOnlyCount, boundCount, textOnlyCount }
     })
-    expect(await confirmManualRowParentDependents({ recordIds: ['a', 'b', 'bad', 'c'], count, confirm, isZh: true })).toBe(false)
-    expect(confirm).toHaveBeenCalledWith('有 3 行人工补充行以它为父组件，修改/删除后它们不会跟着变。要继续吗？')
+    const check = { count, confirm, isZh: false, action: 'delete' as const, stableParentOptions: true }
+    expect(await confirmManualRowParentDependents({ ...check, recordIds: ['a', 'b', 'bad', 'c'] })).toBe(false)
+    expect(confirm).toHaveBeenCalledWith('Counted per parent, there are 2 linked children and 1 child matched by code only. Deleting a parent does not automatically delete its children. Remaining children keep their parent code and name. Continue?')
     confirm.mockClear()
-    expect(await confirmManualRowParentDependents({ recordIds: ['c', 'bad'], count, confirm, isZh: true })).toBe(true)
-    expect(await confirmManualRowParentDependents({ recordIds: [], count, confirm, isZh: true })).toBe(true)
+    expect(await confirmManualRowParentDependents({ ...check, recordIds: ['c', 'bad'] })).toBe(true)
+    expect(await confirmManualRowParentDependents({ ...check, recordIds: [] })).toBe(true)
     expect(confirm).not.toHaveBeenCalled()
   })
 })

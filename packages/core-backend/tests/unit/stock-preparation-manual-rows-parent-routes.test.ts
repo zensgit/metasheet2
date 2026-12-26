@@ -564,6 +564,42 @@ describe('YP — 复制为新行: the parent pair is carried whole or not at all
 // ── EP. 修改 the parent ──────────────────────────────────────────────────────────────────────────────
 
 describe('EP — 修改 the parent: PATCH /records/:recordId/manual-fields', () => {
+  it('echoes only the committed parent pair for a linked child, leaving text matches alone', async () => {
+    const sheet = S.PREG
+    const self = manualRow(sheet, 'parent', { componentCode: 'old', componentName: 'unit' })
+    const cells = { parentComponentCode: 'old', parentComponentName: 'unit' }
+    const child = manualRow(sheet, 'linked', cells)
+    const other = manualRow(sheet, 'text', cells)
+    fake.linkManualChildren(sheet, self, [child])
+    deny(sheet, 'projectNo', { visible: false })
+
+    const res = await editRow(self.id, { [ph(sheet, 'componentCode')]: 'new' }, { expectedVersion: 1 })
+    expect(res.status).toBe(200)
+    expect(res.body.data.updated).toContainEqual({ recordId: child.id, version: 2 })
+    expect(child.data).toMatchObject(parent(sheet, 'new', 'unit'))
+    expect(other.version).toBe(1)
+    expect(res.body.data.records).toEqual([{ recordId: child.id, data: parent(sheet, 'new', 'unit') }])
+
+    const rename = await editRow(self.id, { [ph(sheet, 'componentName')]: 'renamed' }, { expectedVersion: 2 })
+    expect(rename.status).toBe(200)
+    expect(rename.body.data.records).toEqual([{ recordId: child.id, data: parent(sheet, 'new', 'renamed') }])
+  })
+
+  it.each(['row', 'field'])('retains the existing linked child %s read gate before returning any parent pair', async (scope) => {
+    const sheet = S.PREG
+    const self = manualRow(sheet, 'parent', { componentCode: 'old' })
+    const child = manualRow(sheet, 'linked', { parentComponentCode: 'old' })
+    fake.linkManualChildren(sheet, self, [child])
+    if (scope === 'row') {
+      sheet.rowLevelReadDeny = true
+      fake.recordDenies.push({ sheetId: sheet.sheetId, recordId: child.id, userId: WRITER.id })
+    } else deny(sheet, 'parentComponentName', { visible: false })
+    const res = await editRow(self.id, { [ph(sheet, 'componentCode')]: 'new' })
+    expect(res.status).toBe(403)
+    expect(res.body.data).toBeUndefined()
+    expect(fake.records.get(child.id)?.version).toBe(1)
+  })
+
   it('EP-01 set, change and remove the parent of a manual row: stored as submitted, the version bumps each time, the key stays', async () => {
     const row = manualRow(S.PREG, 'rec_mrp1_edit_ok', { componentCode: 'SYN-CHILD' })
     const set = await editRow(row.id, parent(S.PREG, ' SYN-PARENT ', 'Synthetic parent'), { expectedVersion: 1 })
@@ -1615,5 +1651,37 @@ describe('D — GET /records/:recordId/manual-parent-dependents', () => {
     const seeded = seed(S.PREG)
     manualRow(S.DISABLED, 'rec_mrp1_d_foreign', { parentComponentCode: 'MAN-P', parentComponentName: null })
     expect((await dependents(seeded.self.id)).body.data).toEqual({ count: 2 })
+  })
+
+  it('D-11 stable parents count each readable manual child once, preferring its link over the text', async () => {
+    const sheet = S.PREG
+    const { self, child1, child2, other } = seed(sheet)
+    fake.linkManualChildren(sheet, self, [child1, other])
+    expect((await dependents(self.id)).body).toEqual({ ok: true, data: { count: 3, boundCount: 2, textOnlyCount: 1 } })
+    sheet.rowLevelReadDeny = true
+    for (const child of [child1, child2]) {
+      fake.recordDenies.push({ sheetId: sheet.sheetId, recordId: child.id, userId: WRITER.id })
+    }
+    expect((await dependents(self.id)).body.data).toEqual({ count: 1, boundCount: 1, textOnlyCount: 0 })
+    actor = ADMIN
+    expect((await dependents(self.id)).body.data).toEqual({ count: 3, boundCount: 2, textOnlyCount: 1 })
+  })
+
+  it('D-12 an unnumbered parent can have bound children, blank text alone never matches', async () => {
+    const sheet = S.PREG
+    const self = manualRow(sheet, 'rec_parent')
+    const child = manualRow(sheet, 'rec_bound', { parentComponentName: 'SYN' })
+    manualRow(sheet, 'rec_text', { parentComponentName: 'SYN' })
+    fake.linkManualChildren(sheet, self, [child])
+    expect((await dependents(self.id)).body.data).toEqual({ count: 1, boundCount: 1, textOnlyCount: 0 })
+  })
+
+  it.each(['componentCode', 'parentComponentCode'])('D-13 hidden %s suppresses both counts on a stable sheet', async logical => {
+    const sheet = S.PREG
+    const { self, child1 } = seed(sheet)
+    fake.linkManualChildren(sheet, self, [child1])
+    deny(sheet, logical, { visible: false })
+    expect((await dependents(self.id)).body.data).toEqual({ count: 0, boundCount: 0, textOnlyCount: 0 })
+    expect(fake.statements(/stock_prep_manual_parent_links/)).toHaveLength(0)
   })
 })

@@ -11,8 +11,8 @@ import type { ManualCellWrite } from '../src/multitable/composables/useMultitabl
 //   MP-W2 the drawer's 「修改父组件」 is offered for a manual row with the pair AND `componentCodeFieldId` only (the
 //         self-parent check compares with that column; without it the edit route answers 403); it saves BOTH columns through
 //         PATCH …/manual-fields with the row's version and reloads; a refusal keeps the dialog with the server text;
-//   MP-W3 changing a manual row's 图号 (grid cell, drawer) or deleting manual rows asks 「有 N 行人工补充行以它为父组件…」
-//         when the host counts dependents; cancel aborts; no count / no change / PLM rows ask nothing; an actor without
+//   MP-W3 changing a manual row's 图号 (grid cell, drawer) or deleting manual rows distinguishes linked children
+//         from text matches. Cancel aborts. No count / no change / PLM rows ask nothing. An actor without
 //         the pair is still asked, the 图号 column then named by the BOM-relations block.
 //
 // Collected by the required web gate through the existing `multitable-workbench-permission-wiring` token.
@@ -474,20 +474,43 @@ describe('MP-W2 the drawer\'s 「修改父组件」', () => {
 
 describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows name the row as their parent', () => {
   beforeEach(() => useLocale().setLocale('zh-CN'))
-  const TEXT = '有 2 行人工补充行以它为父组件，修改/删除后它们不会跟着变。要继续吗？'
+  const STABLE = { ...PARENT_BLOCK, stableParentOptions: true }
+  const MIXED = { count: 3, boundCount: 1, textOnlyCount: 2 }
+  const BOUND = '1 个绑定子件会同步更新父组件图号和名称。'
+  const TEXT_ONLY = '2 个仅图号文字匹配的子件不会跟着变。'
+  const DELETION = '按父组件分别统计，有 1 个绑定子件、2 个仅图号文字匹配的子件。删除父组件不会连带删除子件，保留的子件仍显示原父组件图号和名称。要继续吗？'
   const onPatchCell = () => captured.MetaGridTable!.onPatchCell as (id: string, fieldId: string, value: unknown, version: number) => Promise<void>
 
-  it('grid cell: cancel aborts the write; OK sends it', async () => {
-    await mountParent()
-    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 2 })
+  it('grid cell: distinguishes linked children from code matches before cancel or save', async () => {
+    await mountParent(STABLE)
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue(MIXED)
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
     expect(workbenchMock.client.countManualRowParentDependents).toHaveBeenCalledWith('rec_wb_manual')
-    expect(confirmSpy).toHaveBeenCalledWith(TEXT)
+    expect(confirmSpy).toHaveBeenCalledWith(BOUND + TEXT_ONLY + '要继续吗？')
     expect(gridMock.patchCell).not.toHaveBeenCalled()
     confirmSpy.mockReturnValue(true)
     await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
     expect(gridMock.patchCell).toHaveBeenCalledWith('rec_wb_manual', F.code, 'SYN-OWN-2', 3, { writeIdentity: WRITE_IDENTITY })
+  })
+
+  it('asks about linked children when assigning the first code', async () => {
+    await mountParent({ ...STABLE, allowUnnumberedParents: true })
+    gridMock.rows.value[0].data[F.code] = ''
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 1, boundCount: 1, textOnlyCount: 0 })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
+    expect(confirmSpy).toHaveBeenCalledWith(BOUND + '要继续吗？')
+    expect(gridMock.patchCell).not.toHaveBeenCalled()
+  })
+
+  it('does not promise unchanged children when a stable sheet gets an older count-only reply', async () => {
+    await mountParent(STABLE)
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 2 })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
+    expect(confirmSpy).toHaveBeenCalledWith('2 个子件的父组件图号与此图号相同，无法确认哪些子件会同步更新。要继续吗？')
+    expect(gridMock.patchCell).not.toHaveBeenCalled()
   })
 
   it('no question when nobody depends, when the 图号 does not really change, on another column, or on a PLM row', async () => {
@@ -509,7 +532,7 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
     workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 2 })
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await onPatchCell()('rec_wb_manual', F.code, 'SYN-OWN-2', 3)
-    expect(confirmSpy).toHaveBeenCalledWith(TEXT)
+    expect(confirmSpy).toHaveBeenCalledWith(TEXT_ONLY + '要继续吗？')
     expect(gridMock.patchCell).not.toHaveBeenCalled()
   })
 
@@ -532,23 +555,25 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
   })
 
   it('drawer: cancel sends nothing and redraws the row (the box shows the stored 图号 again)', async () => {
-    await mountParent()
+    await mountParent(STABLE)
+    useLocale().setLocale('en')
     await selectRow('rec_wb_manual')
-    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 2 })
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue(MIXED)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await (captured.MetaRecordInspector!.onPatch as (fieldId: string, value: unknown) => Promise<void>)(F.code, 'SYN-OWN-2')
+    expect(confirmSpy).toHaveBeenCalledWith('1 linked child will use the updated parent code and name. 2 children matched by code only will keep their current parent code and name. Continue?')
     expect(gridMock.patchCell).not.toHaveBeenCalled()
     expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
   })
 
   it('drawer delete: cancel keeps the row; OK deletes it', async () => {
-    await mountParent()
+    await mountParent(STABLE)
     await selectRow('rec_wb_manual')
-    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 2 })
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue(MIXED)
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     gridMock.deleteRecord.mockResolvedValue(true)
     await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
-    expect(confirmSpy).toHaveBeenCalledWith(TEXT)
+    expect(confirmSpy).toHaveBeenCalledWith(DELETION)
     expect(gridMock.deleteRecord).not.toHaveBeenCalled()
     confirmSpy.mockReturnValue(true)
     await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
@@ -556,14 +581,15 @@ describe('MP-W3 §12.7 ①: 图号 change and delete ask when other manual rows 
   })
 
   it('bulk delete: one question over the selected manual rows only (PLM rows are not asked about)', async () => {
-    await mountParent()
-    workbenchMock.client.countManualRowParentDependents.mockResolvedValue({ count: 2 })
+    await mountParent(STABLE)
+    workbenchMock.client.countManualRowParentDependents.mockResolvedValue(MIXED)
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     gridMock.resolveRowActions.mockImplementation(() => ({ canEdit: true, canDelete: true, canComment: true }))
     await (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_manual', 'rec_wb_plm'])
     expect(workbenchMock.client.countManualRowParentDependents).toHaveBeenCalledTimes(1)
     expect(workbenchMock.client.countManualRowParentDependents).toHaveBeenCalledWith('rec_wb_manual')
     expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(confirmSpy).toHaveBeenCalledWith(DELETION)
     expect(gridMock.deleteRecord).not.toHaveBeenCalled()
   })
 })

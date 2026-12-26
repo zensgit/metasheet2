@@ -1,6 +1,6 @@
 /**
  * 人工补充行的父组件 — the two READS behind the parent picker (ADR adr-stock-prep-manual-rows-20261030 §12.6 and
- * §12.7 ①, slice P1). This module is the pure half: the two FIXED statements, their parameter lists, the query-string
+ * §12.7 ①, slice P1). This module contains the fixed statements, their parameter lists, the query-string
  * parser and the row mappers. The gates, the actor's read sets and the response live in routes/univer-meta.ts.
  *
  * CANDIDATES — GET /api/multitable/sheets/:sheetId/manual-rows/parent-options?q=&limit=
@@ -29,9 +29,8 @@
  * always matches; how far the match ignores case is the database's own rule (ASCII only on a "C" database).
  *
  * DEPENDENTS — GET /api/multitable/records/:recordId/manual-parent-dependents
- *   How many OTHER manual rows name this manual row's own 图号 as their 父组件图号. The web asks before it changes a
- *   manual row's 图号 or deletes the row, and shows 「有 N 行人工补充行以它为父组件」 — the children are not rewritten
- *   (rule P6: the parent is a display attribute of each child row, not a reference). The route is addressed by the
+ *   Count readable manual children linked to this record and those matching only its 图号. On stable sheets only
+ *   linked children follow edits. Deleting the parent leaves both sets of children's text intact. Addressed by the
  *   RECORD, not by a 图号: the server reads the row's own stored 图号, so no business value travels in a URL and the
  *   count cannot be pointed at an arbitrary text.
  *
@@ -45,7 +44,7 @@
  *     matched by `q` nor counted: for this actor it does not exist. The same holds for 有效 — an actor who cannot read
  *     it gets NO active filter (exactly as a saved view filter on a column the actor cannot read is dropped), never a
  *     list whose membership depends on a value they may not see.
- *   - No field id is ever interpolated into the SQL text; both statements are literals.
+ *   - The statements share fixed clauses. Field IDs are always parameters.
  *
  * COST. One pass over the sheet's rows, four `jsonb` key reads per row (`picked` is MATERIALIZED so each key is read
  * once), no whole-row transfer to the application. Deliberately NOT the export's row ceiling: the export refuses a
@@ -295,26 +294,43 @@ export function manualRowParentOptionOf(row: ManualRowParentOptionRow, code: unk
  * The dependents statement. Parameters:
  *   $1 sheet id · $2 this record's id (not counted) · $3 父组件图号 (column id) · $4 this row's own 图号 · $5 the key
  *   column id · $6 the manual key prefix (`manual:v1:`) · $7 the trim characters · $8 record ids the actor may not read.
- * Counts rows that are manual rows as SQL can state M's row half — the key equals `manual:v1:<own id>` and the
- * creator is non-blank — whose 父组件图号 equals the given 图号, surrounding whitespace ignored on both sides (the P5
- * comparison). A number, never a row.
+ * Both counts require M's row half (the key equals `manual:v1:<own id>` and the creator is non-blank).
  */
-export const MANUAL_ROW_PARENT_DEPENDENTS_SQL = `
-SELECT COUNT(*)::int AS dependents
-  FROM meta_records
- WHERE sheet_id = $1
+const READABLE_MANUAL_DEPENDENTS = `WHERE sheet_id = $1
    AND id <> $2
-   AND BTRIM(data ->> $3::text, $7::text) = BTRIM($4::text, $7::text)
    AND data ->> $5::text = $6::text || id
    AND created_by IS NOT NULL
    AND BTRIM(created_by, $7::text) <> ''
-   AND NOT (id = ANY($8::text[]))`.trim()
+   AND NOT (id = ANY($8::text[]))`
+
+const MATCHES_PARENT_CODE = 'BTRIM(data ->> $3::text, $7::text) = BTRIM($4::text, $7::text)'
+
+export const MANUAL_ROW_PARENT_DEPENDENTS_SQL = `
+SELECT COUNT(*)::int AS dependents
+  FROM meta_records
+ ${READABLE_MANUAL_DEPENDENTS}
+   AND ${MATCHES_PARENT_CODE}`.trim()
+
+// A child has at most one link. Match the same component identity as readManualParentFamily,
+// even when the parent has no number ($4 is NULL) or the child's stored text differs.
+export const STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL = `
+WITH bound AS (
+  SELECT l.record_id
+    FROM stock_prep_manual_parents p
+    JOIN stock_prep_manual_parent_links l ON l.sheet_id = p.sheet_id AND l.parent_id = p.id
+   WHERE p.sheet_id = $1 AND p.component_record_id = $2
+)
+SELECT COUNT(*)::int AS dependents, COUNT(bound.record_id)::int AS bound_count
+  FROM meta_records
+  LEFT JOIN bound ON bound.record_id = id
+ ${READABLE_MANUAL_DEPENDENTS}
+   AND (bound.record_id IS NOT NULL OR ${MATCHES_PARENT_CODE})`.trim()
 
 export function manualRowParentDependentsParams(input: {
   sheetId: string
   recordId: string
   parentCodeFieldId: string
-  ownCode: string
+  ownCode: string | null
   keyFieldId: string
   deniedRecordIds: readonly string[]
 }): unknown[] {
@@ -331,7 +347,10 @@ export function manualRowParentDependentsParams(input: {
 }
 
 /** The count out of the statement's single row; anything unexpected is 0. */
-export function manualRowParentDependentsCountOf(rows: ReadonlyArray<{ dependents?: unknown }> | null | undefined): number {
-  const count = Number(rows?.[0]?.dependents)
+export function manualRowParentDependentsCountOf(
+  rows: ReadonlyArray<{ dependents?: unknown; bound_count?: unknown }> | null | undefined,
+  column: 'dependents' | 'bound_count' = 'dependents',
+): number {
+  const count = Number(rows?.[0]?.[column])
   return Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0
 }
