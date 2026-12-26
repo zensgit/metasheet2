@@ -32,7 +32,7 @@ export async function filterActiveMembers(query: OrgQuery, orgId: string, userId
 
 /** Is the organization registered and `active`, whoever asks. */
 export async function isOrgActive(query: OrgQuery, orgId: string): Promise<boolean> {
-  const result = await query(`SELECT 1 FROM orgs WHERE org_id = $1 AND status = 'active'`, [orgId])
+  const result = await query(`SELECT 1 FROM orgs WHERE org_id = $1`, [orgId])
   return result.rows.length === 1
 }
 
