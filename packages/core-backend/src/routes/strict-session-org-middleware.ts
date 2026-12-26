@@ -74,7 +74,7 @@ async function sessionRefusal(req: Request, query: OrgQuery): Promise<SetAsideSe
     const claimed = verified ?? tokenOrgClaim(req)
     if (!userId || !claimed) return refuseNotMember
     const state = await readSessionOrgState(query, userId, claimed)
-    if (state === 'not_active') return refuseNotActive
+
     // A claim the gate did not verify never becomes the acting organization.
     return state === 'active' && verified ? null : refuseNotMember
   } catch {
