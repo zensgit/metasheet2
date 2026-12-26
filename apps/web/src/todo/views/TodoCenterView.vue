@@ -1,6 +1,6 @@
 <template>
   <div ref="root" class="todo-center" data-testid="todo-center">
-    <h1 class="todo-center__title">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
+    <h1 class="todo-center__title" tabindex="-1">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
 
     <div role="status">
       <p v-if="notice" class="todo-center__status todo-center__notice" data-testid="todo-quick-notice">
@@ -135,7 +135,10 @@
           {{ isZh ? '暂无待办' : 'Nothing pending' }}
         </p>
         <ul v-else class="todo-center__items">
-          <li v-for="item in group.items" :key="`${item.source}:${item.id}`" class="todo-center__item">
+          <li
+            v-for="item in group.items" :key="`${item.source}:${item.id}`"
+            class="todo-center__item" :data-todo-key="`${item.source}:${item.id}`"
+          >
             <span v-if="group.source === 'all'" class="todo-center__source">{{ sourceLabel(item.source) }}</span>
             <!-- P3-6 (gate `impl-gate-B2-round1-20260918.md`): a source-produced href that is not a
                  site-relative path renders INERT (this branch), never a `<router-link>` that would
@@ -213,21 +216,22 @@
               >{{ isZh ? '仅查看' : 'View only' }}</span>
             </router-link>
             <template v-if="canFinish(item)">
-              <template v-if="confirmId === item.id">
+              <span v-if="confirmId === item.id" class="todo-center__confirmation">
                 <button
                   type="button" class="todo-center__complete" data-testid="todo-quick-confirm"
                   :aria-label="(isZh ? '确认完成整项任务 ' : 'Confirm for everyone ') + item.title"
-                  @click="finish(item, true)"
+                  @click="quickAction($event, item, 'confirm')"
                 >{{ isZh ? '确认完成整项任务' : 'Confirm for everyone' }}</button>
                 <button
-                  type="button" class="todo-center__complete" data-testid="todo-quick-cancel" @click="reset"
+                  type="button" class="todo-center__complete" data-testid="todo-quick-cancel"
+                  @click="quickAction($event, item, 'cancel')"
                 >{{ isZh ? '取消' : 'Cancel' }}</button>
-              </template>
+              </span>
               <button
                 v-else type="button" class="todo-center__complete"
                 data-testid="todo-quick-complete" :disabled="activeId !== null"
                 :aria-label="(isZh ? '完成任务 ' : 'Complete task ') + item.title"
-                @click="finish(item, false)"
+                @click="quickAction($event, item, 'complete')"
               >
                 {{ activeId === item.id ? (isZh ? '提交中…' : 'Saving…') : (isZh ? '完成' : 'Complete') }}
               </button>
@@ -442,9 +446,9 @@ function canFinish(item: RenderableItem): boolean {
     && canDispatchTasks({ ...features, hasPermission: auth.hasPermission })
 }
 
-function finish(item: RenderableItem, confirmed: boolean): void {
+function finish(item: RenderableItem, confirmed: boolean): Promise<void> {
   const signature = listSession
-  void complete(item, () => auth.getCurrentUserId(false, { revalidate: true }), () => {
+  return complete(item, () => auth.getCurrentUserId(false, { revalidate: true }), () => {
     if (signature === 'invalid' || signature !== readAuthSessionSignature() || !canFinish(item)) {
       throw new Error('TODO_ACCESS_CHANGED')
     }
@@ -464,6 +468,62 @@ const dueDate = ref(civilIso(restore?.dueDate ?? '') ?? '')
 const dueInvalid = ref(false)
 const incomplete = ref(false)
 const loading = ref(true)
+
+let quickFocus: AbortController | null = null
+
+function cancelQuickFocus(): void {
+  quickFocus?.abort()
+  quickFocus = null
+}
+
+watch([source, sort, query, due, dueDate, dueInvalid], cancelQuickFocus, { flush: 'sync' })
+
+function focusNeighbor(order: string[], key: string): void {
+  // A mixed list can become a single-source list, replacing even the surviving rows.
+  const controls = new Map<string, HTMLElement>()
+  for (const row of Array.from(root.value?.querySelectorAll<HTMLElement>('[data-todo-key]') ?? [])) {
+    const target = row.querySelector<HTMLElement>('button:enabled') ?? row.querySelector<HTMLElement>('a[href]')
+    if (target && row.dataset.todoKey !== key) controls.set(row.dataset.todoKey!, target)
+  }
+  const at = order.indexOf(key)
+  for (const id of [...order.slice(at + 1), ...order.slice(0, at).reverse(), ...controls.keys()]) {
+    const target = controls.get(id)
+    if (target) return target.focus()
+  }
+  root.value?.querySelector<HTMLElement>('.todo-center__title')?.focus()
+}
+
+async function quickAction(event: MouseEvent, item: RenderableItem, action: 'complete' | 'confirm' | 'cancel'): Promise<void> {
+  const row = (event.currentTarget as HTMLElement).closest('li')
+  const mine = generation
+  const focus = row?.contains(document.activeElement) && !loading.value ? new AbortController() : null
+  const order = focus && action === 'confirm' ? sorted.value.map(entry => `${entry.source}:${entry.id}`) : []
+  if (focus) {
+    quickFocus = focus
+    // A later render may remove the control the user moved to, leaving focus on the body again.
+    const options = { capture: true, signal: focus.signal }
+    document.addEventListener('focusin', cancelQuickFocus, options)
+    document.addEventListener('pointerdown', cancelQuickFocus, options)
+    document.addEventListener('click', cancelQuickFocus, options)
+    window.addEventListener('blur', cancelQuickFocus, { signal: focus.signal })
+  }
+  if (action === 'cancel') reset()
+  else await finish(item, action === 'confirm')
+  await nextTick()
+  if (!focus || focus.signal.aborted || !row) return
+  cancelQuickFocus()
+  if (listSession !== readAuthSessionSignature()) return
+  if (document.activeElement !== document.body && !row.contains(document.activeElement)) return
+  // Only a settled write performs its own list read. Any other refresh supersedes this action.
+  if (action === 'confirm') {
+    if (generation !== mine + 1 || loadFailed.value) return
+    if (notice.value?.kind !== 'completed' && notice.value?.kind !== 'personal') return
+    focusNeighbor(order, row.dataset.todoKey!)
+  } else if (generation === mine) {
+    const target = action === 'cancel' ? 'todo-quick-complete' : 'todo-quick-confirm'
+    row.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
+  }
+}
 
 function rememberPosition(event: MouseEvent, href: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -866,6 +926,7 @@ try {
 }
 
 const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
+  cancelQuickFocus()
   acceptPushes = false
   closeTaskSignalWindow()
   decision.value?.retire()
@@ -908,6 +969,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelQuickFocus()
   window.removeEventListener('focus', refreshProcessSteps)
   disposed = true
   generation += 1
@@ -1100,11 +1162,35 @@ defineExpose({ refresh })
   cursor: default;
 }
 
+.todo-center__confirmation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.todo-center__confirmation .todo-center__complete {
+  max-width: 100%;
+  white-space: nowrap;
+}
+
 .todo-center__item {
   display: flex;
   align-items: center;
   gap: 14px;
   border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
+}
+
+@media (max-width: 520px) {
+  .todo-center__item:has(.todo-center__confirmation) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 10px;
+  }
+
+  .todo-center__confirmation {
+    flex-basis: 100%;
+  }
 }
 
 .todo-center__item-link {

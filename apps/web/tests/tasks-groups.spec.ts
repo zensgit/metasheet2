@@ -1451,6 +1451,69 @@ describe('/tasks — keyboard moves (design §6.3)', () => {
   })
 })
 
+describe.each(['task', 'group'] as const)('focus after a %s move', (kind) => {
+  it.each([
+    ['success', 'stay'], ['success', 'search'], ['success', 'button'], ['success', 'already searching'],
+    ['success', 'click without focus'], ['success', 'window blur'],
+    ['failure', 'stay'], ['failure', 'search'], ['failure', 'blur'],
+    ['conflict', 'stay'], ['conflict', 'search'], ['conflict', 'blur'],
+  ])('restores focus only if it stayed through %s (%s)', async (outcome, focus) => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    const reply = kind === 'task' ? h_.userPlaceReply : h_.userOrderReply
+    const pending = deferred<Response>()
+    if (outcome === 'failure') {
+      reply.mockReturnValueOnce(pending.promise)
+    } else {
+      if (outcome === 'conflict') {
+        reply.mockReturnValueOnce(codeResponse(kind === 'task' ? 'INVALID_POSITION' : 'GROUP_ORDER_CONFLICT', 409))
+      }
+      h_.userGroupsReply.mockReturnValueOnce(pending.promise)
+    }
+
+    const action = () => kind === 'task'
+      ? inRow(el, 't2', 'tasks-group-move-up')
+      : must(section(el, 'tg_a'), 'tasks-group-column-up')
+    const search = must(el, 'tasks-search-input')
+    const button = must(el, 'tasks-status-switch-open')
+    const start = action()
+    if (focus === 'already searching') search.focus()
+    else start.focus()
+    start.click()
+    await flush()
+    expect(board(el)?.getAttribute('aria-busy')).toBe('true')
+    expect(reads(USER_GROUPS)).toBe(outcome === 'failure' ? 1 : 2)
+    // jsdom keeps focus on disabled buttons.
+    start.blur()
+    let expected = document.body
+    if (focus === 'button' || focus === 'click without focus') {
+      if (focus === 'button') {
+        button.focus()
+        expected = button
+      }
+      button.click()
+    } else if (focus === 'window blur') {
+      window.dispatchEvent(new Event('blur'))
+    } else if (focus !== 'stay') {
+      search.focus()
+      await typeInto(search, 'Title')
+      if (focus === 'blur') search.blur()
+      else expected = search
+    }
+    pending.resolve(outcome === 'failure' ? jsonResponse(500, {}) : page(userGroups, ''))
+    await flush()
+    expect(board(el)?.getAttribute('aria-busy')).toBe('false')
+    if (focus === 'stay') {
+      const fallback = kind === 'task'
+        ? inRow(el, 't2', 'tasks-group-move-to')
+        : must(section(el, 'tg_a'), 'tasks-group-column-down')
+      expect(document.activeElement).toBe(outcome === 'success' ? fallback : action())
+    } else {
+      expect(document.activeElement).toBe(expected)
+    }
+  })
+})
+
 describe('/tasks — a failed move', () => {
   beforeEach(() => {
     seedGrouped()
@@ -3210,6 +3273,21 @@ describe('/task-lists/:id — moves and group writes', () => {
 })
 
 describe('/task-lists/:id — one write at a time with the page', () => {
+  it('keeps focus in the members dialog opened during a move', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    const answer = deferred<Response>()
+    h_.listPlaceReply.mockReturnValueOnce(answer.promise)
+    inRow(el, 't2', 'tasks-group-add-to-order').focus()
+    await clickIn(el, 't2', 'tasks-group-add-to-order')
+    h_.apiFetch.mockResolvedValueOnce(page([], ''))
+    await click(el, 'tasks-list-detail-members')
+    const title = must(el, 'tasks-list-members-title')
+    expect(document.activeElement).toBe(title)
+    answer.resolve(applyPlace(listGroups.tl_1, listPlacements.tl_1, listRows.tl_1, 't2', '{"groupId":null,"position":0}'))
+    await flush()
+    expect(document.activeElement).toBe(title)
+  })
+
   it('a board write disables the page\'s write controls; the members button stays', async () => {
     const answer = deferred<Response>()
     h_.listPlaceReply.mockImplementationOnce(() => answer.promise)
@@ -3274,6 +3352,21 @@ describe('/task-lists/:id — one write at a time with the page', () => {
 })
 
 describe('/task-lists/:id — answers that land after the page moved on', () => {
+  it('does not focus the same task on another list when the move finishes', async () => {
+    listRows.tl_2.push(row('t2'))
+    const answer = deferred<Response>()
+    h_.listPlaceReply.mockReturnValueOnce(answer.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    inRow(el, 't2', 'tasks-group-add-to-order').focus()
+    await clickIn(el, 't2', 'tasks-group-add-to-order')
+    await go('/task-lists/tl_2')
+    const nextAction = inRow(el, 't7', 'tasks-group-add-to-order')
+    nextAction.focus()
+    answer.resolve(applyPlace(listGroups.tl_1, listPlacements.tl_1, listRows.tl_1, 't2', '{"groupId":null,"position":0}'))
+    await flush()
+    expect(document.activeElement).toBe(nextAction)
+  })
+
   it('a move answered after switching lists reads nothing for either list; the new list\'s board is usable', async () => {
     const answer = deferred<Response>()
     h_.listPlaceReply.mockImplementationOnce(() => answer.promise)

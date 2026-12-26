@@ -309,8 +309,8 @@
  * G2-core: when the host filtered the rows by status (`rowsFiltered`), a placement whose task is not
  * a row is a hidden entry instead — counted in the move's position, not shown, and named by a
  * status line — so the filter alone never turns moves off.
- * After a keyboard move, focus returns to the same control of the same task, or to the task's group
- * select when that control is disabled or gone.
+ * If focus stayed put during a keyboard move and its reload, it returns to the same control of
+ * the same task, or to the task's group select when that control is disabled or gone.
  *
  * Group writes (create, rename, delete, column order) wait for the server, then for the host's re-read. The
  * default group has no delete; the personal default group cannot be renamed before its row exists.
@@ -603,13 +603,13 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
   const from = locateTask(board, move.taskId)
   const token = beginWrite()
   if (token === null) return
+  if (control !== null) watchMoveFocus(move.taskId, control)
   const applied = applyMove(board, move)
   // The place the user sees: the shown index, which the PUT position exceeds by the hidden entries
   // before it.
   const shownPlace = shownIds(applied, move.key).indexOf(move.taskId) + 1
   override.value = applied
   liveMessage.value = t.value.groupsSaving
-  let moved = false
   try {
     const result =
       props.scope === 'list'
@@ -625,7 +625,6 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
         from !== null && from.key === move.key
           ? fmt.value.groupsMovedTo(shownPlace)
           : fmt.value.groupsMovedToGroup(groupNameOf(board, move.key), shownPlace)
-      moved = true
       return
     }
     override.value = null
@@ -639,14 +638,15 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
     await applyFailure(result, () => undefined)
   } finally {
     endWrite(token)
-    if (moved && control !== null) void restoreFocus(move.taskId, control)
+    if (control !== null) void restoreFocus(token, move.taskId, control)
   }
 }
 
 /** [fe-38] after a keyboard move: the same control of the same task, or the task's group select
  *  when that control is disabled or gone. */
-async function restoreFocus(taskId: string, control: MoveControl): Promise<void> {
+async function restoreFocus(token: number, taskId: string, control: MoveControl): Promise<void> {
   await nextTick()
+  if (!takeMoveFocus(token)) return
   const root = rootRef.value
   if (root === null) return
   const row = Array.from(root.querySelectorAll<HTMLElement>('[data-task-id]')).find(
@@ -680,8 +680,9 @@ watch(() => model.value !== null, async (shown) => {
   row.focus()
 })
 
-async function restoreGroupFocus(groupId: string, step: -1 | 1): Promise<void> {
+async function restoreGroupFocus(token: number, groupId: string, step: -1 | 1): Promise<void> {
   await nextTick()
+  if (!takeMoveFocus(token)) return
   const root = rootRef.value
   if (root === null) return
   const section = Array.from(root.querySelectorAll<HTMLElement>('[data-group-id]')).find(
@@ -702,9 +703,9 @@ async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
   if (plan === null) return
   const token = beginWrite()
   if (token === null) return
+  watchMoveFocus(groupId, step)
   override.value = applyGroupOrder(board, plan.order)
   liveMessage.value = t.value.groupsSaving
-  let moved = false
   try {
     const result = props.scope === 'list'
       ? await reorderTaskListGroups(props.listId ?? '', { expectedOrder: plan.expectedOrder, order: plan.order })
@@ -715,7 +716,6 @@ async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
       if (!writeIsCurrent(token)) return
       override.value = null
       liveMessage.value = fmt.value.groupsColumnMovedTo(group.name, plan.order.indexOf(groupId) + 1)
-      moved = true
       return
     }
     override.value = null
@@ -728,7 +728,7 @@ async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
     await applyFailure(result, () => undefined)
   } finally {
     endWrite(token)
-    if (moved) void restoreGroupFocus(groupId, step)
+    void restoreGroupFocus(token, groupId, step)
   }
 }
 
@@ -948,29 +948,55 @@ async function onDelete(group: TaskGroup): Promise<void> {
   }
 }
 
-let restoreRefresh = false
-function cancelRefreshFocus(): void {
-  restoreRefresh = false
-  document.removeEventListener('focusin', cancelRefreshFocus)
+// Focus may move elsewhere and back to the body before the reply arrives.
+let restoreFor: 'refresh' | 'move' | null = null
+function watchFocus(action: 'refresh' | 'move'): void {
+  restoreFor = action
+  document.addEventListener('focusin', cancelFocusRestore, true)
+  if (action === 'move') {
+    // Some browsers don't focus clicked buttons. Capture skips the click that started this move.
+    document.addEventListener('click', cancelFocusRestore, true)
+    window.addEventListener('blur', cancelFocusRestore)
+  }
+}
+
+function cancelFocusRestore(): void {
+  restoreFor = null
+  document.removeEventListener('focusin', cancelFocusRestore, true)
+  document.removeEventListener('click', cancelFocusRestore, true)
+  window.removeEventListener('blur', cancelFocusRestore)
+}
+
+function watchMoveFocus(id: string, control: MoveControl | -1 | 1): void {
+  const active = document.activeElement
+  const onControl = typeof control === 'string'
+    ? active?.getAttribute('data-move') === control &&
+      active.closest<HTMLElement>('[data-task-id]')?.dataset.taskId === id
+    : active?.getAttribute('data-column-move') === (control < 0 ? 'up' : 'down') &&
+      active.closest<HTMLElement>('[data-group-id]')?.dataset.groupId === id
+  if (active === document.body || (onControl && rootRef.value?.contains(active))) watchFocus('move')
+}
+
+function takeMoveFocus(token: number): boolean {
+  if (token !== writeToken || restoreFor !== 'move') return false
+  cancelFocusRestore()
+  return props.identityHolds()
 }
 
 async function onRefresh(event: MouseEvent): Promise<void> {
   const token = beginWrite()
   if (token === null) return
-  if (event.currentTarget === document.activeElement) {
-    restoreRefresh = true
-    document.addEventListener('focusin', cancelRefreshFocus)
-  }
+  if (event.currentTarget === document.activeElement) watchFocus('refresh')
   try {
     await props.reload({ items: true })
   } finally {
     endWrite(token)
     // The new button may still be disabled while the rows load.
     await nextTick()
-    if (restoreRefresh && document.activeElement === document.body) {
+    if (restoreFor === 'refresh' && document.activeElement === document.body) {
       refreshRef.value?.focus()
     }
-    cancelRefreshFocus()
+    cancelFocusRestore()
   }
 }
 
@@ -984,8 +1010,8 @@ useTaskGroupBoardRefresh({
 })
 
 onBeforeUnmount(() => {
-  if (restoreRefresh) emit('refresh-unmount')
-  cancelRefreshFocus()
+  if (restoreFor === 'refresh') emit('refresh-unmount')
+  cancelFocusRestore()
   noteInteraction()
   writeToken += 1
   // A write still in flight hands the shared flag back here: its answer never reaches the host.
