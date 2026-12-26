@@ -338,19 +338,24 @@ describe('listComments', () => {
     expect(result).toEqual({ kind: 'ok', items: [commentBody], total: 1 })
   })
 
-  it('reads and posts under the session they started in', async () => {
+  it('reads and writes under the session they started in', async () => {
     localStorage.setItem('auth_token', 'token-a')
     try {
       h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
       await listComments('t1')
       const read = lastCall()[1]?.assertSession as () => void
       await createComment('t1', 'hello')
-      const post = (lastCall()[1] as { assertAuthSession: () => void }).assertAuthSession
+      const writes = [lastCall()]
+      await editComment('t1', 'c1', 'hello')
+      writes.push(lastCall())
+      await deleteComment('t1', 'c1')
+      writes.push(lastCall())
+      const guards = writes.map(([, options]) => (options as { assertAuthSession: () => void }).assertAuthSession)
       expect(read).not.toThrow()
-      expect(post).not.toThrow()
+      for (const guard of guards) expect(guard).not.toThrow()
       localStorage.setItem('auth_token', 'token-b')
       expect(read).toThrow('TODO_SESSION_CHANGED')
-      expect(post).toThrow('TODO_SESSION_CHANGED')
+      for (const guard of guards) expect(guard).toThrow('TODO_SESSION_CHANGED')
     } finally {
       localStorage.removeItem('auth_token')
     }

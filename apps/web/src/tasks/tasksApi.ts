@@ -1160,7 +1160,7 @@ export async function editComment(id: string, commentId: string, body: string): 
   try {
     response = await apiFetch(
       `/api/tasks/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
-      { method: 'PATCH', body: JSON.stringify({ body }) },
+      { method: 'PATCH', body: JSON.stringify({ body }), assertAuthSession: todoSessionGuard() },
     )
   } catch {
     return { kind: 'error', status: 0 }
@@ -1177,7 +1177,7 @@ export async function deleteComment(id: string, commentId: string): Promise<Comm
   try {
     response = await apiFetch(
       `/api/tasks/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', assertAuthSession: todoSessionGuard() },
     )
   } catch {
     return { kind: 'error', status: 0 }
