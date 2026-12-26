@@ -12,7 +12,8 @@
     <p v-if="reorderOffNotice" class="tasks-group-board__message" data-testid="tasks-groups-reorder-off" role="status">
       {{ t.groupsReorderOff }}
     </p>
-    <p v-if="hiddenCount > 0 && !truncated" class="tasks-group-board__message" data-testid="tasks-groups-hidden-by-filter" role="status">
+    <!-- A named list counts unplaced tasks too, so its page reports the total. -->
+    <p v-if="scope === 'user' && hiddenCount > 0 && !truncated" class="tasks-group-board__message" data-testid="tasks-groups-hidden-by-filter" role="status">
       {{
         rowsDueFiltered === true ? fmt.groupsHiddenByDueFilter(hiddenCount)
           : rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount)

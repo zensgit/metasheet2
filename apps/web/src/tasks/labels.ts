@@ -348,6 +348,11 @@ export const TASKS_ZH = {
   listItemsEmpty: '清单中还没有任务',
   listItemsUnavailable: '暂时无法读取清单中的任务',
   listItemsTruncated: '清单中的任务较多，未全部显示',
+  listFilterLoadedOnly: '搜索和筛选仅限已加载的任务。',
+  listItemsFilteredEmpty: '没有符合当前筛选条件的任务。',
+  listClearFilters: '清除筛选条件',
+  listCreatedHidden: '任务已创建并加入清单，但不符合当前筛选条件。',
+  listReopenedHidden: '有任务已重启，但不符合当前筛选条件。',
   listAddTaskLabel: '加入任务（任务 ID）',
   listAddTaskPlaceholder: '任务 ID',
   listAddTask: '加入任务',
@@ -779,6 +784,11 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   listItemsEmpty: 'No tasks in this list yet',
   listItemsUnavailable: 'The tasks in this list could not be loaded',
   listItemsTruncated: 'This list holds many tasks; not all of them are shown',
+  listFilterLoadedOnly: 'Search and filters apply only to loaded tasks.',
+  listItemsFilteredEmpty: 'No tasks match the current filters.',
+  listClearFilters: 'Clear filters',
+  listCreatedHidden: 'Task created and added to this list. The current filters hide it.',
+  listReopenedHidden: 'A task was reopened. The current filters hide it.',
   listAddTaskLabel: 'Add a task (task ID)',
   listAddTaskPlaceholder: 'Task ID',
   listAddTask: 'Add task',
@@ -926,6 +936,7 @@ export const TASKS_FMT_ZH = {
   listsRemoveFrom: (name: string): string => `将此任务移出「${name}」`,
   /** Accessible name of a task row's remove button on the list page (design §4.2). */
   listRemoveTaskNamed: (title: string): string => `将「${title}」移出清单`,
+  listItemsHiddenByFilter: (count: number): string => `另有 ${count} 项不在当前筛选结果中`,
   /** Members dialog (design §5.2): accessible names of a row's role select, remove and transfer
    *  buttons, and the transfer's confirmation prompt — `userId` is the row's member as the dialog
    *  shows it: the name, the id when there is none, or both when two rows share the name. */
@@ -993,6 +1004,8 @@ export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFm
   rowReopenNamed: (title) => `Reopen task "${title}"`,
   listsRemoveFrom: (name) => `Remove this task from "${name}"`,
   listRemoveTaskNamed: (title) => `Remove "${title}" from this list`,
+  listItemsHiddenByFilter: (count) =>
+    count === 1 ? '1 task is hidden by the current filters.' : `${count} tasks are hidden by the current filters.`,
   membersRoleFor: (userId) => `Role of "${userId}"`,
   membersRemoveNamed: (userId) => `Remove member "${userId}"`,
   membersTransferNamed: (userId) => `Transfer ownership to "${userId}"`,

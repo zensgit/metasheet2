@@ -2999,6 +2999,71 @@ describe('/task-lists/:id — the reads', () => {
   })
 })
 
+describe('/task-lists/:id — filtered board', () => {
+  beforeEach(() => {
+    listRows.tl_1 = [
+      row('t1', { title: 'Keep one' }), row('t2', { status: 'done' }),
+      row('t3', { title: 'Keep three' }), row('t4', { status: 'done' }),
+    ]
+    listPlacements.tl_1 = ['t1', 't2', 't3'].map((id, index) => at('tg_x', id, index))
+  })
+
+  it.each(['status', 'title'])('counts hidden placed and unsorted rows and moves past a hidden position under a %s filter', async (filter) => {
+    const el = await mountAt('/task-lists/tl_1')
+    const before = calls().length
+    if (filter === 'status') {
+      const status = must(el, 'tasks-list-detail-status') as HTMLSelectElement
+      status.value = 'open'
+      status.dispatchEvent(new Event('change'))
+      await flush()
+    } else {
+      await typeInto(must(el, 'tasks-list-detail-search'), 'keep')
+    }
+    expect(calls()).toHaveLength(before)
+    expect(layout(el)).toEqual([['tg_l1', [], []], ['tg_x', ['t1', 't3'], []]])
+    expect(shownAll(el, 'tasks-groups-hidden-by-filter')).toHaveLength(1)
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 2 项不在当前筛选结果中')
+    inRow(el, 't1', 'tasks-group-move-down').focus()
+    await clickIn(el, 't1', 'tasks-group-move-down')
+    expect(writes()).toEqual(['PUT /api/task-lists/tl_1/group-items/t1 {"groupId":"tg_x","position":2}'])
+    expect(document.activeElement).toBe(inRow(el, 't1', 'tasks-group-move-to'))
+    expect(layout(el)[1]).toEqual(['tg_x', ['t3', 't1'], []])
+
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(layout(el)).toEqual([['tg_l1', [], ['t4']], ['tg_x', ['t2', 't3', 't1'], []]])
+    expect(shown(el, 'tasks-groups-hidden-by-filter')).toBeNull()
+  })
+
+  it('filters flat rows while groups are unavailable and keeps the query on recovery', async () => {
+    h_.listGroupsReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(must(el, 'tasks-list-detail-search'), 'keep')
+    expect(rowOrder(el, 'tasks-list-detail-item')).toEqual(['t1', 't3'])
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 2 项不在当前筛选结果中')
+    must(el, 'tasks-groups-unavailable')
+    await click(el, 'tasks-groups-refresh')
+    expect(layout(el)).toEqual([['tg_l1', [], []], ['tg_x', ['t1', 't3'], []]])
+  })
+
+  it.each(['missing row', 'truncated items'])('keeps moves disabled under a filter with %s', async (reason) => {
+    if (reason === 'missing row') {
+      h_.listPlacementsReply.mockReturnValueOnce(page([...listPlacements.tl_1, at('tg_x', 'missing', 3)], ''))
+    } else {
+      h_.itemsReply.mockReturnValueOnce(jsonResponse(200, { items: listRows.tl_1, total: 5 }))
+        .mockReturnValueOnce(jsonResponse(200, { items: [], total: 5 }))
+    }
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(must(el, 'tasks-list-detail-search'), 'keep')
+    expect(layout(el)[1]).toEqual(['tg_x', ['t1', 't3'], []])
+    must(el, 'tasks-groups-reorder-off')
+    const down = inRow(el, 't1', 'tasks-group-move-down') as HTMLButtonElement
+    expect(down.disabled).toBe(true)
+    down.disabled = false
+    await clickIn(el, 't1', 'tasks-group-move-down')
+    expect(writes()).toEqual([])
+  })
+})
+
 describe('/task-lists/:id — who may change the groups', () => {
   it.each(['owner', 'edit'] as const)('%s: moves, handles and the group forms', async (role) => {
     lists.tl_1 = listBody('tl_1', { myRole: role, ownerId: role === 'owner' ? 'u1' : 'u9' })

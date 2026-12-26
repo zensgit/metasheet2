@@ -112,8 +112,59 @@
             role="status"
           >{{ t.listItemsUnavailable }}</p>
           <template v-else>
+            <div class="tasks-list-page__filters">
+              <div>
+                <label for="tasks-list-detail-search">{{ t.searchLabel }}</label>
+                <input
+                  id="tasks-list-detail-search"
+                  ref="searchField"
+                  v-model="searchInput"
+                  type="search"
+                  autocomplete="off"
+                  data-testid="tasks-list-detail-search"
+                  :maxlength="TASK_SEARCH_MAX_LENGTH"
+                  :placeholder="t.searchPlaceholder"
+                  :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
+                />
+              </div>
+              <div>
+                <label for="tasks-list-detail-status">{{ t.statusFilterLabel }}</label>
+                <select
+                  id="tasks-list-detail-status"
+                  v-model="statusFilter"
+                  data-testid="tasks-list-detail-status"
+                  :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
+                >
+                  <option value="open">{{ t.statusFilterOpen }}</option>
+                  <option value="done">{{ t.statusFilterDone }}</option>
+                  <option value="all">{{ t.statusFilterAll }}</option>
+                </select>
+              </div>
+              <button
+                v-if="filtering"
+                type="button"
+                data-testid="tasks-list-detail-clear-filters"
+                @keydown.enter="$event.repeat && $event.preventDefault()"
+                @click="$event.detail < 2 && clearFilters()"
+              >{{ t.listClearFilters }}</button>
+            </div>
+            <p
+              v-if="itemsResult.truncated"
+              id="tasks-list-detail-filter-scope"
+              class="tasks-list-page__message"
+              data-testid="tasks-list-detail-filter-scope"
+            >{{ t.listFilterLoadedOnly }}</p>
+            <p v-if="hiddenCount" class="tasks-list-page__message" data-testid="tasks-groups-hidden-by-filter" role="status">
+              {{ fmt.listItemsHiddenByFilter(hiddenCount) }}
+            </p>
+            <p v-if="hiddenReopenId" class="tasks-list-page__message" data-testid="tasks-list-detail-reopened-hidden" role="status">
+              {{ t.listReopenedHidden }}
+            </p>
             <p v-if="itemsResult.items.length === 0" class="tasks-list-page__message" data-testid="tasks-list-detail-items-empty">
               {{ t.listItemsEmpty }}
+            </p>
+            <p v-else-if="visibleItems.length === 0" class="tasks-list-page__message" data-testid="tasks-list-detail-items-filtered-empty" role="status">
+              {{ t.listItemsFilteredEmpty }}
             </p>
             <!-- The grouping board (design §4.4, §6): flat rows until the groups and the placements are
                  in, grouped rows after. Each row's content is this page's. The board shows for an empty
@@ -122,7 +173,8 @@
               v-model:pending="pending"
               scope="list"
               :list-id="listId"
-              :items="itemsResult.items"
+              :items="visibleItems"
+              :rows-filtered="rowsFiltered"
               :groups="groupsResult.kind === 'ok' ? groupsResult.groups : null"
               :placements="placementsResult.kind === 'ok' ? placementsResult.placements : null"
               :unavailable="groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable'"
@@ -193,6 +245,9 @@
             @retry-cancelled="clearCreateRetryBanner"
             @org-missing="orgMissing = true"
           />
+          <p v-if="createdHidden" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
+            {{ t.listCreatedHidden }}
+          </p>
 
           <!-- A task is picked by title; the task-id form stays as the secondary entry, folded until it
                is asked for. The add error sits below both, so a failed pick shows too. -->
@@ -424,6 +479,7 @@ import {
   type TaskListItem,
   type TaskListRole,
   type TaskPlacement,
+  type TaskStatusFilter,
   type WriteFailure,
 } from '../../tasks/tasksApi'
 import { formatViewerInstant } from '../../tasks/tasksDateDisplay'
@@ -431,6 +487,7 @@ import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
 import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
+import { TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
 import { rememberTaskListOrigin } from '../../tasks/taskListReturn'
@@ -585,6 +642,55 @@ function noteHostInteraction(): void {
   hostInteractions += 1
 }
 
+const searchField = ref<HTMLInputElement | null>(null)
+const searchInput = ref('')
+const searchTerm = computed(() => taskSearchTerm(searchInput.value))
+const statusFilter = ref<TaskStatusFilter>('all')
+const filtering = computed(() => statusFilter.value !== 'all' || searchTerm.value !== '')
+const createdHidden = ref(false)
+const hiddenReopenId = ref<string | null>(null)
+
+function matchesFilters(item: Pick<TaskListItem, 'title' | 'status'>): boolean {
+  return (statusFilter.value === 'all' || item.status === statusFilter.value)
+    && (!searchTerm.value || titleHoldsTaskSearch(item.title, searchTerm.value))
+}
+
+const loadedItems = computed(() => itemsResult.value.kind === 'ok' ? itemsResult.value.items : [])
+const visibleItems = computed(() => filtering.value ? loadedItems.value.filter(matchesFilters) : loadedItems.value)
+const hiddenCount = computed(() => loadedItems.value.length - visibleItems.value.length)
+const rowsFiltered = computed(() => {
+  if (!hiddenCount.value || placementsResult.value.kind !== 'ok') return false
+  // A placement missing even from the unfiltered read must still block moves.
+  const loaded = new Set(loadedItems.value.map(item => item.id))
+  return placementsResult.value.placements.every(placement => loaded.has(placement.taskId))
+})
+
+function resetFilters(): void {
+  searchInput.value = ''
+  statusFilter.value = 'all'
+}
+
+function clearFilters(): void {
+  resetFilters()
+  searchField.value?.focus()
+}
+
+watch([searchTerm, statusFilter], () => {
+  if (!actorNames.identityHolds()) return
+  createdHidden.value = false
+  hiddenReopenId.value = null
+})
+
+watch(visibleItems, async (rows) => {
+  if (!filtering.value) return
+  const isHidden = (id: string) => !rows.some(item => item.id === id) && loadedItems.value.some(item => item.id === id)
+  if (confirmingRemoveId.value && isHidden(confirmingRemoveId.value)) confirmingRemoveId.value = null
+  const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
+  if (!row?.dataset.taskId || !pageRef.value?.contains(row) || !isHidden(row.dataset.taskId)) return
+  await nextTick()
+  if (document.activeElement === document.body) searchField.value?.focus()
+})
+
 // The viewer's own id, resolved once per account, for the creator half of the archive rule.
 const currentUserId = ref<string | null>(null)
 const currentUserStatus = ref<'pending' | 'known' | 'unavailable'>('pending')
@@ -717,6 +823,12 @@ function acceptItems(page: Extract<CollectionResult<TaskListItem>, { kind: 'ok' 
     const retained = itemsResult.value.items.filter(item => ids.has(item.id))
     itemsResult.value = { kind: 'ok', items: retained, truncated: retained.length < page.items.length }
     return
+  }
+  if (filtering.value) {
+    // The list learns about a reopen when it next reads the same task.
+    const done = new Set(loadedItems.value.filter(item => item.status === 'done').map(item => item.id))
+    hiddenReopenId.value = page.items.find(item => item.status === 'open'
+      && (done.has(item.id) || item.id === hiddenReopenId.value) && !matchesFilters(item))?.id ?? null
   }
   itemsResult.value = { kind: 'ok', items: page.items, truncated }
 }
@@ -1097,6 +1209,9 @@ async function runListTaskCreation(
 ): Promise<void> {
   if (pending.value || !canCreateInList.value || !actorNames.identityHolds()) return
   const id = listId.value
+  // The form clears its title before it returns success, including on an add retry.
+  const title = pageRef.value?.querySelector<HTMLInputElement>('#list-create-title')?.value ?? ''
+  createdHidden.value = false
   banner.value = null
   addTaskError.value = null
   const identity = actorNames.identitySwitches()
@@ -1106,7 +1221,10 @@ async function runListTaskCreation(
   pending.value = true
   try {
     const added = await action(id, isCurrent)
-    if (added && isCurrent()) await refreshListItems()
+    if (added && isCurrent()) {
+      createdHidden.value = !matchesFilters({ title, status: 'open' })
+      await refreshListItems()
+    }
   } finally {
     if (token === writeToken) pending.value = false
   }
@@ -1166,6 +1284,7 @@ function reloadListQuietly(): Promise<void> {
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
   hostInteractions += 1
+  resetFilters()
   listGeneration += 1
   itemsGeneration += 1
   groupsGeneration += 1
@@ -1270,6 +1389,26 @@ onBeforeUnmount(() => {
   padding: 0;
   color: var(--ms-color-primary, #409eff);
   cursor: pointer;
+}
+
+.tasks-list-page__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.tasks-list-page__filters > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tasks-list-page__filters input,
+.tasks-list-page__filters select {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tasks-list-page__event-list {
