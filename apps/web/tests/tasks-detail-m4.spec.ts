@@ -5148,6 +5148,39 @@ describe('package 1b — account switches on the detail page', () => {
     expect(shown(el, 'tasks-detail-batch')).toBeNull()
   })
 
+  it.each(['permission', 'completion', 'unchanged'])('expires self-removal after a batch reread (%s)', async change => {
+    const el = await mountAt('/tasks/t1')
+    h_.followerReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    await tickTwo(el, 'follower')
+    await click(el, 'task-people-picker-confirm')
+    typeComment(el, 'keep this')
+    await click(el, 'tasks-detail-assignee-remove')
+    const discard = must(el, 'tasks-description-discard')
+    h_.detailReply.mockResolvedValueOnce(jsonResponse(200, memberBody({
+      canEdit: true, canManageMembers: change !== 'permission',
+    }, {
+      assignees: [
+        { userId: 'u1', completedAt: null },
+        { userId: 'u2', completedAt: change === 'completion' ? '2031-03-15T01:30:00.000Z' : null },
+      ],
+    })))
+    await click(el, 'tasks-detail-batch-retry')
+    await flush()
+    expect(detailReads()).toBe(2)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    discard.click()
+    await flush()
+    expect(requests('DELETE', '/api/tasks/t1/assignees/u1')).toHaveLength(0)
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect((must(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('keep this')
+    expect(unloadPrevented()).toBe(true)
+    if (change === 'permission') expect(shown(el, 'tasks-detail-assignee-remove')).toBeNull()
+    if (change === 'completion') {
+      await click(el, 'tasks-detail-assignee-remove')
+      expect(text(el, 'tasks-detail-membership-prompt')).toContain('完成')
+    }
+  })
+
   it('returns focus after a retry click that did not focus the button', async () => {
     const el = await mountAt('/tasks/t1')
     h_.followerReply.mockResolvedValueOnce(jsonResponse(403, {}))
