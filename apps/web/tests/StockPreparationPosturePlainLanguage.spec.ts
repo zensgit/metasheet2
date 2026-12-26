@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   STOCK_PREP_BOARD_ERROR_GENERIC,
   STOCK_PREP_BOARD_ERROR_PLAIN,
+  STOCK_PREP_BLOCKER_PLAIN,
   STOCK_PREP_CONFLICT_TYPE_PLAIN,
   STOCK_PREP_ERROR_COPY_SENTENCE,
   STOCK_PREP_ERROR_GENERIC,
@@ -118,6 +119,30 @@ describe('stock-prep posture plain language', () => {
         + 'Add an entry to STOCK_PREP_POSTURE_PLAIN — an operator reading a deploy window should never '
         + 'meet a bare state token.',
     ).toEqual([])
+  })
+
+  it('carries a plain-language line for EVERY deployment blocker the server can emit', () => {
+    const text = fs.readFileSync(path.join(path.dirname(SOURCE_PREFLIGHT_PATH), 'stock-preparation-preflight.cjs'), 'utf8')
+    const start = text.indexOf('const PREFLIGHT_BLOCKER_CODES = Object.freeze({')
+    expect(start).toBeGreaterThan(0)
+    const codes = [...text.slice(start, text.indexOf('\n})', start)).matchAll(/'(STOCK_PREP_[A-Z_]+)'/g)].map((match) => match[1])
+    expect(codes).toContain('STOCK_PREP_CARRY_TARGET_NOT_OWNED')
+    expect(Object.keys(STOCK_PREP_BLOCKER_PLAIN).sort()).toEqual([...codes].sort())
+  })
+
+  it('does not claim that a pull needs the field mapping file', () => {
+    const plain = STOCK_PREP_BLOCKER_PLAIN.STOCK_PREP_EXT_FIELD_MAPPING_NOT_CONFIGURED
+    expect(plain.zhNext).toContain('照样能拉取数据')
+    expect(plain.zhNext).not.toContain('拉不到数据')
+    expect(plain.enNext).not.toContain('no data arrives')
+  })
+
+  it('says that a moved part loses what was filled into a column the binding does not name', () => {
+    const plain = STOCK_PREP_BLOCKER_PLAIN.STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND
+    expect(plain.zhNext).toContain('带不过去')
+    expect(plain.zhNext).not.toContain('拉取不受影响')
+    expect(plain.enNext).toContain('leaves behind what was filled')
+    expect(plain.zhNext).toContain('每个项目有自己的备料表时不受影响')
   })
 
   // THE SAME GUARANTEE, ON THE SOURCE PREFLIGHT'S REGISTERS.
@@ -281,7 +306,9 @@ describe('stock-prep posture plain language', () => {
     const plain = stockPrepErrorPlain('PREP_LINE_EXPORT_PROJECT_NOT_FOUND')
     expect(plain.zh).toContain('没有写入过备料行')
     expect(plain.zhNext).toContain('数据冲突确认')
-    expect(plain.zhNext).toContain('项目接入')
+    expect(plain.zhNext).toContain('「项目列表」')
+    expect(plain.zhNext).toContain('「从PLM拉取数据」')
+    expect(plain.zhNext, 'no such page on the menu').not.toContain('项目接入')
     // It must NOT be the generic write-shaped fallback — that would be the bug this entry closes.
     expect(plain).not.toBe(STOCK_PREP_ERROR_GENERIC)
     expect(plain.zh).not.toBe(STOCK_PREP_ERROR_GENERIC.zh)
@@ -297,7 +324,9 @@ describe('stock-prep posture plain language', () => {
     expect(plain.zh).not.toBe(STOCK_PREP_ERROR_GENERIC.zh)
     // Reading 1 — nothing written yet — with the same next step as the code-carrying 404.
     expect(plain.zhNext).toContain('数据冲突确认')
-    expect(plain.zhNext).toContain('项目接入')
+    expect(plain.zhNext).toContain('「项目列表」')
+    expect(plain.zhNext).toContain('「从PLM拉取数据」')
+    expect(plain.zhNext, 'no such page on the menu').not.toContain('项目接入')
     // Reading 2 — the request never reached the export route — which only an admin can settle.
     expect(plain.zhNext).toContain('管理员')
     // The one instruction that is wrong either way.
@@ -366,8 +395,8 @@ describe('stock-prep posture plain language', () => {
     }
     // The binding refusals name the admin's first check — the preflight step, by its on-screen name.
     for (const code of ['STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH', 'STOCK_PREPARATION_HANDOFF_TARGET_OWNER_UNKNOWN']) {
-      expect(stockPrepErrorPlain(code).zhNext, `${code} names the preflight step`).toContain('看看还缺什么')
-      expect(stockPrepErrorPlain(code).enNext, `${code} names the preflight step (en)`).toContain('See what is missing')
+      expect(stockPrepErrorPlain(code).zhNext, `${code} names the preflight step`).toContain('体检：这套部署缺什么')
+      expect(stockPrepErrorPlain(code).enNext, `${code} names the preflight step (en)`).toContain('Health check: what this deployment is missing')
     }
     // The 501 is a server upgrade, which the preflight cannot fix; it says so instead.
     expect(stockPrepErrorPlain('STOCK_PREPARATION_HANDOFF_PROVISIONING_UNAVAILABLE').zhNext).toContain('升级服务端')

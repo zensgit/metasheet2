@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h as createElement, nextTick, reactive, ref, type App as VueApp, type Component } from 'vue'
-import { getAuthPrincipalKey, notifyAuthPrincipalChange, readAuthSessionSignature } from '../src/composables/authPrincipal'
+import { createApp, defineComponent, h as createElement, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 // 项目备料页 — THE PAGE, and the four claims it must not get wrong.
 //
@@ -73,6 +73,8 @@ vi.mock('vue-router', () => ({
 }))
 
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
+import StockPreparationInstallView from '../src/components/integration/stockPreparation/StockPreparationInstallView.vue'
+import { takeYidaSetupOpen } from '../src/services/integration/stockPreparation/yidaSetupArrival'
 import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
 vi.mock('../src/services/integration/stockPreparation/operationsAssistant', () => ({ readOperationsAnswer: vi.fn() }))
 import StockPreparationWorkspace from '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
@@ -1618,7 +1620,7 @@ describe('项目备料页 — the operator project board', () => {
     const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue({ ...todoTarget, may: { create: false, archive: true, restore: false } }) } })
     const order = ['stock-prep-project-board-actions', 'stock-prep-project-target-status', 'stock-prep-project-board-pull',
       'stock-prep-project-board-status', 'stock-prep-project-settings-title', 'stock-prep-project-material-rules',
-      'stock-prep-project-board-yida', 'stock-prep-project-advanced', 'stock-prep-project-board-yida-preview-toggle']
+      'stock-prep-project-board-yida', 'stock-prep-project-advanced']
     const found = [...root.querySelectorAll<HTMLElement>('[data-testid]')].map(element => element.dataset.testid!).filter(id => order.includes(id))
     expect(found).toEqual(order)
   })
@@ -2538,18 +2540,51 @@ describe('项目备料页 — the operator project board', () => {
       expect(yidaFetch).toHaveBeenCalledTimes(requests)
     })
 
-    it('leads an unfinished setup to its place under 「高级」 on this page', async () => {
+    it('leads an unfinished setup to 「数据来源与体检」, and leaves no request behind when the way out is refused', async () => {
       status = { ...yidaInitialized, status: 'ready', draft: null }
-      const stages = vi.fn()
+      const arrivals: boolean[] = []
+      let refused = false
+      const stages = vi.fn(() => { if (!refused) arrivals.push(takeYidaSetupOpen()) })
       const { root } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) }, { onNavigateStage: stages })
       await press(root, 'stock-prep-project-yida-toggle')
       expect(root.querySelector<HTMLElement>(yidaState)!.dataset.state).toBe('setup-required')
+      const requests = yidaFetch.mock.calls.length
       await press(root, 'stock-prep-project-yida-setup')
-      expect(root.querySelector<HTMLDetailsElement>('[data-testid="stock-prep-project-advanced"]')!.open).toBe(true)
-      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
-      expect((document.activeElement as HTMLElement).dataset.testid).toBe('stock-prep-project-board-yida-preview-toggle')
-      expect(stages).not.toHaveBeenCalled()
+      expect(stages.mock.calls).toEqual([['install']])
+      expect(arrivals).toEqual([true])
+      refused = true
+      await press(root, 'stock-prep-project-yida-setup')
+      expect(stages).toHaveBeenCalledTimes(2)
+      expect(takeYidaSetupOpen()).toBe(false)
       expect(confirm).not.toHaveBeenCalled()
+      expect(yidaFetch).toHaveBeenCalledTimes(requests)
+    })
+
+    it('arrives there with the setup open, in view and focused', async () => {
+      status = { ...yidaInitialized, status: 'ready', draft: null }
+      const scrolled: Array<string | undefined> = []
+      const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+      Element.prototype.scrollIntoView = function (this: HTMLElement) { scrolled.push(this.dataset.testid) }
+      try {
+        // One v-if chain, as in the shell: the link unmounts this page and mounts the other in the same update.
+        const stage = ref('project-board')
+        const projectTargetApi = { readYidaConfiguration, get: vi.fn().mockResolvedValue(todoTarget) }
+        app = createApp(() => stage.value === 'install'
+          ? createElement(StockPreparationInstallView, { scope: SCOPE, mode: 'review' })
+          : createElement(StockPreparationProjectBoardView, {
+            scope: SCOPE, projectNo: PROJECT_NO, projectTargetApi, onNavigateStage: (key: string) => { stage.value = key } }))
+        app.mount(container!)
+        await flush()
+        await press(container!, 'stock-prep-project-yida-toggle')
+        await press(container!, 'stock-prep-project-yida-setup')
+        expect(container!.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
+        expect(container!.querySelector('[data-testid="stock-prep-yida-setup-status"]')!.textContent).toBe('未接入')
+        expect((document.activeElement as HTMLElement).dataset.testid).toBe('stock-prep-yida-setup-toggle')
+        expect(scrolled).toContain('stock-prep-yida-setup-entry')
+      } finally {
+        if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original)
+        else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      }
     })
 
     it.each(['setup link', 'focus'])('a session changed without a notice closes the part on the next %s', async trigger => {
@@ -2562,7 +2597,7 @@ describe('项目备料页 — the operator project board', () => {
       localStorage.setItem('auth_token', 'sa04-actor-b')
       if (trigger === 'focus') { window.dispatchEvent(new Event('focus')); await flush() } else await press(root, 'stock-prep-project-yida-setup')
       expect(root.querySelector(yidaState)).toBeNull()
-      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
+      expect(takeYidaSetupOpen()).toBe(false)
     })
 
     it('does not stay on reading when the page loses an archived registration behind an open part', async () => {
@@ -2606,10 +2641,8 @@ describe('项目备料页 — the operator project board', () => {
     const root = await mountBoard()
     expect(root.querySelector(yidaAdminOnly)?.textContent?.trim()).toBe('宜搭推送目标由平台管理员配置，请联系平台管理员。')
     expect(root.querySelector('[data-testid="stock-prep-project-yida"]')!.querySelectorAll('button')).toHaveLength(0)
-    expect(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')).toBeNull()
     expect(root.textContent).not.toContain('宜搭准备')
     expect(root.textContent).not.toContain('单行确认')
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
   })
 
   it('B-04: YiDa entries render exactly for the literal platform admin, never for an expanding grant', async () => {
@@ -2629,9 +2662,7 @@ describe('项目备料页 — the operator project board', () => {
       h.roles = roles
       const root = await mountBoard()
       const yida = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-yida"]')
-      const toggle = root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')
       expect(canOpenStockPrepYidaEntries({ permissions, roles }), `${name} predicate`).toBe(expected)
-      expect(toggle !== null, `${name} toggle`).toBe(expected)
       expect(yida !== null && !yida.disabled, `${name} entry`).toBe(expected)
       expect(root.querySelector(yidaToggle) !== null, `${name} configuration`).toBe(expected)
       expect(root.querySelector(yidaAdminOnly) !== null, `${name} sentence`).toBe(!expected)
@@ -2655,103 +2686,17 @@ describe('项目备料页 — the operator project board', () => {
       expect(open).not.toHaveBeenCalled()
       expect(root.querySelector('[data-testid="stock-prep-project-yida-error"]')).not.toBeNull()
     }
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
   })
 
-  it('B-04: the explicit setup tool keeps first-time setup and local rehearsal available', async () => {
+  it('holds no part of the first-time setup, so an administrator without another tool there has no 「高级」', async () => {
     asYidaAdmin()
     const root = await mountBoard()
-    const yida = root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement
-    expect(yida).not.toBeNull()
-    expect(yida.disabled).toBe(false)
-    expect(yida.textContent).toContain('宜搭首次接入与维护')
-    expect(root.textContent).not.toContain('单行确认')
-    const callsBefore = h.apiFetch.mock.calls.length
-    const fetchSpy = vi.spyOn(globalThis, 'fetch')
-    const setSpy = vi.spyOn(Storage.prototype, 'setItem')
-    const removeSpy = vi.spyOn(Storage.prototype, 'removeItem')
-    try {
-      yida.click(); await flush()
-      const panel = root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')
-      expect(panel).not.toBeNull()
-      expect(root.querySelector('[data-testid="stock-prep-yida-owner-send-panel"]')).toBeNull()
-      // 四步配置 (T-13): the four steps render; the contract picker and the separate initialization entry are gone.
-      // With no valid session token the panel makes no request at all, and the CREATE entry stays absent.
-      expect(panel!.querySelector('[data-testid="sp-yida-steps"]')?.textContent).toContain('保存启用')
-      expect(panel!.querySelector('[data-testid="sp-yida-preview-mode"]')).toBeNull()
-      expect(panel!.querySelector('[data-testid="sp-yida-initialization-open"]')).toBeNull()
-      ;(panel!.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click(); await flush()
-      expect((panel!.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
-      expect(panel!.querySelector('[data-testid="sp-yida-owner-open"]')).toBeNull()
-      expect(fetchSpy).not.toHaveBeenCalled()
-      expect(h.apiFetch.mock.calls).toHaveLength(callsBefore)
-      expect(setSpy).not.toHaveBeenCalled()
-      expect(removeSpy).not.toHaveBeenCalled()
-    } finally { fetchSpy.mockRestore(); setSpy.mockRestore(); removeSpy.mockRestore() }
+    expect(root.querySelector('[data-testid="stock-prep-project-yida"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-advanced"]')).toBeNull()
+    expect(root.textContent).not.toMatch(/接入工具|首次接入/)
   })
 
-  it('SA04: static Yida preview remains a separate local-only toggle beside the preparation entry', async () => {
-    asYidaAdmin()
-    const root = await mountBoard()
-    const entry = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
-    const toggle = root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement
-    expect(entry.disabled).toBe(false)
-    expect(toggle.disabled).toBe(false)
-    const callsBefore = h.apiFetch.mock.calls.length
-
-    toggle.click()
-    await flush()
-    const panel = root.querySelector('[data-testid="stock-prep-yida-preview-panel"]') as HTMLElement
-    expect(panel).not.toBeNull()
-    ;(panel.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click()
-    await flush()
-    expect((panel.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
-    expect(h.apiFetch.mock.calls).toHaveLength(callsBefore)
-    expect(entry.disabled).toBe(false)
-    expect(root.querySelector('[data-testid="stock-prep-yida-owner-send-panel"]')).toBeNull()
-  })
-
-  it('SA04: changing tenant, workspace, or project closes local preview state', async () => {
-    asYidaAdmin()
-    const liveScope = reactive({ ...SCOPE })
-    const liveProjectNo = ref(PROJECT_NO)
-    app = createApp(() => createElement(StockPreparationProjectBoardView, {
-      scope: { ...liveScope },
-      projectNo: liveProjectNo.value,
-    }))
-    app.mount(container!)
-    await flush()
-    const root = container!
-    const toggle = () => root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement
-    toggle().click()
-    await flush()
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
-    ;(root.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click()
-    await flush()
-    expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
-
-    liveScope.tenantId = 'tenant-b'
-    await flush()
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
-    toggle().click()
-    await flush()
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
-    expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
-    expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
-
-    liveScope.workspaceId = 'workspace-other'
-    await flush()
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
-    toggle().click()
-    await flush()
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
-
-    liveProjectNo.value = 'OTHER-PROJECT'
-    await flush()
-    expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
-  })
-
-  describe('SA04: local Yida preview follows the auth session', () => {
+  describe('SA04: the YiDa entries follow the auth session', () => {
     const keys = ['auth_token', 'user_permissions', 'user_roles'] as const
     let previous: Array<string | null>
 
@@ -2771,100 +2716,17 @@ describe('项目备料页 — the operator project board', () => {
       })
     })
 
-    async function populate(root: HTMLElement): Promise<string> {
-      ;(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement).click()
-      await flush()
-      ;(root.querySelector('[data-testid="sp-yida-example-primary"]') as HTMLButtonElement).click()
-      await flush()
-      const rows = (root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value
-      expect(rows).not.toBe('')
-      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
-      return rows
-    }
-
-    async function expectBlankOnReopen(root: HTMLElement): Promise<void> {
-      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
-      ;(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement).click()
-      await flush()
-      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
-      expect((root.querySelector('[data-testid="sp-yida-app-type"]') as HTMLInputElement).value).toBe('')
-      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe('')
-    }
-
-    it('unmounts the populated panel when account B takes the same project and scope', async () => {
-      const root = await mountBoard()
-      await populate(root)
-      notifyAuthPrincipalChange()
-      localStorage.setItem('auth_token', 'sa04-actor-b')
-      await flush()
-      await expectBlankOnReopen(root)
-    })
-
-    it('unmounts on a same-subject token rotation', async () => {
-      const token = (issued: number) => `header.${btoa(JSON.stringify({ sub: 'sa04-actor-a', iat: issued }))}.signature`
-      localStorage.setItem('auth_token', token(1))
-      const root = await mountBoard()
-      await populate(root)
-      const principal = getAuthPrincipalKey()
-      const session = readAuthSessionSignature()
-      notifyAuthPrincipalChange()
-      localStorage.setItem('auth_token', token(2))
-      expect(getAuthPrincipalKey()).toBe(principal)
-      expect(readAuthSessionSignature()).not.toBe(session)
-      await flush()
-      await expectBlankOnReopen(root)
-    })
-
-    it('closes before reopening when a token changed without a storage or auth event', async () => {
-      const root = await mountBoard()
-      await populate(root)
-      localStorage.setItem('auth_token', 'sa04-actor-b')
-      ;(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]') as HTMLButtonElement).click()
-      await flush()
-      await expectBlankOnReopen(root)
-    })
-
-    it('unmounts on a permission snapshot revocation signalled by storage', async () => {
-      const root = await mountBoard()
-      await populate(root)
-      localStorage.setItem('user_permissions', '[]')
-      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
-      await flush()
-      await expectBlankOnReopen(root)
-    })
-
     it('re-reads YiDa entry visibility when the session snapshot drops to operate tier', async () => {
       localStorage.setItem('user_permissions', JSON.stringify(h.permissions))
       const root = await mountBoard()
-      await populate(root)
+      expect(root.querySelector(yidaToggle)).not.toBeNull()
       h.permissions = ['stock-prep:read', 'stock-prep:operate']
       localStorage.setItem('user_permissions', JSON.stringify(h.permissions))
       window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
       await flush()
-      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
-      expect(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')).toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-project-board-yida"]')).toBeNull()
+      expect(root.querySelector(yidaToggle)).toBeNull()
       expect(root.querySelector(yidaAdminOnly)).not.toBeNull()
-    })
-
-    it('unmounts when focus discovers a changed permission snapshot', async () => {
-      const root = await mountBoard()
-      await populate(root)
-      localStorage.setItem('user_permissions', '[]')
-      window.dispatchEvent(new Event('focus'))
-      await flush()
-      await expectBlankOnReopen(root)
-    })
-
-    it('keeps populated local work on unchanged focus, storage and auth notification', async () => {
-      const root = await mountBoard()
-      const rows = await populate(root)
-      window.dispatchEvent(new Event('focus'))
-      window.dispatchEvent(new Event('storage'))
-      notifyAuthPrincipalChange()
-      await flush()
-      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).toBe(rows)
-      expect((root.querySelector('[data-testid="sp-yida-rows"]') as HTMLTextAreaElement).value).not.toBe('')
     })
 
     it('removes its storage and focus listeners on board unmount', async () => {
@@ -4027,6 +3889,23 @@ describe('项目备料页 — the operator project board', () => {
     // near-identically worded buttons on one screen with the upper one doing the work.
     expect(syncApi.dryRun, 'and the sync it names actually ran').toHaveBeenCalled()
     expect(navigateStageSpy, 'never asked the shell to switch tabs — the panel already IS 上面').not.toHaveBeenCalled()
+  })
+
+  it.each([[1, 'resync'], [0, 'clear']])('P1-2 (§4.2 rule 4): after a held run with %s row(s) waiting there, a count that drops to zero reads as %s', async (waiting, step) => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const syncApi = syncApiDouble({
+      dryRun: vi.fn().mockResolvedValue({ status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok', counts: { manual_confirm: 1 } }),
+      // The run's own reconcile closed the old rows; what is held now is of a kind that page does not take, or one row waits.
+      reconcile: vi.fn().mockResolvedValue({ counts: { pending: waiting, confirmed: 0 }, evidence: { outOfScopeManualConfirm: waiting ? {} : { lineage_mismatch: 1 } } }),
+    })
+    const root = await mountBoard({ syncApi })
+    state.boardPending = 0 // what the board reads after the run
+    ;(root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.getAttribute('data-verdict')).toBe('held'))
+    await flush()
+    const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
+    expect(bar.getAttribute('data-next-step')).toBe(step)
   })
 
   it('P1-2 (R-11): 面板 2 carries no control whose click goes nowhere, and no second way to change project', async () => {

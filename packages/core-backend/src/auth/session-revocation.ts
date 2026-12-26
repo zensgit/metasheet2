@@ -112,23 +112,18 @@ async function writeWatermarkRow(client: WatermarkClient, userId: string, option
   return row
 }
 
+/**
+ * The watermark of a password set by its owner, written on the transaction of that change. The caller
+ * has declared the user exclusive on this transaction and still holds the key: the watermark is the
+ * clock read now, and it commits or rolls back with the change. The session of the owner is then issued
+ * against the returned watermark (passwordChangeSessionIssuedAt). Never call revokeUserSessions inside
+ * a transaction that holds the key of the same user: it would wait for that key on a second connection.
+ */
 export async function writePasswordChangeWatermarkOnTransaction(
   client: WatermarkClient, userId: string, options: WatermarkWriter,
 ): Promise<RevocationWatermark> {
   const row = await writeWatermarkRow(client, userId, options)
   return { timestampUs: row.watermark_us, rowVersion: row.row_version }
-}
-
-/**
- * The watermark of a change, written on the transaction of that change. The caller has declared the
- * user exclusive on this transaction and still holds the key: the watermark is the clock read now,
- * and it commits or rolls back with the change. Never call revokeUserSessions inside a transaction
- * that holds the key of the same user: it would wait for that key on a second connection.
- */
-export async function writeSessionWatermarkOnTransaction(
-  client: WatermarkClient, userId: string, options: WatermarkWriter,
-): Promise<SessionRevocationSnapshot> {
-  return snapshotOf(await writeWatermarkRow(client, userId, options))
 }
 
 export async function revokeUserSessions(

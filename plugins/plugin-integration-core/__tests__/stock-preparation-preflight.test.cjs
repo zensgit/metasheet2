@@ -1241,6 +1241,54 @@ async function carryBindingReportsWhatTheWallWillDo() {
   }
 }
 
+/**
+ * With one sheet per project the routes above resolve the project's own sheet, so the bound one can
+ * be foreign or half-mapped without refusing a single click. Only a switch WITHOUT the registry
+ * leaves those routes on the bound sheet.
+ */
+async function carryBindingFaultsAreSilentWithProjectSheets() {
+  const codes = [PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_NOT_OWNED, PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_HUMAN_FIELDS_UNBOUND]
+  const reported = (res) => res.body.data.blockers.map((entry) => entry.code).filter((code) => codes.includes(code))
+  const faulty = (services, objectId = DECLARED_SANDBOX_OBJECT_ID, packs = { [PACK_ID]: packDeclaring(DECLARED_SANDBOX_OBJECT_ID) }) => mount({
+    packs,
+    extFieldMapping: packs[PACK_ID] ? EXT_FIELD_MAPPING_CONFIG : undefined,
+    objects: readyObjects(DECLARED_SANDBOX_OBJECT_ID),
+    config: tableActionConfig({ objectId, sheetId: 'sheet_bound_by_hand', without: [HUMAN_PRESERVED_FIELD_IDS[0]] }),
+    ownedSheetIds: [],
+    services,
+  })
+  const store = {
+    async count() { return 1 },
+    async get() { return null },
+    async list() { return [] },
+    async create() { throw new Error('the preflight must not write the registry') },
+  }
+  const env = sandboxEnv([DECLARED_SANDBOX_OBJECT_ID])
+  const switchedOn = { ...env, [PROJECT_SHEETS_ENABLED_ENV]: 'true' }
+
+  const off = await preflight(faulty({ stockPreparationProjectTargetStore: store }), { env })
+  assert.deepEqual(reported(off), codes, 'one shared sheet: both faults are blockers')
+
+  const on = await preflight(faulty({ stockPreparationProjectTargetStore: store }), { env: switchedOn })
+  assert.deepEqual(reported(on), [], 'one sheet per project: neither fault refuses anything')
+  assert.equal(on.body.data.ready, true)
+  assert.equal(on.body.data.checks.carryTargetBinding.carryWouldRefuseWith, null)
+  assert.equal(on.body.data.checks.carryTargetBinding.ownershipState, 'not_owned_by_this_project', 'the fact itself stays readable')
+
+  // New project sheets take their columns from the bound object, so naming another one is not harmless.
+  const elsewhere = await preflight(faulty({ stockPreparationProjectTargetStore: store }, EXISTING_SANDBOX_OBJECT_ID), { env: switchedOn })
+  assert.deepEqual(reported(elsewhere), codes, 'a binding to an object without the installed columns')
+
+  // Without a column list there are no such columns, but a project sheet still inherits the bound object's write permission.
+  const noList = (objectId, runEnv) => preflight(faulty({ stockPreparationProjectTargetStore: store }, objectId, {}), { env: runEnv })
+  assert.deepEqual(reported(await noList(DECLARED_SANDBOX_OBJECT_ID, switchedOn)), [], 'no column list')
+  assert.deepEqual(reported(await noList(EXISTING_SANDBOX_OBJECT_ID, switchedOn)), codes, 'no column list, and an object that may not be written')
+  assert.deepEqual(reported(await noList(DECLARED_SANDBOX_OBJECT_ID, env)), codes, 'no column list, one shared sheet')
+
+  const noRegistry = await preflight(faulty({}), { env: switchedOn })
+  assert.deepEqual(reported(noRegistry), codes, 'no registry: the routes still use the bound sheet')
+}
+
 // ---------------------------------------------------------------------------
 
 /**
@@ -1314,6 +1362,7 @@ async function projectSheetsSectionOnlyWhileTheSwitchIsOn() {
 async function main() {
   await routeIsRegisteredAndReadGated()
   await projectSheetsSectionOnlyWhileTheSwitchIsOn()
+  await carryBindingFaultsAreSilentWithProjectSheets()
   await fullyConfiguredDeploymentIsReady()
   await missingLedgerNamesItsEnsureCall()
   await noCustomerPackNamesTheEnvVar()
