@@ -6,7 +6,7 @@ Workflow: `.github/workflows/prod-health-probe-monitor.yml`
 
 A steady-state, external, read-only health probe for the deployed prod stack:
 
-- A GitHub-hosted runner performs `GET http://23.254.236.11:8081/api/health`
+- An external runner performs `GET /api/health` against the workflow's `HEALTH_URL`
   every 5 minutes (`schedule: */5 * * * *`; GitHub cron jitter is expected and
   acceptable — the alert logic counts runs, not wall-clock minutes).
 - The probe uses **no secrets** (public endpoint). `GITHUB_TOKEN` is used only
@@ -15,6 +15,23 @@ A steady-state, external, read-only health probe for the deployed prod stack:
   `contents: read` + `issues: write` + `actions: write`.
 - The monitor **never** restarts services, deploys, or mutates the prod host
   in any way. Diagnosis and remediation are manual.
+
+## Runner and private repository budget
+
+The default is `ubuntu-latest`. At five-minute intervals the probe alone
+schedules 8,640 jobs per 30 days. A sustained outage normally crosses the
+three-failure threshold after 10–15 minutes, plus scheduling and execution
+delays. Keep the cadence and budget for it before switching visibility.
+
+For a private repository on `main`, an operator can set the repository
+variable `MS2_PROD_HEALTH_RUNNER` to `ms2-prod-health` after provisioning
+a dedicated Linux runner with that label, outside the production network.
+It needs Bash, curl, Git, Node.js, the GitHub CLI and access to GitHub and
+the health endpoint. Keep this runner isolated from untrusted PR jobs.
+Dispatch a probe on `main` and verify both its completion and the next
+scheduled run. GitHub queues jobs for an unavailable label. If the runner
+fails, unset the variable and dispatch a fresh probe on `main`. Check the
+hosted minutes budget and use independent monitoring during the transition.
 
 ## Probe classification
 

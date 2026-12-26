@@ -2,7 +2,7 @@ name: Phase 5 Nightly Validation (External Metrics)
 
 on:
   schedule:
-    - cron: '0 2 * * *'
+    - cron: '25 2 * * 0'
   workflow_dispatch:
     inputs:
       metrics_url:

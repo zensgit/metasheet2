@@ -20,8 +20,12 @@ This folder contains GitHub Actions that validate Phase 5 SLOs against a Prometh
     `artifacts/editable-demo-grid.png`, `artifacts/editable-demo-kanban.png`,
     `artifacts/editable-demo-ui-verification.json`, `artifacts/smoke/backend.log`, `artifacts/smoke/web.log`.
 
+- `prod-health-probe-monitor.yml`
+  - Probes every five minutes and on manual dispatch. See the [runner and alerting runbook](../../docs/development/prod-health-probe-monitor-runbook-20260714.md) for private repository costs and the dedicated runner option.
+  - The [visibility switch checklist](../../docs/operations/phase0-private-switch-checklist.md) covers the read-only preflight and host checks.
+
 - `phase5-nightly-validation-regression.yml`
-  - Triggers nightly at 02:00 UTC and via manual dispatch.
+  - Triggers on Sundays at 02:35 UTC and via manual dispatch.
   - Pre‑checks metrics endpoint reachability; skips gracefully if unreachable.
   - Runs validation (`scripts/phase5-full-validate.sh`) + report generation.
   - Uploads artifacts: `/tmp/phase5.json`, `/tmp/phase5.md`, `/tmp/regression.txt`.
@@ -36,7 +40,7 @@ This folder contains GitHub Actions that validate Phase 5 SLOs against a Prometh
   - Fails PR if `overall_status != pass`.
 
 - `dingtalk-oauth-stability-recording-lite.yml`
-  - Triggers every 2 hours (`15 */2 * * *`) and via manual dispatch.
+  - Triggers daily at 01:15 UTC (`15 1 * * *`, throttled from 2-hourly for private-repo Actions quota safety) and via manual dispatch.
   - Restores the deploy SSH key, reapplies the on-prem Alertmanager webhook config from `ALERTMANAGER_WEBHOOK_URL`, `ALERT_WEBHOOK_URL`, `SLACK_WEBHOOK_URL`, or `ATTENDANCE_ALERT_SLACK_WEBHOOK_URL` when available, runs `scripts/ops/dingtalk-oauth-stability-check.sh` against the configured `DEPLOY_HOST`, and uploads JSON/log/summary artifacts.
   - Does not run the Slack drill; it is recording-only and fails the workflow when `healthy != true`.
   - Preflight GitHub configuration with `node scripts/ops/github-actions-runtime-readiness.mjs --repo zensgit/metasheet2 --strict`.

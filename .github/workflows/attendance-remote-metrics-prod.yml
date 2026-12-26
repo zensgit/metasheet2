@@ -28,7 +28,7 @@ on:
         default: '10'
   schedule:
     # Daily at 02:10 UTC (after remote preflight at 02:05 UTC).
-    - cron: '10 2 * * *'
+    - cron: '10 2 * * 0'
 
 concurrency:
   group: attendance-remote-metrics-prod

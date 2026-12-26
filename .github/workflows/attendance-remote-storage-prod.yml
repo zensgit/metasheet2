@@ -32,7 +32,7 @@ on:
         default: '14'
   schedule:
     # Daily at 02:12 UTC (after remote metrics at 02:10 UTC; before strict gates at 02:15 UTC).
-    - cron: '12 2 * * *'
+    - cron: '12 2 * * 0'
 
 concurrency:
   group: attendance-remote-storage-prod

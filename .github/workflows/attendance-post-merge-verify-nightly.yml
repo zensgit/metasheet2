@@ -3,7 +3,7 @@ name: Attendance Post-Merge Verify (Nightly)
 on:
   schedule:
     # Nightly at 03:20 UTC.
-    - cron: '20 3 * * *'
+    - cron: '40 3 * * 0'
   workflow_dispatch:
 
 concurrency:
