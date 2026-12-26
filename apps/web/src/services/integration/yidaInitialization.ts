@@ -410,7 +410,7 @@ export function yidaSetupDraftContent(value: unknown): YidaSetupDraftContent {
     || !draftAllocationModes.includes(row.allocationMode)) invalid()
   const mappingRows = row.mappingRows.map((item) => {
     const entry = object(item, ['source', 'target', 'control', 'optionsText', 'yidaRequired'])
-    if (typeof entry.control !== 'string' || !/^[a-z][a-z_]{0,31}$/u.test(entry.control) || typeof entry.yidaRequired !== 'boolean') invalid()
+    if (typeof entry.control !== 'string' || !/^(?:[a-z][a-z_]{0,31}|multiSelect)$/u.test(entry.control) || typeof entry.yidaRequired !== 'boolean') invalid()
     return Object.freeze({ source: draftLine(entry.source, 64), target: draftLine(entry.target, 128), control: entry.control,
       optionsText: draftText(entry.optionsText, 8 * 1024), yidaRequired: entry.yidaRequired })
   })
@@ -643,12 +643,15 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
           return Object.freeze({ version: row.version as number, updatedAt: row.updatedAt })
         }, false, true)
     },
-    /** 丢弃草稿 (and after 保存启用 succeeded). Idempotent on the server. */
-    async discardDraft(signal?: AbortSignal): Promise<void> {
+    /** Manual discard needs the observed revision. Only cleanup after 保存启用 can omit it. */
+    async discardDraft(expectedVersion?: number, signal?: AbortSignal): Promise<void> {
       assertCurrentSession()
       const expected = commandId
-      if (expected === null) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
-      await request('POST', `${endpoint}/draft/discard`, 200, { commandId: expected }, signal,
+      if (expected === null || (expectedVersion === undefined && !initialized)) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+      if (expectedVersion !== undefined && (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || expectedVersion > 2147483647)) {
+        throw new YidaInitializationClientError('YIDA_INITIALIZATION_INPUT_INVALID')
+      }
+      await request('POST', `${endpoint}/draft/discard`, 200, { commandId: expected, expectedVersion }, signal,
         data => { const row = object(data, ['commandId', 'discarded']); if (uuid(row.commandId) !== expected || row.discarded !== true) invalid() }, false, true)
     },
     /** After initialization, candidate form reads require the explicit add-connection purpose. */

@@ -675,8 +675,34 @@ describe('Yida setup drafts — client boundaries', () => {
     expect(fetchSpy.mock.calls[2][0]).toBe('/api/integration/yida-owner-send/initialization/draft')
     expect(JSON.parse(fetchSpy.mock.calls[2][1].body as string)).toEqual({ commandId: ids.command, expectedVersion: 2, content: content() })
     fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, discarded: true }))
+    await value.discardDraft(3)
+    expect(JSON.parse(fetchSpy.mock.calls[3][1].body as string)).toEqual({ commandId: ids.command, expectedVersion: 3 })
+  })
+  it('reserves versionless discard for cleanup after initialization', async () => {
+    const value = client()
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    await expect(value.discardDraft()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+    await expect(value.discardDraft(0)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await value.initialize(payload())
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, discarded: true }))
     await value.discardDraft()
-    expect(JSON.parse(fetchSpy.mock.calls[3][1].body as string)).toEqual({ commandId: ids.command })
+    expect(JSON.parse(fetchSpy.mock.calls[2][1].body as string)).toEqual({ commandId: ids.command })
+  })
+  it('writes and restores the exact multiSelect control and rejects lookalikes', async () => {
+    const value = client()
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    const row = { source: 'priority', target: 'priorityField', control: 'multiSelect', optionsText: 'normal\nrush', yidaRequired: false }
+    const sample = { ...content(), mappingRows: [row] }
+    await expect(value.writeDraft({ expectedVersion: 0, content: { ...sample, mappingRows: [{ ...row, control: 'multiSelectExtra' }] } }))
+      .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT_INVALID' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const saved = { version: 12345678, updatedAt: '2026-12-04T09:00:00.000Z' }
+    fetchSpy.mockResolvedValueOnce(json({ commandId: ids.command, ...saved }))
+    expect(await value.writeDraft({ expectedVersion: 0, content: sample })).toEqual(saved)
+    expect(JSON.parse(fetchSpy.mock.calls[1][1].body as string).content).toEqual(sample)
+    fetchSpy.mockResolvedValueOnce(json(view({ ...saved, connectionDropped: false, content: sample })))
+    expect((await value.readDraft())?.content).toEqual(sample)
   })
   it('refuses to send a credential-shaped key and refuses one in a reply', async () => {
     const value = client()

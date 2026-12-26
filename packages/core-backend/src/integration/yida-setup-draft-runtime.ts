@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
@@ -119,7 +120,7 @@ export function captureYidaSetupDraftContent(value: unknown): YidaSetupDraftCont
     || content.mappingRows.length > YIDA_SETUP_DRAFT_MAX_MAPPING_ROWS) fail('INPUT')
   const mappingRows = content.mappingRows.map(entry => {
     const row = record(entry, ROW_KEYS)
-    if (typeof row.control !== 'string' || !/^[a-z][a-z_]{0,31}$/u.test(row.control) || typeof row.yidaRequired !== 'boolean') fail('INPUT')
+    if (typeof row.control !== 'string' || !/^(?:[a-z][a-z_]{0,31}|multiSelect)$/u.test(row.control) || typeof row.yidaRequired !== 'boolean') fail('INPUT')
     return Object.freeze({ source: line(row.source, 64), target: line(row.target, 128), control: row.control,
       optionsText: text(row.optionsText, 8 * 1024), yidaRequired: row.yidaRequired })
   })
@@ -177,13 +178,18 @@ async function authorize(trx: Queryable, actor: YidaSetupDraftActor): Promise<{ 
   let commandId: string
   try { commandId = uuid(anchor.command_id) } catch { fail('UNAVAILABLE') }
   const done = await trx.query('SELECT command_id FROM integration_yida_initializations WHERE slot=1')
-  if (done.rows.length > 1) fail('UNAVAILABLE')
+  if (done.rows.length > 1 || (done.rows.length === 1 && done.rows[0].command_id !== commandId)) fail('UNAVAILABLE')
   return { commandId, initialized: done.rows.length === 1 }
 }
 function captureActor(value: unknown): YidaSetupDraftActor {
   const row = record(value, ['actorId', 'tenantId', 'workspaceId'])
   if (row.workspaceId !== null) fail('INPUT')
   return Object.freeze({ actorId: id(row.actorId), tenantId: id(row.tenantId), workspaceId: null })
+}
+async function lockedVersion(trx: Queryable, actor: YidaSetupDraftActor, commandId: string): Promise<number> {
+  const selected = await trx.query(`SELECT version FROM integration_yida_setup_drafts
+    WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 FOR UPDATE`, [actor.tenantId, actor.actorId, commandId])
+  return selected.rows.length === 0 ? 0 : version(selected.rows[0].version)
 }
 
 export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeDependencies) {
@@ -251,15 +257,14 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
         // A draft belongs to the slot's current, not yet saved target; a saved slot keeps no draft.
         if (slot.commandId !== commandId || slot.initialized) fail('CONFLICT')
         await sweep(trx, actor, slot)
-        const selected = await trx.query(`SELECT version FROM integration_yida_setup_drafts
-          WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 FOR UPDATE`, [actor.tenantId, actor.actorId, commandId])
-        const current = selected.rows.length === 0 ? 0 : version((selected.rows[0] as Row).version)
+        const current = await lockedVersion(trx, actor, commandId)
         if (current !== expected || current === MAX_VERSION) fail('CONFLICT')
-        const next = current + 1
+        // Randomize each creation after discard/expiry, avoiding low legacy versions and leaving room for increments.
+        const next = current === 0 ? randomInt(1_000_000, MAX_VERSION - 1_000_000) : current + 1
         const sealed = await seal(security, { tenantId: actor.tenantId, ownerId: actor.actorId, commandId, version: next }, content)
         const written = current === 0
           ? await trx.query(`INSERT INTO integration_yida_setup_drafts (tenant_id,owner_id,command_id,version,payload_encrypted)
-              VALUES ($1,$2,$3,1,$4) ON CONFLICT DO NOTHING RETURNING version,updated_at`, [actor.tenantId, actor.actorId, commandId, sealed])
+              VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING version,updated_at`, [actor.tenantId, actor.actorId, commandId, next, sealed])
           : await trx.query(`UPDATE integration_yida_setup_drafts SET version=$4, payload_encrypted=$5, updated_at=NOW()
               WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 AND version=$6 RETURNING version,updated_at`,
             [actor.tenantId, actor.actorId, commandId, next, sealed, current])
@@ -269,15 +274,24 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
         return Object.freeze({ commandId, version: next, updatedAt: timestamp(row.updated_at) })
       })
     },
-    /** 丢弃草稿 (also called by the panel right after 保存启用 succeeded). Idempotent. */
+    /** A versionless request is only valid for cleanup after the server confirms 保存启用. */
     async discard(actorInput: unknown, supplied: unknown): Promise<Readonly<{ commandId: string; discarded: true }>> {
       const actor = captureActor(actorInput)
-      const commandId = uuid(record(supplied, ['commandId']).commandId)
+      const input = record(supplied, ['commandId', 'expectedVersion'], ['commandId'])
+      const commandId = uuid(input.commandId)
+      const expected = Object.hasOwn(input, 'expectedVersion') ? version(input.expectedVersion) : undefined
       requireEnabled()
       return run(async trx => {
-        await authorize(trx, actor)
-        await trx.query('DELETE FROM integration_yida_setup_drafts WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3',
-          [actor.tenantId, actor.actorId, commandId])
+        const slot = await authorize(trx, actor)
+        if (slot.commandId !== commandId) fail('CONFLICT')
+        if (expected === undefined && !slot.initialized) fail('INPUT')
+        const current = await lockedVersion(trx, actor, commandId)
+        if (current !== 0) {
+          if (expected !== undefined && expected !== current) fail('CONFLICT')
+          const deleted = await trx.query('DELETE FROM integration_yida_setup_drafts WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 AND version=$4',
+            [actor.tenantId, actor.actorId, commandId, current])
+          if (deleted.rowCount !== 1) fail('CONFLICT')
+        }
         return Object.freeze({ commandId, discarded: true as const })
       })
     },
