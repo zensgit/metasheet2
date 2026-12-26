@@ -1538,6 +1538,66 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       }
     }
 
+    test.each(['rename', 'parentFirst', 'childFirst', 'cycle'])('restoring a bound child never takes the other matching material’s date (%s)', async (scenario) => {
+      actor = WRITER
+      const stack = await provision(`restore${scenario}`, { lock: true })
+      await enableParentSetting(stack, true)
+      const code = phys(stack, 'componentCode')
+      const name = phys(stack, 'componentName')
+      const add = async (date: string) => idFromCreate(await create(stack, minimal(stack, {
+        [code]: 'SYN-P', [name]: 'Motor', [phys(stack, 'demandDate')]: date,
+      })))
+      const original = await add('2027-01-10')
+      await add('2027-01-25')
+      const child = idFromCreate(await http().post(`/api/multitable/sheets/${stack.sheetId}/manual-rows`).send({
+        data: minimal(stack, { ...parent(stack, 'SYN-P', 'Motor'), [phys(stack, 'leadTimeDays')]: 2 }),
+        parentRef: { kind: 'record', id: original },
+      }))
+      const remove = async (id: string) => expect((await http().delete(`/api/multitable/records/${id}`)).status).toBe(200)
+      const restore = async (id: string) => expect((await http().post(`/api/multitable/records/${id}/restore`).send({})).status).toBe(200)
+      const calculated = [['2027-01-08', 'calculated']]
+      await asTenantMember(async () => {
+        expect(await dated(stack, child)).toEqual(calculated)
+        if (scenario === 'cycle') {
+          // While the child is absent the grandchild's parent identity has no component pointer.
+          const grandchild = idFromCreate(await createBound(stack, 'Synthetic manual part', { kind: 'record', id: child }))
+          await remove(child)
+          expect((await edit(original, parent(stack, null, 'Synthetic manual part'), {
+            parentRef: { kind: 'record', id: grandchild },
+          })).status).toBe(200)
+          await restore(child)
+          expect(await dated(stack, child)).toEqual([[null, 'needs_review']])
+          expect((await q('SELECT 1 FROM stock_prep_manual_parent_links WHERE sheet_id=$1 AND record_id=$2', [stack.sheetId, child])).rows).toHaveLength(0)
+          return
+        }
+        // Deleting the original first clears its component pointer before the child enters the bin.
+        if (scenario === 'parentFirst') await remove(original)
+        await remove(child)
+        if (scenario === 'childFirst') {
+          await remove(original)
+          await restore(child)
+          expect(await dated(stack, child)).toEqual([[null, 'needs_review']])
+          await restore(original)
+          expect((await edit(original, { [code]: 'SYN-P2' })).status).toBe(200)
+          expect(await dated(stack, child)).toEqual([[null, 'needs_review']])
+          expect((await edit(child, parent(stack, 'SYN-P2', 'Motor'), {
+            parentRef: { kind: 'record', id: original },
+          })).status).toBe(200)
+          expect(await dated(stack, child)).toEqual(calculated)
+          return
+        }
+        if (scenario === 'parentFirst') await restore(original)
+        expect((await edit(original, { [code]: 'SYN-P2', [name]: 'Motor revised' })).status).toBe(200)
+        await restore(child)
+        expect(await dated(stack, child)).toEqual(calculated)
+        expect((await row(child))!.data).toMatchObject(parent(stack, 'SYN-P2', 'Motor revised'))
+        // A subsequent correction reaches the restored child even when the two labels coincide again.
+        expect((await edit(original, { [code]: 'SYN-P', [name]: 'Motor' })).status).toBe(200)
+        expect((await row(child))!.data).toMatchObject(parent(stack, 'SYN-P', 'Motor'))
+        expect(await dated(stack, child)).toEqual(calculated)
+      })
+    })
+
     test('MR3-RD-13 a manual row that carries the unsplit parent name of its PLM siblings is dated like them, with and without the parent setting', async () => {
       actor = WRITER
       const stack = await provision('unsplitname', { lock: true })

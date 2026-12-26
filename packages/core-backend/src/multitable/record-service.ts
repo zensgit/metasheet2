@@ -69,6 +69,9 @@ import {
 } from './stock-preparation-manual-rows-gate'
 import { manualRowKeyFor } from './stock-preparation-manual-rows'
 import { resolveManualParentBinding, linkManualParent } from './stock-preparation-parent-identity'
+import {
+  captureManualParent, prepareManualParentRestore, splitManualParentSnapshot, type ReadParentScope,
+} from './stock-preparation-parent-trash'
 import { pullBatchBandStampOf } from './stock-preparation-pull-batch-band'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -98,6 +101,7 @@ import {
   findPlmRowRestoreRefusal,
   loadPlmRowSheetProfile,
   loadPlmTrashRestoreBlocks,
+  resolvePlmKeyFieldIds,
   PlmRowRestoreRefusedError,
   type PlmTrashRestoreBlocked,
 } from './plm-row-delete-guard'
@@ -1180,13 +1184,16 @@ export class RecordService {
     // session route, mst_ API tokens (same route) and the web's bulk delete (N single deletes). The ROW IDENTITY
     // (this record's id and the `created_by` read above) is what lets the amended ① exempt a `manual:`-keyed row that
     // has a creator (ADR adr-stock-prep-manual-rows-20261030 §3.5, exemption E).
+    const sheetFields = await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId)
+    const recordData = normalizeJson(recordRow.data)
     await assertPlmRowDeletable(
       this.pool.query.bind(this.pool),
       sheetId,
-      await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId),
-      normalizeJson(recordRow.data),
+      sheetFields,
+      recordData,
       { id: recordId, createdBy },
     )
+    const manual = resolvePlmKeyFieldIds(sheetFields).some(id => recordData[id] === manualRowKeyFor(recordId))
 
     const linkDeleteFencePlan = await prepareRecordLinkDeleteFencePlan(
       this.pool.query.bind(this.pool),
@@ -1202,9 +1209,9 @@ export class RecordService {
       actorId,
     })
     await this.pool.transaction(async ({ query }) => {
-      // W0-1 L4 (canonical fence): fence FIRST (before any read/check), then refuse if a recovery holds a
-      // durable block. No-op & byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
+      // Serialize manual family changes with creation and renumbering even without the general writer fence.
       if (linkDeleteFencePlan) await enterRecordLinkDeleteFencePlan(query, linkDeleteFencePlan)
+      else if (manual && !isWriterFenceEnabled()) await acquireCanonicalSheetFence(query, sheetId)
       else await fenceWriterEntry(query, sheetId)
       // W0-1 L6-a: mint the sealed operation after the fence; inert ⇒ byte-identical to L4cov.
       const op = await mintOperation(query, sheetId)
@@ -1246,6 +1253,11 @@ export class RecordService {
         if (!isUndefinedTableError(err, 'meta_links')) throw err
       }
 
+      // Strict history compares the delete revision and trash snapshot in full. Keep the same
+      // private attachment on both. It is never a changed field or part of the restored cells.
+      const trashSnapshot = manual
+        ? await captureManualParent(query, sheetId, recordId, snapshot, recordDeleteRevisionId)
+        : snapshot
       await recordRecordRevision(query, {
         sheetId,
         recordId,
@@ -1256,7 +1268,7 @@ export class RecordService {
         changedFieldIds: [],
         patch: {},
         id: recordDeleteRevisionId,
-        snapshot,
+        snapshot: trashSnapshot,
         ledger: op,
       })
 
@@ -1278,7 +1290,7 @@ export class RecordService {
             `INSERT INTO meta_records_trash
                (record_id, sheet_id, base_id, data, original_version, created_by, deleted_by, original_created_at, original_updated_at, delete_revision_id)
              VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10)`,
-            [recordId, sheetId, baseId, JSON.stringify(snapshot), serverVersion, createdBy, actorId, originalCreatedAt, originalUpdatedAt, recordDeleteRevisionId],
+            [recordId, sheetId, baseId, JSON.stringify(trashSnapshot), serverVersion, createdBy, actorId, originalCreatedAt, originalUpdatedAt, recordDeleteRevisionId],
           )
         } catch (err) {
           if (!isUndefinedColumnError(err, 'delete_revision_id')) throw err
@@ -1286,7 +1298,7 @@ export class RecordService {
             `INSERT INTO meta_records_trash
                (record_id, sheet_id, base_id, data, original_version, created_by, deleted_by, original_created_at, original_updated_at)
              VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)`,
-            [recordId, sheetId, baseId, JSON.stringify(snapshot), serverVersion, createdBy, actorId, originalCreatedAt, originalUpdatedAt],
+            [recordId, sheetId, baseId, JSON.stringify(trashSnapshot), serverVersion, createdBy, actorId, originalCreatedAt, originalUpdatedAt],
           )
         }
       } catch (err) {
@@ -1420,7 +1432,7 @@ export class RecordService {
       const records = pageRows.map((r) => ({
         recordId: String(r.record_id),
         sheetId: String(r.sheet_id),
-        data: normalizeJson(r.data),
+        data: splitManualParentSnapshot(normalizeJson(r.data), r.delete_revision_id).snapshot,
         originalVersion: Number(r.original_version ?? 1),
         createdBy: typeof r.created_by === 'string' ? r.created_by : null,
         deletedBy: typeof r.deleted_by === 'string' ? r.deleted_by : null,
@@ -1444,6 +1456,7 @@ export class RecordService {
     actorId: string | null
     access: AccessInfo
     resolveSheetAccess: RecordDeleteInput['resolveSheetAccess']
+    readManualParentScope?: ReadParentScope
   }): Promise<{ recordId: string; sheetId: string; inbound?: InboundReplayResult & { recoverable: boolean } }> {
     const { recordId, actorId, access, resolveSheetAccess } = input
     // 4c-3: SELECT * so the read is schema-tolerant — on a pre-migration DB `delete_revision_id`
@@ -1467,7 +1480,7 @@ export class RecordService {
       throw new RecordPermissionError('Insufficient permissions to restore records')
     }
     const trashPk = String(trashRow.id)
-    const snapshot = normalizeJson(trashRow.data)
+    const { snapshot, saved } = splitManualParentSnapshot(normalizeJson(trashRow.data), trashRow.delete_revision_id)
     const createdBy = typeof trashRow.created_by === 'string' ? trashRow.created_by : null
     // Row policy: under write-own, deleteRecord only allowed deleting own rows, so restore must match —
     // a write-own user must not resurrect another user's trash row (canDeleteRecord alone is true for them).
@@ -1519,10 +1532,10 @@ export class RecordService {
     // enqueue (flag ON, inside the txn) and the legacy post-commit emit (flag OFF) carry the same identity.
     const restoredEventPayload = withAutomationEventId({ sheetId, recordId, actorId })
     await this.pool.transaction(async ({ query }) => {
-      // W0-1 L4 (canonical fence): fence FIRST, then refuse if a recovery holds a durable block. No-op &
-      // byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
+      // Match the manual family writer's lock order before locking the trash row.
       try {
         if (restoreLinkFencePlan) await enterRecordLinkRestoreFencePlan(query, restoreLinkFencePlan)
+        else if (saved && !isWriterFenceEnabled()) await acquireCanonicalSheetFence(query, sheetId)
         else await fenceWriterEntry(query, sheetId)
       } catch (error) {
         if (error instanceof RecordLinkFencePlanChangedError) {
@@ -1581,6 +1594,9 @@ export class RecordService {
         throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
       }
       const restoreAtVersion = deletedAtVersion + 1
+      const restoreParent = saved && await prepareManualParentRestore(
+        query, sheetId, recordId, createdBy, snapshot, saved, input.readManualParentScope,
+      )
       let inserted: { rows: Array<{ version?: number }> }
       try {
         // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'rest') below.
@@ -1598,6 +1614,7 @@ export class RecordService {
         }
         throw err
       }
+      await restoreParent?.()
       // The row lists its files again, and they are held until the commit so that a removal from another record
       // cannot decide in between that no record lists them (holdListedAttachments). A file that is gone already
       // does not stop the restore: the row comes back as it was deleted.

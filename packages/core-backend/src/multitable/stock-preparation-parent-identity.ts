@@ -84,17 +84,24 @@ export async function resolveManualParentBinding(
     }
   }
   if (!parent || parent.component_record_id === childId || parent.name !== expectedName || parent.code !== expectedCode) throw unavailable()
-  if (parent.component_record_id) {
-    // A parent may itself belong to a material. UNION also terminates on a previously stored loop.
-    const cycle = await query(`WITH RECURSIVE ancestors(record_id) AS (
-      SELECT $2::text UNION SELECT p.component_record_id
-      FROM ancestors a JOIN stock_prep_manual_parent_links l ON l.record_id=a.record_id AND l.sheet_id=$1
-      JOIN stock_prep_manual_parents p ON p.id=l.parent_id AND p.sheet_id=l.sheet_id
-      WHERE p.component_record_id IS NOT NULL)
-      SELECT 1 FROM ancestors WHERE record_id=$3`, [sheet.sheetId, parent.component_record_id, childId])
-    if (cycle.rows.length) throw new ManualParentIdentityError(422, '父组件不能是当前物料的子件。')
+  if (parent.component_record_id && await wouldCycleManualParent(query, sheet.sheetId, parent.component_record_id, childId)) {
+    throw new ManualParentIdentityError(422, '父组件不能是当前物料的子件。')
   }
   return parent
+}
+
+// During restore the child's own family can still have a NULL anchor until the child is inserted.
+// Include that prospective edge. UNION also terminates on a previously stored loop.
+export async function wouldCycleManualParent(
+  query: ManualRowsQueryFn, sheetId: string, componentId: string, childId: string, restoringFamilyId: string | null = null,
+): Promise<boolean> {
+  const cycle = await query(`WITH RECURSIVE ancestors(record_id) AS (
+    SELECT $2::text UNION SELECT COALESCE(p.component_record_id, $3::text)
+    FROM ancestors a JOIN stock_prep_manual_parent_links l ON l.record_id=a.record_id AND l.sheet_id=$1
+    JOIN stock_prep_manual_parents p ON p.id=l.parent_id AND p.sheet_id=l.sheet_id
+    WHERE p.component_record_id IS NOT NULL OR p.id=$4::uuid)
+    SELECT 1 FROM ancestors WHERE record_id=$3`, [sheetId, componentId, childId, restoringFamilyId])
+  return cycle.rows.length > 0
 }
 
 export async function linkManualParent(query: ManualRowsQueryFn, sheetId: string, recordId: string, parentId: string): Promise<void> {

@@ -1,7 +1,7 @@
 import { resolveMultitableBusinessTimezone } from './business-timezone'
 import { loadDeniedRecordIds, loadRowLevelReadDenyEnabledStrict } from './permission-service'
 import type { QueryFn } from './record-write-service'
-import { isManualPrefixKey, isManualSupplementRow } from './stock-preparation-manual-rows'
+import { isManualPrefixKey, isManualSupplementRow, MANUAL_PARENT_REVIEW } from './stock-preparation-manual-rows'
 import type { ManualRowsDerivedFieldIds } from './stock-preparation-manual-rows-gate'
 import { computeEffectiveDemandDates, resolveDemandDateParents, type DemandDateRow } from './stock-preparation-effective-demand-dates'
 
@@ -30,6 +30,7 @@ interface Source {
   parent_name: string | null
   linked: boolean
   parent_id: string | null
+  parent_review: boolean
 }
 
 function componentPair(code: string | null, name: string | null) {
@@ -99,13 +100,14 @@ async function readProjectTree(q: QueryFn, scope: DateSheet, fields: ReadonlySet
             r.data -> $4::text AS path, r.data -> $5::text AS manual_date, r.data -> $6::text AS lead,
             r.data ->> $7::text AS code, r.data ->> $8::text AS name,
             r.data ->> $9::text AS parent_code, r.data ->> $10::text AS parent_name,
-            l.parent_id IS NOT NULL AS linked, p.component_record_id AS parent_id
+            l.parent_id IS NOT NULL AS linked, p.component_record_id AS parent_id,
+            (r.data -> $13::text IS NOT DISTINCT FROM 'true'::jsonb) AS parent_review
        FROM meta_records r
        LEFT JOIN stock_prep_manual_parent_links l ON l.sheet_id=r.sheet_id AND l.record_id=r.id
        LEFT JOIN stock_prep_manual_parents p ON p.sheet_id=l.sheet_id AND p.id=l.parent_id
       WHERE r.sheet_id=$1 AND r.data ->> $11::text=$12`,
     [sheet, ids.key, ids.active, path, demandDate, leadTimeDays, ids.componentCode, ids.componentName,
-      ids.parent.code, ids.parent.name, ids.projectNo, project],
+      ids.parent.code, ids.parent.name, ids.projectNo, project, MANUAL_PARENT_REVIEW],
   )).rows as Source[]
   const inputs = source.map(row => {
     const manualRow = isManualSupplementRow({ recordId: row.id, createdBy: row.created_by, key: row.identity, objectId: scope.objectId })
@@ -118,7 +120,8 @@ async function readProjectTree(q: QueryFn, scope: DateSheet, fields: ReadonlySet
       virtualParent: row.linked && !row.parent_id,
       // Retain denied records as opaque positions when resolving duplicate BOM paths. Neither
       // their dates nor a date calculated through them may supply a readable descendant.
-      parentAmbiguous: !readable || Boolean(resolved && denied.has(resolved)),
+      parentAmbiguous: !readable || Boolean(resolved && denied.has(resolved))
+        || Boolean(manualRow && !row.linked && row.parent_review),
       demandDate: readable ? row.manual_date : null,
       leadTimeDays: readable ? row.lead : null,
     }
@@ -173,7 +176,8 @@ export async function readStockPreparationDateProjection(
   if (byLabel) {
     // Before the text pass, `rows` holds only parents by path or link: the map above is read from those.
     source.forEach((row, index) => {
-      if (!manual[index] || row.linked) return
+      // A failed identity restore cannot become a text-only parent, even if only one label matches.
+      if (!manual[index] || row.linked || row.parent_review) return
       const parentId = byLabel.get(componentPair(row.parent_code, row.parent_name) ?? '')
       if (!parentId) return
       if (denied.has(parentId)) rows[index].parentAmbiguous = true
