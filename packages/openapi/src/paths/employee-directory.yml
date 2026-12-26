@@ -89,12 +89,16 @@ paths:
     get:
       operationId: getDirectoryPhoneSettings
       summary: Read phone visibility settings in the session organization
-      description: Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Without memberId the response has published false and rule null.
+      description: Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Use either memberId or scope=groups. With neither parameter the response has published false and rule null.
       security: [{ bearerAuth: [] }]
       parameters:
         - name: memberId
           in: query
           schema: &memberId { type: string, minLength: 1, maxLength: 255 }
+        - name: scope
+          in: query
+          description: Request group rules and eligible departments and roles. Cannot be combined with memberId.
+          schema: { type: string, enum: [groups] }
       responses:
         '200':
           description: Current organization version and visibility settings
@@ -106,47 +110,146 @@ paths:
                 properties:
                   ok: &success { type: boolean, enum: [true] }
                   data:
-                    type: object
-                    additionalProperties: false
-                    required: [version, defaultLevel, published, rule]
-                    properties:
-                      version: &version { type: integer, minimum: 0 }
-                      defaultLevel: &level { type: string, enum: [hidden, masked, full] }
-                      published: { type: boolean }
-                      allViewersUnavailable:
-                        type: boolean
-                        enum: [true]
-                        description: Only present when the saved personal list is nonempty and none of its viewers are active members of this organization.
-                      rule: &rule
-                        description: Null inherits the organization default. An individual rule overrides that default for all viewers.
-                        type: object
-                        nullable: true
+                    oneOf:
+                      - type: object
                         additionalProperties: false
-                        required: [other, viewers]
+                        required: [version, defaultLevel, published, rule]
                         properties:
-                          other: *level
-                          viewers:
+                          version: &version { type: integer, minimum: 0 }
+                          defaultLevel: &level { type: string, enum: [hidden, masked, full] }
+                          published: { type: boolean }
+                          allViewersUnavailable:
+                            type: boolean
+                            enum: [true]
+                            description: Only present when the saved personal list is nonempty and none of its viewers are active members of this organization.
+                          rule: &rule
+                            description: Null uses the group rules, then the organization default when none apply. An individual rule overrides both.
+                            type: object
+                            nullable: true
+                            additionalProperties: false
+                            required: [other, viewers]
+                            properties:
+                              other: *level
+                              viewers:
+                                type: array
+                                description: Each viewer ID must be unique and active in this organization when saved.
+                                maxItems: 100
+                                uniqueItems: true
+                                items:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [id, level]
+                                  properties:
+                                    id: *memberId
+                                    level: *level
+                      - type: object
+                        additionalProperties: false
+                        required: [version, groups, departments, roles, unresolved]
+                        properties:
+                          version: *version
+                          groups: &groups
                             type: array
-                            description: Each viewer ID must be unique and active in this organization when saved.
-                            maxItems: 100
-                            uniqueItems: true
+                            description: Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number.
+                            maxItems: 20
                             items:
                               type: object
                               additionalProperties: false
-                              required: [id, level]
+                              required: [owner, viewers, other]
+                              properties:
+                                owner:
+                                  oneOf:
+                                    - type: object
+                                      additionalProperties: false
+                                      required: [kind]
+                                      properties:
+                                        kind: { type: string, enum: [all] }
+                                    - type: object
+                                      additionalProperties: false
+                                      required: [kind, id]
+                                      properties:
+                                        kind: &department { type: string, enum: [department] }
+                                        id: &departmentId { type: string, format: uuid }
+                                    - type: object
+                                      additionalProperties: false
+                                      required: [kind, id, members]
+                                      properties:
+                                        kind: &role { type: string, enum: [role] }
+                                        id: *memberId
+                                        members: &roleMembers
+                                          type: array
+                                          description: Explicitly selected active members of this organization. Role membership is rechecked on each read.
+                                          minItems: 1
+                                          maxItems: 100
+                                          uniqueItems: true
+                                          items: *memberId
+                                viewers:
+                                  type: array
+                                  minItems: 1
+                                  maxItems: 10
+                                  items:
+                                    oneOf:
+                                      - type: object
+                                        additionalProperties: false
+                                        required: [kind, level]
+                                        properties:
+                                          kind: { type: string, enum: [all, sameDepartment, manager] }
+                                          level: *level
+                                      - type: object
+                                        additionalProperties: false
+                                        required: [kind, id, level]
+                                        properties:
+                                          kind: *department
+                                          id: *departmentId
+                                          level: *level
+                                      - type: object
+                                        additionalProperties: false
+                                        required: [kind, id, members, level]
+                                        properties:
+                                          kind: *role
+                                          id: *memberId
+                                          members: *roleMembers
+                                          level: *level
+                                other: *level
+                          departments:
+                            type: array
+                            description: Active departments from the session organization's unique active local directory.
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [id, name]
+                              properties:
+                                id: *departmentId
+                                name: { type: string }
+                          roles:
+                            type: array
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required: [id, name, members]
                               properties:
                                 id: *memberId
-                                level: *level
-        '400': { description: Invalid query }
+                                name: { type: string }
+                                members:
+                                  type: array
+                                  items:
+                                    type: object
+                                    additionalProperties: false
+                                    required: [id, name]
+                                    properties:
+                                      id: *memberId
+                                      name: { type: string, nullable: true }
+                                      needsReview: { type: boolean, enum: [true], description: The previous role selection has expired. The administrator must explicitly select this member again. }
+                          unresolved: &count { type: integer, minimum: 0 }
+        '400': { description: Invalid query or both memberId and scope supplied }
         '401': &auth { description: Authentication required }
         '403': &admin { description: Active platform administrator in the session organization required }
-        '404': &missing { description: Feature disabled or member unavailable in the session organization }
+        '404': &missing { description: 'Feature disabled or referenced member, department or role unavailable in the session organization' }
         '409': { description: Session organization required }
         '503': &unavailable { description: Directory unavailable }
     put:
       operationId: saveDirectoryPhoneSettings
       summary: Apply a previewed change in the session organization
-      description: Send the exact preview request with its proof. A conflict requires a new preview.
+      description: Send the previewed change with its proof. Changes in the version or relevant relationships require a fresh preview.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -175,6 +278,13 @@ paths:
                       pattern: *phonePattern
                     viewerId: *memberId
                     proof: *proof
+                - type: object
+                  additionalProperties: false
+                  required: [version, groups, proof]
+                  properties:
+                    version: *version
+                    groups: *groups
+                    proof: *proof
       responses:
         '200':
           description: Change saved with the new organization version
@@ -196,7 +306,7 @@ paths:
         '401': *auth
         '403': *admin
         '404': *missing
-        '409': { description: 'Missing session organization, stale version or mismatched preview proof' }
+        '409': { description: 'Missing session organization, stale version, changed relationships or mismatched preview proof' }
         '503': *unavailable
   /api/employee-directory/phone-settings/preview:
     post:
@@ -224,9 +334,15 @@ paths:
                     rule: *rule
                     phone: *phone
                     viewerId: *memberId
+                - type: object
+                  additionalProperties: false
+                  required: [version, groups]
+                  properties:
+                    version: *version
+                    groups: *groups
       responses:
         '200':
-          description: Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result.
+          description: Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result. Group previews count only published numbers without individual exceptions.
           content:
             application/json:
               schema:
@@ -240,12 +356,16 @@ paths:
                     required: [proof, expanded, reduced, full, masked, hidden]
                     properties:
                       proof: *proof
-                      expanded: &count { type: integer, minimum: 0 }
+                      expanded: *count
                       reduced: *count
                       full: *count
                       masked: *count
                       hidden: *count
                       viewerLevel: *level
+                      conflicts: { type: integer, minimum: 0, description: Member and viewer pairs with conflicting levels in the same tier }
+                      empty: { type: integer, minimum: 0, description: Cards with no visible audience after combining rules }
+                      unresolved: { type: integer, minimum: 0, description: Member and viewer pairs with unresolved relationships }
+                      reconfirm: { type: integer, minimum: 1, description: Expired role selections that require explicit confirmation before saving }
         '400': { description: Invalid settings }
         '401': *auth
         '403': *admin
