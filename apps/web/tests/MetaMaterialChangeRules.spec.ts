@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import MetaMaterialChangeRules from '../src/multitable/components/MetaMaterialChangeRules.vue'
-import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
+import type { MaterialChangeRules, MaterialRulesHistoryEntry } from '../src/services/integration/stockPreparation/materialChangeRules'
+import { defaultPlan, type DispositionPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import type { StockPrepMaterialRulesBinding } from '../src/services/integration/stockPreparation/refreshChangePlan'
 import { apiFetch } from '../src/utils/api'
 
@@ -23,7 +24,8 @@ let app: App
 let currentBinding: StockPrepMaterialRulesBinding
 let listing: { count: number; limit: number; items: StockPrepMaterialRulesBinding[] }
 let maySet: boolean
-let activeName: string
+let rules: MaterialChangeRules
+let history: MaterialRulesHistoryEntry[]
 let writes: Record<string, unknown>[]
 
 // The multitable toolbar (not inline) mounts one per sheet, only while the sheet can be read: MultitableWorkbench.vue.
@@ -49,7 +51,8 @@ beforeEach(() => {
   currentBinding = { ...registration }
   listing = { count: 1, limit: 200, items: [registration] }
   maySet = true
-  activeName = defaultPlan('std').name
+  rules = { active: defaultPlan('std'), saved: [] }
+  history = [{ version: 3, active: defaultPlan('spare') }]
   writes = []
   request.mockReset()
   request.mockImplementation(async (path, options) => {
@@ -60,14 +63,14 @@ beforeEach(() => {
     if (endpoint === registryPath) return success(listing)
     if (endpoint !== rulesPath) return refused()
     if (params.get('history') === 'previous') {
-      return success({ ...registration, history: [{ version: 3, active: defaultPlan('spare') }] })
+      return success({ ...registration, history })
     }
     if (options?.method === 'POST') {
       const body = JSON.parse(String(options.body))
       writes.push(body)
       return success({ ...registration, version: 5, rules: body.rules, may: { set: maySet }, written: true })
     }
-    return success({ ...currentBinding, may: { set: maySet }, rules: { active: { ...defaultPlan('std'), name: activeName }, saved: [] } })
+    return success({ ...currentBinding, may: { set: maySet }, rules })
   })
 })
 afterEach(() => {
@@ -109,7 +112,8 @@ describe('material change rules in sheet settings', () => {
   })
 
   it('keeps a previously renamed default when saving a new copy and rejects duplicate names locally', async () => {
-    activeName = '旧订单专用'
+    const activeName = '旧订单专用'
+    rules.active.name = activeName
     mount()
     await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
     const labels = () => Array.from(host.querySelectorAll('button')).map(el => el.textContent?.trim())
@@ -200,6 +204,101 @@ describe('material change rules in sheet settings', () => {
     await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
     expect(host.textContent).not.toContain('还没有保存')
     expect(writes).toEqual([expect.objectContaining({ expectedVersion: 4, expectedTargetId: registration.targetId })])
+  })
+
+  describe('restoring a historical copy in settings', () => {
+    const first: DispositionPlan = { ...defaultPlan('std'), name: 'A', overrides: { version_changed: 'log' } }
+    const renamed = { ...first, name: 'B' }
+    const later: DispositionPlan = { ...first, overrides: { version_changed: 'must' } }
+    const otherCopies = Array.from({ length: 18 }, (_, i) => ({ ...first, name: `Copy ${i}` }))
+
+    async function chooseFirst(current: DispositionPlan, extra: DispositionPlan[] = [], original = first) {
+      rules = { active: renamed, saved: [renamed, current, ...extra] }
+      history = [{ version: 3, active: current }, { version: 2, active: renamed }, { version: 1, active: original }]
+      mount()
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v4'))
+      await click('查看历史方案')
+      await vi.waitFor(() => expect(host.textContent).toContain('v1 ·'))
+      await click(`v1 · ${original.name}`)
+    }
+
+    it('keeps the newer copy intact and activates the earlier settings under a free name', async () => {
+      await chooseFirst(later)
+      expect(host.textContent).toContain('保存后会新增一份副本「A (2)」')
+      expect(writes).toHaveLength(0)
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      const restored = { ...first, name: 'A (2)' }
+      expect(writes).toEqual([expect.objectContaining({
+        expectedVersion: 4, rules: { active: restored, saved: [renamed, later, restored] },
+      })])
+    })
+
+    it('still protects the newer copy when a save that was not sent is tried again', async () => {
+      await chooseFirst(later)
+      request.mockImplementationOnce(async () => Response.json({ ok: false }, { status: 502 }))
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('还没有保存'))
+      expect(host.textContent).toContain('保存后会新增一份副本「A (2)」')
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      const restored = { ...first, name: 'A (2)' }
+      expect(writes).toEqual([expect.objectContaining({ rules: { active: restored, saved: [renamed, later, restored] } })])
+    })
+
+    it('reuses an equivalent copy as stored even at the limit', async () => {
+      const same: DispositionPlan = { ...first, name: 'a', manual: { owner: 'keep' } }
+      await chooseFirst(same, otherCopies)
+      expect(host.textContent).not.toContain('保存后会新增一份副本')
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      expect(writes).toEqual([expect.objectContaining({ rules: { active: same, saved: rules.saved } })])
+    })
+
+    it('protects the copy after editing a historical choice and skips names across presets and case', async () => {
+      await chooseFirst(first, [{ ...defaultPlan('custom'), name: 'a (2)' }])
+      const owner = host.querySelector<HTMLSelectElement>('[data-testid="stock-prep-rule-owner"]')!
+      owner.value = 'reassign'
+      owner.dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(host.textContent).toContain('保存后会新增一份副本「A (3)」')
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      const restored = { ...first, name: 'A (3)', manual: { owner: 'reassign' } }
+      expect(writes).toEqual([expect.objectContaining({ rules: { active: restored, saved: [...rules.saved, restored] } })])
+    })
+
+    it('blocks only the extra copy at capacity and still allows ordinary edits', async () => {
+      await chooseFirst(later, otherCopies)
+      expect(host.textContent).toContain('已有 20 个副本，无法新增副本')
+      await click('保存')
+      expect(writes).toHaveLength(0)
+      await click('A')
+      const input = host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-name"]')!
+      input.value = 'Edited'
+      input.dispatchEvent(new Event('input'))
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      const edited = { ...later, name: 'Edited' }
+      expect(writes).toEqual([expect.objectContaining({ rules: { active: edited, saved: [renamed, edited, ...otherCopies] } })])
+    })
+
+    it('asks for a shorter name when the suffix would exceed 32 characters', async () => {
+      const name = 'A'.repeat(32)
+      await chooseFirst({ ...later, name }, [], { ...first, name })
+      expect(host.textContent).toContain('新副本的名称会超过 32 个字符')
+      await click('保存')
+      expect(writes).toHaveLength(0)
+      await click('另存为')
+      const input = host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-copy-name"]')!
+      input.value = 'Short'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click('确认另存为')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      const restored = { ...first, name: 'Short' }
+      expect(writes).toEqual([expect.objectContaining({ rules: { active: restored, saved: [...rules.saved, restored] } })])
+    })
   })
 
   it('saves the earlier plan, or its copy, that was selected when the first attempt was not sent', async () => {
