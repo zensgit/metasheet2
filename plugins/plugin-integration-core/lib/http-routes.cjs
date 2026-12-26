@@ -7128,10 +7128,10 @@ function requireStockPreparationAudit() {
     if (status === 'review_pending') return { code: 'STOCK_PREP_REFRESH_REVIEW_PENDING' }
     return {}
   }
-  /** A complete preview that found the table equal to the PLM data. */
-  function previewFoundNothingToWrite(result) {
-    const counts = isPlainObject(result.counts) ? result.counts : {}
-    return result.status === 'ready' && ['add', 'update', 'inactive', 'manual_confirm'].every((name) => counts[name] === 0)
+  /** Both preview lanes need a complete comparison and explicit zero counts to prove the sheet unchanged. */
+  function previewWriteFacts(complete, counts) {
+    const nothingToWrite = complete && isPlainObject(counts) && ['add', 'update', 'inactive', 'manual_confirm'].every((name) => counts[name] === 0)
+    return { complete, nothingToWrite }
   }
   const tableActions = createStockPreparationTableActionRegistry({
     actions: configuredTableActions,
@@ -9436,7 +9436,10 @@ function requireStockPreparationAudit() {
       // PR-3a (AMB-6): a SUSPENDED preview is stamped `previewed` WITH the suspension code, and (review round 1) a
       // preview awaiting RECOVERY with the recovery code (shape-only; no vocabulary migration). A preview with held
       // rows carries its own code as well; every other one carries none.
-      await stampProjectPullOutcome(action, dryRunTenantId, { outcome: 'previewed', startedAt, missingComponentsCount: distinctMissingComponentCount(dryRunResult), complete: dryRunResult.status === 'ready', nothingToWrite: previewFoundNothingToWrite(dryRunResult), ...previewStampCode(dryRunResult.status) })
+      await stampProjectPullOutcome(action, dryRunTenantId, {
+        outcome: 'previewed', startedAt, missingComponentsCount: distinctMissingComponentCount(dryRunResult),
+        ...previewWriteFacts(dryRunResult.status === 'ready', dryRunResult.counts), ...previewStampCode(dryRunResult.status),
+      })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(dryRunTenantId, action.projectTarget.projectNo, { recount: true })
       return dryRunResult
     }
@@ -11558,7 +11561,10 @@ function requireStockPreparationAudit() {
       // G1 field defect (R67): `applied` only when no row failed; otherwise `failed` + the dominant row code.
       // Either way the overview row is RECOUNTED, so its 「物料行数」 is what actually landed on the sheet.
       const applyOutcome = projectPullOutcomeForApply(applyResult)
-      await stampProjectPullOutcome(action, applyTenantId, { ...applyOutcome, startedAt: applyStartedAt, missingComponentsCount: distinctMissingComponentCount(applyResult) })
+      await stampProjectPullOutcome(action, applyTenantId, {
+        ...applyOutcome, startedAt: applyStartedAt, missingComponentsCount: distinctMissingComponentCount(applyResult),
+        wroteNothing: applyResult.apply.status === 'succeeded' && applyResult.apply.written === 0,
+      })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(applyTenantId, action.projectTarget.projectNo, { recount: true })
       // #6475: WHICH source this write read — the tenant and source `action` was resolved under here,
       // with this request's workspace hint — as the values-free token mvp-persist checks itself
@@ -11857,7 +11863,11 @@ function requireStockPreparationAudit() {
       // The page does not go on to write a plan with held rows, so the pull ends here. A plan without any is the complete
       // preview of a large project: whatever an earlier pull was held by is gone, also when the person does not write now.
       const heldPlan = planned.planEvidence.counts.manual_confirm > 0
-      await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, { outcome: 'previewed', startedAt: new Date(job.createdAt), complete: !heldPlan, ...(heldPlan ? previewStampCode('manual_confirm_required') : {}) })
+      await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, {
+        outcome: 'previewed', startedAt: new Date(job.createdAt),
+        ...previewWriteFacts(planned.planEvidence.valid === true && !heldPlan, planned.planEvidence.counts),
+        ...(heldPlan ? previewStampCode('manual_confirm_required') : {}),
+      })
       if (isPlainObject(planProjectAction.projectTarget)) await updateProjectOverviewRowBestEffort(routeScope.tenantId, planProjectAction.projectTarget.projectNo)
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicBackgroundExpansionJob(planned)), planPullBatch && planPullBatch.preview))
     },
