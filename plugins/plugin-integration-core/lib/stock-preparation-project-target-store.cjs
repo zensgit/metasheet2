@@ -958,8 +958,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
    *
    * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a `failed` write left
-   * incomplete: that mark stays until an apply ends, or until a complete preview finds nothing left to write
-   * (`nothingToWrite`). A stopped apply cannot finish an earlier write either.
+   * incomplete. A complete preview that finds nothing left to write, or an all-skip apply, can clear the failure
+   * only if it started strictly after the failure was recorded. A stopped apply cannot finish an earlier write either.
    *
    * A pull that stopped at held rows stays the last word as well until a `complete` preview or an apply: an attempt that
    * could not read the source, a first look at a large project, or a pull that began reading before that one ended
@@ -981,7 +981,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     const at = input.at instanceof Date ? input.at : now()
     const key = { tenant_id: tenantId, project_no: projectNo }
     const marking = outcome === 'failed' && code === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
-    const noWrite = outcome === 'refused' || (outcome === 'previewed' && input.nothingToWrite !== true)
+    const preview = outcome === 'previewed' && code === null
+    const unchanged = preview && input.complete === true && input.nothingToWrite === true
     // A competing stamp can change the answer even when both outcomes are 'failed'.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
@@ -1000,9 +1001,13 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const olderPull = input.startedAt instanceof Date && input.startedAt.getTime() < markedAt
       const canFinish = !input.stopped && (ownMark || newerPull)
       const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
-      const preview = outcome === 'previewed' && code === null
+      const keepFailure = failed && (
+        outcome === 'refused'
+        || (outcome === 'previewed' && !(unchanged && newerPull))
+        || (outcome === 'applied' && input.wroteNothing === true && !newerPull)
+      )
       const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
-      const keep = (failed && noWrite) || (held && saysLess) || (unfinished && !marking && !canFinish)
+      const keep = keepFailure || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
         set.missing_components_count = input.missingComponentsCount
