@@ -2,7 +2,7 @@ name: 探针目标
 on:
   push:
     branches:
-      - probe/7503-path-any-only
+      - probe/7503-path-any-db
 permissions:
   contents: read
 jobs:
@@ -43,8 +43,6 @@ jobs:
           postgres-version: 14
           user: postgres
 
-      - name: Run target 1
-        run: pnpm --filter @metasheet/core-backend exec vitest run tests/unit/org-hard-rule-spec.guard.test.ts --reporter=verbose
-
-      - name: Run target 2
-        run: DATABASE_URL=postgresql://postgres@localhost:5432/postgres EXPECT_DB=1 pnpm --filter @metasheet/core-backend exec vitest run tests/integration/org-hard-rule-scanner.db.test.ts -t "reads the connection a branch step" --reporter=verbose --testTimeout=180000
+      - name: Run target
+        run: |
+          DATABASE_URL=postgresql://postgres@localhost:5432/postgres EXPECT_DB=1 pnpm --filter @metasheet/core-backend exec vitest run tests/integration/org-hard-rule-scanner.db.test.ts -t 'reads.the.connection.a.branch.step' --reporter=verbose --testTimeout=180000
