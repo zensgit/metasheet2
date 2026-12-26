@@ -5,8 +5,9 @@ import { systemApprovalTemplateSql } from '../seeds/system-approval-templates'
 /**
  * An approval template belongs to an organization (`org`), is a system template that serves every one (`system`), or
  * is not attributed yet (`legacy`: what a writer leaves that does not know the columns, once several organizations
- * exist). An approval without an organization takes that of its template, a delegation that of the person who
- * delegates. What cannot be attributed stays empty and is counted by mo.mo_scoped_table_blockers().
+ * exist). An approval without an organization takes that of its template, a cancellation round that of the document it
+ * cancels, a delegation that of the person who delegates. What cannot be attributed stays empty and is counted by
+ * mo.mo_scoped_table_blockers().
  *
  * Locks: pending migrations run in one transaction, so a lock is held until the whole run commits; adding the foreign
  * key NOT VALID and validating it afterwards would release nothing sooner. No table is rewritten. approval_instances
@@ -70,6 +71,10 @@ const FILL_INSTANCES = [
   `UPDATE approval_instances i SET org_id = v.org_id FROM org_backfill_verdict v
     WHERE v.table_name = 'approval_instances' AND v.row_id = i.id AND v.verdict = 'assigned'
       AND i.org_id IS DISTINCT FROM v.org_id`,
+  // A cancellation round has the system template, and its writer copies the organization of the document once.
+  `UPDATE approval_instances i SET org_id = d.org_id
+     FROM approval_rounds r JOIN approval_instances d ON d.id = r.document_id
+    WHERE r.engine_instance_id = i.id AND d.org_id IS NOT NULL AND i.org_id IS DISTINCT FROM d.org_id`,
 ]
 
 /** The backfill once more: for rows written since, and after a disposition, which also corrects a filled value. */
@@ -185,16 +190,20 @@ END $$`,
     FOR EACH ROW EXECUTE FUNCTION mo.mo_org_immutable()`,
   `ALTER TABLE approval_instances ADD CONSTRAINT approval_instances_org_fk FOREIGN KEY (org_id) REFERENCES orgs (org_id)`,
 
-  // An approval outside the organization of its template counts as drift: the switch guard and the readiness report
-  // both read this function, so a report without blockers is still one the guard lets through.
+  // An approval outside the organization of its template or of the document it cancels counts as drift: the switch guard
+  // and the readiness report both read this function, so a report without blockers is still one the guard lets through.
   `ALTER FUNCTION mo.mo_scoped_table_blockers() RENAME TO mo_scoped_table_blockers_before_approvals`,
   `CREATE FUNCTION mo.mo_scoped_table_blockers()
    RETURNS TABLE (table_name text, checked boolean, unattributed bigint, unresolved bigint, drift bigint)
    LANGUAGE sql STABLE AS $$
      SELECT b.table_name, b.checked, b.unattributed, b.unresolved,
-            b.drift + CASE WHEN b.table_name = 'approval_instances' THEN (
-              SELECT count(*) FROM public.approval_instances i JOIN public.approval_templates t ON t.id = i.template_id
-               WHERE t.org_id IS NOT NULL AND i.org_id IS DISTINCT FROM t.org_id) ELSE 0 END
+            b.drift + CASE WHEN b.table_name = 'approval_instances' THEN (SELECT count(*) FROM (
+              SELECT i.id FROM public.approval_instances i JOIN public.approval_templates t ON t.id = i.template_id
+               WHERE t.org_id IS NOT NULL AND i.org_id IS DISTINCT FROM t.org_id
+              UNION
+              SELECT i.id FROM public.approval_rounds r JOIN public.approval_instances d ON d.id = r.document_id
+                JOIN public.approval_instances i ON i.id = r.engine_instance_id
+               WHERE i.org_id IS DISTINCT FROM d.org_id) x) ELSE 0 END
        FROM mo.mo_scoped_table_blockers_before_approvals() b
       WHERE b.table_name NOT IN ('approval_templates', 'approval_delegations')
      UNION ALL
@@ -270,9 +279,12 @@ const DOWN: readonly string[] = [
   `DROP TRIGGER approval_instances_20_org_register ON approval_instances`,
   `DROP TRIGGER approval_instances_10_template_org ON approval_instances`,
   `DROP FUNCTION mo.mo_approval_instance_org()`,
-  // Every approval in the ledger had no organization before.
+  // Every approval in the ledger had no organization before, and neither had a round about one.
   `UPDATE approval_instances i SET org_id = NULL FROM org_backfill_evidence e
     WHERE e.table_name = 'approval_instances' AND e.row_id = i.id`,
+  `UPDATE approval_instances i SET org_id = NULL
+     FROM approval_rounds r JOIN approval_instances d ON d.id = r.document_id
+    WHERE r.engine_instance_id = i.id AND d.org_id IS NULL AND i.org_id IS NOT NULL`,
 
   `DROP TRIGGER approval_delegations_org_open ON approval_delegations`,
   `DROP TRIGGER approval_delegations_org_immutable ON approval_delegations`,

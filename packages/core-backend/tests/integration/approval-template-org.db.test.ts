@@ -222,6 +222,44 @@ describe.skipIf(!url)('approval templates, approvals and delegations in the data
     expect(await settled()).toEqual(first)
   }))
 
+  it('keeps a cancellation round in the organization of the document it cancels', inTransaction(async (q, trx) => {
+    const round = async (id: string, document: string, org: string | null) => {
+      await approval(q, id, org, CANCEL_ROUND_TEMPLATE_ID)
+      await q(`INSERT INTO approval_rounds (id, document_id, kind, engine_instance_id, requested_by, policy_snapshot_at_create)
+        VALUES ($1, $2, 'cancel', $1, 'u', '{}')`, [id, document])
+    }
+    const orgs = async () => Object.fromEntries((await q('SELECT id, org_id FROM approval_instances')).map(row => [row.id, row.org_id]))
+    await takeBackLater(trx)
+    await approvals.down(trx)
+    await secondOrg(q)
+    const used = await template(q, 'used')
+    await approval(q, 'named', 'default', used)
+    await approval(q, 'document', null, used)
+    await round('round', 'document', null)
+    const before = await orgs()
+    await approvals.up(trx)
+    expect(await orgs()).toEqual({ named: 'default', document: 'default', round: 'default' })
+    await approvals.down(trx)
+    expect(await orgs()).toEqual(before)
+    await approvals.up(trx)
+    expect(await orgs()).toEqual({ named: 'default', document: 'default', round: 'default' })
+
+    // Written by the previous version of the server later on.
+    await approval(q, 'later', null, used)
+    await round('later-round', 'later', null)
+    await repeat(q)
+    expect(await orgs()).toMatchObject({ later: 'default', 'later-round': 'default' })
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 0])
+
+    // A decision about the template moves its approvals, and their rounds with them.
+    await dispose(q, 'approval_templates', used, 'other')
+    await repeat(q)
+    expect(await orgs()).toEqual({ named: 'default', document: 'other', round: 'other', later: 'other', 'later-round': 'other' })
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 1])
+    await q(`UPDATE approval_instances SET org_id = 'default' WHERE id = 'round'`)
+    expect((await blockers(q)).approval_instances).toEqual([true, 0, 0, 2])
+  }))
+
   it('refuses to enforce isolation while an organization is missing, unsettled, outdated or contradicted', inTransaction(async (q) => {
     await secondOrg(q)
     await prepareEnforcing(q)
