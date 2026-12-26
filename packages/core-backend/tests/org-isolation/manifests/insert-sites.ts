@@ -214,7 +214,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'audit_logs | packages/core-backend/src/services/elearning-gradebook.ts | readElearningGradebook | 9ce81b8e': 'pending-column:MO-H12',
   'audit_logs_archive | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.archiveOldLogs | d277545b': 'pending-column:MO-H12',
   'audit_security_events | packages/core-backend/src/audit/AuditRepository.ts | AuditRepository.logSecurityEvent | 7ce85d02': 'parent:audit_log_id',
-  'automation_rules | packages/core-backend/src/multitable/automation-service.ts | AutomationService.createRule | d39d9d5a': 'parent:sheet_id',
+  'automation_rules | packages/core-backend/src/multitable/automation-service.ts | AutomationService.createRule | 13383354': 'parent:sheet_id',
   'business_assistant_empty_table_drafts | packages/core-backend/src/multitable/business-assistant-empty-table.ts | previewEmptyTable | 20d7647b': 'column:tenant_id',
   'business_assistant_follow_up_drafts | packages/core-backend/src/multitable/business-assistant-follow-up.ts | previewFollowUp | ff9306a8': 'column:tenant_id',
   'business_assistant_follow_up_items | packages/core-backend/src/multitable/business-assistant-follow-up.ts | commitFollowUp | bf706192': 'parent:sheet_id',
@@ -247,6 +247,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'directory_deprovision_effects | packages/core-backend/src/directory/deprovision-ledger.ts | <module> | ec9387cd': 'column:org_id',
   'directory_deprovision_events | packages/core-backend/src/directory/deprovision-ledger.ts | applyDirectoryDeprovisionCandidateWrites | 51d20f44': 'column:org_id',
   'directory_handovers | packages/core-backend/src/directory/controlled-handover.ts | applyDirectoryHandover | 28d575ef': 'parent:source_integration_id',
+  'directory_home_org_reviews | packages/core-backend/src/directory/directory-sync.ts | syncDirectoryIntegration | 906ad0b4': 'column:org_id',
   'directory_integration_capabilities | packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts | <module> | a48ec7c6': 'parent:integration_id',
   'directory_integration_capability_history | packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts | <module> | 5f4b002d': 'parent:integration_id',
   'directory_integrations | packages/core-backend/src/directory/directory-sync.ts | createDirectoryIntegration.insert | 642ceeb2': 'column:org_id',
@@ -403,6 +404,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_stock_prep_refresh_hold | plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs | createStockPreparationContinuationStore.reconcileHolds | 3a0bbbe7': 'column:tenant_id',
   'integration_stock_prep_refresh_state | plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs | createStockPreparationContinuationStore.lockStateRow | 6855f422': 'column:tenant_id',
   'integration_stock_prep_reviewed_cell | plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs | createStockPreparationContinuationStore.completeChangeReview | 05fc04ec': 'column:tenant_id',
+  'integration_stock_prep_rule_plan | plugins/plugin-integration-core/lib/stock-preparation-material-rule-plan-store.cjs | createStockPreparationMaterialRulePlanStore.save | 05863d14': 'column:tenant_id',
   'integration_stock_prep_selected_append_receipt | packages/core-backend/src/multitable/stock-preparation-selected-append.ts | appendStockPreparationSelectedWithin | 5f2dc6d4': 'column:tenant_id',
   'integration_stock_prep_selected_hold_receipt | packages/core-backend/src/multitable/stock-preparation-selected-hold-receipts.ts | linkStockPreparationSelectedHoldReceipt | 01be627e': 'parent:registration_id,operation_id',
   'integration_stock_prep_selected_reduction_receipt | packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts | reduceStockPreparationSelectedWithin | 1da95103': 'column:tenant_id',
@@ -697,6 +699,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'tasks | packages/core-backend/src/services/task-records.ts | createTask | 2671c0bc': 'column:org_id',
   'user_external_identity_evidence | packages/core-backend/src/auth/admin-grant-target-ceremony.ts | finish | bce0cdc7': 'column:org_id',
   'user_external_identity_login_grants | packages/core-backend/src/auth/strict-login-grant-bundle.ts | insertConsumedGrantBundle | e3356c3d': 'column:org_id',
+  'user_home_org | packages/core-backend/src/org/home-org.ts | setHomeOrg | dad2927d': 'column:org_id',
   'user_invites | packages/core-backend/src/auth/invite-ledger.ts | recordInvite | 857dbf1f': 'pending-column:MO-A3a',
   'user_notification_endpoints | packages/core-backend/src/notifications/endpoints-service.ts | <module> | fa52f649': 'column:org_id',
   'user_notification_preferences | packages/core-backend/src/notifications/preferences-service.ts | <module> | 4404b1f6': 'column:org_id',
@@ -715,6 +718,8 @@ export const FUNCTION_INSERT_SITES: Readonly<Record<string, HandRow>> = {
     { from: 'input', owner: 'MO-A1a', why: 'the numbered-claim loop: p_org, from the same triggers' },
   'mo.mo_ods_note | org_directory_source_shadow_log | 856ea77f':
     { from: 'input', owner: 'MO-A1a', why: 'p_org: every caller passes the organization of the row it judges' },
+  'mo.mo_uo_home | user_home_org | e21b6f4a':
+    { from: 'row', owner: 'MO-A3a', why: 'NEW.org_id of the membership row the trigger fires for: a first membership becomes the home' },
   'public.archive_old_audit_logs | audit_logs_archive | 2d6c6851':
     { from: 'pending-column', owner: 'MO-H12', why: 'copies audit_logs rows whole; the organization column MO-H12 adds must be added to both tables' },
   'public.elearning_title_award_balance_milestones | elearning_title_awards | 0018073e':
