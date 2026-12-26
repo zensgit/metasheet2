@@ -796,6 +796,191 @@ describe('TasksView detail — action buttons disabled while a request is in fli
   })
 })
 
+describe('TasksView detail — subtask actions across visits', () => {
+  const row = { id: 'child', title: 'Pack', status: 'open', completionMode: 'any', depth: 1 } as const
+  const child = { kind: 'ok', task: { ...taskDetail(row), parentId: 't1' } }
+  const written = { kind: 'ok', done: true }
+  const toggle = (el: HTMLElement) => shown(el, 'tasks-detail-child-toggle') as HTMLInputElement
+  const complete = (el: HTMLElement) => shown(el, 'tasks-detail-complete-button') as HTMLButtonElement
+
+  function signIn(sub: string, tenantId: string): void {
+    const payload = Buffer.from(JSON.stringify({ sub, tenantId })).toString('base64url')
+    localStorage.setItem('auth_token', `e30.${payload}.signature`)
+  }
+
+  beforeEach(() => {
+    signIn('u1', 'org1')
+    // Reuse the row id so a stale message or focus request has a target on the next visit.
+    h_.getTask.mockImplementation(async (id: string) => ({
+      kind: 'ok', task: { ...taskDetail({ id, title: id }), children: [row] },
+    }))
+    h_.completeTask.mockResolvedValue(written)
+  })
+
+  it('shares the parent lock from the first click and writes only once on a double click', async () => {
+    const read = deferred<unknown>()
+    const write = deferred<unknown>()
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockReturnValueOnce(read.promise)
+    h_.completeTask.mockReturnValueOnce(write.promise)
+    toggle(el).click()
+    toggle(el).click()
+    await flush()
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(toggle(el).disabled).toBe(true)
+    expect(complete(el).disabled).toBe(true)
+    expect(h_.completeTask).not.toHaveBeenCalled()
+
+    read.resolve(child)
+    await flush()
+    expect(toggle(el).disabled).toBe(true)
+    expect(complete(el).disabled).toBe(true)
+    write.resolve(written)
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(toggle(el).disabled).toBe(false)
+    expect(complete(el).disabled).toBe(false)
+  })
+
+  it.each([[2, 0], [0, 1]])('a second click with detail %s after the first has finished reopens %s times', async (detail, reopened) => {
+    const done = { ...row, status: 'done' } as const
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child)
+      .mockResolvedValueOnce({ kind: 'ok', task: { ...taskDetail(), children: [done] } })
+      .mockResolvedValueOnce({ kind: 'ok', task: { ...child.task, status: 'done' } })
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const click = (count: number) => toggle(el).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: count }))
+    click(detail === 0 ? 0 : 1)
+    await flush()
+    expect(toggle(el).checked).toBe(true)
+    expect(toggle(el).disabled).toBe(false)
+    expect(click(detail)).toBe(false)
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(h_.reopenTask).toHaveBeenCalledTimes(reopened)
+  })
+
+  for (const phase of ['preflight', 'write', 'parent reload']) {
+    it.each(['task change', 'A → B → A', 'silent account change', 'organization change', 'unmount'])(
+      `ignores a late ${phase} after %s and notifies once per successful write`,
+      async (change) => {
+        const late = deferred<unknown>()
+        const el = await mountAt('/tasks/t1')
+        h_.getTask.mockReturnValueOnce(phase === 'preflight' ? late.promise : Promise.resolve(child))
+        if (phase === 'write') h_.completeTask.mockReturnValueOnce(late.promise)
+        if (phase === 'parent reload') h_.getTask.mockReturnValueOnce(late.promise)
+        toggle(el).click()
+        await flush()
+        const reads = phase === 'parent reload' ? ['t1', 'child', 't1'] : ['t1', 'child']
+        expect(h_.getTask.mock.calls.map(([id]) => id)).toEqual(reads)
+        expect(h_.completeTask).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
+
+        if (change === 'unmount') {
+          app!.unmount()
+          app = null
+        } else if (change === 'silent account change') {
+          const assertSession = h_.getTask.mock.calls[1][1]
+          expect(assertSession).not.toThrow()
+          signIn('u2', 'org1')
+          expect(assertSession).toThrow('TODO_SESSION_CHANGED')
+          reads.push('t1')
+        } else if (change === 'organization change') {
+          signIn('u1', 'org2')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+          reads.push('t1')
+        } else {
+          await router!.push('/tasks/t2')
+          reads.push('t2')
+          if (change === 'A → B → A') {
+            await router!.push('/tasks/t1')
+            reads.push('t1')
+          }
+        }
+        await flush()
+        late.resolve(phase === 'preflight' ? child : phase === 'write' ? written : { kind: 'error' })
+        await flush()
+        expect(h_.completeTask).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
+        expect(h_.reopenTask).not.toHaveBeenCalled()
+        expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
+        expect(h_.getTask.mock.calls.map(([id]) => id)).toEqual(reads)
+        if (change === 'unmount') return
+        expect(shown(el, 'tasks-detail-title')?.textContent).toBe(change === 'task change' ? 't2' : 't1')
+        expect(shown(el, 'tasks-detail-child-message')).toBeNull()
+        expect(toggle(el).disabled).toBe(false)
+        expect(document.activeElement).toBe(document.body)
+      },
+    )
+  }
+
+  it('a late refusal cannot show guidance or release a newer parent action', async () => {
+    const first = deferred<unknown>()
+    const next = deferred<unknown>()
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child)
+    h_.completeTask.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise)
+    toggle(el).click()
+    await flush()
+    await router!.push('/tasks/t2')
+    await flush()
+    complete(el).click()
+    await flush()
+    expect(toggle(el).disabled).toBe(true)
+    first.resolve({ kind: 'org_missing' })
+    await flush()
+    expect(shown(el, 'tasks-view-org-missing')).toBeNull()
+    expect(toggle(el).disabled).toBe(true)
+    expect(complete(el).disabled).toBe(true)
+    next.resolve(written)
+    await flush()
+    expect(toggle(el).disabled).toBe(false)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the retry and its focus request when leaving a failed parent refresh', async () => {
+    const retry = deferred<unknown>()
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child).mockResolvedValueOnce({ kind: 'error' }).mockReturnValueOnce(retry.promise)
+    toggle(el).click()
+    await flush()
+    const button = shown(el, 'tasks-detail-child-retry') as HTMLButtonElement
+    button.click()
+    await flush()
+    expect(button.disabled).toBe(true)
+    await router!.push('/tasks/t2')
+    await flush()
+    expect(shown(el, 'tasks-detail-child-retry')).toBeNull()
+    retry.resolve({ kind: 'error' })
+    await flush()
+    expect(shown(el, 'tasks-detail-title')?.textContent).toBe('t2')
+    expect(shown(el, 'tasks-detail-child-refresh-error')).toBeNull()
+    expect(document.activeElement).toBe(document.body)
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['confirm', 'message'])('clears a visible child %s on task and organization changes', async (state) => {
+    const el = await mountAt('/tasks/t1')
+    const target = `tasks-detail-child-${state}`
+    for (const change of ['organization', 'task']) {
+      h_.getTask.mockResolvedValueOnce(state === 'confirm'
+        ? { kind: 'ok', task: { ...child.task, assignees: [{ userId: 'other', completedAt: null }] } }
+        : { kind: 'forbidden' })
+      toggle(el).click()
+      await flush()
+      expect(shown(el, target)).toBeTruthy()
+      if (change === 'organization') {
+        signIn('u1', 'org2')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      } else {
+        await router!.push('/tasks/t2')
+      }
+      await flush()
+      expect(toggle(el).disabled).toBe(false)
+      expect(shown(el, target)).toBeNull()
+    }
+    expect(h_.completeTask).not.toHaveBeenCalled()
+  })
+})
+
 describe('TasksView detail — id change on the SAME component instance (real router)', () => {
   it('calls getTask again with the new id when navigating between two different /tasks/:id routes', async () => {
     h_.getTask.mockImplementation(async (id: string) => ({ kind: 'ok', task: taskDetail({ id, title: `Task ${id}` }) }))
