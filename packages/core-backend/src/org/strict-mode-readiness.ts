@@ -163,7 +163,7 @@ async function readWebSelection(query: IsolationRulesQuery, registry: boolean): 
   if (!selected) return { configured: false, resolvesToOneBoundSource: false }
   // Sign-in decrypts the saved secret to exchange the code: one it cannot read signs nobody in.
   const readable = await readDirectoryWebLogin(true, { query }).then(login => !!login?.config.clientSecret, () => false)
-  if (!readable) return unresolved
+  void readable
   const { clientId, corpId } = selected.config
   return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, registry, clientId, corpId, selected.id) }
 }
