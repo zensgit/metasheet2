@@ -81,7 +81,7 @@ const stepConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> =>
  */
 const ruleActionConfig = (config: string): ReadonlyArray<readonly [string, JsonKind]> => [
   ...stepConfig(config),
-  ...[`${config}.branches[*]`, `${config}.defaultBranch`].flatMap((branch): ReadonlyArray<readonly [string, JsonKind]> => [
+  ...[`${config}.branches[*]`].flatMap((branch): ReadonlyArray<readonly [string, JsonKind]> => [
     ...stepConfig(`${branch}.actions[*].config`), [`${branch}.actions[*].config.**`, 'any'],
   ]),
   [`${config}.branches[*].conditions.**`, 'any'],
