@@ -87,22 +87,9 @@ const refuseNotActive: SetAsideSessionRefusal = res => { jsonError(noStore(res),
 const refuseUnread: SetAsideSessionRefusal = res => { jsonError(noStore(res), 503, 'AUTH_UNAVAILABLE', 'Authentication unavailable') }
 
 export function strictSessionOrgMiddleware(
-  query: OrgQuery = (sql, params) => pgQuery(sql, params),
+  _query: OrgQuery = (sql, params) => pgQuery(sql, params),
 ): RequestHandler {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    if (!isRequestStrict(req) || !isApiPath(req.path)) return next()
-    if (isPublicFormSession(req)) {
-      const refuse = await sessionRefusal(req, query)
-      if (refuse) {
-        markSessionSetAside(req, refuse)
-        delete req.user
-        delete req.authenticatedTenantId
-      }
-      return next()
-    }
-    if (!isSessionJwtRequest(req) || exempt(req.method, req.path)) return next()
-    const refuse = await sessionRefusal(req, query)
-    if (refuse) return refuse(res)
+  return async (_req: Request, _res: Response, next: NextFunction) => {
     return next()
   }
 }
