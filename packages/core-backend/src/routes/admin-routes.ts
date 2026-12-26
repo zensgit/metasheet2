@@ -23,6 +23,7 @@ import {
 } from '../guards';
 import { Logger } from '../core/logger';
 import type { PluginLoader, LoadedPlugin } from '../core/plugin-loader';
+import { ELEARNING_ENABLED, isElearningEnabled } from '../elearning/feature-flags';
 import type { SnapshotService } from '../services/SnapshotService';
 
 import { pluginHealthService } from '../services/PluginHealthService';
@@ -308,6 +309,13 @@ const getPluginRuntimeState = (pluginId: string): PluginRuntimeState => {
   return runtime ?? { status: 'inactive' };
 };
 
+const pluginInactiveReason = (name: string, status: PluginRuntimeState['status']) => {
+  if (name === 'plugin-elearning' && status === 'inactive' && !isElearningEnabled(process.env)) {
+    return { reasonCode: 'FEATURE_SWITCH_OFF', switchName: ELEARNING_ENABLED };
+  }
+  return {};
+};
+
 const loadPluginRegistry = async (): Promise<Map<string, PluginRegistryEntry>> => {
   const registry = new Map<string, PluginRegistryEntry>();
   try {
@@ -492,6 +500,7 @@ router.get('/plugins', requireAdminRole(), async (_req: Request, res: Response) 
         version: item.manifest.version,
         author: item.manifest.author,
         status: runtime.status,
+        ...pluginInactiveReason(item.manifest.name, runtime.status),
         error: runtime.error,
         lastAttempt: runtime.lastAttempt,
         registryStatus: registryEntry?.status ?? null,
@@ -525,6 +534,7 @@ router.get('/plugins', requireAdminRole(), async (_req: Request, res: Response) 
         version: entry.version ?? null,
         author: entry.author ?? null,
         status: 'inactive',
+        ...pluginInactiveReason(entry.name, 'inactive'),
         error: entry.error_message ?? null,
         lastAttempt: null,
         registryStatus: entry.status ?? null,
@@ -573,6 +583,7 @@ router.get('/plugins/:id', requireAdminRole(), async (req: Request, res: Respons
         version: loaded?.manifest.version ?? registryEntry?.version ?? null,
         author: loaded?.manifest.author ?? registryEntry?.author ?? null,
         status: runtime.status,
+        ...pluginInactiveReason(id, runtime.status),
         error: runtime.error,
         lastAttempt: runtime.lastAttempt,
         registryStatus: registryEntry?.status ?? null,
@@ -606,7 +617,7 @@ router.post('/plugins/:id/enable', requireAdminRole(), async (req: Authenticated
     res.json({
       success: true,
       pluginId: id,
-      runtime,
+      runtime: { ...runtime, ...pluginInactiveReason(id, runtime.status) },
       registry: persisted
     });
   } catch (error) {

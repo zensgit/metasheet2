@@ -562,6 +562,7 @@ platform-app-entry-mismatch-inventory
 platform-app-launcher
 platform-app-shell
 platform-shell-nav.spec.ts
+PluginManagerView
 proposalDisposition.spec.ts
 public-multitable-form
 quantityTrial.spec.ts

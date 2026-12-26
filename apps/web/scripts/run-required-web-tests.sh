@@ -2265,6 +2265,7 @@ exec npx vitest run \
   personal-view-client \
   planHoldLinks.spec.ts \
   platform-shell-nav.spec.ts \
+  PluginManagerView \
   proposalDisposition.spec.ts \
   public-multitable-form \
   quantityTrial.spec.ts \
