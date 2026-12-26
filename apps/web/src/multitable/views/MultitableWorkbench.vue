@@ -470,6 +470,8 @@
         />
         <MetaFormView
           v-else-if="activeViewType === 'form'"
+          ref="formViewRef"
+          :saved-count="formSavedCount"
           :key="rowsOwnerGeneration"
           :fields="scopedAllFields" :hidden-field-ids="workbench.activeView.value?.hiddenFieldIds"
           :record="selectedRecordResolved" :loading="grid.loading.value"
@@ -982,6 +984,7 @@
       :view-id="workbench.activeViewId.value"
       :client="workbench.client"
       :locked-hint="sharedViewSettingsLockedHint"
+      :unsupported-field-names="publicFormUnsupportedNames"
       @close="showFormShareManager = false"
       @updated="showFormShareManager = false"
     />
@@ -1198,6 +1201,7 @@ import { viewTypeLabel } from '../utils/meta-manager-labels'
 import { useMultitableCapabilities } from '../composables/useMultitableCapabilities'
 import { usePersonalViewToggle } from '../composables/usePersonalViewToggle'
 import { reorderViewFields } from '../utils/reorder-view-fields'
+import { isPublicFormUnsupported } from '../utils/form-layout'
 import { useMultitableComments } from '../composables/useMultitableComments'
 import { useMultitableCommentPresence } from '../composables/useMultitableCommentPresence'
 import { useMultitableCommentInbox } from '../composables/useMultitableCommentInbox'
@@ -2778,6 +2782,10 @@ const effectiveRowActions = computed<MetaRowActions>(() => {
 const scopedAllFields = computed(() =>
   grid.fields.value.filter((field) => effectiveFieldPermissions.value[field.id]?.visible !== false),
 )
+const publicFormUnsupportedNames = computed(() => {
+  const hidden = new Set(workbench.activeView.value?.hiddenFieldIds ?? [])
+  return scopedAllFields.value.filter((field) => !hidden.has(field.id) && isPublicFormUnsupported(field)).map((field) => field.name)
+})
 // Two-layer-visible field list (History Center + TrashModal): BOTH visibility layers must filter —
 // layer-2 property-hidden (property.hidden / property.visible=false) ∩ layer-3 per-subject
 // field_permissions (RBAC, already applied by scopedAllFields). Either alone leaks the other layer:
@@ -5366,6 +5374,7 @@ async function onCopyRecordLink() {
   }
 }
 
+const formSavedCount = ref(0)
 async function onFormSubmit(data: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
   const writeIdentity = beginRowEdit()
@@ -5391,6 +5400,7 @@ async function onFormSubmit(data: Record<string, unknown>) {
         showSuccess(fmtFormSubmitSuccess(result.mode, isZh.value))
         return
       }
+      formSavedCount.value += 1
       deepLinkedRecord.value = result.record
       deepLinkedRecordAttachmentSummaries.value = result.attachmentSummaries ?? {}
       deepLinkedRecordCommentsScope.value = result.commentsScope
@@ -5569,11 +5579,23 @@ async function saveSelectedPickerField(
   }
 }
 
+// A form filling in a NEW record has nothing to save a pick on: it goes into the form's draft. `view`: the form it was
+// opened from; two form views share one component.
+const formViewRef = ref<InstanceType<typeof MetaFormView> | null>(null)
+let pickerDraftView = ''
+function newRecordForm() {
+  return activeViewType.value === 'form' && !selectedRecordId.value ? formViewRef.value : null
+}
+function keepPickInDraft(field: MetaField | null, ids: string[], summaries: Array<{ id: string; display?: string | null }>) {
+  if (field && pickerDraftView === workbench.activeViewId.value) newRecordForm()?.setDraftValue(field.id, ids, summaries)
+}
+
 function openLinkPicker(field: MetaField) {
   if (!pickerSessions.openForm('link')) return
   linkPickerField.value = field
   linkPickerRecordId.value = selectedRecordId.value
-  linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
+  pickerDraftView = workbench.activeViewId.value
+  linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? newRecordForm()?.draftValue?.(field.id) ?? null
   linkPickerVisible.value = true
 }
 function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
@@ -5586,7 +5608,9 @@ function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
 }
 async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: LinkedRecordSummary[] }) {
   const owner = pickerSessions.confirm('link')
-  if (!owner || !linkPickerRecordId.value || !linkPickerField.value) return
+  if (!owner) return
+  if (!linkPickerRecordId.value) return keepPickInDraft(linkPickerField.value, payload.recordIds, payload.summaries)
+  if (!linkPickerField.value) return
   const recordId = linkPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = linkPickerField.value.id
@@ -5630,9 +5654,10 @@ function openPersonPicker(field: MetaField) {
   if (!pickerSessions.openForm('person')) return
   personPickerField.value = field
   personPickerRecordId.value = selectedRecordId.value
-  personPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
+  pickerDraftView = workbench.activeViewId.value
+  personPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? newRecordForm()?.draftValue?.(field.id) ?? null
   // Drawer/form open: same summaries the drawer itself renders from (grid first, deep-record fallback).
-  personPickerCurrentSummaries.value = selectedRecordPersonSummaries.value[field.id] ?? []
+  personPickerCurrentSummaries.value = selectedRecordPersonSummaries.value[field.id] ?? newRecordForm()?.draftSummaries?.(field.id) as PersonSummary[] | undefined ?? []
   personPickerVisible.value = true
 }
 function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
@@ -5647,7 +5672,9 @@ function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
 }
 async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: PersonSummary[] }) {
   const owner = pickerSessions.confirm('person')
-  if (!owner || !personPickerRecordId.value || !personPickerField.value) return
+  if (!owner) return
+  if (!personPickerRecordId.value) return keepPickInDraft(personPickerField.value, payload.userIds, payload.summaries)
+  if (!personPickerField.value) return
   const recordId = personPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = personPickerField.value.id

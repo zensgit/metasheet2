@@ -8,6 +8,7 @@ export type MetaFormShareLabelKey =
   | 'public.submissionReceived'
   | 'public.submitAnotherResponse'
   | 'public.missingToken'
+  | 'unsupportedFields'
   | 'public.loadFailed'
   | 'public.submitFailed'
   | 'public.loadingForm'
@@ -98,6 +99,7 @@ const LABELS: Record<MetaFormShareLabelKey, { en: string; zh: string }> = {
   'public.multitableForm': { en: 'Public multitable form', zh: '多维表格公开表单' },
   'public.submissionReceived': { en: 'Submission received', zh: '已收到提交' },
   'public.submitAnotherResponse': { en: 'Submit another response', zh: '再提交一份' },
+  'unsupportedFields': { en: 'People filling in the shared form cannot use these fields. Hide them in this view: ', zh: '填写公开表单的人用不了这些字段，请在此视图中隐藏：' },
   'public.missingToken': { en: 'Missing public token', zh: '缺少公开表单访问凭证' },
   'public.loadFailed': { en: 'Failed to load public form', zh: '公开表单加载失败' },
   'public.submitFailed': { en: 'Failed to submit public form', zh: '公开表单提交失败' },
