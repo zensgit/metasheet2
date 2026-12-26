@@ -324,6 +324,7 @@
       :filter-groups="grid.filterGroups.value"
       :filter-conjunction="grid.filterConjunction.value"
       :sort-filter-dirty="grid.sortFilterDirty.value"
+      @filter-invalid="grid.setFilterInvalid"
       :can-create-record="canCreateRecordByHand" :can-export="caps.canExport.value" :can-undo="grid.canUndo.value" :can-redo="grid.canRedo.value"
       :export-closed-reason="gridExportClosedReason" :export-pending="capabilitiesStale"
       @toggle-field="grid.toggleFieldVisibility" @add-sort="grid.addSortRule" @remove-sort="grid.removeSortRule"
@@ -2592,8 +2593,8 @@ function consumeYidaSettingsEntry(opened: boolean) {
   const { path, query, hash } = router.currentRoute.value
   void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
   if (!opened) showError(isZh.value
-    ? '暂时无法打开宜搭推送与配置，请到项目页「高级」里的「接入工具」核对首次接入和权限。'
-    : 'Yida settings unavailable. Check first-time setup and permissions in “Setup tools”, under “Advanced” on the project page.')
+    ? '暂时无法打开宜搭推送与配置，请到备料工作台「数据来源与体检」里的「宜搭首次接入」核对首次接入和权限。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in “First-time Yida setup”, under “Sources & Health Check” in the stock preparation workbench.')
 }
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
@@ -2941,6 +2942,7 @@ const gridUsesInfiniteScroll = computed(() => grid.groupFields.value.length === 
 const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canLoadMore.value)
 // Rows-per-page select (MetaGridTable footer): store the choice for this user + sheet, then reload page 1 at it.
 function onSetGridPageSize(size: number) {
+  if (grid.filterInvalid?.value && !toolbarViewSettingsLockedHint.value) return
   const next = clampGridPageSize(size)
   writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)
@@ -3906,7 +3908,7 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
-  if (toolbarViewSettingsLockedHint.value) return
+  if (grid.filterInvalid?.value || toolbarViewSettingsLockedHint.value) return
   // The next step from the arrow the header shows.
   const ex = appliedSortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })

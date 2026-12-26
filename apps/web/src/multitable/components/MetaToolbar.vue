@@ -60,7 +60,7 @@
           </div>
           <button v-if="nextSortField" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: nextSortField.id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
           <!-- `|| sortFilterDirty`: after removing the LAST sort rule the button must stay, or the removal can never be applied/saved (客户反馈 2026-09-24 #5). -->
-          <button v-if="sortRules.length || sortFilterDirty" class="meta-toolbar__apply" @click="emit('apply-sort-filter')">{{ l('toolbar.apply') }}</button>
+          <button v-if="sortRules.length || sortFilterDirty" class="meta-toolbar__apply" :disabled="filterHasInvalid" @click="applySortFilter">{{ l('toolbar.apply') }}</button>
         </component>
       </MtPopover>
 
@@ -72,12 +72,9 @@
         move from a hand-rolled `showFilterPanel` ref + `.meta-toolbar__panel` to MtPopover's
         `v-model:open` + built-in click-outside/Escape. The panel's own `@keydown.escape` handler is
         dropped — MtPopover's document-level Escape listener now covers it.
-        NESTED-OVERLAY note: every inner field/operator/value control rendered by
-        MetaFilterConditionRow and MetaFilterGroup (recursively) is a native <select>/<input> — none
-        of them Teleports its own menu outside MtPopover's panel — so MtPopover's
-        `panelRef.contains(target)` outside-click check always sees these interactions as "inside"
-        and the popover safely stays open through editing (verified by
-        meta-toolbar-filter-builder-mtpopover-migration.spec.ts).
+        NESTED-OVERLAY note: D1 date calendars stay inside MtPopover's panel. The date-time cell picker
+        Teleports its own panel and stops panel mousedown propagation, so the outer outside-click listener
+        does not treat calendar editing as an outside click (covered by meta-toolbar-filter-builder specs).
       -->
       <MtPopover v-model:open="showFilterPanel">
         <template #trigger>
@@ -99,29 +96,44 @@
           </div>
           <MetaFilterConditionRow
             v-for="(rule, idx) in filterRules"
-            :key="idx"
+            :key="filterNodeKey(rule)"
             :rule="rule"
             :fields="fields"
-            @update="(r) => emit('update-filter', idx, r)"
-            @remove="emit('remove-filter', idx)"
+            :draft="getFilterDraft(rule)"
+            @update="(r) => onFilterUpdate(idx, r)"
+            @invalid="onNodeInvalid(rule, $event)"
+            @draft="onFilterDraft"
+            @remove="onFilterRemove(idx)"
           />
           <MetaFilterGroup
             v-for="(group, gidx) in filterGroups"
-            :key="'g' + gidx"
+            :key="filterNodeKey(group)"
             :model-value="group"
             :fields="fields"
             :depth="1"
+            :get-draft="getFilterDraft"
             removable
-            @update:model-value="(g) => emit('update-filter-group', gidx, g)"
-            @remove="emit('remove-filter-group', gidx)"
+            @update:model-value="(g) => onFilterGroupUpdate(gidx, g)"
+            @invalid="onNodeInvalid(group, $event)"
+            @draft="onFilterDraft"
+            @remove="onFilterGroupRemove(gidx)"
           />
           <div class="meta-toolbar__filter-actions">
             <button v-if="fields.length" class="meta-toolbar__add" @click="onAddFilter">{{ l('toolbar.addFilter') }}</button>
             <button v-if="fields.length" class="meta-toolbar__add" data-add-filter-group="true" @click="onAddFilterGroup">{{ l('toolbar.addGroup') }}</button>
-            <button v-if="filterRules.length || filterGroups.length" class="meta-toolbar__add meta-toolbar__add--danger" @click="emit('clear-filters')">{{ l('toolbar.clearAll') }}</button>
+            <button v-if="filterRules.length || filterGroups.length" class="meta-toolbar__add meta-toolbar__add--danger" @click="clearFilters">{{ l('toolbar.clearAll') }}</button>
           </div>
+          <p v-if="filterHasInvalid" :id="filterErrorId" class="meta-toolbar__filter-invalid" role="alert">
+            {{ isZh ? '请先修正无效日期或时间，再应用筛选。' : 'Correct the invalid date or time before applying filters.' }}
+          </p>
           <!-- `|| sortFilterDirty`: same as the sort panel — removing the LAST condition (×) must still be appliable. -->
-          <button v-if="filterRules.length || filterGroups.length || sortFilterDirty" class="meta-toolbar__apply" @click="emit('apply-sort-filter')">{{ applyButtonLabel }}</button>
+          <button
+            v-if="filterRules.length || filterGroups.length || sortFilterDirty"
+            class="meta-toolbar__apply"
+            :disabled="filterHasInvalid"
+            :aria-describedby="filterHasInvalid ? filterErrorId : undefined"
+            @click="applySortFilter"
+          >{{ applyButtonLabel }}</button>
           <p v-if="filterRules.length && sortFilterDirty" class="meta-toolbar__apply-hint">{{ l('toolbar.stagedHint') }}</p>
         </component>
       </MtPopover>
@@ -271,7 +283,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef, toRaw, useId, watch } from 'vue'
 import { revealFocusedControl } from '../utils/reveal-focused-control'
 import type { MetaField, RowDensity } from '../types'
 import type { SortRule, FilterRule, FilterGroup, FilterConjunction } from '../composables/useMultitableGrid'
@@ -383,6 +395,7 @@ const emit = defineEmits<{
   (e: 'clear-filters'): void
   (e: 'set-conjunction', conj: FilterConjunction): void
   (e: 'apply-sort-filter'): void
+  (e: 'filterInvalid', value: boolean): void
   (e: 'add-record'): void
   (e: 'add-manual-row'): void
   (e: 'undo'): void
@@ -477,6 +490,85 @@ const hiddenCount = computed(() => props.hiddenFieldIds.length)
 const applyButtonLabel = computed(() => props.sortFilterDirty
   ? metaCoreLabel('toolbar.applyFilterChanges', isZh.value)
   : metaCoreLabel('toolbar.applyFilters', isZh.value))
+type ToolbarFilterNode = FilterRule | FilterGroup
+type FilterDraftSnapshot = {
+  kind: 'date' | 'range' | 'dateTime'
+  value: string
+  endValue?: string
+  invalid: true
+}
+let filterDrafts = new WeakMap<FilterRule, FilterDraftSnapshot>()
+function getFilterDraft(rule: FilterRule): FilterDraftSnapshot | undefined {
+  return filterDrafts.get(toRaw(rule))
+}
+function onFilterDraft(rule: FilterRule, draft: FilterDraftSnapshot | undefined): void {
+  if (draft) filterDrafts.set(toRaw(rule), draft)
+  else filterDrafts.delete(toRaw(rule))
+}
+
+const filterNodeKeys = new WeakMap<ToolbarFilterNode, number>()
+let nextFilterNodeKey = 0
+function filterNodeKey(node: ToolbarFilterNode): number {
+  const raw = toRaw(node)
+  let key = filterNodeKeys.get(raw)
+  if (key === undefined) {
+    key = ++nextFilterNodeKey
+    filterNodeKeys.set(raw, key)
+  }
+  return key
+}
+function transferFilterNodeKey(previous: ToolbarFilterNode, node: ToolbarFilterNode): void {
+  filterNodeKeys.set(toRaw(node), filterNodeKey(previous))
+}
+
+const filterErrorId = `${useId()}-filter-invalid`
+const invalidFilterNodes = shallowRef(new Map<FilterRule | FilterGroup, boolean>())
+const filterHasInvalid = computed(() => [...props.filterRules, ...props.filterGroups]
+  .some((node) => invalidFilterNodes.value.get(toRaw(node)) === true))
+watch(filterHasInvalid, (value) => emit('filterInvalid', value), { immediate: true, flush: 'sync' })
+
+function onNodeInvalid(node: FilterRule | FilterGroup, value: boolean): void {
+  const raw = toRaw(node)
+  const next = new Map(invalidFilterNodes.value)
+  if (value) next.set(raw, true)
+  else next.delete(raw)
+  if (!value && 'fieldId' in node) filterDrafts.delete(toRaw(node))
+  invalidFilterNodes.value = next
+}
+function transferInvalid(previous: FilterRule | FilterGroup, node: FilterRule | FilterGroup): void {
+  const wasInvalid = invalidFilterNodes.value.get(toRaw(previous)) === true
+  onNodeInvalid(previous, false)
+  if (wasInvalid) onNodeInvalid(node, true)
+}
+function onFilterUpdate(index: number, rule: FilterRule): void {
+  transferFilterNodeKey(props.filterRules[index], rule)
+  transferInvalid(props.filterRules[index], rule)
+  filterDrafts.delete(toRaw(rule))
+  emit('update-filter', index, rule)
+}
+function onFilterGroupUpdate(index: number, group: FilterGroup): void {
+  transferFilterNodeKey(props.filterGroups[index], group)
+  transferInvalid(props.filterGroups[index], group)
+  emit('update-filter-group', index, group)
+}
+function onFilterRemove(index: number): void {
+  filterDrafts.delete(toRaw(props.filterRules[index]))
+  onNodeInvalid(props.filterRules[index], false)
+  emit('remove-filter', index)
+}
+function onFilterGroupRemove(index: number): void {
+  onNodeInvalid(props.filterGroups[index], false)
+  emit('remove-filter-group', index)
+}
+function clearFilters(): void {
+  filterDrafts = new WeakMap()
+  invalidFilterNodes.value = new Map()
+  emit('clear-filters')
+}
+function applySortFilter(): void {
+  if (filterHasInvalid.value) return
+  emit('apply-sort-filter')
+}
 
 const isSorted = (fieldId: string) => props.sortRules.some((rule) => rule.fieldId === fieldId)
 const nextSortField = computed(() => props.fields.find((field) => !isSorted(field.id)))
@@ -554,6 +646,8 @@ function onAddFilterGroup() {
 .meta-toolbar__add--danger { color: #f56c6c; }
 .meta-toolbar__apply { display: block; width: 100%; margin-top: 8px; padding: 5px 0; background: var(--ms-color-primary, #245bdb); color: #fff; border: none; border-radius: var(--ms-radius-sm, 6px); font-size: 12px; cursor: pointer; }
 .meta-toolbar__apply:hover { background: var(--el-color-primary-dark-2, #1e4fc0); }
+.meta-toolbar__apply:disabled { cursor: not-allowed; opacity: 0.55; }
+.meta-toolbar__filter-invalid { margin: 8px 0 0; color: var(--ms-color-danger, #d92d20); font-size: 12px; }
 .meta-toolbar__apply-hint { margin: 6px 0 0; color: #777; font-size: 11px; }
 /* A locked panel is a <fieldset>: drop the element's own frame, the panel classes keep padding and width. */
 fieldset.meta-toolbar__field-panel, fieldset.meta-toolbar__sort-panel, fieldset.meta-toolbar__filter-panel, fieldset.meta-toolbar__group-panel { border: 0; margin: 0; }

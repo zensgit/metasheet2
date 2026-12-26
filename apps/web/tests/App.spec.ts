@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useAuth } from '../src/composables/useAuth'
 import { setMultitableApiErrorLocaleResolver } from '../src/multitable/api/client'
 import { truncateAccountIdentity } from '../src/utils/accountIdentityDisplay'
@@ -15,6 +16,7 @@ function fakeJwt(payload: Record<string, unknown>): string {
 
 const mocks = vi.hoisted(() => ({
   route: {
+    name: '',
     path: '/login',
     fullPath: '/login',
     meta: {
@@ -84,6 +86,7 @@ describe('App guest bootstrap', () => {
   const originalLocation = window.location
 
   beforeEach(() => {
+    mocks.route.name = ''
     mocks.route.path = '/login'
     mocks.route.fullPath = '/login'
     mocks.route.meta = {
@@ -130,6 +133,75 @@ describe('App guest bootstrap', () => {
       configurable: true,
     })
     vi.clearAllMocks()
+  })
+
+  function mountApprovalEditor() {
+    mocks.route.name = 'approval-create'
+    mocks.route.fullPath = mocks.route.path = '/approvals/new/a'
+    mocks.route.meta = {}
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(App as Component)
+    app.component('router-view', { render: () => h('input') })
+    app.component('router-link', { render: () => h('a') })
+    return { vm: app.mount(container), container }
+  }
+
+  it('discards the approval date draft when the template changes, preserving it for the same template', async () => {
+    const { vm, container } = mountApprovalEditor()
+    const input = container.querySelector<HTMLInputElement>('main input')!
+    input.value = '2027-02-29'
+
+    mocks.route.fullPath += '?tab=details'
+    vm.$forceUpdate()
+    await nextTick()
+    expect(container.querySelector('main input')).toBe(input)
+    expect(input.value).toBe('2027-02-29')
+
+    mocks.route.fullPath = mocks.route.path = '/approvals/new/b'
+    vm.$forceUpdate()
+    await nextTick()
+    expect(container.querySelector<HTMLInputElement>('main input')?.value).toBe('')
+  })
+
+  it('rebuilds the approval draft on account or organization change and keeps it on a same-session permission refresh', async () => {
+    const auth = useAuth()
+    auth.setToken(fakeJwt({ sub: 'user-a', tenantId: 'org-a' }))
+    const { container } = mountApprovalEditor()
+    await flushUi()
+    const input = container.querySelector<HTMLInputElement>('main input')!
+    input.value = '2026-12-25'
+
+    window.localStorage.setItem('user_permissions', JSON.stringify(['approvals:write']))
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'user_permissions',
+      newValue: window.localStorage.getItem('user_permissions'),
+    }))
+    notifyAuthPrincipalChange()
+    await flushUi()
+    expect(container.querySelector('main input')).toBe(input)
+    expect(input.value).toBe('2026-12-25')
+
+    auth.setToken(fakeJwt({ sub: 'user-b', tenantId: 'org-a' }))
+    await flushUi()
+    const afterAccount = container.querySelector<HTMLInputElement>('main input')
+    expect(afterAccount).toBeTruthy()
+    expect(afterAccount).not.toBe(input)
+    expect(afterAccount!.value).toBe('')
+
+    afterAccount!.value = '2026-12-26'
+    auth.setToken(fakeJwt({ sub: 'user-b', tenantId: 'org-b' }))
+    await flushUi()
+    const afterOrg = container.querySelector<HTMLInputElement>('main input')
+    expect(afterOrg).not.toBe(afterAccount)
+    expect(afterOrg!.value).toBe('')
+
+    afterOrg!.value = '2026-12-27'
+    const nextToken = fakeJwt({ sub: 'user-c', tenantId: 'org-b' })
+    window.localStorage.setItem('auth_token', nextToken)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: nextToken }))
+    await flushUi()
+    expect(container.querySelector<HTMLInputElement>('main input')?.value).toBe('')
   })
 
   it('skips session probing and plugin fetches on guest routes', async () => {
