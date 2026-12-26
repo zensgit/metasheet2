@@ -25,7 +25,11 @@ import type { RedisLeaderLock } from './redis-leader-lock'
 
 const logger = new Logger('AutomationScheduler')
 
-export type ScheduleCallback = (rule: AutomationRule) => void | Promise<void>
+/** 'retry': the database could not be read, and running the rule again does nothing twice. */
+export type ScheduleCallback = (rule: AutomationRule) => void | 'retry' | Promise<void | 'retry'>
+
+/** Waits after a run that could not start: seven tries, about two hours. */
+const RETRY_MINUTES = [1, 2, 4, 8, 16, 32, 60] as const
 
 /**
  * Largest delay Node's setTimeout / setInterval honour (2^31-1 ms, about 24.8 days). A larger delay is
@@ -518,12 +522,13 @@ export class AutomationScheduler {
     return this.isLeader
   }
 
-  private runScheduledRule(rule: AutomationRule): void {
+  private runScheduledRule(rule: AutomationRule, onRetry?: () => void): void {
     if (this.destroyed) return
     try {
-      const task = Promise.resolve(this.callback(rule)).catch((err) => {
-        logger.error(`Scheduled rule ${rule.id} execution failed`, err instanceof Error ? err : undefined)
-      })
+      const task = Promise.resolve(this.callback(rule)).then(
+        (answer) => { if (answer === 'retry') onRetry?.() },
+        (err) => logger.error(`Scheduled rule ${rule.id} execution failed`, err instanceof Error ? err : undefined),
+      )
       this.inFlight.add(task)
       void task.then(
         () => this.inFlight.delete(task),
@@ -532,6 +537,32 @@ export class AutomationScheduler {
     } catch (err) {
       logger.error(`Scheduled rule ${rule.id} execution failed`, err instanceof Error ? err : undefined)
     }
+  }
+
+  /**
+   * Runs a cron or date rule and arms its next regular time. When the callback answers 'retry', an earlier timer takes
+   * the place of the regular one, never a later one. The regular time is armed first, so that an answer that comes after
+   * the rule was edited, removed or given away finds another timer, or none, and does nothing.
+   */
+  private runWithRetry(rule: AutomationRule, armNext: () => number | undefined, attempt = 0): void {
+    const nextMs = armNext()
+    const regular = this.timers.get(rule.id)
+    this.runScheduledRule(rule, () => {
+      const minutes = RETRY_MINUTES[attempt]
+      if (!minutes || !regular || this.timers.get(rule.id) !== regular) return
+      const retryMs = Date.now() + minutes * 60_000
+      if (nextMs === undefined || retryMs >= nextMs) return
+      this.clearTimer(regular)
+      this.armRuleTimer(rule.id, retryMs, (clockSetBack) => {
+        if (clockSetBack) {
+          armNext()
+          return
+        }
+        // If we slept past the regular time, that run wins and starts fresh.
+        this.runWithRetry(rule, armNext, Date.now() >= nextMs ? 0 : attempt + 1)
+      })
+      logger.warn(`Rule ${rule.id}: retry ${attempt + 1} in ${minutes} min`)
+    })
   }
 
   /**
@@ -600,10 +631,11 @@ export class AutomationScheduler {
     })
   }
 
-  private registerCron(rule: AutomationRule, expression: string, timeZone?: string, afterMs = Date.now()): void {
+  private registerCron(rule: AutomationRule, expression: string, timeZone?: string, afterMs = Date.now()): number | undefined {
     if (this.destroyed) return
     const nextMs = nextCronOccurrenceMs(expression, afterMs, timeZone)
     if (!nextMs) {
+      this.timers.delete(rule.id)
       logger.warn(`Rule ${rule.id}: unsupported cron expression: ${expression}`)
       return
     }
@@ -616,19 +648,18 @@ export class AutomationScheduler {
       if (clockSetBack) {
         // Not the minute it waited for: nothing runs here, and the next one is looked for from now on, the minute the
         // new time is in included (the scan starts after the instant it is given).
-        this.timers.delete(rule.id)
         if (this.isLeader && !this.destroyed) this.registerCron(rule, expression, timeZone, Date.now() - 60_000)
         return
       }
-      this.runScheduledRule(rule)
-      this.timers.delete(rule.id)
-      // Re-arm from NOW (no catch-up — Q3 at-most-once). On a DST fall-back day the next-occurrence scan
-      // suppresses the repeated wall-clock minute, so the timer advances past the overlap (fire-once).
-      if (this.isLeader && !this.destroyed) this.registerCron(rule, expression, timeZone)
+      // Re-arm from NOW (no catch-up of a missed occurrence — Q3 at-most-once; only a run that could not start is tried
+      // again). On a DST fall-back day the next-occurrence scan suppresses the repeated wall-clock minute, so the timer
+      // advances past the overlap (fire-once).
+      this.runWithRetry(rule, () => this.registerCron(rule, expression, timeZone))
     })
     logger.info(
       `Registered cron schedule for rule ${rule.id} (next: ${new Date(nextMs).toISOString()}${timeZone ? `, tz=${timeZone}` : ''})`,
     )
+    return nextMs
   }
 
   /**
@@ -659,9 +690,10 @@ export class AutomationScheduler {
       }
       const config = trigger.config as Partial<ScheduleDateFieldConfig>
       if (dateReminderTimeOfDayPassed(config.timeOfDay, Date.now(), config.timezone)) {
-        this.runScheduledRule(rule)
+        this.runWithRetry(rule, () => this.armDateFieldTimer(rule, config))
+      } else {
+        this.armDateFieldTimer(rule, config)
       }
-      this.armDateFieldTimer(rule, config)
       return
     }
 
@@ -732,20 +764,20 @@ export class AutomationScheduler {
   }
 
   /**
-   * DR-A: arm a setTimeout to the rule's NEXT UTC `timeOfDay` boundary; on fire, run the scan and re-arm for
-   * the next day — UNLESS the rule was unregistered/replaced meanwhile (the stored timer is no longer this one,
-   * so the `=== timer` guard stops the re-arm). No boot-time anchoring. Leader-only (caller guards). The handle
+   * DR-A: arm a setTimeout to the rule's NEXT UTC `timeOfDay` boundary; on fire, re-arm for the next day and run the
+   * scan — UNLESS the rule was unregistered/replaced meanwhile (the stored timer is no longer this one, so the
+   * `=== timer` guard stops both). No boot-time anchoring. Leader-only (caller guards). The handle
    * lives in `this.timers`, so `unregister`'s clear cancels a pending fire. The delay is at most one civil day
    * plus a DST shift (never NaN: a junk timeOfDay falls back to 09:00), far below MAX_TIMER_DELAY_MS, so this
    * timer needs no bounded-arm hops.
    */
-  private armDateFieldTimer(rule: AutomationRule, config: Partial<ScheduleDateFieldConfig>): void {
+  private armDateFieldTimer(rule: AutomationRule, config: Partial<ScheduleDateFieldConfig>): number | undefined {
     if (this.destroyed) return
-    const delay = nextDateReminderTimerDelayMs(config.timeOfDay, Date.now(), config.timezone)
+    const nowMs = Date.now()
+    const delay = nextDateReminderTimerDelayMs(config.timeOfDay, nowMs, config.timezone)
     const timer = setTimeout(() => {
-      this.runScheduledRule(rule)
       if (!this.destroyed && this.timers.get(rule.id) === timer) {
-        this.armDateFieldTimer(rule, config)
+        this.runWithRetry(rule, () => this.armDateFieldTimer(rule, config))
       }
     }, delay)
     if (typeof timer.unref === 'function') {
@@ -754,6 +786,7 @@ export class AutomationScheduler {
     this.timers.set(rule.id, timer)
     const tzLabel = config.timezone && config.timezone !== 'UTC' ? config.timezone : 'UTC'
     logger.info(`Registered date-reminder schedule for rule ${rule.id} (next scan in ${delay}ms, timeOfDay=${config.timeOfDay ?? '09:00'} ${tzLabel})`)
+    return nowMs + delay
   }
 
   /**
