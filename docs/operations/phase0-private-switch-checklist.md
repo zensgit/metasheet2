@@ -1,85 +1,48 @@
-# Phase 0 仓库切换 `Private` 前置核查与操作手册
+# MetaSheet 主仓切换为私有仓库
 
-本手册针对 `zensgit/metasheet2` 从 `Public` 切换为 `Private` 的真实生产链路制定，涵盖 **GitHub 套餐与分支保护/Ruleset**、**GHCR 镜像可见性与部署宿主机拉取凭据**、**GitHub Actions 私有分钟数水位** 三大必检项。
+本清单适用于个人账户下的 `zensgit/metasheet2`。合并代码只会更新文件和工作流。仓库、后端镜像和前端镜像各有独立的可见性设置。变更前分别取得负责人批准，安排有回退能力的维护窗口。
 
-> **重要顺序**：请务必先合并本分支（使降频后的定时 Actions 在 `main` 生效），并完成下方 **步骤 1 ～ 步骤 3** 的核验后，再在步骤 4 点击 `Change visibility -> Make private`。
+## 1. 确认主线和权限
 
----
+- [ ] 将准备改动合入 `main`，确认根目录的 [LICENSE](../../LICENSE) 和[生产健康检查](../../.github/workflows/prod-health-probe-monitor.yml) 已更新。保留当前部署版本及上一个可回退的镜像摘要。
+- [ ] 在 [GitHub 计费设置](https://github.com/settings/billing) 确认账号套餐支持私有仓库的保护分支和规则集。个人仓库需要 GitHub Pro 或支持这些能力的更高套餐。
+- [ ] 核对协作者、部署密钥和 GitHub App 对私有仓库的访问范围。此前公开的提交、已有副本和公开分叉不会随切换消失。
+- [ ] 核对 `Main pull request approvals` 规则集只作用于 `main`，要求 1 个审批、推送后撤销旧审批、最后一次推送者之外的人批准，无绕过人员。记录传统分支保护的管理员强制执行状态及[必需检查清单](../../scripts/ops/attendance-main-required-checks.txt)。
 
-## 1. GitHub 套餐、Ruleset 与分支保护核查（防保护规则静默失效）
+在已检出候选版本的可信终端运行以下只读检查。需要 Node.js、Bash、jq 和已登录的 GitHub CLI。使用能读取仓库管理设置和两个包元数据的账号。不要把凭据或完整 CLI 调试日志贴到工单。
 
-在 GitHub 个人账户下，**免费版（GitHub Free）的私有仓库不支持 Branch Protection Rules 和 Repository Rulesets**（切换为 `Private` 的瞬间，规则会被挂起失效，且仓库内的合规巡检工作流会报错）：
+```sh
+node scripts/ops/private-repo-preflight.mjs before
+```
 
-- [ ] **确认账号套餐**：打开 `https://github.com/settings/billing`，确认 `zensgit` 账号已处于 **GitHub Pro**（或已将仓库迁入开通了 **GitHub Team / Enterprise** 的 Organization）。
-- [ ] **记录当前生效的保护策略（切私有后逐项复核仍为 `Active`）**：
-  1. **Repository Ruleset**：`Main pull request approvals`（ID: `30027102`，针对 `refs/heads/main`，要求至少 1 个 PR 审批且新推送自动撤销旧审批 `dismiss_stale_reviews_on_push`）。
-  2. **Classic Branch Protection（`main`）**：仓库内 [`attendance-branch-protection-prod.yml`](../../.github/workflows/attendance-branch-protection-prod.yml) 与 [`attendance-branch-policy-drift-prod.yml`](../../.github/workflows/attendance-branch-policy-drift-prod.yml) 会使用 `ATTENDANCE_ADMIN_GH_TOKEN` 定期校验 `enforce_admins.enabled=true` 与必需状态检查。
-- [ ] **复核命令**（切换后在本机终端使用管理员 Token 执行）：
-  ```bash
-  gh api repos/zensgit/metasheet2/rulesets/30027102 --jq '{name, enforcement}'
-  gh api repos/zensgit/metasheet2/branches/main/protection --jq '{enforce_admins: .enforce_admins.enabled, checks: .required_status_checks.contexts}'
-  ```
+脚本只读取 GitHub，比较同一个 `main` 提交里的授权声明与监控工作流，复用[分支策略检查](../../scripts/ops/attendance-check-branch-protection.sh)和[发布包检查](../../scripts/ops/docker-publish-preflight.mjs)。`before` 要求仓库仍为公开，两个镜像均已私有。可在准备过程中多次运行。任一 `blocked` 或 `unknown` 都返回退出码 1，参数错误返回 2。读取权限不足时请有权限的负责人复核。退出码 0 仅表示自动检查通过，仍须完成手工检查。
 
----
+## 2. 确保主机仍能拉取代码和镜像
 
-## 2. GHCR 容器镜像可见性与生产/测试宿主机鉴权核查（最关键防断流项）
+- [ ] 在生产和预发布环境逐台确认实际执行部署的系统用户。依赖 `git fetch` 的主机需要只读 Deploy Key 或已授权的私有仓库读权限。确认 `git ls-remote origin HEAD` 使用的是授权身份。匿名拉取在公开时也可能成功。
+- [ ] 使用凭据管理器向实际的 Docker 用户配置 GHCR 只读权限。若采用 GitHub 经典令牌，只授予必要的 `read:packages` 权限，通过 `docker login ghcr.io --password-stdin` 输入。不要输出 Docker 配置文件或令牌。
+- [ ] 经批准后，在 GitHub Packages 中分别将 `metasheet2-backend`、`metasheet2-web` 设为私有。检查包与仓库的权限继承、发布工作流访问权限。后续手动发布的 `expected_visibility` 选 `private`。
+- [ ] 在各主机用实际部署用户拉取两个线上镜像和上一个可回退版本，核对摘要，保持现有容器运行。任一拉取失败，先恢复读取权限并重新验证，暂停后续切换。
 
-生产发布工作流 [`docker-build.yml`](../../.github/workflows/docker-build.yml)（第 1653 行）和手工发布脚本 [`deploy-attendance-prod.sh`](../../scripts/ops/deploy-attendance-prod.sh)（第 99 行）在目标服务器上执行 `docker compose pull backend web` 时，**不会在部署窗口内自动执行 `docker login ghcr.io`**，而是依赖宿主机已保存的 Docker 凭据（或此前公开镜像的匿名拉取）。
+## 3. 保留告警并核对 Actions 预算
 
-同时，发布预检脚本 [`docker-publish-preflight.mjs`](../../scripts/ops/docker-publish-preflight.mjs) 会强制校验两个镜像包的实际可见性必须与手动触发参数 `expected_visibility` 一致：
-- `ghcr.io/zensgit/metasheet2-backend`
-- `ghcr.io/zensgit/metasheet2-web`
+按 30 天估算，当前 24 个定时工作流中，17 个从每天改为每周，钉钉稳定性检查从每 2 小时改为每天，原有 5 个周任务保持不变。考勤看板回溯 192 小时。定时触发约从 9,531 次降至 8,764 次。手工触发、PR 检查、重试及每次运行的计费分钟需另算。
 
-### 切换前必做动作：
-- [ ] **2.1 生成专用只读拉取 Token（切勿使用高权限全量 Token）**：
-  - 在 GitHub `Settings -> Developer settings -> Personal access tokens -> Tokens (classic)` 创建一枚仅勾选 **`read:packages`** 权限的专用 Token（建议不设过短有效期或纳入季度轮换日历）。
-- [ ] **2.2 在所有生产及 Staging 部署宿主机登录 `ghcr.io`**：
-  - 登录生产宿主机（`DEPLOY_USER@DEPLOY_HOST`）及所有钉钉/考勤 Staging 宿主机，在**实际运行 `docker compose` 的系统用户**（若脚本中带 `sudo docker`，则还需在 `root` 下执行）写入凭据：
-    ```bash
-    echo "<GHCR_READ_PACKAGES_PAT>" | docker login ghcr.io -u zensgit --password-stdin
-    # 验证 ~/.docker/config.json 已记录 ghcr.io 认证项
-    grep -n "ghcr.io" ~/.docker/config.json
-    ```
-- [ ] **2.3 宿主机 Git 远端拉取方式核查**：
-  - 若任何宿主机上存在本地代码检出目录（如 `~/metasheet2`）并通过 `https://github.com/zensgit/metasheet2.git` 匿名执行 `git fetch` / `git pull`（例如 [`deploy-ghcr.sh`](../../scripts/deploy-ghcr.sh)），仓库转 `Private` 后匿名 HTTPS 拉取将直接报错失败。
-  - **处理方式**：将该目录 remote 切换为配置了只读 Deploy Key 的 SSH 地址（`git@github.com:zensgit/metasheet2.git`），或改用纯镜像摘要部署（不依赖宿主机 `git pull`）。
-- [ ] **2.4 切换 GHCR 镜像包可见性并对齐发布参数**：
-  - 在 GitHub Packages 页面将 `metasheet2-backend` 与 `metasheet2-web` 的 Package Settings 可见性均设为 **`Private`**。
-  - 在宿主机实测拉取当前线上 SHA 镜像确认返回成功：
-    ```bash
-    docker pull ghcr.io/zensgit/metasheet2-backend:<当前线上40位SHA>
-    docker pull ghcr.io/zensgit/metasheet2-web:<当前线上40位SHA>
-    ```
-  - **注意**：此后手动触发 `Build and Push Docker Images`（`docker-build.yml`）发版时，`expected_visibility` 下拉框必须选择 **`private`**（选 `public` 会被 `docker-publish-preflight.mjs` 以 `PUBLISH_VISIBILITY_MISMATCH` 安全拦截）。
+- [ ] 生产健康检查保持每 5 分钟一次，连续 3 次失败后告警，正常调度下约需 10–15 分钟。每 12 次连续失败发送一次心跳，连续 2 次成功后关闭告警。调度延迟可能延长时间。
+- [ ] 单此工作流每 30 天约调度 8,640 次。切换前核对私有 Actions 预算和用量告警，保证切换期间有独立监控。未确认预算或替代执行能力时暂停。
+- [ ] 默认使用 `ubuntu-latest`。可为私有仓库的 `main` 配置专用外部 Linux 运行机，按[健康检查手册](../development/prod-health-probe-monitor-runbook-20260714.md)设置 `MS2_PROD_HEALTH_RUNNER`。确认运行机在线、隔离、可访问所需服务。标签不可用时作业会排队。
+- [ ] 再次运行 `before`，检查全部自动项及手工项，记录结果和时间。
 
----
+## 4. 切换与复核
 
-## 3. GitHub Actions 私有分钟数水位与进一步降本建议
+由负责人在 [仓库设置](https://github.com/zensgit/metasheet2/settings) 的 Danger Zone 中选择 Change repository visibility → Change to private。切换后立即运行以下命令。
 
-本分支已将全部 24 个定时（`schedule`）工作流中的 19 个高频项完成安全收敛（其余 5 项原本即为每周一次），所有契约测试与手动 `workflow_dispatch` 保持 100% 兼容：
+```sh
+node scripts/ops/private-repo-preflight.mjs after
+```
 
-| 工作流类别 | 调整前频率 | 调整后频率 | 月均运行次数变化 |
-| :--- | :--- | :--- | :--- |
-| `prod-health-probe-monitor.yml` | 每 5 分钟（`*/5 * * * *`） | 每 2 小时（`7 */2 * * *`） | `8,640 次/月` → **`360 次/月`** |
-| `dingtalk-oauth-stability-recording-lite.yml` | 每 2 小时（`15 */2 * * *`） | 每日 1 次（`15 1 * * *`） | `360 次/月` → **`30 次/月`** |
-| 5 个 Phase 5 / `monitoring-alert` 巡检工作流 | 每日 1 次（含 `main` push 重复全量跑） | 每周日 1 次（移除冗余非阻断 push） | `150+ 次/月` → **`~22 次/月`** |
-| 12 个 Attendance 生产巡检与性能基线工作流 | 每日 1 次（36h 回溯窗口） | 每周日按序执行（192h 回溯窗口） | `360 次/月` → **`~52 次/月`** |
-| 5 个既有周度工作流 | 每周 1 次 | 保持每周 1 次 | `~22 次/月` → **`~22 次/月`** |
-| **定时后台任务合计** | — | — | **`~9,532 次/月` → `~486 次/月`（降幅 94.9%）** |
+- [ ] 确认登录的授权成员能读取仓库，未登录窗口不能读取。确认规则集、管理员保护和必需检查仍生效。
+- [ ] 在 `main` 手动触发一次 `Prod Health Probe Monitor`，确认本次与下次定时作业均正常结束，能读取运行历史。
+- [ ] 复核各环境 Git 与镜像拉取、发布应用和正常 PR 检查。切换首周查看计费用量与失败告警。
 
-### 关于 PR 触发工作流的补充建议：
-- 目前每次对 `main` 发起 PR 时，仍会并发触发约 15～25 个守卫工作流（包括 9 个包含 `windows-*` 双倍计费节点的跨平台验证工作流，如 `stock-prep-powershell51.yml`、`windows-pm2-startup.yml`）。
-- **建议**：切换 `Private` 后的首周，在 `Settings -> Billing and plans -> Plans and usage` 观察 Actions 分钟数消耗速度；若日常 PR 密集（每日 > 5 个 PR），建议挂载 1 台 Linux + 1 台 Windows `self-hosted` Runner，即可实现私有仓库 CI 零额外账单。
-
----
-
-## 4. 正式切换 `Private` 操作与切后 10 分钟冒烟清单
-
-完成步骤 1～3 并合并本分支到 `main` 后：
-
-1. 打开 `https://github.com/zensgit/metasheet2/settings`，滚动到底部 **Danger Zone -> Change repository visibility -> Change to private**。
-2. **切后立即执行 4 项冒烟确认**：
-   - [ ] 外部未登录浏览器隐身窗口访问 `https://github.com/zensgit/metasheet2` 返回 `404`（确认源码已不再公开暴露）。
-   - [ ] 执行步骤 1 中的 `gh api` 命令，确认 Ruleset `30027102` 与 `main` 分支保护依然处于 `active` / `enabled`。
-   - [ ] 在 GitHub Actions 页面手动 `Run workflow` 触发一次 `Prod Health Probe Monitor`，确认 `GITHUB_TOKEN` 在私有仓下读取运行历史正常绿灯。
-   - [ ] 在生产/Staging 宿主机执行一次 `docker compose pull backend web`（不重启容器），确认私有 GHCR 鉴权畅通无阻。
+若复核失败，暂停发版并保持现有服务运行。先修复权限、保护规则或运行机配置，再重跑检查。恢复公开可见性会再次公开源码，须另行取得明确批准。

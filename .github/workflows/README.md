@@ -20,8 +20,12 @@ This folder contains GitHub Actions that validate Phase 5 SLOs against a Prometh
     `artifacts/editable-demo-grid.png`, `artifacts/editable-demo-kanban.png`,
     `artifacts/editable-demo-ui-verification.json`, `artifacts/smoke/backend.log`, `artifacts/smoke/web.log`.
 
+- `prod-health-probe-monitor.yml`
+  - Probes every five minutes and on manual dispatch. See the [runner and alerting runbook](../../docs/development/prod-health-probe-monitor-runbook-20260714.md) for private repository costs and the dedicated runner option.
+  - The [visibility switch checklist](../../docs/operations/phase0-private-switch-checklist.md) covers the read-only preflight and host checks.
+
 - `phase5-nightly-validation-regression.yml`
-  - Triggers nightly at 02:00 UTC and via manual dispatch.
+  - Triggers on Sundays at 02:35 UTC and via manual dispatch.
   - Pre‑checks metrics endpoint reachability; skips gracefully if unreachable.
   - Runs validation (`scripts/phase5-full-validate.sh`) + report generation.
   - Uploads artifacts: `/tmp/phase5.json`, `/tmp/phase5.md`, `/tmp/regression.txt`.
