@@ -1289,6 +1289,7 @@ describe('TasksView detail — assignees and completion mode', () => {
   const confirm = 'tasks-detail-membership-confirm-yes'
   const cancel = 'tasks-detail-membership-confirm-cancel'
   const prompt = 'tasks-detail-membership-prompt'
+  const notice = 'tasks-detail-membership-notice'
   const select = 'tasks-detail-completion-mode-select'
   const remove = 'tasks-detail-assignee-remove'
 
@@ -1297,6 +1298,67 @@ describe('TasksView detail — assignees and completion mode', () => {
     control.value = mode
     control.dispatchEvent(new Event('change'))
   }
+
+  it.each(['mode', 'remove'])('announces unexpected completion after %s without a preflight read', async (action) => {
+    const original = taskDetail({ assignees: [{ ...done, completedAt: null }, pending] })
+    const updated = taskDetail({ status: 'done', completionMode: action === 'mode' ? 'any' : 'all', assignees: [done] })
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: original }).mockResolvedValue({ kind: 'ok', task: updated })
+    const write = action === 'mode' ? h_.setCompletionMode : h_.removeAssignee
+    const result = deferred<unknown>()
+    write.mockReturnValue(result.promise)
+    const el = await mountAt('/tasks/t1')
+    const live = shown(el, 'tasks-detail-membership-live')!
+    expect(live.getAttribute('role')).toBe('status')
+    if (action === 'mode') switchTo(el, 'any')
+    else shownAll(el, remove)[1].click()
+    await flush()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(h_.getTask).toHaveBeenCalledTimes(1)
+    expect(shown(el, notice)).toBeNull()
+    result.resolve({ kind: 'ok', task: updated })
+    await flush()
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(live, notice)?.textContent).toBe('整个任务已标记为完成。本次操作前后任务状态有变化，请核对。')
+  })
+
+  it('announces an unexpected reopen after adding by id and clears it on the next write', async () => {
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: taskDetail({ status: 'done', completionMode: 'any' }) })
+      .mockResolvedValue({ kind: 'ok', task: taskDetail({ assignees: [pending] }) })
+    h_.addAssignee.mockResolvedValue({ kind: 'ok', task: taskDetail({ assignees: [pending] }) })
+    h_.completeTask.mockResolvedValue({ kind: 'forbidden' })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, 'tasks-detail-add-assignee-input', 'u2')
+    submitForm(el, 'tasks-detail-add-assignee-form')
+    await flush()
+    expect(shown(el, notice)?.textContent).toBe('任务已重新打开。本次操作前后任务状态有变化，请核对。')
+    clickOn(el, 'tasks-detail-complete-button')
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(shown(el, notice)).toBeNull()
+  })
+
+  it.each(['unchanged', 'failed refresh', 'confirmed'])('keeps the status notice silent after an add (%s)', async (scenario) => {
+    const original = taskDetail({
+      status: scenario === 'unchanged' ? 'open' : 'done',
+      completionMode: scenario === 'failed refresh' ? 'any' : 'all',
+      assignees: [scenario === 'unchanged' ? { ...done, completedAt: null } : done],
+    })
+    const updated = taskDetail({ assignees: [done, pending] })
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: original })
+      .mockResolvedValue(scenario === 'failed refresh' ? { kind: 'error' } : { kind: 'ok', task: updated })
+    h_.addAssignee.mockResolvedValue({ kind: 'ok', task: updated })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, 'tasks-detail-add-assignee-input', 'u2')
+    submitForm(el, 'tasks-detail-add-assignee-form')
+    await flush()
+    if (scenario === 'confirmed') {
+      clickOn(el, confirm)
+      await flush()
+    }
+    expect(h_.addAssignee).toHaveBeenCalledTimes(1)
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, notice)).toBeNull()
+  })
 
   it.each(['mode', 'remove'] as const)('confirms whole-task completion before %s and returns focus only to its opener', async (action) => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ assignees: [done, pending] }) })

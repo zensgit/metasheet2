@@ -933,7 +933,7 @@ describe('list page — local filters', () => {
     await chooseStatus(el, 'done')
     expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
     create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
-    await flush()
+    await flush(24)
     expect(ids(el)).toEqual(['t2'])
     expect(must(el, 'tasks-list-detail-created-hidden').getAttribute('role')).toBe('status')
     await click(el, 'tasks-list-detail-clear-filters')
@@ -950,13 +950,51 @@ describe('list page — local filters', () => {
     await submit(el, 'list-create-form')
     must(el, 'list-create-message')
     expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
-    h_.itemsReply.mockResolvedValueOnce(jsonResponse(200, { items: items.tl_1, total: 3 }))
-      .mockResolvedValueOnce(jsonResponse(200, { items: [], total: 3 }))
+    h_.itemsReply.mockResolvedValueOnce(jsonResponse(200, { items: [...items.tl_1, item('fresh-task', 'Plan')], total: 4 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], total: 4 }))
     await click(el, 'list-create-submit')
+    await flush()
     expect(h_.createReply).toHaveBeenCalledTimes(1)
     if (reason === 'matching') expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
     else expect(text(el, 'tasks-list-detail-created-hidden')).toBe('任务已创建并加入清单，但不符合当前筛选条件。')
     await click(el, 'tasks-list-detail-clear-filters')
+    expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
+  })
+
+  it.each([
+    ['Plan', 'all', true],
+    ['Revised', 'all', false],
+    ['Revised', 'open', true],
+    ['Revised', 'done', false],
+  ] as const)('checks the refreshed task after an add retry (%s, %s)', async (search, status, hidden) => {
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(el, 'tasks-list-detail-search', search)
+    await chooseStatus(el, status)
+    h_.addItemReply.mockImplementationOnce(NOT_FOUND)
+    await typeInto(el, 'list-create-title', 'Plan')
+    await submit(el, 'list-create-form')
+    const rows = deferred<Response>()
+    const refreshed = [...items.tl_1, item('fresh-task', 'Revised', { status: 'done' })]
+    h_.itemsReply.mockReturnValueOnce(rows.promise)
+    await click(el, 'list-create-submit')
+    expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
+    rows.resolve(page(refreshed, 'offset=0'))
+    await flush()
+    expect(ids(el).includes('fresh-task')).toBe(!hidden)
+    expect(!!shown(el, 'tasks-list-detail-created-hidden')).toBe(hidden)
+  })
+
+  it.each(['missing', 'failed'])('does not infer a hidden task after an add retry when the row is %s', async (reason) => {
+    const el = await mountAt('/task-lists/tl_1')
+    await chooseStatus(el, 'done')
+    h_.addItemReply.mockImplementationOnce(NOT_FOUND)
+    await typeInto(el, 'list-create-title', 'Plan')
+    await submit(el, 'list-create-form')
+    h_.itemsReply.mockResolvedValueOnce(reason === 'missing' ? page(items.tl_1, 'offset=0') : jsonResponse(500, {}))
+    await click(el, 'list-create-submit')
+    await flush()
+    expect(itemReads()).toBe(2)
+    expect(shown(el, 'list-create-message')).toBeNull()
     expect(shown(el, 'tasks-list-detail-created-hidden')).toBeNull()
   })
 

@@ -14,6 +14,11 @@
           </router-link>
         </header>
 
+        <div data-testid="tasks-detail-membership-live" role="status">
+          <p v-if="membershipNotice" data-testid="tasks-detail-membership-notice">
+            {{ membershipNotice === 'done' ? t.membershipCompleted : t.membershipReopened }}
+          </p>
+        </div>
         <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert">
           <strong>{{ batchReport.kind === 'assignee' ? t.addAssignee : t.addFollower }}</strong>
           <div v-if="batchReport.added" data-testid="tasks-detail-batch-added">{{ t.batchAdded }}{{ batchReport.added }}</div>
@@ -1128,6 +1133,7 @@ import {
   type TaskListItem,
   type TaskPatch,
   type TaskPerson,
+  type TaskStatus,
   type TaskStatusFilter,
   type TaskView,
   type WriteFailure,
@@ -2817,6 +2823,11 @@ type MembershipChange =
 
 const viewRef = ref<HTMLElement | null>(null)
 const membershipConfirm = shallowRef<MembershipChange | null>(null)
+const membershipNotice = ref<TaskStatus | null>(null)
+watch(detailActionPending, (pending) => {
+  if (pending) membershipNotice.value = null
+})
+
 const membershipPrompt = computed(() => {
   const change = membershipConfirm.value
   if (!change) return ''
@@ -2854,9 +2865,10 @@ function requestMembershipChange(change: MembershipChange): void {
   const id = currentActionTask()
   if (!id || detailActionPending.value || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) return
   membershipConfirm.value = null
+  membershipNotice.value = null
   if (change.kind === 'add' || (change.kind === 'pick' && !change.retry)) stoppedBatch.value = null
   if (!needsMembershipConfirm(change)) {
-    sendMembershipChange(change)
+    sendMembershipChange(change, detailResult.value.task.status)
     return
   }
   membershipConfirm.value = change
@@ -2882,16 +2894,26 @@ function confirmMembershipChange(): void {
   if (needsMembershipConfirm(change)) sendMembershipChange(change)
 }
 
-function sendMembershipChange(change: MembershipChange): void {
+// Only changes sent without a prompt need a before-and-after comparison.
+function sendMembershipChange(change: MembershipChange, before?: TaskStatus): void {
   switch (change.kind) {
-    case 'mode': void onSetCompletionMode(change.mode); break
-    case 'remove': void onRemoveAssignee(change.userId); break
-    case 'add': void onAddAssignee(); break
-    case 'pick': void addPickedMembers('assignee', change.picked, !!change.retry); break
+    case 'mode': void onSetCompletionMode(change.mode, before); break
+    case 'remove': void onRemoveAssignee(change.userId, before); break
+    case 'add': void onAddAssignee(before); break
+    case 'pick': void addPickedMembers('assignee', change.picked, !!change.retry, before); break
   }
 }
 
-async function onAddAssignee(): Promise<void> {
+async function refreshAfterMembershipChange(id: string, token: number, before?: TaskStatus): Promise<void> {
+  const loaded = await loadDetail(id)
+  if (!loaded || !before || !detailActionHolds(token)) return
+  const detail = detailResult.value
+  if (detail.kind === 'ok' && detail.task.id === id && detail.task.status !== before) {
+    membershipNotice.value = detail.task.status
+  }
+}
+
+async function onAddAssignee(before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   const userId = newAssigneeId.value.trim()
   if (!id || !userId || detailActionPending.value) return
@@ -2909,7 +2931,7 @@ async function onAddAssignee(): Promise<void> {
       orgMissingFromAction.value = false
       newAssigneeId.value = ''
       notifyTasksChanged()
-      await loadDetail(id)
+      await refreshAfterMembershipChange(id, token, before)
       return
     }
     applyDetailFailure(result, (code) => { membershipError.value = code })
@@ -2939,6 +2961,7 @@ async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number): Pr
 interface StoppedBatch {
   kind: TaskPeoplePickerMode
   picked: TaskPeoplePicked
+  existing: Set<string>
   index: number
   failure: WriteFailure
 }
@@ -2967,7 +2990,7 @@ const batchReport = computed(() => {
     : failure.kind === 'org_missing' ? t.value.orgMissing : t.value.actionFailed
   return {
     kind, unknown, reason,
-    added: names.slice(0, index).join(nameSeparator.value),
+    added: names.slice(0, index).filter((_, i) => !batch.existing.has(picked.ids[i])).join(nameSeparator.value),
     stopped: names[index],
     untouched: names.slice(index + 1).join(nameSeparator.value),
   }
@@ -2987,10 +3010,12 @@ function resumeBatch(action: 'retry' | 'skip'): void {
  *  The batch belongs to the identity the picker's rows were read under (see `peopleIdentityHolds`):
  *  one seen to differ right before a write (the first included) or when an answer lands, or a switch
  *  away and back in between, ends it there: the rest is not sent and that answer is not applied. */
-async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePicked, retry = false): Promise<void> {
+async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePicked, retry = false, before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   const userIds = picked.ids
   if (!id || userIds.length === 0 || detailActionPending.value) return
+  const existing = new Set(kind === 'follower' ? followersState.value
+    : detailResult.value.kind === 'ok' ? detailResult.value.task.assignees.map(row => row.userId) : [])
   stoppedBatch.value = null
   const switchesAtStart = peopleIdentitySwitches
   const batchIdentityHolds = () => peopleIdentityHolds() && peopleIdentitySwitches === switchesAtStart
@@ -3030,7 +3055,7 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
       }
       if (result.kind !== 'ok') {
         if (userIds.length > 1 || retry) {
-          stoppedBatch.value = { kind, picked, index: added, failure: result }
+          stoppedBatch.value = { kind, picked, existing, index: added, failure: result }
           if (result.kind === 'org_missing') orgMissingFromAction.value = true
         } else {
           applyDetailFailure(result, setError)
@@ -3044,7 +3069,7 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, picked: TaskPeoplePi
     if (!added) return
     if (!failed) orgMissingFromAction.value = false
     notifyTasksChanged()
-    await loadDetail(id)
+    await refreshAfterMembershipChange(id, token, before)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
     await restorePickerFocus(kind, token)
@@ -3060,6 +3085,7 @@ function clearPickedBatch(): void {
  *  focus back to it on close. */
 function openPicker(event: MouseEvent, mode: TaskPeoplePickerMode): void {
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  membershipNotice.value = null
   clearPickedBatch()
   pickerMode.value = mode
 }
@@ -3071,7 +3097,7 @@ function onPickerConfirm(picked: TaskPeoplePicked): void {
   else if (kind) void addPickedMembers(kind, picked)
 }
 
-async function onRemoveAssignee(userId: string): Promise<void> {
+async function onRemoveAssignee(userId: string, before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
   membershipError.value = null
@@ -3087,7 +3113,7 @@ async function onRemoveAssignee(userId: string): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       notifyTasksChanged()
-      await loadDetail(id)
+      await refreshAfterMembershipChange(id, token, before)
       return
     }
     applyDetailFailure(result, (code) => { membershipError.value = code })
@@ -3106,7 +3132,7 @@ function onCompletionModeChange(event: Event): void {
   }
 }
 
-async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
+async function onSetCompletionMode(mode: CompletionMode, before?: TaskStatus): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
   if (detailResult.value.kind === 'ok' && detailResult.value.task.completionMode === mode) return
@@ -3123,7 +3149,7 @@ async function onSetCompletionMode(mode: CompletionMode): Promise<void> {
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
       notifyTasksChanged()
-      await loadDetail(id)
+      await refreshAfterMembershipChange(id, token, before)
       return
     }
     applyDetailFailure(result, (code) => { membershipError.value = code })
@@ -3925,6 +3951,7 @@ function resetPageState(): void {
   parentError.value = null
   newAssigneeId.value = ''
   membershipConfirm.value = null
+  membershipNotice.value = null
   stoppedBatch.value = null
   membershipError.value = null
   followersState.value = null

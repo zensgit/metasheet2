@@ -1206,12 +1206,10 @@ async function refreshListItems(): Promise<void> {
 }
 
 async function runListTaskCreation(
-  action: (id: string, isCurrent: () => boolean) => Promise<boolean>,
+  action: (id: string, isCurrent: () => boolean) => Promise<string | null>,
 ): Promise<void> {
   if (pending.value || !canCreateInList.value || !actorNames.identityHolds()) return
   const id = listId.value
-  // The form clears its title before it returns success, including on an add retry.
-  const title = pageRef.value?.querySelector<HTMLInputElement>('#list-create-title')?.value ?? ''
   createdHidden.value = false
   banner.value = null
   addTaskError.value = null
@@ -1221,11 +1219,12 @@ async function runListTaskCreation(
     && actorNames.identityHolds() && identity === actorNames.identitySwitches()
   pending.value = true
   try {
-    const added = await action(id, isCurrent)
-    if (added && isCurrent()) {
-      createdHidden.value = !matchesFilters({ title, status: 'open' })
-      await refreshListItems()
-    }
+    const taskId = await action(id, isCurrent)
+    if (!taskId || !isCurrent()) return
+    await refreshListItems()
+    if (!isCurrent()) return
+    const added = loadedItems.value.find(item => item.id === taskId)
+    if (added) createdHidden.value = !matchesFilters(added)
   } finally {
     if (token === writeToken) pending.value = false
   }

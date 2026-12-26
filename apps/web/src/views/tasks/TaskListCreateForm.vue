@@ -45,7 +45,7 @@ import { addTaskToList, createTask, type CreateTaskResult } from '../../tasks/ta
 
 const props = defineProps<{
   pending: boolean
-  runWrite: (action: (listId: string, isCurrent: () => boolean) => Promise<boolean>) => Promise<void>
+  runWrite: (action: (listId: string, isCurrent: () => boolean) => Promise<string | null>) => Promise<void>
 }>()
 const emit = defineEmits<{
   'org-missing': []
@@ -95,16 +95,16 @@ async function submit(): Promise<void> {
       const created = await createTask({ ...input, createKey })
       ordinaryCreateAttempt.settle(createKey, created)
       if (created.kind === 'ok') notifyTasksChanged()
-      if (!isCurrent()) return false
+      if (!isCurrent()) return null
       if (created.kind !== 'ok') {
         if (created.kind === 'org_missing') emit('org-missing')
         else createFailure.value = created
-        return false
+        return null
       }
       taskId = created.id
     }
     const added = await addTaskToList(listId, taskId)
-    if (!isCurrent()) return false
+    if (!isCurrent()) return null
     if (added.kind !== 'ok') {
       retryTaskId.value = taskId
       if (added.kind === 'org_missing' || added.kind === 'forbidden' || added.kind === 'not_found') {
@@ -112,10 +112,10 @@ async function submit(): Promise<void> {
       } else {
         retryHint.value = true
       }
-      return false
+      return null
     }
     reset()
-    return true
+    return taskId
   })
 }
 

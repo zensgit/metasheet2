@@ -3494,6 +3494,36 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
   })
 
+  it.each([false, true])('omits existing assignees from a stopped batch (also added someone new: %s)', async (addNew) => {
+    h_.peopleSearchReply.mockImplementation(() => found([
+      { id: 'u2', name: '李四', canUseTasks: true },
+      { id: 'u7', name: '赵六', canUseTasks: true },
+      { id: 'u8', name: '钱七', canUseTasks: true },
+      { id: 'u9', name: '孙八', canUseTasks: true },
+    ]))
+    const el = await mountAt('/tasks/t1')
+    h_.assigneeReply.mockResolvedValueOnce(jsonResponse(200, memberBody({ canEdit: true })))
+    if (addNew) {
+      const assignees = ['u1', 'u2', 'u7'].map((userId) => ({ userId, completedAt: null }))
+      h_.assigneeReply.mockResolvedValueOnce(jsonResponse(200, { id: 't1', status: 'open', completionMode: 'all', assignees }))
+      h_.detailReply.mockResolvedValueOnce(jsonResponse(200, detailBody({ assignees })))
+    }
+    h_.assigneeReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'LIMIT' } }))
+    await click(el, 'tasks-detail-pick-assignee')
+    await searchFor(el, '李')
+    tick(el, 'u2')
+    if (addNew) tick(el, 'u7')
+    tick(el, 'u8')
+    tick(el, 'u9')
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    await flush()
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：钱七')
+    expect(text(el, 'tasks-detail-batch-untouched')).toBe('还没尝试：孙八')
+    if (addNew) expect(text(el, 'tasks-detail-batch-added')).toBe('已添加：赵六')
+    else expect(shown(el, 'tasks-detail-batch-added')).toBeNull()
+  })
+
   it.each([0, 200, 503])('marks an uncertain follower as pending verification (%s) and can skip to untouched names', async (status) => {
     h_.peopleSearchReply.mockImplementation(() => found([
       { id: 'u7', name: '林林', canUseTasks: true },
@@ -4149,6 +4179,33 @@ describe('package 1b — account switches on the detail page', () => {
     expect(shown(el, ADD_ERROR.follower)).toBeNull()
   })
 
+  it('omits a known follower from the added names without announcing a task status change', async () => {
+    h_.detailReply.mockResolvedValueOnce(jsonResponse(200, detailBody({ followers: ['u7'] })))
+      .mockResolvedValueOnce(jsonResponse(200, detailBody({ status: 'done' })))
+    h_.followerReply.mockResolvedValueOnce(addedU7('follower')).mockResolvedValueOnce(jsonResponse(422, { error: { code: 'LIMIT' } }))
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, 'follower')
+    await click(el, 'task-people-picker-confirm')
+    await flush()
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：钱七')
+    expect(shown(el, 'tasks-detail-batch-added')).toBeNull()
+    expect(shown(el, 'tasks-detail-membership-notice')).toBeNull()
+  })
+
+  it.each(['task', 'account'])('clears an unexpected batch status change on a new %s', async (change) => {
+    const el = await mountAt('/tasks/t1')
+    h_.detailReply.mockResolvedValueOnce(jsonResponse(200, detailBody({ status: 'done' })))
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush()
+    expect(text(el, 'tasks-detail-membership-notice')).toContain('整个任务已标记为完成')
+    if (change === 'task') await go('/tasks/t2')
+    else signInHere(TOKEN_B)
+    await flush()
+    must(el, 'tasks-detail')
+    expect(shown(el, 'tasks-detail-membership-notice')).toBeNull()
+  })
+
   it('checks reopening on retry and retains the last failed name until success', async () => {
     const el = await mountAt('/tasks/t1')
     h_.assigneeReply.mockResolvedValueOnce(addedU7('assignee'))
@@ -4159,8 +4216,10 @@ describe('package 1b — account switches on the detail page', () => {
     await click(el, 'task-people-picker-confirm')
     await flush()
     expect(shown(el, 'tasks-detail-batch-untouched')).toBeNull()
+    expect(text(el, 'tasks-detail-membership-notice')).toContain('整个任务已标记为完成')
     const retry = 'tasks-detail-batch-retry'
     await click(el, retry)
+    expect(shown(el, 'tasks-detail-membership-notice')).toBeNull()
     expect(text(el, 'tasks-detail-membership-prompt')).toContain('重新打开')
     expect(addBodies('assignee')).toHaveLength(2)
     await click(el, 'tasks-detail-membership-confirm-cancel')
@@ -4174,6 +4233,7 @@ describe('package 1b — account switches on the detail page', () => {
     await click(el, 'tasks-detail-membership-confirm-yes')
     await flush()
     expect(shown(el, 'tasks-detail-batch')).toBeNull()
+    expect(shown(el, 'tasks-detail-membership-notice')).toBeNull()
     expect(document.activeElement).toBe(must(el, PICK.assignee))
   })
 
