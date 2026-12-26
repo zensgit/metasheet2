@@ -1,13 +1,15 @@
 /**
- * FWB-0 Layer 2 — strict row-level-read flag resolver for record-link submit.
- *
- * The generic loadRowLevelReadDenyEnabled swallows ALL errors to false (inert for
- * multitable surfaces). Submit no-oracle requires the opposite on unexpected DB
- * failures: fail closed. These goldens lock the strict service-level resolvers.
+ * The row-level-read flag resolver: only a table or column that is not there yet means "off".
+ * Every other failed read is thrown, so that record-link submit (FWB-0 Layer 2) and every read
+ * surface of a sheet fail closed. Both names are the same function.
  */
 import { describe, expect, it, vi } from 'vitest'
 import {
+  hasRecordPermissionAssignments,
+  isRecordReadDeniedForUser,
   isRecordReadDeniedForUserStrict,
+  loadRecordPermissionScopeMap,
+  loadRowLevelReadDenyEnabled,
   loadRowLevelReadDenyEnabledStrict,
 } from '../../src/multitable/permission-service'
 
@@ -42,6 +44,20 @@ describe('record-link strict row-level-read resolvers', () => {
       throw Object.assign(new Error('relation "meta_sheets" does not exist'), { code: '42P01' })
     })
     await expect(loadRowLevelReadDenyEnabledStrict(missingTable, 'sheet-1')).resolves.toBe(false)
+  })
+
+  it('the resolvers behind a sheet\'s read surfaces throw a failed read of the flag instead of taking it as "off"', async () => {
+    expect(loadRowLevelReadDenyEnabled).toBe(loadRowLevelReadDenyEnabledStrict)
+    const query = vi.fn(async (sql: string) => {
+      if (String(sql).includes('row_level_read_permissions_enabled')) {
+        throw Object.assign(new Error('connection reset'), { code: '57P01' })
+      }
+      return { rows: [] }
+    })
+    await expect(loadRowLevelReadDenyEnabled(query, 'sheet-1')).rejects.toThrow(/connection reset/)
+    await expect(hasRecordPermissionAssignments(query, 'sheet-1')).rejects.toThrow(/connection reset/)
+    await expect(loadRecordPermissionScopeMap(query, 'sheet-1', ['rec-1'], 'user-1')).rejects.toThrow(/connection reset/)
+    await expect(isRecordReadDeniedForUser(query, 'sheet-1', 'rec-1', 'user-1')).rejects.toThrow(/connection reset/)
   })
 
   it('isRecordReadDeniedForUserStrict propagates flag-lookup DB errors (caller fail-closes)', async () => {

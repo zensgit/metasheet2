@@ -3,6 +3,7 @@ import request from 'supertest'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { configRevisionNoop } from './config-revision-mock'
+import { answerReadDenyFlag, READ_DENY_FLAG_SQL } from './sheet-liveness-mock'
 
 type QueryResult = {
   rows: any[]
@@ -31,6 +32,7 @@ function createMockPool(queryHandler: QueryHandler) {
     if (sql.includes('FROM formula_dependencies')) {
       return { rows: [], rowCount: 0 }
     }
+    if (sql === READ_DENY_FLAG_SQL) return answerReadDenyFlag(queryHandler, params)
     // SHEET LIVENESS (soft delete). `resolveSheetCapabilities` reads `meta_sheets.deleted_at` before
     // any sheet-addressed work; this fixture predates that query. Translate it into the existence read
     // each handler already answers, so every test keeps its OWN notion of which sheets exist rather
