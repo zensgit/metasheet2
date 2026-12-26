@@ -2797,7 +2797,8 @@ jobs:
           EXPECT_DB: '1'
         run: |
           : "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"
-          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/disable.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/disable.json 1
 
       - name: Run approval real-DB integration (directory endpoints + P1-C field redaction + P1-B add_sign/reduce_sign + direct_manager create/start + A/E/B/D/G cross-lane acceptance + dept_head sync-plumbing carry-forward + continuous_managers chain walk + common template presets + DT-OPS-01 deprovision selection goldens + cancel-round Q-A census/creation/redemption/seat-guards/FK-migration/outlet-guards/node-timeout/seed-template-visibility/attendance-entry)
         id: approval-real-db-integration
@@ -2833,7 +2834,8 @@ jobs:
           : "${DATABASE_URL:?DATABASE_URL is required for approval real-DB integration}"
           pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
             tests/integration/platform-role-unassign-transaction.db.test.ts \
-            --reporter=verbose
+            --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/unassign.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/unassign.json 1
           pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
             tests/integration/approval-directory-endpoints.api.test.ts \
             tests/integration/approval-participant-directory.api.test.ts \
@@ -2949,6 +2951,7 @@ jobs:
             tests/integration/realtime-revalidation.db.test.ts \
             tests/integration/realtime-yjs-startup-wiring.db.test.ts \
             tests/integration/server-stop-open-connections.db.test.ts \
+            tests/integration/api-token-issuance-fence.db.test.ts \
             tests/integration/security-events-schema.db.test.ts \
             tests/integration/security-events-directory.db.test.ts \
             tests/integration/yjs-control-migration.db.test.ts \
@@ -3020,7 +3023,9 @@ jobs:
             tests/integration/approval-template-groups-backfill-rollback.db.test.ts \
             tests/integration/approval-template-groups-backfill-batches-list.db.test.ts \
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
-            --reporter=dot
+            --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 186
+          node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results
         if: always()

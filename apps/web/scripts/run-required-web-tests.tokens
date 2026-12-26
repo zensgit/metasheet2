@@ -722,6 +722,7 @@ tests/AttendanceReportFieldsSection.spec.ts
 tests/AttendanceSessionOrgSwitcher.spec.ts
 tests/authorizationAuditFeed.spec.ts
 tests/delete-fallback.spec.ts
+tests/directory-web-login.spec.ts
 tests/elearning-admin-view.spec.ts
 tests/elearning-analytics-admin.spec.ts
 tests/elearning-analytics-client.spec.ts

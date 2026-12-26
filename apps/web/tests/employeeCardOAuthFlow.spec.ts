@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { createApp, h, nextTick, render, type App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import ElementPlus from 'element-plus'
 import receivedMessage from '../../../tests/fixtures/approval-employee-work-notice.json'
 import type { ApprovalCardSummary } from '../src/approvals/cardDecision'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useAuth } from '../src/composables/useAuth'
 import { useLocale } from '../src/composables/useLocale'
 import { appRoutes } from '../src/router/appRoutes'
@@ -387,7 +388,329 @@ async function expectChangedSession(page: HTMLDivElement, session: string) {
   expect(page.querySelector('button[data-testid="card-decision-retry"]')).not.toBeNull()
 }
 
-it.each([503, 'offline', 400, 200] as const)('discards a decision response after another employee signs in (%s)', async result => {
+it.each(['click', 'storage', 'focus'])('login prompt session detects a prior sign-in on %s without launching again', async signal => {
+  useAuth().clearToken()
+  localStorage.clear()
+  sessionStorage.clear()
+  useLocale().setLocale('en')
+  sessionStorage.setItem('approval-card-launch-attempted:' + deliveryId, '1')
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), window.location.origin).pathname
+    requests.push(path)
+    return path === deliveryApi ? json({ data: summary(false) }) : json({}, 403)
+  }))
+  const { page } = await openReceivedCard()
+  await vi.waitFor(() => expect(page.querySelector('[data-testid="card-decision-launch"]')).not.toBeNull())
+  replaceStoredSession(issuedSession)
+  if (signal === 'click') page.querySelector<HTMLButtonElement>('[data-testid="card-decision-launch"]')!.click()
+  else window.dispatchEvent(signal === 'storage' ? new StorageEvent('storage', { key: 'auth_token' }) : new Event('focus'))
+  await expectChangedSession(page, issuedSession)
+  expect(requests.filter(path => path !== '/api/admin/access-capabilities')).toEqual([])
+  page.querySelector<HTMLButtonElement>('[data-testid="card-decision-retry"]')!.click()
+  await vi.waitFor(() => expect(page.querySelector('[data-testid="card-decision-title"]')?.textContent).toBe(title))
+  expect(requests.filter(path => path !== '/api/admin/access-capabilities')).toEqual([deliveryApi])
+})
+
+it.each(['auto', 'manual'])('login prompt session detects sign-in while %s launch is pending', async mode => {
+  useAuth().clearToken()
+  localStorage.clear()
+  sessionStorage.clear()
+  useLocale().setLocale('en')
+  if (mode === 'manual') sessionStorage.setItem('approval-card-launch-attempted:' + deliveryId, '1')
+  const launch = deferredResponse()
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), window.location.origin).pathname
+    requests.push(path)
+    return path === '/api/auth/dingtalk/launch' ? launch.promise : json({}, 403)
+  }))
+  const { page } = await openReceivedCard()
+  const button = () => page.querySelector<HTMLButtonElement>('[data-testid="card-decision-launch"]')
+  if (mode === 'manual') {
+    await vi.waitFor(() => expect(button()?.disabled).toBe(false))
+    button()!.click()
+  }
+  await vi.waitFor(() => expect(requests).toEqual(['/api/auth/dingtalk/launch']))
+  const before = window.location.href
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  await nextTick()
+  if (mode === 'manual') expect(button()?.disabled).toBe(true)
+  else expect(button()).toBeNull()
+  replaceStoredSession(issuedSession)
+  window.dispatchEvent(new Event('focus'))
+  await expectChangedSession(page, issuedSession)
+  launch.resolve(json({ success: true, data: { url: '#stale-launch' } }))
+  await expectChangedSession(page, issuedSession)
+  expect(window.location.href).toBe(before)
+  expect(requests.filter(path => path !== '/api/admin/access-capabilities')).toEqual(['/api/auth/dingtalk/launch'])
+})
+
+it.each(['auto success', 'manual success', 'manual failure'])('pending sign-in session ignores a late %s after another tab signs in', async scenario => {
+  useAuth().clearToken()
+  localStorage.clear()
+  sessionStorage.clear()
+  useLocale().setLocale('en')
+  const manual = scenario !== 'auto success'
+  if (manual) sessionStorage.setItem('approval-card-launch-attempted:' + deliveryId, '1')
+  const launch = deferredResponse()
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), window.location.origin).pathname
+    requests.push(path)
+    return path === '/api/auth/dingtalk/launch' ? launch.promise : json({}, 503)
+  }))
+  const { page } = await openReceivedCard()
+  if (manual) {
+    await vi.waitFor(() => expect(page.querySelector('[data-testid="card-decision-launch"]')).not.toBeNull())
+    page.querySelector<HTMLButtonElement>('[data-testid="card-decision-launch"]')!.click()
+  }
+  await vi.waitFor(() => expect(requests).toEqual(['/api/auth/dingtalk/launch']))
+  const before = window.location.href
+  replaceStoredSession(issuedSession)
+  launch.resolve(scenario === 'manual failure'
+    ? json({ success: false, error: { message: 'Earlier failure' } }, 503)
+    : json({ success: true, data: { url: '#stale-launch' } }))
+  await expectChangedSession(page, issuedSession)
+  expect(window.location.href).toBe(before)
+  expect(page.textContent).not.toContain('Earlier failure')
+  expect(requests).toEqual(['/api/auth/dingtalk/launch'])
+})
+
+it('pending sign-in session cannot replace a newer manual reread after focus', async () => {
+  const launch = deferredResponse()
+  let reads = 0
+  const requests = prepareCardSession((_method, path) => {
+    if (path === '/api/auth/dingtalk/launch') return launch.promise
+    if (path !== deliveryApi) return json({}, 503)
+    if (++reads === 1) return json({ ok: false, error: { code: 'UNAUTHORIZED' } }, 401)
+    return json({ data: summary(false) })
+  })
+  const { page } = await openReceivedCard()
+  await vi.waitFor(() => expect(page.querySelector('[data-testid="card-decision-launch"]')).not.toBeNull())
+  page.querySelector<HTMLButtonElement>('[data-testid="card-decision-launch"]')!.click()
+  await vi.waitFor(() => expect(requests).toHaveLength(2))
+  const replacement = 'synthetic-replacement-session'
+  replaceStoredSession(replacement)
+  window.dispatchEvent(new Event('focus'))
+  await expectChangedSession(page, replacement)
+  page.querySelector<HTMLButtonElement>('[data-testid="card-decision-retry"]')!.click()
+  await enterCardDraft(page)
+  const before = window.location.href
+  launch.resolve(json({ success: true, data: { url: '#earlier-launch' } }))
+  await new Promise(resolve => setTimeout(resolve, 25))
+  expect(window.location.href).toBe(before)
+  expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Synthetic employee draft')
+  expect(withoutCapabilityRefresh(requests).map(([method]) => method)).toEqual(['GET', 'GET', 'GET'])
+})
+
+// Focus also refreshes the shell's access capabilities independently of the card.
+function withoutCapabilityRefresh(requests: [string, string, string | null][]) {
+  return requests.filter(([method, path]) => method !== 'GET' || path !== '/api/admin/access-capabilities')
+}
+
+it.each(['storage', 'focus', 'local', 'renew', 'pageshow'])('idle card session removes the previous draft on %s and requires a manual read', async signal => {
+  const session = (version: number) => 'eyJhbGciOiJub25lIn0.' + btoa(JSON.stringify({ sub: employee.id, version })) + '.fixture'
+  const previous = signal === 'renew' ? session(1) : issuedSession
+  const next = signal === 'renew' ? session(2) : 'synthetic-replacement-session'
+  const requests = prepareCardSession(() => json({ data: summary(false) }), previous)
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  if (signal === 'local' || signal === 'renew') useAuth().setToken(next)
+  else {
+    replaceStoredSession(next)
+    if (signal === 'pageshow') window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    else window.dispatchEvent(signal === 'storage' ? new StorageEvent('storage', { key: 'auth_token' }) : new Event('focus'))
+  }
+  await expectChangedSession(page, next)
+  const initial = ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + previous]
+  expect(withoutCapabilityRefresh(requests)).toEqual([initial])
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')!.click()
+  await vi.waitFor(() => expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  await enterCardDraft(page)
+  useAuth().setToken(previous)
+  await expectChangedSession(page, previous)
+  expect(withoutCapabilityRefresh(requests)).toEqual([initial, ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + next]])
+})
+
+it('idle card session ignores unchanged storage, focus and principal notifications', async () => {
+  const requests = prepareCardSession(() => json({ data: summary(false) }))
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  notifyAuthPrincipalChange()
+  window.dispatchEvent(new Event('storage'))
+  window.dispatchEvent(new Event('focus'))
+  await Promise.resolve()
+  await nextTick()
+  expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Synthetic employee draft')
+  expect(page.querySelector('[data-testid="card-decision-retry"]')).toBeNull()
+  expect(withoutCapabilityRefresh(requests)).toHaveLength(1)
+})
+
+it('idle card session clears signed-out content without launching login or clearing credentials again', async () => {
+  const requests = prepareCardSession(() => json({ data: summary(false) }))
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  localStorage.clear()
+  const remove = vi.spyOn(localStorage, 'removeItem')
+  try {
+    window.dispatchEvent(new Event('storage'))
+    await vi.waitFor(() => expect(page.querySelector('[data-testid="card-decision-login"]')?.textContent).toContain(CARD_EN.sessionExpired))
+    expect(page.querySelector('textarea')).toBeNull()
+    expect(page.querySelector('[data-testid="card-decision-title"]')).toBeNull()
+    expect(page.querySelector('[data-testid="card-decision-launch"]')).not.toBeNull()
+    expect(page.querySelector('[data-testid="card-decision-retry"]')).toBeNull()
+    expect(requests).toHaveLength(1)
+    expect(remove).not.toHaveBeenCalled()
+  } finally {
+    remove.mockRestore()
+  }
+})
+
+it('idle card session follows sign-out and sign-in after the first change without making a request', async () => {
+  const requests = prepareCardSession(() => json({ data: summary(false) }))
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  useAuth().setToken('synthetic-second-session')
+  await expectChangedSession(page, 'synthetic-second-session')
+  useAuth().clearToken()
+  await Promise.resolve()
+  await nextTick()
+  expect(page.querySelector('[data-testid="card-decision-launch"]')).not.toBeNull()
+  expect(page.querySelector('[data-testid="card-decision-retry"]')).toBeNull()
+  useAuth().setToken(issuedSession)
+  await expectChangedSession(page, issuedSession)
+  expect(requests).toHaveLength(1)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')!.click()
+  await vi.waitFor(() => expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  expect(requests.map(([method]) => method)).toEqual(['GET', 'GET'])
+})
+
+it.each([403, 503])('replaces an initial card error only when its reader changes (%s)', async status => {
+  let reads = 0
+  const requests = prepareCardSession((method, path) => {
+    if (method !== 'GET' || path !== deliveryApi) return json({}, 503)
+    if (++reads === 1) return json({ error: { code: 'UNAVAILABLE', message: 'Synthetic lookup unavailable' } }, status)
+    return json({ data: summary(false) })
+  })
+  const { page } = await openReceivedCard()
+  const error = () => page.querySelector('[data-testid="card-decision-load-error"]')?.textContent
+  const retry = () => page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')
+  await vi.waitFor(() => expect(error()).toBeTruthy())
+  const before = error()
+  window.dispatchEvent(new Event('focus'))
+  await Promise.resolve()
+  await nextTick()
+  expect(error()).toBe(before)
+  expect(Boolean(retry())).toBe(status === 503)
+
+  const next = 'synthetic-replacement-session'
+  replaceStoredSession(next)
+  window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  await expectChangedSession(page, next)
+  expect(page.textContent).not.toContain(before)
+  const initial = ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + issuedSession]
+  expect(withoutCapabilityRefresh(requests)).toEqual([initial])
+  retry()!.click()
+  await vi.waitFor(() => expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  expect(withoutCapabilityRefresh(requests)).toEqual([initial, ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + next]])
+})
+
+it.each([403, 503])('idle card session leaves a new refusal intact on focus (%s)', async status => {
+  let reads = 0
+  const requests = prepareCardSession((method, path) => {
+    if (method === 'GET' && path === deliveryApi) {
+      if (++reads === 1) return json({ data: summary(false) })
+      return json({ error: { code: 'UNAVAILABLE', message: 'Synthetic lookup unavailable' } }, reads === 2 ? 503 : status)
+    }
+    return json({}, 503)
+  })
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')!.click()
+  await vi.waitFor(() => expect(page.textContent).toContain(CARD_EN.decisionOutcomeUnconfirmed))
+  replaceStoredSession('synthetic-replacement-session')
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')!.click()
+  await vi.waitFor(() => expect(reads).toBe(3))
+  await vi.waitFor(() => expect(page.textContent).not.toContain(CARD_EN.decisionOutcomeUnconfirmed))
+  const error = () => page.querySelector('[data-testid="card-decision-load-error"]')?.textContent
+  await vi.waitFor(() => expect(error()).toBeTruthy())
+  const before = error()
+  window.dispatchEvent(new Event('focus'))
+  await Promise.resolve()
+  await nextTick()
+  expect(error()).toBe(before)
+  expect(Boolean(page.querySelector('[data-testid="card-decision-retry"]'))).toBe(status === 503)
+  expect(withoutCapabilityRefresh(requests).map(([method]) => method)).toEqual(['GET', 'POST', 'GET', 'GET'])
+})
+
+it('idle card session drops queued and future observations after unmount', async () => {
+  const requests = prepareCardSession(() => json({ data: summary(false) }))
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  useAuth().setToken('synthetic-replacement-session')
+  const remove = vi.spyOn(window, 'removeEventListener')
+  // Detach the view before router disposal, which would reset the link and clear the card first.
+  render(null, page)
+  const read = vi.spyOn(localStorage, 'getItem')
+  try {
+    expect(remove).toHaveBeenCalledWith('focus', expect.any(Function))
+    expect(remove).toHaveBeenCalledWith('storage', expect.any(Function))
+    expect(remove).toHaveBeenCalledWith('pageshow', expect.any(Function))
+    notifyAuthPrincipalChange()
+    await Promise.resolve()
+    await nextTick()
+    expect(read).not.toHaveBeenCalled()
+    expect(requests).toHaveLength(1)
+  } finally {
+    remove.mockRestore()
+    read.mockRestore()
+  }
+})
+
+it.each(['storage', 'local'])('hides the card during an unresolved decision on %s change', async signal => {
+  const post = deferredResponse()
+  onTestFinished(() => post.resolve(json({}, 503)))
+  const replacement = 'synthetic-replacement-session'
+  const requests = prepareCardSession((method, path) => {
+    if (method === 'GET' && path === deliveryApi) return json({ data: summary(false) })
+    if (method === 'POST' && path === deliveryApi + '/actions') return post.promise
+    return json({}, 503)
+  })
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')!.click()
+  const initial = [
+    ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + issuedSession],
+    ['POST', deliveryApi + '/actions', 'Bearer ' + issuedSession],
+  ]
+  await vi.waitFor(() => expect(withoutCapabilityRefresh(requests)).toEqual(initial))
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Synthetic employee draft')
+  expect(page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')?.disabled).toBe(true)
+  if (signal === 'local') useAuth().setToken(replacement)
+  else {
+    replaceStoredSession(replacement)
+    window.dispatchEvent(new Event('storage'))
+  }
+  await expectChangedSession(page, replacement)
+  expect(withoutCapabilityRefresh(requests)).toEqual(initial)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')!.click()
+  await vi.waitFor(() => expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  await enterCardDraft(page)
+  const fresh = page.querySelector('textarea')
+  post.resolve(json({ data: summary(true) }))
+  await post.promise
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(page.querySelector('textarea')).toBe(fresh)
+  expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Synthetic employee draft')
+  expect(page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')?.disabled).toBe(false)
+  expect(withoutCapabilityRefresh(requests)).toEqual([...initial, ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + replacement]])
+})
+
+it.each([503, 'offline', 400, 404, 200] as const)('discards a decision response after another employee signs in (%s)', async result => {
   const post = deferredResponse()
   const replacement = 'synthetic-replacement-session'
   let readCount = 0
@@ -405,6 +728,7 @@ it.each([503, 'offline', 400, 200] as const)('discards a decision response after
   await vi.waitFor(() => expect(requests).toHaveLength(2))
   replaceStoredSession(replacement)
   if (result === 'offline') post.reject(new TypeError('Failed to fetch'))
+  else if (result === 404) post.resolve(json({ error: { code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' } }, result))
   else post.resolve(json(result === 503 ? {} : { data: summary(result === 200) }, result))
 
   await expectChangedSession(page, replacement)
@@ -426,6 +750,32 @@ it.each([503, 'offline', 400, 200] as const)('discards a decision response after
   expect(page.textContent).not.toContain(CARD_EN.decisionOutcomePending)
   expect(page.querySelector('[data-testid="card-decision-submit-error"]')).toBeNull()
   expect(requests).toEqual([...beforeRetry, ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + replacement]])
+})
+
+it('preserves an unconfirmed decision when the follow-up read finds the link expired', async () => {
+  let reads = 0
+  const requests = prepareCardSession((method, path) => {
+    if (method === 'GET' && path === deliveryApi) {
+      if (++reads === 1) return json({ data: summary(false) })
+      return json({ error: { code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' } }, 404)
+    }
+    return json({}, 503)
+  })
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')!.click()
+  await vi.waitFor(() => expect(page.textContent).toContain(CARD_EN.linkExpired))
+  expect(page.textContent).toContain(CARD_EN.decisionOutcomeUnconfirmed)
+  expect(page.querySelector('textarea, button')).toBeNull()
+  const read = ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + issuedSession]
+  expect(requests).toEqual([read, ['POST', deliveryApi + '/actions', 'Bearer ' + issuedSession], read])
+  useAuth().setToken('synthetic-second-session')
+  await Promise.resolve()
+  await nextTick()
+  expect(page.textContent).not.toContain(CARD_EN.decisionOutcomeUnconfirmed)
+  expect(page.textContent).toContain(CARD_EN.linkExpired)
+  expect(page.querySelector('textarea, button')).toBeNull()
+  expect(requests).toHaveLength(3)
 })
 
 it.each(['recovery', 'initial'] as const)('discards a %s read when its session changes before the response', async phase => {

@@ -2,22 +2,23 @@
  * A-3 decision page (one-tap lock #3594 §5) — view behavior + the no-raw-/actions tripwire.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as principal from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
 import { createNetworkUnavailableError } from '../src/utils/networkErrors'
-import { createApp, defineComponent, h, type App as VueApp } from 'vue'
+import { createApp, defineComponent, h, nextTick, shallowReactive, type App as VueApp } from 'vue'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-let routeQuery: Record<string, string> = {}
+const route = shallowReactive({ query: {} as Record<string, string> })
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
   return {
     ...actual,
     useRoute: () => ({
-      query: routeQuery,
+      get query() { return route.query },
       params: {},
       path: '/m/approval-decision',
-      fullPath: `/m/approval-decision${Object.keys(routeQuery).length ? `?${new URLSearchParams(routeQuery).toString()}` : ''}`,
+      get fullPath() { return `/m/approval-decision${Object.keys(route.query).length ? `?${new URLSearchParams(route.query).toString()}` : ''}` },
       meta: {},
     }),
   }
@@ -167,7 +168,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
   }
 
   beforeEach(() => {
-    routeQuery = { d: 'del_1', t: 'a'.repeat(32) }
+    route.query = { d: 'del_1', t: 'a'.repeat(32) }
     apiFetchMock.mockReset()
     mockUserId = 'user_a'
     sessionStorage.clear()
@@ -176,6 +177,18 @@ describe('ApprovalCardDecisionView (A-3)', () => {
   afterEach(() => {
     unmountView()
     restoreWindowLocation()
+  })
+
+  it('associates the comment label and required marker with the textarea', async () => {
+    apiFetchMock.mockImplementationOnce(() => delayedJsonResponse({ ok: true, data: summaryFixture() }))
+    await mountView()
+
+    const label = await waitForElement<HTMLLabelElement>('.card-decision__label')
+    const textarea = await waitForElement<HTMLTextAreaElement>('textarea')
+    expect(container!.querySelectorAll('textarea')).toHaveLength(1)
+    expect(label.querySelector('span')).toBeTruthy()
+    expect(label.htmlFor).toBe(textarea.id)
+    expect(label.control).toBe(textarea)
   })
 
   it('renders the summary and blocks 驳回 until a comment is typed (rejectCommentRequired)', async () => {
@@ -193,6 +206,285 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     commentBox.dispatchEvent(new Event('input', { bubbles: true }))
     await waitForUi(() => {
       expect((container!.querySelector('[data-testid="card-decision-reject"]') as HTMLButtonElement).disabled).toBe(false)
+    })
+  })
+
+  describe('same-view card changes', () => {
+    const response = (title: string) => jsonResponse({
+      data: summaryFixture({ deliveryId: route.query.d, approval: { ...summaryFixture().approval, title } }),
+    })
+    const methods = () => apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+    function deferRequest() {
+      let finish!: (response: Response) => void
+      apiFetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+      return finish
+    }
+
+    it.each(['d', 't', 'both'])('drops the draft and blocks the old button on a change to %s', async key => {
+      apiFetchMock.mockResolvedValueOnce(response('First'))
+      await mountView()
+      const field = await waitForElement<HTMLTextAreaElement>('textarea')
+      field.value = 'Synthetic draft'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      route.query = { ...route.query, other: 'changed' }
+      await settle()
+      expect(container!.querySelector('textarea')?.value).toBe('Synthetic draft')
+      expect(methods()).toEqual(['GET'])
+
+      const approve = container!.querySelector<HTMLButtonElement>('[data-testid="card-decision-approve"]')!
+      const finish = deferRequest()
+      route.query = {
+        ...route.query,
+        d: key === 't' ? route.query.d : 'del_2',
+        t: key === 'd' ? route.query.t : 'b'.repeat(32),
+      }
+      // Events from the old DOM can still arrive before Vue removes it.
+      approve.click()
+      field.value = 'Late input'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(container!.querySelector('textarea')).toBeNull()
+      expect(container!.textContent).not.toContain('First')
+      await waitForUi(() => expect(methods()).toEqual(['GET', 'GET']))
+      const target = `/api/approval-card-deliveries/${route.query.d}?t=${route.query.t}`
+      expect(apiFetchMock.mock.calls[1][0] === target).toBe(true)
+      finish(response('Second'))
+      const next = await waitForElement<HTMLTextAreaElement>('textarea')
+      expect(next.value).toBe('')
+      expect(container!.textContent).toContain('Second')
+      expect(getCurrentUserId).toHaveBeenCalledTimes(2)
+    })
+
+    it('clears the card on an invalid link without checking identity, launching or submitting', async () => {
+      apiFetchMock.mockResolvedValueOnce(response('First'))
+      await mountView()
+      const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+      route.query = { d: route.query.d }
+      approve.click()
+      await settle()
+      expect(methods()).toEqual(['GET'])
+      expect(getCurrentUserId).toHaveBeenCalledTimes(1)
+      expect(container!.querySelector('textarea')).toBeNull()
+      expect(container!.textContent).toContain('链接无效')
+    })
+
+    it.each([200, 401])('ignores a late summary (%i) after A → B → A', async status => {
+      const first = deferRequest()
+      await mountView()
+      await waitForUi(() => expect(methods()).toEqual(['GET']))
+      const old = status === 200 ? response('Old') : jsonResponse({}, status)
+      route.query = { ...route.query, d: 'del_2' }
+      apiFetchMock.mockResolvedValueOnce(response('Middle'))
+      await settle()
+      expect(container!.textContent).toContain('Middle')
+      route.query = { ...route.query, d: 'del_1' }
+      apiFetchMock.mockResolvedValueOnce(response('New'))
+      await settle()
+      first(old)
+      await settle()
+      expect(container!.textContent).toContain('New')
+      expect(methods()).toEqual(['GET', 'GET', 'GET'])
+      expect(clearToken).not.toHaveBeenCalled()
+    })
+
+    async function revisitWhileSubmitting() {
+      apiFetchMock.mockResolvedValueOnce(response('First'))
+      const finish = deferRequest()
+      await mountView()
+      const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+      approve.click()
+      route.query = { ...route.query, d: 'del_2' }
+      apiFetchMock.mockResolvedValueOnce(response('Second'))
+      await settle()
+      expect(container!.textContent).toContain('Second')
+      route.query = { ...route.query, d: 'del_1' }
+      await settle()
+      expect(methods()).toEqual(['GET', 'POST', 'GET'])
+      expect(container!.querySelector('.card-decision__loading')).not.toBeNull()
+      expect(container!.querySelector('[data-testid="card-decision-approve"]')).toBeNull()
+      return finish
+    }
+
+    it.each([200, 409, 503])('reads a fresh summary after the original decision settles (%i)', async status => {
+      const finish = await revisitWhileSubmitting()
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({
+        cardState: 'acted', actionable: false, actedAction: 'approve',
+        approval: { ...summaryFixture().approval, title: 'Current', status: 'approved' },
+      }) }))
+      finish(status === 200 ? response('Outdated') : jsonResponse({}, status))
+      await waitForUi(() => expect(container!.textContent).toContain('Current'))
+      expect(container!.textContent).not.toContain('Outdated')
+      expect(container!.querySelector('[data-testid="card-decision-approve"]')).toBeNull()
+      expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET'])
+      expect(apiFetchMock.mock.calls[3][0]).toContain('/api/approval-card-deliveries/del_1?')
+    })
+
+    it('does not read the original card when leaving it during the wait', async () => {
+      const finish = await revisitWhileSubmitting()
+      route.query = { ...route.query, d: 'del_3' }
+      apiFetchMock.mockResolvedValueOnce(response('Third'))
+      await waitForUi(() => expect(container!.textContent).toContain('Third'))
+      finish(response('Outdated'))
+      await settle()
+      expect(container!.textContent).toContain('Third')
+      expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET'])
+    })
+
+    it('waits for the decision before reading the same card after leaving the page', async () => {
+      apiFetchMock.mockResolvedValueOnce(response('First'))
+      const finish = deferRequest()
+      await mountView()
+      const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+      approve.click()
+      unmountView()
+      await mountView()
+      await settle()
+      expect(methods()).toEqual(['GET', 'POST'])
+      expect(container!.querySelector('.card-decision__loading')).not.toBeNull()
+      apiFetchMock.mockResolvedValueOnce(response('Reread'))
+      finish(jsonResponse({}, 503))
+      await waitForUi(() => expect(container!.textContent).toContain('Reread'))
+      expect(methods()).toEqual(['GET', 'POST', 'GET'])
+    })
+
+    it('leaves the card for manual reload when the viewer changes during the wait', async () => {
+      const owner = vi.spyOn(principal, 'readAuthSessionSignature').mockReturnValue('first')
+      try {
+        const finish = await revisitWhileSubmitting()
+        owner.mockReturnValue('second')
+        finish(response('Outdated'))
+        await waitForUi(() => expect(container!.textContent).toContain('登录会话已更换'))
+        expect(container!.textContent).not.toContain('Outdated')
+        expect(methods()).toEqual(['GET', 'POST', 'GET'])
+        expect(clearToken).not.toHaveBeenCalled()
+      } finally {
+        owner.mockRestore()
+      }
+    })
+
+    it('keeps the new summary loading while the old one finishes', async () => {
+      const first = deferRequest()
+      const second = deferRequest()
+      await mountView()
+      await waitForUi(() => expect(methods()).toEqual(['GET']))
+      const old = response('Old')
+      route.query = { ...route.query, d: 'del_2' }
+      first(old)
+      await settle()
+      expect(container!.querySelector('.card-decision__loading')).not.toBeNull()
+      second(response('Second'))
+      await waitForUi(() => expect(container!.textContent).toContain('Second'))
+    })
+
+    it.each([200, 404, 409, 503])('ignores a late decision (%i) while another card is submitting', async status => {
+      apiFetchMock.mockResolvedValueOnce(response('First'))
+      const finish = deferRequest()
+      await mountView()
+      const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+      approve.click()
+      route.query = { ...route.query, d: 'del_2' }
+      apiFetchMock.mockResolvedValueOnce(response('Second'))
+      await settle()
+      expect(container!.textContent).toContain('Second')
+      const current = container!.querySelector<HTMLButtonElement>('[data-testid="card-decision-approve"]')!
+      expect(current.disabled).toBe(false)
+      const finishCurrent = deferRequest()
+      current.click()
+      const data = summaryFixture({ cardState: 'acted', actionable: false, actedAction: 'approve' })
+      if (status === 404) finish(jsonResponse({ error: { code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' } }, status))
+      else finish(jsonResponse(status === 503 ? {} : { data }, status))
+      await settle()
+      expect(container!.textContent).toContain('Second')
+      expect(current.disabled).toBe(true)
+      expect(methods()).toEqual(['GET', 'POST', 'GET', 'POST'])
+      finishCurrent(response('Current'))
+      await waitForUi(() => expect(container!.textContent).toContain('Current'))
+    })
+
+    it('DingTalk launch lifecycle blocks repeat clicks until a failed launch settles', async () => {
+      mockUserId = null
+      mockSessionToken = null
+      sessionStorage.setItem('approval-card-launch-attempted:del_1', '1')
+      stubWindowLocation('#current')
+      await mountView()
+      const signIn = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-launch"]')
+      const finish = deferRequest()
+      signIn.click()
+      signIn.click()
+      await nextTick()
+      expect(signIn.disabled).toBe(true)
+      expect(methods()).toEqual(['GET'])
+      finish(jsonResponse({ success: false }, 503))
+      await waitForUi(() => expect(signIn.disabled).toBe(false))
+      expect(window.location.href).toBe('#current')
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: { url: '#synthetic-scan' } }))
+      signIn.click()
+      await waitForUi(() => expect(window.location.href).toBe('#synthetic-scan'))
+      expect(methods()).toEqual(['GET', 'GET'])
+      expect(signIn.disabled).toBe(false)
+    })
+
+    it('DingTalk launch lifecycle isolates the pending button on returning to a card', async () => {
+      mockUserId = null
+      mockSessionToken = null
+      for (const id of ['del_1', 'del_2']) sessionStorage.setItem('approval-card-launch-attempted:' + id, '1')
+      stubWindowLocation('#current')
+      await mountView()
+      const button = () => waitForElement<HTMLButtonElement>('[data-testid="card-decision-launch"]')
+      const old = deferRequest()
+      const initial = await button()
+      initial.click()
+      route.query = { ...route.query, d: 'del_2' }
+      await settle()
+      expect((await button()).disabled).toBe(false)
+      route.query = { ...route.query, d: 'del_1' }
+      await settle()
+      const current = await button()
+      const finish = deferRequest()
+      current.click()
+      await nextTick()
+      expect(current.disabled).toBe(true)
+      old(jsonResponse({ success: false, error: { message: 'Earlier failure' } }, 503))
+      await settle()
+      expect(current.disabled).toBe(true)
+      expect(container!.textContent).not.toContain('Earlier failure')
+      finish(jsonResponse({ success: true, data: { url: '#current-launch' } }))
+      await waitForUi(() => expect(window.location.href).toBe('#current-launch'))
+      expect(methods()).toEqual(['GET', 'GET'])
+    })
+
+    it('does not navigate when an earlier card sign-in finishes after a card change', async () => {
+      mockUserId = null
+      mockSessionToken = null
+      stubWindowLocation('#current')
+      const finish = deferRequest()
+      await mountView()
+      await waitForUi(() => expect(apiFetchMock).toHaveBeenCalledTimes(1))
+      mockUserId = 'user_a'
+      mockSessionToken = 'employee-session'
+      route.query = { ...route.query, d: 'del_2' }
+      apiFetchMock.mockResolvedValueOnce(response('Second'))
+      await settle()
+      finish(jsonResponse({ success: true, data: { url: '#stale-launch' } }))
+      await settle()
+      expect(window.location.href).toBe('#current')
+      expect(container!.textContent).toContain('Second')
+      expect(methods()).toEqual(['GET', 'GET'])
+    })
+
+    it('ignores an identity lookup that finishes after a card change', async () => {
+      let finish!: (id: string) => void
+      getCurrentUserId.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      await mountView()
+      route.query = { ...route.query, d: 'del_2' }
+      apiFetchMock.mockResolvedValueOnce(response('Second'))
+      await settle()
+      expect(container!.textContent).toContain('Second')
+      finish('user_a')
+      await settle()
+      expect(methods()).toEqual(['GET'])
     })
   })
 
@@ -215,6 +507,39 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     expect(stale?.getAttribute('data-title')).not.toContain('未成功投递')
   })
 
+  it.each([
+    ['zh-CN', '该卡片已过期，无法在此处理。'],
+    ['en', 'This card has expired, so it cannot be handled here.'],
+  ] as const)('shows the expired card reason in %s without enabling decisions', async (locale, title) => {
+    useLocale().setLocale(locale)
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({
+      ok: true,
+      data: summaryFixture({ cardState: 'expired', actionable: false }),
+    }))
+    await mountView()
+    const stale = await waitForElement('[data-testid="card-decision-stale"]')
+    expect(stale.getAttribute('data-title')).toBe(title)
+    expect(container!.querySelector('[data-testid="card-decision-approve"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="card-decision-reject"]')).toBeNull()
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['approved', 'sent', '该审批已办结，无需处理。'],
+    ['pending', 'failed', '该卡片未成功投递，无法在此处理。'],
+  ])('preserves the more specific expired card reason for %s / %s', async (status, sendStatus, title) => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({
+      ok: true,
+      data: summaryFixture({
+        cardState: 'expired', actionable: false, sendStatus,
+        approval: { ...summaryFixture().approval, status },
+      }),
+    }))
+    await mountView()
+    const stale = await waitForElement('[data-testid="card-decision-stale"]')
+    expect(stale.getAttribute('data-title')).toBe(title)
+  })
+
   it('approve submits to the card-delivery endpoint and renders the terminal state', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture() }))
     await mountView()
@@ -233,6 +558,67 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     expect(JSON.parse(String(init.body))).toEqual({ t: 'a'.repeat(32), decision: 'approve' })
     const stale = await waitForElement('[data-testid="card-decision-stale"]')
     expect(stale.getAttribute('data-title')).toContain('已处理')
+  })
+
+  const attendanceOnly = 'ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED'
+
+  it('directs the current card to attendance without offering a second decision', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({
+        error: { code: attendanceOnly, message: 'Synthetic refusal' },
+        data: summaryFixture(),
+      }, 409))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    const notice = await waitForElement('[data-testid="card-decision-attendance"], [data-testid="card-decision-submit-error"]')
+    expect(notice.getAttribute('data-testid')).toBe('card-decision-attendance')
+    expect(notice.textContent).toBe('请在考勤应用中处理这次撤销申请。')
+    expect(container!.textContent).not.toContain('Synthetic refusal')
+    expect(container!.querySelector('button, textarea, [data-testid="card-decision-stale"]')).toBeNull()
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(notice.textContent).toBe('Handle this cancellation in the attendance application.')
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({ deliveryId: 'del_2' }) }))
+    route.query = { d: 'del_2', t: 'b'.repeat(32) }
+    await waitForElement('[data-testid="card-decision-approve"]')
+    expect(container!.querySelector('[data-testid="card-decision-attendance"]')).toBeNull()
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
+  })
+
+  it.each([
+    [409, 'APPROVAL_COMMENT_REQUIRED'],
+    [422, attendanceOnly],
+  ] as const)('keeps a correctable decision editable for %s / %s', async (status, code) => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({ error: { code, message: 'Correct the input' }, data: summaryFixture() }, status))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    const feedback = await waitForElement('[data-testid="card-decision-submit-error"]')
+    expect(feedback.textContent).toBe('Correct the input')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({ cardState: 'acted', actionable: false }) }))
+    approve.click()
+    await waitForElement('[data-testid="card-decision-stale"]')
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'POST'])
+  })
+
+  it('keeps the terminal summary authoritative even on an attendance refusal', async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({
+        error: { code: attendanceOnly },
+        data: summaryFixture({ cardState: 'superseded', actionable: false }),
+      }, 409))
+    await mountView()
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    await waitForElement('[data-testid="card-decision-stale"]')
+    expect(container!.querySelector('[data-testid="card-decision-attendance"]')).toBeNull()
   })
 
   it('a 409 stale response swaps in the REAL terminal summary instead of a dead form', async () => {
@@ -268,7 +654,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     expect(terminal.getAttribute('data-title')).toContain('驳回')
     expect(container!.querySelector('[data-testid="card-decision-approve"]')).toBeNull()
     const delivery = '/api/approval-card-deliveries/del_1'
-    const read = [delivery + '?t=' + routeQuery.t, 'GET']
+    const read = [delivery + '?t=' + route.query.t, 'GET']
     expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
       read, [delivery + '/actions', 'POST'], read,
     ])
@@ -297,7 +683,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     expect(pending.disabled).toBe(false)
     expect(container!.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('请补充附件')
     const delivery = '/api/approval-card-deliveries/del_1'
-    const read = [delivery + '?t=' + routeQuery.t, 'GET']
+    const read = [delivery + '?t=' + route.query.t, 'GET']
     expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
       read, [delivery + '/actions', 'POST'], read, read,
     ])
@@ -325,13 +711,49 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     approve.click()
     reject.click()
     expect(apiFetchMock).toHaveBeenCalledTimes(2)
+
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({ deliveryId: 'del_2' }) }))
+    route.query = { d: 'del_2', t: 'b'.repeat(32) }
+    await waitForUi(() => expect(container!.contains(approve)).toBe(false))
+    const next = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    expect(next.disabled).toBe(false)
+    expect(container!.querySelector('[data-testid="card-decision-submit-error"]')).toBeNull()
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET'])
   })
 
-  it.each([400, 403])('keeps a definitive action refusal (%i) on the form without rereading', async (status) => {
+  it.each(['approve', 'reject'])('retires the open card when the delivery disappears during %s', async decision => {
+    apiFetchMock
+      .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' } }, 404))
+    await mountView()
+    const field = await waitForElement<HTMLTextAreaElement>('textarea')
+    field.value = '请补充附件'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    const button = await waitForElement<HTMLButtonElement>(`[data-testid="card-decision-${decision}"]`)
+    button.click()
+    await waitForElement('[data-testid="card-decision-load-error"], [data-testid="card-decision-submit-error"]')
+    const alert = container!.querySelector('[data-testid="card-decision-load-error"]')
+    expect(alert?.getAttribute('data-title')).toBe('链接无效或已失效。')
+    expect(container!.querySelector('textarea, button, [data-testid="card-decision-title"]')).toBeNull()
+    expect(clearToken).not.toHaveBeenCalled()
+    useLocale().setLocale('en')
+    await nextTick()
+    expect(alert?.getAttribute('data-title')).toBe('The link is invalid or has expired.')
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST'])
+  })
+
+  it.each([
+    { status: 400, code: 'ACTION_DENIED' },
+    { status: 403, code: 'ACTION_DENIED' },
+    { status: 404, code: undefined },
+    { status: 404, code: 'APPROVAL_NOT_FOUND' },
+    { status: 400, code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND' },
+  ])('keeps a definitive action refusal ($status, $code) on the form without rereading', async ({ status, code }) => {
     const message = 'Synthetic decision refusal'
     apiFetchMock
       .mockResolvedValueOnce(jsonResponse({ data: summaryFixture() }))
-      .mockResolvedValueOnce(jsonResponse({ error: { code: 'ACTION_DENIED', message } }, status))
+      .mockResolvedValueOnce(jsonResponse({ error: { code, message } }, status))
     await mountView()
     const field = await waitForElement<HTMLTextAreaElement>('textarea')
     field.value = 'Synthetic comment'
@@ -348,7 +770,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
   })
 
   it('missing d/t query renders an invalid-link error without calling the api', async () => {
-    routeQuery = {}
+    route.query = {}
     await mountView()
     const error = await waitForElement('[data-testid="card-decision-load-error"]')
     expect(error.getAttribute('data-title')).toContain('链接无效')
@@ -360,9 +782,10 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     { status: 408, code: 'REQUEST_TIMEOUT', retryable: true },
     { status: 429, code: 'RATE_LIMITED', retryable: true },
     { status: 503, code: 'SERVICE_UNAVAILABLE', retryable: true },
+    { status: 503, code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND', retryable: true },
     { status: 403, code: 'ACCESS_DENIED', retryable: false },
     { status: 404, code: 'APPROVAL_CARD_DELIVERY_NOT_FOUND', retryable: false },
-  ])('offers manual summary retry only for recoverable responses ($status)', async ({ status, code, retryable }) => {
+  ])('offers manual summary retry only for recoverable responses ($status, $code)', async ({ status, code, retryable }) => {
     const message = 'Synthetic delivery service response'
     apiFetchMock.mockResolvedValueOnce(jsonResponse({ error: { code, message } }, status))
     await mountView()
@@ -389,7 +812,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     const title = await waitForElement('[data-testid="card-decision-title"]')
     expect(title.textContent).toBe('出差报销')
     expect(container!.querySelector('[data-testid="card-decision-load-error"]')).toBeNull()
-    const request = ['/api/approval-card-deliveries/del_1?t=' + routeQuery.t, 'GET']
+    const request = ['/api/approval-card-deliveries/del_1?t=' + route.query.t, 'GET']
     expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([request, request])
   })
 
@@ -405,7 +828,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     function expectCardRequests(methods: string[]) {
       const delivery = '/api/approval-card-deliveries/del_1'
       expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.reauthenticateInPlace])).toEqual(
-        methods.map(method => [method === 'GET' ? `${delivery}?t=${routeQuery.t}` : `${delivery}/actions`, method, true]),
+        methods.map(method => [method === 'GET' ? `${delivery}?t=${route.query.t}` : `${delivery}/actions`, method, true]),
       )
     }
 
@@ -418,7 +841,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     }
 
     it('offers manual DingTalk sign-in after an expired summary read and waits for another click after cancellation', async () => {
-      const cardPage = `/m/approval-decision?d=del_1&t=${routeQuery.t}`
+      const cardPage = `/m/approval-decision?d=del_1&t=${route.query.t}`
       stubWindowLocation(cardPage)
       apiFetchMock.mockImplementationOnce(expiredSessionResponse)
       await mountView()
@@ -534,9 +957,99 @@ describe('ApprovalCardDecisionView (A-3)', () => {
       retry.click()
       await waitForElement('[data-testid="card-decision-title"]')
       expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
-        [`/api/approval-card-deliveries/del_1?t=${routeQuery.t}`, 'GET'],
+        [`/api/approval-card-deliveries/del_1?t=${route.query.t}`, 'GET'],
       ])
     })
+  })
+
+  it.each([
+    { name: 'restores a new identity from the back-forward cache', hasIdentity: true },
+    { name: 'shows an available launch action when restore is cancelled', hasIdentity: false },
+  ])('$name', async ({ hasIdentity }) => {
+    mockUserId = null
+    mockSessionToken = null
+    stubWindowLocation('https://example.test/card')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: { url: '#launch' } }))
+    await mountView()
+    await waitForUi(() => expect(window.location.href).toBe('#launch'))
+    sessionStorage.clear()
+    if (hasIdentity) {
+      mockUserId = 'user_a'
+      mockSessionToken = 'employee-session'
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture() }))
+    }
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }))
+    await nextTick()
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await vi.waitFor(() => {
+      if (hasIdentity) expect(container!.querySelector('[data-testid="card-decision-title"]')?.textContent).toBe('出差报销')
+      else expect(container!.querySelector<HTMLButtonElement>('[data-testid="card-decision-launch"]')?.disabled).toBe(false)
+    })
+    expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+      [expect.stringContaining('/api/auth/dingtalk/launch?redirect='), 'GET'],
+      ...(hasIdentity ? [['/api/approval-card-deliveries/del_1?t=' + route.query.t, 'GET']] : []),
+    ])
+  })
+
+  it('does not start another login if the restored identity is no longer usable', async () => {
+    mockUserId = null
+    mockSessionToken = null
+    stubWindowLocation('https://example.test/card')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: { url: '#launch' } }))
+    await mountView()
+    await waitForUi(() => expect(window.location.href).toBe('#launch'))
+    sessionStorage.clear()
+    mockSessionToken = 'test-unavailable'
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await vi.waitFor(() => expect(container!.querySelector<HTMLButtonElement>('[data-testid="card-decision-launch"]')?.disabled).toBe(false))
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not use an earlier login handoff to reload a different card or the unmounted view', async () => {
+    mockUserId = null
+    mockSessionToken = null
+    stubWindowLocation('https://example.test/card')
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: { url: '#launch' } }))
+    await mountView()
+    await waitForUi(() => expect(window.location.href).toBe('#launch'))
+    mockUserId = 'user_a'
+    mockSessionToken = 'employee-session'
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture({ deliveryId: 'del_2' }) }))
+    route.query = { ...route.query, d: 'del_2' }
+    await waitForElement('[data-testid="card-decision-title"]')
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await nextTick()
+    unmountView()
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(getCurrentUserId).toHaveBeenCalledTimes(2)
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
+    expect(apiFetchMock.mock.calls[1][0]).toContain('/api/approval-card-deliveries/del_2?')
+  })
+
+  it('keeps the draft on a normal cached return and never repeats a submitted decision', async () => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: summaryFixture() }))
+    await mountView()
+    const field = await waitForElement<HTMLTextAreaElement>('textarea')
+    field.value = '请核对'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await nextTick()
+    expect(container!.querySelector('textarea')?.value).toBe('请核对')
+    let finish!: (response: Response) => void
+    apiFetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    const approve = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-approve"]')
+    approve.click()
+    await nextTick()
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await nextTick()
+    approve.click()
+    expect(apiFetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'POST'])
+    finish(jsonResponse({ ok: true, data: summaryFixture({ actionable: false, cardState: 'acted' }) }))
+    await vi.waitFor(() => expect(container!.querySelector('[data-testid="card-decision-approve"]')).toBeNull())
+    expect(apiFetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('P2: an unauthenticated deep link auto-launches DingTalk OAuth — never the generic /login', async () => {
@@ -555,6 +1068,80 @@ describe('ApprovalCardDecisionView (A-3)', () => {
     expect(window.location.href).toBe('https://oapi.dingtalk.com/launch/abc')
     // no summary fetch, no /login navigation of any kind
     expect(calls.some((u) => u.includes('/api/approval-card-deliveries/'))).toBe(false)
+  })
+
+  describe('ordinary login return', () => {
+    let previousState: unknown
+    const routerState = { position: 3, scroll: { left: 0, top: 42 } }
+
+    beforeEach(() => {
+      previousState = history.state
+      history.replaceState(routerState, '')
+      mockUserId = null
+      mockSessionToken = null
+      stubWindowLocation('#card')
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      history.replaceState(previousState, '')
+    })
+
+    it.each(['normal', 'quota', 'unreadable', 'discarded'])('allows only a manual retry after Back with %s storage', async mode => {
+      if (mode === 'quota') {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('', 'QuotaExceededError') })
+      }
+      if (mode === 'unreadable') {
+        vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('', 'SecurityError') })
+      }
+      if (mode === 'discarded') vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ success: true, data: { url: '#launch' } }))
+        .mockImplementation(() => jsonResponse({ success: false }, 503))
+      await mountView()
+      await waitForUi(() => expect(window.location.href).toBe('#launch'))
+      expect(history.state).toMatchObject(routerState)
+      if (mode === 'normal') expect(history.state).toEqual(routerState)
+      unmountView()
+
+      await mountView()
+      const manual = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-launch"]')
+      expect(manual.disabled).toBe(false)
+      expect(apiFetchMock).toHaveBeenCalledTimes(1)
+      manual.click()
+      await waitForUi(() => expect(apiFetchMock).toHaveBeenCalledTimes(2))
+      const launch = '/api/auth/dingtalk/launch?redirect=' + encodeURIComponent('/m/approval-decision?d=del_1&t=' + route.query.t)
+      expect(apiFetchMock.mock.calls.map(([url, init]) => [url, init.method])).toEqual([[launch, 'GET'], [launch, 'GET']])
+    })
+
+    it('keeps manual login available if neither storage nor the current history entry can record a launch', async () => {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
+      vi.spyOn(history, 'replaceState').mockImplementation(() => { throw new DOMException('', 'SecurityError') })
+      apiFetchMock.mockImplementation(() => jsonResponse({ success: false }, 503))
+      await mountView()
+      const manual = await waitForElement<HTMLButtonElement>('[data-testid="card-decision-launch"]')
+      expect(apiFetchMock).not.toHaveBeenCalled()
+      manual.click()
+      await waitForUi(() => expect(apiFetchMock).toHaveBeenCalledTimes(1))
+    })
+
+    it('keeps a failed-storage launch specific to its delivery and clears it once signed in', async () => {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
+      apiFetchMock.mockImplementation(() => jsonResponse({ success: false }, 503))
+      await mountView()
+      await waitForElement('[data-testid="card-decision-launch"]')
+      route.query = { ...route.query, d: 'del_2' }
+      await waitForUi(() => expect(apiFetchMock).toHaveBeenCalledTimes(2))
+      expect(decodeURIComponent(apiFetchMock.mock.calls[1][0])).toContain('?d=del_2&')
+      expect(history.state).toEqual({ ...routerState, approvalCardLaunch: 'del_2' })
+      unmountView()
+
+      mockUserId = 'user_a'
+      mockSessionToken = 'employee-session'
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ data: summaryFixture({ deliveryId: 'del_2' }) }))
+      await mountView()
+      await waitForElement('[data-testid="card-decision-title"]')
+      expect(history.state).toEqual({ ...routerState, approvalCardLaunch: null })
+    })
   })
 
   it('P2: bounced back still unauthenticated → manual 钉钉登录 button instead of a redirect loop', async () => {
@@ -577,7 +1164,7 @@ describe('ApprovalCardDecisionView (A-3)', () => {
 
   it('P2: a missing d/t link stays a LOCAL invalid-link error — no launch, no api call', async () => {
     mockUserId = null
-    routeQuery = {}
+    route.query = {}
     await mountView()
     const error = await waitForElement('[data-testid="card-decision-load-error"]')
     expect(apiFetchMock).not.toHaveBeenCalled()
@@ -624,7 +1211,7 @@ describe('O-8 / F8-1 — ApprovalCardDecisionView English render scan', () => {
 
   beforeEach(() => {
     useLocale().setLocale('en')
-    routeQuery = { d: 'del_1', t: 'a'.repeat(32) }
+    route.query = { d: 'del_1', t: 'a'.repeat(32) }
     apiFetchMock.mockReset()
     mockUserId = 'user_a'
     sessionStorage.clear()
@@ -676,7 +1263,7 @@ describe('O-8 / F8-1 — ApprovalCardDecisionView English render scan', () => {
       },
       {
         label: 'invalid link',
-        setup: () => { routeQuery = {} },
+        setup: () => { route.query = {} },
         ready: '[data-testid="card-decision-load-error"]',
       },
       {
@@ -690,7 +1277,7 @@ describe('O-8 / F8-1 — ApprovalCardDecisionView English render scan', () => {
       },
     ]
     for (const { label, setup, ready } of scenarios) {
-      routeQuery = { d: 'del_1', t: 'a'.repeat(32) }
+      route.query = { d: 'del_1', t: 'a'.repeat(32) }
       mockUserId = 'user_a'
       mockSessionToken = 'employee-session'
       sessionStorage.clear()

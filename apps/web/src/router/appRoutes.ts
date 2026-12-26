@@ -306,7 +306,7 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/admin/directory',
     name: AppRouteNames.DIRECTORY_MANAGEMENT,
-    component: () => import('../views/DirectoryManagementView.vue'),
+    component: () => import('../components/directory/SessionBoundDirectory.vue'),
     meta: { title: 'Directory Management', titleZh: '目录同步', requiresAuth: true, requiresAdmin: true }
   },
   {

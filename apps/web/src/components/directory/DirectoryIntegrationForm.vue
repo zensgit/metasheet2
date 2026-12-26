@@ -68,9 +68,11 @@
         <input v-model.trim="draft.appSecret" class="directory-admin__input" type="password" placeholder="创建必填，更新可留空" />
       </label>
       <div class="directory-admin__field" data-testid="directory-root-department-field">
-        <span>{{ rootDepartmentPickerAvailable ? '根部门' : '根部门 ID' }}</span>
+        <label :for="rootDepartmentFieldId">{{ rootDepartmentPickerAvailable ? '根部门' : '根部门 ID' }}</label>
         <select
           v-if="rootDepartmentPickerAvailable"
+          :id="rootDepartmentFieldId"
+          ref="rootDepartmentSelectRef"
           v-model="draft.rootDepartmentId"
           class="directory-admin__input"
           aria-label="根部门"
@@ -89,16 +91,28 @@
           </option>
         </select>
         <template v-else>
-          <input v-model.trim="draft.rootDepartmentId" class="directory-admin__input" type="text" placeholder="默认 1" />
-          <p class="directory-admin__hint" data-testid="directory-root-department-hint">
+          <input
+            :id="rootDepartmentFieldId"
+            v-model.trim="draft.rootDepartmentId"
+            class="directory-admin__input"
+            type="text"
+            placeholder="默认 1"
+            :aria-describedby="rootDepartmentHintId"
+          />
+          <p
+            :id="rootDepartmentHintId"
+            class="directory-admin__hint"
+            data-testid="directory-root-department-hint"
+          >
             首次同步前请保持默认 1（全公司）或填写已知部门 ID
           </p>
           <button
             v-if="selectedIntegration && !departmentsLoaded"
+            ref="rootDepartmentLoadButtonRef"
             class="directory-admin__link-button"
             type="button"
             :disabled="loadingDepartments"
-            @click="void loadDepartmentsForPicker()"
+            @click="void loadRootDepartmentsFromButton()"
           >
             {{ loadingDepartments ? '加载中...' : '从已同步部门中选择' }}
           </button>
@@ -125,7 +139,7 @@
           test-id="directory-admission-department-picker"
           :selected="readDepartmentTargetIds('admission')"
           :options="departmentPickerOptions"
-          :unknown-label="readUnknownDepartmentLabel"
+          :unknown-label="departmentsLoaded ? readUnknownDepartmentLabel : null"
           :loaded="departmentPickerLoaded"
           :loading="loadingDepartments"
           :error="departmentPickerError"
@@ -144,7 +158,7 @@
           test-id="directory-exclude-department-picker"
           :selected="readDepartmentTargetIds('exclude')"
           :options="departmentPickerOptions"
-          :unknown-label="readUnknownDepartmentLabel"
+          :unknown-label="departmentsLoaded ? readUnknownDepartmentLabel : null"
           :loaded="departmentPickerLoaded"
           :loading="loadingDepartments"
           :error="departmentPickerError"
@@ -170,7 +184,7 @@
           test-id="directory-member-group-department-picker"
           :selected="readDepartmentTargetIds('memberGroup')"
           :options="departmentPickerOptions"
-          :unknown-label="readUnknownDepartmentLabel"
+          :unknown-label="departmentsLoaded ? readUnknownDepartmentLabel : null"
           :loaded="departmentPickerLoaded"
           :loading="loadingDepartments"
           :error="departmentPickerError"
@@ -423,13 +437,24 @@
       </div>
     </div>
     <footer class="directory-admin__footer">
-      <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || selectedIntegration?.config.connectionDisabled === true" @click="void testWorkNotificationAgentId()">
+      <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || selectedIntegration?.config.connectionDisabled === true || workNotificationTestPending" @click="void testWorkNotificationAgentId()">
         测试工作通知
       </button>
-      <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || draft.workNotificationAgentId.trim().length === 0" @click="void saveWorkNotificationAgentId()">
+      <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || workNotificationSavePending || draft.workNotificationAgentId.trim().length === 0" @click="void saveWorkNotificationAgentId()">
         保存 Agent ID
       </button>
     </footer>
+    <p v-if="workNotificationSavePending" class="directory-admin__status" role="status" data-testid="directory-previous-work-save">
+      先前提交的工作通知 Agent ID 正在保存
+    </p>
+    <p v-if="previousWorkTest" class="directory-admin__status" :class="{ 'directory-admin__status--warning': previousWorkTest !== 'pending' }" role="status" data-testid="directory-previous-work-test">
+      <template v-if="previousWorkTest === 'pending'">先前提交的工作通知测试进行中</template>
+      <template v-else-if="previousWorkTest === 'unknown'">先前提交的工作通知测试结果未知。消息可能已送达，请先在接收设备上核对。</template>
+      <template v-else>先前提交的工作通知测试结果无法确认，请先在接收设备上核对。</template>
+    </p>
+    <p v-if="inlineStatusTarget === 'work-notification'" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`" role="status" data-testid="directory-work-notification-status">
+      {{ status }}
+    </p>
   </article>
 
   <article class="directory-admin__panel directory-admin__section" data-testid="directory-approval-settings">
@@ -439,13 +464,16 @@
         <label class="directory-admin__field">
           <span>一键卡片对外访问地址</span>
           <input v-model.trim="draft.approvalCardPublicAppUrl" class="directory-admin__input" type="text" placeholder="一键卡片深链的对外可达地址；留空则使用部署环境配置" />
+          <span v-if="draft.approvalCardPublicAppUrl !== (selectedIntegration.config.approvalCardPublicAppUrl ?? '')" class="directory-admin__hint">
+            “保存变更”不包含卡片地址。请单独点击“保存对外访问地址”。
+          </span>
         </label>
       </template>
       <div v-if="selectedIntegration" class="directory-admin__field directory-admin__field--wide">
         <span>一键处理卡片配置说明</span>
         <div class="directory-admin__chips">
-          <span class="directory-admin__chip" :class="{ 'directory-admin__chip--success': selectedIntegration?.config.approvalCardLinkSecretConfigured, 'directory-admin__chip--danger': selectedIntegration && !selectedIntegration.config.approvalCardLinkSecretConfigured }">
-            {{ selectedIntegration?.config.approvalCardLinkSecretConfigured ? '密钥已生成' : '未生成' }}
+          <span class="directory-admin__chip" :class="{ 'directory-admin__chip--success': approvalCardSecretState === 'configured', 'directory-admin__chip--danger': approvalCardSecretState !== 'configured' }">
+            {{ approvalCardSecretState === 'configured' ? '密钥已生成' : approvalCardSecretState === 'unknown' ? '生成结果待确认' : '未生成' }}
           </span>
           <span class="directory-admin__chip">不回显密钥值</span>
         </div>
@@ -468,9 +496,12 @@
         保存对外访问地址
       </button>
     </footer>
+    <p v-if="inlineStatusTarget === 'approval-card'" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`" role="status" data-testid="directory-approval-card-status">
+      {{ status }}
+    </p>
     <div class="directory-admin__footer">
       <button v-if="selectedIntegration" class="directory-admin__button directory-admin__button--danger" type="button" :disabled="approvalCardBusy" @click="void generateApprovalCardLinkSecret()">
-        {{ approvalCardBusy ? '处理中...' : (selectedIntegration?.config.approvalCardLinkSecretConfigured ? '重新生成密钥' : '生成随机密钥') }}
+        {{ approvalCardBusy ? '处理中...' : (approvalCardSecretState === 'missing' ? '生成随机密钥' : '重新生成密钥') }}
       </button>
     </div>
   </article>
@@ -478,15 +509,17 @@
 
 <script setup lang="ts">
 import DirectoryConnectionDisablePanel from './DirectoryConnectionDisablePanel.vue'
-import { inject } from 'vue'
+import { inject, nextTick, ref, useId, watch } from 'vue'
 import DirectoryWebLogin from './DirectoryWebLogin.vue'
 import DirectoryIntegrationIdentityPanel from './DirectoryIntegrationIdentityPanel.vue'
 import DirectoryOptionPicker from './DirectoryOptionPicker.vue'
 import { directoryManagementKey } from './useDirectoryManagement'
 
 const {
+  activeDirectoryTab,
   addManualDepartmentToTarget,
   approvalCardBusy,
+  approvalCardSecretState,
   approvalCardLinkSecretEnvOverrideActive,
   busy,
   canSave,
@@ -529,12 +562,40 @@ const {
   saveWorkNotificationAgentId,
   selectedIntegration,
   selectedIntegrationId,
+  inlineStatusTarget,
+  status,
+  statusTone,
   testIntegration,
   testWorkNotificationAgentId,
+  workNotificationSavePending,
+  workNotificationTestPending,
+  previousWorkTest,
   writeDepartmentTargetText,
   writeMemberGroupDefaultNamespaces,
   writeMemberGroupDefaultRoleIds,
 } = inject(directoryManagementKey)!
+
+const rootDepartmentFieldId = useId()
+const rootDepartmentHintId = useId()
+const rootDepartmentSelectRef = ref<HTMLSelectElement | null>(null)
+const rootDepartmentLoadButtonRef = ref<HTMLButtonElement | null>(null)
+let rootDepartmentFocusVersion = 0
+
+watch([activeDirectoryTab, selectedIntegrationId], () => {
+  rootDepartmentFocusVersion += 1
+}, { flush: 'sync' })
+
+async function loadRootDepartmentsFromButton(): Promise<void> {
+  const version = ++rootDepartmentFocusVersion
+  const restoreFocus = document.activeElement === rootDepartmentLoadButtonRef.value
+  await loadDepartmentsForPicker()
+  if (!restoreFocus) return
+  await nextTick()
+  if (version !== rootDepartmentFocusVersion || !rootDepartmentPickerAvailable.value) return
+  const active = document.activeElement
+  if (active?.isConnected && active !== document.body && active !== document.documentElement) return
+  rootDepartmentSelectRef.value?.focus()
+}
 </script>
 
 <style scoped src="./directory-admin.css"></style>

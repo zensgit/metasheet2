@@ -82,7 +82,7 @@ async function parseError(response: Response): Promise<ApprovalCardActionError> 
  * decision page as redirect, then navigate to the returned URL. Returns false (with a message)
  * when the launch is unavailable so the page can render a manual retry button.
  */
-export async function launchDingTalkLoginForDecision(fullPath: string): Promise<{ ok: boolean; message?: string }> {
+export async function launchDingTalkLoginForDecision(fullPath: string, isCurrent: () => boolean): Promise<{ ok: boolean; message?: string }> {
   const { isZh } = useLocale()
   try {
     const response = await apiFetch(`/api/auth/dingtalk/launch?redirect=${encodeURIComponent(fullPath)}`, {
@@ -94,6 +94,7 @@ export async function launchDingTalkLoginForDecision(fullPath: string): Promise<
     if (!response.ok || payload?.success !== true || !launchUrl) {
       return { ok: false, message: payload?.error?.message ?? (isZh.value ? '钉钉登录暂不可用，请稍后重试。' : 'DingTalk sign-in is unavailable right now. Please try again later.') }
     }
+    if (!isCurrent()) return { ok: false }
     window.location.href = launchUrl
     return { ok: true }
   } catch {
