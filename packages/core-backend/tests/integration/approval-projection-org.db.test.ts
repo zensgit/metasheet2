@@ -8,6 +8,7 @@ import path from 'node:path'
 import { Kysely, PostgresDialect, sql, type Transaction } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { applyBaseVerdicts } from '../../src/db/migrations/zzzz20261229230000_org_multitable_bases'
 import * as migration from '../../src/db/migrations/zzzz20261229239000_approval_projection_bases'
 import type { ApprovalRecordProjectionService } from '../../src/multitable/approval-record-projection-service'
 import { createMigratedScratchDatabase, type MigratedScratchDatabase } from '../helpers/migrated-scratch-database'
@@ -393,6 +394,20 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
     expect((await db.query('SELECT * FROM approval_projection_bases')).rows).toEqual([])
     expect((await db.query(`SELECT * FROM mo.mo_scoped_table_blockers() WHERE table_name = 'approval_projection_bases'`)).rows)
       .toEqual([{ table_name: 'approval_projection_bases', checked: true, unattributed: '0', unresolved: '0', drift: '0' }])
+  })
+
+  it('knows whose the base is that it makes when there are several organizations already', async () => {
+    await undone(async (trx) => {
+      await sql`INSERT INTO orgs (org_id, origin, created_by) VALUES ('second', 'backfill', 'test')`.execute(trx)
+      // As this mode writes it: without an organization.
+      await sql`INSERT INTO meta_bases (id, name) VALUES (${DEFAULT_BASE}, 'Approval Records (system)')`.execute(trx)
+      const base = async () => (await sql<{ org_id: string | null; blocking: string }>`SELECT b.org_id, s.unattributed + s.unresolved + s.drift AS blocking
+        FROM meta_bases b, mo.mo_scoped_table_blockers() s WHERE b.id = ${DEFAULT_BASE} AND s.table_name = 'meta_bases'`.execute(trx)).rows[0]!
+      expect(await base()).toMatchObject({ org_id: null })
+      expect(Number((await base()).blocking)).toBeGreaterThan(0)
+      await applyBaseVerdicts(trx)
+      expect(await base()).toEqual({ org_id: 'default', blocking: '0' })
+    })
   })
 
   it('writes with the statements it had, in their order', async () => {
