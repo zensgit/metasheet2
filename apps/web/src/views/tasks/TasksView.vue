@@ -154,7 +154,7 @@
                 data-testid="tasks-detail-complete-button"
                 :disabled="detailActionPending || detailCompleteNoop !== null"
                 :aria-describedby="detailCompleteNoop !== null ? 'tasks-detail-complete-reason' : undefined"
-                @click="onDetailComplete"
+                @click="$event.detail < 2 && onDetailComplete()"
               >{{ t.complete }}</button>
               <p
                 v-if="detailCompleteNoop !== null"
@@ -169,7 +169,7 @@
                 data-testid="tasks-detail-reopen-button"
                 :disabled="detailActionPending || detailReopenSelfNoop"
                 :aria-describedby="detailReopenSelfNoop ? 'tasks-detail-reopen-reason' : undefined"
-                @click="onDetailReopen('self')"
+                @click="$event.detail < 2 && onDetailReopen('self')"
               >{{ t.reopen }}</button>
               <!-- Reopening for everyone reopens other assignees' finished parts too, so it asks
                    first: an inline two-step confirmation (no window.confirm), as the delete and
@@ -776,7 +776,7 @@
                   data-testid="tasks-complete-button"
                   :disabled="rowActionPending.has(task.id)"
                   :aria-label="fmt.rowCompleteNamed(task.title)"
-                  @click="onComplete(task.id)"
+                  @click="$event.detail < 2 && onComplete(task.id)"
                 >{{ t.complete }}</button>
                 <button
                   v-else
@@ -784,7 +784,7 @@
                   data-testid="tasks-reopen-button"
                   :disabled="rowActionPending.has(task.id)"
                   :aria-label="fmt.rowReopenNamed(task.title)"
-                  @click="onReopen(task.id)"
+                  @click="$event.detail < 2 && onReopen(task.id)"
                 >{{ t.reopen }}</button>
               </template>
             </TaskPersonalGroups>
@@ -809,7 +809,7 @@
                   data-testid="tasks-complete-button"
                   :disabled="rowActionPending.has(task.id)"
                   :aria-label="fmt.rowCompleteNamed(task.title)"
-                  @click="onComplete(task.id)"
+                  @click="$event.detail < 2 && onComplete(task.id)"
                 >{{ t.complete }}</button>
                 <button
                   v-else
@@ -817,7 +817,7 @@
                   data-testid="tasks-reopen-button"
                   :disabled="rowActionPending.has(task.id)"
                   :aria-label="fmt.rowReopenNamed(task.title)"
-                  @click="onReopen(task.id)"
+                  @click="$event.detail < 2 && onReopen(task.id)"
                 >{{ t.reopen }}</button>
               </li>
             </ul>
@@ -1842,6 +1842,8 @@ function applyActionOutcome(kind: 'ok' | 'org_missing' | 'forbidden' | 'not_foun
   return 'other'
 }
 
+// The complete and reopen buttons take turns in one place, so their handlers skip the second click of
+// a double click (`detail` 2): it would undo the first one. A key press counts 0.
 const rowActionPending = ref<ReadonlySet<string>>(new Set())
 
 /** An account switch empties the set, so an answer to the earlier reader must not release a row

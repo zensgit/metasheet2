@@ -763,6 +763,21 @@ describe('TasksView create / complete / reopen mutations', () => {
       expect(button(el).disabled).toBe(false)
     })
 
+    it('ignores the second click of a double click but not a key press', async () => {
+      h.listTasks.mockResolvedValue(page)
+      request.mockResolvedValue(success)
+      const el = await mountReady()
+      const click = async (detail: number) => {
+        button(el).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+        await flush()
+      }
+      await click(1)
+      await click(2)
+      expect(request).toHaveBeenCalledTimes(1)
+      await click(0)
+      expect(request).toHaveBeenCalledTimes(2)
+    })
+
     it('keeps the row disabled until the success reload settles', async () => {
       const reload = deferred<typeof page>()
       h.listTasks.mockResolvedValue(page)
