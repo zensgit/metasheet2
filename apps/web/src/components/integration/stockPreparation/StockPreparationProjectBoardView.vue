@@ -1948,7 +1948,8 @@ watch(openedProjectNo, () => {
 
 watch(syncReport, (report) => {
   if (!report) return
-  wasHeldPending.value = report.verdict === 'held'
+  // A hold with nothing waiting on 「数据冲突确认」 is not something the operator can finish there.
+  wasHeldPending.value = report.verdict === 'held' && report.pendingConfirmCount > 0
   justConfirmedFlag.value = false
   rememberedHeld.value = false
 })
