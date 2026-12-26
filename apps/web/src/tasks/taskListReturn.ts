@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { Router } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, type Router } from 'vue-router'
 import { readAuthSessionSignature } from '../composables/authPrincipal'
 import { onTodoSessionChange } from '../todo/session'
 
@@ -21,7 +21,9 @@ export function installTaskListReturn(router: Router): () => void {
   const stopSession = onTodoSessionChange(clearOrigin)
   const stopNavigation = router.afterEach((to, from, failure) => {
     const candidate = pending
-    pending = null
+    // A second click cancels the navigation of the first. The record then belongs to the
+    // navigation that took over, which is still to come.
+    if (!isNavigationFailure(failure, NavigationFailureType.cancelled)) pending = null
     const fromList = !failure && from.name === 'task-list-detail' && to.name === 'task-detail'
     hop.value = fromList && candidate && candidate.href === to.fullPath && sameSession(candidate) ? candidate : null
   })

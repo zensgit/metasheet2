@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
+import { createMemoryHistory, createRouter, isNavigationFailure, NavigationFailureType, RouterView, type Router } from 'vue-router'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 /**
  * P2-2 — two TasksView.vue guards that `tasks-view.spec.ts` / `tasks-list-view.spec.ts` cannot
@@ -670,6 +672,51 @@ describe('TasksView return from a named task list', () => {
     await nav.push('/tasks/t1')
     await flush()
     expectBack()
+  })
+
+  it.each([
+    ['the same task twice', '/tasks/t1'],
+    ['another task first', '/tasks/t2'],
+  ])('keeps the list when a second click takes over a navigation still in progress: %s', async (_name, first) => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    let release!: () => void
+    const guard = new Promise<void>((resolve) => { release = resolve })
+    nav.beforeEach(() => guard)
+    rememberTaskListOrigin(first, 'tl_1')
+    const cancelled = nav.push(first)
+    await nextTick()
+    rememberTaskListOrigin('/tasks/t1', 'tl_1')
+    const latest = nav.push('/tasks/t1')
+    release()
+    expect(isNavigationFailure(await cancelled, NavigationFailureType.cancelled)).toBe(true)
+    expect(await latest).toBeUndefined()
+    await flush()
+    expectBack('/task-lists/tl_1', '返回清单')
+  })
+
+  it('drops the click when a navigation elsewhere takes over', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    let release!: () => void
+    const guard = new Promise<void>((resolve) => { release = resolve })
+    const unblock = nav.beforeEach(() => guard)
+    rememberTaskListOrigin('/tasks/t1', 'tl_1')
+    const cancelled = nav.push('/tasks/t1')
+    await nextTick()
+    const latest = nav.push('/tasks')
+    release()
+    await Promise.all([cancelled, latest])
+    unblock()
+    await nav.push('/task-lists/tl_1')
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack()
+  })
+
+  it('is installed on the app router', () => {
+    const source = readFileSync(resolve(__dirname, '../src/main.ts'), 'utf8')
+    const created = source.indexOf('const router = createRouter(')
+    expect(created).toBeGreaterThan(-1)
+    expect(source.indexOf('\ninstallTaskListReturn(router)\n')).toBeGreaterThan(created)
   })
 
   it('clears the current hop even when navigation away fails', async () => {
