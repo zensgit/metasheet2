@@ -16730,15 +16730,13 @@ function requireStockPreparationAudit() {
 
       // J1(a) — IS THE TAIL HOP STILL RESENDABLE, BY THIS CALLER? Four conditions, each load-bearing:
       //   * there IS a tail hop (`stepIndex >= 1`) — at step 0 nothing has been handed off yet;
-      //   * it is unclaimed. `notified === null` means nothing was ever claimed, which leaves the tail
-      //     resendable only when the tail IS hop 0; otherwise the tail is unclaimed exactly when the
-      //     max sits one below it (`notified === stepIndex - 2`);
+      //   * the highest claim is absent or below the tail, even if several consecutive claims failed;
       //   * the chain actually sends something for that hop — otherwise there is nothing to resend;
       //   * and the caller is its configured handler, because `planStockPreparationHandoffAdvance`
       //     checks the roster of the step being REPLAYED. Inviting anybody else to click would be
       //     inviting them into a 403.
       const tailStepIndex = stepIndex - 1
-      const tailUnclaimed = notified === null ? stepIndex === 1 : notified === stepIndex - 2
+      const tailUnclaimed = notified === null || notified < tailStepIndex
       const resendableStepKey = (
         tailStepIndex >= 0
         && tailUnclaimed
@@ -17181,11 +17179,9 @@ function requireStockPreparationAudit() {
           chain,
           projectNo,
           fromStepIndex,
-          // The APPROVER IS NAMED IN THE BODY and the message is sent by the SYSTEM. This is the
-          // relaxed form of "issued in the name of the last approver": no impersonation is attempted,
-          // because true send-as-a-person delegation needs DingTalk-side authorization and a security
-          // review that is out of this change's scope.
-          actorLabel: actor,
+          // A co-handler can claim on replay. Audit the caller above and name the recorded
+          // finisher in the system message (未知账号 if missing).
+          actorLabel: applied.handoff.updatedBy,
           terminal,
         })
         notifyOutcome = await dispatchStockPreparationHandoffNotification(notification)

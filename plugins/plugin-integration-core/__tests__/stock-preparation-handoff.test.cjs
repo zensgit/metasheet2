@@ -2192,6 +2192,10 @@ async function rc4APartialTerminalFanOutIsNotReportedAsSent() {
   assert.equal(terminal.body.data.notified, false, '`notified` may not claim a fan-out that half-failed')
   // The turn still moved — the notice is about the message, not about the work.
   assert.equal(terminal.body.data.currentStepKey, null)
+  assert.equal((await status(routes, OPERATOR_WANG)).body.data.resendableStepKey, null)
+  const replay = await advance(routes, OPERATOR_WANG, { fromStepKey: 'final_review' })
+  assert.equal(replay.body.data.notifyOutcome, 'skipped')
+  assert.equal(partialNotifier.calls.length, 3, 'a partial send already spent the terminal claim')
 }
 
 async function rc4EveryOutcomeTheRouteCanReturnHasCopy() {
@@ -3394,6 +3398,88 @@ async function j1TheResendableHopInvitesTheClickAndTheLostOneDoesNot() {
   assert.equal(db.rows.length, 1)
 }
 
+function interruptNotificationClaims(db) {
+  const update = db.updateRow
+  db.updateRow = async (table, patch, where) => {
+    if ('notified_step_index' in patch) throw new Error('claim unavailable')
+    return update(table, patch, where)
+  }
+  return () => { db.updateRow = update }
+}
+
+async function j1ConsecutiveClaimFailuresLeaveOnlyTheTailResendable() {
+  // Two missed claims, both with an empty claim history and with a previous successful claim.
+  for (const priorClaim of [false, true]) {
+    const config = chainConfig()
+    if (!priorClaim) config[HANDOFF_CONFIG_KEY].steps.shift()
+    const { routes, db, notifier } = mount({ config })
+    if (priorClaim) await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
+    const before = notifier.calls.length
+    const restore = interruptNotificationClaims(db)
+    assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 500)
+    assert.equal((await advance(routes, OPERATOR_WANG, { fromStepKey: 'final_review' })).statusCode, 500)
+    restore()
+
+    const owed = (await status(routes, OPERATOR_WANG)).body.data
+    assert.equal(owed.completed, true)
+    assert.equal(owed.notifiedStepIndex, priorClaim ? 0 : null)
+    assert.equal(notifier.calls.length, before)
+    assert.deepEqual(owed.lostStepKeys, ['process'])
+    assert.equal(owed.resendableStepKey, 'final_review')
+    assert.equal((await status(routes, OPERATOR_LI)).body.data.resendableStepKey, null)
+    assert.equal((await advance(routes, OPERATOR_LI, { fromStepKey: 'process' })).statusCode, 409)
+
+    const retry = await advance(routes, OPERATOR_WANG, { fromStepKey: owed.resendableStepKey })
+    assert.equal(retry.body.data.changed, false)
+    assert.equal(retry.body.data.resumed, true)
+    assert.equal(retry.body.data.notifyOutcome, 'sent')
+    assert.equal(notifier.calls.length, before + 1)
+    assert.deepEqual(notifier.calls.at(-1).destinationIds, [WAREHOUSE_DEST, PURCHASING_DEST])
+    const after = (await status(routes, OPERATOR_WANG)).body.data
+    assert.equal(after.resendableStepKey, null)
+    assert.deepEqual(after.lostStepKeys, ['process'])
+  }
+}
+
+async function j1CoHandlerResendsNameTheFinisherAndAuditTheCaller() {
+  const config = chainConfig()
+  config[HANDOFF_CONFIG_KEY].steps[1].handlerUserIds.push(ZHANG)
+  config[HANDOFF_CONFIG_KEY].steps[2].handlerUserIds.push(ZHANG)
+  const { routes, db, notifier, auditAppends } = mount({ config })
+  await advance(routes, OPERATOR_ZHANG, { fromStepKey: 'prep_entry' })
+  const namesFinisher = {}
+  for (const [fromStepKey, finisher] of [['process', OPERATOR_LI], ['final_review', OPERATOR_WANG]]) {
+    const restore = interruptNotificationClaims(db)
+    assert.equal((await advance(routes, finisher, { fromStepKey })).statusCode, 500)
+    restore()
+    assert.equal((await status(routes, OPERATOR_ZHANG)).body.data.resendableStepKey, fromStepKey)
+    const retry = await advance(routes, OPERATOR_ZHANG, { fromStepKey })
+    assert.equal(retry.body.data.resumed, true)
+    assert.equal(auditAppends.at(-1).mode, 'replayed')
+    assert.equal(auditAppends.at(-1).actor, ZHANG)
+    assert.equal(db.rows[0].updated_by, finisher.id)
+    const { body } = notifier.calls.at(-1)
+    namesFinisher[fromStepKey] = body.includes(`由 ${finisher.id} 完成`) && !body.includes(ZHANG)
+  }
+  assert.deepEqual(namesFinisher, { process: true, final_review: true })
+}
+
+async function j1ConcurrentCoHandlersSendOnceEvenWhenTheFinisherIsUnknown() {
+  const config = chainConfig()
+  config[HANDOFF_CONFIG_KEY].steps[2].handlerUserIds.push(LI)
+  const db = makeRacingDb(2)
+  db.rows.push({ tenant_id: TENANT_ID, project_no: PROJECT, step_index: 3, notified_step_index: 1, updated_by: null })
+  const { routes, notifier } = mount({ config, db })
+  const retries = await Promise.all([
+    advance(routes, OPERATOR_LI, { fromStepKey: 'final_review' }),
+    advance(routes, OPERATOR_WANG, { fromStepKey: 'final_review' }),
+  ])
+  assert.equal(retries.filter((res) => res.body.data.resumed).length, 1)
+  assert.deepEqual(retries.map((res) => res.body.data.notifyOutcome).sort(), ['sent', 'skipped'])
+  assert.equal(notifier.calls.length, 1)
+  assert.ok(notifier.calls[0].body.includes('由 未知账号 完成'))
+}
+
 async function j1PressingAgainInTheResendableStateActuallySendsIt() {
   // The other half: BEFORE anyone supersedes it, the invitation is actionable and the click works.
   let auditWorks = true
@@ -3749,6 +3835,9 @@ async function main() {
     ['G9 the committed prose matches the code it describes', g9TheCommittedProseMatchesTheCodeItDescribes],
     // --- round 3: the closing recheck ------------------------------------------------------------
     ['J1 the resendable hop invites the click and the lost one does not', j1TheResendableHopInvitesTheClickAndTheLostOneDoesNot],
+    ['J1 consecutive claim failures leave only the tail resendable', j1ConsecutiveClaimFailuresLeaveOnlyTheTailResendable],
+    ['J1 co-handler resends name the finisher and audit the caller', j1CoHandlerResendsNameTheFinisherAndAuditTheCaller],
+    ['J1 concurrent co-handlers send once even when the finisher is unknown', j1ConcurrentCoHandlersSendOnceEvenWhenTheFinisherIsUnknown],
     ['J1 pressing again in the resendable state actually sends it', j1PressingAgainInTheResendableStateActuallySendsIt],
     ['J1 the invitation is only shown to the handler who can act', j1TheInvitationIsOnlyShownToTheHandlerWhoCanAct],
     ['J1 a turn-state-only chain invites nothing and loses nothing', j1ATurnStateOnlyChainInvitesNothingAndLosesNothing],
