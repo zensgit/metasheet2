@@ -395,6 +395,32 @@ describe('MultitableWorkbench import flow', () => {
     expect(create.mock.calls[3][0].data.name).toBe('Beta')
   })
 
+  it('marks the row that a later attempt created, not the one that failed before it', async () => {
+    mountWorkbench([
+      { id: 'name', name: 'Name', type: 'string' },
+      { id: 'when', name: 'When', type: 'dateTime' },
+    ])
+    workbenchMock.client.createRecord
+      .mockResolvedValueOnce({}).mockRejectedValueOnce({ status: 422, message: 'Required' }).mockResolvedValue({})
+    await startImport('Name\tWhen\nAlpha\t\nBeta\tinvalid\nGamma\t', 3)
+    await clickImportAction('Back to mapping')
+    await clickImportAction('Import 2 record(s)')
+    await clickImportAction('Back to mapping')
+    const marked = Array.from(document.body.querySelectorAll('.meta-import__preview-table tbody tr'))
+      .map((row) => row.textContent?.includes('Already imported'))
+    expect(marked).toEqual([true, false, true])
+  })
+
+  it('does not offer created rows again when only the refresh after the import fails', async () => {
+    mountWorkbench([{ id: 'name', name: 'Name', type: 'string' }])
+    const create = workbenchMock.client.createRecord
+    create.mockResolvedValue({})
+    gridMock.loadViewData.mockRejectedValueOnce(new Error('offline'))
+    await startImport('Name\nAlpha\nBeta', 2)
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(document.body.querySelector('.meta-import-modal')).toBeNull()
+  })
+
   it.each(['paste', 'file'])('starts a fresh import on a new %s even with identical text', async (source) => {
     mountWorkbench([{ id: 'name', name: 'Name', type: 'string' }])
     const create = workbenchMock.client.createRecord
