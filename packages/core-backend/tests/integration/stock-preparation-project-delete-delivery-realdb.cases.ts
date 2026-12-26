@@ -152,8 +152,9 @@ export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: Pro
     if (arrived === 2) {
       bothArrived()
       await first
-      if (archive) await fixture.registry.archive({ ...scope, actorId: scope.actor })
-      before = await facts((await fixture.registry.get(scope)).sheetId)
+      const firstTarget = await fixture.registry.get(scope)
+      if (archive) await fixture.registry.archive({ ...scope, actorId: scope.actor, expectedTargetId: firstTarget.targetId })
+      before = await facts(firstTarget.sheetId)
     } else await both
     return multitable.provisioning.ensureObject(input)
   } }

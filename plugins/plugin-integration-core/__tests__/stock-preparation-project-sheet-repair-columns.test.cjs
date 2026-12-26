@@ -1041,7 +1041,7 @@ test('RC-19 (R-71 7.4 PR-4) before the repair: the pull is 422, the export answe
     assert.equal(exported.statusCode, 200, JSON.stringify(exported.body))
 
     for (const verb of ['archive', 'restore']) {
-      const res = await projectSheet.call(h.routes, 'POST', `/api/integration/stock-preparation/projects/:projectNo/target/${verb}`, { user: PULLER, params: { projectNo: PROJECT }, body: { confirmProjectNo: PROJECT } })
+      const res = await projectSheet.call(h.routes, 'POST', `/api/integration/stock-preparation/projects/:projectNo/target/${verb}`, { user: PULLER, params: { projectNo: PROJECT }, body: { confirmProjectNo: PROJECT, expectedTargetId: h.registryRows()[0].id } })
       assert.equal(res.statusCode, 200, `${verb}: ${JSON.stringify(res.body)}`)
     }
     assert.deepEqual(writeCalls(h), [], 'nothing in the window wrote to the host: no column, no property')

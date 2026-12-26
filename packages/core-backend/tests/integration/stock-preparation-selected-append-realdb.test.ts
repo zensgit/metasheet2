@@ -1439,7 +1439,7 @@ suite('selected stock preparation append (isolated PostgreSQL)', () => {
         const transition = (action: 'archive' | 'restore') => callRegisteredRoute(project.routes, 'POST',
           '/api/integration/stock-preparation/projects/:projectNo/target/' + action, {
             user: project.user, authenticatedTenantId: tenantId, params: { projectNo: project.projectNo },
-            body: { confirmProjectNo: project.projectNo }, query: {},
+            body: { confirmProjectNo: project.projectNo, expectedTargetId: registrationId }, query: {},
           })
         const beforeArchive = await physicalVersions(projectId)
         const archived = await transition('archive')

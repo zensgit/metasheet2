@@ -115,6 +115,8 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
   'STOCK_PREPARATION_PROJECT_ALREADY_ARCHIVED',
   'STOCK_PREPARATION_PROJECT_NOT_ARCHIVED',
   'STOCK_PREPARATION_PROJECT_CONFIRM_MISMATCH',
+  'STOCK_PREPARATION_PROJECT_TARGET_REPLACED',
+  'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED',
   // S3 (R-37): the project-fields and overview-refresh refusals.
   'STOCK_PREPARATION_PROJECT_FIELDS_INVALID',
   'STOCK_PREPARATION_PROJECT_OVERVIEW_NOT_STAMPED',
@@ -240,6 +242,8 @@ export interface StockPrepProjectOverviewEnsureResult {
 
 export interface StockPrepProjectTargetState {
   status: StockPrepProjectTargetStatus
+  /** The registration changes on recreation even when the sheet id is reused. Older servers omit it. */
+  targetId?: string | null
   /** Deep-link handles (ids, never values). Null while absent. */
   sheetId: string | null
   viewId: string | null
@@ -350,6 +354,7 @@ export function clampStockPrepProjectTargetState(raw: unknown): StockPrepProject
     : null
   return {
     status,
+    targetId: status === 'absent' ? null : handleOf(raw.targetId),
     sheetId: handleOf(raw.sheetId),
     viewId: handleOf(raw.viewId),
     todoViewId: handleOf(raw.todoViewId),
@@ -684,8 +689,8 @@ export interface StockPreparationProjectTargetApi {
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
   sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
   /** S4 (R-38). Optional so an older test double still type-checks; the real client has both. */
-  archive?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectTargetLifecycleResult>
-  restore?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectTargetLifecycleResult>
+  archive?(projectNo: string, confirmProjectNo: string, expectedTargetId: string): Promise<StockPrepProjectTargetLifecycleResult>
+  restore?(projectNo: string, confirmProjectNo: string, expectedTargetId: string): Promise<StockPrepProjectTargetLifecycleResult>
   /** PR B (R-53 / R-54). Optional for the same reason; a double without them simply shows no pilot line. */
   getPilot?(projectNo: string): Promise<StockPrepProjectPilotState>
   enablePilot?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectPilotEnabled>
@@ -950,23 +955,23 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       const response = await apiFetch(url)
       return readEnvelope(response, route, clampStockPrepProjectTargetList)
     },
-    // S4: the body is the server's closed allowlist `{ confirmProjectNo }` and there is NO query —
+    // S4: the body is the server's closed allowlist `{ confirmProjectNo, expectedTargetId }` and there is NO query —
     // like the create, a write carries no steering field; the tenant is the authenticated principal's.
-    async archive(projectNo: string, confirmProjectNo: string) {
+    async archive(projectNo: string, confirmProjectNo: string, expectedTargetId: string) {
       const route = 'POST …/projects/:projectNo/target/archive'
       const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target/archive`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmProjectNo }),
+        body: JSON.stringify({ confirmProjectNo, expectedTargetId }),
       })
       return readEnvelope(response, route, clampStockPrepProjectTargetLifecycle)
     },
-    async restore(projectNo: string, confirmProjectNo: string) {
+    async restore(projectNo: string, confirmProjectNo: string, expectedTargetId: string) {
       const route = 'POST …/projects/:projectNo/target/restore'
       const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target/restore`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmProjectNo }),
+        body: JSON.stringify({ confirmProjectNo, expectedTargetId }),
       })
       return readEnvelope(response, route, clampStockPrepProjectTargetLifecycle)
     },
@@ -1275,14 +1280,17 @@ export async function changeStockPreparationProjectTargetLifecycle(
   action: StockPrepProjectLifecycleAction,
   projectNo: string,
   typedProjectNo: string,
+  expectedTargetId: string | null,
 ): Promise<StockPrepProjectLifecycleOutcome> {
   const api = deps.targetApi
   if (!api || !deps.canPull) return { kind: 'contact_puller', action }
   if (!stockPrepProjectNumbersMatch(projectNo, typedProjectNo)) return { kind: 'mismatch', action }
+  // Never fetch a substitute at submit time. It could belong to a new project with the same number.
+  if (!expectedTargetId) return { kind: 'refused', action, status: 0, code: 'STOCK_PREPARATION_PROJECT_RELOAD_REQUIRED' }
   const call = action === 'archive' ? api.archive : api.restore
   if (typeof call !== 'function') return { kind: 'refused', action, status: 0, code: null }
   try {
-    await call.call(api, projectNo.trim(), typedProjectNo.trim())
+    await call.call(api, projectNo.trim(), typedProjectNo.trim(), expectedTargetId)
   } catch (error) {
     return { kind: 'refused', action, status: projectTargetErrorStatus(error), code: projectTargetErrorCode(error) }
   }

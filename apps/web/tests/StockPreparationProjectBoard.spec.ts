@@ -1288,6 +1288,7 @@ describe('项目备料页 — the operator project board', () => {
 
   const todoView = 'syn-todo-view'
   const todoTarget = {
+    targetId: 'syn-registration',
     status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, todoViewId: todoView,
     rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null,
     lastPullOutcome: null, archivedAt: null, may: { create: false, archive: false, restore: false },
