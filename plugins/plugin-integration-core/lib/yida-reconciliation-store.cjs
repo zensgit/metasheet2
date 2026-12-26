@@ -194,7 +194,17 @@ function createYidaReconciliationStore(options = {}) {
         const run = await trx.selectOneForUpdate(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId })
         if (!run) fail('NOT_FOUND')
         if (run.status !== 'running' || run.next_page_number !== pageNumber || run.target_ref !== targetRef) fail('STALE')
+        const cursor = { id: runId, tenant_id: tenantId, status: 'running', next_page_number: pageNumber }
+        const totalFirst = run.total_count_first ?? totalCount
+        const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const page = emptyCounts()
+        if (done.errorCode === 'TOTAL_CHANGED') {
+          // Keep the observed total for diagnostics, but reject the page before touching the ledger or cursor.
+          const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: done.errorCode,
+            total_count_last: totalCount }, cursor))
+          if (!updated || updated.status !== 'failed' || updated.last_error_code !== done.errorCode) fail('UNAVAILABLE')
+          return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
+        }
         const seen = new Set()
         const observations = []
         for (const entry of entries) {
@@ -259,16 +269,13 @@ function createYidaReconciliationStore(options = {}) {
         const pageRow = first(await trx.insertOne(PAGES, { id: crypto.randomUUID(), run_id: runId, page_number: pageNumber,
           record_count: entries.length, total_count: totalCount, response_digest: responseDigest, ...countSet(page) }))
         if (!pageRow || pageRow.page_number !== pageNumber) fail('UNAVAILABLE')
-        const totalFirst = run.total_count_first ?? totalCount
-        const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const previous = countsOf(run)
         const counts = Object.fromEntries(COUNT_KEYS.map(key => [key, previous[key] + page[key]]))
         const set = { next_page_number: pageNumber + 1, pages_done: run.pages_done + 1, total_count_first: totalFirst,
           total_count_last: totalCount, ...countSet(counts) }
         if (done.done && done.errorCode === null) Object.assign(set, { status: 'completed', finished_at: new Date().toISOString() })
         else if (done.done) Object.assign(set, { status: 'failed', last_error_code: done.errorCode })
-        const updated = first(await trx.updateRow(RUNS, set, { id: runId, tenant_id: tenantId, status: 'running',
-          next_page_number: pageNumber }))
+        const updated = first(await trx.updateRow(RUNS, set, cursor))
         if (!updated || updated.next_page_number !== pageNumber + 1) fail('UNAVAILABLE')
         return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
       })

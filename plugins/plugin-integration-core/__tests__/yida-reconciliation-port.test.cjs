@@ -36,7 +36,7 @@ const remote = (index, project = 'DEMO-P1') => ({ formInstanceId: `FINST-${index
 
 async function harness(options = {}) {
   const { createYidaReconciliationPortForTests } = await portPromise
-  const memory = createMemoryDb()
+  const memory = options.memory ?? createMemoryDb()
   const definition = await keyDefinition()
   const calls = []
   const violations = []
@@ -173,6 +173,61 @@ test('RC9: count mode reads the project and inserts no ledger row', async () => 
   assert.equal(h.memory.rows(LEDGER).length, 0)
   assert.equal(h.memory.rows('integration_yida_delivery_audit').length, 0)
 })
+
+for (const mode of ['count', 'register']) {
+  test(`RC9: ${mode} stops on a changed middle page even if the total would recover after restart`, async () => {
+    const reads = []
+    const searchResponse = ({ pageNumber }) => {
+      reads.push(pageNumber)
+      return Response.json({ pageNumber, totalCount: pageNumber === 2 ? 5 : 6,
+        data: [[1, 2], [4, 5], [6, 7]][pageNumber - 1].map(n => remote(n)) })
+    }
+    const h = await harness({ searchResponse })
+    const input = h.input({ mode, pagesPerStep: 1 })
+    const first = await h.port.step(input)
+    assert.equal(first.status, 'running')
+    assert.equal(first.counts.scanned, 2)
+
+    // Rebuild the port and store between steps, keeping only the persisted state.
+    const { memory } = h
+    const resumed = await harness({ memory, searchResponse })
+    let result
+    do { result = await resumed.port.step(input) } while (result.status === 'running')
+    assert.equal(result.status, 'failed')
+    assert.equal(result.lastErrorCode, 'TOTAL_CHANGED')
+    assert.deepEqual(reads, [1, 2])
+    assert.deepEqual([result.totalCountFirst, result.totalCountLast], [6, 5])
+    assert.deepEqual([result.pagesDone, result.nextPageNumber], [1, 2])
+    assert.deepEqual(result.counts, first.counts)
+    assert.equal(memory.rows('integration_yida_reconciliation_pages').length, 1)
+    assert.equal(memory.rows(LEDGER).length, mode === 'register' ? 2 : 0)
+    assert.equal(memory.rows('integration_yida_delivery_audit').length, mode === 'register' ? 2 : 0)
+
+    const before = resumed.calls.length
+    assert.equal((await resumed.port.step(input)).lastErrorCode, 'TOTAL_CHANGED')
+    assert.equal(resumed.calls.length, before)
+    const fresh = await harness({ memory, pages: [[remote(2), remote(3)], [remote(4), remote(5)], [remote(6), remote(7)]] })
+    const retry = await fresh.port.step(fresh.input({ mode, commandId: OTHER_COMMAND }))
+    assert.equal(retry.status, 'completed')
+    assert.equal(retry.counts.scanned, 6)
+    if (mode === 'count') {
+      assert.equal(retry.counts.would_register, 6)
+      assert.equal(memory.rows(LEDGER).length, 0)
+      return
+    }
+    assert.equal(retry.counts.already_reconciled, 1)
+    assert.equal(retry.counts.registered, 5)
+    const { yidaObservedBusinessKey } = await lib('yida-reconciliation-plan.mjs')
+    const delivery = require('../lib/yida-delivery-store.cjs').createYidaDeliveryStore(memory)
+    const { actorId: _actorId, ...scope } = CONTEXT
+    for (const n of [2, 3]) {
+      const { businessKeyDigest } = yidaObservedBusinessKey({ locator: LOCATOR, keyDefinition: h.definition, formData: remote(n).formData })
+      await assert.rejects(delivery.prepare({ ...scope, businessKeyDigest, operationId: `op-${n}`, rowKey: 'row',
+        targetRef: retry.targetRef, targetRevision: 'evidence-1', planRevision: sha('plan'), payloadDigest: sha('payload'),
+        credentialRef: 'synthetic-credential', credentialGeneration: 1, intent: 'create' }), { code: 'YIDA_DELIVERY_BUSINESS_CONFLICT' })
+    }
+  })
+}
 
 test('RC10: the reconciliation import graph reaches no form transport, delivery runner or send port', () => {
   const forbidden = ['yida-form-transport.cjs', 'yida-delivery-runner.mjs', 'yida-owner-send-port.mjs', 'yida-owner-runtime-factory.mjs']

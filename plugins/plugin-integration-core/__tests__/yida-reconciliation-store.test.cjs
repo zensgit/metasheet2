@@ -146,6 +146,8 @@ test('RC7: total-count change at completion fails the run for good; a failed run
   const final = await other.commit(2, [comparable('FINST-3', 'K3')], 5)
   assert.equal(final.run.status, 'failed')
   assert.equal(final.run.lastErrorCode, 'TOTAL_CHANGED')
+  assert.deepEqual(final.run.counts, changed.run.counts)
+  assert.ok(other.memory.transactions.at(-1).every(({ table }) => !table || table === 'integration_yida_reconciliation_runs'))
   const reopened = await other.memory.db.transaction(trx => other.store.openRunInTransaction(trx, {
     commandId: other.memory.rows('integration_yida_reconciliation_runs')[0].command_id, targetRef: TARGET, projectNo: 'DEMO-P1',
     projectKeyTarget: 'project', keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 }))
