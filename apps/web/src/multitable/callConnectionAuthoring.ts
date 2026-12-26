@@ -41,7 +41,6 @@ export const ROW_INPUT_MAX_COLUMNS = 16
 const ROW_TEMPLATE = /\{\{\s*row\s*\./
 const ROW_REFERENCE = /^\{\{row\.([A-Za-z_][A-Za-z0-9_]{0,63})\}\}$/
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
-const BARE_STEP_PATH = /^\s*steps\.\w+\./
 const SUSPENDING_TYPES: ReadonlySet<string> = new Set(CALL_CONNECTION_SUSPENDING_TYPES)
 const COLUMN_SHAPE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const ACTION_TYPE_SHAPE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
@@ -82,6 +81,8 @@ export interface CallConnectionCheck<C extends string> {
   code: C
   /** Byte-identical to the server's message for the same input and `path`. */
   message: string
+  /** The top-level action to change, where that is not the read. */
+  at?: number
 }
 
 export type CallConnectionParseCode =
@@ -393,18 +394,21 @@ export function checkCallConnectionPlacement(
     return { code: 'suspending', message: 'call_connection cannot share a rule with start_approval or wait_for_callback' }
   }
   const conditions: string[] = []
-  const rest = steps.filter((step) => step.type !== CALL_CONNECTION_ACTION_TYPE).map((step) => {
+  const rest = steps.map((step) => {
+    if (step.type === CALL_CONNECTION_ACTION_TYPE) return null
     const config = withoutStepConditions(step, conditions)
     return inBranch && step.type === 'condition_branch' && isRecord(config) ? withoutBranchReads(config) : config
   })
   if (conditions.some((fieldId) => !stepConditionField(fieldId))) {
     return { code: 'step_condition', message: 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>' }
   }
-  if (rest.some(usesStepOutput)) {
-    return { code: 'foreign_steps', message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
+  const foreignSteps = rest.findIndex(usesStepOutput)
+  if (foreignSteps >= 0) {
+    return { code: 'foreign_steps', at: foreignSteps, message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
   }
-  if (rest.some((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))) {
-    return { code: 'foreign_row', message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
+  const foreignRow = rest.findIndex((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))
+  if (foreignRow >= 0) {
+    return { code: 'foreign_row', at: foreignRow, message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
   }
   return null
 }
@@ -439,7 +443,7 @@ function withoutStepConditions(step: { type: string; config?: unknown }, found: 
 }
 
 export function usesStepOutput(value: unknown): boolean {
-  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || BARE_STEP_PATH.test(text))
+  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || stepConditionField(text.trim()) !== null)
 }
 
 function holdsText(value: unknown, matches: (text: string) => boolean): boolean {
@@ -974,6 +978,7 @@ export interface CallConnectionReadRow {
   systemId: string
   object: string
   mode: string
+  version?: number
   status?: string
   workspaceId: string | null
   keyField: string | null
@@ -983,6 +988,7 @@ export interface CallConnectionReadRow {
 export interface CallConnectionSystemRow {
   id: string
   access?: string | null
+  name?: string
 }
 
 /**
@@ -1028,4 +1034,32 @@ export function columnsOfListedRead(row: CallConnectionReadRow): string[] {
 /** One record always needs a number; a list needs one only when the read was approved with a number column. */
 export function listedReadNeedsKey(row: Pick<CallConnectionReadRow, 'mode' | 'keyField'>): boolean {
   return row.mode === 'single_record' || row.keyField !== null
+}
+
+export interface WriteBackDraftRow {
+  fieldId?: unknown
+  column?: unknown
+}
+
+function writeBackCell(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/** A write-back line whose source column or target field is still empty. */
+export function writeBackRowsIncomplete(rows: readonly WriteBackDraftRow[]): boolean {
+  return rows.some((row) => writeBackCell(row?.fieldId) === '' || writeBackCell(row?.column) === '')
+}
+
+/**
+ * A finished write-back line names a column the last top-level read or convert step does not have.
+ * `lastColumns` null: that step is inside a branch, or its columns are not known yet.
+ */
+export function writeBackColumnMissing(rows: readonly WriteBackDraftRow[], lastColumns: readonly string[] | null): boolean {
+  if (lastColumns === null) return false
+  return rows.some((row) => {
+    const fieldId = writeBackCell(row?.fieldId)
+    const column = writeBackCell(row?.column)
+    if (fieldId === '' || column === '' || !ID.test(fieldId) || !isColumnName(column)) return false
+    return !lastColumns.includes(column)
+  })
 }

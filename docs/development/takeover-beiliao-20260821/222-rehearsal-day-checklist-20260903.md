@@ -330,9 +330,7 @@ pm2 restart metasheet-backend --update-env
 
 **最后手段:数据库级** —— 只在「迁移跑成功了但之后发现数据被破坏」时用,**必须先经 owner 确认**:这是半生产机,`pg_restore --clean` 会把快照之后**所有模块**(不只备料)的新数据一并抹掉。
 
-```powershell
-pg_restore --clean --if-exists -d $env:DATABASE_URL "$backupDir\pre-upgrade-db.dump"
-```
+**2026-12-25 更正**:这里原来写的 `pg_restore --clean --if-exists` 不要用,它会弄坏正在用的库。做法和原因见 `customer-delivery-guide-20260904.md` §8「最后手段」。
 
 ---
 

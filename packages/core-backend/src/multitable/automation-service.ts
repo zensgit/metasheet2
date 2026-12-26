@@ -184,6 +184,8 @@ import {
 } from './automation-call-connection'
 import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
 import {
+  CREATOR_ORG_REFUSALS,
+  USER_UNAUTHORIZED as CALL_CONNECTION_USER_UNAUTHORIZED,
   gateCallConnectionActor,
   gateCallConnectionEnable,
   gateCallConnectionSave,
@@ -226,6 +228,7 @@ const MAX_AUTOMATION_DEPTH = 3
  */
 export type AutomationRuleValidationCode =
   | 'VALIDATION_ERROR'
+  | 'AUTOMATION_RULE_CHANGED'
   | 'RECIPIENT_NOT_AUTHORIZED'
   | 'NO_RECIPIENTS'
   | 'ROSTER_UNAVAILABLE'
@@ -407,13 +410,19 @@ export class AutomationRuleValidationError extends Error {
 /**
  * R-69 I6d fix round 2 (F1) — AutomationService.updateRule. One attempt answers RULE_WRITE_LOST_RACE when the stored
  * row changed between its read and its write (the guarded UPDATE matched no row at the version that was validated;
- * nothing was written). updateRule validates again on the row as it now is, RULE_WRITE_MAX_ATTEMPTS attempts in all,
+ * nothing was written). Without an editor version, updateRule retries, RULE_WRITE_MAX_ATTEMPTS attempts in all,
  * then refuses with the existing 400 code VALIDATION_ERROR and this fixed, values-free message.
  */
 const RULE_WRITE_LOST_RACE = Symbol('automation-rule-write-lost-race')
 export const RULE_WRITE_MAX_ATTEMPTS = 3
 export const AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE =
   'the rule was changed by another save while this one was being checked; nothing was written — reload the rule and save again'
+
+function assertRuleVersion(updatedAt: string, expectedUpdatedAt?: string): void {
+  if (expectedUpdatedAt !== undefined && Date.parse(updatedAt) !== Date.parse(expectedUpdatedAt)) {
+    throw new AutomationRuleValidationError('The rule has changed since it was opened. Reload it and try again.', 'AUTOMATION_RULE_CHANGED')
+  }
+}
 
 export type AutomationTestRunMode = 'simulate' | 'real_fire'
 
@@ -2160,6 +2169,9 @@ export class AutomationService {
       conditions: input.conditions ? JSON.stringify(input.conditions) : null,
       actions: actions ? JSON.stringify(actions) : null,
       execution_mode: executionMode,
+      // The version answered below must be the stored one, or the first edit of the new rule would be refused.
+      created_at: now,
+      updated_at: now,
     }
 
     await this.db
@@ -2232,7 +2244,7 @@ export class AutomationService {
    *     forward — `GREATEST(app clock, stored version + 1 ms)` — so every write of this method is a new version
    *     whatever the clocks say (two saves stamped in one millisecond; a clock that stepped back);
    *   - on 0 rows has written nothing: the row was changed, moved or deleted since it was read — the save LOST A RACE.
-   * A lost race is not answered at once: the whole method runs again on the row as it now is — the same result as
+   * A lost race conflicts immediately when the caller supplied a version. Otherwise the method runs again — as
    * if this save had arrived after the other one, so a refusal is the validators' own (same codes, same messages)
    * and a rule that is gone answers null from the first read, as it always did. RULE_WRITE_MAX_ATTEMPTS losses in
    * a row end as a 400 VALIDATION_ERROR (AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE); nothing was written, and
@@ -2254,10 +2266,14 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    expectedUpdatedAt?: string,
   ): Promise<AutomationRule | null> {
     for (let attempt = 1; ; attempt += 1) {
-      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId)
+      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId, expectedUpdatedAt)
       if (outcome !== RULE_WRITE_LOST_RACE) return outcome
+      if (expectedUpdatedAt !== undefined) {
+        throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE, 'AUTOMATION_RULE_CHANGED')
+      }
       if (attempt >= RULE_WRITE_MAX_ATTEMPTS) throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE)
     }
   }
@@ -2268,6 +2284,7 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    expectedUpdatedAt?: string,
   ): Promise<AutomationRule | null | typeof RULE_WRITE_LOST_RACE> {
     if (input.triggerType !== undefined && !VALID_TRIGGER_TYPES.has(input.triggerType)) {
       throw new AutomationRuleValidationError(`Invalid trigger_type: ${input.triggerType}`)
@@ -2284,6 +2301,7 @@ export class AutomationService {
     let boundRule: AutomationRule | undefined
     const readStoredRule = async (): Promise<AutomationRule | null> => {
       const stored = await this.getRule(ruleId)
+      if (stored?.sheet_id === sheetId) assertRuleVersion(stored.updated_at, expectedUpdatedAt)
       if (stored && validatedVersion === undefined) {
         validatedVersion = stored.updated_at
         boundRule = stored
@@ -3516,16 +3534,21 @@ export class AutomationService {
 
   /**
    * ADR §6.1 ③ / §6.5: the binding tenant is the creator's SINGLE active `user_orgs` row — never a request field.
-   * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules).
+   * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules); only
+   * call_connection passes codes of its own.
    */
-  private async resolveRunIntegrationJobBinding(createdBy: string | null, label = 'run_integration_job'): Promise<{ principalId: string; tenantId: string }> {
+  private async resolveRunIntegrationJobBinding(
+    createdBy: string | null,
+    label = 'run_integration_job',
+    refusals?: typeof CREATOR_ORG_REFUSALS,
+  ): Promise<{ principalId: string; tenantId: string }> {
     const principalId = typeof createdBy === 'string' ? createdBy.trim() : ''
-    if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`)
+    if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`, refusals?.notOne.code)
     let rows: unknown[]
     try {
       rows = (await this.queryFn('SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true ORDER BY org_id', [principalId])).rows
     } catch {
-      throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`)
+      throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`, refusals?.unreadable.code)
     }
     const tenantIds = [...new Set(rows
       .map((row) => (row as { org_id?: unknown }).org_id)
@@ -3533,7 +3556,7 @@ export class AutomationService {
     if (tenantIds.length !== 1) {
       throw new AutomationRuleValidationError(tenantIds.length === 0
         ? `${label} rules need a creator bound to exactly one active tenant (none found): a tenantless principal cannot bind the job`
-        : `${label} rules need a creator bound to exactly one active tenant (several found)`)
+        : `${label} rules need a creator bound to exactly one active tenant (several found)`, refusals?.notOne.code)
     }
     return { principalId, tenantId: tenantIds[0] }
   }
@@ -3680,7 +3703,7 @@ export class AutomationService {
     const result = await gateCallConnectionSave(input, {
       ...this.callConnectionReadDeps('save'),
       query: this.queryFn,
-      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection'),
+      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection', CREATOR_ORG_REFUSALS),
     })
     if (result === null) return null
     if ('refusal' in result) throw new AutomationRuleValidationError(result.refusal.message, result.refusal.code)
@@ -4915,8 +4938,9 @@ export class AutomationService {
     if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
       return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
     }
-    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED') {
-      return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: callConnectionRefusal.message }
+    // The second is what a save tells the creator; a retry says the same to everyone.
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED' || callConnectionRefusal?.code === 'CALL_CONNECTION_OPERATION_UNAVAILABLE') {
+      return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: CALL_CONNECTION_USER_UNAUTHORIZED.message }
     }
     // A step option that is switched off, or a sheet that no longer qualifies: the message says which.
     if (callConnectionRefusal) {
@@ -6941,6 +6965,7 @@ export async function preflightAutomationRuleUpdate(
   ruleId: string,
   input: UpdateRuleInput,
   service: Pick<AutomationService, 'getRule'>,
+  expectedUpdatedAt?: string,
 ): Promise<AutomationRuleUpdatePreflight | null> {
   const touchesAction =
     input.actionType !== undefined ||
@@ -6950,6 +6975,7 @@ export async function preflightAutomationRuleUpdate(
 
   const existing = await service.getRule(ruleId)
   if (!existing || existing.sheet_id !== sheetId) return null
+  assertRuleVersion(existing.updated_at, expectedUpdatedAt)
 
   const nextActionType = input.actionType ?? existing.action_type
   const nextActionConfig = input.actionConfig ?? existing.action_config
