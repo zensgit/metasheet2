@@ -14,7 +14,7 @@
 import type { Request, Response } from 'express'
 import { jsonError } from '../util/response'
 import { actingOrgOf } from './acting-org'
-import { isMultiOrgEnabled, isMultiOrgStrict, isRequestStrict, type MultiOrgModeOptions } from './multi-org-mode'
+import { isMultiOrgStrict, type MultiOrgModeOptions } from './multi-org-mode'
 
 /** The organization every directory surface uses in compatibility mode. */
 export const COMPAT_DIRECTORY_ORG_ID = 'default'
@@ -23,7 +23,7 @@ export type DirectoryActingOrg = { ok: true; orgId: string; strict: boolean } | 
 
 /** The acting organization, or `{ ok: false }` when strict mode finds no verified session organization. */
 export function directoryActingOrgOf(req: Request, options: MultiOrgModeOptions = {}): DirectoryActingOrg {
-  const strict = isMultiOrgStrict(process.env, options) || (isMultiOrgEnabled() && isRequestStrict(req))
+  const strict = isMultiOrgStrict(process.env, options)
   if (!strict) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
   const orgId = actingOrgOf(req)
   return orgId ? { ok: true, orgId, strict: true } : { ok: false }
