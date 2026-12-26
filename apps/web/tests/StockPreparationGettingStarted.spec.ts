@@ -112,6 +112,7 @@ import type { StockPrepSourcePreflight } from '../src/services/integration/stock
 import type { StockPreparationInstallRunReport } from '../src/services/integration/stockPreparation/installRun'
 import { STOCK_PREPARATION_INSTALL_STEPS } from '../src/services/integration/stockPreparation/installRun'
 import type { StockPrepGettingStartedBinding } from '../src/services/integration/stockPreparation/gettingStarted'
+import { stockPrepGettingStartedProgress, stockPrepGettingStartedSteps } from '../src/services/integration/stockPreparation/gettingStarted'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -262,6 +263,49 @@ function defaultProps(overrides: Props = {}): Props {
     ...overrides,
   }
 }
+
+describe('source verification in the getting-started wizard', () => {
+  const first = binding({ eligibleSourceCount: 2, dataSourceBackedSourceCount: 2 })
+  const second = { ...first, effectiveExternalSystemId: 'plm-2' }
+
+  function stepsFor(current: StockPrepGettingStartedBinding | null, result: StockPrepSourcePreflight) {
+    return stockPrepGettingStartedSteps({
+      binding: current, sourcePreflight: result, sourcePreflightErrorStatus: null,
+      dataSourceRegistry: { state: 'present', sqlCount: 2, status: null },
+      preflight: null, preflightErrorStatus: null, roleReadiness: null,
+    })
+  }
+
+  it('drops only the verification step from progress when the binding changes', () => {
+    const checked = sourcePreflight()
+    const before = stepsFor(first, checked)
+    expect(before['source-verify']).toBe('done')
+    expect(stockPrepGettingStartedProgress(before)).toEqual({ done: 4, total: 7 })
+
+    const after = stepsFor(second, checked)
+    expect(after['source-verify']).toBe('not_checked')
+    expect(after['source-bind']).toBe('done')
+    expect(stockPrepGettingStartedProgress(after)).toEqual({ done: 3, total: 7 })
+
+    const rechecked = stepsFor(second, sourcePreflight({ externalSystemId: second.effectiveExternalSystemId }))
+    expect(rechecked['source-verify']).toBe('done')
+    expect(stockPrepGettingStartedProgress(rechecked)).toEqual({ done: 4, total: 7 })
+  })
+
+  it('ignores a late no-go verdict only for a different source', () => {
+    const failed = sourcePreflight({ verdict: 'no-go' })
+    expect(stepsFor(first, failed)['source-verify']).toBe('blocked')
+    expect(stepsFor(second, failed)['source-verify']).toBe('not_checked')
+  })
+
+  it('keeps a go verdict when either source ID is unavailable', () => {
+    expect(stepsFor(null, sourcePreflight())['source-verify']).toBe('done')
+    expect(stepsFor(binding({ effectiveExternalSystemId: null }), sourcePreflight())['source-verify']).toBe('done')
+    for (const externalSystemId of [null, undefined, '', '  ']) {
+      expect(stepsFor(second, sourcePreflight({ externalSystemId }))['source-verify']).toBe('done')
+    }
+  })
+})
 
 describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   let app: VueApp | null = null
