@@ -696,6 +696,11 @@ watch([canManageMembers, readState], () => {
   if (!canAddMembers.value) resetAdd()
 })
 
+// The picker cannot search or confirm once the form is gone.
+watch(canAddMembers, (allowed) => {
+  if (!allowed) pickerOpen.value = false
+})
+
 watch(() => props.listId, () => {
   // A write to the previous list is let go: its answer must not reach this one.
   if (writing) {
@@ -784,8 +789,10 @@ async function onAdd(): Promise<void> {
   const typed = typedId.value
   const token = beginWrite()
   if (token === null) return
+  // An old roster may say the viewer can no longer add. This write's own answer can correct that,
+  // so the right to add is asked only once the answer is in.
   const isCurrent = () => token === writeToken && writeAccountHolds() && props.listId === listId
-    && canAddMembers.value && generation === addGeneration
+    && generation === addGeneration
   try {
     let failed: AddResult['failed']
     let unknown = false

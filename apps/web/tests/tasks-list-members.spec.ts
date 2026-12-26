@@ -3002,6 +3002,50 @@ describe('members dialog — adding by name', () => {
       expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe(typed)
     })
 
+    /** An editor by the list, read-only in the roster on screen, and not yet known to be `u2`. */
+    async function openBeforeViewerIsKnown() {
+      const viewer = deferred<string>()
+      viewAs('u2', { myRole: 'read' })
+      h_.getCurrentUserId.mockReturnValue(viewer.promise)
+      rosters.tl_1[1].role = 'read'
+      const el = await openDialog()
+      await refreshAsEditor()
+      return { el, viewer }
+    }
+
+    it.each(['ok', 404, 503] as const)("the viewer's id arriving while an add is out does not drop its answer: %s", async (answer) => {
+      const { el, viewer } = await openBeforeViewerIsKnown()
+      await stageMembers(el, 'u7', 'u8')
+      const first = deferred<Response>()
+      h_.addMemberReply.mockReturnValueOnce(first.promise)
+      await click(el, 'tasks-list-add-member-submit')
+      viewer.resolve('u2')
+      await flush()
+      rosters.tl_1[1].role = 'edit'
+      first.resolve(answer === 'ok' ? addAnswer('u7') : (rosters.tl_1.push(member('u7', 'read')), answer === 404 ? NOT_FOUND() : jsonResponse(503, {})))
+      await flush(80)
+      expect(rows(el)).toContainEqual(['u7', 'read'])
+      expect(staged(el)).toEqual(answer === 'ok' ? [] : ['u8'])
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+      expect(h_.addMemberReply).toHaveBeenCalledTimes(answer === 'ok' ? 2 : 1)
+    })
+
+    it("the viewer's id arriving closes a people picker that can no longer confirm, and keeps the draft", async () => {
+      const { el, viewer } = await openBeforeViewerIsKnown()
+      await stageMembers(el, 'u7')
+      await click(el, 'tasks-list-add-member-pick')
+      expect(document.querySelector('[data-testid="task-people-picker"]')).toBeTruthy()
+      const reread = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(reread.promise)
+      viewer.resolve('u2')
+      await flush()
+      expect(document.querySelector('[data-testid="task-people-picker"]')).toBeNull()
+      expect(document.activeElement).toBe(must(el, 'tasks-list-members-title'))
+      reread.resolve(page([member('u1', 'owner'), member('u2', 'edit')], 'offset=0'))
+      await flush()
+      expect(staged(el)).toEqual(['u7'])
+    })
+
     it('reads once more when the first read answers with the role from before the refresh', async () => {
       viewAs('u2', { myRole: 'read' })
       const el = await mountAt('/task-lists/tl_1')
