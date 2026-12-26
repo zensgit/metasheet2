@@ -801,16 +801,18 @@ const eventsHasMore = computed(
 // ---- reads -----------------------------------------------------------------------------------
 
 /** The list itself. `quiet` (after a write) keeps the page as it is until the answer lands. */
-async function loadList(options: { quiet?: boolean; keepOnError?: boolean } = {}): Promise<void> {
+/** `keepOnError` leaves the page alone when the read gives no answer. True when an answer was applied. */
+async function loadList(options: { quiet?: boolean; keepOnError?: boolean } = {}): Promise<boolean> {
   listGeneration += 1
   const mine = listGeneration
   if (!options.quiet) listResult.value = { kind: 'loading' }
   const result = await getTaskList(listId.value)
-  if (mine !== listGeneration || !actorNames.identityHolds()) return
-  if (options.keepOnError && result.kind === 'error') return
+  if (mine !== listGeneration || !actorNames.identityHolds()) return false
+  if (options.keepOnError && result.kind === 'error') return false
   listResult.value = result.kind === 'ok' ? { kind: 'ok', list: result.list } : { kind: result.kind }
   if (result.kind === 'ok' && result.list.myRole === 'read') clearCreateRetryBanner()
   if (!options.quiet && result.kind === 'ok' && eventsOpen.value) void loadEventsFirstPage()
+  return true
 }
 
 // RULED(2026-10-07): [R04] — the rows link to the task's own page; nothing assumes a list
@@ -1214,7 +1216,7 @@ async function retryItems(): Promise<void> {
   titleRef.value?.focus()
   const id = listId.value
   // The role first: a member who can only read now must not get the kept form back.
-  await loadList({ quiet: true, keepOnError: true })
+  if (!await loadList({ quiet: true, keepOnError: true })) return
   if (id !== listId.value || listResult.value.kind !== 'ok' || !actorNames.identityHolds()) return
   await Promise.all([loadItems(), loadPlacements({ quiet: true })])
 }
@@ -1293,8 +1295,8 @@ function onLeftList(): void {
 }
 
 /** The dialog's re-read of the list after a transfer or a 404: quiet, the page keeps its content. */
-function reloadListQuietly(): Promise<void> {
-  return loadList({ quiet: true })
+async function reloadListQuietly(): Promise<void> {
+  await loadList({ quiet: true })
 }
 
 // ---- lifecycle -------------------------------------------------------------------------------

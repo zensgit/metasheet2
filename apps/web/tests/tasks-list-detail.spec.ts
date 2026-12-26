@@ -3269,6 +3269,23 @@ describe('creating a task in the current list', () => {
     expect(el.querySelector('[data-testid="list-create-form"]')).toBeNull()
   })
 
+  it('keeps the draft but not the form while the role cannot be checked', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    await start(el)
+    const [first] = writeBodies()
+    h_.itemsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    await typeInto(el, 'list-create-title', 'Another')
+    await click(el, 'list-create-submit')
+    h_.listReply.mockReturnValueOnce(jsonResponse(503, {}))
+    await click(el, 'tasks-list-detail-items-retry')
+    must(el, 'tasks-list-detail-items-unavailable')
+    expect((el.querySelector('[data-testid="list-create-form"]')!.parentElement as HTMLElement).style.display).toBe('none')
+    await click(el, 'tasks-list-detail-items-retry')
+    await start(el)
+    expect(writeBodies().filter(([path]) => path === '/api/tasks').at(-1)).toEqual(first)
+  })
+
   it('asks for a check after a key conflict, then creates the same draft with a new key', async () => {
     h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
       .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))
