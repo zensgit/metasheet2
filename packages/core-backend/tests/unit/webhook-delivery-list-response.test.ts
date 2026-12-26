@@ -29,6 +29,7 @@ const LIST_FIELDS = [
 ]
 
 const pinned = usePinnedServer()
+const askedLimits: unknown[] = []
 
 function webhookRow() {
   return {
@@ -82,8 +83,12 @@ function createDbStub(rows: unknown[]) {
   const takeFirstQueue: unknown[] = [webhookRow()]
   const chain = () => {
     const self: Record<string, unknown> = {}
-    for (const m of ['selectAll', 'select', 'where', 'orderBy', 'limit', 'set', 'values']) {
+    for (const m of ['selectAll', 'select', 'where', 'orderBy', 'set', 'values']) {
       self[m] = vi.fn(() => self)
+    }
+    self.limit = (count: unknown) => {
+      askedLimits.push(count)
+      return self
     }
     self.execute = vi.fn(async () => executeQueue.shift() ?? [])
     self.executeTakeFirst = vi.fn(async () => takeFirstQueue.shift())
@@ -131,6 +136,15 @@ afterEach(() => {
 })
 
 describe('GET /api/multitable/webhooks/:id/deliveries', () => {
+  it('asks the database for a whole number of deliveries', async () => {
+    await buildApp([])
+    askedLimits.length = 0
+
+    await request(pinned.url()).get(`/api/multitable/webhooks/${WEBHOOK_ID}/deliveries`).query({ limit: '1.9' }).expect(200)
+
+    expect(askedLimits).toEqual([1])
+  })
+
   it('delivery list returns status fields only', async () => {
     const rows = deliveryRows()
     // Precondition: every stored row has a non-null request body and response body.

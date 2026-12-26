@@ -97,6 +97,7 @@ import type {
   WebhookDelivery,
   DingTalkGroupDestination,
   DingTalkGroupDelivery,
+  DingTalkGroupDeliveryListItem,
   DingTalkPersonDelivery,
   DingTalkGroupDestinationInput,
   MetaDeletedRecord,
@@ -5015,9 +5016,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async getDingTalkGroupDeliveries(id: string, sheetId?: string): Promise<DingTalkGroupDelivery[]> {
+  async getDingTalkGroupDeliveries(id: string, sheetId?: string): Promise<DingTalkGroupDeliveryListItem[]> {
     const res = await this.fetch(`/api/multitable/dingtalk-groups/${encodeURIComponent(id)}/deliveries${qs(sheetId ? { sheetId } : {})}`)
-    const data = await this.parseJson<{ deliveries: DingTalkGroupDelivery[] }>(res)
+    const data = await this.parseJson<{ deliveries: DingTalkGroupDeliveryListItem[] }>(res)
     return data.deliveries ?? []
   }
 
