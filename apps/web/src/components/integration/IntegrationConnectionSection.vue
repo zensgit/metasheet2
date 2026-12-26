@@ -151,6 +151,8 @@
         <strong>{{ connectionDraftTitle }}</strong>
         <p>这是内嵌连接设置面板：保存后会回到上方“已配置连接”和下方来源/目标选择器。真实账号、密码、Token 仍通过各系统预设向导或后端凭证库处理。</p>
       </div>
+      <!-- The answer to a save is written back into these fields, so what is typed meanwhile would be lost. -->
+      <fieldset :disabled="savingConnectionDraft" class="integration-workbench__draft-fields">
       <div class="integration-workbench__grid integration-workbench__grid--compact">
         <label>
           <span>连接名称</span>
@@ -251,6 +253,7 @@
           </label>
         </div>
       </details>
+      </fieldset>
       <div v-if="connectionDraftJsonError" class="integration-workbench__hint integration-workbench__hint--strong" data-testid="connection-json-error">
         {{ connectionDraftJsonError }}
       </div>
@@ -558,6 +561,10 @@ const connectionCapabilitiesExample = JSON.stringify({
   border: 1px solid var(--ms-border-light);
   border-radius: 8px;
   background: var(--ms-bg-card);
+}
+
+.integration-workbench__draft-fields {
+  display: contents;
 }
 
 .integration-workbench__connection-manager strong {

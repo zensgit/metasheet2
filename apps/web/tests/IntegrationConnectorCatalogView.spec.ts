@@ -672,7 +672,7 @@ describe('IntegrationConnectorCatalogView', () => {
     const root = await mount()
     const connection = root.querySelector('[data-testid="connector-card-connection-sys_1"]')
     const ops = root.querySelector('[data-testid="connector-card-ops-state-sys_1"]')
-    expect(connection?.textContent?.trim()).toBe('未测试')
+    expect(connection?.textContent?.trim()).toBe('未在这里测试过')
     expect(connection?.getAttribute('data-connection')).toBe('untested')
     expect(ops?.textContent?.trim()).toBe('有可用操作（2）')
     expect(connection).not.toBe(ops)
@@ -772,7 +772,8 @@ describe('IntegrationConnectorCatalogView', () => {
       { workspaceId: null },
       { tenantId: 'default', workspaceId: 'ws-current' },
     )
-    expect(reason.length).toBeGreaterThan(0)
+    expect(reason).toContain('所有工作区共用这条连接')
+    expect(reason).toContain('「测试连接」仍可用')
     const blockedTechnical = {
       ...hubSystem().technical,
       systemId: 'sys_blocked',
@@ -863,6 +864,8 @@ describe('IntegrationConnectorCatalogView', () => {
     input.dispatchEvent(new Event('input'))
     ;(root.querySelector('[data-testid="connector-card-rename-save-sys_1"]') as HTMLElement).click()
     await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-rename-input-sys_1"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-action-sys_1"]')?.textContent).toContain('已改名')
     expect(posts).toEqual([{
       tenantId: 'default',
       workspaceId: null,
@@ -871,6 +874,21 @@ describe('IntegrationConnectorCatalogView', () => {
       kind: 'data-source:sql-readonly',
       role: 'source',
     }])
+  })
+
+  it('keeps the form open and refuses a visible duplicate before saving', async () => {
+    defaultFetch({ systems: [hubSystem(), hubSystem({ id: 'sys_2', name: 'Other' })] })
+    const root = await mount()
+    root.querySelector<HTMLButtonElement>('[data-testid="connector-card-rename-sys_1"]')!.click()
+    await flushUi()
+    const input = root.querySelector<HTMLInputElement>('[data-testid="connector-card-rename-input-sys_1"]')!
+    input.value = ' Other '
+    input.dispatchEvent(new Event('input'))
+    root.querySelector<HTMLButtonElement>('[data-testid="connector-card-rename-save-sys_1"]')!.click()
+    await flushUi()
+    expect(root.textContent).toContain('已有同名连接，请换一个名称。')
+    expect(input.isConnected).toBe(true)
+    expect(apiFetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === 'POST')).toBe(false)
   })
 
   it('shows the shared name-conflict sentence when a rename hits that code', async () => {
@@ -1365,7 +1383,7 @@ describe('IntegrationConnectorCatalogView', () => {
       adapters: [],
     })
     const root = await mount()
-    expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent?.trim()).toBe('Not tested')
+    expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent?.trim()).toBe('Not tested here')
     expect(root.querySelector('[data-testid="connector-card-flow-sys_1"]')?.textContent?.trim()).toBe('Cannot be used in a flow yet')
     expect(root.querySelector('[data-testid="connector-card-sql-note-sys_1"]')?.textContent?.trim())
       .toBe('To change the database, create a new connection.')

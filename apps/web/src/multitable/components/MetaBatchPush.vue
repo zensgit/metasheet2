@@ -109,7 +109,7 @@ import type { BatchPushReviewField } from '../utils/batch-push-review'
 import { projectNoPrefill, type ProjectNoPrefill } from '../utils/project-no-prefill'
 import { dateTimeValueToUtcMs, formatDateTimeInZone, resolveDateTimeTimezone } from '../utils/business-timezone'
 
-const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number }>()
+const props = defineProps<{ sheetId: string; fields: MetaField[]; sheetFields?: MetaField[]; selectedIds: string[]; client: MultitableApiClient; linkRevision?: number; projectNoFieldId?: string }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const previewRecordLimit = 500
@@ -316,7 +316,7 @@ function directRefusal() {
 function openForm(skipReview = false) {
   const groups = chosen.value.filter(group => !group.hasRequest)
   const records = groups.flatMap(group => group.records)
-  formScope.value = { groups: groups.length, records: records.length, projectNo: projectNoPrefill(planFields.value, records.map(record => record.data)) }
+  formScope.value = { groups: groups.length, records: records.length, projectNo: projectNoPrefill(planFields.value, records.map(record => record.data), props.projectNoFieldId) }
   direct.value = skipReview
   formVisible.value = true
 }

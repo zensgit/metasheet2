@@ -147,7 +147,7 @@ function manifestPayload(): Record<string, unknown> {
 
 const LEDGER_FIX = 'POST /api/integration/stock-preparation/confirmation-decisions/ensure {}'
 
-function preflightPayload(options: { ready?: boolean; polluted?: number } = {}): Record<string, unknown> {
+function preflightPayload(options: { ready?: boolean; polluted?: number; posture?: Record<string, unknown> } = {}): Record<string, unknown> {
   const ready = options.ready !== false
   return {
     ready,
@@ -168,6 +168,7 @@ function preflightPayload(options: { ready?: boolean; polluted?: number } = {}):
       k3ExternalWrite: { state: 'permanently_disabled' },
       b2aTrialRegistry: { state: 'dormant', envVar: B2A_ENV },
       outboundHttpWrite: { state: 'unset', envVar: 'INTEGRATION_CORE_OUTBOUND_HTTP_WRITE_TARGETS' },
+      ...options.posture,
     },
     checks: {
       // The count the server reports when the sandbox write-allowlist env holds something that is
@@ -233,6 +234,8 @@ function sourcePreflightPayload(): Record<string, unknown> {
 interface RouteBehaviour {
   preflightReady?: boolean
   pollutedAllowlistCount?: number
+  /** Merged over the boundaries that the health check reports. */
+  preflightPosture?: Record<string, unknown>
   packs?: Array<Record<string, unknown>>
   ledgerStatus?: number
   sourcePreflight?: boolean
@@ -284,7 +287,7 @@ function installRoutes(behaviour: RouteBehaviour = {}): void {
       })
     }
     if (url.includes('/stock-preparation/preflight')) {
-      return envelope(preflightPayload({ ready: behaviour.preflightReady, polluted: behaviour.pollutedAllowlistCount }))
+      return envelope(preflightPayload({ ready: behaviour.preflightReady, polluted: behaviour.pollutedAllowlistCount, posture: behaviour.preflightPosture }))
     }
     if (url.includes('/confirmation-decisions/ensure')) {
       const status = behaviour.ledgerStatus ?? 200
@@ -456,9 +459,26 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     // Posture is reported below, states only, and with no control anywhere near it.
     const fences = root.querySelectorAll('[data-testid="stock-prep-install-preflight-posture"]')
     expect(fences.length).toBe(4)
+    for (const label of root.querySelectorAll('.stock-prep-install__tag--locked')) {
+      expect(label.textContent, 'a state in words, not the served token').not.toMatch(/[a-z]/)
+    }
     const preflightPanel = root.querySelector('[data-testid="stock-prep-install-preflight"]') as HTMLElement
     // One button in the whole panel: "run preflight". No fix button, no arm button.
     expect(preflightPanel.querySelectorAll('button').length).toBe(1)
+  })
+
+  it('V-03: a boundary that is not as promised says what was found', async () => {
+    installRoutes({
+      preflightPosture: {
+        productionApply: { state: 'configured' }, b2aTrialRegistry: { state: 'armed' },
+        carryTargetBinding: { state: 'not_derived' }, outboundHttpWrite: { state: 'set' },
+      },
+    })
+    const root = await mountView()
+    ;(root.querySelector('[data-testid="stock-prep-install-preflight-run"]') as HTMLButtonElement).click()
+    await flush()
+    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-install-fence"]')).map((row) => row.querySelector('em')?.textContent))
+      .toEqual(['实际已配置', '永久禁用', '实际已启用', '实际已配置', '不一致'])
   })
 
   it('V-03: a polluted sandbox allowlist is reported as a COUNT — the page never receives the entries', async () => {

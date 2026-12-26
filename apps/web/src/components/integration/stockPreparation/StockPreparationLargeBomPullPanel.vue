@@ -7,6 +7,7 @@
   >
     <p class="sp-large-bom__status" data-testid="stock-prep-large-bom-status">
       <strong>{{ statusText }}</strong>
+      <span v-if="readTime && state.phase === 'done'">{{ bi(`数据读取于 ${readTime}`, `Data read at ${readTime}`) }}</span>
       <span v-if="statusNext" class="sp-large-bom__next">{{ statusNext }}</span>
     </p>
 
@@ -25,7 +26,7 @@
     </p>
 
     <button
-      v-if="state.phase === 'done'"
+      v-if="state.phase === 'done' && !otherProject"
       type="button"
       class="sp-large-bom__link"
       data-testid="stock-prep-large-bom-open-multitable"
@@ -38,7 +39,7 @@
     </button>
     <!-- 客户反馈 2026-10-21 9a: same sentence, same condition as the parent panel's no-handle button. -->
     <p
-      v-if="state.phase === 'done' && !fillTarget"
+      v-if="state.phase === 'done' && !otherProject && !fillTarget"
       class="sp-large-bom__no-link-hint"
       data-testid="stock-prep-large-bom-no-sheet-link-hint"
     >
@@ -75,6 +76,7 @@
 // this pass the sheet id was never available to any of these surfaces — see
 // StockPreparationWorkspace.vue's `loadWorkspaceFillTarget`.)
 import { computed, onMounted, onUnmounted, reactive } from 'vue'
+import { formatLocalTimestamp } from '../../../utils/networkErrors'
 import { useLocale } from '../../../composables/useLocale'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import {
@@ -115,6 +117,8 @@ const props = withDefaults(
     pollIntervalMs?: number
     /** The 备料主表 handle the parent holds, or null. Label only — this panel routes nothing. */
     fillTarget?: StockPreparationFillTarget | null
+    /** The page shows another project than this pull, so its sheet link would open the wrong sheet. */
+    otherProject?: boolean
     /** Where the parent panel is mounted — picks the no-link sentence's last clause only. */
     noLinkHintContext?: StockPrepNoSheetLinkHintContext
   }>(),  {
@@ -148,6 +152,8 @@ const emit = defineEmits<{
    * it), because a partial write still put rows in the sheet.
    */
   (e: 'synced'): void
+  /** The run ended without landing. The server may have recorded something about the project meanwhile: re-read it. */
+  (e: 'stopped'): void
 }>()
 
 const { locale } = useLocale()
@@ -223,10 +229,21 @@ const appliedCountsSentence = computed<string>(() => {
   const parts: string[] = []
   if (counts.created > 0) parts.push(bi(`新增 ${counts.created} 行`, `${counts.created} rows added`))
   if (counts.updated > 0) parts.push(bi(`更新 ${counts.updated} 行`, `${counts.updated} rows updated`))
+  if (counts.inactive > 0) parts.push(bi(`标成无效 ${counts.inactive} 行`, `${counts.inactive} rows marked inactive`))
   if (counts.failed > 0) parts.push(bi(`${counts.failed} 行没有写成`, `${counts.failed} rows did not write`))
   if (parts.length === 0) return ''
   return bi(`已处理:${parts.join('、')}。`, `Processed so far: ${parts.join(', ')}.`)
 })
+
+const ENDED_PHASES: readonly StockPreparationLargeBomPullState['phase'][] = ['confirm_required', 'write_declined', 'done', 'failed']
+/** The background pull lives on this page: until it has ended, leaving the page cuts it off. */
+const running = computed<boolean>(() => !ENDED_PHASES.includes(state.phase))
+const readTime = computed(() => {
+  if (!state.readAt) return ''
+  const date = new Date(state.readAt)
+  return Number.isFinite(date.getTime()) ? formatLocalTimestamp(date).slice(11, 16) : ''
+})
+defineExpose({ running, readTime })
 
 /** Emitted at most once per mount: a completion is a fact, not a repeating state. */
 let announcedCompletion = false
@@ -249,6 +266,9 @@ onMounted(async () => {
       if (state.phase === 'done') {
         announcedCompletion = true
         emit('synced')
+      } else if (!running.value) {
+        announcedCompletion = true
+        emit('stopped')
       }
     },
     wait: props.wait ?? undefined,
