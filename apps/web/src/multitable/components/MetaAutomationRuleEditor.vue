@@ -415,12 +415,12 @@
               <span class="meta-rule-editor__action-num">{{ idx + 1 }}.</span>
               <el-select v-model="action.type" class="meta-rule-editor__select" @change="onDraftActionTypeChange(action)">
                 <el-option
-                  v-for="type in selectableActionTypes(action.type, draft.actions.length, idx)"
-                  :key="type"
-                  :value="type"
-                  :data-value="type"
-                  :disabled="actionTypeOptionDisabled(type)"
-                  :label="automationActionTypeLabel(type, isZh)"
+                  v-for="choice in formActionChoices(action.type, idx)"
+                  :key="choice.type"
+                  :value="choice.type"
+                  :data-value="choice.type"
+                  :disabled="choice.disabled"
+                  :label="choice.label"
                 />
               </el-select>
               <div class="meta-rule-editor__action-btns">
@@ -1639,7 +1639,7 @@
                   <el-button size="small" class="meta-rule-editor__btn" data-action="add-branch-condition" @click="addBranchCondition(branch)">{{ automationLabel('condition.addCondition', isZh) }}</el-button>
                   <div v-for="(bAct, aIdx) in branch.actions" :key="aIdx" class="meta-rule-editor__branch-action" :data-branch-action-index="aIdx">
                     <el-select v-model="bAct.type" class="meta-rule-editor__select meta-rule-editor__select--sm" @change="onBranchActionTypeChange(bAct)">
-                      <el-option v-for="t in conditionBranchActionTypes(idx, branch, aIdx)" :key="t" :value="t" :data-value="t" :disabled="isDeletedTriggerBlockedActionType(t)" :label="automationActionTypeLabel(t, isZh)" />
+                      <el-option v-for="choice in branchActionChoices(idx, branch, aIdx)" :key="choice.type" :value="choice.type" :data-value="choice.type" :disabled="choice.disabled" :label="choice.label" />
                     </el-select>
                     <template v-if="bAct.type === 'update_record'">
                       <div v-for="(pair, pIdx) in bAct.fieldUpdates" :key="pIdx" class="meta-rule-editor__field-pair">
@@ -1720,7 +1720,7 @@
                   </div>
                   <div v-for="(bAct, aIdx) in action.config.defaultBranch.actions" :key="aIdx" class="meta-rule-editor__branch-action" :data-default-branch-action-index="aIdx">
                     <el-select v-model="bAct.type" class="meta-rule-editor__select meta-rule-editor__select--sm" @change="onBranchActionTypeChange(bAct)">
-                      <el-option v-for="t in conditionBranchActionTypes(idx, action.config.defaultBranch, aIdx)" :key="t" :value="t" :data-value="t" :disabled="isDeletedTriggerBlockedActionType(t)" :label="automationActionTypeLabel(t, isZh)" />
+                      <el-option v-for="choice in branchActionChoices(idx, action.config.defaultBranch, aIdx)" :key="choice.type" :value="choice.type" :data-value="choice.type" :disabled="choice.disabled" :label="choice.label" />
                     </el-select>
                     <template v-if="bAct.type === 'update_record'">
                       <div v-for="(pair, pIdx) in bAct.fieldUpdates" :key="pIdx" class="meta-rule-editor__field-pair">
@@ -1938,8 +1938,8 @@
             {{ props.testRunState.message }}
           </div>
         </div>
-        <el-button type="primary" class="meta-rule-editor__btn--primary" :disabled="!canSave || saving" data-action="save" @click="onSave">
-          {{ saving ? automationLabel('editor.saving', isZh) : automationLabel('editor.save', isZh) }}
+        <el-button type="primary" class="meta-rule-editor__btn--primary" :disabled="!canSave || saving || savePending" data-action="save" @click="onSave">
+          {{ saving || savePending ? automationLabel('editor.saving', isZh) : automationLabel('editor.save', isZh) }}
         </el-button>
         <el-button
           class="meta-rule-editor__btn"
@@ -2108,6 +2108,7 @@ import {
 } from '../automationActionSummary'
 import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '../utils/automation-target-sheet-options'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
+import { isFieldReadOnlyForPeople } from '../utils/field-permissions'
 import MetaAutomationReadStepConfig from './MetaAutomationReadStepConfig.vue'
 import {
   CALL_CONNECTION_ACTION_TYPE,
@@ -2123,6 +2124,8 @@ import {
   checkCallConnectionTrigger,
   defaultCallConnectionDraft,
   isCallConnectionSelectable,
+  writeBackColumnMissing,
+  writeBackRowsIncomplete,
   isCallConnectionStepKey,
   isUsableColumnName,
   rewriteCallConnectionRowColumn,
@@ -2323,6 +2326,8 @@ const props = defineProps<{
   canOpenDingTalkGroupSettings?: boolean
   /** The host's save failure (the drawer covers the host's own error line), already in readable copy. */
   saveError?: string | null
+  /** The host's save request is still in flight. A second click is ignored until it finishes. */
+  savePending?: boolean
   /**
    * Integration assistant 1d (R-99 ③): a template's starting draft for a NEW rule (ignored when `rule` is set).
    * Loaded through draftFromRule — the same path a stored rule takes — so a template is never a second draft model.
@@ -2837,6 +2842,38 @@ function selectableActionTypes(
 function actionTypeOptionDisabled(type: AutomationActionType): boolean {
   return isUnsupportedSelectableActionType(type) || isDeletedTriggerBlockedActionType(type)
 }
+
+interface ActionChoice {
+  type: AutomationActionType
+  disabled: boolean
+  label: string
+}
+
+/**
+ * The options of one type select. A read or a conversion that cannot be chosen at this place stays in the list, greyed,
+ * with the reason the node library gives; while its switch is off it is not there at all.
+ */
+function actionChoices(
+  currentType: AutomationActionType,
+  offered: readonly AutomationActionType[],
+  { readsOn, earlierNamed }: { readsOn: boolean; earlierNamed: boolean },
+): ActionChoice[] {
+  const choices = offered.map((type) => ({ type, disabled: actionTypeOptionDisabled(type), label: automationActionTypeLabel(type, isZh.value) }))
+  const known = !readsOn ? [] : stepOutputsEnabled.value ? [CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE] as const : [CALL_CONNECTION_ACTION_TYPE] as const
+  for (const type of known) {
+    if (offered.includes(type)) continue
+    const reason = flowLibraryLockReasonFor(type, { addBlockedReason: '', offered, siblingTypes: callConnectionSiblingTypes(currentType), earlierNamed })
+    const name = automationActionTypeLabel(type, isZh.value)
+    choices.push({ type, disabled: true, label: isZh.value ? `${name}（${reason}）` : `${name} (${reason})` })
+  }
+  return choices
+}
+
+const formActionChoices = (currentType: AutomationActionType, index: number) => actionChoices(
+  currentType,
+  selectableActionTypes(currentType, draft.value.actions.length, index),
+  { readsOn: callConnectionEnabled.value, earlierNamed: hasNamedProducerBefore(index) },
+)
 
 function fwbActionReadOnly(action: DraftAction): boolean {
   return isFwbActionReadOnly(
@@ -4663,24 +4700,34 @@ const FLOW_LIBRARY_CATALOG: readonly AutomationActionType[] = [
   RUN_INTEGRATION_JOB_ACTION_TYPE,
 ]
 
-function flowLibraryLockReasonFor(type: AutomationActionType): string {
-  const nextCount = draft.value.actions.length + 1
+/** Why `type` cannot be chosen; '' when it can. Without a place given, for the row addAction() would append. */
+function flowLibraryLockReasonFor(type: AutomationActionType, place: {
+  addBlockedReason: string
+  offered: readonly AutomationActionType[]
+  siblingTypes: readonly string[]
+  earlierNamed: boolean
+} = {
+  addBlockedReason: flowAddBlockedReason.value,
+  offered: selectableActionTypes(NEW_ACTION_TYPE, draft.value.actions.length + 1),
+  siblingTypes: callConnectionSiblingTypes(NEW_ACTION_TYPE),
+  earlierNamed: hasNamedProducerBefore(draft.value.actions.length),
+}): string {
   return flowLibraryLockReason(type, {
-    addBlockedReason: flowAddBlockedReason.value,
-    offered: selectableActionTypes(NEW_ACTION_TYPE, nextCount),
+    addBlockedReason: place.addBlockedReason,
+    offered: place.offered,
     optionDisabled: actionTypeOptionDisabled,
     deletedTriggerBlocked: isDeletedTriggerBlockedActionType,
     fwb: { flagOn: fwbWritebackEnabled.value, triggerType: draft.value.triggerType, outcomes: approvalCompletedOutcomes.value },
-    runIntegrationJob: { switchOn: integrationRunActionEnabled.value, triggerType: draft.value.triggerType, actionCount: nextCount },
+    runIntegrationJob: { switchOn: integrationRunActionEnabled.value, triggerType: draft.value.triggerType, actionCount: draft.value.actions.length + 1 },
     callConnection: {
       switchOn: callConnectionEnabled.value,
       triggerType: draft.value.triggerType,
-      blockedBySuspending: callConnectionSiblingTypes(NEW_ACTION_TYPE).some((type) => CALL_CONNECTION_SUSPENDING_TYPES.includes(type)),
+      blockedBySuspending: place.siblingTypes.some((sibling) => CALL_CONNECTION_SUSPENDING_TYPES.includes(sibling)),
     },
     transformRecords: {
       callOn: callConnectionEnabled.value,
       stepOutputsOn: stepOutputsEnabled.value,
-      hasEarlierNamed: hasNamedProducerBefore(draft.value.actions.length),
+      hasEarlierNamed: place.earlierNamed,
     },
   }, isZh.value)
 }
@@ -4899,6 +4946,12 @@ function conditionBranchActionTypes(index: number, branch: DefaultBranchDraft, a
   })
 }
 
+const branchActionChoices = (index: number, branch: DefaultBranchDraft, actionIndex: number) => actionChoices(
+  branch.actions[actionIndex].type,
+  conditionBranchActionTypes(index, branch, actionIndex),
+  { readsOn: branchStepsEnabled.value && callConnectionEnabled.value, earlierNamed: producerStepsBefore(index, branch, actionIndex).length > 0 },
+)
+
 function producerStepsBefore(index: number, branch?: DefaultBranchDraft, actionIndex = 0): Array<{ stepKey: string; columns: string[] }> {
   const steps: Array<{ stepKey: string; columns: string[] }> = []
   for (const action of draftSteps.value) {
@@ -5037,6 +5090,30 @@ function callConnectionDraftOf(action: DraftStep): CallConnectionDraft {
   return action.config as unknown as CallConnectionDraft
 }
 
+function writeBackRowsOf(action: DraftStep): Array<{ fieldId?: string; column?: string }> {
+  const rows = callConnectionDraftOf(action).ccWriteBack
+  return Array.isArray(rows) ? rows : []
+}
+
+function configWithoutWriteBack(config: Record<string, unknown>): Record<string, unknown> {
+  if (!isPlainRecord(config.rowInput)) return config
+  const rowInput = { ...config.rowInput }
+  delete rowInput.writeBack
+  return { ...config, rowInput }
+}
+
+/** Columns of the last top-level read or convert step, or null when they are not known. */
+function knownLastProducerColumns(actions: DraftStep[]): readonly string[] | null {
+  const last = [...actions].reverse().find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
+  if (!last || last.scope) return null
+  if (last.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    return transformDraftColumns(last.config as { trMappings?: Array<{ targetField?: string }> })
+  }
+  const row = callConnectionDraftOf(last)
+  if (row.ccColumnsKnown !== true || !Array.isArray(row.ccColumns)) return null
+  return row.ccColumns.filter((column): column is string => typeof column === 'string')
+}
+
 function referenceStepsOf(actions: DraftStep[]): CallConnectionDraftStep[] {
   return actions.map((action) => {
     if (action.type === CALL_CONNECTION_ACTION_TYPE) {
@@ -5149,7 +5226,13 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   const sent = buildPayload().actions ?? []
   const shape = { actionType: sent[0]?.type ?? '', actionConfig: sent[0]?.config, actions: sent }
   const placement = checkCallConnectionPlacement(shape)
-  if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
+  if (placement?.at !== undefined) {
+    reasons.push({
+      key: `callConnection:placement:${placement.code}`,
+      message: callConnectionBlockText(placement.code, placement.at, isZh.value),
+      anchor: `[data-action-index="${placement.at}"]`,
+    })
+  } else if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
   const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))
   const firstRead = indexes.find((index) => !actions[index].scope)
   const firstColumns = firstRead === undefined ? [] : callConnectionDraftOf(actions[firstRead]).ccRowColumns ?? []
@@ -5157,18 +5240,27 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   for (const entry of built) {
     const parsed = checkCallConnectionRequest(entry.config, `actions[${entry.idx}].config`)
     if (!('request' in parsed)) {
-      const code = parsed.code === 'config_id' || parsed.code === 'not_object' || parsed.code === 'kind' || parsed.code === 'operation_required'
-        ? 'choose_read'
-        : parsed.code === 'step_key'
-          ? 'step_key'
-          : parsed.code === 'key_reference' || parsed.code === 'key_type'
-            ? 'key_reference'
-            : parsed.code === 'key_plain'
-              ? 'key_plain'
-              : parsed.code === 'row_input'
-                ? 'row_input'
+      if (parsed.code === 'row_input' && entry.idx !== firstRead) {
+        // The names and the write-back lines show only on the first read, so this is the one thing to put right here.
+        push(`callConnection:row_late:${entry.idx}`, 'row_late', entry.idx)
+      } else if (parsed.code === 'row_input') {
+        const rows = writeBackRowsOf(actions[entry.idx])
+        const incomplete = writeBackRowsIncomplete(rows)
+        const names = checkCallConnectionRequest(configWithoutWriteBack(entry.config), `actions[${entry.idx}].config`)
+        const namesBad = !('request' in names) && names.code === 'row_input'
+        if (namesBad || !incomplete) push(`callConnection:row_input:${entry.idx}`, 'row_input', entry.idx)
+      } else {
+        const code = parsed.code === 'config_id' || parsed.code === 'not_object' || parsed.code === 'kind' || parsed.code === 'operation_required'
+          ? 'choose_read'
+          : parsed.code === 'step_key'
+            ? 'step_key'
+            : parsed.code === 'key_reference' || parsed.code === 'key_type'
+              ? 'key_reference'
+              : parsed.code === 'key_plain'
+                ? 'key_plain'
                 : 'invalid'
-      push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
+        push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
+      }
       continue
     }
     if (usesStepOutputs(parsed.request)) anyStepOutputs = true
@@ -5185,6 +5277,12 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
         return !field || !PICKED_ROW_FIELD_TYPES.has(field.type)
       })
       if (wrong) push(`callConnection:row_field:${entry.idx}`, 'row_field', entry.idx, wrong.name)
+      for (const { fieldId } of writeBackRowsOf(actions[entry.idx])) {
+        const target = props.fields.find((item) => item.id === fieldId)
+        if (!fieldId || (target && PICKED_ROW_FIELD_TYPES.has(target.type) && !isFieldReadOnlyForPeople(target))) continue
+        push(`callConnection:write_back_field:${entry.idx}`, 'write_back_field', entry.idx, target?.name)
+        break
+      }
     } else if (rowColumns.length > 0 || isPlainRecord(draftRow.ccRowInput)) {
       push(`callConnection:row_late:${entry.idx}`, 'row_late', entry.idx)
     }
@@ -5207,6 +5305,12 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
         push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
       }
     }
+  }
+  if (firstRead !== undefined && writeBackRowsIncomplete(writeBackRowsOf(actions[firstRead]))) {
+    push(`callConnection:write_back_incomplete:${firstRead}`, 'write_back_incomplete', firstRead)
+  }
+  if (firstRead !== undefined && writeBackColumnMissing(writeBackRowsOf(actions[firstRead]), knownLastProducerColumns(actions))) {
+    push(`callConnection:write_back_column:${firstRead}`, 'write_back_column', firstRead)
   }
   if (!stepOutputsEnabled.value && anyStepOutputs) push('callConnection:stepOutputs', 'step_outputs', null)
   if (props.rule?.enabled === true && built.some((entry) => isPlainRecord(entry.config.rowInput))) {
@@ -7104,7 +7208,7 @@ function buildPayload(): Partial<AutomationRule> {
 }
 
 async function onSave() {
-  if (!canSave.value) return
+  if (!canSave.value || props.savePending) return
   saving.value = true
   error.value = ''
   try {

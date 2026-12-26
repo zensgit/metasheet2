@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { STEP_OUTPUT_OUTCOMES, STEP_OUTPUT_REASON_OUTCOME } from '../../src/multitable/automation-step-outputs'
 // eslint-disable-next-line import/no-relative-packages
-import { CALL_CONNECTION_REASON_LABELS, CALL_CONNECTION_SAVE_REFUSAL_LABELS, callConnectionErrorText, callConnectionSaveRefusalText, callConnectionStepText } from '../../../../apps/web/src/multitable/callConnectionStepView'
+import { CALL_CONNECTION_ERROR_CLASS_LABELS, CALL_CONNECTION_REASON_LABELS, CALL_CONNECTION_SAVE_REFUSAL_LABELS, callConnectionErrorText, callConnectionSaveRefusalText, callConnectionStepText } from '../../../../apps/web/src/multitable/callConnectionStepView'
 
 describe('call_connection step sentences', () => {
   it('name every reason, in the server\'s order', () => {
@@ -17,6 +17,17 @@ describe('call_connection step sentences', () => {
   it('read every outcome and every executor error', () => {
     for (const outcome of STEP_OUTPUT_OUTCOMES) expect(callConnectionStepText({ outcome, reason: 'busy' }, true), outcome).not.toBeNull()
     for (const [reason, outcome] of Object.entries(STEP_OUTPUT_REASON_OUTCOME)) expect(callConnectionErrorText(`${outcome}(${reason})`, true), reason).not.toBeNull()
+  })
+
+  it('name every error class of the call itself', () => {
+    const read = (file: string) => readFileSync(resolve(__dirname, '../..', file), 'utf8')
+    const sources = ['src/core/connection-call-port.ts', '../../plugins/plugin-integration-core/lib/connection-call-service.cjs'].map(read).join()
+    // The failures of the read below it that a person can act on. A renamed code would silently show as a bare code.
+    const readFailures = ['READ_SOURCE_PROBE_AUTH_FAILED', 'READ_SOURCE_PROBE_NETWORK_FAILED', 'READ_SOURCE_PROBE_SHAPE_MISMATCH']
+    const readCodes = read('../../plugins/plugin-integration-core/lib/read-source-probe-contract.cjs')
+    for (const code of readFailures) expect(readCodes).toContain(`'${code}'`)
+    expect(Object.keys(CALL_CONNECTION_ERROR_CLASS_LABELS).sort())
+      .toEqual([...new Set(sources.match(/(?<=')CONNECTION_CALL_[A-Z_]+(?=')/g)), ...readFailures].sort())
   })
 })
 
