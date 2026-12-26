@@ -7,6 +7,7 @@
 - [ ] 将准备改动合入 `main`，确认根目录的 [LICENSE](../../LICENSE) 和[生产健康检查](../../.github/workflows/prod-health-probe-monitor.yml) 已更新。保留当前部署版本及上一个可回退的镜像摘要。
 - [ ] 在 [GitHub 计费设置](https://github.com/settings/billing) 确认账号套餐支持私有仓库的保护分支和规则集。个人仓库需要 GitHub Pro 或支持这些能力的更高套餐。
 - [ ] 核对协作者、部署密钥和 GitHub App 对私有仓库的访问范围。此前公开的提交、已有副本和公开分叉不会随切换消失。
+- [ ] 核对 Actions 的工作流权限和自动创建 PR 的仓库设置。Phase 5 基线轮换使用仓库默认权限，回归任务使用工作流声明的权限。若策略不允许自动创建 PR，请先确认维护方案，勿直接放宽仓库默认权限。
 - [ ] 核对 `Main pull request approvals` 规则集只作用于 `main`，要求 1 个审批、推送后撤销旧审批、最后一次推送者之外的人批准，无绕过人员。记录传统分支保护的管理员强制执行状态及[必需检查清单](../../scripts/ops/attendance-main-required-checks.txt)。
 
 在已检出候选版本的可信终端运行以下只读检查。需要 Node.js、Bash、jq 和已登录的 GitHub CLI。使用能读取仓库管理设置和两个包元数据的账号。不要把凭据或完整 CLI 调试日志贴到工单。

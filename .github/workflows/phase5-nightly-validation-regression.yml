@@ -179,7 +179,7 @@ jobs:
 
       - name: Create PR with nightly JSON (for trend, suggestions & baseline rotation)
         if: success() && steps.probe.outputs.available == 'true'
-        uses: peter-evans/create-pull-request@v5
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           commit-message: "chore(phase5): nightly JSON, weekly trend & SLO suggestions ${{ steps.nightly_date.outputs.date }}"
           title: "Phase5 Nightly: JSON + Trend + SLO Suggestions ${{ steps.nightly_date.outputs.date }}"

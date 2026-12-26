@@ -54,7 +54,7 @@ jobs:
 
       - name: Create PR
         if: steps.pass.outputs.count != '0' && steps.pass.outputs.count >= '14'
-        uses: peter-evans/create-pull-request@v5
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           commit-message: "chore(phase5): rotate baseline after 14 PASS days"
           title: "Phase5: Baseline rotation (14-day PASS streak)"
