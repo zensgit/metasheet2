@@ -1503,6 +1503,17 @@ async function testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue() {
   assert.equal(successor.data.demandDate, changes.demandDate)
 }
 
+function testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne() {
+  const { hasReparentedPrepFields } = require('../lib/stock-preparation-reparented-prep-fields.cjs')
+  const row = (path) => ({ projectNo: 'P-001', componentSourceId: path.at(-1), path: JSON.stringify(path), idempotencyKey: path.join('/') })
+  const old = { ...row(['PART-A', 'PART-B']), active: true, leadTimeDays: 7 }
+  const refused = (path) => hasReparentedPrepFields([old], [row(path)], new Set([old.idempotencyKey]))
+  assert.equal(refused(['PART-Z', 'PART-A', 'PART-B']), true)
+  // The same part under an unrelated parent is a removal and an addition, as in a full pull.
+  assert.equal(refused(['PART-Z', 'PART-Y', 'PART-B']), false)
+  assert.equal(refused(['PART-Z', 'PART-A', 'PART-C']), false)
+}
+
 async function testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch() {
   for (const entry of [
     null,
@@ -1922,6 +1933,7 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 
 async function main() {
   await testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue()
+  testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne()
   await testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch()
   await testExistingInactiveRowsRequireSeparateRepair()
   await testReparentedPullHoldsAssemblyWhenChildContentChanges()
