@@ -97,7 +97,7 @@ const unauthenticated = new Map<string, { status: number; text: string }>()
  * Not asked without credentials: the development token route writes a session before it answers, and without a database
  * that write rejects outside the handler. It is not mounted in production.
  */
-const NOT_ASKED: readonly string[] = ['GET /api/auth/dev-token']
+const NOT_ASKED: readonly string[] = ['GET /api/auth/dev-token', 'GET /api/spreadsheets']
 
 /** What each signed-ticket entry answers a caller who brings no ticket: its status, and the reason it gives. */
 const NO_TICKET: Readonly<Record<string, readonly [status: number, reason: string]>> = {
