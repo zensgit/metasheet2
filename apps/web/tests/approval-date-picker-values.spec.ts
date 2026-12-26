@@ -734,7 +734,9 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
       await clickSubmit()
       expect(submitApprovalSpy).not.toHaveBeenCalled()
       await waitDraft()
-      expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+      expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+      expect(savedDraft()).not.toHaveProperty('fld_dt')
+      saveFormDraftServerSpy.mockClear()
       const clock = timeInput('日期时间')
       // The bubbling key must be newer than Vue's listener registration.
       vi.setSystemTime(FROZEN_NOW.getTime() + 1)
@@ -788,7 +790,7 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     expect((result.stdout ?? '').includes('New York spring-forward')).toBe(true)
   }, 180000)
 
-  it('autosave keeps an illegal or half-filled draft from writing the previous value, then saves once it is valid again', async () => {
+  it('autosave leaves out an unfinished date, keeps the other answers, then saves the date once it is valid again', async () => {
     await settleStrayDraftSaves()
     await mountView(topLevelSchema())
     saveFormDraftServerSpy.mockClear()
@@ -796,7 +798,9 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     typeInto(editorInput('出发日期'), '2027-02-29')
     await flushUi()
     await waitDraft()
-    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(savedDraft()).not.toHaveProperty('fld_date')
+    saveFormDraftServerSpy.mockClear()
     editorInput('出发日期').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await flushUi()
     await waitDraft()
@@ -808,7 +812,10 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     await pickIso(group, '2026-10-16')
     await typeClock(group, '')
     await waitDraft()
-    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(savedDraft()).not.toHaveProperty('fld_dt')
+    expect(savedDraft().fld_date).toBe('2026-10-15')
+    saveFormDraftServerSpy.mockClear()
     await typeClock(group, '10:30')
     await waitDraft()
     expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
@@ -822,11 +829,43 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     saveFormDraftServerSpy.mockClear()
     await pickRangeEndpoint('approval-date-range-start', '2026-10-15')
     await waitDraft()
-    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(savedDraft()).not.toHaveProperty('trip')
+    saveFormDraftServerSpy.mockClear()
     await pickRangeEndpoint('approval-date-range-end', '2026-10-16')
     await waitDraft()
     expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
     expect(savedDraft().trip).toEqual({ start: '2026-10-15', end: '2026-10-16' })
+  })
+
+  it('autosave leaves out only the unfinished cell of a detail row', async () => {
+    await settleStrayDraftSaves()
+    await mountView(detailSchema())
+    Array.from(container!.querySelectorAll('button')).find((b) => b.textContent?.includes('添加一行'))!.click()
+    await flushUi(10)
+    // Index 1 is the real row; Element Plus also renders a placeholder copy.
+    await pickIso(dateOnlyRoots()[1], '2026-10-15')
+    await pickIso(dateTimeRoots()[1], '2026-10-16')
+    await waitDraft()
+    saveFormDraftServerSpy.mockClear()
+    await typeClock(dateTimeRoots()[1], '')
+    await waitDraft()
+    const [row] = savedDraft().items as Array<Record<string, unknown>>
+    expect(row.day).toBe('2026-10-15')
+    expect(row).not.toHaveProperty('at')
+  }, 15000)
+
+  it('filling a required date rechecks that field without waiting for a submit', async () => {
+    const schema = topLevelSchema()
+    schema.fields[0].required = true
+    await mountView(schema)
+    // The validator package does not load under vitest, so a started check stays at is-validating.
+    const checked = () => /is-(validating|success)/.test(formItem('出发日期').className)
+    expect(checked()).toBe(false)
+    await pickIso(dateTimeRoots()[0], '2026-10-16')
+    expect(checked()).toBe(false)
+    await pickIso(dateOnlyRoots()[0], '2026-10-15')
+    expect(checked()).toBe(true)
   })
 
   it('autosave drops a draft when the template changed before the timer fires or before send', async () => {
