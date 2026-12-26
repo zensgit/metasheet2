@@ -14,7 +14,7 @@ export interface RangeChange { recordId: string; fieldId: string; value: unknown
  * never fatal: the rest of the range still applies, and the caller says how many were left alone. Every OTHER
  * read-only cell keeps the old all-or-nothing READ_ONLY refusal.
  */
-export interface RangePlan { changes: RangeChange[]; skippedLockedCells: number }
+export interface RangePlan { changes: RangeChange[]; skippedLockedCells: number; skippedDates?: number }
 type ErrorCode = 'INVALID_RANGE' | 'TOO_LARGE' | 'INVALID_CLIPBOARD' | 'OUT_OF_BOUNDS' | 'PASTE_SIZE_MISMATCH'
   | 'READ_ONLY' | 'INVALID_VALUE' | 'INCOMPATIBLE_TYPE' | 'INVALID_SERIES'
 export class RangeOperationError extends Error {
@@ -117,6 +117,15 @@ function dateOrdinal(value: unknown): number {
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) fail('INVALID_VALUE')
   return date.getTime() / DAY
 }
+
+// Only a fill snapshot can carry this marker. A real blank still means "clear" in copy mode.
+const UNRESOLVED_DATE = Symbol('unresolved fill date')
+export function snapshotProjectedDate(value: string | null) {
+  if (!value) return UNRESOLVED_DATE
+  try { dateOrdinal(value) } catch { return UNRESOLVED_DATE }
+  return value
+}
+
 function ordinalDate(value: number): string {
   if (!Number.isSafeInteger(value)) fail('INVALID_SERIES')
   const date = new Date(value * DAY)
@@ -338,11 +347,13 @@ export function planRangeFillWithSkips(args: PlanContext & { source: CellRange; 
         if (args.fields[col].type !== firstField.type) fail('INVALID_SERIES')
         values.push(args.rows[row].data[args.fields[col].id])
       }
-      generators.set(axis, series(values, firstField))
+      // Every destination on this axis depends on all its seeds. Never close a gap by changing the step.
+      generators.set(axis, values.includes(UNRESOLVED_DATE) ? () => UNRESOLVED_DATE : series(values, firstField))
     }
   }
   const changes: RangeChange[] = []
   let skippedLockedCells = 0
+  let skippedDates = 0
   for (let row = target.top; row <= target.bottom; row++) {
     for (let col = target.left; col <= target.right; col++) {
       if (rangeContains(source, { row, col })) continue
@@ -358,8 +369,9 @@ export function planRangeFillWithSkips(args: PlanContext & { source: CellRange; 
       const value = args.mode === 'series'
         ? generators.get(vertical ? col : row)!(vertical ? row - source.top : col - source.left)
         : args.rows[source.top + modulo(row - source.top, height)].data[args.fields[sourceCol].id]
+      if (value === UNRESOLVED_DATE) { skippedDates++; continue }
       changes.push(changeAt(args, row, col, value))
     }
   }
-  return { changes, skippedLockedCells }
+  return { changes, skippedLockedCells, ...(skippedDates ? { skippedDates } : {}) }
 }
