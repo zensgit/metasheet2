@@ -15,6 +15,7 @@ const {
   normalizeReadRequest,
   unsupportedAdapterOperation,
 } = require('../contracts.cjs')
+const { authorizeSheetRead, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { listStagingDescriptors } = require('../staging-installer.cjs')
 
 function isPlainObject(value) {
@@ -207,23 +208,33 @@ function parseOffsetCursor(cursor) {
   return numeric
 }
 
-function recordData(row, sheetId, physicalToLogical = {}) {
-  if (isPlainObject(row && row.data)) {
-    return {
-      ...applyLogicalFieldAliases(row.data, physicalToLogical),
-      _metaRecordId: row.id || null,
-      _metaRecordVersion: Number.isInteger(row.version) ? row.version : null,
-      _metaSheetId: row.sheetId || sheetId,
-    }
-  }
-  if (isPlainObject(row)) return { ...row }
-  return row
+/** For an operator who may read the sheet: more rights would not help, the source's configuration has to change. */
+function namedColumnRefusal() {
+  const error = new AdapterValidationError("permission denied: this source's configuration names a column that no pipeline may read; remove it from the source's fields and field id map or, if the column is hidden, show it again")
+  error.status = 403
+  error.code = 'FORBIDDEN'
+  return error
 }
 
-function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
+/** The columns of a stored row that the operator may read. */
+function readableData(data, columns) {
+  return Object.fromEntries(Object.entries(isPlainObject(data) ? data : {}).filter(([field]) => columns.readable.has(field)))
+}
+
+function recordData(row, sheetId, physicalToLogical, columns) {
+  const record = isPlainObject(row) ? row : {}
+  return {
+    ...applyLogicalFieldAliases(readableData(record.data, columns), physicalToLogical),
+    _metaRecordId: record.id || null,
+    _metaRecordVersion: Number.isInteger(record.version) ? record.version : null,
+    _metaSheetId: record.sheetId || sheetId,
+  }
+}
+
+function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
-  const fieldAliasCache = new Map()
+  const fieldNamesCache = new Map()
 
   function getObjectConfig(object) {
     const objectConfig = objects[object]
@@ -233,15 +244,19 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
     return objectConfig
   }
 
-  async function fieldAliasesForObject(objectConfig) {
-    if (fieldAliasCache.has(objectConfig.objectId)) return fieldAliasCache.get(objectConfig.objectId)
+  // `aliases`: stored field id -> logical name. `named`: every field the config names, under either id.
+  async function fieldNamesForObject(objectConfig) {
+    if (fieldNamesCache.has(objectConfig.objectId)) return fieldNamesCache.get(objectConfig.objectId)
     const resolved = {
       ...objectConfig.fieldIdMap,
       ...await resolveProvisionedFieldIdMap(context, objectConfig),
     }
-    const aliases = invertFieldIdMap(resolved)
-    fieldAliasCache.set(objectConfig.objectId, aliases)
-    return aliases
+    const names = {
+      aliases: invertFieldIdMap(resolved),
+      named: new Set([...Object.values(resolved), ...logicalFieldNames(objectConfig)]),
+    }
+    fieldNamesCache.set(objectConfig.objectId, names)
+    return names
   }
 
   return {
@@ -289,14 +304,21 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
       const objectConfig = getObjectConfig(request.object)
       const recordsApi = getRecordsApi(context)
       const offset = parseOffsetCursor(request.cursor)
+      // Asked for every page: a right removed during a run ends the run at the next page.
+      const columns = await authorizeSheetRead({ context, operatorId, sheetId: objectConfig.sheetId })
+      // Decided on the column list, before the rows: a row does not tell that it lacks a hidden column. And before
+      // the filter: with a filter on that column too, it is still the configuration that has to change.
+      const { aliases, named } = await fieldNamesForObject(objectConfig)
+      if ([...named].some((field) => columns.hidden.has(field))) throw namedColumnRefusal()
+      // Filtering on a column tells what it holds.
+      if (Object.keys(request.filters).some((field) => !columns.readable.has(field))) throw sheetReadRefusal()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,
         filters: request.filters,
         limit: request.limit,
         offset,
       })
-      const physicalToLogical = await fieldAliasesForObject(objectConfig)
-      const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, physicalToLogical)) : []
+      const records = Array.isArray(rows) ? rows.map((row) => recordData(row, objectConfig.sheetId, aliases, columns)) : []
       const nextOffset = offset + records.length
       return createReadResult({
         records,
@@ -316,7 +338,7 @@ function createMetaSheetStagingSourceAdapter({ system, context } = {}) {
 }
 
 function createMetaSheetStagingSourceAdapterFactory({ context } = {}) {
-  return ({ system }) => createMetaSheetStagingSourceAdapter({ system, context })
+  return ({ system, operatorId }) => createMetaSheetStagingSourceAdapter({ system, context, operatorId })
 }
 
 const METASHEET_STAGING_ADAPTER_METADATA = {

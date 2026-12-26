@@ -507,9 +507,13 @@ test('BEHAVIOURAL: a bare read yields LOGICAL keys only when projectId + objectI
       if (objectId !== 'plm_raw_items') return {}
       return Object.fromEntries(fieldIds.filter((f) => PHYSICAL[f]).map((f) => [f, PHYSICAL[f]]))
     } },
+  } },
+  // The rehearsal operator may read both seeded columns.
+  services: { multitableSheetReadAuthority: {
+    async authorize() { return { readableFieldIds: Object.values(PHYSICAL), hiddenFieldIds: [] } },
   } } }
   const mk = (config) => createMetaSheetStagingSourceAdapter({
-    system: { kind: 'metasheet:staging', config }, context })
+    system: { kind: 'metasheet:staging', config }, context, operatorId: 'u_rehearsal' })
 
   const good = await mk({
     projectId: 'proj_1',

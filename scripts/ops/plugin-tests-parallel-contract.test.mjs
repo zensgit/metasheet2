@@ -672,6 +672,12 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(deliveryAddition).length - 1, 1, 'Delivery-result DB suite must run exactly once')
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
+        // Sheet read authority of the integration plugin: explicit additive suite, right after the webhook scoping suite.
+        const sheetReadAddition = '  tests/integration/plugin-sheet-read-authority-realdb.test.ts \\\n'
+        const sheetReadPredecessor = '  tests/integration/multitable-webhook-scoping-realdb.test.ts \\\n'
+        assert.equal(step.run.split(sheetReadAddition).length - 1, 1, 'Sheet read authority DB suite must run exactly once')
+        assert.ok(step.run.includes(sheetReadPredecessor + sheetReadAddition), 'Keep the sheet read authority suite right after the webhook scoping suite')
+        step.run = step.run.replace(sheetReadAddition, '')
         // View configuration enforcement (owner decision 2026-12-24): explicit additive suite, whole-file, right
         // after the management-surface 403 matrix it extends.
         const viewConfigAddition = '  tests/integration/multitable-view-config-enforcement-realdb.test.ts \\\n'

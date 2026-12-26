@@ -573,10 +573,14 @@ function createPipelineRunner(deps = {}) {
       //
       // DORMANT IS BYTE-IDENTICAL: `null` omits the key ENTIRELY — not `undefined`, no key at all —
       // so every adapter factory sees exactly the `deps` object it saw before this dep existed.
+      //
+      // `operatorId` is who asked for this run, and only a run made for a user has one. A source that reads an
+      // ordinary sheet needs that user's own right to read it; `principal` stays the pipeline's creator.
       sourceAdapter: adapterRegistry.createAdapter(sourceSystem, {
         role: 'source',
         principal: pipeline.createdBy,
         ...(b2aAuthorization ? { b2aAuthorization } : {}),
+        ...(input.runAs === 'user' && input.operatorId ? { operatorId: input.operatorId } : {}),
       }),
       // C6: write-gated data-source targets use the same owner-scoped boundary. Existing targets
       // ignore this dep; the C6 target requires it and fails closed instead of inventing a service

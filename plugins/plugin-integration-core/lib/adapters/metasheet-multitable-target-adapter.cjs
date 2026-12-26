@@ -29,6 +29,7 @@ const {
   isStockPreparationNamespaceObjectId,
   refuseIfGoverned,
 } = require('../stock-preparation-governed-sheet-probe.cjs')
+const { authorizeSheetRead, sheetReadRefusal } = require('../multitable-sheet-read-authority.cjs')
 const { MACHINE_WRITEBACK_FIELD_IDS } = require('../stock-preparation-templates.cjs')
 const {
   MACHINE_COLUMN_WRITE_CODES,
@@ -876,10 +877,15 @@ function mapRecordFieldsToLogical(data, physicalToLogical) {
 // context.api.dataSourceWrites facade), backed by context.api.multitable.records over our
 // own plugin sheets. Field names are mapped logical<->physical so the planner's value-diff
 // classifier (logical) and the record store (physical) agree.
-function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe } = {}) {
+//
+// The plan compares source rows with stored rows, so building it reads the target sheet: `operatorId` is the user who
+// asked for it, `targetObject` the one object the plan writes and `targetFields` its key and compared fields.
+function createMetaSheetMultitableWriteSource({ system, context, governedSheetProbe, operatorId, targetObject, targetFields } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const objects = normalizeObjects(normalizedSystem.config)
   const fieldMapCache = new Map()
+  // Stored ids of the target sheet's hidden columns, as `test()` was told.
+  let hiddenTargetColumns = new Set()
   // S3 fix round 2 (F3): per object, is the configured sheet a read-only system sheet (host probe, once per run).
   // PR-6: per object, the governed-sheet probe's answer — SHARED by `test()` and the row writes, so a C6 request
   // probes each object once (failures never cached).
@@ -938,8 +944,8 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       // PR-6: the C6 planner calls `test()` FIRST in both phases (dry-run: before the source read and the token
       // mint; apply: right after the token is consumed, before any row), and nothing catches it — so a governed
       // sheet is refused HERE as one typed 409 (no token minted; at apply no row written). A refusal thrown from
-      // insertRows / updateRows would instead be caught per row and become dead letters. `test()` is not told
-      // which object the plan writes, so it probes EVERY configured object (fail closed). Throwing, not
+      // insertRows / updateRows would instead be caught per row and become dead letters. `test()` probes
+      // EVERY configured object, not only the one the plan writes (fail closed). Throwing, not
       // `success: false`, keeps the code (success:false would collapse into 422 C6_WRITE_TARGET_TEST_FAILED).
       if (ready) {
         for (const objectConfig of Object.values(objects)) {
@@ -951,6 +957,13 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
             await machineKeys.forObject(objectConfig, await fieldMapForObject(objectConfig), objectConfig.keyFields)
           }
         }
+        // Only the pipeline's own target: its rows are the ones the plan looks up.
+        const target = getObjectConfig(objects, targetObject)
+        const { hidden } = await authorizeSheetRead({ context, operatorId, sheetId: target.sheetId })
+        // The counts tell what a looked-up or compared column holds, so none of them may be a hidden one.
+        const storedIds = hidden.size > 0 ? await fieldMapForObject(target) : {}
+        if (!Array.isArray(targetFields) || targetFields.some((field) => hidden.has(mapLogicalFieldName(field, storedIds)))) throw sheetReadRefusal()
+        hiddenTargetColumns = hidden
       }
       return {
         success: ready,
@@ -976,9 +989,11 @@ function createMetaSheetMultitableWriteSource({ system, context, governedSheetPr
       for (const field of physicalKeyFields) filters[field] = physicalKeyData[field]
       const matches = await recordsApi.queryRecords({ sheetId: objectConfig.sheetId, filters, limit: 2, offset: 0 })
       const list = Array.isArray(matches) ? matches : []
+      // A mapping can reach into a column by path (`tags[]`), so hidden columns leave the row itself.
+      const shown = (data) => Object.fromEntries(Object.entries(data || {}).filter(([field]) => !hiddenTargetColumns.has(field)))
       // map each stored physical record back to logical so the planner's writableFields
       // value-diff compares like-for-like.
-      return { data: list.map((record) => mapRecordFieldsToLogical(record.data || {}, physicalToLogical)), metadata: {} }
+      return { data: list.map((record) => mapRecordFieldsToLogical(shown(record.data), physicalToLogical)), metadata: {} }
     },
     async insertRows(dataSourceId, object, rows, policy, principal) {
       const recordsApi = getRecordsApi(context)

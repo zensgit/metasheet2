@@ -125,7 +125,7 @@ function registration(overrides = {}) {
 }
 
 function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, breakAdapter = false, onMetadata = () => {}, createHandlers: create = createHandlers } = {}) {
-  const log = { describe: 0, credentials: 0, selects: [] }
+  const log = { describe: 0, credentials: 0, selects: [], operators: [] }
   const facade = {
     async test() { return { success: true } },
     async getSchema() { return { tables: [], views: [] } },
@@ -184,6 +184,7 @@ function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, brea
       adapterRegistry: {
         createAdapter(system, deps) {
           if (breakAdapter) throw new Error(SENTINEL)
+          log.operators.push(deps.operatorId)
           return createSqlAdapter({ system, ...deps })
         },
         listAdapterKinds() { return ['http', SQL] },
@@ -302,6 +303,7 @@ const tests = [
     })
     assert.equal((await m.call('single', { inputs: { key: 'C-0' } })).reason, 'ok')
     assert.deepEqual(m.log.selects.map(({ principal: who, options }) => [who, options.limit]), [[OWNER, 100], [OWNER, 100]])
+    assert.deepEqual(m.log.operators, [OWNER, OWNER], 'the adapter is told who asked')
     assert.deepEqual(m.log.selects[1].options.where, { code: 'C-0' })
     assert.equal((await m.call('single')).reason, 'input_unresolved', 'a missing key is not a source fault')
   })],

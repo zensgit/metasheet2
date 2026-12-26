@@ -50,6 +50,8 @@ const STOCK_PREPARATION_RESOLVED_FIELD_ID_MAP = Object.fromEntries(
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field) => [field.id, `fld_${field.id}`]),
 )
 
+const { sheetReadPort, withSheetReadPort } = require('./support/sheet-read-authority-kit.cjs')
+
 const READ_USER = {
   id: 'user_read',
   tenantId: 'tenant_1',
@@ -188,7 +190,11 @@ function createMockContext(options = {}) {
 
   return {
     context: {
-      services: { stockPreparationProjectWriterActivity: options.writerActivity },
+      services: {
+        stockPreparationProjectWriterActivity: options.writerActivity,
+        // Default: whoever sends the request may read the whole sheet. `sheetReadAuthority` sets another answer, or none.
+        multitableSheetReadAuthority: 'sheetReadAuthority' in options ? options.sheetReadAuthority : sheetReadPort({ readableFieldIds: [] }),
+      },
       api: {
         http: {
           addRoute(method, routePath, handler) {
@@ -1885,6 +1891,7 @@ async function testPipelineRoutes() {
     pipelineId: 'pipe_1',
     triggeredBy: 'api',
     runAs: 'user',
+    operatorId: 'user_write',
   })
   assert.equal('allowInactive' in runCall[1], false)
   assert.equal('sourceRecords' in runCall[1], false)
@@ -3615,6 +3622,19 @@ async function testRunAndDeadLetterRoutes() {
     runAs: 'user',
   })
   assert.equal('allowInactive' in findCall(calls, 'replayDeadLetter')[1], false)
+  // The answer reports the letter without the stored source row, for an administrator too; the rest is unchanged.
+  const adminReplay = await invoke(routes, 'POST', '/api/integration/dead-letters/:id/replay', {
+    user: ADMIN_USER, params: { id: 'dl_1' }, query: { includePayload: 'true' }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1' },
+  })
+  assertOkResponse(adminReplay, 202)
+  for (const answer of [res, adminReplay]) {
+    assert.equal(answer.body.data.run.id, 'run_replay_1')
+    assert.equal(answer.body.data.deadLetter.id, 'dl_1')
+    assert.equal(answer.body.data.deadLetter.payloadRedacted, true)
+    assert.equal('sourcePayload' in answer.body.data.deadLetter, false, 'the answer carries no source row')
+    assert.equal('transformedPayload' in answer.body.data.deadLetter, false)
+    assert.equal(JSON.stringify(answer.body).includes('MAT-001'), false)
+  }
   assert.equal('sourceRecords' in findCall(calls, 'replayDeadLetter')[1], false)
   assert.equal('details' in findCall(calls, 'replayDeadLetter')[1], false)
 }
@@ -4391,13 +4411,14 @@ async function testTemplatePreviewLiveBulkRead() {
   const { services } = createMockServices()
   services.externalSystemRegistry.getExternalSystemForAdapter = async (input) => ({ ...stagingSystem, id: input.id })
   // a REAL staging source-adapter backed by a mocked recordsApi (the live bulk-read path, not a fixture index)
-  services.adapterRegistry.createAdapter = () => createMetaSheetStagingSourceAdapter({
+  services.adapterRegistry.createAdapter = (_system, deps) => createMetaSheetStagingSourceAdapter({
     system: stagingSystem,
-    context: { api: { multitable: { records: { async queryRecords(input) {
+    operatorId: deps && deps.operatorId,
+    context: withSheetReadPort({ api: { multitable: { records: { async queryRecords(input) {
       queryCalls += 1
       const offset = Number(input.offset || 0); const limit = Number(input.limit || currentRows.length)
       return currentRows.slice(offset, offset + limit)
-    } } } } },
+    } } } } }, sheetReadPort({ readableFieldIds: ['sourceCode', 'fNumber', 'fName', 'enabled'] })),
   })
   const { routes } = mountRoutes(services)
   const previewBody = () => ({
@@ -4457,9 +4478,13 @@ async function testTemplatePreviewBulkReadGuards() {
     input.id === 'erp_sys'
       ? { id: 'erp_sys', tenantId: 'tenant_1', workspaceId: 'workspace_1', name: 'K3', kind: 'erp', role: 'target' }
       : { ...stagingSystem, id: input.id }
-  services.adapterRegistry.createAdapter = (system) => {
+  services.adapterRegistry.createAdapter = (system, deps) => {
     createAdapterCalls += 1
-    return createMetaSheetStagingSourceAdapter({ system, context: { api: { multitable: { records: { async queryRecords() { queryCalls += 1; return [] } } } } } })
+    return createMetaSheetStagingSourceAdapter({
+      system,
+      operatorId: deps && deps.operatorId,
+      context: withSheetReadPort({ api: { multitable: { records: { async queryRecords() { queryCalls += 1; return [] } } } } }, sheetReadPort({ readableFieldIds: [] })),
+    })
   }
   const { routes } = mountRoutes(services)
   const rule = { targetField: 'FUnitGroupID', sourceType: 'from_reference_table', domain: 'unit', sourceField: 'unitGroupSourceCode', shape: 'object-passthrough', completeness: 'require-fnumber-fname' }
@@ -4483,6 +4508,287 @@ async function testTemplatePreviewBulkReadGuards() {
   res = await invoke(routes, 'POST', '/api/integration/templates/preview', { user: WRITE_USER, body: { ...base, referenceMappingSources: [{ domain: 'unit', systemId: 'ms_staging_1', object: 'unit_dict' }] } })
   assert.equal(createAdapterCalls, 1, 'a valid staging source DOES create the adapter')
   assert.ok(queryCalls >= 1, 'a valid staging source DOES read')
+}
+
+// ── Reading a sheet needs the requester's own right ──────────────────────────────────────────────
+
+const K3_READ_CONFIG = {
+  version: 1, systemId: 'sys_1', requiredKind: 'erp:k3-wise-webapi', object: 'material', mode: 'single_record',
+  readPath: '/K3API/Material/GetDetail', readMethod: 'POST', operations: ['read'], keyField: 'FNumber', containerPaths: ['Data'],
+}
+
+// Every route that may read rows of a multitable sheet through a source adapter names the requester as the operator:
+// the user who sent the request, never the pipeline's creator and never a value from the request. The pipeline run
+// and dry run are checked below, the source preflight in its own suite.
+const operatorSites = {
+  async 'read-source probe'() {
+    return sourceAdapterDeps({}, (routes) => invoke(routes, 'POST', '/api/integration/external-systems/:id/read-source-probe', {
+      user: WRITE_USER, params: { id: 'sys_1' }, body: { config: K3_READ_CONFIG, inputs: { key: 'M-001' } },
+    }))
+  },
+  async 'configured read'() {
+    return sourceAdapterDeps({
+      readSourceConfigStore: { async getForRuntime(input) { return { id: input.id, systemId: 'sys_1', status: 'approved', config: { ...K3_READ_CONFIG, fieldMap: [{ source: 'FName', target: 'col_name' }] } } } },
+    }, (routes) => invoke(routes, 'POST', '/api/integration/read-source-configs/:id/read', {
+      user: WRITE_USER, params: { id: 'rsc_ok' }, body: { inputs: { key: 'M-001' } },
+    }))
+  },
+  async 'composition run'() {
+    const step = { ...K3_READ_CONFIG, mode: 'resolver_lookup', readPath: '/K3API/Material/GetList', containerPaths: ['Data.Rows'], resolverRule: 'exactly_one', fieldMap: [{ source: 'FItemID', target: 'internal_id' }] }
+    return sourceAdapterDeps({
+      readSourceConfigStore: { async getForRuntime(input) { return { id: input.id, systemId: 'sys_1', status: 'approved', config: step } } },
+      readSourceCompositionConfigStore: { async getForRuntime(input) {
+        return { id: input.id, status: 'approved', name: 'c', config: { version: 1, name: 'c', operations: ['read'], steps: [
+          { id: 'a', readSourceConfigId: 'cfg_a' },
+          { id: 'b', readSourceConfigId: 'cfg_b', input: { fromStep: 'a', sourceTarget: 'internal_id', toInput: 'key' } },
+        ] } }
+      } },
+    }, (routes) => invoke(routes, 'POST', '/api/integration/read-source-compositions/:id/run', {
+      user: WRITE_USER, params: { id: 'rscc_1' }, body: { inputs: { key: 'M-001' } },
+    }))
+  },
+  async 'template preview'() {
+    return sourceAdapterDeps({ externalSystemRegistry: { async getExternalSystemForAdapter(input) { return { id: input.id, kind: 'metasheet:staging', config: {} } } } },
+      (routes) => invoke(routes, 'POST', '/api/integration/templates/preview', { user: WRITE_USER, body: {
+        bodyKey: 'Data', payloadTemplate: {}, sourceRecord: { code: 'STD' },
+        fieldRules: [{ targetField: 'FUnitGroupID', sourceType: 'from_reference_table', domain: 'unit', sourceField: 'code', shape: 'object-passthrough', completeness: 'require-fnumber-fname' }],
+        referenceMappingSources: [{ domain: 'unit', systemId: 'ms_staging_1', object: 'unit_dict' }],
+      } }))
+  },
+  async 'external-write dry-run'() {
+    const world = sheetReadWorld()
+    await world.dryRun()
+    return world.adapterDeps
+  },
+  async 'external-write apply'() {
+    const world = sheetReadWorld()
+    const token = (await world.dryRun()).body.data.dryRunToken
+    world.adapterDeps.length = 0
+    await world.apply(token)
+    return world.adapterDeps
+  },
+}
+
+async function sourceAdapterDeps(overrides, send) {
+  const deps = []
+  const { services } = createMockServices({
+    externalSystemRegistry: { async getExternalSystemForAdapter(input) { return { id: input.id, kind: 'erp:k3-wise-webapi', credentials: {}, config: { objects: {} } } } },
+    adapterRegistry: { createAdapter(_system, given) {
+      deps.push(given)
+      return { async read() { return { records: [], raw: { Data: { FName: 'x', Rows: [{ FItemID: '1' }] } }, done: true } } }
+    } },
+    ...overrides,
+  })
+  await send(mountRoutes(services).routes)
+  return deps
+}
+
+async function testEverySourceReadNamesTheRequester() {
+  const wrong = []
+  for (const [site, run] of Object.entries(operatorSites)) {
+    const deps = await run()
+    assert.ok(deps.length > 0, `${site}: the route built its source adapter`)
+    if (!deps.every((given) => given && given.operatorId === 'user_write')) wrong.push(site)
+  }
+  assert.deepEqual(wrong, [], 'source adapters built without the requester as operator')
+}
+
+async function testRunRoutesNameTheRequester() {
+  const { calls, services } = createMockServices()
+  const { routes } = mountRoutes(services)
+  for (const path of ['/api/integration/pipelines/:id/run', '/api/integration/pipelines/:id/dry-run']) {
+    await invoke(routes, 'POST', path, {
+      user: WRITE_USER, params: { id: 'pipe_1' }, query: { operatorId: 'user_other' },
+      body: { tenantId: 'tenant_1', workspaceId: 'workspace_1', mode: 'manual', operatorId: 'user_other' },
+    })
+  }
+  assert.deepEqual(findCalls(calls, 'runPipeline').map(([, input]) => input.operatorId), ['user_write', 'user_write'])
+}
+
+// External write from one sheet to another: the real staging source adapter, the real write source and the real C6
+// lifecycle. `grants` lists the sheets each user may read; the pipeline belongs to somebody who may read them all.
+// `hidden`: the columns of the target sheet that their definition hides from everyone.
+function sheetReadWorld({ grants = { user_write: ['sheet_src', 'sheet_tgt'] }, contextOptions } = {}) {
+  const { createAdapterRegistry } = require('../lib/contracts.cjs')
+  const { createMetaSheetStagingSourceAdapterFactory } = require('../lib/adapters/metasheet-staging-source-adapter.cjs')
+  const allowed = { user_creator: ['sheet_src', 'sheet_tgt', 'sheet_unrelated'], ...grants }
+  const hidden = []
+  const port = sheetReadPort(({ userId, sheetId }) => {
+    if (!(allowed[userId] || []).includes(sheetId)) return null
+    if (sheetId === 'sheet_src') return { readableFieldIds: ['c', 'n'] }
+    return { readableFieldIds: ['code', 'name', 'other'].filter((field) => !hidden.includes(field)), hiddenFieldIds: [...hidden] }
+  })
+  const rows = [
+    { id: 'rec_s1', sheetId: 'sheet_src', version: 1, data: { c: 'MAT-1', n: 'Bolt' } },
+    { id: 'rec_t1', sheetId: 'sheet_tgt', version: 1, data: { code: 'MAT-0', name: 'Nut' } },
+  ]
+  const recordCalls = []
+  const recordsApi = {
+    async queryRecords(input) {
+      recordCalls.push(['queryRecords', input.sheetId])
+      return rows.filter((row) => row.sheetId === input.sheetId && Object.entries(input.filters || {}).every(([field, value]) => row.data[field] === value))
+        .slice(input.offset || 0, (input.offset || 0) + (input.limit || 1000))
+    },
+    async createRecord(input) { recordCalls.push(['createRecord', input.sheetId]); const row = { id: `rec_${rows.length + 1}`, sheetId: input.sheetId, version: 1, data: { ...input.data } }; rows.push(row); return row },
+    async patchRecord(input) { recordCalls.push(['patchRecord', input.sheetId]); return rows.find((row) => row.id === input.recordId) },
+  }
+  const base = { tenantId: 'tenant_1', workspaceId: 'workspace_1', status: 'active' }
+  const systems = {
+    source_rs: { ...base, id: 'source_rs', name: 'staging', kind: 'metasheet:staging', role: 'source', config: { objects: { items: { sheetId: 'sheet_src', fields: ['c', 'n'] } } } },
+    target_rs: { ...base, id: 'target_rs', name: 'own sheet', kind: 'metasheet:multitable', role: 'target', config: { objects: {
+      unrelated: { sheetId: 'sheet_unrelated', keyFields: ['code'], fieldDetails: [{ id: 'code' }] },
+      approved_materials: { sheetId: 'sheet_tgt', keyFields: ['code'], fieldDetails: [{ id: 'code' }, { id: 'name' }] },
+    } } },
+  }
+  const pipeline = {
+    ...base, id: 'pipe_rs', name: 'sheet to sheet', sourceSystemId: 'source_rs', sourceObject: 'items', targetSystemId: 'target_rs', targetObject: 'approved_materials',
+    createdBy: 'user_creator', options: { source: { filters: { n: 'Bolt' } } },
+    fieldMappings: [{ sourceField: 'c', targetField: 'code' }, { sourceField: 'n', targetField: 'name' }],
+  }
+  const adapterDeps = []
+  const registry = createAdapterRegistry().registerAdapter('metasheet:staging', createMetaSheetStagingSourceAdapterFactory({
+    context: withSheetReadPort({ api: { multitable: { records: recordsApi } } }, contextOptions ? contextOptions.sheetReadAuthority : port),
+  }))
+  const { services } = createMockServices({
+    externalSystemRegistry: {
+      async getExternalSystemForAdapter(input) { return systems[input.id] },
+      async getExternalSystem(input) { return publicTargetView(systems[input.id]) },
+    },
+    adapterRegistry: { createAdapter(system, deps) { adapterDeps.push(deps); return registry.createAdapter(system, deps) } },
+    pipelineRegistry: { async getPipeline() { return { ...pipeline } } },
+  })
+  const storage = createMemoryStorage()
+  const { routes } = mountRoutes(services, { storage, recordsApi, sheetReadAuthority: port, ...contextOptions })
+  const send = (path, body) => invoke(routes, 'POST', `/api/integration/pipelines/:id/external-write/${path}`, {
+    user: WRITE_USER, params: { id: pipeline.id }, body: { tenantId: 'tenant_1', workspaceId: 'workspace_1', ...body },
+  })
+  return {
+    port, rows, recordCalls, adapterDeps, allowed, hidden,
+    tokens: () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:')),
+    dryRun: (body) => send('dry-run', body),
+    apply: (token) => send('apply', { confirm: { dryRunToken: token } }),
+  }
+}
+
+function assertSheetReadRefused(res, name) {
+  assert.equal(res.statusCode, 403, `${name}: ${JSON.stringify(res.body)}`)
+  assert.equal(res.body.error.code, 'FORBIDDEN', name)
+  assert.match(res.body.error.message, /permission denied/, name)
+  assert.equal(/sheet_(src|tgt)|MAT-|Bolt/.test(JSON.stringify(res.body)), false, `${name}: the answer names neither the sheet nor its content`)
+}
+
+const externalWriteReadCases = {
+  async 'both sheets readable: the preview and the write work, asked for the requester and the pipeline\'s own sheets only'() {
+    const world = sheetReadWorld()
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assert.equal(dry.body.data.counts.add, 1)
+    // The target object is asked first; the other object of the target system is not asked for at all.
+    assert.deepEqual(world.port.calls, [{ userId: 'user_write', sheetId: 'sheet_tgt' }, { userId: 'user_write', sheetId: 'sheet_src' }])
+    const applied = await world.apply(dry.body.data.dryRunToken)
+    assertOkResponse(applied, 200)
+    assert.equal(applied.body.data.counts.written, 1)
+    assert.equal(world.port.calls.some((call) => call.sheetId === 'sheet_unrelated' || call.userId !== 'user_write'), false)
+  },
+  async 'target sheet not readable: refused before the source read and before a token'() {
+    const world = sheetReadWorld({ grants: { user_write: ['sheet_src'] } })
+    assertSheetReadRefused(await world.dryRun(), 'dry run')
+    assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+    assert.deepEqual(world.port.calls.map((call) => call.sheetId), ['sheet_tgt'])
+  },
+  async 'a target key or mapped column hidden by its definition: refused before the source read and before a token'() {
+    for (const column of ['code', 'name']) {
+      const world = sheetReadWorld()
+      world.hidden.push(column)
+      assertSheetReadRefused(await world.dryRun(), `dry run, ${column}`)
+      assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+    }
+  },
+  async 'a hidden target column that the pipeline does not map changes nothing'() {
+    const world = sheetReadWorld()
+    world.hidden.push('other')
+    const dry = await world.dryRun()
+    assertOkResponse(dry, 200)
+    assertOkResponse(await world.apply(dry.body.data.dryRunToken), 200)
+  },
+  async 'a mapped target column hidden after the dry run: the apply is refused, uses up its token and writes no row'() {
+    const world = sheetReadWorld()
+    const token = (await world.dryRun()).body.data.dryRunToken
+    world.hidden.push('name')
+    world.recordCalls.length = 0
+    assertSheetReadRefused(await world.apply(token), 'apply')
+    assert.deepEqual([world.tokens(), world.recordCalls, world.rows.length], [[], [], 2])
+  },
+  async 'source sheet not readable: refused with no row read and no token'() {
+    const world = sheetReadWorld({ grants: { user_write: ['sheet_tgt'] } })
+    assertSheetReadRefused(await world.dryRun(), 'dry run')
+    assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+  },
+  async 'host without the read authority: refused'() {
+    const world = sheetReadWorld({ contextOptions: { sheetReadAuthority: undefined } })
+    assertSheetReadRefused(await world.dryRun(), 'dry run')
+    assert.deepEqual([world.tokens(), world.recordCalls], [[], []])
+  },
+  async 'a refused apply uses up its token and writes no row'() {
+    for (const lost of ['sheet_tgt', 'sheet_src']) {
+      const world = sheetReadWorld()
+      const token = (await world.dryRun()).body.data.dryRunToken
+      assert.equal(world.tokens().length, 1)
+      world.allowed.user_write = ['sheet_src', 'sheet_tgt'].filter((sheetId) => sheetId !== lost)
+      world.recordCalls.length = 0
+      assertSheetReadRefused(await world.apply(token), `apply without ${lost}`)
+      assert.deepEqual([world.tokens(), world.recordCalls, world.rows.length], [[], [], 2], `${lost}: token used up, nothing read or written`)
+      world.allowed.user_write = ['sheet_src', 'sheet_tgt']
+      const again = await world.apply(token)
+      assert.equal(again.body.ok, false, 'the same token does not work a second time')
+      assert.equal(world.rows.length, 2)
+    }
+  },
+}
+
+async function testExternalWriteReadsBothSheetsForTheRequester() {
+  const failures = []
+  for (const [name, run] of Object.entries(externalWriteReadCases)) {
+    await run().catch((error) => failures.push(`${name}: ${error.message}`))
+  }
+  assert.deepEqual(failures, [])
+}
+
+// The stock-preparation pull reads its PLM source and its own target sheets through its own checks; the sheet read
+// authority is not part of it. With no authority, and with one that fails when asked, the pull runs unchanged.
+async function testStockPreparationPullDoesNotAskTheSheetReadAuthority() {
+  for (const kind of ['data-source:sql-readonly', 'bridge:legacy-sql-readonly']) {
+    for (const sheetReadAuthority of [undefined, sheetReadPort(() => { throw new Error('not part of the pull') })]) {
+      const records = createTableActionRecordsApi()
+      const adapterDeps = []
+      const { services } = createMockServices({
+        externalSystemRegistry: { async getExternalSystemForAdapter(input) {
+          return { id: input.id, tenantId: input.tenantId, workspaceId: input.workspaceId, name: 'PLM', kind, role: 'source', config: { dataSourceId: 'ds_plm', object: 'DN_PDM_PathExAttrInfo' } }
+        } },
+        adapterRegistry: { createAdapter(_system, deps) { adapterDeps.push(deps); return createTableActionSourceAdapter() } },
+      })
+      const { routes } = mountRoutes(services, {
+        recordsApi: records.recordsApi,
+        sheetReadAuthority,
+        config: {
+          stockPreparationTableActions: [tableActionConfig({ source: { externalSystemId: 'plm_source', kind } })],
+          stockPrepApplySandbox: { enabled: true, allowedTargetObjectIds: ['stockPreparationMain'] },
+        },
+      })
+      const send = (path, body) => invoke(routes, 'POST', `/api/integration/table-actions/:actionId/${path}`, {
+        user: WRITE_USER, params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID }, body,
+      })
+      const dry = await send('dry-run', { parameters: { projectNo: 'P-001' } })
+      assertOkResponse(dry, 200)
+      assert.equal(dry.body.data.status, 'ready')
+      const applied = await send('apply', { parameters: { projectNo: 'P-001' }, confirm: { dryRunToken: dry.body.data.dryRunToken } })
+      assertOkResponse(applied, 200)
+      assert.ok(records.calls.length > 0, `${kind}: the pull reached its own target sheet`)
+      assert.ok(adapterDeps.length > 0)
+      assert.equal(adapterDeps.some((deps) => deps && 'operatorId' in deps), false, `${kind}: no operator on the pull's source adapter`)
+      if (sheetReadAuthority) assert.deepEqual(sheetReadAuthority.calls, [], `${kind}: the authority is not asked`)
+    }
+  }
 }
 
 function tableActionConfig(overrides = {}) {
@@ -7278,7 +7584,7 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
   const probeModule = require('../lib/stock-preparation-governed-sheet-probe.cjs')
   const GOVERNED = probeModule.GOVERNED_SHEET_WRITE_CODES.REFUSED
 
-  function world(objectKey = 'approved_materials', { probe = true } = {}) {
+  function world(objectKey = 'approved_materials', { probe = true, contextOptions = {} } = {}) {
     const storage = createMemoryStorage()
     const rows = [{ id: 'rec_g2', sheetId: 'sheet_governed_c6', version: 1, data: { code: 'G-2', name: 'Gadget', qty: 5 } }]
     const recordCalls = []
@@ -7319,7 +7625,7 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
       pipelineRegistry: { async getPipeline(input) { return { ...pipeline, id: input.id } } },
       ...(probe ? { stockPreparationGovernedSheetProbe: governedSheetProbe } : {}),
     })
-    const { routes } = mountRoutes(services, { storage, recordsApi })
+    const { routes } = mountRoutes(services, { storage, recordsApi, ...contextOptions })
     const tokens = () => Array.from(storage.map.keys()).filter((key) => key.startsWith('integration:c6-write-dry-run-token:'))
     async function governSheet() {
       const fixture = await refreshKit.candidateHoldFixture()
@@ -7345,6 +7651,15 @@ async function testPipelineExternalWriteGovernedSheetRoute() {
   assert.deepEqual(h1.recordCalls, [], 'no record IO at all')
   const text = JSON.stringify(res.body)
   for (const forbidden of ['sheet_governed_c6', 'CELLVALUE', 'G-1']) assert.equal(text.includes(forbidden), false, `${forbidden} leaked`)
+
+  // ...and the governed-sheet answer comes first: an operator without the read right gets the same 409, unasked.
+  const unread = sheetReadPort(null)
+  const h1b = world('approved_materials', { contextOptions: { sheetReadAuthority: unread } })
+  await h1b.governSheet()
+  res = await h1b.dryRun(READ_USER)
+  assert.equal(res.statusCode, 409, JSON.stringify(res.body))
+  assert.equal(res.body.error.code, GOVERNED)
+  assert.deepEqual(unread.calls, [])
 
   // H-02: a token minted while NOT governed; the sheet becomes governed; the apply is refused and burns the token.
   const h2 = world()
@@ -10444,6 +10759,10 @@ async function main() {
   await testTemplatePreviewReferenceMappingResolution()
   await testTemplatePreviewLiveBulkRead()
   await testTemplatePreviewBulkReadGuards()
+  await testEverySourceReadNamesTheRequester()
+  await testRunRoutesNameTheRequester()
+  await testExternalWriteReadsBothSheetsForTheRequester()
+  await testStockPreparationPullDoesNotAskTheSheetReadAuthority()
   await testExternalSystemRoutes()
   await testReadSmokeRoute()
   await testReadSourceProbeRoute()
