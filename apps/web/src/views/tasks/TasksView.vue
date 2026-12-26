@@ -8,7 +8,7 @@
            it is checked first, before the detail read's own states. -->
       <template v-if="taskId">
         <header class="tasks-view__header">
-          <h1 id="tasks-view-title">{{ t.detailTitle }}</h1>
+          <h1 id="tasks-view-title" ref="detailHeadingRef" tabindex="-1">{{ t.detailTitle }}</h1>
           <router-link class="tasks-view__back-link" :to="backPath" data-testid="tasks-detail-back-link">
             &larr; {{ backPath === '/todo' ? t.backToTodos : backPath === '/tasks' ? t.backToList : t.backToTaskList }}
           </router-link>
@@ -71,6 +71,7 @@
               >{{ t.detailSourceRecord }}</span>
             </p>
 
+            <h3 ref="assigneesHeadingRef" tabindex="-1">{{ t.createAssigneesLabel }}</h3>
             <ul class="tasks-view__detail-assignees" data-testid="tasks-detail-assignees">
               <li
                 v-for="assignee in detailResult.task.assignees"
@@ -107,6 +108,7 @@
                  folded until it is asked for. -->
             <div v-if="canManageTaskMembers" class="tasks-view__member-pick">
               <button
+                ref="pickAssigneeRef"
                 type="button"
                 data-testid="tasks-detail-pick-assignee"
                 :disabled="detailActionPending"
@@ -371,7 +373,7 @@
             <!-- M3 §3.5: followers. §3.5's `GET /api/tasks/:id` never carries this list — see
                  `followersState`'s docblock in the script for why `null` (not `[]`) means "unknown". -->
             <section class="tasks-view__followers" data-testid="tasks-detail-followers-section">
-              <h3>{{ t.followersHeading }}</h3>
+              <h3 ref="followersHeadingRef" tabindex="-1">{{ t.followersHeading }}</h3>
               <ul v-if="followersState !== null" data-testid="tasks-detail-followers">
                 <li v-for="followerId in followersState" :key="followerId" data-testid="tasks-detail-follower">
                   <span>{{ personName(followerId) }}</span>
@@ -400,6 +402,7 @@
               </p>
               <div v-if="canManageTaskMembers" class="tasks-view__member-pick">
                 <button
+                  ref="pickFollowerRef"
                   type="button"
                   data-testid="tasks-detail-pick-follower"
                   :disabled="detailActionPending"
@@ -1399,6 +1402,12 @@ const followerError = ref<string | null>(null)
 // (`GET /api/tasks/:id/people`). The names are kept only from an `ok` answer; anything else leaves
 // the ids as they are.
 const pickerMode = ref<TaskPeoplePickerMode | null>(null)
+const pickAssigneeRef = ref<HTMLButtonElement | null>(null)
+const pickFollowerRef = ref<HTMLButtonElement | null>(null)
+const assigneesHeadingRef = ref<HTMLElement | null>(null)
+const followersHeadingRef = ref<HTMLElement | null>(null)
+const detailHeadingRef = ref<HTMLElement | null>(null)
+let pickerFocusToken: number | null = null
 const addAssigneeByIdOpen = ref(false)
 const addFollowerByIdOpen = ref(false)
 const taskPeople = shallowRef<Map<string, TaskPerson> | null>(null)
@@ -2670,6 +2679,24 @@ async function onAddAssignee(): Promise<void> {
   }
 }
 
+function cancelPickerFocus(): void {
+  pickerFocusToken = null
+  document.removeEventListener('focusin', cancelPickerFocus, true)
+  window.removeEventListener('blur', cancelPickerFocus)
+}
+
+async function restorePickerFocus(kind: TaskPeoplePickerMode, token: number): Promise<void> {
+  // The refresh can replace the button, and Vue still needs to remove its disabled attribute.
+  await nextTick()
+  if (pickerFocusToken !== token) return
+  cancelPickerFocus()
+  if (!detailActionHolds(token) || document.activeElement !== document.body) return
+  const button = kind === 'assignee' ? pickAssigneeRef.value : pickFollowerRef.value
+  const heading = kind === 'assignee' ? assigneesHeadingRef.value : followersHeadingRef.value
+  const target = button ?? heading ?? detailHeadingRef.value
+  target?.focus()
+}
+
 /** Package 1b: the picker's people, added one at a time through the same write as the user-id form,
  *  in the order they were ticked; the first failure stops the rest and shows next to the form.
  *  The batch belongs to the identity the picker's rows were read under (see `peopleIdentityHolds`):
@@ -2688,6 +2715,13 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
   actionErrorKind.value = null
   const token = ++detailActionToken
   detailActionPending.value = true
+  // A refresh can remove the control the user moved to and leave focus on the body again.
+  const active = document.activeElement
+  if (active === document.body || active?.closest('.task-people-picker')) {
+    pickerFocusToken = token
+    document.addEventListener('focusin', cancelPickerFocus, true)
+    window.addEventListener('blur', cancelPickerFocus)
+  }
   let added = false
   let failed = false
   try {
@@ -2721,6 +2755,7 @@ async function addPickedMembers(kind: TaskPeoplePickerMode, userIds: string[]): 
     await loadDetail(id)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
+    await restorePickerFocus(kind, token)
   }
 }
 
@@ -3379,6 +3414,7 @@ if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleSt
 
 onBeforeUnmount(() => {
   disposed = true
+  cancelPickerFocus()
   ordinaryCreateAttempt.reset()
   listGeneration += 1
   memberPeople.dispose()
@@ -3466,6 +3502,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  cancelPickerFocus()
   ordinaryCreateAttempt.reset()
   createPeoplePickerOpen.value = false
   resetCreateDueControls()

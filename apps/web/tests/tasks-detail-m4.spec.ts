@@ -3319,6 +3319,23 @@ describe('package 1b — the people picker on the detail page', () => {
     })
   }
 
+  async function confirmOne(el: HTMLElement, kind: 'assignee' | 'follower'): Promise<void> {
+    h_.peopleSearchReply.mockImplementationOnce(() => found([{ id: 'u7', name: '赵六', canUseTasks: true }]))
+    const button = `tasks-detail-pick-${kind}`
+    must(el, button).focus()
+    await click(el, button)
+    await searchFor(el, '赵')
+    const tab = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    tab()
+    expect(document.activeElement).toBe(must(el, 'task-people-picker-check'))
+    tick(el, 'u7')
+    await flush()
+    tab()
+    tab()
+    expect(document.activeElement).toBe(must(el, 'task-people-picker-confirm'))
+    await click(el, 'task-people-picker-confirm')
+  }
+
   beforeEach(() => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({ canEdit: true, canManageMembers: true })))
   })
@@ -3396,6 +3413,7 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(text(el, 'tasks-detail-membership-error')).toBe('对方还不能使用任务功能，请管理员先为其开通任务权限。')
     expect(shown(el, 'tasks-action-error')).toBeNull()
     expect(detailReads()).toBe(2)
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
   })
 
   it('assignee mode: someone who cannot use tasks yet is marked and cannot be ticked; follower mode: marked and can be', async () => {
@@ -3440,6 +3458,16 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
   })
 
+  it('Escape returns focus to the follower button without writing', async () => {
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-pick-follower')
+    must(el, 'task-people-picker-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-follower'))
+    expect(h_.followerReply).not.toHaveBeenCalled()
+  })
+
   for (const button of ['tasks-detail-pick-assignee', 'tasks-detail-pick-follower']) {
     it(`opened by a click that does not focus ${button} (macOS Safari), cancel still puts focus back on it`, async () => {
       const el = await mountAt('/tasks/t1')
@@ -3464,6 +3492,8 @@ describe('package 1b — the people picker on the detail page', () => {
     await searchFor(el, '赵')
     tick(el, 'u7')
     await flush()
+    const focus = vi.spyOn(must(el, 'tasks-detail-pick-assignee'), 'focus')
+    must(el, 'task-people-picker-confirm').focus()
     await click(el, 'task-people-picker-confirm')
     await flush()
     expect(shown(el, 'task-people-picker')).toBeNull()
@@ -3471,12 +3501,121 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(disabled(el, 'tasks-detail-pick-assignee')).toBe(true)
     expect(must(el, 'tasks-detail-pick-assignee').closest('[role="dialog"]')).toBeNull()
     expect(document.activeElement).toBe(document.body)
+    expect(focus).not.toHaveBeenCalled()
+    focus.mockRestore()
     held.resolve(jsonResponse(200, { id: 't1', status: 'open', completionMode: 'all', assignees: [{ userId: 'u1', completedAt: null }, { userId: 'u7', completedAt: null }] }))
     await flush()
     await flush()
     expect(disabled(el, 'tasks-detail-pick-assignee')).toBe(false)
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
+  })
+
+  it('follower confirm waits for the refreshed button', async () => {
+    const el = await mountAt('/tasks/t1')
+    const refresh = deferred<Response>()
+    h_.detailReply.mockImplementationOnce(() => refresh.promise)
+    await confirmOne(el, 'follower')
+    expect(detailReads()).toBe(2)
+    must(el, 'tasks-detail-loading')
+    expect(document.activeElement).toBe(document.body)
+    refresh.resolve(jsonResponse(200, memberBody({ canManageMembers: true }, { followers: ['u5', 'u7'] })))
+    await flush()
+    expect(disabled(el, 'tasks-detail-pick-follower')).toBe(false)
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-follower'))
+  })
+
+  for (const [kind, zh, heading] of [
+    ['assignee', true, '负责人'],
+    ['assignee', false, 'Assignees'],
+    ['follower', true, '关注人'],
+    ['follower', false, 'Followers'],
+  ] as const) {
+    it(`focuses the ${heading} heading when the ${kind} button disappears`, async () => {
+      h_.zh = zh
+      const el = await mountAt('/tasks/t1')
+      h_.detailReply.mockImplementationOnce(() => jsonResponse(200, memberBody({ canEdit: true, canManageMembers: false })))
+      await confirmOne(el, kind)
+      expect(shown(el, `tasks-detail-pick-${kind}`)).toBeNull()
+      expect(document.activeElement?.tagName).toBe('H3')
+      expect(document.activeElement?.textContent).toBe(heading)
+    })
+  }
+
+  it('a refused write returns focus to the enabled opener without a refresh', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.followerReply.mockImplementationOnce(() => jsonResponse(422, { error: { code: 'INACTIVE_ORG_MEMBER' } }))
+    await confirmOne(el, 'follower')
+    must(el, 'tasks-detail-follower-error')
+    expect(detailReads()).toBe(1)
+    expect(disabled(el, 'tasks-detail-pick-follower')).toBe(false)
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-follower'))
+  })
+
+  it('a failed refresh moves focus to the detail heading', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.detailReply.mockImplementationOnce(() => jsonResponse(500, {}))
+    await confirmOne(el, 'assignee')
+    must(el, 'tasks-detail-error')
+    expect(document.activeElement).toBe(el.querySelector('h1'))
+  })
+
+  it('keeps focus on the back link chosen during the refresh', async () => {
+    const el = await mountAt('/tasks/t1')
+    const refresh = deferred<Response>()
+    h_.detailReply.mockImplementationOnce(() => refresh.promise)
+    await confirmOne(el, 'assignee')
+    must(el, 'tasks-detail-loading')
+    const back = must(el, 'tasks-detail-back-link')
+    back.focus()
+    refresh.resolve(jsonResponse(200, memberBody({ canManageMembers: true })))
+    await flush()
+    must(el, 'tasks-detail-pick-assignee')
+    expect(document.activeElement).toBe(back)
+  })
+
+  it('does not reclaim focus if the refresh removes the control the user chose', async () => {
+    const held = deferred<Response>()
+    h_.followerReply.mockImplementationOnce(() => held.promise)
+    const el = await mountAt('/tasks/t1')
+    await confirmOne(el, 'follower')
+    const toggle = must(el, 'tasks-detail-add-follower-by-id-toggle')
+    toggle.focus()
+    expect(document.activeElement).toBe(toggle)
+    held.resolve(jsonResponse(200, { id: 't1', followers: ['u5', 'u7'] }))
+    await flush()
+    expect(toggle.isConnected).toBe(false)
+    must(el, 'tasks-detail-pick-follower')
     expect(document.activeElement).toBe(document.body)
   })
+
+  it('does not restore focus after the window loses focus during a failed write', async () => {
+    const held = deferred<Response>()
+    h_.assigneeReply.mockImplementationOnce(() => held.promise)
+    const el = await mountAt('/tasks/t1')
+    await confirmOne(el, 'assignee')
+    window.dispatchEvent(new Event('blur'))
+    held.resolve(jsonResponse(422, { error: { code: 'INACTIVE_ORG_MEMBER' } }))
+    await flush()
+    must(el, 'tasks-detail-membership-error')
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  for (const [visit, path] of [['switching tasks', '/tasks/t2'], ['leaving the page', '/multitable/sheet/view']] as const) {
+    it(`ignores a late confirm after ${visit} and returning to the same task`, async () => {
+      h_.detailReply.mockImplementation((id: string) => jsonResponse(200, memberBody({ canManageMembers: true }, { id })))
+      const held = deferred<Response>()
+      h_.followerReply.mockImplementationOnce(() => held.promise)
+      const el = await mountAt('/tasks/t1')
+      await confirmOne(el, 'follower')
+      expect(disabled(el, 'tasks-detail-pick-follower')).toBe(true)
+      await go(path)
+      await go('/tasks/t1')
+      held.resolve(jsonResponse(200, { id: 't1', followers: ['u5', 'u7'] }))
+      await flush()
+      expect(disabled(el, 'tasks-detail-pick-follower')).toBe(false)
+      expect(document.activeElement).toBe(document.body)
+    })
+  }
 
   it('the pick buttons follow the member controls: a viewer who cannot manage members has neither', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({ canEdit: true, canManageMembers: false })))
