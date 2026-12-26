@@ -357,6 +357,16 @@ suite('MO-H0 hard-rule scan', () => {
         .toMatchObject({ checks: 2, ran: 1, incomplete: 1, clean: false })
     }, 60_000)
 
+    // Every check ran in full: what the counts say decides, and only a listed signature leaves the report clean.
+    it.each([
+      ['a violation', [1, 0, 0, 0], false], ['a dangling reference', [0, 1, 0, 0], false], ['an unresolved row', [0, 0, 1, 0], false],
+      ['a listed signature only', [0, 0, 0, 1], true], ['nothing', [0, 0, 0, 0], true],
+    ] as const)('after a complete scan that found %s (%s), clean is %s', async (_name, [violations, dangling, unresolved, listed], clean) => {
+      const found = one('t:found', `SELECT ${violations} AS violations, ${dangling} AS dangling, ${unresolved} AS unresolved, ${listed} AS listed`)
+      expect(await runHardRuleScan({ spec: specOf(found, fast) }))
+        .toMatchObject({ checks: 2, ran: 2, partial: 0, incomplete: 0, violations, dangling, unresolved, listed, clean })
+    }, 60_000)
+
     it('starts no check once the total budget is spent', async () => {
       expect(await runHardRuleScan({ spec: specOf(fast, fast), budget: { totalMs: 0 } }))
         .toMatchObject({ checks: 2, ran: 0, incomplete: 2, clean: false })

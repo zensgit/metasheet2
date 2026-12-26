@@ -2,8 +2,12 @@
  * MO-H0: the multi-organization run changes the schema and a switch of the database it is given, so it takes only one
  * named as disposable. No environment variable overrides that.
  */
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
+import yaml from 'js-yaml'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setup } from '../multi-org/global-setup'
 import {
@@ -20,6 +24,71 @@ const backend = path.resolve(__dirname, '../..')
 const read = (file: string): string => fs.readFileSync(path.join(backend, '../..', file), 'utf8')
 const onDisk = fs.readdirSync(path.join(backend, 'tests/integration'))
   .filter(name => /\.(test|spec)\.(c|m)?[jt]sx?$/.test(name)).map(name => `tests/integration/${name}`)
+
+/** A directory of its own, resolved so that the paths a child process reports are the ones it was given. */
+function inSandbox<T>(use: (root: string) => T): T {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mo-h0-run-')))
+  try { return use(root) } finally { fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+/**
+ * Runs the entry script itself, copied beside three made-up integration files. `pnpm` is a script that leaves the results
+ * and the report a lane would (without a result for `omitted`), and `pg` answers nothing. The rest is the shipped code.
+ */
+function runEntry(omitted: string | null): { status: number | null; problems: string[]; output: string } {
+  return inSandbox(root => {
+    for (const directory of ['tests/multi-org', 'tests/org-isolation/manifests']) {
+      fs.cpSync(path.join(backend, directory), path.join(root, directory), { recursive: true })
+    }
+    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(root, 'node_modules'), 'dir')
+    fs.mkdirSync(path.join(root, 'tests/integration'), { recursive: true })
+    for (const name of ['alpha.test.ts', 'beta.test.ts', 'task-gamma.db.test.ts']) fs.writeFileSync(path.join(root, 'tests/integration', name), '')
+    fs.mkdirSync(path.join(root, 'bin'))
+    fs.writeFileSync(path.join(root, 'bin/pnpm'), [
+      '#!/usr/bin/env node',
+      "const fs = require('fs'), path = require('path')",
+      'const args = process.argv.slice(2)',
+      "if (args[0] !== 'exec') process.exit(0)",
+      "const at = args.findIndex(arg => arg.startsWith('--outputFile.json='))",
+      `const files = args.slice(at + 1).filter(file => file !== ${JSON.stringify(omitted)})`,
+      "fs.writeFileSync(args[at].slice('--outputFile.json='.length), JSON.stringify({ testResults: files.map(file => ({",
+      "  name: path.join(process.cwd(), file), status: 'passed', message: '',",
+      "  assertionResults: [{ status: 'passed', failureMessages: [] }] })) }))",
+      `fs.writeFileSync('artifacts/multi-org/missing-org.json', ${JSON.stringify(JSON.stringify(reportOfDatabase('lane', {}, [])))})`,
+    ].join('\n'), { mode: 0o755 })
+    const pg = createRequire(path.join(backend, 'package.json')).resolve('pg')
+    const stub = path.join(root, 'pg-stub.cjs')
+    fs.writeFileSync(stub, [
+      `const { Client } = require(${JSON.stringify(pg)})`,
+      'Client.prototype.connect = async function () {}',
+      'Client.prototype.query = async function () { return { rows: [] } }',
+      'Client.prototype.end = async function () {}',
+    ].join('\n'))
+    const run = spawnSync(process.execPath, [
+      path.join(backend, 'node_modules/tsx/dist/cli.mjs'), '--require', stub, path.join(root, 'tests/multi-org/run-lanes.ts'),
+    ], {
+      cwd: root, encoding: 'utf8', timeout: 90_000,
+      env: { ...process.env, PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`, DATABASE_URL: 'postgresql://u@127.0.0.1:1/mo_multiorg_ci' },
+    })
+    const written = path.join(root, 'artifacts/multi-org/missing-org.json')
+    const problems = fs.existsSync(written) ? (JSON.parse(fs.readFileSync(written, 'utf8')) as { problems: string[] }).problems : []
+    return { status: run.status, problems, output: `${run.stdout}${run.stderr}` }
+  })
+}
+
+/** The exit code of the workflow's last word on a report: the script of its own step, run as the runner runs it. */
+function summaryExit(report: Record<string, unknown>): number | null {
+  const workflow = yaml.load(read('.github/workflows/mo-multi-org-suite.yml')) as {
+    jobs: Record<string, { steps: Array<{ name?: string; run?: string }> }>
+  }
+  const script = workflow.jobs['multi-org-suite'].steps.find(step => step.name === 'Summarize the report')!.run!
+  return inSandbox(root => {
+    const artifacts = path.join(root, 'packages/core-backend/artifacts/multi-org')
+    fs.mkdirSync(artifacts, { recursive: true })
+    fs.writeFileSync(path.join(artifacts, 'missing-org.json'), JSON.stringify(report))
+    return spawnSync('bash', ['-e', '-c', script], { cwd: root, env: { ...process.env, GITHUB_STEP_SUMMARY: path.join(root, 'summary.md') } }).status
+  })
+}
 
 describe('MO-H0 multi-organization run', () => {
   afterEach(() => { vi.unstubAllEnvs() })
@@ -144,6 +213,21 @@ describe('MO-H0 multi-organization run', () => {
     expect(suiteEnvironment(inherited)).toEqual({ PATH: '/bin' })
     expect(inherited.MIGRATION_EXCLUDE).toBe('a.sql')
   })
+
+  it('records a file that did not run as a problem of the run, and exits non-zero for it', () => {
+    const whole = runEntry(null)
+    expect(whole, whole.output).toMatchObject({ status: 0, problems: [] })
+    const short = runEntry('tests/integration/beta.test.ts')
+    expect(short.problems, short.output).toEqual(['default: tests/integration/beta.test.ts: no result'])
+    expect(short.status, short.output).toBe(1)
+  }, 200_000)
+
+  it('fails the job, not only prints, on an incomplete run and on an overcounted table', () => {
+    const clean = { ...reportOfDatabase('lane', {}, []), lanes: [], notRun: [], problems: [] }
+    expect(summaryExit(clean)).toBe(0)
+    expect(summaryExit({ ...clean, problems: ['default: tests/integration/a.test.ts: no result'] })).toBe(1)
+    expect(summaryExit({ ...clean, overcounted: ['approval_instances'] })).toBe(1)
+  }, 60_000)
 
   it('accepts the suffix a suite-named database gets, and no shared name', () => {
     expect(isDisposableDatabase('admin_review_synthetic_mo_multiorg')).toBe(true)
