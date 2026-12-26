@@ -1257,7 +1257,7 @@ async function main() {
     }
   })
   await run('totals are the exact products of the archived quantities, and are sent without rounding', () => {
-    // A chain of assemblies as the expansion multiplies it.
+    // A chain of assemblies as the legacy expansion multiplied it.
     const chain = (version, quantities, extra) => {
       let total = 1
       const lines = quantities.map((quantity, i) => ['K-' + i, total *= quantity, { designQty: quantity, pathKey: JSON.stringify(['m', ...quantities.slice(0, i + 1).map((_, j) => 'k' + j)]), ...extra }])
@@ -1322,11 +1322,26 @@ async function main() {
     const parts = { ...bom, ...Object.fromEntries(factors.map((_, i) => ['p' + i, ['K-' + i, '件' + i, 'Q235']])) }
     const chain = amounts => amounts.map((amount, i) => [i ? 'p' + (i - 1) : 'main', 'p' + i, amount])
     const [before, after] = [await receivedBom(1, 'main', parts, chain(factors)), await receivedBom(2, 'main', parts, chain(factors.slice().reverse()))]
-    const total = ({ lines }) => [...lines.values()].find(line => line.childDrawingNo === 'K-4').totalQuantity
-    assert.ok(Math.abs(total(after) - total(before)) > 2 * Number.EPSILON * total(after))
-    const { rows, details } = projectSnapshotChanges(after, before)
-    assert.equal(rows.some(row => row.componentCode === 'K-4'), false)
-    assert.deepEqual(kindsOf(details).at(-1), ['K-4', ['perLevelChanged']])
+    const last = ({ lines }) => [...lines.values()].find(line => line.childDrawingNo === 'K-4')
+    assert.deepEqual([last(before).totalQuantity, last(after).totalQuantity], [44.10204, 44.10204])
+    // Keep the original rounding witness for two old archives and for a pull across the upgrade.
+    const legacy = batch => {
+      const copy = structuredClone(batch)
+      let total = 1
+      for (const line of copy.lines.values()) {
+        total *= line.designQty
+        line.totalQuantity = total
+      }
+      return copy
+    }
+    const oldBefore = legacy(before)
+    const oldAfter = legacy(after)
+    assert.ok(Math.abs(last(oldAfter).totalQuantity - last(oldBefore).totalQuantity) > 2 * Number.EPSILON * last(oldAfter).totalQuantity)
+    for (const [from, to] of [[oldBefore, oldAfter], [oldBefore, after], [before, after]]) {
+      const { rows, details } = projectSnapshotChanges(to, from)
+      assert.equal(rows.some(row => row.componentCode === 'K-4'), false)
+      assert.deepEqual(kindsOf(details).at(-1), ['K-4', ['perLevelChanged']])
+    }
   })
   await run('a declared relationship setting that changed is named for a line that moved as well', async () => {
     const parts = { ...bom, clip: ['J2601-07', '卡箍', 'Q235'] }

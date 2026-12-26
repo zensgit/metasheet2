@@ -8,6 +8,7 @@
 
 const { scrubSecretStringValue } = require('./payload-redaction.cjs')
 const { MAX_READ_LIMIT } = require('./contracts.cjs')
+const { storableQuantity, quantityProduct } = require('./stock-preparation-quantity.cjs')
 const {
   applyExtFieldMapping,
   isNormalizedExtFieldMapping,
@@ -1245,7 +1246,7 @@ function matchesByField(rows, field, value) {
   return rows.filter((row) => toKey(readField(row, field)) === key)
 }
 
-function parseQuantity(value, context) {
+function parseQuantity(value, context, parentTotal) {
   // Hold-not-zero: a SQL NULL or blank/whitespace-only string is an ABSENT
   // quantity, not a measured one — Number(null) === 0 and Number('') === 0
   // are both finite, so without this guard an absent source quantity would
@@ -1253,8 +1254,9 @@ function parseQuantity(value, context) {
   // (see totalQuantity below). Force it through the same invalid_quantity
   // path a garbled ('not-a-number') value already takes instead. A STATED
   // numeric 0 (isBlank(0) is false) is a real measured zero and stays valid.
-  const numeric = isBlank(value) ? NaN : Number(value)
-  if (!Number.isFinite(numeric)) {
+  const numeric = isBlank(value) ? null : storableQuantity(value)
+  const total = numeric === null || parentTotal === undefined ? numeric : quantityProduct(parentTotal, numeric)
+  if (total === null) {
     return {
       ok: false,
       error: {
@@ -1265,7 +1267,7 @@ function parseQuantity(value, context) {
       },
     }
   }
-  return { ok: true, value: numeric }
+  return { ok: true, value: numeric, total }
 }
 
 function isActiveBomHead(row, activeField) {
@@ -2336,12 +2338,13 @@ async function walkPlmProjectBom(input, run) {
   }
   // A node the walk is going to descend into, described by exactly what `expandChildren` reads off
   // its row: the component id and version (its bomHead filter), its 图号 (the parent half of its
-  // children's dedupe key), its depth (the max_depth refusal) and its path (the cycle refusal).
+  // children's dedupe key), its total (quantity checks), depth (max_depth) and path (cycle checks).
   function nodeInfoOf(row, pathTokens, position) {
     return {
       componentSourceId: row.componentSourceId,
       sourceVersion: row.sourceVersion,
       componentCode: row.componentCode,
+      totalQuantity: row.totalQuantity,
       depth: row.depth,
       pathTokens,
       position,
@@ -2400,7 +2403,7 @@ async function walkPlmProjectBom(input, run) {
         field: plan.bomDetail.quantityField,
         depth: nextDepth,
         relation: 'child',
-      })
+      }, info.totalQuantity)
       if (!qty.ok) continue
       // A folder graph can reach the same part from several siblings. Share one part read
       // and leave descent to the first visit, which also checks ancestry.
@@ -2434,6 +2437,7 @@ async function walkPlmProjectBom(input, run) {
           componentSourceId,
           sourceVersion: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
           componentCode: plan.part.codeField ? readField(partRow, plan.part.codeField) : undefined,
+          totalQuantity: qty.total,
           depth: nextDepth,
           pathTokens: info.pathTokens.concat(childSourceId),
           position: position.concat(index, 1),
@@ -2490,6 +2494,7 @@ async function walkPlmProjectBom(input, run) {
         componentSourceId,
         sourceVersion: candidate.sourceVersion,
         componentCode: candidate.componentCode,
+        totalQuantity: candidate.rawQuantity,
         depth: 0,
         pathTokens: candidate.pathTokens,
         position: [1, candidateIndex],
@@ -2784,7 +2789,7 @@ async function walkPlmProjectBom(input, run) {
           field: plan.bomDetail.quantityField,
           depth: nextDepth,
           relation: 'child',
-        })
+        }, parentRow.totalQuantity)
         if (!qty.ok) {
           if (!indexing) addRowError(qty.error)
           continue
@@ -2825,7 +2830,7 @@ async function walkPlmProjectBom(input, run) {
           depth: nextDepth,
           partRow,
           rawQuantity: qty.value,
-          totalQuantity: parentRow.totalQuantity * qty.value,
+          totalQuantity: qty.total,
           active: true,
           sortLine: plan.bomDetail.sortField ? readField(detail, plan.bomDetail.sortField) : undefined,
           extFieldMapping,
