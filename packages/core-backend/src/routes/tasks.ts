@@ -35,6 +35,7 @@ import {
   leaveTask,
   listComments,
   removeAssignee,
+  replaceAssignee,
   removeFollower,
   setTaskParent,
   switchCompletionMode,
@@ -436,6 +437,20 @@ export function tasksRouter(): Router | null {
         return
       }
       const result = await removeAssignee({ orgId: org, actorId: actorId(req), taskId: req.params.id, userId: req.params.userId })
+      res.json(result)
+    } catch (err) {
+      sendError(res, err)
+    }
+  })
+
+  router.post('/api/tasks/:id/assignees/:userId/replacement', authenticate, rbacGuard('tasks', 'write'), async (req, res) => {
+    try {
+      const org = orgId(req)
+      if (!org) {
+        res.status(422).json({ error: { code: 'ORG_MISSING' } })
+        return
+      }
+      const result = await replaceAssignee({ orgId: org, actorId: actorId(req), taskId: req.params.id, userId: req.params.userId, body: req.body })
       res.json(result)
     } catch (err) {
       sendError(res, err)

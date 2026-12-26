@@ -19,7 +19,7 @@ import {
 } from '../../src/services/task-list-records'
 import { completeTask, countPending, createTask, listTasksPage, parseTaskPage, reopenTask, toTaskPendingItem } from '../../src/services/task-records'
 import { fingerprintTaskCreate } from '../../src/services/task-create'
-import { addAssignee, addComment, addFollower, deleteTaskById, leaveTask, removeAssignee, removeFollower, switchCompletionMode } from '../../src/services/task-structure'
+import { addAssignee, addComment, addFollower, deleteTaskById, leaveTask, removeAssignee, removeFollower, replaceAssignee, switchCompletionMode } from '../../src/services/task-structure'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
 import { sendError } from '../../src/routes/tasks-http'
 import {
@@ -1279,13 +1279,15 @@ describe('task member writes (M4 PR-3a, [own-53])', () => {
     state.respond = undefined
   })
 
-  it('a caller whose `edit` comes only from a list is the 404 on all four writes, whatever the body or the path user id; the decision reads no list identity and nothing is written', async () => {
+  it('a caller whose `edit` comes only from a list is the 404 on all five writes, whatever the body or the path user id; the decision reads no list identity and nothing is written', async () => {
     respondWith({ createdBy: 'usr-0', assignees: ['usr-2'], followers: ['usr-3'], memberships: [['tlst_1', 'edit']] })
     const calls = [
       () => addAssignee({ ...base, body: { userId: 'usr-1' } }),
       () => addAssignee({ ...base, body: { userId: '..' } }),
       () => removeAssignee({ ...base, userId: 'usr-2' }),
       () => removeAssignee({ ...base, userId: '..' }),
+      () => replaceAssignee({ ...base, userId: 'usr-2', body: { userId: 'usr-1' } }),
+      () => replaceAssignee({ ...base, userId: '..', body: {} }),
       () => addFollower({ ...base, body: { userId: 'usr-1' } }),
       () => addFollower({ ...base, body: { userId: 7 } }),
       () => removeFollower({ ...base, userId: 'usr-3' }),

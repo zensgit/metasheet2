@@ -166,6 +166,7 @@ describe('tasks auth gate', () => {
     { label: 'GET /api/tasks/:id/parent-candidates', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/parent-candidates` },
     { label: 'GET /api/tasks/:id/events', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/events` },
     { label: 'POST /api/tasks/:id/assignees', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/assignees`, body: { userId: M3_TARGET } },
+    { label: 'POST /api/tasks/:id/assignees/:userId/replacement', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/assignees/${M3_TARGET}/replacement`, body: { userId: M3_TARGET } },
     { label: 'DELETE /api/tasks/:id/assignees/:userId', code: 'write', method: 'delete', path: (c) => `/api/tasks/${c.taskId}/assignees/${M3_TARGET}` },
     { label: 'PATCH /api/tasks/:id/completion-mode', code: 'write', method: 'patch', path: (c) => `/api/tasks/${c.taskId}/completion-mode`, body: { completionMode: 'any' } },
     { label: 'POST /api/tasks/:id/followers', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/followers`, body: { userId: M3_TARGET } },

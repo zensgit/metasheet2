@@ -16,6 +16,7 @@ import {
   deleteTaskById,
   leaveTask,
   removeAssignee,
+  replaceAssignee,
   removeFollower,
   switchCompletionMode,
 } from '../../src/services/task-structure'
@@ -890,11 +891,87 @@ describe('tasks M3 membership real db', () => {
     })
   })
 
+  describe('replacing an assignee', () => {
+    async function seeded(label: string) {
+      const { orgId, userA, userB } = ids(label)
+      const [userC, userD] = [`usrC_${label}_${randomUUID()}`, `usrD_${label}_${randomUUID()}`]
+      await orgMembers.seed(orgId, [userB, userC, userD])
+      const { id: taskId } = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA, userB, userC], completionMode: 'all' })
+      const replace = (from: string, to: string, actorId = userA) => replaceAssignee({ orgId, actorId, taskId, userId: from, body: { userId: to } })
+      const events = async () => (await poolManager.get().query<{ event_type: string }>(
+        'SELECT event_type FROM task_events WHERE task_id = $1 ORDER BY event_type', [taskId])).rows.map((r) => r.event_type)
+      return { orgId, userA, userB, userC, userD, taskId, replace, events }
+    }
+
+    it('the last open part changes hands without completing the task in between; the others keep their completion', async () => {
+      const { orgId, userA, userB, userC, userD, taskId, replace, events } = await seeded('replace')
+      for (const actorId of [userA, userB]) await completeTask({ orgId, actorId, taskId })
+      const before = await assigneeRows(taskId)
+      const { version } = await taskRow(taskId)
+      const result = await replace(userC, userD)
+      const rows = await assigneeRows(taskId)
+      expect(rows).toEqual([...before.filter((r) => r.userId !== userC), { userId: userD, completedAt: null }].sort((a, b) => (a.userId < b.userId ? -1 : 1)))
+      expect(result).toMatchObject({ status: 'open', completionMode: 'all', assignees: rows })
+      expect(await taskRow(taskId)).toMatchObject({ status: 'open', version })
+      const types = await events()
+      expect(types).toEqual(expect.arrayContaining(['assignee_added', 'assignee_removed']))
+      expect(types).not.toContain('completed')
+      expect(types).not.toContain('reopened')
+      // The answer was lost and the request is sent again.
+      await expect(replace(userC, userD)).resolves.toMatchObject({ assignees: rows })
+      expect(await events()).toEqual(types)
+      await assertDoneCompletedAtInvariant(orgId)
+    })
+
+    it('refusals write nothing', async () => {
+      const { orgId, userA, userB, userC, userD, taskId, replace, events } = await seeded('replaceno')
+      await completeTask({ orgId, actorId: userB, taskId })
+      const [rows, types] = [await assigneeRows(taskId), await events()]
+      const outsider = `usrX_${randomUUID()}`
+      await expect(replace(userC, outsider)).rejects.toMatchObject({ status: 422, code: 'INACTIVE_ORG_MEMBER' })
+      await expect(replace(userC, userC)).rejects.toMatchObject({ status: 422, code: 'INVALID_ASSIGNEES' })
+      await expect(replace(userC, userA)).rejects.toMatchObject({ status: 409, code: 'ASSIGNEES_CHANGED' })
+      await expect(replace(outsider, userD)).rejects.toMatchObject({ status: 409, code: 'ASSIGNEES_CHANGED' })
+      await expect(replace(userB, userD)).rejects.toMatchObject({ status: 409, code: 'ASSIGNEE_COMPLETED' })
+      await expect(replace(userC, userD, userD)).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+      expect(await assigneeRows(taskId)).toEqual(rows)
+      expect(await events()).toEqual(types)
+    })
+
+    it('two people handing the same part over at once: one takes effect, the other is told', async () => {
+      const { userA, userB, userC, userD, taskId, replace, orgId } = await seeded('replacerace')
+      const userE = `usrE_${randomUUID()}`
+      await orgMembers.seed(orgId, [userE])
+      const settled = await Promise.allSettled([replace(userC, userD), replace(userC, userE, userB)])
+      expect(settled.map((s) => s.status).sort()).toEqual(['fulfilled', 'rejected'])
+      expect(settled.find((s) => s.status === 'rejected')).toMatchObject({ reason: { status: 409, code: 'ASSIGNEES_CHANGED' } })
+      const now = (await assigneeRows(taskId)).map((r) => r.userId)
+      expect(now).toHaveLength(3)
+      expect(now).toEqual(expect.arrayContaining([userA, userB]))
+      expect(now).not.toContain(userC)
+    })
+
+    it('over HTTP', async () => {
+      const { orgId, userB } = ids('replacehttp')
+      const me = `usrH_${randomUUID()}`
+      const next = `usrN_${randomUUID()}`
+      const bearer = await actorBearer(orgId, me)
+      await orgMembers.seed(orgId, [userB, next])
+      const { id } = await createTask({ orgId, creatorId: me, title: '任务', assignees: [userB], completionMode: 'all' })
+      const res = await app().post(`/api/tasks/${id}/assignees/${userB}/replacement`).set('Authorization', `Bearer ${bearer}`).send({ userId: next })
+      expect(res.status).toBe(200)
+      expect(res.body.assignees).toEqual([{ userId: next, completedAt: null }])
+      const again = await app().post(`/api/tasks/${id}/assignees/${me}/replacement`).set('Authorization', `Bearer ${bearer}`).send({ userId: userB })
+      expect(again.status).toBe(409)
+      expect(again.body).toEqual({ error: { code: 'ASSIGNEES_CHANGED' } })
+    })
+  })
+
   // M3R2-CONC-2/TM-2. Gate-6-style blocked-waiter cells: a third connection
   // holds the org structure lock, each production write is launched and
   // must queue on that same advisory key (granted=false) without settling;
   // once released, it completes with its normal result.
-  describe('gate 6: the six membership/mode writes take the org structure lock', () => {
+  describe('gate 6: the seven membership/mode writes take the org structure lock', () => {
     type LockCtx = { orgId: string; userA: string; userB: string; userC: string; taskId: string }
     type LockCase = {
       label: string
@@ -914,6 +991,12 @@ describe('tasks M3 membership real db', () => {
         label: 'removeAssignee',
         run: (c) => removeAssignee({ orgId: c.orgId, actorId: c.userA, taskId: c.taskId, userId: c.userB }),
         check: async (c) => { expect((await assigneeRows(c.taskId)).map((r) => r.userId)).not.toContain(c.userB) },
+      },
+      {
+        label: 'replaceAssignee',
+        addsC: true,
+        run: (c) => replaceAssignee({ orgId: c.orgId, actorId: c.userA, taskId: c.taskId, userId: c.userB, body: { userId: c.userC } }),
+        check: async (c) => { expect((await assigneeRows(c.taskId)).map((r) => r.userId).sort()).toEqual([c.userA, c.userC].sort()) },
       },
       {
         label: 'switchCompletionMode',

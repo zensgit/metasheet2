@@ -27,6 +27,7 @@ import {
   applyAddFollower,
   applyRemoveAssignee,
   applyRemoveFollower,
+  applyReplaceAssignee,
   applySwitchCompletionMode,
   type TaskMembershipStatus,
 } from '../tasks/task-membership'
@@ -402,6 +403,55 @@ export async function removeAssignee(input: { orgId: string; actorId: string; ta
     return membershipResponse(input.taskId, result.status, task.mode, result.rows)
   })
   // RULED(2026-10-07): [R16] sent only once the transaction above committed.
+  counts.publish()
+  return response
+}
+
+/** Hands one assignee's open part to someone else in one transaction; the status never changes. */
+export async function replaceAssignee(input: {
+  orgId: string
+  actorId: string
+  taskId: string
+  userId: string
+  body: unknown
+}): Promise<MembershipResponse> {
+  const counts = taskCountsSignal()
+  const response = await withOrgStructure(input.orgId, async (db) => {
+    const task = await loadTask(db, input.taskId, input.orgId)
+    const { assignees: rows } = await loadMembersForChange(db, task, input)
+    const fromUserId = requireMemberUserId(input.userId)
+    const toUserId = requireMemberUserId(bodyField(input.body, 'userId'))
+    if (fromUserId === toUserId) fail(422, 'INVALID_ASSIGNEES')
+    const now = new Date()
+    const result = applyReplaceAssignee({
+      mode: task.mode,
+      status: asMembershipStatus(task.status),
+      rows,
+      now,
+      actorId: input.actorId,
+      fromUserId,
+      toUserId,
+    })
+    if (result.ok === false) fail(409, result.reason === 'completed' ? 'ASSIGNEE_COMPLETED' : 'ASSIGNEES_CHANGED')
+    if (result.events.length > 0) {
+      // The same checks as `addAssignee`: never for the caller taking the part over themselves.
+      if (toUserId !== input.actorId) {
+        await assertActiveOrgMembers(db, input.orgId, [toUserId])
+        await assertTaskAccess(db, [toUserId])
+      }
+      await db.query(`DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2`, [input.taskId, fromUserId])
+      await db.query(
+        `INSERT INTO task_assignees (task_id, user_id, completed_at, assigned_by) VALUES ($1, $2, NULL, $3)`,
+        [input.taskId, toUserId, input.actorId],
+      )
+    }
+    const written = await writeMembershipEvents(db, input.taskId, result.events, now)
+    await enqueueTaskEventNotifications(db, { orgId: input.orgId, taskId: input.taskId, createdBy: task.createdBy, events: written })
+    if (result.events.length > 0) {
+      counts.note({ before: assigneeIds(rows), after: assigneeIds(result.rows) })
+    }
+    return membershipResponse(input.taskId, result.status, task.mode, result.rows)
+  })
   counts.publish()
   return response
 }
