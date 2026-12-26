@@ -112,7 +112,6 @@ const BOUND_SOURCE_SQL = `SELECT 1 AS found FROM org_directory_sources
   WHERE org_id = $1 AND provider = 'dingtalk' AND tenant_key = lower($2) AND state = 'bound'`
 // Both statements ask the registry only where there is one: MO-A2a adds `orgs`, and the report also reads a database
 // that migration has not reached.
-const OWNED_BY_ACTIVE_ORG = ` AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = $1 AND o.status = 'active')`
 
 // Who the platform gate admits (ensurePlatformAdmin, routes/admin-directory.ts): the role 'admin' from the account or
 // from RBAC, or the '*:*' permission by any grant. `users.is_admin` alone admits nobody, so it does not count.
@@ -146,7 +145,7 @@ async function resolvesToOneBoundSource(
   if (!row || row.status !== 'active' || !row.corp_id || !row.org_id) return false
   if (connectionId !== undefined && row.id !== connectionId) return false
   if (!isDingTalkCorpAllowed(String(row.corp_id))) return false
-  const bound = await query(registry ? BOUND_SOURCE_SQL + OWNED_BY_ACTIVE_ORG : BOUND_SOURCE_SQL, [row.org_id, row.corp_id])
+  const bound = await query(BOUND_SOURCE_SQL, [row.org_id, row.corp_id])
   return bound.rows.length === 1 && !await movedToStrictLogin(query, row.id)
 }
 
