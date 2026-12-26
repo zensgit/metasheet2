@@ -656,10 +656,10 @@
           type="button"
           class="sp-board__link"
           data-testid="stock-prep-project-fields-save"
-          :disabled="fieldsBusy || !fieldsChanged"
+          :disabled="fieldsBusy || fieldsConflict || !fieldsChanged"
           @click="saveProjectFields"
         >
-          {{ fieldsBusy
+          {{ fieldsBusy && !fieldsConflict
             ? bi(fieldsPlain('fields_saving').zh, fieldsPlain('fields_saving').en)
             : bi(fieldsPlain('fields_save_action').zh, fieldsPlain('fields_save_action').en) }}
         </button>
@@ -683,6 +683,28 @@
           <span v-if="fieldsNoticeText.zhNext">{{ bi(fieldsNoticeText.zhNext, fieldsNoticeText.enNext ?? '') }}</span>
           <code v-if="fieldsNotice.kind === 'refused' && fieldsNotice.code" class="sp-board__token">{{ fieldsNotice.code }}</code>
         </p>
+        <div v-if="fieldsConflict" class="sp-board__fields-conflict" data-testid="stock-prep-project-fields-conflict">
+          <span v-if="fieldsBusy">{{ bi('正在读取最新值…', 'Loading the latest values…') }}</span>
+          <template v-else-if="!conflictingFields.length">
+            {{ bi('未能读取最新值。', 'Could not load the latest values.') }}
+            <button type="button" class="sp-board__link" data-testid="stock-prep-project-fields-retry" @click="readProjectFieldsConflict">
+              {{ bi('重新读取', 'Try again') }}
+            </button>
+          </template>
+          <div v-for="key in conflictingFields" :key="key" class="sp-board__fields-choice">
+            <span>
+              {{ bi(fieldsPlain(`field_${key}`).zh, fieldsPlain(`field_${key}`).en) }}
+              {{ bi('最新值', 'Latest value') }}
+              <strong>{{ projectFields.fields?.[key] ?? bi('（空）', '(empty)') }}</strong>
+            </span>
+            <button type="button" class="sp-board__link" :data-testid="`stock-prep-project-fields-use-latest-${key}`" @click="resolveProjectField(key, 'latest')">
+              {{ bi('采用最新值', 'Use latest value') }}
+            </button>
+            <button type="button" class="sp-board__link" :data-testid="`stock-prep-project-fields-keep-draft-${key}`" @click="resolveProjectField(key, 'draft')">
+              {{ bi('保留我的草稿', 'Keep my draft') }}
+            </button>
+          </div>
+        </div>
       </div>
       <StockPreparationProjectRules
         v-if="rulesVisible"
@@ -992,7 +1014,9 @@ import {
   stockPrepProjectFieldsDraft,
   stockPrepProjectNumbersMatch,
   stockPrepProjectTargetFillTarget,
+  STOCK_PREP_PROJECT_FIELD_KEYS,
   STOCK_PREP_PROJECT_FIELD_TEXT_LIMITS,
+  type StockPrepProjectFieldKey,
   type StockPrepProjectFieldsDraft,
   type StockPrepProjectFieldsSaveOutcome,
   type StockPrepProjectFieldsState,
@@ -3158,6 +3182,9 @@ const projectFields = ref<StockPrepProjectFieldsState | null>(null)
 const fieldsDraft = ref<StockPrepProjectFieldsDraft>(stockPrepProjectFieldsDraft(null))
 const fieldsBusy = ref(false)
 const fieldsNotice = ref<StockPrepProjectFieldsSaveOutcome | null>(null)
+const fieldsConflict = computed(() => fieldsNotice.value?.kind === 'refused'
+  && fieldsNotice.value.status === 409 && fieldsNotice.value.code === 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+const conflictingFields = ref<StockPrepProjectFieldKey[]>([])
 let projectFieldsGeneration = 0
 
 function fieldsPlain(id: string): StockPrepPlainEntry {
@@ -3165,6 +3192,8 @@ function fieldsPlain(id: string): StockPrepPlainEntry {
 }
 
 function setProjectFields(state: StockPrepProjectFieldsState | null): void {
+  conflictingFields.value = []
+  if (fieldsConflict.value) fieldsNotice.value = null
   projectFields.value = state
   fieldsDraft.value = stockPrepProjectFieldsDraft(state?.fields ?? null)
 }
@@ -3191,7 +3220,8 @@ async function loadProjectFields(projectNo: string): Promise<void> {
 watch(
   // Multi-source on purpose: Vue compares each source on its own, so replacing `projectTarget` with
   // an equal-status state (every board re-read does) does not re-read the fields.
-  [openedProjectNo, () => projectTarget.value?.status ?? null, targetRecheckRevision],
+  [openedProjectNo, () => projectTargetHomeGeneration.value === homeGeneration.value
+    ? projectTarget.value?.status ?? null : null, targetRecheckRevision],
   ([projectNo, status], previous) => {
     if (!previous || previous[0] !== projectNo) fieldsNotice.value = null
     if (!projectNo || (status !== 'active' && status !== 'archived') || !holdsWorkbenchCapability('projectFields.read')) {
@@ -3210,20 +3240,56 @@ const canSaveProjectFields = computed<boolean>(() => {
     && state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
 })
 
-const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value)
+const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value && !fieldsConflict.value)
 
 const fieldsChanged = computed<boolean>(() =>
   Object.keys(stockPrepProjectFieldsChangedPatch(projectFields.value?.fields ?? null, fieldsDraft.value)).length > 0)
 
+/** The refusal carries no values. Keep edits against the new GET baseline so a retry also detects later changes. */
+async function readProjectFieldsConflict(): Promise<void> {
+  const projectNo = openedProjectNo.value
+  const state = projectFields.value
+  if (!projectNo || !state || fieldsBusy.value || !fieldsConflict.value || checkBoardSession() || !holdsWorkbenchCapability('projectFields.read')) return
+  const mine = ++projectFieldsGeneration
+  fieldsBusy.value = true
+  try {
+    const latest = await projectTargetClient().getProjectFields?.(projectNo)
+    if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || checkBoardSession() || !latest?.fields) return
+    const edits = stockPrepProjectFieldsChangedPatch(state.fields, fieldsDraft.value)
+    const merged = stockPrepProjectFieldsDraft(latest.fields)
+    const conflicts: StockPrepProjectFieldKey[] = []
+    for (const key of STOCK_PREP_PROJECT_FIELD_KEYS) {
+      if (edits[key] === undefined) continue
+      merged[key] = fieldsDraft.value[key]
+      if ((state.fields?.[key] ?? null) !== latest.fields[key]) conflicts.push(key)
+    }
+    projectFields.value = latest
+    fieldsDraft.value = merged
+    conflictingFields.value = conflicts
+    if (!conflicts.length) fieldsNotice.value = null
+  } catch {
+    // Keep the original baseline and draft. Retry only the read, never the PATCH.
+  } finally {
+    fieldsBusy.value = false
+  }
+}
+
+function resolveProjectField(key: StockPrepProjectFieldKey, choice: 'latest' | 'draft'): void {
+  if (choice === 'latest') fieldsDraft.value[key] = projectFields.value?.fields?.[key] ?? ''
+  conflictingFields.value = conflictingFields.value.filter((field) => field !== key)
+  if (!conflictingFields.value.length) fieldsNotice.value = null
+}
+
 async function saveProjectFields(): Promise<void> {
   const projectNo = openedProjectNo.value
   const state = projectFields.value
-  if (!projectNo || !state || fieldsBusy.value || !canSaveProjectFields.value) return
+  if (!projectNo || !state || fieldsBusy.value || !fieldsEditable.value || checkBoardSession()) return
+  const mine = projectFieldsGeneration
   fieldsBusy.value = true
   fieldsNotice.value = null
   try {
     const outcome = await saveStockPreparationProjectFields(projectTargetClient(), projectNo, state.fields, fieldsDraft.value)
-    if (openedProjectNo.value !== projectNo) return
+    if (mine !== projectFieldsGeneration || openedProjectNo.value !== projectNo || checkBoardSession()) return
     fieldsNotice.value = outcome
     if (outcome.kind === 'saved') {
       projectFieldsGeneration += 1
@@ -3235,6 +3301,7 @@ async function saveProjectFields(): Promise<void> {
   } finally {
     fieldsBusy.value = false
   }
+  if (fieldsConflict.value) await readProjectFieldsConflict()
 }
 
 /** The one result line: 已保存, or the refusal's plain sentence — naming the FIELD for a 422, never its value. */
@@ -3584,6 +3651,18 @@ onMounted(async () => {
   margin: 0;
   font-size: 12px;
   color: var(--ms-text-2);
+}
+
+.sp-board__fields-conflict {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.sp-board__fields-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2) var(--ms-space-3);
+  align-items: baseline;
 }
 
 .sp-board__fields-field {

@@ -89,6 +89,7 @@ const PROJECT_FIELD_COLUMNS = Object.freeze({
 })
 const PROJECT_FIELD_TEXT_LIMITS = Object.freeze({ responsibleLabel: 80, note: 500 })
 const PROJECT_FIELDS_INVALID_CODE = 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID'
+const PROJECT_FIELDS_CONFLICT_CODE = 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT'
 // `planned_finish_on` is a DATE column: a calendar day, never a timestamp, never free text.
 const PLANNED_FINISH_ON_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 // S3 fix round 1 (R13): the two free texts are single-line cell values. C0 / DEL / C1 control characters
@@ -350,7 +351,7 @@ function rowToProjectFields(row) {
  * the date — a `YYYY-MM-DD` calendar day that really exists. An unknown key, an empty patch, an
  * over-long text or a malformed day is a typed 422 that names the FIELD and never echoes the value.
  */
-function normalizeProjectFieldsPatch(input = {}) {
+function normalizeProjectFieldValues(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, 'project fields must be an object', { field: 'body' })
   }
@@ -394,6 +395,19 @@ function normalizeProjectFieldsPatch(input = {}) {
     throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, 'at least one project field is required', { field: 'body' })
   }
   return { set, changed }
+}
+
+function normalizeProjectFieldsPatch(input = {}, expected) {
+  const patch = normalizeProjectFieldValues(input)
+  // Older pages send no originals and keep their partial-write semantics. Once supplied,
+  // originals must cover exactly the edited keys, including explicit nulls on first edit.
+  if (expected === undefined) return patch
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected)
+    || Object.keys(expected).length !== patch.changed.length
+    || patch.changed.some((key) => !Object.hasOwn(expected, key) || expected[key] === undefined)) {
+    throw new StockPreparationProjectTargetStoreError(422, PROJECT_FIELDS_INVALID_CODE, 'expected values must match the edited fields', { field: 'body' })
+  }
+  return { ...patch, expected: normalizeProjectFieldValues(expected).set }
 }
 
 /**
@@ -900,7 +914,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   async function updateProjectFields(input = {}) {
     const { tenantId, projectNo } = scope(input)
     const actorId = optionalString(input.actorId)
-    const { set, changed } = normalizeProjectFieldsPatch(input.fields)
+    const { set, changed, expected } = normalizeProjectFieldsPatch(input.fields, input.expected)
     const at = now()
     return db.transaction(async (trx) => {
       if (!trx || typeof trx.advisoryXactLock !== 'function' || typeof trx.selectOneForUpdate !== 'function' || typeof trx.updateRow !== 'function') {
@@ -914,6 +928,13 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       }
       if (current.status !== 'active') {
         throw new StockPreparationProjectTargetStoreError(409, PROJECT_TARGET_ARCHIVED_CODE, 'this project\'s stock-preparation sheet is archived; restore it before changing its project-level fields', { field: 'projectNo' })
+      }
+      if (expected) {
+        // Compare the same representation as GET (including nullable DATE) under the row lock.
+        const fields = rowToProjectFields(current)
+        if (changed.some((key) => fields[key] !== expected[PROJECT_FIELD_COLUMNS[key]])) {
+          throw new StockPreparationProjectTargetStoreError(409, PROJECT_FIELDS_CONFLICT_CODE, 'project fields changed since they were read')
+        }
       }
       const updated = firstRow(await trx.updateRow(
         PROJECT_TARGET_TABLE,
@@ -1233,6 +1254,7 @@ module.exports = {
   PROJECT_FIELD_KEYS,
   PROJECT_FIELD_TEXT_LIMITS,
   PROJECT_FIELDS_INVALID_CODE,
+  PROJECT_FIELDS_CONFLICT_CODE,
   PROJECT_TARGET_PULL_OUTCOMES,
   PROJECT_TARGET_PULL_CODE_UNKNOWN,
   PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
