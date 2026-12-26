@@ -237,7 +237,7 @@ export class MySQLAdapter extends BaseDataAdapter {
         waitForConnections: true,
         queueLimit: 0,
         enableKeepAlive: true,
-        keepAliveInitialDelay: 0,
+        keepAliveInitialDelay: 10_000,
         ...this.config.options,
         ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {})
       })
