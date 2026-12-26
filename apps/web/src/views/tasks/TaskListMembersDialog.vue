@@ -542,40 +542,41 @@ const addErrorMessage = computed<string | null>(() => {
 
 // ---- the roster read -------------------------------------------------------------------------
 
-/** The roster (one page: the member cap fits in it). `quiet` keeps the rows until the answer
+/** The roster (one page: the member cap fits in it); true once a roster is shown. `quiet` keeps the rows until the answer
  *  lands. A 404 has the page re-read the list unless `reloadListOnNotFound` is false. */
 async function loadMembers(options: {
   quiet?: boolean
   reloadListOnNotFound?: boolean
   keepOnError?: boolean
   isCurrent?: () => boolean
-} = {}): Promise<void> {
-  if (!memberNames.identityHolds()) return
+} = {}): Promise<boolean> {
+  if (!memberNames.identityHolds()) return false
   const mine = ++readGeneration
   const switches = memberNames.identitySwitches()
   if (!options.quiet) readState.value = { kind: 'loading' }
   const isSuperseded = () => mine !== readGeneration || options.isCurrent?.() === false
     || !memberNames.identityHolds() || memberNames.identitySwitches() !== switches
   const result = await listTaskListMembers(props.listId, { isSuperseded })
-  if (isSuperseded()) return
+  if (isSuperseded()) return false
   switch (result.kind) {
     case 'ok':
       readState.value = { kind: 'ok', members: result.items.map(({ userId, role }) => ({ userId, role })) }
       acceptMemberNames(result.items, switches)
-      return
+      return true
     case 'org_missing':
       emit('org-missing')
-      return
+      break
     case 'not_found':
       readState.value = { kind: 'not_found' }
       if (options.reloadListOnNotFound !== false) await props.reloadList()
-      return
+      break
     case 'forbidden':
       readState.value = { kind: 'forbidden' }
-      return
+      break
     default:
       if (!options.keepOnError) readState.value = { kind: 'error' }
   }
+  return false
 }
 
 // ---- writes ----------------------------------------------------------------------------------
@@ -632,33 +633,35 @@ async function returnFocus(): Promise<void> {
 /** [fe-31] A failed write: `ORG_MISSING` goes to the page's guidance block, a 422 / 409 code to
  *  the caller's spot, a 403 / any other failure to the banner. A 404 takes the banner and has the
  *  page re-read the list (design §5.3); when the dialog is still showing after that, the roster is
- *  read again too. */
-async function applyFailure(result: WriteFailure, token: number, onCode: (code: string) => void, isCurrent?: () => boolean): Promise<void> {
+ *  read again too, and the answer is true when that read showed a roster. */
+async function applyFailure(result: WriteFailure, token: number, onCode: (code: string) => void, isCurrent?: () => boolean): Promise<boolean> {
   switch (result.kind) {
     case 'org_missing':
       emit('org-missing')
-      return
+      break
     case 'validation':
     case 'conflict':
       onCode(result.code)
-      return
+      break
     case 'forbidden':
       banner.value = 'forbidden'
-      return
+      break
     case 'not_found':
       banner.value = 'not_found'
       await props.reloadList()
-      if (token !== writeToken || !writeAccountHolds() || isCurrent?.() === false) return
-      await loadMembers({ quiet: true, reloadListOnNotFound: false, keepOnError: isCurrent !== undefined, isCurrent })
-      return
+      if (token !== writeToken || !writeAccountHolds() || isCurrent?.() === false) return false
+      return loadMembers({ quiet: true, reloadListOnNotFound: false, keepOnError: isCurrent !== undefined, isCurrent })
     default:
       banner.value = 'error'
   }
+  return false
 }
 
 /** A write's ok: the response carries the whole roster ([fe-04]) and no names. Rows that already
  *  have a list name keep it; anyone else stays on the directory lookup. */
 function replaceRoster(members: TaskListMembership[]): void {
+  // A read sent before this write may still be out, with the roster as it was.
+  readGeneration += 1
   const prev = scopedMemberNames.value
   const next = new Map<string, string | null>()
   for (const member of members) {
@@ -687,9 +690,14 @@ watch(canAddMembers, (manage) => {
   if (!manage) resetAdd()
 })
 
-// The roster on screen can still hold the narrower role the viewer had when it was read.
-watch(() => props.list.myRole, (role, before) => {
-  if (before === 'read' && role !== 'read' && !writing) void loadMembers({ quiet: true, keepOnError: true })
+// The roster on screen can still hold the narrower role the viewer had when it was read. Checked at
+// every list refresh, so a read that failed is made up for by the next one.
+watch([() => props.list, () => props.list.myRole], () => {
+  const state = readState.value
+  if (writing || props.pending || state.kind !== 'ok' || !canManageMembers.value) return
+  if (state.members.some((row) => row.userId === viewerId.value && row.role === 'read')) {
+    void loadMembers({ quiet: true, keepOnError: true })
+  }
 })
 
 watch(() => props.listId, () => {
@@ -755,9 +763,9 @@ async function discardPerson(id: string): Promise<void> {
   focusPickerButton()
 }
 
-function removeConfirmedPeople(): void {
-  pendingPeople.value = pendingPeople.value.filter((person) => !memberIds.value.has(person.id))
-  if (memberIds.value.has(typedId.value)) newMemberId.value = ''
+function removeConfirmedPeople(confirmed: ReadonlySet<string>): void {
+  pendingPeople.value = pendingPeople.value.filter((person) => !confirmed.has(person.id))
+  if (confirmed.has(typedId.value)) newMemberId.value = ''
 }
 
 async function onAdd(): Promise<void> {
@@ -788,20 +796,21 @@ async function onAdd(): Promise<void> {
         replaceRoster(result.members)
         answered = memberIds.value
         if (!canAddMembers.value) return
-        removeConfirmedPeople()
+        removeConfirmedPeople(answered)
         const added = result.members.filter((row) => !before.has(row.userId)).map((row) => row.userId)
         if (added.length) void memberNames.request(added)
         continue
       }
-      await applyFailure(result, token, (code) => { addError.value = code }, isCurrent)
+      let reread = await applyFailure(result, token, (code) => { addError.value = code }, isCurrent)
       if (!isCurrent()) return
       unknown = result.kind === 'error'
       if (unknown) {
         // A lost response may hide a committed write. Check the roster before offering a retry.
-        await loadMembers({ quiet: true, keepOnError: true, isCurrent })
+        reread = await loadMembers({ quiet: true, keepOnError: true, isCurrent })
         if (!isCurrent()) return
       }
-      if (!memberIds.value.has(id)) {
+      if (reread) answered = memberIds.value
+      if (!answered.has(id)) {
         const name = people.find((row) => row.id === id)?.name ?? ''
         failed = { id, name, shared: people.some((row) => row.id !== id && row.name === name) }
       } else if (unknown) {
@@ -810,9 +819,9 @@ async function onAdd(): Promise<void> {
       break
     }
     if (!isCurrent()) return
-    removeConfirmedPeople()
+    removeConfirmedPeople(answered)
     const roster = readState.value.kind === 'ok' ? readState.value.members : []
-    const listed = roster.filter((row) => batch.has(row.userId))
+    const listed = roster.filter((row) => batch.has(row.userId) && answered.has(row.userId))
     const keptRole = listed.filter((row) => row.role !== role).length
     addResult.value = { count: listed.length, keptRole, remaining: pendingIds.value.size - (failed ? 1 : 0), failed, unknown }
   } finally {

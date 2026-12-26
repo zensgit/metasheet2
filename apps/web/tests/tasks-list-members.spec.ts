@@ -2917,6 +2917,74 @@ describe('members dialog — adding by name', () => {
     expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
   })
 
+  describe('when a list refresh gives the viewer the edit role', () => {
+    async function openAsReader(): Promise<HTMLElement> {
+      viewAs('u2', { myRole: 'read' })
+      rosters.tl_1[1].role = 'read'
+      return openDialog()
+    }
+    async function refreshAsEditor(): Promise<void> {
+      lists.tl_1 = listBody('tl_1', { name: 'Groceries', myRole: 'edit' })
+      rosters.tl_1[1].role = 'edit'
+      window.dispatchEvent(new Event('focus'))
+      await flush(80)
+    }
+
+    it('a roster read still out does not undo a removal made meanwhile', async () => {
+      const el = await openAsReader()
+      const late = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(late.promise)
+      await refreshAsEditor()
+      const old = page([...rosters.tl_1], 'offset=0')
+      await click(inRow(el, 'u3', 'tasks-list-member-remove').parentElement as HTMLElement, 'tasks-list-member-remove')
+      expect(rows(el).map(([id]) => id)).toEqual(['u1', 'u2'])
+      late.resolve(old)
+      await flush()
+      expect(rows(el).map(([id]) => id)).toEqual(['u1', 'u2'])
+    })
+
+    it('leaves a first read that is still out alone', async () => {
+      viewAs('u2', { myRole: 'read' })
+      const el = await mountAt('/task-lists/tl_1')
+      const first = deferred<Response>()
+      h_.membersReply.mockReturnValueOnce(first.promise)
+      await click(el, 'tasks-list-detail-members')
+      await refreshAsEditor()
+      expect(memberReads()).toBe(1)
+      first.resolve(page(rosters.tl_1, 'offset=0'))
+      await flush()
+      expect(rows(el)).toHaveLength(3)
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+    })
+
+    it('reads again at the next refresh after a failed read', async () => {
+      const el = await openAsReader()
+      h_.membersReply.mockRejectedValueOnce(new TypeError('offline'))
+      await refreshAsEditor()
+      expect(shown(el, 'tasks-list-add-member-form')).toBeNull()
+      await refreshAsEditor()
+      expect(shown(el, 'tasks-list-add-member-form')).toBeTruthy()
+      const reads = memberReads()
+      await refreshAsEditor()
+      expect(memberReads()).toBe(reads)
+    })
+  })
+
+  it.each([
+    ['refused', () => code422('INACTIVE_ORG_MEMBER'), '添加「u3」失败'],
+    ['unknown', () => jsonResponse(500, {}), '「u3」的添加结果未知'],
+  ] as const)('does not call a %s ID a member because an older roster shows it', async (_how, reply, copy) => {
+    const el = await openDialog()
+    rosters.tl_1 = rosters.tl_1.filter((row) => row.userId !== 'u3')
+    h_.addMemberReply.mockImplementationOnce(reply)
+    h_.membersReply.mockRejectedValue(new TypeError('offline'))
+    await click(el, 'tasks-list-add-member-toggle')
+    await typeInto(el, 'tasks-list-add-member-input', 'u3')
+    await click(el, 'tasks-list-add-member-submit')
+    expect(text(el, 'tasks-list-add-member-result')).toBe(`所选人员中 0 人已在清单中，${copy}，0 人未处理`)
+    expect((must(el, 'tasks-list-add-member-input') as HTMLInputElement).value).toBe('u3')
+  })
+
   it('losing management closes the picker, cancels a search and clears the failed selection and result', async () => {
     const { el, list } = await mountMembersOnly()
     h_.addMemberReply.mockReturnValueOnce(code422('INVALID_MEMBER'))
