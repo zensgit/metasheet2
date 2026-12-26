@@ -967,7 +967,7 @@
             <h3 data-member-section tabindex="-1">角色</h3>
             <details class="user-admin__access-help">
               <summary data-testid="effective-access-title">生效权限</summary>
-              <p class="user-admin__hint" data-testid="member-authorization-outline">角色决定成员身份。插件准入和角色共同决定插件使用。权限来源记录角色继承和直接授予，管理范围规定委派管理员能分配哪些成员和角色。</p>
+              <p class="user-admin__hint" data-testid="member-authorization-outline">角色决定成员身份。插件准入和角色共同决定插件使用。权限来源记录角色继承和直接授予，不是最终业务访问结论。管理范围规定委派管理员能分配哪些成员和角色。</p>
               <p class="user-admin__hint" data-testid="effective-access-note">业务对象范围仍由服务端控制，本页不能修改这些范围。</p>
             </details>
             <div class="user-admin__chips">

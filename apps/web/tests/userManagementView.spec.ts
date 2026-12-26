@@ -7524,7 +7524,7 @@ describe('UserManagementView authorization handlers', () => {
       expect.stringContaining('来源未记录'),
       expect.stringContaining('来源未记录'),
     ])
-    expect(root.textContent).toContain('不是最终业务访问结论')
+    expect(root.querySelector('[data-testid="member-authorization-outline"]')?.textContent).toContain('不是最终业务访问结论')
 
     window.history.replaceState({}, '', '/admin/users')
     await flushUi(8)
