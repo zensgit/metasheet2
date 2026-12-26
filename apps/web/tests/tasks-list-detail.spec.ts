@@ -85,6 +85,7 @@ import { onListsChanged } from '../src/tasks/tasksListsBus'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { TASKS_ZH } from '../src/tasks/labels'
+import { sortTasksByDue } from '../src/tasks/tasksDueOrder'
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures and the fake backend
@@ -762,6 +763,7 @@ describe('list page — items', () => {
 describe('list page — local filters', () => {
   const search = (el: HTMLElement) => must(el, 'tasks-list-detail-search') as HTMLInputElement
   const status = (el: HTMLElement) => must(el, 'tasks-list-detail-status') as HTMLSelectElement
+  const sort = (el: HTMLElement) => must(el, 'tasks-list-detail-sort') as HTMLSelectElement
   const ids = (el: HTMLElement) => itemRows(el).map(([id]) => id)
 
   async function chooseStatus(el: HTMLElement, value: string): Promise<void> {
@@ -769,6 +771,163 @@ describe('list page — local filters', () => {
     status(el).dispatchEvent(new Event('change'))
     await flush()
   }
+
+  async function chooseSort(el: HTMLElement, value: 'list' | 'due'): Promise<void> {
+    sort(el).value = value
+    sort(el).dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  it('switches locally between the board and earliest due without losing focus', async () => {
+    const early = { due_at: '2031-02-01T09:00:00Z' }
+    items.tl_1 = [
+      item('none', 'Undated'), item('later', 'All day', { due_date: '2031-02-03', due_time: null, time_zone: 'UTC' }),
+      item('b', 'First tie', early), item('a', 'Second tie', early), item('other', 'Also undated'),
+    ]
+    h_.apiFetch.mockImplementation((path: string, init?: FetchInit) => {
+      if (path.startsWith('/api/task-lists/tl_1/groups?')) return page([
+        { id: 'home', scope: 'list', name: 'Home', position: 0, isDefault: true },
+        { id: 'work', scope: 'list', name: 'Work', position: 1, isDefault: false },
+      ], '')
+      if (path.startsWith('/api/task-lists/tl_1/group-items?')) return page([
+        { groupId: 'home', taskId: 'later', position: 0 },
+        { groupId: 'work', taskId: 'b', position: 0 },
+      ], '')
+      return fakeFetch(path, init)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    const boardOrder = ['later', 'none', 'a', 'other', 'b']
+    const control = sort(el)
+    expect(control.value).toBe('list')
+    expect(control.disabled).toBe(false)
+    expect(ids(el)).toEqual(boardOrder)
+    const moves = ['tasks-group-drag-handle', 'tasks-group-move-up', 'tasks-group-move-down', 'tasks-group-move-to', 'tasks-group-add-to-order']
+    for (const move of moves) must(el, move)
+    const calls = fetchCalls().length
+    const storage = [localStorage.length, sessionStorage.length]
+    control.focus()
+    await chooseSort(el, 'due')
+    expect(document.activeElement).toBe(control)
+    expect(ids(must(el, 'tasks-list-detail-items'))).toEqual(['b', 'a', 'later', 'none', 'other'])
+    for (const id of [...moves, 'tasks-group', 'tasks-groups-create-form', 'tasks-groups-unavailable', 'tasks-list-detail-clear-filters']) {
+      expect(shown(el, id), id).toBeNull()
+    }
+    expect(fetchCalls()).toHaveLength(calls)
+    expect([localStorage.length, sessionStorage.length]).toEqual(storage)
+    await chooseSort(el, 'list')
+    expect(document.activeElement).toBe(control)
+    expect(shownAll(el, 'tasks-group')).toHaveLength(2)
+    expect(ids(el)).toEqual(boardOrder)
+    for (const move of moves) must(el, move)
+    expect(fetchCalls()).toHaveLength(calls)
+    expect([localStorage.length, sessionStorage.length]).toEqual(storage)
+    expect(writes()).toEqual([])
+  })
+
+  it('keeps row details and keyboard removal in due order', async () => {
+    items.tl_1 = [
+      item('done', 'Done', { status: 'done' }),
+      item('p', 'Parent', { due_date: '2000-01-01', due_time: null, time_zone: 'UTC', subtask_progress: { done: 1, total: 2 } }),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    await chooseSort(el, 'due')
+    const [parent, done] = shownAll(el, 'tasks-list-detail-item')
+    expect(must(parent, 'tasks-list-detail-item-link').getAttribute('href')).toBe('/tasks/p')
+    expect(text(parent, 'tasks-list-detail-item-status')).toBe('进行中')
+    expect(text(done, 'tasks-list-detail-item-status')).toBe('已完成')
+    expect(text(parent, 'task-subtask-progress')).toBe('子任务已完成 1/2')
+    expect(text(parent, 'tasks-list-detail-item-due')).toBe('2000-01-01')
+    expect(text(parent, 'tasks-list-detail-item-overdue')).toBe('已逾期')
+    await click(parent, 'tasks-list-detail-item-remove')
+    const yes = must(parent, 'tasks-list-detail-item-remove-confirm-yes')
+    expect(document.activeElement).toBe(yes)
+    yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(document.activeElement).toBe(must(parent, 'tasks-list-detail-item-remove'))
+    expect(writes()).toEqual([])
+  })
+
+  it('sorts search and status results for a reader and keeps due order on clear', async () => {
+    lists.tl_1.myRole = 'read'
+    items.tl_1 = [
+      item('a', 'Plan'), item('b', 'Other'), item('c', 'Plan done', { status: 'done' }),
+      item('d', 'Plan today', { due_at: '2031-02-01T09:00:00Z' }),
+    ]
+    const el = await mountAt('/task-lists/tl_1')
+    await typeInto(el, 'tasks-list-detail-search', 'plan')
+    expect(sort(el).disabled).toBe(false)
+    await chooseSort(el, 'due')
+    await chooseStatus(el, 'open')
+    expect(ids(el)).toEqual(['d', 'a'])
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 2 项不在当前筛选结果中')
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(sort(el).value).toBe('due')
+    expect(ids(el)).toEqual(['d', 'a', 'b', 'c'])
+    expect(shown(el, 'tasks-list-detail-item-remove')).toBeNull()
+    expect(fetchCalls()).toHaveLength(4)
+  })
+
+  it('keeps due order after creation, removal and completion on automatic refresh', async () => {
+    items.tl_1.reverse()
+    const el = await mountAt('/task-lists/tl_1')
+    await chooseSort(el, 'due')
+    await typeInto(el, 'list-create-title', 'Title-fresh-task')
+    await submit(el, 'list-create-form')
+    await flush()
+    expect(sort(el).value).toBe('due')
+    expect(ids(el)).toEqual(['t1', 't2', 'fresh-task'])
+    const second = shownAll(el, 'tasks-list-detail-item')[1]
+    await click(second, 'tasks-list-detail-item-remove')
+    await click(second, 'tasks-list-detail-item-remove-confirm-yes')
+    expect(h_.removeItemReply).toHaveBeenCalledWith('tl_1', 't2')
+    expect(sort(el).value).toBe('due')
+    expect(ids(el)).toEqual(['t1', 'fresh-task'])
+    items.tl_1 = [
+      { ...items.tl_1[0], status: 'done' }, { ...items.tl_1[1], due_at: '2030-01-01T00:00:00Z' },
+    ]
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(sort(el).value).toBe('due')
+    expect(ids(el)).toEqual(['fresh-task', 't1'])
+    expect(text(shownAll(el, 'tasks-list-detail-item')[1], 'tasks-list-detail-item-status')).toBe('已完成')
+  })
+
+  it('describes partial due order until a full manual refresh', async () => {
+    h_.itemsReply.mockResolvedValueOnce(jsonResponse(200, { items: items.tl_1, total: 3 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], total: 3 }))
+    const el = await mountAt('/task-lists/tl_1')
+    await chooseSort(el, 'due')
+    expect(text(el, 'tasks-list-detail-items-truncated')).toBe('清单中的任务较多，未全部显示')
+    expect(text(el, 'tasks-list-detail-filter-scope')).toBe('搜索、筛选和排序仅限已加载的任务。')
+    expect(sort(el).getAttribute('aria-describedby')).toBe('tasks-list-detail-sort-note tasks-list-detail-filter-scope')
+    items.tl_1.push(item('third', 'Third', { due_at: '2030-01-01T00:00:00Z' }))
+    await click(el, 'tasks-groups-refresh')
+    expect(sort(el).value).toBe('due')
+    expect(ids(el)).toEqual(['third', 't1', 't2'])
+    expect(shown(el, 'tasks-list-detail-items-truncated')).toBeNull()
+    expect(shown(el, 'tasks-list-detail-filter-scope')).toBeNull()
+    expect(sort(el).getAttribute('aria-describedby')).toBe('tasks-list-detail-sort-note')
+    expect(writes()).toEqual([])
+  })
+
+  it.each(['stay', 'row'])('keeps due order on retry and respects focus during refresh (%s)', async (focus) => {
+    const el = await mountAt('/task-lists/tl_1')
+    await chooseSort(el, 'due')
+    const rows = deferred<Response>()
+    h_.itemsReply.mockReturnValueOnce(rows.promise)
+    const refresh = must(el, 'tasks-groups-refresh')
+    refresh.focus()
+    await click(el, 'tasks-groups-refresh')
+    expect(disabled(el, 'tasks-groups-refresh')).toBe(true)
+    refresh.blur()
+    if (focus === 'row') must(el, 'tasks-list-detail-item-link').focus()
+    rows.resolve(jsonResponse(503, {}))
+    await flush()
+    expect(document.activeElement).toBe(focus === 'stay' ? must(el, 'tasks-list-detail-title') : document.body)
+    await click(el, 'tasks-list-detail-items-retry')
+    expect(sort(el).value).toBe('due')
+    must(el, 'tasks-list-detail-items')
+  })
 
   it('starts with all rows and combines normalized literal titles and status without a request', async () => {
     lists.tl_1.myRole = 'read'
@@ -911,6 +1070,8 @@ describe('list page — local filters', () => {
       const el = await mountAt('/task-lists/tl_1')
       await typeInto(el, 'tasks-list-detail-search', 'One')
       await chooseStatus(el, 'done')
+      await chooseSort(el, 'due')
+      expect(sort(el).value).toBe('due')
       if (change === 'list') await go('/task-lists/tl_2')
       else {
         localStorage.setItem('auth_token', 'another-list-reader')
@@ -918,6 +1079,8 @@ describe('list page — local filters', () => {
         await flush()
       }
       expect([search(el).value, status(el).value]).toEqual(['', 'all'])
+      expect(sort(el).value).toBe('list')
+      must(el, 'tasks-group')
       expect(ids(el)).toEqual(change === 'list' ? ['t3'] : ['t1', 't2'])
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
@@ -1018,6 +1181,8 @@ describe('list page — local filters', () => {
   })
 
   it('wraps the filter controls and lets them shrink on narrow screens', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    expect(sort(el).matches('.tasks-list-page__filters > div > select')).toBe(true)
     const source = (await import('../src/views/tasks/TaskListView.vue?raw')).default
     expect(source).toMatch(/\.tasks-list-page__filters\s*\{[^}]*flex-wrap:\s*wrap;/)
     expect(source).toMatch(/\.tasks-list-page__filters > div\s*\{[^}]*min-width:\s*0;/)
@@ -3981,4 +4146,21 @@ describe('list page — task link origin', () => {
     must(el, 'tasks-list-detail-item-link').dispatchEvent(event)
     expect(h_.rememberTaskListOrigin).not.toHaveBeenCalled()
   })
+})
+
+const at = (local: string) => ({ due_at: new Date(local).toISOString(), due_date: local.slice(0, 10), due_time: local.slice(11, 16) })
+
+it('orders timed and all-day tasks by when they are due here, with undated ones last in their given order', () => {
+  const rows = [
+    { id: 'none1', due_at: null, due_date: null, due_time: null },
+    { id: 'next', ...at('2031-03-15T00:00') },
+    { id: 'allday', due_at: null, due_date: '2031-03-14', due_time: null },
+    { id: 'evening', ...at('2031-03-14T20:00') },
+    { id: 'none2', due_at: null, due_date: null, due_time: null },
+    { id: 'morning', ...at('2031-03-14T09:00') },
+    { id: 'morning2', ...at('2031-03-14T09:00') },
+  ]
+  const before = rows.map((row) => row.id)
+  expect(sortTasksByDue(rows).map((row) => row.id)).toEqual(['morning', 'morning2', 'evening', 'allday', 'next', 'none1', 'none2'])
+  expect(rows.map((row) => row.id)).toEqual(before)
 })

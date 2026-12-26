@@ -2257,6 +2257,27 @@ describe('ZH locale — the list page renders CJK (positive control)', () => {
 })
 
 describe('locale flip after mount — the list page', () => {
+  it('translates the sort control, personal note and partial due order', async () => {
+    h_.listTaskListItems.mockResolvedValue({ kind: 'ok', items: [listItem()], total: 2 })
+    const el = await mountListPage()
+    const sort = must(el, 'tasks-list-detail-sort') as HTMLSelectElement
+    sort.value = 'due'
+    sort.dispatchEvent(new Event('change'))
+    for (const [locale, label, list, due, note, scope] of [
+      ['zh-CN', '排序', '清单顺序', '最早截止', '仅影响您看到的顺序', '搜索、筛选和排序仅限已加载的任务。'],
+      ['en', 'Sort', 'List order', 'Earliest due', 'Only changes the order you see', 'Search, filters and sorting apply only to loaded tasks.'],
+    ] as const) {
+      setLocale(locale)
+      await flush()
+      expect(sort.labels?.[0]?.textContent?.trim()).toBe(label)
+      expect(Array.from(sort.options, option => [option.value, option.text])).toEqual([['list', list], ['due', due]])
+      expect(sort.value).toBe('due')
+      expect(el.querySelector('small#tasks-list-detail-sort-note')?.textContent?.trim()).toBe(note)
+      expect(must(el, 'tasks-list-detail-filter-scope').textContent?.trim()).toBe(scope)
+    }
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
   it('translates the list filters, loaded scope, hidden count and empty result', async () => {
     h_.listTaskListItems.mockResolvedValue({
       kind: 'ok', items: [listItem(), listItem({ id: 't2', title: 'Task Two', status: 'done' })], total: 3,

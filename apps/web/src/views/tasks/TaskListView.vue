@@ -138,6 +138,25 @@
                   <option value="all">{{ t.statusFilterAll }}</option>
                 </select>
               </div>
+              <div>
+                <span>
+                  <label for="tasks-list-detail-sort">{{ t.listSortLabel }}</label>
+                  <small id="tasks-list-detail-sort-note" class="tasks-list-page__message">{{ t.listSortNote }}</small>
+                </span>
+                <select
+                  id="tasks-list-detail-sort"
+                  v-model="sortOrder"
+                  data-testid="tasks-list-detail-sort"
+                  :disabled="pending"
+                  :aria-describedby="itemsResult.truncated && byDue
+                    ? 'tasks-list-detail-sort-note tasks-list-detail-filter-scope'
+                    : 'tasks-list-detail-sort-note'"
+                  @change="actorNames.identityHolds()"
+                >
+                  <option value="list">{{ t.listSortDefault }}</option>
+                  <option value="due">{{ t.listSortDue }}</option>
+                </select>
+              </div>
               <button
                 v-if="filtering"
                 type="button"
@@ -151,7 +170,7 @@
               id="tasks-list-detail-filter-scope"
               class="tasks-list-page__message"
               data-testid="tasks-list-detail-filter-scope"
-            >{{ t.listFilterLoadedOnly }}</p>
+            >{{ byDue ? t.listFilterSortLoadedOnly : t.listFilterLoadedOnly }}</p>
             <p v-if="hiddenCount" class="tasks-list-page__message" data-testid="tasks-groups-hidden-by-filter" role="status">
               {{ fmt.listItemsHiddenByFilter(hiddenCount) }}
             </p>
@@ -164,18 +183,24 @@
             <p v-else-if="visibleItems.length === 0" class="tasks-list-page__message" data-testid="tasks-list-detail-items-filtered-empty" role="status">
               {{ t.listItemsFilteredEmpty }}
             </p>
-            <!-- The grouping board (design §4.4, §6): flat rows until the groups and the placements are
-                 in, grouped rows after. Each row's content is this page's. The board shows for an empty
-                 list too, under the empty-state copy ([fe-42]). -->
+            <!-- The board only offers refresh on flat rows when a group read failed. -->
+            <button
+              v-if="byDue"
+              type="button"
+              data-testid="tasks-groups-refresh"
+              :disabled="pending"
+              @keydown.enter="$event.repeat && $event.preventDefault()"
+              @click="refreshDueOrder"
+            >{{ t.groupsRefresh }}</button>
             <TaskGroupBoard
               v-model:pending="pending"
               scope="list"
               :list-id="listId"
-              :items="visibleItems"
+              :items="displayedItems"
               :rows-filtered="rowsFiltered"
-              :groups="groupsResult.kind === 'ok' ? groupsResult.groups : null"
-              :placements="placementsResult.kind === 'ok' ? placementsResult.placements : null"
-              :unavailable="groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable'"
+              :groups="!byDue && groupsResult.kind === 'ok' ? groupsResult.groups : null"
+              :placements="!byDue && placementsResult.kind === 'ok' ? placementsResult.placements : null"
+              :unavailable="!byDue && (groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable')"
               :truncated="boardTruncated"
               :can-manage="canManage"
               :identity-holds="actorNames.identityHolds"
@@ -406,7 +431,7 @@
  * error — comes from the list read ALONE: an items read that fails (a 404 included) leaves the
  * header and its controls in place and says the items are unavailable. The items render through
  * the grouping board: flat until the groups and the placements are in, flat with a notice when
- * either read failed, grouped after. A board write answered 404, and the board's refresh, re-read
+ * either read failed, grouped after unless sorted by due date. A 404 on a board write and a refresh re-read
  * the list quietly as well as the items, the groups and the placements.
  *
  * Abilities. The list body carries `myRole`, `createdBy` and `ownerId` and no ability flags, so
@@ -486,6 +511,7 @@ import {
   type WriteFailure,
 } from '../../tasks/tasksApi'
 import { formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { sortTasksByDue } from '../../tasks/tasksDueOrder'
 import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
 import { notifyListsChanged } from '../../tasks/tasksListsBus'
@@ -651,6 +677,8 @@ const searchField = ref<HTMLInputElement | null>(null)
 const searchInput = ref('')
 const searchTerm = computed(() => taskSearchTerm(searchInput.value))
 const statusFilter = ref<TaskStatusFilter>('all')
+const sortOrder = ref<'list' | 'due'>('list')
+const byDue = computed(() => sortOrder.value === 'due')
 const filtering = computed(() => statusFilter.value !== 'all' || searchTerm.value !== '')
 const hiddenCreatedId = ref<string | null>(null)
 const hiddenReopenId = ref<string | null>(null)
@@ -662,6 +690,7 @@ function matchesFilters(item: Pick<TaskListItem, 'title' | 'status'>): boolean {
 
 const loadedItems = computed(() => itemsResult.value.kind === 'ok' ? itemsResult.value.items : [])
 const visibleItems = computed(() => filtering.value ? loadedItems.value.filter(matchesFilters) : loadedItems.value)
+const displayedItems = computed(() => byDue.value ? sortTasksByDue(visibleItems.value) : visibleItems.value)
 const hiddenCount = computed(() => loadedItems.value.length - visibleItems.value.length)
 const rowsFiltered = computed(() => {
   if (!hiddenCount.value || placementsResult.value.kind !== 'ok') return false
@@ -966,6 +995,28 @@ async function reloadBoard(options: { items?: boolean; isCurrent?: () => boolean
     loadGroups({ quiet: true }),
     loadPlacements({ quiet: true }),
   ])
+}
+
+async function refreshDueOrder(event: MouseEvent): Promise<void> {
+  if (pending.value || !actorNames.identityHolds()) return
+  const button = event.currentTarget as HTMLButtonElement
+  // A row the user moved to can disappear along with the refresh button.
+  let restoreFocus = button === document.activeElement
+  const cancelRestore = () => { restoreFocus = false }
+  if (restoreFocus) document.addEventListener('focusin', cancelRestore, true)
+  const token = ++writeToken
+  pending.value = true
+  try {
+    await reloadBoard({ items: true })
+  } finally {
+    document.removeEventListener('focusin', cancelRestore, true)
+    if (token === writeToken) pending.value = false
+  }
+  await nextTick()
+  if (token === writeToken && restoreFocus && document.activeElement === document.body) {
+    if (button.isConnected) button.focus()
+    else titleRef.value?.focus()
+  }
 }
 
 function enterList(): void {
@@ -1305,6 +1356,7 @@ async function reloadListQuietly(): Promise<void> {
 function resetPage(): void {
   hostInteractions += 1
   resetFilters()
+  sortOrder.value = 'list'
   listGeneration += 1
   itemsGeneration += 1
   groupsGeneration += 1
@@ -1423,6 +1475,10 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 4px;
   min-width: 0;
+}
+
+.tasks-list-page__filters small {
+  margin-inline-start: 6px;
 }
 
 .tasks-list-page__filters input,
