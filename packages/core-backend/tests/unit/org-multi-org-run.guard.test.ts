@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setup } from '../multi-org/global-setup'
 import {
   ADMIN_REVIEW, ATTENDANCE_TIMEZONE, BUSINESS_CHECK, FIXED_NAME, LANES, partition, PERMISSION_BROWSER,
-  PERMISSION_LIFECYCLE, PERMISSION_UX_ADMIN, PERMISSION_UX_LEGACY, PERMISSION_UX_WITNESS, SANDBOXED, TASKS_ENABLEMENT,
-  UNCOVERED_AUTHORIZATION,
+  PERMISSION_LIFECYCLE, PERMISSION_UX_ADMIN, PERMISSION_UX_LEGACY, PERMISSION_UX_WITNESS, SANDBOXED, suiteEnvironment,
+  TASKS_ENABLEMENT, UNCOVERED_AUTHORIZATION,
 } from '../multi-org/lanes'
 import {
   isDisposableDatabase, mergeOrigins, mergeReports, normalizeStatement, originOfStack, reportOfDatabase, summarizeWrites,
@@ -128,10 +128,21 @@ describe('MO-H0 multi-organization run', () => {
     const file = (name: string, status: string, states: string[]) => ({
       name: `/r/${name}`, status, message: '', assertionResults: states.map(state => ({ status: state, failureMessages: [] })),
     })
-    // A file that failed in a hook is already reported as failing, not as unaccounted.
-    expect(unaccountedFiles(['a', 'b', 'c', 'd'], { testResults: [
-      file('a', 'passed', ['passed']), file('c', 'passed', ['pending']), file('d', 'failed', []), file('e', 'passed', ['passed']),
-    ] }, '/r')).toEqual(['b: no result', 'c: no case ran', 'e: not given to this lane'])
+    expect(unaccountedFiles(['a', 'b', 'c', 'd', 'e', 'f'], { testResults: [
+      file('a', 'passed', ['passed']), file('c', 'passed', ['pending']),
+      // A hook that fails before the first case leaves the file failed and every case pending; an import that
+      // fails leaves it failed with no case at all. Neither ran anything.
+      file('d', 'failed', ['pending', 'pending']), file('e', 'failed', []),
+      // An ordinary failing case ran: it is reported with the failing files, not here.
+      file('f', 'failed', ['failed', 'pending']), file('g', 'passed', ['passed']),
+    ] }, '/r')).toEqual(['b: no result', 'c: no case ran', 'd: no case ran', 'e: no case ran', 'g: not given to this lane'])
+  })
+
+  // plugin-tests.yml sets the exclusion list on its migrate steps only; a suite migrating its own database sees none.
+  it('keeps the migration exclusions of the lane databases away from the suites', () => {
+    const inherited = { MIGRATION_EXCLUDE: 'a.sql', PATH: '/bin' }
+    expect(suiteEnvironment(inherited)).toEqual({ PATH: '/bin' })
+    expect(inherited.MIGRATION_EXCLUDE).toBe('a.sql')
   })
 
   it('accepts the suffix a suite-named database gets, and no shared name', () => {

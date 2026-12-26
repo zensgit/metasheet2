@@ -6,14 +6,14 @@
  *
  * Each lane gets a database of its own, created here on that server and migrated; the lanes' counts are added up into
  * artifacts/multi-org/missing-org.json. It counts, it does not gate: failing test files are reported. It exits
- * non-zero for a lane that leaves no report (or no database), and for a file given to a lane that did not run.
+ * non-zero for a lane that leaves no report (or no database), and for a file given to a lane that ran no case.
  */
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Client } from 'pg'
-import { LANES, partition } from './lanes'
+import { LANES, partition, suiteEnvironment } from './lanes'
 import { isDisposableDatabase, mergeReports, testFileResults, unaccountedFiles, type Report } from './recorder'
 
 const backend = path.resolve(__dirname, '../..')
@@ -27,8 +27,8 @@ function integrationFiles(directory = 'tests/integration'): string[] {
   })
 }
 
-function pnpm(args: string[], env: Record<string, string>): number {
-  return spawnSync('pnpm', args, { cwd: backend, stdio: 'inherit', env: { ...process.env, ...env } }).status ?? 1
+function pnpm(args: string[], env: Record<string, string>, inherited: Record<string, string | undefined> = process.env): number {
+  return spawnSync('pnpm', args, { cwd: backend, stdio: 'inherit', env: { ...inherited, ...env } as NodeJS.ProcessEnv }).status ?? 1
 }
 
 async function main(): Promise<void> {
@@ -65,7 +65,7 @@ async function main(): Promise<void> {
       const written = path.join(artifacts, 'missing-org.json')
       fs.rmSync(written, { force: true })
       pnpm(['exec', 'vitest', 'run', '--config', lane.config, '--reporter=dot', '--reporter=json',
-        `--outputFile.json=${results}`, ...files], { ...env, DATABASE_URL: url })
+        `--outputFile.json=${results}`, ...files], { ...env, DATABASE_URL: url }, suiteEnvironment(process.env))
       const ran = fs.existsSync(results) ? JSON.parse(fs.readFileSync(results, 'utf8')) : null
       const tests = ran ? testFileResults(ran, backend) : null
       if (!tests) problems.push(`${lane.name}: no test results`)
