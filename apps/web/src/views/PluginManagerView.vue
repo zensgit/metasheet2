@@ -51,6 +51,17 @@
           </span>
         </div>
 
+        <p
+          v-if="plugin.status === 'inactive' && plugin.reasonCode === 'FEATURE_SWITCH_OFF' && plugin.switchName"
+          class="plugin-card__desc"
+        >
+          {{ isZh
+            ? `功能开关 ${plugin.switchName} 未开启。请在服务器配置中开启此开关并重启服务。`
+            : `${plugin.switchName} is off. Turn it on in the server configuration and restart the service.` }}
+          <span v-if="plugin.registryStatus === 'disabled'">
+            {{ isZh ? '重启后，请点击 Enable 启用插件。' : 'After restarting, click Enable.' }}
+          </span>
+        </p>
         <p v-if="plugin.description" class="plugin-card__desc">{{ plugin.description }}</p>
 
         <div class="plugin-card__meta">
@@ -129,17 +140,25 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useLocale } from '../composables/useLocale'
 import { apiFetch } from '../utils/api'
+
+const { isZh } = useLocale()
 
 type PluginStatus = 'active' | 'inactive' | 'failed'
 
-interface PluginEntry {
+interface PluginRuntime {
+  status: PluginStatus
+  reasonCode?: string
+  switchName?: string
+}
+
+interface PluginEntry extends PluginRuntime {
   name: string
   displayName?: string
   description?: string
   version?: string
   author?: string
-  status: PluginStatus
   error?: string | null
   lastAttempt?: string | null
   registryStatus?: string | null
@@ -230,7 +249,15 @@ const togglePlugin = async (plugin: PluginEntry) => {
   try {
     const response = await apiFetch(`/api/admin/plugins/${plugin.name}/${action}`, { method: 'POST' })
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+    const runtime: PluginRuntime | undefined = action === 'enable' ? (await response.json()).runtime : undefined
     await refresh()
+    if (runtime?.status === 'inactive' && runtime.reasonCode === 'FEATURE_SWITCH_OFF') {
+      const current = plugins.value.find(entry => entry.name === plugin.name)
+      if (current?.status === 'inactive' && !current.reasonCode) {
+        current.reasonCode = runtime.reasonCode
+        current.switchName = runtime.switchName
+      }
+    }
   } catch (err: any) {
     actionErrors[plugin.name] = err?.message || `Failed to ${action} plugin`
   } finally {
