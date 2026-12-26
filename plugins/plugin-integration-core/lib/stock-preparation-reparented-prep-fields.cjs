@@ -1,6 +1,7 @@
 'use strict'
 
 const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
+const { quantityProduct } = require('./stock-preparation-quantity.cjs')
 const { __internals: { isCalendarDay } } = require('./stock-preparation-pull-batch.cjs')
 
 const PREP_FIELD_TYPES = Object.freeze({
@@ -89,18 +90,30 @@ function isNestedPosition(oldPath, newPath) {
   return oldPath.every((token, index) => token === newPath[offset + index])
 }
 
-function sameBomContent(oldRow, newRow, isOldRoot) {
+function sameQuantity(oldRow, newRow, oldParent, newParent) {
+  if (!Number.isFinite(oldRow.totalQuantity) || !Number.isFinite(newRow.totalQuantity)) return false
+  // A standalone root's raw quantity was order demand, not a BOM edge.
+  if (!oldParent) return oldRow.totalQuantity === newRow.totalQuantity
+  if (!Number.isFinite(oldRow.rawQuantity) || oldRow.rawQuantity !== newRow.rawQuantity) return false
+  if (oldRow.totalQuantity === newRow.totalQuantity) return true
+  // Only a reproducible legacy binary rollup may differ. A tolerance here
+  // would also carry prep fields across real changes to a nearby quantity.
+  return Number.isFinite(oldParent.totalQuantity) && Number.isFinite(newParent.totalQuantity)
+    && oldParent.totalQuantity * oldRow.rawQuantity === oldRow.totalQuantity
+    && quantityProduct(newParent.totalQuantity, newRow.rawQuantity) === newRow.totalQuantity
+}
+
+function sameBomContent(oldRow, newRow, oldParent, newParent) {
   return !isBlank(oldRow.componentCode) && oldRow.componentCode === newRow.componentCode
     && !isBlank(oldRow.sourceVersion) && oldRow.sourceVersion === newRow.sourceVersion
     && ((isBlank(oldRow.material) && isBlank(newRow.material)) || oldRow.material === newRow.material)
-    && Number.isFinite(oldRow.totalQuantity) && oldRow.totalQuantity === newRow.totalQuantity
-    // A standalone root's raw quantity was order demand, not a BOM edge.
-    && (isOldRoot || (Number.isFinite(oldRow.rawQuantity) && oldRow.rawQuantity === newRow.rawQuantity))
+    && sameQuantity(oldRow, newRow, oldParent, newParent)
 }
 
 // A changed ancestor also invalidates a descendant's match.
 function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
   const prefixLength = target.path.length - source.path.length
+  let oldParent, newParent
   for (let depth = 1; depth <= source.path.length; depth += 1) {
     const oldPath = source.path.slice(0, depth)
     const newPath = target.path.slice(0, prefixLength + depth)
@@ -108,7 +121,9 @@ function unchangedBomPath({ source, target, existingByKey, expandedByKey }) {
     const next = expandedByKey.get(keyForPath(target.row.projectNo, newPath))
     if (previous?.length !== 1 || next?.length !== 1
       || !hasCanonicalPosition(previous[0], oldPath) || !hasCanonicalPosition(next[0], newPath)
-      || !sameBomContent(previous[0], next[0], depth === 1)) return false
+      || !sameBomContent(previous[0], next[0], oldParent, newParent)) return false
+    oldParent = previous[0]
+    newParent = next[0]
   }
   return true
 }
@@ -174,7 +189,7 @@ function compareSubtrees({ oldChildren, expandedRows, existingByKey, expandedByK
         continue
       }
       const descendantsMatch = unchanged(child, { row: next[0], path })
-      if (!sameBomContent(child.row, next[0], false) || !descendantsMatch) ok = false
+      if (!sameBomContent(child.row, next[0], source.row, target.row) || !descendantsMatch) ok = false
     }
     const same = ok && matched === children.length
     compared.set(cacheKey, same)
