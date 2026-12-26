@@ -924,6 +924,7 @@
               <p>{{ formatManagedUserIdentifier(access.user) }}</p>
               <p v-if="access.user.mobile" class="user-admin__hint">手机号：{{ access.user.mobile }}</p>
               <p v-if="profileSummaryLine" class="user-admin__hint">{{ profileSummaryLine }}</p>
+              <UserHomeOrgLine :user-id="access.user.id" />
             </div>
             <div class="user-admin__badges">
               <span class="user-admin__badge">{{ access.user.role }}</span>
@@ -1536,6 +1537,7 @@
 <script setup lang="ts">
 import { useProfileWrites } from '../composables/useProfileWrites'
 import MemberAdmissionListFilter from '../components/MemberAdmissionListFilter.vue'
+import UserHomeOrgLine from '../components/UserHomeOrgLine.vue'
 import {
   buildImportTemplateCsv, normalizeImportRows, USER_IMPORT_HEADERS,
   buildUpdateExportCsv,

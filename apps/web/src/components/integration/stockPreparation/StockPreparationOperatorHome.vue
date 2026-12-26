@@ -58,7 +58,14 @@
     </div>
     <p
       v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
-      data-testid="stock-prep-home-pull-error">{{ searchHint || pullError }}</p>
+      data-testid="stock-prep-home-pull-error">
+      {{ searchHint || pullError }}
+      <button
+        v-if="searchHint && typedNumber" type="button" class="sp-home__link"
+        data-testid="stock-prep-home-use-typed-number" @click="pullOrOpen(typedNumber)"
+      >{{ canPull ? bi(`就是这个项目号，拉取「${typedNumber}」`, `This is the full number: pull ${typedNumber}`)
+        : bi(`就是这个项目号，打开「${typedNumber}」`, `This is the full number: open ${typedNumber}`) }}</button>
+    </p>
     <p
       v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
       data-testid="stock-prep-home-pull-status">
@@ -361,10 +368,10 @@
       </div>
     </section>
 
-    <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportPreview = null">
+    <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportDialog?.open || (exportPreview = null)">
       <template v-if="exportPreview">
         <h3 id="sp-export-heading">{{ bi('导出预览', 'Export preview') }}</h3>
-        <p>{{ exportPreview.projectName }} · {{ exportPreview.projectNo }}</p>
+        <p>{{ [exportPreview.projectName, exportPreview.projectNo].filter(Boolean).join(' · ') }}</p>
         <p>{{ rowCounts.get(exportPreview.projectNo) || bi('尚未统计有效明细', 'Active count unavailable') }}</p>
         <p>{{ bi('将导出物料清单。实际行数以导出时核对的项目数据为准。', 'The workbook uses the rows verified at export time.') }}</p>
         <div><button class="sp-home__link" type="button" @click="exportDialog?.close()">{{ bi('取消', 'Cancel') }}</button>
@@ -593,10 +600,12 @@
 //
 // One filled action for quick open. Per-project actions stay outlined.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import EmptyState from '../../status/EmptyState.vue'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import StockPreparationProjectSummary from './StockPreparationProjectSummary.vue'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
@@ -637,6 +646,7 @@ import {
 import {
   createStockPreparationProjectTargetApi,
   ensureStockPreparationProjectOverview,
+  isStockPrepProjectNo,
   probeStockPreparationProjectOverviewReadable,
   refreshStockPreparationProjectOverview,
   stockPrepProjectOverviewOpenTarget,
@@ -1088,6 +1098,8 @@ const toolbar = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
 const keyword = ref(props.listQuery?.search ?? '')
 const searchHint = ref('')
+// Offered with the hint above: what was typed can be complete although it is part of a listed number, as P2026-1 is of P2026-10.
+const typedNumber = ref('')
 const dismissedFeedback = ref(false)
 const pullFeedback = ref<HTMLElement>()
 async function focusPullFeedback() {
@@ -1110,8 +1122,15 @@ function requestPull(projectNo: string) {
   emit('pull-project', projectNo.trim())
 }
 
+function pullOrOpen(projectNo: string) {
+  typedNumber.value = ''
+  if (props.canPull) requestPull(projectNo)
+  else void openSheet(projectNo, true)
+}
+
 function submitSearch() {
-  if (props.pullingProjectNo) return
+  if (props.pullingProjectNo || openingSheet.value) return
+  typedNumber.value = ''
   const value = keyword.value.trim()
   if (!value) {
     searchHint.value = bi('请先在搜索框输入完整项目号。', 'Enter the full project number in the search box.')
@@ -1120,15 +1139,16 @@ function submitSearch() {
   }
   const byNumber = searchMatches.value.find(card => card.projectNo === value)
   const byName = searchMatches.value.filter(card => card.projectName === value)
-  const exact = byNumber ?? (byName.length === 1 ? byName[0] : undefined)
+  // A name that reads like a project number may be meant as one, so the person chooses.
+  const mayBeNumber = isStockPrepProjectNo(value)
+  const exact = byNumber ?? (byName.length === 1 && !mayBeNumber ? byName[0] : undefined)
   if (!exact && searchMatches.value.length) {
     searchHint.value = bi('请填写完整项目号，或在下方选择对应项目操作。', 'Enter the full project number or use the action on the matching row.')
+    if (mayBeNumber) typedNumber.value = value
     searchInput.value?.focus()
     return
   }
-  const target = exact?.projectNo ?? value
-  if (props.canPull) requestPull(target)
-  else void openSheet(target, true)
+  pullOrOpen(exact?.projectNo ?? value)
 }
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
 const pullOnly = ref(props.listQuery?.pullOnly ?? false)
@@ -1593,7 +1613,8 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
   ]
 })
 
-const exportPreview = ref<StockPrepHomeCard | null>(null)
+// Shallow: a deep ref would hold a proxy, and confirming looks for this very card in the plain list.
+const exportPreview = shallowRef<StockPrepHomeCard | null>(null)
 const exportDialog = ref<HTMLDialogElement>()
 function canPreviewExport(card: StockPrepHomeCard) {
   return card.posture.key === 'ready' && !card.postureFromMemory && !needsFill(card)
@@ -1641,10 +1662,16 @@ function triggerExportDownload(blob: Blob, filename: string): void {
 }
 
 async function exportCard(projectNo: string): Promise<void> {
+  const signature = () => JSON.stringify([readAuthSessionSignature(), readStockPrepBrowserScope(), props.scope])
+  const requested = signature()
+  const sameSession = () => signature() === requested
   exportNotice.value = null
   exportingProjectNo.value = projectNo
   try {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo })
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+      if (!sameSession()) throw new Error('session changed')
+    })
+    if (!sameSession()) return
     triggerExportDownload(result.blob, result.filename)
     // The SAME sentence the workspace's own export uses for an empty result. A file that downloads
     // with nothing but headers, silently, is how somebody sends an empty sheet on to the next person.
@@ -1657,6 +1684,7 @@ async function exportCard(projectNo: string): Promise<void> {
       }
     }
   } catch (error) {
+    if (!sameSession()) return
     // THE TENANT WALL gets its own words: the bound 备料主表 is not provably this factory's, and
     // 「稍后再点一次」 would send the operator round in circles on a refusal no retry can change.
     const wall = stockPrepExportTenantWallPlain((error as { code?: unknown } | null)?.code)

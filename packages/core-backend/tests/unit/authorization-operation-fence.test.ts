@@ -12,6 +12,7 @@ describe('authorization operation schema profile', () => {
       '619f688920f9dfd66bd7a4bb3b4fd093251878409c82e66ef0f56b45c2420740',
       '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
       'f29f6b75a23223a5784ea86ad9dac74deeb02ffbe17e89af3dff87ce799f7f02',
+      '9ea4ef31f0f8bb1bdf314c977e9582e689bd8bd4d7bec2a6b66259983c353843',
       '052c717a45feea6acd4cf5f2711917f4b1e59eef8d1c31aa3bb82c6c1a3e037f',
     ]) {
       expect(isSupportedAuthorizationOperationSchema({ ordinary: true, digest, d21Ready: true })).toBe(true)
