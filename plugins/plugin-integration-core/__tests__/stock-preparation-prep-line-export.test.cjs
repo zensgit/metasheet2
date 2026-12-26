@@ -2111,6 +2111,7 @@ async function moduleInstallationPositionsKeepTheirOwnSubtrees() {
   const key = JSON.parse(right[0].data.idempotencyKey)
   const dirtyKeys = [
     null, '', 'bad json', '{"relationshipConfigs":', JSON.stringify({ ...key, path: ['R', 'other'] }),
+    JSON.stringify({ ...key, parentSourceId: 'other', path: ['other', 'P'] }),
     JSON.stringify({ ...key, parentSourceId: 'other' }), JSON.stringify({ ...key, projectNo: 'other' }),
     ...[[], 'right', [null], [42], [''], [' '], [' right'], ['right', 'extra']].map(relationshipConfigs =>
       JSON.stringify({ ...key, relationshipConfigs })),
