@@ -904,7 +904,7 @@ describe('task list items (M4 PR-3a S7)', () => {
 
     state.calls.length = 0
     await listTasksPage({ orgId: base.orgId, actorId: base.actorId, view: 'created' })
-    expect(sqls()[1].split(', (SELECT json_build_object(')[0]).toBe(columns)
+    expect(sqls()[1].split(', (SELECT json_build_object(')[0]).toBe(`${columns}, completed_at`)
     expect(sqls()[1]).toContain('child.created_by = $1')
   })
 })

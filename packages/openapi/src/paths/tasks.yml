@@ -13,8 +13,8 @@ paths:
         - { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
         - name: due
           in: query
-          description: Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow and week, the same time zone.
-          schema: { type: string, enum: [any, overdue, today, tomorrow, week, none] }
+          description: Due-date filter in the viewer's time zone; done_week is the tasks completed this week (from Monday) whatever their due date. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow, week and done_week, the same time zone.
+          schema: { type: string, enum: [any, overdue, today, tomorrow, week, none, done_week] }
         - name: sort
           in: query
           description: Order of the rows. Without it they are ordered as updated_desc.

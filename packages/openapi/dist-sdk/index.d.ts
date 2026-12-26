@@ -28813,6 +28813,11 @@ export interface components {
                 done: number;
                 total: number;
             };
+            /**
+             * Format: date-time
+             * @description When the whole task was completed.
+             */
+            readonly completed_at: string | null;
             /** @description The number of assignees who have completed their part and the total number of assignees. */
             readonly assignee_progress: {
                 done: number;
@@ -28842,7 +28847,7 @@ export interface components {
                 /** @enum {string|null} */
                 sort: "updated_desc" | "created_desc" | "due_asc" | null;
                 /** @enum {string} */
-                due: "any" | "overdue" | "today" | "tomorrow" | "week" | "none";
+                due: "any" | "overdue" | "today" | "tomorrow" | "week" | "none" | "done_week";
             };
         };
         TaskDegradedPage: {
@@ -39904,8 +39909,8 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 cursor?: string;
-                /** @description Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow and week, the same time zone. */
-                due?: "any" | "overdue" | "today" | "tomorrow" | "week" | "none";
+                /** @description Due-date filter in the viewer's time zone; done_week is the tasks completed this week (from Monday) whatever their due date. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow, week and done_week, the same time zone. */
+                due?: "any" | "overdue" | "today" | "tomorrow" | "week" | "none" | "done_week";
                 /** @description Order of the rows. Without it they are ordered as updated_desc. */
                 sort?: "updated_desc" | "created_desc" | "due_asc";
             };

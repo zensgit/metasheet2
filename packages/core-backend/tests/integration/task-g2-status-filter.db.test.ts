@@ -213,6 +213,7 @@ describe('G2-core status filter on GET /api/tasks', () => {
         id, title: `g2 ${label}`, status, created_by: createdBy, completion_mode: 'all',
         due_at: null, due_date: null, due_time: null, time_zone: null, subtask_progress: { done: 0, total: 0 },
         assignee_progress: { done, total: assigneeIds.length },
+        completed_at: status === 'done' ? expect.any(String) : null,
         viewerCompleted: label === 'self-completed' || label === 'assignee-done', viewerAssigned: assigned.includes(id),
       })
     }
@@ -669,6 +670,7 @@ describe('due filter on GET /api/tasks', () => {
   function dueExpected(view: TaskView, status: Status | 'all', due: TaskDueFilter): string[] {
     const holds = ({ day, overdue, status: rowStatus }: DueRow): boolean => {
       if (due === 'any') return true
+      if (due === 'done_week') return rowStatus === 'done'
       if (due === 'none' || day === null) return due === 'none' && day === null
       if (due === 'overdue') return overdue && rowStatus === 'open'
       if (due === 'week') return monday(day) === monday(today)
@@ -735,7 +737,7 @@ describe('due filter on GET /api/tasks', () => {
     async (view, due) => {
       for (const status of ['open', 'done', 'all'] as const) {
         const want = dueExpected(view, status, due)
-        if (status === 'open') expect(want.length).toBeGreaterThan(0)
+        if (status === (due === 'done_week' ? 'done' : 'open')) expect(want.length).toBeGreaterThan(0)
         const whole = await dueList({ view, status, due })
         expect(whole.status).toBe(200)
         expect(idsOf(whole.body), status).toEqual(want)

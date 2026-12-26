@@ -19,7 +19,7 @@ import {
 export const TASK_SORTS = ['updated_desc', 'created_desc', 'due_asc'] as const
 export type TaskSort = (typeof TASK_SORTS)[number]
 
-export const TASK_DUE_FILTERS = ['any', 'overdue', 'today', 'tomorrow', 'week', 'none'] as const
+export const TASK_DUE_FILTERS = ['any', 'overdue', 'today', 'tomorrow', 'week', 'none', 'done_week'] as const
 export type TaskDueFilter = (typeof TASK_DUE_FILTERS)[number]
 
 export function isTaskSort(value: unknown): value is TaskSort {
@@ -98,6 +98,8 @@ export function parseTaskQueryPageParams(
  *
  * Without a viewer zone the day comes from each task's `time_zone`, and one that PostgreSQL does not
  * know fails the whole statement, as it does for the badge count.
+ *
+ * `done_week` goes by when the task was completed instead. A task without dates may have no zone: UTC.
  */
 export function withDueFilter(cond: TaskScopeCondition, query: Omit<TaskListQuery, 'sort'>): TaskScopeCondition {
   const { due } = query
@@ -115,6 +117,7 @@ export function withDueFilter(cond: TaskScopeCondition, query: Omit<TaskListQuer
     today: `${day} = ${today}`,
     tomorrow: `${day} = ${today} + 1`,
     week: `date_trunc('week', ${day}::timestamp) = date_trunc('week', ${today}::timestamp)`,
+    done_week: `tasks.status = 'done' AND date_trunc('week', tasks.completed_at AT TIME ZONE COALESCE(${zone}, 'UTC')) = date_trunc('week', ${now} AT TIME ZONE COALESCE(${zone}, 'UTC'))`,
     overdue: `tasks.status = 'open' AND ((tasks.due_time IS NOT NULL AND tasks.due_at < ${now}) OR (tasks.due_time IS NULL AND tasks.due_date < ${today}))`,
   }[due]
   return { sql: `${cond.sql} AND (${clause})`, params }
