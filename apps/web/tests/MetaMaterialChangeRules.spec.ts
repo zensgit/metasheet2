@@ -280,7 +280,8 @@ describe('material change rules in sheet settings', () => {
       await click('另存为')
       const input = host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-copy-name"]')!
       input.value = 'Short'
-      input.dispatchEvent(new Event('input'))
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
       await click('确认另存为')
       await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
       const restored = { ...first, name: 'Short' }
