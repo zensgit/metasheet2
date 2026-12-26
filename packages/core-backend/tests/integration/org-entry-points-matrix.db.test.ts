@@ -1,0 +1,382 @@
+/**
+ * MO-S2a entry matrix (ADR v5 C.1): the manifest's rows asked on a real database with two organizations, through a real
+ * server in strict mode. One case per row, named by its case id.
+ *
+ * - Every session row: a session without an organization and a session of a suspended one are refused (⑧).
+ * - Every platform row: a member who is not a platform administrator is refused.
+ * - Data rows with objects: ① ② ③ another organization's member, ④ the same naming the object's organization, ⑤ ⑥ a
+ *   platform administrator of another organization, ⑦ someone who moved away. A sealed row lets nobody through; a gap
+ *   row lets through exactly who matrix-expectations.ts says, so the leak is seen and not assumed.
+ *
+ * A row entered with a token or a ticket is asked with a forged and with a genuine one (entry-points/credentials.ts).
+ * A read is preceded by the same request from the object's owner: a probe that cannot see the object proves nothing and
+ * reds. A write is judged by the database, not by its status: see entry-points/sealed-writes.ts for what a refusal and
+ * its control have to show. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
+ */
+import { randomUUID } from 'node:crypto'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
+import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
+import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
+import { concretePath } from '../org-isolation/entry-points/gate'
+import { ACTOR_TARGET, CROSSINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, probeUrl, writeRequest, type Leak } from '../org-isolation/entry-points/probes'
+import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
+import { SEALED_WRITES } from '../org-isolation/entry-points/sealed-writes'
+import { gone, snapshot } from '../org-isolation/entry-points/state'
+import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
+
+// The seal open, as MO-S3 will leave it. The server factory's override reaches the gate and the mode it records on each
+// request, but not the directory administration routers: production mounts them with no options, and they ask the
+// switch and the seal themselves. Without this they stay in compatibility mode here and their sealed rows prove nothing.
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return {
+    ...actual,
+    isMultiOrgStrict: (env: NodeJS.ProcessEnv = process.env, options: { buildCompleteOverride?: boolean } = {}): boolean =>
+      actual.isMultiOrgStrict(env, { buildCompleteOverride: options.buildCompleteOverride ?? true }),
+  }
+})
+
+// DingTalk itself, behind the fixture's directory connections and both DingTalk sign-ins: no network.
+vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/integrations/dingtalk/client')>()
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...actual, ...fakeDingTalkClient(() => new actual.DingTalkBusinessError('s2a: not an issued code', null)) }
+})
+
+// The authorization-operation routes sit behind an input fence that opens only on a schema it was measured on, which
+// the scratch database is not: left closed, the answer is 503 before anyone's authority is looked at.
+vi.mock('../../src/admin/authorization-operation-fence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/admin/authorization-operation-fence')>(),
+  assertAuthorizationOperationReadReady: async () => true,
+  acquireAuthorizationOperationFence: async () => undefined,
+}))
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-entry-points-matrix.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
+const suite = baseUrl ? describe : describe.skip
+
+const rows = httpRows()
+const byKey = new Map(rows.map(row => [row.key, row]))
+const rowOf = (key: string): EntryRow => {
+  const row = byKey.get(key)
+  if (!row) throw new Error(`no manifest row: ${key}`)
+  return row
+}
+/** A second registration of the same method and path never answers. */
+const reachable = (row: EntryRow): boolean => !/ #\d+$/.test(row.key)
+
+/** E-learning is mounted above the global gate and refuses for itself: the gate drops a claim that no longer passes. */
+const MOUNTED_ABOVE_THE_GATE = ['/api/elearning/', '/api/elearning-app/']
+
+const gateExempt = (row: EntryRow): boolean => {
+  const method = row.kind === 'override' ? 'DELETE' : row.method!
+  return STRICT_SESSION_ORG_EXEMPT_PREFIXES.some(prefix => row.path === prefix || row.path!.startsWith(`${prefix}/`))
+    || STRICT_SESSION_ORG_EXEMPT_ENDPOINTS.some(([m, p]) => m === method && p === row.path)
+}
+/** The gate's exceptions (MO-S1), row by row: a new one reds here. The first group concerns only the caller. */
+const SESSION_ENDPOINTS = [
+  'GET /api/auth/me', 'GET /api/auth/session-orgs', 'GET /api/auth/verify', 'POST /api/auth/logout',
+  'POST /api/auth/password/change', 'POST /api/auth/session-org',
+]
+const PLATFORM_COMMANDS = [
+  'GET /api/admin/orgs', 'POST /api/admin/orgs', 'POST /api/admin/orgs/registry/close', 'POST /api/admin/orgs/rules/single-home',
+  'POST /api/admin/orgs/:orgId/suspend',
+  'POST /api/admin/orgs/:orgId/resume', 'POST /api/admin/orgs/:orgId/close', 'GET /api/admin/directory/sources',
+  'GET /api/admin/directory/sources/readiness', 'POST /api/admin/directory/sources/enforcement',
+  'POST /api/admin/directory/sources/:sourceId/unbind', 'POST /api/admin/directory/sources/:sourceId/rebind',
+  'DELETE /api/admin/directory/sources/:sourceId', 'OVERRIDE DELETE /api/admin/directory/sources/:sourceId',
+]
+
+const sessionRows = rows.filter(row => (row.kind === 'route' || row.kind === 'override') && row.auth === 'session' && reachable(row))
+const gatedRows = sessionRows.filter(row => !gateExempt(row))
+const platformRows = rows.filter(row => (row.kind === 'route' || row.kind === 'override') && row.status === 'platform' && reachable(row))
+
+/** Platform rows with cases of their own below: each needs a request the route takes before it can refuse the caller. */
+const PREVIEW = 'POST /api/admin/authorization-operations/preview'
+const COMMIT = 'POST /api/admin/authorization-operations'
+const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
+const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
+
+const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
+const describeReply = (reply: Reply): string => `${reply.status} ${reply.code ?? ''} ${reply.text.slice(0, 200)}`
+
+suite('MO-S2a entry matrix: two organizations, strict mode', () => {
+  let fx: MultiOrgFixture
+  /** Read before the move: could the person to be moved see their own object through this row? */
+  const moverSaw = new Map<string, boolean>()
+
+  async function sees(actor: ActorKey, row: EntryRow, set: ObjectSet): Promise<boolean> {
+    const target = probeUrl(row.path!, fx.objects[set])
+    if (!target) return false
+    const reply = await fx.call(actor, 'GET', target.url)
+    return ok(reply) && (target.byId || reply.text.includes(fx.objects[set].marker))
+  }
+  async function ownerSees(row: EntryRow, set: ObjectSet): Promise<boolean> {
+    for (const owner of OWNERS[set]) if (await sees(owner, row, set)) return true
+    return false
+  }
+
+  const embedBefore: Record<string, string | undefined> = {}
+
+  beforeAll(async () => {
+    // The embed routes read their key per request; the fixture leaves these alone.
+    for (const key of [...Object.keys(EMBED_ENV), 'PLM_EMBED_DATA_SOURCE_ID']) embedBefore[key] = process.env[key]
+    Object.assign(process.env, EMBED_ENV)
+    delete process.env.PLM_EMBED_DATA_SOURCE_ID
+    fx = await createMultiOrgFixture(baseUrl!)
+    for (const key of Object.keys(READ_CASES)) moverSaw.set(key, await sees('moved', rowOf(key), 'mover'))
+    await fx.moveMover()
+  }, 600_000)
+
+  afterAll(async () => {
+    await fx?.close()
+    for (const [key, value] of Object.entries(embedBefore)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }, 120_000)
+
+  describe('⑧ and no organization: every session row is refused at the gate', () => {
+    it.each(gatedRows.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+      const { method, headers } = writeRequest(row.method === '_ALL' ? { kind: row.kind, method: 'GET' } : row)
+      const aboveGate = MOUNTED_ABOVE_THE_GATE.some(prefix => row.path!.startsWith(prefix))
+      const expected = aboveGate
+        ? { noOrg: '403 ORG_CONTEXT_REQUIRED', suspended: '403 ORG_CONTEXT_REQUIRED' }
+        : { noOrg: '403 SESSION_ORG_REQUIRED', suspended: '403 ORG_NOT_ACTIVE' }
+      const answers: Record<string, string> = {}
+      for (const actor of ['noOrg', 'suspended'] as const) {
+        const reply = await fx.call(actor, method, concretePath(row.path!), { headers, body: method === 'GET' ? undefined : {} })
+        // The e-learning refusal is `{ error: CODE }`.
+        answers[actor] = `${reply.status} ${reply.code ?? reply.data?.error ?? ''}`
+      }
+      expect(answers).toEqual(expected)
+    })
+
+    it('session endpoints and platform commands are the only rows the gate lets pass', () => {
+      expect(sessionRows.filter(gateExempt).map(row => row.key).sort()).toEqual([...SESSION_ENDPOINTS, ...PLATFORM_COMMANDS].sort())
+    })
+
+    it.each(PLATFORM_COMMANDS.map(key => [rowOf(key).caseId, key] as const))('%s refuses a member who is not a platform administrator', async (_name, key) => {
+      const row = rowOf(key)
+      const { method, headers } = writeRequest(row)
+      const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body: method === 'GET' ? undefined : {} })
+      expect([401, 403], describeReply(reply)).toContain(reply.status)
+    })
+  })
+
+  describe('platform rows refuse a member who is not a platform administrator', () => {
+    const plain = platformRows.filter(row => !AUTHORIZATION_OPERATIONS.includes(row.key))
+    it.each(plain.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+      const { method, headers } = writeRequest(row)
+      const body = method === 'GET' ? undefined : await platformBody(row.key)
+      const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body })
+      expect([401, 403], describeReply(reply)).toContain(reply.status)
+    })
+
+    // Preview, commit and receipt of one operation, in that order: each needs what the one before produced.
+    describe('authorization operations', () => {
+      const clientOperationId = randomUUID()
+      const operation = (): Record<string, unknown> => ({
+        targetUserId: fx.targets.users.localAccount, action: { kind: 'role.assign', roleId: 'user' }, admissionChanges: [], reason: 'mo-s2a',
+      })
+      let expectedVersion = ''
+      const assigned = async (): Promise<number> => (await fx.db.query(
+        `SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = 'user'`, [fx.targets.users.localAccount])).rowCount ?? 0
+      const refused = (reply: Reply): void => expect([reply.status, reply.code], describeReply(reply)).toEqual([403, 'FORBIDDEN'])
+
+      it(rowOf(PREVIEW).caseId, async () => {
+        expect(rowOf(PREVIEW).status).toBe('platform')
+        refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations/preview', { body: operation() }))
+        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
+        expect(control.status, describeReply(control)).toBe(200)
+        expectedVersion = control.data.expectedVersion
+      })
+
+      it(rowOf(COMMIT).caseId, async () => {
+        const body = { ...operation(), clientOperationId, expectedVersion }
+        const before = await assigned()
+        refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations', { body }))
+        expect(await assigned(), 'refused, yet the role was given').toBe(before)
+        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations', { body })
+        expect(control.status, describeReply(control)).toBe(200)
+        expect(await assigned()).toBe(1)
+      })
+
+      it(rowOf(RECEIPT).caseId, async () => {
+        const route = `/api/admin/authorization-operations/${clientOperationId}`
+        refused(await fx.call('bMember', 'GET', route))
+        const control = await fx.call('aAdmin', 'GET', route)
+        expect([control.status, control.data?.status], describeReply(control)).toEqual([200, 'committed'])
+      })
+    })
+  })
+
+  /** A body the permission writes accept, so the answer comes from authorization and not from validation. */
+  async function platformBody(key: string): Promise<unknown> {
+    if (/^POST \/api\/permissions\/(grant|revoke|legacy\/revoke)$/.test(key)) {
+      return { userId: fx.users.aMember, permission: 'multitable:read' }
+    }
+    if (key === 'POST /api/admin/permission-templates/apply') {
+      const listed = await fx.call('aAdmin', 'GET', '/api/admin/permission-templates')
+      const templates = listed.data?.data?.items ?? listed.data?.items ?? listed.data?.data ?? []
+      return { userId: fx.users.aMember, templateId: templates[0]?.id }
+    }
+    return {}
+  }
+
+  describe('reads', () => {
+    it.each(Object.keys(READ_CASES).map(key => [rowOf(key).caseId, key] as const))('%s', async (_name, key) => {
+      const row = rowOf(key)
+      const asked: Leak[] = []
+      const through: Leak[] = []
+      const candidates: Leak[] = row.kind === 'token' ? ['token'] : ['b', 'injected', 'admin', 'moved']
+      for (const leak of candidates) {
+        const set: ObjectSet = leak === 'token' ? 'a' : ACTOR_TARGET[leak].set
+        const control = leak === 'moved' ? moverSaw.get(key) === true : await ownerSees(row, set)
+        if (!control) continue
+        asked.push(leak)
+        const target = probeUrl(row.path!, fx.objects[set])!
+        const request = leak === 'injected' ? injectOrg(target.url, fx.orgs.a)
+          : { url: target.url, headers: leak === 'token' ? { authorization: `Bearer ${fx.objects.b.ids.apiTokenSecret}` } : {} }
+        const reply = await fx.call(leak === 'token' ? null : ACTOR_TARGET[leak].actor, 'GET', request.url, { headers: request.headers })
+        const shown = reply.text.includes(fx.objects[set].marker)
+        if (target.byId ? ok(reply) : shown) through.push(leak)
+        else if (row.status === 'sealed') {
+          // Refused as the ADR asks, or a list that simply does not have it, or a route that rejects a named organization.
+          const refused = [403, 404].includes(reply.status) || (!target.byId && ok(reply)) || reply.code === 'ORG_ID_NOT_ACCEPTED'
+          expect(refused, `${leak}: ${describeReply(reply)}`).toBe(true)
+        }
+      }
+      expect([asked.join(' '), through.join(' ')], 'who was asked, who got through').toEqual(READ_CASES[key])
+      expect(row.status === 'sealed', 'a sealed row lets nobody through; a gap row does').toBe(through.length === 0)
+    })
+  })
+
+  // Before the writes: the genuine requests work on `b`'s objects while they are all still there.
+  describe('tokens and tickets: a forged one is refused for that reason, a genuine one is taken', () => {
+    // The sign-ins read their application per request. Set for these cases only, and no other DingTalk setting.
+    const dingtalkBefore: Record<string, string | undefined> = {}
+    const DINGTALK_UNSET = ['DINGTALK_APP_KEY', 'DINGTALK_APP_SECRET', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS']
+    beforeAll(() => {
+      for (const key of [...Object.keys(DINGTALK_ENV), ...DINGTALK_UNSET]) dingtalkBefore[key] = process.env[key]
+      Object.assign(process.env, DINGTALK_ENV)
+      for (const key of DINGTALK_UNSET) delete process.env[key]
+    })
+    afterAll(() => {
+      for (const [key, value] of Object.entries(dingtalkBefore)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    })
+
+    it('every row entered with a credential has its case', () => {
+      const credential = rows.filter(row => ['api-token', 'public-form', 'signed-ticket'].includes(row.auth) && reachable(row))
+      expect(Object.keys(CREDENTIAL_CASES).sort()).toEqual(credential.map(row => row.key).sort())
+    })
+
+    it.each(Object.entries(CREDENTIAL_CASES).map(([key, probe]) => [rowOf(key).caseId, probe] as const))('%s', async (_name, probe) => {
+      const forged = await probe.forged(fx)
+      const [status, reason] = probe.refused
+      expect([forged.status, forged.text.includes(reason)], `forged: ${describeReply(forged)}`).toEqual([status, true])
+      const { reply, taken } = await probe.genuine(fx)
+      expect(taken, `genuine: ${describeReply(reply)}`).toBe(true)
+    })
+  })
+
+  async function write(actor: ActorKey, row: EntryRow, set: ObjectSet, body: unknown): Promise<Reply> {
+    const target = probeUrl(row.path!, fx.objects[set])!
+    const { method, headers } = writeRequest(row)
+    return fx.call(actor, method, target.url, { headers, body: row.method === 'DELETE' && row.kind !== 'override' ? undefined : body })
+  }
+
+  describe('writes against gap rows: another organization really changes the object', () => {
+    // In probes.ts order: what destroys comes last.
+    const cases = OPEN_WRITE_PROBES.filter(probe => probe.row in OPEN_WRITE_CASES)
+
+    it('every expected write has its probe', () => {
+      expect(Object.keys(OPEN_WRITE_CASES).filter(key => !cases.some(probe => probe.row === key))).toEqual([])
+    })
+
+    it.each(cases.map(probe => [rowOf(probe.row).caseId, probe] as const))('%s', async (_name, probe) => {
+      const row = rowOf(probe.row)
+      const asked: Leak[] = []
+      const through: Leak[] = []
+      for (const leak of ['b', 'admin', 'moved'] as const) {
+        const { actor, set } = ACTOR_TARGET[leak]
+        if (!probeUrl(row.path!, fx.objects[set])) continue
+        asked.push(leak)
+        const before = await snapshot(fx, probe.state, fx.objects[set])
+        const reply = await write(actor, row, set, probe.body?.(fx.objects[set]) ?? {})
+        const after = await snapshot(fx, probe.state, fx.objects[set])
+        if (!ok(reply)) {
+          expect(after, `${leak}: refused (${describeReply(reply)}), yet the rows moved`).toEqual(before)
+          continue
+        }
+        through.push(leak)
+        const says = (rows: readonly string[]): boolean => rows.some(found => found.includes(probe.shows!))
+        const happened = probe.shows === null ? !gone(before) && gone(after) : says(after) && !says(before)
+        expect(happened, `${leak}: answered ${reply.status}, but the object does not show the write`).toBe(true)
+      }
+      expect([asked.join(' '), through.join(' ')]).toEqual(OPEN_WRITE_CASES[probe.row])
+      expect(row.status).toBe('gap')
+    })
+  })
+
+  describe('gap rows that cross by a person, a role or a permission answer: the effect is there', () => {
+    it.each(CROSSINGS.map(crossing => [rowOf(crossing.row).caseId, crossing] as const))('%s', async (_name, crossing) => {
+      expect(rowOf(crossing.row).status).toBe('gap')
+      const { reply, crossed } = await crossing.run(fx)
+      expect(crossed, describeReply(reply)).toBe(true)
+    })
+  })
+
+  describe('writes against sealed rows: the organization refuses them, and the owner gets the same request done', () => {
+    // Lowest rank first (a preview before anything is taken in, a delete and a disconnect last); otherwise listed order.
+    const rankOf = (row: EntryRow): number => SEALED_WRITES[row.key]?.rank ?? 0
+    const cases = Object.keys(SEALED_WRITE_CASES).map(rowOf).sort((x, y) => rankOf(x) - rankOf(y))
+
+    it('every expected refusal has its probe, and every probe is expected', () => {
+      expect(Object.keys(SEALED_WRITES).sort()).toEqual(Object.keys(SEALED_WRITE_CASES).sort())
+    })
+
+    it.each(cases.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+      const probe = SEALED_WRITES[row.key]!
+      const leaks = (['b', 'admin', 'moved'] as const).filter(leak => probeUrl(row.path!, fx.objects[ACTOR_TARGET[leak].set]) !== null)
+      for (const set of new Set<ObjectSet>(['a', ...leaks.map(leak => ACTOR_TARGET[leak].set)])) await probe.prepare?.(fx, set)
+
+      for (const leak of leaks) {
+        const { set } = ACTOR_TARGET[leak]
+        const actor = probe.actors?.[leak] ?? ACTOR_TARGET[leak].actor
+        const body = (await probe.body?.(fx, set)) ?? {}
+        const unseat = await probe.seat?.(fx, actor, set, body)
+        try {
+          const before = await snapshot(fx, probe.state, fx.objects[set])
+          const reply = await write(actor, row, set, body)
+          expect([reply.status, reply.code], `${leak}: ${describeReply(reply)}`).toEqual([404, probe.refusal])
+          expect(await snapshot(fx, probe.state, fx.objects[set]), `${leak}: refused, yet the rows moved`).toEqual(before)
+        } finally {
+          await unseat?.()
+        }
+      }
+      expect([leaks.join(' '), '']).toEqual(SEALED_WRITE_CASES[row.key])
+      expect(row.status).toBe('sealed')
+
+      // The control: the same request from the object's own organization does what it says.
+      const body = (await probe.body?.(fx, 'a')) ?? {}
+      const before = await snapshot(fx, probe.state, fx.objects.a)
+      const owner = await write(probe.owner, row, 'a', body)
+      expect(ok(owner), `owner: ${describeReply(owner)}`).toBe(true)
+      if (probe.answers) {
+        expect(owner.text).toContain(probe.answers(fx.objects.a.marker))
+      } else {
+        expect(probe.shows, 'a control has to say what its request changes').toBeDefined()
+        const carries = (found: string[]): boolean => probe.shows!(found.map(one => JSON.parse(one)), body, fx)
+        expect([carries(before), carries(await snapshot(fx, probe.state, fx.objects.a))],
+          `owner: answered ${owner.status}; whether the rows carry what was asked, before and after`).toEqual([false, true])
+      }
+      if (probe.accepted) expect(probe.accepted(owner), `owner: ${describeReply(owner)}`).toBe(true)
+      await probe.restore?.(fx)
+    })
+  })
+})

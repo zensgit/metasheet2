@@ -2974,6 +2974,7 @@ jobs:
             tests/integration/org-home.db.test.ts \
             tests/integration/org-home-isolation.db.test.ts \
             tests/integration/strict-session.db.test.ts \
+            tests/integration/org-entry-points-matrix.db.test.ts \
             tests/integration/strict-session-bypasses.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \

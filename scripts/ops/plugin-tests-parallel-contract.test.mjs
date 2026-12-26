@@ -241,6 +241,8 @@ const grantDbFiles = [
   'tests/integration/org-home-isolation.db.test.ts',
   // MO-S1 strict sessions (own scratch database).
   'tests/integration/strict-session.db.test.ts',
+  // MO-S2a entry matrix (own scratch database).
+  'tests/integration/org-entry-points-matrix.db.test.ts',
   // MO-S1: the ways around the strict session gate (own scratch database).
   'tests/integration/strict-session-bypasses.db.test.ts',
 ]
