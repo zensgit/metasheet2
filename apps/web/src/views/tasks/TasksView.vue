@@ -738,14 +738,14 @@
             data-testid="tasks-detail-error"
             role="alert"
           >{{ t.detailLoadFailed }}</p>
-          <template v-if="conflictDraft">
+          <template v-if="unavailableDraft">
             <label>
               {{ t.editorTitleLabel }}
-              <input readonly :value="conflictDraft.title" data-testid="tasks-detail-draft-title" />
+              <input readonly :value="unavailableDraft.title" data-testid="tasks-detail-draft-title" />
             </label>
             <label>
               {{ t.editorDescriptionLabel }}
-              <textarea readonly :value="conflictDraft.description" data-testid="tasks-detail-draft-description"></textarea>
+              <textarea readonly :value="unavailableDraft.description" data-testid="tasks-detail-draft-description"></textarea>
             </label>
           </template>
           <div v-if="childRefreshFailed" class="tasks-view__message" data-testid="tasks-detail-child-refresh-error" role="alert">
@@ -758,7 +758,7 @@
             >{{ t.childRetryRefresh }}</button>
           </div>
           <button
-            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (conflictDraft || editCommentDirty || newCommentBody || commentPosts.size)"
+            v-else-if="detailResult.kind !== 'ok' && detailResult.kind !== 'loading' && (unavailableDraft || editCommentDirty || newCommentBody || commentPosts.size)"
             type="button"
             data-testid="tasks-detail-retry"
             :disabled="detailActionPending"
@@ -770,6 +770,10 @@
           <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
         </label>
         <template v-if="orgMissingFromAction || detailResult.kind !== 'ok' || childRefreshFailed">
+          <label v-if="editCommentDirty">
+            {{ t.commentEditLabel }}
+            <textarea readonly :value="editingCommentBody" data-testid="tasks-detail-comment-edit-draft"></textarea>
+          </label>
           <label v-for="post in commentOriginals" :key="post.body">
             {{ t.commentOriginal }}
             <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
@@ -1322,7 +1326,7 @@ import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
-import { todoSessionGuard } from '../../todo/session'
+import { onTodoSessionChange, todoSessionGuard } from '../../todo/session'
 import { randomUuid } from '../../utils/uuid'
 
 const route = useRoute()
@@ -3596,15 +3600,12 @@ async function onSetCompletionMode(mode: CompletionMode, before?: TaskStatus): P
   }
 }
 
-/** After a follower write the detail's abilities (`canLeave` in particular) are stale, so re-read
- *  it. Leaving can end the viewer's access altogether: a follower-only viewer's re-read is a 404,
- *  and the page then returns to the list instead of showing "task not found". */
-async function refreshAfterFollowerWrite(id: string, options: { leaving?: boolean } = {}): Promise<void> {
+// Leaving can end the viewer's access. Only the detail read tells us whether it did.
+async function refreshAfterFollowerWrite(id: string, depart?: () => Promise<void>): Promise<void> {
   const token = detailActionToken
   await loadDetail(id)
-  if (options.leaving && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
-    clearDepartingDrafts()
-    await router.push(backPath.value)
+  if (depart && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
+    await depart()
   }
 }
 
@@ -3666,6 +3667,7 @@ async function onRemoveFollower(userId: string): Promise<void> {
 async function onLeave(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  const depart = prepareDeparture()
   followerError.value = null
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -3680,7 +3682,7 @@ async function onLeave(): Promise<void> {
       orgMissingFromAction.value = false
       followersState.value = result.task.followers
       notifyTasksChanged()
-      await refreshAfterFollowerWrite(id, { leaving: true })
+      await refreshAfterFollowerWrite(id, depart)
       return
     }
     applyDetailFailure(result, (code) => { followerError.value = code })
@@ -3995,15 +3997,11 @@ function onDeleteCancel(): void {
   void focusAfterSwap(() => deleteTaskRef.value, 'tasks-detail-delete')
 }
 
-/** §3.7: no cascade — `HAS_CHILDREN` (409, via `applyDetailFailure`'s `conflict` branch) shows
- *  inline next to the delete control instead of the generic banner. On success, `notifyTasksChanged`
- *  fires (inside the shared 'ok' branch, BEFORE the navigation below) and THEN this navigates to
- *  `/tasks` — the `watch(taskId, …)` handler that navigation triggers bumps `detailActionToken`
- *  itself, so this action's own `finally` (token already stale by then) correctly does nothing
- *  further instead of re-touching `detailActionPending`. */
+// Notify before navigating because a route change invalidates the action token.
 async function onDeleteConfirm(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  const depart = prepareDeparture()
   deleteError.value = null
   actionErrorKind.value = null
   const token = ++detailActionToken
@@ -4019,9 +4017,8 @@ async function onDeleteConfirm(): Promise<void> {
       deleteConfirmVisible.value = false
       detailGeneration += 1
       detailResult.value = { kind: 'not_found' }
-      clearDepartingDrafts()
       notifyTasksChanged()
-      await router.push(backPath.value)
+      await depart()
       return
     }
     applyDetailFailure(result, undefined, (code) => { deleteError.value = code })
@@ -4057,10 +4054,9 @@ function createDetailEditorState(): DetailEditorState {
 
 const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
-const conflictDraft = computed(() => {
+const unavailableDraft = computed(() => {
   const state = editorState.value
-  return state.dirty && (state.phase === 'conflict' || state.phase === 'reloading') && detailResult.value.kind !== 'ok'
-    ? state.draft : null
+  return state.dirty && detailResult.value.kind !== 'ok' ? state.draft : null
 })
 type DraftPrompt = { origin: HTMLElement | null } & ({ resolve: (leave: boolean) => void } | { write: () => void })
 const descriptionLeave = shallowRef<DraftPrompt | null>(null)
@@ -4075,12 +4071,34 @@ function confirmDraftLoss(write: () => void, userId?: string): void {
   descriptionLeave.value = { write, origin: origin instanceof HTMLElement ? origin : null }
 }
 
-function clearDepartingDrafts(): void {
-  settleDescriptionLeave(true)
-  editorState.value = createDetailEditorState()
-  newCommentBody.value = ''
-  setCommentEditor(null)
-  commentPosts.value.clear()
+// A fresh read can change what the user would need to confirm, even for the same task.
+watch(descriptionLeave, (prompt, _previous, onCleanup) => {
+  if (!prompt || !('write' in prompt)) return
+  const cancel = () => { descriptionLeave.value = null }
+  const stopSession = onTodoSessionChange(cancel)
+  const stopChanges = watch(
+    [detailResult, detailActionPending, followersState, currentUserStatus, editorState, newCommentBody, editingCommentBody],
+    cancel, { deep: true, flush: 'sync' },
+  )
+  onCleanup(() => {
+    stopSession()
+    stopChanges()
+  })
+}, { flush: 'sync' })
+
+function prepareDeparture(): () => Promise<void> {
+  const draft = editorState.value.draft
+  const comment = newCommentBody.value
+  const edit = editingCommentBody.value
+  return async () => {
+    // The comment fields stay editable while the write is in flight.
+    if (editorState.value.draft === draft) editorState.value = createDetailEditorState()
+    if (newCommentBody.value === comment) newCommentBody.value = ''
+    if (editingCommentBody.value === edit) setCommentEditor(null)
+    commentPosts.value.clear()
+    if (hasUnsavedChanges.value || newCommentBody.value) return
+    await router.push(backPath.value)
+  }
 }
 
 function discardChanges(): void {

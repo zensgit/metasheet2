@@ -155,11 +155,11 @@ describe('todo center view', () => {
     vi.clearAllMocks()
   })
 
-  async function mountView(): Promise<HTMLElement> {
+  async function mountView(dueLink?: string): Promise<HTMLElement> {
     const { default: TodoCenterView } = await import('../src/todo/views/TodoCenterView.vue')
     container = document.createElement('div')
     document.body.appendChild(container)
-    app = createApp(TodoCenterView as Component)
+    app = createApp(TodoCenterView as Component, { dueLink })
     app.component('RouterLink', defineComponent({
       props: { to: { type: String, required: true } },
       render() {
@@ -1629,6 +1629,37 @@ describe('todo center view', () => {
       expect(ids(container)).toEqual(['late'])
     })
 
+    it.each(['same source', 'same due', 'other source', 'other due'])('handles a reminder page denial after choosing %s', async choice => {
+      const { TaskPageAccessDenied } = await import('../src/todo/api')
+      const sources = { task: 'ok', approval: 'ok' }
+      getTodoItemsSpy.mockResolvedValueOnce({ items: rows('task', 100), sources })
+      let deny!: (error: Error) => void
+      getTaskPageSpy.mockReturnValueOnce(new Promise((_, reject) => { deny = reject }))
+      const root = await mountView('overdue')
+      expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+      expect(root.querySelector('[data-testid="todo-filter-task"]')?.getAttribute('aria-pressed')).toBe('true')
+      if (choice.endsWith('source')) {
+        const source = choice === 'same source' ? 'task' : 'approval'
+        root.querySelector<HTMLButtonElement>(`[data-testid="todo-filter-${source}"]`)!.click()
+      } else {
+        await chooseDue(root, choice === 'same due' ? 'overdue' : 'all')
+      }
+      deny(new TaskPageAccessDenied())
+      await flushUi(10)
+      const retry = root.querySelector<HTMLButtonElement>('[data-testid="todo-center-load-failed"] button')
+      if (choice.startsWith('other')) {
+        expect(retry).toBeNull()
+        expect(root.querySelector('[data-testid="todo-filter-approval"]')).not.toBeNull()
+        return
+      }
+      expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+      expect(retry).not.toBeNull()
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [dueItem('late', { dueDate: '2000-01-01' })], sources })
+      retry!.click()
+      await flushUi(10)
+      expect(ids(root)).toEqual(['late'])
+    })
+
     it('offers every mode and never reuses an old custom day for an empty or invalid draft', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
@@ -2402,6 +2433,51 @@ describe('todo center view', () => {
       await flushUi(10)
       expect(document.activeElement).toBe(search)
       expect(root.querySelectorAll('li[data-todo-key]')).toHaveLength(99)
+    })
+
+    it.each(['page end', 'signal first', 'completion first', 'moved away'])('keeps the next task focused across page reads (%s)', async scenario => {
+      vi.useFakeTimers()
+      const tasks = Array.from({ length: 102 }, (_, i) => ({
+        ...item, id: `tsk_${i + 1}`, href: `/tasks/tsk_${i + 1}`, title: `Task ${i + 1}`,
+      }))
+      const index = scenario === 'page end' ? 99 : 0
+      const remaining = tasks.filter((_, i) => i !== index)
+      if (scenario === 'signal first') [remaining[0], remaining[1]] = [remaining[1], remaining[0]]
+      getTodoItemsSpy.mockResolvedValueOnce({ ...list, items: tasks.slice(0, 100) })
+        .mockResolvedValue({ ...list, items: remaining.slice(0, 100) })
+      const pages: Array<(value: unknown) => void> = []
+      getTaskPageSpy.mockImplementation(() => new Promise(resolve => { pages.push(resolve) }))
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, ...tasks[index] } })
+      const root = await mountView()
+      expect(pages).toHaveLength(1)
+      const start = completeFor(root, tasks[index])
+      start.focus()
+      start.click()
+      await flushUi(12)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(pages).toHaveLength(2)
+      const lastPage = { items: remaining.slice(99), total: remaining.length }
+      if (scenario !== 'page end') {
+        capturedOnTasksCountsUpdated!()
+        await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+        expect(pages).toHaveLength(3)
+        const [first, last] = scenario === 'signal first' ? [pages[2], pages[1]] : [pages[1], pages[2]]
+        first(lastPage)
+        await flushUi(12)
+        expect(document.activeElement).toBe(document.body)
+        if (scenario === 'moved away') {
+          const field = root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')!
+          field.focus()
+          field.blur()
+        }
+        last(lastPage)
+      } else {
+        pages[1](lastPage)
+      }
+      pages[0]({ items: tasks.slice(99), total: tasks.length })
+      await flushUi(12)
+      expect(root.querySelector('[data-testid="todo-center-loading"]')).toBeNull()
+      expect(document.activeElement).toBe(scenario === 'moved away' ? document.body : completeFor(root, tasks[index + 1]))
     })
 
     it.each(['next', 'previous', 'heading', 'link'] as const)('focuses the %s after confirmed completion', async target => {

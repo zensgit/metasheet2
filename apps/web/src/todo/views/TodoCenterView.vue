@@ -441,7 +441,7 @@ const { isZh } = useLocale()
 const auth = useAuth()
 
 const features = useFeatureFlags()
-const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
+const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(readTodos)
 let listSession = readAuthSessionSignature()
 
 function canFinish(item: RenderableItem): boolean {
@@ -484,6 +484,7 @@ function cancelQuickFocus(): void {
 }
 
 watch([source, sort, query, due, dueDate, dueInvalid], cancelQuickFocus, { flush: 'sync' })
+watch([source, due], () => { reminderPending = false }, { flush: 'sync' })
 
 function focusNeighbor(order: string[], key: string): void {
   // A mixed list can become a single-source list, replacing even the surviving rows.
@@ -493,6 +494,9 @@ function focusNeighbor(order: string[], key: string): void {
     if (target && row.dataset.todoKey !== key) controls.set(row.dataset.todoKey!, target)
   }
   const at = order.indexOf(key)
+  // The next page may have been unknown when the user completed the last visible task.
+  const replacement = sorted.value[at]
+  if (replacement) order.push(`${replacement.source}:${replacement.id}`)
   for (const id of [...order.slice(at + 1), ...order.slice(0, at).reverse(), ...controls.keys()]) {
     const target = controls.get(id)
     if (target) return target.focus()
@@ -522,17 +526,23 @@ async function quickAction(event: MouseEvent, item: RenderableItem, action: 'com
   else await finish(item, action === 'confirm')
   await nextTick()
   if (!focus || focus.signal.aborted || !row) return
-  cancelQuickFocus()
-  if (listSession !== readAuthSessionSignature()) return
-  if (document.activeElement !== document.body && !row.contains(document.activeElement)) return
-  // Only a settled write performs its own list read. Any other refresh supersedes this action.
-  if (generation === mine + 1 && !loadFailed.value) {
-    if (notice.value?.kind !== 'completed' && notice.value?.kind !== 'personal') return
-    focusNeighbor(order, row.dataset.todoKey!)
-  } else if (generation === mine) {
-    const target = action === 'cancel' ? 'todo-quick-complete' : 'todo-quick-confirm'
-    row.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
+  const completed = notice.value?.kind === 'completed' || notice.value?.kind === 'personal'
+  const restoreFocus = () => {
+    cancelQuickFocus()
+    if (listSession !== readAuthSessionSignature()) return
+    if (document.activeElement !== document.body && !row.contains(document.activeElement)) return
+    if (completed && !loadFailed.value) {
+      focusNeighbor(order, row.dataset.todoKey!)
+    } else if (generation === mine) {
+      const target = action === 'cancel' ? 'todo-quick-complete' : 'todo-quick-confirm'
+      row.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
+    }
   }
+  // A task signal can start a newer read before the completion read returns.
+  if (completed && loading.value) {
+    const stop = watch(loading, restoreFocus, { flush: 'post' })
+    focus.signal.addEventListener('abort', stop)
+  } else restoreFocus()
 }
 
 function rememberPosition(event: MouseEvent, href: string): void {
@@ -704,7 +714,6 @@ function clearSearch(): void {
 function chooseSource(key: string): void {
   if (key !== 'approval' && key !== 'handler' && key !== 'task' && key !== 'all') return
   restore = null
-  reminderPending = false
   source.value = key
   page.value = 1
 }
@@ -721,7 +730,6 @@ function clearDueFilter(): void {
 }
 
 function onDueFilterChange(): void {
-  reminderPending = false
   dueInvalid.value = false
   nowMs.value = Date.now()
   goToPage(1)
@@ -858,7 +866,12 @@ function retireIneligibleQuickApproval(): void {
 let generation = 0
 let disposed = false
 
-async function refresh(): Promise<void> {
+function refresh(): Promise<void> {
+  cancelQuickFocus()
+  return readTodos()
+}
+
+async function readTodos(): Promise<void> {
   generation += 1
   const mine = generation
   loading.value = true
@@ -938,7 +951,7 @@ function handleCountsUpdated(_payload: TodoCountsUpdatedPayload): void {
 
 // Task signals and reconnects share one window. A task write sends one signal per recipient, so a bulk
 // write is a burst. The first signal opens a window of `TASKS_SIGNAL_WINDOW_MS`, signals inside it are
-// absorbed, and one `refresh()` runs when it closes. Same length as the tasks badge's window; the badge
+// absorbed, and one read runs when it closes. Same length as the tasks badge's window; the badge
 // keeps its own.
 let taskSignalWindow: ReturnType<typeof setTimeout> | null = null
 
@@ -953,7 +966,7 @@ function handleTasksCountsUpdated(): void {
   if (!acceptPushes || taskSignalWindow !== null) return
   taskSignalWindow = setTimeout(() => {
     taskSignalWindow = null
-    void refresh()
+    void readTodos()
   }, TASKS_SIGNAL_WINDOW_MS)
 }
 

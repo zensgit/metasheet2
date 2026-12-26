@@ -1567,6 +1567,33 @@ describe('TasksView detail — assignee replacement', () => {
   })
 
   it.each([
+    ['after', 'b***', 'a***'],
+    ['after', 'a***', 'a*** · u4'],
+    ['before', 'a***', 'a*** · u4'],
+  ])('remembers a namesake found %s selecting the replacement by id (%s)', async (when, detail, expected) => {
+    const sam = { id: 'u4', name: 'Sam', detail: 'a***', canUseTasks: true }
+    h_.searchPeople.mockImplementation(async (term: string) => ({
+      kind: 'ok', items: term === 'Sam' ? [sam, { ...sam, id: 'u5', detail }] : [sam],
+    }))
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, replace)
+    await flush()
+    if (when === 'before') await search(el, 'Sam')
+    await search(el, 'u4')
+    check(el, 'u4').click()
+    await flush()
+    if (when === 'after') await search(el, 'Sam')
+    clickOn(el, 'task-people-picker-confirm')
+    await flush()
+    expect(shown(el, prompt)?.textContent).toBe(`把「Alex」未完成的部分交给「Sam · ${expected}」？`)
+
+    clickOn(el, 'tasks-detail-membership-confirm-cancel')
+    await flush()
+    await pick(el)
+    expect(shown(el, prompt)?.textContent).toBe('把「Alex」未完成的部分交给「Sam」？')
+  })
+
+  it.each([
     ['Sam', 'Sam · a***'],
     ['May', 'Sam'],
   ])('adds the picker detail only for a namesake on the roster (%s)', async (other, expected) => {
@@ -2367,6 +2394,112 @@ describe('TasksView detail — comment delivery', () => {
       expect(router!.currentRoute.value.path).toBe('/tasks')
       expect(unloadPrevented()).toBe(false)
     }
+  })
+
+  it.each([
+    ['leave', 'new', 'tasks-detail-leave', h_.leaveTask],
+    ['leave', 'edit', 'tasks-detail-leave', h_.leaveTask],
+    ['delete', 'new', 'tasks-detail-delete-confirm-yes', h_.deleteTask],
+    ['delete', 'edit', 'tasks-detail-delete-confirm-yes', h_.deleteTask],
+    ['remove myself', 'edit', 'tasks-detail-assignee-remove', h_.removeAssignee],
+  ] as const)('keeps later typing for copying after %s (%s)', async (action, field, button, write) => {
+    const task = {
+      ...taskDetail({ createdBy: 'other', assignees: action === 'leave' ? [] : [{ userId: 'u1', completedAt: null }] }),
+      followers: ['u1'], canLeave: true, canEdit: action !== 'leave',
+    }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task }).mockResolvedValue({ kind: 'not_found' })
+    h_.listComments.mockResolvedValue(thread(old))
+    const pending = deferred<unknown>()
+    write.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    const edit = 'tasks-detail-comment-edit-input'
+    const hadDraft = action !== 'leave' || field !== 'new'
+    if (hadDraft) {
+      typeInto(el, inputId, 'old comment')
+      typeInto(el, edit, 'old edit')
+    }
+    if (action === 'delete') {
+      clickOn(el, 'tasks-detail-delete')
+      await flush()
+    }
+    clickOn(el, button)
+    await flush()
+    if (hadDraft) clickOn(el, 'tasks-description-discard')
+    expect(write).toHaveBeenCalledTimes(1)
+    typeInto(el, field === 'edit' ? edit : inputId, 'keep this\n')
+    pending.resolve({ kind: 'ok', task: { followers: [] } })
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(shown(el, 'tasks-detail-not-found')).toBeTruthy()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    const draft = recoveryField(el, field === 'edit' ? 'tasks-detail-comment-edit-draft' : 'tasks-detail-comment-draft')
+    expect(draft.readOnly).toBe(true)
+    expect(draft.value).toBe('keep this\n')
+    if (action !== 'remove myself') {
+      expect(shown(el, field === 'edit' ? 'tasks-detail-comment-draft' : 'tasks-detail-comment-edit-draft')).toBeNull()
+    }
+    expect(unloadPrevented()).toBe(true)
+    await discardAndGo(el, '/tasks')
+  })
+
+  it('keeps a task edit received before delete disables the form', async () => {
+    const pending = deferred<unknown>()
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...taskDetail(), description: null, version: 1 } })
+    h_.deleteTask.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-delete-confirm-yes')
+    expect(h_.deleteTask).toHaveBeenCalledTimes(1)
+    typeInto(el, 'tasks-detail-editor-description', 'keep this')
+    pending.resolve({ kind: 'ok' })
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(recoveryField(el, 'tasks-detail-draft-description').value).toBe('keep this')
+    expect(unloadPrevented()).toBe(true)
+  })
+
+  it.each(['user_permissions', 'user_roles'])('expires a pending delete when %s changes', async key => {
+    h_.deleteTask.mockResolvedValue({ kind: 'forbidden' })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, inputId, 'keep this')
+    clickOn(el, 'tasks-detail-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-delete-confirm-yes')
+    await flush()
+    const discard = shown(el, 'tasks-description-discard')!
+    expect(discard).toBeTruthy()
+    window.dispatchEvent(new StorageEvent('storage', {
+      key, oldValue: key === 'user_roles' ? '["admin"]' : '["tasks:write"]', newValue: '[]',
+    }))
+    await flush()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    discard.click()
+    await flush()
+    expect(h_.deleteTask).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(recoveryField(el, inputId).value).toBe('keep this')
+    expect(unloadPrevented()).toBe(true)
+  })
+
+  it('expires self-removal even if the remaining assignee reopens before discard', async () => {
+    const task = ref(taskDetail({ assignees: [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }] }))
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: task.value })
+    h_.removeAssignee.mockResolvedValue({ kind: 'forbidden' })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, inputId, 'keep this')
+    clickOn(el, 'tasks-detail-assignee-remove')
+    await flush()
+    const discard = shown(el, 'tasks-description-discard')!
+    task.value.assignees[1].completedAt = '2031-03-15T01:30:00.000Z'
+    task.value.assignees[1].completedAt = null
+    discard.click()
+    await flush()
+    expect(h_.removeAssignee).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-description-leave')).toBeNull()
+    expect(recoveryField(el, inputId).value).toBe('keep this')
   })
 
   it('does not approve deletion when a return replaces the draft prompt', async () => {

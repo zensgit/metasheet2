@@ -169,8 +169,8 @@ const term = ref('')
 const state = shallowRef<PickerState>({ kind: 'idle' })
 // Ticked people, in the order they were ticked (a Map keeps insertion order).
 const picked = shallowRef(new Map<string, PersonOption>())
-// Taken when a person is ticked: a later search can take their row off the screen.
-let pickedLabel: TaskPeoplePicked['label']
+// A search can reveal a namesake before or after the replacement is ticked.
+const namesakeDetails = new Map<string, string>()
 let timer: ReturnType<typeof setTimeout> | null = null
 let generation = 0
 // The identity the rows, the term and the ticks on screen belong to (see the header).
@@ -193,6 +193,7 @@ function reset(): void {
   term.value = ''
   state.value = { kind: 'idle' }
   picked.value = new Map()
+  namesakeDetails.clear()
   identity = readDispatchIdentity()
 }
 
@@ -290,6 +291,14 @@ async function runSearch(query: string): Promise<void> {
   if (identityChanged()) return
   if (result.kind === 'ok') {
     state.value = result.requiresQuery ? { kind: 'idle' } : { kind: 'ok', items: result.items, hasMore: result.hasMore }
+    if (props.mode === 'replacement' && !result.requiresQuery) {
+      for (const row of result.items) {
+        if (!result.items.some(other => other.id !== row.id && other.name === row.name)) continue
+        const detail = subtitle(row)
+        // A later search may hide the row that made the id necessary.
+        if (!namesakeDetails.has(row.id) || detail !== row.detail) namesakeDetails.set(row.id, detail)
+      }
+    }
     return
   }
   state.value = { kind: 'failed', reason: result.kind }
@@ -373,13 +382,7 @@ function toggle(row: PersonOption, event: Event): void {
   }
   const next = new Map(selected.value)
   if (next.has(row.id)) next.delete(row.id)
-  else {
-    next.set(row.id, row)
-    pickedLabel = {
-      detail: subtitle(row),
-      hasNamesake: (okState.value?.items ?? []).some((other) => other.id !== row.id && other.name === row.name),
-    }
-  }
+  else next.set(row.id, row)
   picked.value = next
 }
 
@@ -393,12 +396,17 @@ const confirmable = computed(() => {
 function onConfirm(): void {
   if (identityChanged()) return
   const rows = confirmable.value
-  if (rows.length === 0) return
-  emit('confirm', {
+  const [first] = rows
+  if (!first) return
+  const selection: TaskPeoplePicked = {
     ids: rows.map((row) => row.id),
     names: Object.fromEntries(rows.filter((row) => row.name).map((row) => [row.id, row.name])),
-    ...(props.mode === 'replacement' ? { label: pickedLabel } : {}),
-  })
+  }
+  if (props.mode === 'replacement') {
+    const detail = namesakeDetails.get(first.id)
+    selection.label = { detail: detail ?? subtitle(first), hasNamesake: detail !== undefined }
+  }
+  emit('confirm', selection)
 }
 </script>
 
