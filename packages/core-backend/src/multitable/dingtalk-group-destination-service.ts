@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely'
 import { Logger } from '../core/logger'
 import type { Database } from '../db/types'
 import { nowTimestamp } from '../db/type-helpers'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import {
   buildDingTalkMarkdown,
   buildSignedDingTalkWebhookUrl,
@@ -23,6 +24,7 @@ import type {
   DingTalkGroupDestinationUpdateInput,
   DingTalkGroupTestSendInput,
 } from './dingtalk-group-destinations'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('DingTalkGroupDestinationService')
 const DINGTALK_REQUEST_TIMEOUT_MS = 5_000
@@ -162,7 +164,7 @@ export class DingTalkGroupDestinationService {
     const webhookUrl = normalizeDingTalkRobotWebhookUrl(input.webhookUrl)
     const secret = normalizeDingTalkRobotSecret(input.secret)
     const sheetId = typeof input.sheetId === 'string' && input.sheetId.trim() ? input.sheetId.trim() : null
-    const orgId = typeof input.orgId === 'string' && input.orgId.trim() ? input.orgId.trim() : null
+    const orgId = namedOrgId(input.orgId) ?? null
     const scope = input.scope ?? (orgId ? 'org' : sheetId ? 'sheet' : 'private')
     if (!name) throw new Error('Destination name is required')
     if (sheetId && orgId) throw new Error('DingTalk group destination cannot be both sheet and organization scoped')
@@ -204,7 +206,7 @@ export class DingTalkGroupDestinationService {
 
   async listDestinations(userId: string, sheetId?: string, orgId?: string): Promise<DingTalkGroupDestination[]> {
     const normalizedSheetId = typeof sheetId === 'string' && sheetId.trim() ? sheetId.trim() : ''
-    const normalizedOrgId = typeof orgId === 'string' && orgId.trim() ? orgId.trim() : ''
+    const normalizedOrgId = namedOrgId(orgId) ?? ''
     let builder = this.db.selectFrom('dingtalk_group_destinations').selectAll()
     if (normalizedOrgId) {
       builder = builder.where((eb) =>
@@ -239,7 +241,8 @@ export class DingTalkGroupDestinationService {
               .whereRef('user_orgs.org_id', '=', 'dingtalk_group_destinations.org_id')
               .where('user_orgs.user_id', '=', userId)
               .where('user_orgs.is_active', '=', true)
-              .where('users.is_active', '=', true),
+              .where('users.is_active', '=', true)
+              .where(sql<boolean>`${sql.raw(membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id'))}`),
           ),
           eb.and([
             eb('sheet_id', 'is', null),
@@ -265,7 +268,8 @@ export class DingTalkGroupDestinationService {
               .whereRef('user_orgs.org_id', '=', 'dingtalk_group_destinations.org_id')
               .where('user_orgs.user_id', '=', userId)
               .where('user_orgs.is_active', '=', true)
-              .where('users.is_active', '=', true),
+              .where('users.is_active', '=', true)
+              .where(sql<boolean>`${sql.raw(membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id'))}`),
           ),
           eb.and([
             eb('sheet_id', 'is', null),

@@ -122,5 +122,8 @@ export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
  * when the backfill runs.
  */
 export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({
+  // MO-A3a: both are written only from an organization the registry already holds.
+  'directory_home_org_reviews.org_id': 'zzzz20261223220000_org_home_organization.ts',
+  'user_home_org.org_id': 'zzzz20261223220000_org_home_organization.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
 })
