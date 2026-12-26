@@ -1312,6 +1312,20 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(JSON.parse(patchBodies()[1])).toEqual({ expectedVersion: 5, title: 'Mine', description: 'First\nSecond' })
   })
 
+  it.each([404, 403])('keeps the draft copyable when the reload after a conflict ends in %s', async (status) => {
+    conflictOnce(4)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await typeInto(el, 'description', 'First')
+    h_.detailReply.mockReturnValueOnce(jsonResponse(503, {})).mockReturnValueOnce(jsonResponse(status, {}))
+    await save(el)
+    await click(el, 'tasks-detail-retry')
+    expect(shown(el, 'tasks-detail-error')).toBeNull()
+    expect((must(el, 'tasks-detail-draft-title') as HTMLInputElement).value).toBe('Mine')
+    expect((must(el, 'tasks-detail-draft-description') as HTMLTextAreaElement).value).toBe('First')
+    must(el, 'tasks-detail-retry')
+  })
+
   it('"discard my changes" puts the task\'s current values back and leaves the conflict state', async () => {
     conflictOnce(4)
     let reads = 0

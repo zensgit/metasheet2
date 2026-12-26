@@ -3659,8 +3659,7 @@ const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
 const conflictDraft = computed(() => {
   const state = editorState.value
-  const kind = detailResult.value.kind
-  return state.dirty && (state.phase === 'conflict' || state.phase === 'reloading') && (kind === 'error' || kind === 'loading')
+  return state.dirty && (state.phase === 'conflict' || state.phase === 'reloading') && detailResult.value.kind !== 'ok'
     ? state.draft : null
 })
 const descriptionLeave = shallowRef<{ resolve: (leave: boolean) => void; origin: HTMLElement | null } | null>(null)
