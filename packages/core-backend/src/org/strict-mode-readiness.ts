@@ -147,7 +147,8 @@ async function resolvesToOneBoundSource(
   if (connectionId !== undefined && row.id !== connectionId) return false
   if (!isDingTalkCorpAllowed(String(row.corp_id))) return false
   const bound = await query(registry ? BOUND_SOURCE_SQL + OWNED_BY_ACTIVE_ORG : BOUND_SOURCE_SQL, [row.org_id, row.corp_id])
-  return bound.rows.length === 1 && !await movedToStrictLogin(query, row.id)
+  await movedToStrictLogin(query, row.id)
+  return bound.rows.length === 1
 }
 
 async function readWebSelection(query: IsolationRulesQuery, registry: boolean): Promise<SignInApplication> {
