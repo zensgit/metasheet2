@@ -28,6 +28,10 @@ const batchConfigReuseContractsStep = {
   id: 'batch-config-reuse-ci-contract',
   run: 'node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs',
 }
+const commercialLicenseStep = {
+  name: 'Offline commercial license and open-core boundaries',
+  run: 'node --test scripts/ops/commercial-license-tool.test.mjs\nnode scripts/ops/open-core-boundary-ratchet.mjs\n',
+}
 // Explicit additive contracts steps: suites promoted from the non-required k3wise-offline-poc job.
 const closeoutContractsStep = {
   name: 'DingTalk closeout env and OAuth-stability contracts (required lane)',
@@ -349,6 +353,8 @@ function assertParallelWorkflow(doc) {
       const batchReuseIndex = actual.findIndex(step => step.id === batchConfigReuseContractsStep.id)
       assert.ok(batchReuseIndex >= 0, 'Keep the batch configuration reuse CI contract')
       assert.deepEqual(actual.splice(batchReuseIndex, 1), [batchConfigReuseContractsStep])
+      assert.deepEqual(actual.splice(batchReuseIndex, 1), [commercialLicenseStep],
+        'Keep the license CLI and open-core checks immediately after the batch reuse contract')
       const inventoryIndex = actual.findIndex(step => step.id === 'dingtalk-production-readiness-inventory-contract')
       assert.ok(inventoryIndex >= 0, 'Keep the original DingTalk production-readiness inventory step')
       assert.deepEqual(actual.splice(inventoryIndex + 1, 1), [closeoutContractsStep],
