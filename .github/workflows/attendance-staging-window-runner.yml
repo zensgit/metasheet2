@@ -1,0 +1,602 @@
+name: Attendance Staging Window Runner
+
+run-name: "Attendance Staging Window Runner: ${{ inputs.action }}${{ inputs.action == 'smoke' && format(' ({0})', inputs.smoke) || '' }}"
+
+# One dispatch = ONE action of the attendance five-window staging acceptance
+# (docs/development/attendance-staging-window-bundle-20260702.md):
+#   deploy         — pin staging backend+web to a full-SHA GHCR tag, migrate, verify build+auth.
+#                    Owner-authorized 2026-09-28: `tasks_enabled` (default false) additionally
+#                    sets TASKS_ENABLED=true on the staging backend via the same persistent
+#                    runner override set_window_env uses; redeploying with tasks_enabled=false
+#                    removes it. Deploy-only — see the input description below.
+#   smoke          — run one window smoke (ae4 / rd45 / otbank-v18 / mp6 / hmr5 / tasks)
+#                    in-container. Rule: ae4, mp6 and otbank-v18 stay packaged in the bundle
+#                    but are not enabled in this runner until their cleanup and fixtures match
+#                    the current code; the remote script refuses them first, before any
+#                    container access, token mint or staging write, so only rd45, hmr5 and
+#                    tasks run. `tasks` (owner-authorized 2026-09-28) is a non-admin
+#                    tasks-route smoke covering the P0-A and M3 routes: requires
+#                    TASKS_ENABLED=true on the running backend (fails closed otherwise), runs
+#                    against org `default` (the same deterministic default every other window
+#                    smoke already uses), and always tears down its stamp-derived throwaway
+#                    users/roles/admissions and every task row it wrote (guaranteed cleanup via
+#                    the smoke script's own try/catch/finally — same discipline as ae4/rd45/
+#                    mp6/hmr5). It is NOT part of the bundle §7 fixed-format `stamps` residue-
+#                    sweep (that input is a closed 5-field ae4/rd45/otbank/mp6/hmr5 contract) —
+#                    the tasks smoke proves and reports its own zero-residue instead.
+#   status         — read-only staging snapshot
+#   migrate        — pull the exact deploy_sha backend image WITHOUT switching the running app,
+#                    then backup + clone-rehearsal + apply its migration universe, per
+#                    docs/operations/staging-migration-
+#                    alignment-runbook.md. The only path forward from action=deploy's migration-
+#                    alignment gate reporting `do_not_run_full_migrate`: pg_dump the real staging
+#                    DB to a host file (metadata-only in the artifact — never the dump itself),
+#                    restore it into a throwaway rehearsal DB inside the same postgres container,
+#                    run migrate.js against ONLY the rehearsal DB, and only touch the real staging
+#                    DB once that rehearsal is fully green.
+#   residue-sweep  — bundle §7 "Consolidated final residue sweep": runs every §7 cross-smoke
+#                    SQL count (users/user_orgs/records/requests/deliveries/OT-bank money-path/
+#                    approval-engine/MP-6/HMR-5 optional blocks) via `docker exec
+#                    metasheet-staging-postgres psql -tA` against the running staging DB, plus
+#                    an env-flags + GET /api/attendance/settings capture. Fails iff any §7 count
+#                    is nonzero. Takes the `stamps` input (see below); action=status does NOT
+#                    run this SQL — this is the only action that does.
+#
+# W4+W7 COMBINED-SOAK actions (#4556; each is one owner-dispatched step of the soak kickoff,
+# in order — the remote script enforces the order mechanically where it is load-bearing):
+#   soak-baseline  — capture the O4-2 pre-enablement p95 baseline (p95-baseline-<sha8>-<ts>);
+#                    REFUSES if either soak allowlist env is already set on the backend.
+#   soak-seed      — idempotently seed the 3 synthetic soak orgs (takes soak_orgs +
+#                    soak_opts users_per_org/tz/owner_ref); posture walks go through the
+#                    REAL Gate C / W7-3 operator CLIs inside the deployed backend image —
+#                    never a bare posture INSERT (the posture tables carry trigger backstops).
+#   soak-flags     — write the two soak allowlist env vars into the persistent runner
+#                    override (same atomic mechanism as deploy's rd-window env), recreate
+#                    ONLY the backend; REFUSES until soak-baseline's marker exists.
+#   soak-run       — real-route synthetic load: login every synthetic user via
+#                    POST /api/auth/login (never minted), then run the committed
+#                    scripts/ops/attendance-w4w7-soak-load-generator.mjs in-container at the
+#                    ruled <=1 req/sec ceiling (soak_opts punch_target, default 200 = the
+#                    ruled C1 target; capped per invocation at one day's capacity =
+#                    total_users x 8).
+#   soak-status    — daily monitoring channel: monitoring-pack Q1-Q16 + the W7-2
+#                    compare-window counters via psql; exits nonzero on mechanical alerts.
+#
+# Modeled on attendance-remote-log-snapshot-prod.yml (SSH via deploy secrets, artifact
+# upload, 15-minute timeout, single concurrency group). Remote logic lives in the
+# committed scripts/ops/attendance-staging-window-runner-remote.sh. Each run ships ONE
+# bundle from this checkout to a per-run directory on the deploy host (the "Sync runner
+# scripts" tar list): the remote script, its pipeline lib, the in-container helpers, and
+# every window smoke script together with its relative-import closure. action=smoke
+# docker-cp's the smoke from that bundle and never reads, fetches or checks out a
+# repository on the deploy host. scripts/ops/attendance-window-runner-pipeline.test.mjs
+# derives each smoke's bundle from the remote script's smoke cases and the module sources (the
+# smoke plus every sibling file it names with a literal relative specifier), refuses a load it
+# cannot resolve unless that use is allowlisted with a reason, and fails when the tar list, the
+# node --check list or the container copy misses a file, or when a smoke started alone from a
+# flat copy of its bundle files cannot load.
+# Every remote command is wrapped in an explicit `bash -o pipefail -c '<script>'`
+# (login-shell defaults are never relied on). Pipeline semantics are proven by
+# scripts/ops/attendance-window-runner-pipeline.test.mjs (gate-contract strict case).
+#
+# STAGING ONLY: the remote script fails closed unless it finds
+# docker-compose.app.staging.yml defining the metasheet-staging-* containers, and it
+# never recreates staging postgres/redis (asserted by container-id comparison).
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'What to run against the STAGING stack'
+        required: true
+        type: choice
+        options: [deploy, smoke, status, migrate, residue-sweep, soak-baseline, soak-seed, soak-flags, soak-run, soak-status]
+        default: status
+      deploy_sha:
+        description: 'FULL 40-char commit SHA (GHCR tags are full-SHA). Required for deploy, migrate, smoke, and soak-flags. Migrate runs that exact image migration universe without switching the app; soak-flags must equal the RUNNING image tags.'
+        required: false
+        default: ''
+      soak_orgs:
+        description: 'soak actions: comma-separated org1,org2,org3 (lower-case UUIDs, C3 order: legacy-only, W4-only, both-machines). Required for soak-seed/soak-flags; optional override for soak-status.'
+        required: false
+        default: ''
+      soak_opts:
+        description: 'soak actions: ";"-separated key=value pairs. Keys: users_per_org (soak-seed, default 10), tz (soak-seed, IANA name or three "|"-separated, default Asia/Shanghai), w7_target (soak-seed, only group_shadow is runnable at kickoff), owner_ref (soak-seed REQUIRED — names the owner-authored authorization artifact for the transition manifests), entrypoint_inventory_ref (soak-seed REQUIRED — operator attestation for the W4 manifest entrypointInventoryRef; never fabricated), rotate_password (soak-seed, only "true" accepted — a standalone act that rotates ONLY the host-only synthetic-user password + its DB hash for the EXISTING synthetic family, never seeds/inserts/walks posture; refuses users_per_org/tz/w7_target in the same dispatch; owner_ref/entrypoint_inventory_ref/soak_orgs may still be supplied but are unused), punch_target (soak-run, default 200), config (soak-run host config path), window_start (soak-status override, ISO8601 UTC).'
+        required: false
+        default: ''
+      smoke:
+        description: 'Which window smoke to run (action=smoke only). ae4, mp6 and otbank-v18 are packaged but refused by the runner until their cleanup and fixtures match the current code; rd45, hmr5 and tasks run.'
+        required: false
+        type: choice
+        options: [ae4, rd45, otbank-v18, mp6, hmr5, tasks]
+        default: tasks
+      stamps:
+        description: 'action=residue-sweep only: comma-separated ae4,rd45,otbank,mp6,hmr5 STAMP values in that order (bundle §7). ae4/rd45/otbank are required; leave mp6/hmr5 blank if that optional smoke did not run this window, e.g. "ae4-smoke-x,rd45-smoke-x,otbank-v18-smoke-x,,".'
+        required: false
+        default: ''
+      set_window_env:
+        description: 'deploy only: rd-window sets ATTENDANCE_SCHEDULER_ENABLED + ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED on the staging backend at deploy time (bundle §3.4). The digest gate always stays unset.'
+        required: false
+        type: choice
+        options: [none, rd-window]
+        default: none
+      force_recreate:
+        description: 'deploy only: recreate backend+web even when image/config content is unchanged (used to re-stamp persistent Compose config_files labels). Postgres/Redis remain excluded.'
+        required: false
+        type: boolean
+        default: false
+      tasks_enabled:
+        description: 'deploy only: sets TASKS_ENABLED=true on the staging backend via the runner override (mounts the P0-A /api/tasks routes). Default false; redeploying with false removes it. Rollback: redeploy the SAME deploy_sha with false (+force_recreate); an older image fails deploy migrate once newer migrations are applied.'
+        required: false
+        type: choice
+        options: ['false', 'true']
+        default: 'false'
+
+concurrency:
+  group: attendance-staging-window-runner
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    # 40 (was 15): soak-run's bounded generator pass and soak-seed's in-container tsx CLI
+    # walks legitimately exceed 15 minutes. soak-run is capped at ONE DAY's clean-punch
+    # capacity (total_users x 8), whose binding constraint is the generator's >=60s per-user
+    # spacing (not the <=1 req/s global ceiling): for the default 30-user config that is ~8
+    # minutes of active load, well inside 40 even with logins + docker cp + artifact scp.
+    # Every pre-soak action still finishes well inside the old budget; single concurrency
+    # group unchanged.
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate inputs and embedded scripts
+        env:
+          ACTION: ${{ inputs.action }}
+          DEPLOY_SHA: ${{ inputs.deploy_sha }}
+          SET_WINDOW_ENV: ${{ inputs.set_window_env }}
+          FORCE_RECREATE: ${{ inputs.force_recreate }}
+          TASKS_ENABLED_INPUT: ${{ inputs.tasks_enabled }}
+          STAMPS: ${{ inputs.stamps }}
+          SOAK_ORGS: ${{ inputs.soak_orgs }}
+          SOAK_OPTS: ${{ inputs.soak_opts }}
+        run: |
+          set -euo pipefail
+          case "$ACTION" in deploy|smoke|status|migrate|residue-sweep|soak-baseline|soak-seed|soak-flags|soak-run|soak-status) ;; *) echo "invalid action: $ACTION" >&2; exit 2 ;; esac
+          if [[ "$ACTION" == "deploy" || "$ACTION" == "migrate" || "$ACTION" == "smoke" || "$ACTION" == "soak-flags" ]]; then
+            if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "deploy_sha must be the FULL 40-char lowercase commit SHA for action=$ACTION (GHCR tags are full-SHA; short prefixes fail with manifest unknown), got: '$DEPLOY_SHA'" >&2
+              exit 2
+            fi
+          fi
+          # SINGLE-LINE GATE, FIRST — before any here-string `read`. A here-string `read`
+          # consumes only the FIRST line, so a newline in SOAK_ORGS/SOAK_OPTS would slip
+          # everything after it past the per-field checks below and then interpolate raw into
+          # `export SOAK_ORGS='...'` in the remote prelude, where a `'` after the newline
+          # closes the assignment and the tail runs as commands. The sibling `stamps` check
+          # already catches this via its `,__sentinel__` idiom; reject embedded newlines
+          # (and CR) outright here so both new inputs get the same immunity.
+          if [[ "$SOAK_ORGS" == *$'\n'* || "$SOAK_ORGS" == *$'\r'* || "$SOAK_OPTS" == *$'\n'* || "$SOAK_OPTS" == *$'\r'* ]]; then
+            echo "soak_orgs / soak_opts must be single-line (no embedded newline/CR)" >&2
+            exit 2
+          fi
+          # soak input scoping + charset validation (the remote prelude single-quotes these,
+          # so the safe-charset checks here are what keeps that interpolation quoting-safe).
+          uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          case "$ACTION" in
+            soak-seed|soak-flags)
+              IFS=',' read -r so1 so2 so3 so_extra <<< "${SOAK_ORGS},"
+              if [[ -z "$so1" || -z "$so2" || -z "$so3" || -n "$so_extra" ]]; then
+                echo "soak_orgs must be exactly 3 comma-separated org UUIDs for action=$ACTION, got: '$SOAK_ORGS'" >&2
+                exit 2
+              fi
+              for so in "$so1" "$so2" "$so3"; do
+                [[ "$so" =~ $uuid_re ]] || { echo "soak_orgs entry must be a LOWER-CASE UUID (case-fold footgun: an upper-case entry silently no-ops server-side), got: '$so'" >&2; exit 2; }
+              done
+              ;;
+            soak-status)
+              if [[ -n "$SOAK_ORGS" ]]; then
+                IFS=',' read -r so1 so2 so3 so_extra <<< "${SOAK_ORGS},"
+                if [[ -z "$so1" || -z "$so2" || -z "$so3" || -n "$so_extra" ]]; then
+                  echo "soak_orgs, when given for soak-status, must be exactly 3 comma-separated org UUIDs, got: '$SOAK_ORGS'" >&2
+                  exit 2
+                fi
+                for so in "$so1" "$so2" "$so3"; do
+                  [[ "$so" =~ $uuid_re ]] || { echo "soak_orgs entry must be a LOWER-CASE UUID, got: '$so'" >&2; exit 2; }
+                done
+              fi
+              ;;
+            *)
+              if [[ -n "$SOAK_ORGS" ]]; then
+                echo "soak_orgs is only meaningful for soak actions, got action=$ACTION with soak_orgs='$SOAK_ORGS'" >&2
+                exit 2
+              fi
+              ;;
+          esac
+          if [[ -n "$SOAK_OPTS" ]]; then
+            case "$ACTION" in
+              soak-baseline|soak-seed|soak-flags|soak-run|soak-status) ;;
+              *) echo "soak_opts is only meaningful for soak actions, got action=$ACTION" >&2; exit 2 ;;
+            esac
+            opt_value_re='^[A-Za-z0-9._:/|-]+$'
+            IFS=';' read -ra soak_opt_pairs <<< "$SOAK_OPTS"
+            for pair in "${soak_opt_pairs[@]}"; do
+              [[ -n "$pair" ]] || continue
+              key="${pair%%=*}"; value="${pair#*=}"
+              [[ "$pair" == *"="* && -n "$value" ]] || { echo "soak_opts pair must be key=value, got: '$pair'" >&2; exit 2; }
+              [[ "$value" =~ $opt_value_re ]] || { echo "soak_opts $key value has unsafe characters: '$value'" >&2; exit 2; }
+              case "$key" in
+                users_per_org) [[ "$value" =~ ^[2-9]$|^[1-9][0-9]$ ]] || { echo "users_per_org must be 2..99, got '$value'" >&2; exit 2; } ;;
+                tz) ;;
+                w7_target) [[ "$value" == "group_shadow" ]] || { echo "w7_target only supports group_shadow at kickoff (deeper rungs carry compare-window exit predicates and are separate owner-run CLI acts), got '$value'" >&2; exit 2; } ;;
+                owner_ref) [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] || { echo "owner_ref must match the manifest reference pattern, got '$value'" >&2; exit 2; } ;;
+                entrypoint_inventory_ref) [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] || { echo "entrypoint_inventory_ref must match the manifest reference pattern, got '$value'" >&2; exit 2; } ;;
+                rotate_password) [[ "$value" == "true" ]] || { echo "rotate_password only accepts 'true' (a standalone password-only rotation), got '$value'" >&2; exit 2; } ;;
+                punch_target) [[ "$value" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "punch_target must be 1..9999 (remote further caps it at the config's one-day capacity), got '$value'" >&2; exit 2; } ;;
+                config) [[ "$value" =~ ^[A-Za-z0-9._/~-]+$ ]] || { echo "config must be a plain path, got '$value'" >&2; exit 2; } ;;
+                window_start) [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$ ]] || { echo "window_start must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ, got '$value'" >&2; exit 2; } ;;
+                *) echo "unknown soak_opts key: '$key' (known: users_per_org, tz, w7_target, owner_ref, entrypoint_inventory_ref, rotate_password, punch_target, config, window_start)" >&2; exit 2 ;;
+              esac
+            done
+          fi
+          if [[ "$ACTION" != "deploy" && "$SET_WINDOW_ENV" != "none" ]]; then
+            echo "set_window_env=$SET_WINDOW_ENV is only meaningful for action=deploy (env flips happen together with the deploy, never mid-smoke — bundle §3.4)" >&2
+            exit 2
+          fi
+          case "$FORCE_RECREATE" in true|false) ;; *) echo "force_recreate must be true or false, got: '$FORCE_RECREATE'" >&2; exit 2 ;; esac
+          if [[ "$ACTION" != "deploy" && "$FORCE_RECREATE" == "true" ]]; then
+            echo "force_recreate=true is only allowed for action=deploy" >&2
+            exit 2
+          fi
+          case "$TASKS_ENABLED_INPUT" in true|false) ;; *) echo "tasks_enabled must be true or false, got: '$TASKS_ENABLED_INPUT'" >&2; exit 2 ;; esac
+          if [[ "$ACTION" != "deploy" && "$TASKS_ENABLED_INPUT" == "true" ]]; then
+            echo "tasks_enabled=true is only allowed for action=deploy (env flips happen together with the deploy, never mid-smoke — same rule as set_window_env)" >&2
+            exit 2
+          fi
+          if [[ "$ACTION" == "residue-sweep" ]]; then
+            IFS=',' read -r sw_ae4 sw_rd45 sw_otbank sw_mp6 sw_hmr5 sw_extra <<< "${STAMPS},__sentinel__"
+            if [[ -z "$sw_ae4" || -z "$sw_rd45" || -z "$sw_otbank" || "$sw_extra" != "__sentinel__" ]]; then
+              echo "stamps must be exactly 5 comma-separated fields (ae4,rd45,otbank,mp6,hmr5) with ae4/rd45/otbank non-empty for action=residue-sweep (bundle §7), got: '$STAMPS'" >&2
+              exit 2
+            fi
+            [[ "$sw_ae4" =~ ^ae4-smoke-[A-Za-z0-9-]+$ ]] || { echo "stamps field 1 (ae4) must match ^ae4-smoke-[A-Za-z0-9-]+\$, got: '$sw_ae4'" >&2; exit 2; }
+            [[ "$sw_rd45" =~ ^rd45-smoke-[A-Za-z0-9-]+$ ]] || { echo "stamps field 2 (rd45) must match ^rd45-smoke-[A-Za-z0-9-]+\$, got: '$sw_rd45'" >&2; exit 2; }
+            [[ "$sw_otbank" =~ ^otbank-v18-smoke-[A-Za-z0-9-]+$ ]] || { echo "stamps field 3 (otbank) must match ^otbank-v18-smoke-[A-Za-z0-9-]+\$, got: '$sw_otbank'" >&2; exit 2; }
+            [[ -z "$sw_mp6" || "$sw_mp6" =~ ^mp6-smoke-[A-Za-z0-9-]+$ ]] || { echo "stamps field 4 (mp6) must be empty or match ^mp6-smoke-[A-Za-z0-9-]+\$, got: '$sw_mp6'" >&2; exit 2; }
+            [[ -z "$sw_hmr5" || "$sw_hmr5" =~ ^hmr5-smoke-[A-Za-z0-9-]+$ ]] || { echo "stamps field 5 (hmr5) must be empty or match ^hmr5-smoke-[A-Za-z0-9-]+\$, got: '$sw_hmr5'" >&2; exit 2; }
+          elif [[ -n "$STAMPS" ]]; then
+            echo "stamps is only meaningful for action=residue-sweep, got action=$ACTION with stamps='$STAMPS'" >&2
+            exit 2
+          fi
+          bash -n scripts/ops/attendance-staging-window-runner-remote.sh
+          bash -n scripts/ops/attendance-window-runner-pipeline.lib.sh
+          node --check scripts/ops/attendance-window-runner-mint-token.mjs
+          node --check scripts/ops/staging-rehearsal-authorization-check.cjs
+          node --check scripts/ops/attendance-w4w7-soak-load-generator.mjs
+          node --check scripts/ops/staging-attendance-ae4-result-edit-smoke.mjs
+          node --check scripts/ops/staging-attendance-report-digest-rd45-smoke.mjs
+          node --check scripts/ops/staging-attendance-overtime-bank-v18-smoke.mjs
+          node --check scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs
+          node --check scripts/ops/staging-attendance-manual-missed-punch-reminder-hmr5-smoke.mjs
+          node --check scripts/ops/staging-attendance-tooling-teardown.mjs
+          node --check scripts/ops/staging-tasks-smoke.mjs
+          node -e "JSON.parse(require('fs').readFileSync('scripts/ops/attendance-w4w7-soak-config.template.json','utf8'))"
+          echo "inputs and embedded scripts OK"
+
+      - name: Run pipeline self-test (same shape as the remote invocation)
+        run: node --test scripts/ops/attendance-window-runner-pipeline.test.mjs scripts/ops/staging-tasks-smoke.test.mjs
+
+      - name: Sync runner scripts to deploy host
+        id: sync
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          [[ -n "$DEPLOY_KNOWN_HOSTS" ]] || { echo "DEPLOY_KNOWN_HOSTS is required" >&2; exit 2; }
+          printf '%s' "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_key
+          decoded_known_hosts="$(printf '%s' "$DEPLOY_KNOWN_HOSTS" | base64 -d 2>/dev/null || true)"
+          if printf '%s' "$decoded_known_hosts" | grep -Eq 'ssh-ed25519|ssh-rsa|ecdsa-sha2|ssh-dss'; then
+            printf '%s\n' "$decoded_known_hosts" > ~/.ssh/known_hosts
+          else
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          fi
+          grep -Eq 'ssh-ed25519|ssh-rsa|ecdsa-sha2|ssh-dss' ~/.ssh/known_hosts \
+            || { echo "DEPLOY_KNOWN_HOSTS did not resolve to a recognizable key" >&2; exit 2; }
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          runner_dir="/tmp/attendance-window-runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "runner_dir=$runner_dir" >> "$GITHUB_OUTPUT"
+          # The runner bundle. Every smoke_script and smoke_deps entry of action_smoke in the
+          # remote script must be listed here (enforced by the pipeline contract test).
+          tar -czf - \
+            scripts/ops/attendance-staging-window-runner-remote.sh \
+            scripts/ops/attendance-window-runner-pipeline.lib.sh \
+            scripts/ops/staging-learning-compose.py \
+            scripts/ops/staging-rehearsal-authorization-check.cjs \
+            scripts/ops/attendance-window-runner-mint-token.mjs \
+            scripts/ops/attendance-w4w7-soak-load-generator.mjs \
+            scripts/ops/staging-attendance-ae4-result-edit-smoke.mjs \
+            scripts/ops/staging-attendance-report-digest-rd45-smoke.mjs \
+            scripts/ops/staging-attendance-overtime-bank-v18-smoke.mjs \
+            scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs \
+            scripts/ops/staging-attendance-manual-missed-punch-reminder-hmr5-smoke.mjs \
+            scripts/ops/staging-attendance-tooling-teardown.mjs \
+            scripts/ops/staging-tasks-smoke.mjs \
+          | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o IdentitiesOnly=yes -i ~/.ssh/deploy_key \
+              "$DEPLOY_USER@$DEPLOY_HOST" \
+              "bash -o pipefail -c 'set -euo pipefail; rm -rf ${runner_dir}; mkdir -p ${runner_dir}; tar -xzf - -C ${runner_dir} --strip-components=2'"
+          scp -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o IdentitiesOnly=yes -i ~/.ssh/deploy_key \
+            docker-compose.app.staging.yml \
+            "$DEPLOY_USER@$DEPLOY_HOST:${runner_dir}/docker-compose.app.staging.yml"
+
+      - name: Run remote action
+        id: remote
+        continue-on-error: true
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          STAGING_DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH || 'metasheet2-dingtalk-staging' }}
+          ACTION: ${{ inputs.action }}
+          DEPLOY_SHA: ${{ inputs.deploy_sha }}
+          SMOKE_ID: ${{ inputs.smoke }}
+          SET_WINDOW_ENV: ${{ inputs.set_window_env }}
+          FORCE_RECREATE: ${{ inputs.force_recreate }}
+          TASKS_ENABLED_INPUT: ${{ inputs.tasks_enabled }}
+          STAMPS: ${{ inputs.stamps }}
+          SOAK_ORGS: ${{ inputs.soak_orgs }}
+          SOAK_OPTS: ${{ inputs.soak_opts }}
+          RUNNER_DIR: ${{ steps.sync.outputs.runner_dir }}
+        run: |
+          set -euo pipefail
+          ssh_opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o IdentitiesOnly=yes -i $HOME/.ssh/deploy_key"
+          DEPLOY_PATH="${DEPLOY_PATH:-metasheet2}"
+          for pair in "DEPLOY_PATH=$DEPLOY_PATH" "STAGING_DEPLOY_PATH=$STAGING_DEPLOY_PATH"; do
+            value="${pair#*=}"
+            if [[ ! "$value" =~ ^[A-Za-z0-9._/~-]+$ ]]; then
+              echo "refusing unsafe characters in ${pair%%=*}: '$value'" >&2
+              exit 2
+            fi
+          done
+          remote_output_dir="/tmp/attendance-window-runner-out-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          artifact_name="attendance-staging-window-runner-${ACTION}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
+          mkdir -p output/window-runner
+
+          # Everything after this prelude is the committed remote script; the inputs are
+          # regex-validated above so the generated prelude is quoting-safe.
+          remote_script="set -euo pipefail
+          export ACTION='${ACTION}'
+          export DEPLOY_SHA='${DEPLOY_SHA}'
+          export SMOKE_ID='${SMOKE_ID}'
+          export SET_WINDOW_ENV='${SET_WINDOW_ENV}'
+          export FORCE_RECREATE='${FORCE_RECREATE}'
+          export TASKS_WINDOW_ENABLED='${TASKS_ENABLED_INPUT}'
+          export STAGING_DEPLOY_PATH='${STAGING_DEPLOY_PATH}'
+          export DEPLOY_PATH='${DEPLOY_PATH}'
+          export STAMPS='${STAMPS}'
+          export SOAK_ORGS='${SOAK_ORGS}'
+          export SOAK_OPTS='${SOAK_OPTS}'
+          export OUTPUT_DIR='${remote_output_dir}'
+          export RUN_STAMP='gh${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}'
+          rm -rf '${remote_output_dir}'
+          mkdir -p '${remote_output_dir}'
+          bash '${RUNNER_DIR}/attendance-staging-window-runner-remote.sh'"
+          escaped_script="$(printf '%s' "$remote_script" | sed "s/'/'\\\\''/g")"
+
+          set +e
+          # Owner-ruled invocation shape: the remote command is exactly
+          # `bash -o pipefail -c '<script>'` — never a login-shell default.
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" "bash -o pipefail -c '${escaped_script}'" 2>&1 \
+            | tee output/window-runner/ssh.log
+          rc=${PIPESTATUS[0]}
+          scp $ssh_opts -r "$DEPLOY_USER@$DEPLOY_HOST:${remote_output_dir}/." output/window-runner/ 2>&1 \
+            | tee -a output/window-runner/ssh.log
+          scp_rc=${PIPESTATUS[0]}
+          # Cleanup removes ONLY the per-run output dir and the checkout tarball dir. It must NEVER
+          # touch the persistent runner override at $HOME/.metasheet2/window-runner — the staging
+          # containers' compose config_files label points there, so deleting it would re-break the
+          # containment check (run 29398270060). The persist dir is deliberately absent from this list.
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -o pipefail -c 'rm -rf ${remote_output_dir} ${RUNNER_DIR}'" \
+            >> output/window-runner/ssh.log 2>&1
+          set -e
+
+          if [[ "$rc" == "0" && "$scp_rc" != "0" ]]; then
+            rc="$scp_rc"
+          fi
+          echo "remote_rc=$rc" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Mask deploy identity in collected files
+        id: mask
+        if: always()
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          # Log masking does not apply to files, so the same secret values are replaced in every
+          # collected file here, before the summary and upload steps read them. Every file is then
+          # checked for the values; if masking failed anywhere, the collected files are withheld.
+          # The summary and upload steps run only when this step sets publish=ok, which it does as
+          # its last action; a cancelled, crashed or failed run of this step publishes nothing.
+          mkdir -p output/window-runner
+          masked=true
+          find output/window-runner -type f -exec perl -pi -e '
+                BEGIN {
+                  my ($u, $h) = ($ENV{DEPLOY_USER} // "", $ENV{DEPLOY_HOST} // "");
+                  @masked = grep { length } ((length($u) && length($h)) ? ("$u\@$h") : (), $h, $u);
+                }
+                for my $value (@masked) { s/\Q$value\E/***/g }
+              ' {} + || masked=false
+          # grep: 1 = value absent everywhere; 0 = still present, 2 = a file could not be read.
+          for value in "${DEPLOY_HOST:-}" "${DEPLOY_USER:-}"; do
+            [[ -n "$value" ]] || continue
+            grep_rc=0
+            grep -rqF -- "$value" output/window-runner 2>/dev/null || grep_rc=$?
+            if [[ "$grep_rc" != "1" ]]; then
+              masked=false
+            fi
+          done
+          if [[ "$masked" != "true" ]]; then
+            find output/window-runner -mindepth 1 -delete || true
+            echo "result=withheld: masking the collected files failed, nothing else is uploaded" > output/window-runner/summary.txt
+            exit 1
+          fi
+          echo "publish=ok" >> "$GITHUB_OUTPUT"
+
+      - name: Write withheld notice
+        if: always() && steps.mask.outputs.publish != 'ok'
+        run: |
+          set -euo pipefail
+          # A fixed notice: nothing from the collected files is read or published on this path.
+          {
+            echo "## Attendance Staging Window Runner"
+            echo ""
+            echo "- Result: collected files withheld (identity masking did not complete); no summary or artifact is published"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write step summary
+        if: always() && steps.mask.outputs.publish == 'ok'
+        env:
+          REMOTE_RC: ${{ steps.remote.outputs.remote_rc }}
+          ARTIFACT_NAME: ${{ steps.remote.outputs.artifact_name }}
+          ACTION: ${{ inputs.action }}
+          SMOKE_ID: ${{ inputs.smoke }}
+          DEPLOY_SHA: ${{ inputs.deploy_sha }}
+          SET_WINDOW_ENV: ${{ inputs.set_window_env }}
+          FORCE_RECREATE: ${{ inputs.force_recreate }}
+          TASKS_ENABLED_INPUT: ${{ inputs.tasks_enabled }}
+          STAMPS: ${{ inputs.stamps }}
+          SOAK_ORGS: ${{ inputs.soak_orgs }}
+          SOAK_OPTS: ${{ inputs.soak_opts }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Attendance Staging Window Runner"
+            echo ""
+            echo "- Action: \`${ACTION}\`"
+            if [[ "$ACTION" == "smoke" ]]; then echo "- Smoke: \`${SMOKE_ID}\`"; fi
+            if [[ "$ACTION" == "residue-sweep" ]]; then echo "- Stamps: \`${STAMPS:-<none>}\`"; fi
+            if [[ "$ACTION" == soak-* ]]; then
+              echo "- Soak orgs: \`${SOAK_ORGS:-<none>}\`"
+              echo "- Soak opts: \`${SOAK_OPTS:-<none>}\`"
+            fi
+            echo "- Deploy SHA: \`${DEPLOY_SHA:-<none>}\`"
+            echo "- Window env: \`${SET_WINDOW_ENV}\`"
+            echo "- Force recreate: \`${FORCE_RECREATE}\`"
+            if [[ "$ACTION" == "deploy" ]]; then echo "- Tasks enabled: \`${TASKS_ENABLED_INPUT}\`"; fi
+            echo "- Remote rc: \`${REMOTE_RC:-missing}\`"
+            echo "- Artifact: \`${ARTIFACT_NAME:-missing}\`"
+            if [[ -f output/window-runner/summary.txt ]]; then
+              echo ""
+              echo '```text'
+              cat output/window-runner/summary.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always() && steps.mask.outputs.publish == 'ok'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.remote.outputs.artifact_name || format('attendance-staging-window-runner-{0}-{1}-{2}', inputs.action, github.run_id, github.run_attempt) }}
+          retention-days: 30
+          # Explicit allowlist: a file is uploaded only when it is named here, so a new output file
+          # stays out of the artifact until it is reviewed and listed. The pipeline self-test checks
+          # that every file the remote script writes is either listed here or deliberately excluded.
+          path: |
+            output/window-runner/ssh.log
+            output/window-runner/summary.txt
+            output/window-runner/auth-me.summary.txt
+            output/window-runner/settings-*.summary.txt
+            output/window-runner/env-flags.txt
+            output/window-runner/docker-ps-staging.txt
+            output/window-runner/deploy-identity.txt
+            output/window-runner/staging-compose.sha256
+            output/window-runner/compose-pull.log
+            output/window-runner/compose-up.log
+            output/window-runner/health-web.json
+            output/window-runner/health-backend.json
+            output/window-runner/health-last.json
+            output/window-runner/override-shape.txt
+            output/window-runner/residue-sweep.txt
+            output/window-runner/smoke-*.log
+            output/window-runner/backend-log-slice.log
+            output/window-runner/migrate-list.txt
+            output/window-runner/migrate-list-before.txt
+            output/window-runner/migrate-list-after.txt
+            output/window-runner/migrate-run.log
+            output/window-runner/migration-alignment-stdout.txt
+            output/window-runner/migration-report/report.json
+            output/window-runner/migration-report/report.md
+            output/window-runner/migration-report/schema-probes.sql
+            output/window-runner/owner-exclusions-*.txt
+            output/window-runner/rollout-shadow-flags-*.txt
+            output/window-runner/target-image-pull.log
+            output/window-runner/target-migration-image.txt
+            output/window-runner/target-migrate-list-before.txt
+            output/window-runner/target-read-only-prechecks.txt
+            output/window-runner/migration-name-universe.txt
+            output/window-runner/migration-applied-before.txt
+            output/window-runner/migration-in-play-before-owner-exclusions.txt
+            output/window-runner/migration-owner-excluded.txt
+            output/window-runner/migration-in-play.txt
+            output/window-runner/confirm-in-play.txt
+            output/window-runner/confirm-076.txt
+            output/window-runner/backup-metadata.txt
+            output/window-runner/rehearsal-create-db.log
+            output/window-runner/rehearsal-restore.log
+            output/window-runner/rehearsal-restore-compat.log
+            output/window-runner/rehearsal-search-path-shim.txt
+            output/window-runner/rehearsal-migrate-run.log
+            output/window-runner/rehearsal-isolation-check.txt
+            output/window-runner/rehearsal-migrate-list-after.txt
+            output/window-runner/rehearsal-authorization.json
+            output/window-runner/apply-migrate-list-before.txt
+            output/window-runner/apply-migrate-run.log
+            output/window-runner/apply-migrate-list-after.txt
+            output/window-runner/p95-baseline-*.txt
+            output/window-runner/seed-migrate-list.txt
+            output/window-runner/soak-config.json
+            output/window-runner/soak-seed-org.sql
+            output/window-runner/soak-seed-report.txt
+            output/window-runner/soak-seed-posture.txt
+            output/window-runner/soak-seed-rotate.sql
+            output/window-runner/soak-seed-rotate.txt
+            output/window-runner/soak-seed-remint.sql
+            output/window-runner/soak-seed-remint.txt
+            output/window-runner/soak-seed-synthetic-check.txt
+            output/window-runner/w4-plan-*.json
+            output/window-runner/w4-plan-*.stderr
+            output/window-runner/w4-manifest-*.json
+            output/window-runner/w4-apply-*.json
+            output/window-runner/w4-apply-*.stderr
+            output/window-runner/w7-plan-*.json
+            output/window-runner/w7-plan-*.stderr
+            output/window-runner/w7-manifest-*.json
+            output/window-runner/w7-apply-*.json
+            output/window-runner/w7-apply-*.stderr
+            output/window-runner/soak-override.sha256
+            output/window-runner/soak-flags-compose-up.log
+            output/window-runner/soak-flags-env.txt
+            output/window-runner/soak-run-login.log
+            output/window-runner/soak-run.log
+            output/window-runner/soak-run-summary.json
+            output/window-runner/soak-run-backend-log-slice.log
+            output/window-runner/soak-status.txt
+            output/window-runner/soak-q8.mts
+            output/window-runner/soak-q8-*.json
+            output/window-runner/soak-q8-*.stderr
+
+      - name: Fail on remote error
+        if: steps.remote.outputs.remote_rc != '0'
+        run: exit 1

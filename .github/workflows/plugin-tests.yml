@@ -5,7 +5,7 @@ on:
   merge_group:
     types: [checks_requested]
   push:
-    branches: [probe/7408-sw-rbac]
+    branches: [main, develop]
     paths:
       - 'packages/core-backend/**'
       - 'plugins/**'

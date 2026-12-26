@@ -1,0 +1,155 @@
+name: DingTalk OAuth Stability Recording (Lite)
+# DT-CLOSE-01B: this is a METRICS-ONLY OAuth-stability recording. Its verdict is the OAuth
+# state-machine signal (/metrics/prom, authenticated) + /health + root-disk headroom. The
+# Alertmanager + webhook alert-DELIVERY topology is NOT deployable from current main and is
+# DEFERRED (the check soft-reports it, the verdict does not depend on it). This workflow does
+# NOT claim alert-delivery observability is restored — only OAuth-stability metrics observability.
+#
+# Host identity is pinned via DEPLOY_KNOWN_HOSTS (raw or base64 known_hosts). SSH in the
+# called scripts enforces StrictHostKeyChecking=yes + UserKnownHostsFile + GlobalKnownHostsFile=/dev/null.
+
+on:
+  schedule:
+    - cron: '15 */2 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: dingtalk-oauth-stability-recording-lite
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  stability-record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare SSH key
+        env:
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          [[ -n "${DEPLOY_KNOWN_HOSTS:-}" ]] || { echo "DEPLOY_KNOWN_HOSTS is required" >&2; exit 2; }
+          printf '%s' "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_key
+          decoded_known_hosts="$(printf '%s' "$DEPLOY_KNOWN_HOSTS" | base64 -d 2>/dev/null || true)"
+          if printf '%s' "$decoded_known_hosts" | grep -Eq 'ssh-ed25519|ssh-rsa|ecdsa-sha2|ssh-dss'; then
+            printf '%s\n' "$decoded_known_hosts" > ~/.ssh/known_hosts
+          else
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          fi
+          grep -Eq 'ssh-ed25519|ssh-rsa|ecdsa-sha2|ssh-dss' ~/.ssh/known_hosts \
+            || { echo "DEPLOY_KNOWN_HOSTS did not resolve to a recognizable key" >&2; exit 2; }
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+
+      - name: Reapply Alertmanager webhook config
+        id: webhook_self_heal
+        env:
+          ALERTMANAGER_WEBHOOK_URL: ${{ secrets.ALERTMANAGER_WEBHOOK_URL || secrets.ALERT_WEBHOOK_URL || secrets.SLACK_WEBHOOK_URL || secrets.ATTENDANCE_ALERT_SLACK_WEBHOOK_URL }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ALERTMANAGER_WEBHOOK_URL:-}" ]]; then
+            echo "webhook_secret_available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Alertmanager webhook secret is set; checked ALERTMANAGER_WEBHOOK_URL, ALERT_WEBHOOK_URL, SLACK_WEBHOOK_URL, and ATTENDANCE_ALERT_SLACK_WEBHOOK_URL. Alertmanager webhook self-heal skipped."
+            exit 0
+          fi
+          echo "webhook_secret_available=true" >> "$GITHUB_OUTPUT"
+
+          SSH_USER_HOST="${DEPLOY_USER}@${DEPLOY_HOST}" \
+          SSH_KEY="${HOME}/.ssh/deploy_key" \
+          SSH_KNOWN_HOSTS_FILE="${HOME}/.ssh/known_hosts" \
+          bash scripts/ops/set-dingtalk-onprem-alertmanager-webhook-config.sh set
+
+      - name: Run remote stability check
+        id: stability
+        continue-on-error: true
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p output/github/dingtalk-oauth-stability
+          JSON_PATH="output/github/dingtalk-oauth-stability/stability.json"
+          LOG_PATH="output/github/dingtalk-oauth-stability/stability.log"
+
+          set +e
+          JSON_OUTPUT=true \
+          SSH_USER_HOST="${DEPLOY_USER}@${DEPLOY_HOST}" \
+          SSH_KEY="${HOME}/.ssh/deploy_key" \
+          SSH_KNOWN_HOSTS_FILE="${HOME}/.ssh/known_hosts" \
+          bash scripts/ops/dingtalk-oauth-stability-check.sh >"${JSON_PATH}" 2>"${LOG_PATH}"
+          rc=$?
+          set -e
+
+          echo "json_path=${JSON_PATH}" >> "$GITHUB_OUTPUT"
+          echo "log_path=${LOG_PATH}" >> "$GITHUB_OUTPUT"
+          echo "stability_rc=${rc}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${rc}" == "0" && -s "${JSON_PATH}" ]]; then
+            healthy="$(python3 -c 'import json, pathlib, sys; payload = json.loads(pathlib.Path(sys.argv[1]).read_text()); print("true" if payload.get("healthy") else "false")' "${JSON_PATH}")"
+            echo "healthy=${healthy}" >> "$GITHUB_OUTPUT"
+          else
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          exit 0
+
+      - name: Build step summary and summary artifacts
+        if: always()
+        env:
+          STABILITY_RC: ${{ steps.stability.outputs.stability_rc }}
+          HEALTHY: ${{ steps.stability.outputs.healthy }}
+          WEBHOOK_SECRET_AVAILABLE: ${{ steps.webhook_self_heal.outputs.webhook_secret_available || 'false' }}
+          JSON_PATH: ${{ steps.stability.outputs.json_path }}
+          LOG_PATH: ${{ steps.stability.outputs.log_path }}
+        run: |
+          set -euo pipefail
+          SUMMARY_PATH="output/github/dingtalk-oauth-stability/summary.md"
+          python3 scripts/ops/github-dingtalk-oauth-stability-summary.py "${JSON_PATH}" "${LOG_PATH}" "${SUMMARY_PATH}" > "${SUMMARY_PATH}.stdout"
+          cat "${SUMMARY_PATH}.stdout" >> "$GITHUB_STEP_SUMMARY"
+          rm -f "${SUMMARY_PATH}.stdout"
+
+          if [[ -f "${LOG_PATH}" ]]; then
+            log_tail="$(tail -n 40 "${LOG_PATH}" || true)"
+            if [[ -n "${log_tail}" ]]; then
+              {
+                echo
+                echo "## Log Tail"
+                echo
+                echo '```'
+                printf '%s\n' "${log_tail}"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+      - name: Upload stability artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dingtalk-oauth-stability-recording-lite-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/github/dingtalk-oauth-stability/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail if stability check is unhealthy
+        if: always()
+        env:
+          STABILITY_RC: ${{ steps.stability.outputs.stability_rc }}
+          HEALTHY: ${{ steps.stability.outputs.healthy }}
+        run: |
+          set -euo pipefail
+          if [[ "${STABILITY_RC:-1}" != "0" ]]; then
+            echo "stability check command failed: rc=${STABILITY_RC:-missing}" >&2
+            exit 1
+          fi
+          if [[ "${HEALTHY:-false}" != "true" ]]; then
+            echo "stability check completed but reported healthy=false" >&2
+            exit 1
+          fi
