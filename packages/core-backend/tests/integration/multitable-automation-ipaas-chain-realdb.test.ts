@@ -37,8 +37,19 @@ const TENANT = `tenant_e2e_${RUN}`
 const SHEET = `sheet_e2e_${RUN}`
 const OWNER = `u_e2e_owner_${RUN}`
 const COLLEAGUE = `u_e2e_colleague_${RUN}`
+const EDITOR = `u_e2e_editor_${RUN}`
+const READER = `u_e2e_reader_${RUN}`
+const OUTSIDER = `u_e2e_outsider_${RUN}`
+const OTHER_TENANT = `tenant_other_${RUN}`
 const OWNER_ROLE = `role_e2e_owner_${RUN}`
-const COLLEAGUE_ROLE = `role_e2e_colleague_${RUN}`
+const PEOPLE = [
+  [OWNER, OWNER_ROLE, ['workflow:write', 'integration:read', 'integration:write', 'data_sources:read', 'data_sources:write', 'multitable:write']],
+  [COLLEAGUE, `role_e2e_colleague_${RUN}`, ['workflow:write', 'integration:read', 'multitable:read', 'multitable:write']],
+  // As a member of a project sheet: the role holds a grant on the sheet and no platform code.
+  [EDITOR, `role_e2e_editor_${RUN}`, []],
+  [READER, `role_e2e_reader_${RUN}`, ['multitable:write']],
+  [OUTSIDER, `role_e2e_outsider_${RUN}`, ['multitable:write']],
+] as const
 const EXTERNAL = `ext_e2e_${RUN}`
 const SOURCE = `ds_e2e_${RUN}`
 const FIELD_ITEM = `fld_e2e_item_${RUN}`
@@ -60,6 +71,7 @@ const SWITCHES = {
   conditions: 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED',
   branches: 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED',
   writeBack: 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED',
+  rowFill: 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
   sharing: 'INTEGRATION_CONNECTION_SHARING_ENABLED',
   projectSheets: STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV,
 } as const
@@ -163,7 +175,8 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     const host = express()
     host.use(express.json())
     host.use((req, _res, next) => {
-      Object.assign(req, { user: { id: String(req.headers['x-e2e-user'] ?? '') }, authenticatedTenantId: TENANT })
+      const id = String(req.headers['x-e2e-user'] ?? '')
+      Object.assign(req, { user: { id }, authenticatedTenantId: id === OUTSIDER ? OTHER_TENANT : TENANT })
       next()
     })
     host.use(dataSourcesRouter())
@@ -188,7 +201,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     // Two tables, and two columns, that differ only in case: PostgreSQL reads a bare name in lower case.
     await q(`CREATE TABLE ${EXTERNAL}.details ("Code" text, code text, note text, weight integer)`)
     await q(`CREATE TABLE ${EXTERNAL}."Details" (
-      "Code" text PRIMARY KEY, code text, note text NOT NULL, weight integer NOT NULL,
+      "Code" text NOT NULL, code text, note text NOT NULL, weight integer NOT NULL,
       made_on date DEFAULT '2026-12-25', made_at timestamp DEFAULT '2026-12-25 23:30:05', kind char(8) DEFAULT 'A-1', ratio real DEFAULT 2.3
     )`)
     await q(`INSERT INTO ${EXTERNAL}.items VALUES ($1, $2, 3)`, [`  ${CODE}  `, NAME])
@@ -204,18 +217,18 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
 
     const codes = ['workflow:write', 'integration:read', 'integration:write', 'multitable:read', 'multitable:write', 'data_sources:read', 'data_sources:write']
     await q(`INSERT INTO permissions (code, name) SELECT c, c FROM unnest($1::varchar[]) c WHERE NOT EXISTS (SELECT 1 FROM permissions p WHERE p.code = c)`, [codes])
-    for (const [user, role, granted] of [
-      [OWNER, OWNER_ROLE, ['integration:read', 'integration:write', 'data_sources:read', 'data_sources:write']],
-      [COLLEAGUE, COLLEAGUE_ROLE, ['workflow:write', 'integration:read', 'multitable:read', 'multitable:write']],
-    ] as const) {
+    for (const [user, role, granted] of PEOPLE) {
       await q(`INSERT INTO roles (id, name) VALUES ($1, $1)`, [role])
       await q(`INSERT INTO role_permissions (role_id, permission_code) SELECT $1, c FROM unnest($2::varchar[]) c`, [role, granted])
       await q(`INSERT INTO users (id, email, name, password_hash, role, is_active) VALUES ($1, $2, $1, 'x', 'user', true)`, [user, `${user}@example.test`])
-      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [user, TENANT])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [user, user === OUTSIDER ? OTHER_TENANT : TENANT])
       await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, [user, role])
       // Both namespaces are admitted per user; without the row the codes above are dropped.
-      await q(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled) SELECT $1, n, true FROM unnest($2::text[]) n`, [user, ['integration', 'data_sources']])
+      if (user === OWNER || user === COLLEAGUE) {
+        await q(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled) SELECT $1, n, true FROM unnest($2::text[]) n`, [user, ['integration', 'data_sources']])
+      }
     }
+    await q(`INSERT INTO spreadsheet_permissions (sheet_id, user_id, subject_type, subject_id, perm_code) VALUES ($1, $2, 'user', $2, 'spreadsheet:read'), ($1, NULL, 'role', $3, 'spreadsheet:write')`, [SHEET, READER, `role_e2e_editor_${RUN}`])
 
     await initializeDataSourceManager(db)
     selects = vi.spyOn(getDataSourceManager(), 'select')
@@ -268,18 +281,21 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     await q(`DELETE FROM meta_record_revisions WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM meta_records WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM meta_fields WHERE sheet_id = $1`, [SHEET])
+    await q(`DELETE FROM spreadsheet_permissions WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM meta_sheets WHERE id = $1`, [SHEET])
     await q(`DELETE FROM integration_stock_prep_project_target WHERE sheet_id = $1`, [SHEET])
     await q(`DELETE FROM integration_connection_shares WHERE tenant_id = $1`, [TENANT])
     await q(`DELETE FROM integration_read_source_configs WHERE tenant_id = $1`, [TENANT])
     await q(`DELETE FROM integration_external_systems WHERE tenant_id = $1`, [TENANT])
     await q(`DELETE FROM data_sources WHERE id = $1`, [SOURCE])
-    await q(`DELETE FROM user_namespace_admissions WHERE user_id = ANY($1)`, [[OWNER, COLLEAGUE]])
-    await q(`DELETE FROM user_roles WHERE role_id = ANY($1)`, [[OWNER_ROLE, COLLEAGUE_ROLE]])
-    await q(`DELETE FROM role_permissions WHERE role_id = ANY($1)`, [[OWNER_ROLE, COLLEAGUE_ROLE]])
-    await q(`DELETE FROM roles WHERE id = ANY($1)`, [[OWNER_ROLE, COLLEAGUE_ROLE]])
-    await q(`DELETE FROM user_orgs WHERE user_id = ANY($1)`, [[OWNER, COLLEAGUE]])
-    await q(`DELETE FROM users WHERE id = ANY($1)`, [[OWNER, COLLEAGUE]])
+    const users = PEOPLE.map(([user]) => user)
+    const roles = PEOPLE.map(([, role]) => role)
+    await q(`DELETE FROM user_namespace_admissions WHERE user_id = ANY($1)`, [users])
+    await q(`DELETE FROM user_roles WHERE role_id = ANY($1)`, [roles])
+    await q(`DELETE FROM role_permissions WHERE role_id = ANY($1)`, [roles])
+    await q(`DELETE FROM roles WHERE id = ANY($1)`, [roles])
+    await q(`DELETE FROM user_orgs WHERE user_id = ANY($1)`, [users])
+    await q(`DELETE FROM users WHERE id = ANY($1)`, [users])
     await q(`DROP SCHEMA IF EXISTS ${EXTERNAL} CASCADE`)
   })
 
@@ -459,7 +475,10 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
 
   describe('a result written back to the picked row', () => {
     let rowRule = ''
-    const picked = () => [call(keyedConfig, { stepKey: 'detail', rowInput: { columns: { item: FIELD_ITEM }, writeBack: { [FIELD_NOTE]: 'note', [FIELD_DAY]: 'made_at' } }, inputs: { key: '{{row.item}}' } })]
+    const picked = (forEditors = false) => [call(keyedConfig, {
+      stepKey: 'detail', inputs: { key: '{{row.item}}' },
+      rowInput: { columns: { item: FIELD_ITEM }, writeBack: { [FIELD_NOTE]: 'note', [FIELD_DAY]: 'made_at' }, ...(forEditors ? { forEditors: true } : {}) },
+    })]
     const savePicked = () => service.updateRule(rowRule, SHEET, parseUpdateRuleInput({ actions: picked(), actionType: 'call_connection', actionConfig: picked()[0].config })!, COLLEAGUE)
     const offer = async () => (await preview(COLLEAGUE, rowRule, { recordId: RECORD })).body.preview as { reason: string; writeBack?: { ready: boolean; recordVersion: number; digest: string } }
     const confirm = ({ recordVersion, digest }: { recordVersion: number; digest: string }) => supertest(app)
@@ -506,6 +525,94 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
       expect([one.status, two.status].sort(), JSON.stringify([one.body, two.body])).toEqual([200, 409])
       expect(await row()).toMatchObject({ version: 2, data: { [FIELD_ITEM]: WB_KEY, [FIELD_NOTE]: WB_NOTE, [FIELD_DAY]: '2026-12-25' } })
       expect((await q(`SELECT actor_id, changed_field_ids FROM meta_record_revisions WHERE record_id = $1`, [RECORD])).rows).toEqual([{ actor_id: COLLEAGUE, changed_field_ids: [FIELD_DAY, FIELD_NOTE] }])
+    })
+
+    it('reads as the creator and records both runs and the row change as the editor', async () => {
+      const recordId = `rec_fill_${RUN}`
+      await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [recordId, SHEET, JSON.stringify({ [FIELD_ITEM]: WB_KEY })])
+      const actions = picked(true)
+      const create = (name: string | null) => service.createRule(SHEET, parseCreateRuleInput({
+        name, ...trigger, enabled: false, actions, actionType: 'call_connection', actionConfig: actions[0].config,
+      }, OWNER))
+      const rule = await create('fill')
+      const sameName = await create('fill')
+      const unnamed = await create(null)
+      const fills = `/sheets/${SHEET}/row-fills`
+      const list = (user: string) => supertest(app).get(fills).set(as(user))
+      const fill = (user: string) => supertest(app).post(`${fills}/${rule.id}`).set(as(user)).send({ recordId })
+      const before = selects.mock.calls.length
+      const named = [rule.id, sameName.id].sort().map((id) => ({ id, name: 'fill' }))
+      expect((await list(EDITOR)).body).toEqual({ ok: true, rules: [{ id: unnamed.id, name: '' }, ...named] })
+      expect(selects.mock.calls).toHaveLength(before)
+      expect(said(await preview(EDITOR, rule.id, { recordId })).status).toBe(403)
+
+      const access = vi.spyOn(getDataSourceManager(), 'assertAccess')
+      try {
+        const offered = await fill(EDITOR)
+        expect(offered.body).toEqual({
+          ok: true,
+          fill: {
+            ready: true, recordVersion: 1, digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+            row: [{ fieldId: FIELD_ITEM, value: WB_KEY }],
+            changes: [{ fieldId: FIELD_DAY, value: '2026-12-25', current: null }, { fieldId: FIELD_NOTE, value: WB_NOTE, current: null }],
+          },
+        })
+        const { recordVersion, digest } = offered.body.fill
+        const written = await supertest(app).post(`${fills}/${rule.id}/confirm`).set(as(EDITOR)).send({ recordId, recordVersion, digest })
+        expect(written.body).toEqual({ ok: true, written: { recordVersion: 2 } })
+        expect(selects.mock.calls.slice(before).map(([, , options]) => (options as { where?: unknown }).where)).toEqual([{ Code: WB_KEY }, { Code: WB_KEY }])
+        expect(access.mock.calls.length).toBeGreaterThanOrEqual(2)
+        for (const asked of access.mock.calls) expect(asked).toEqual([SOURCE, OWNER])
+      } finally {
+        access.mockRestore()
+      }
+      expect((await q(`SELECT data FROM meta_records WHERE id = $1`, [recordId])).rows).toEqual([{ data: { [FIELD_ITEM]: WB_KEY, [FIELD_DAY]: '2026-12-25', [FIELD_NOTE]: WB_NOTE } }])
+      expect((await q(`SELECT actor_id, changed_field_ids FROM meta_record_revisions WHERE record_id = $1`, [recordId])).rows).toEqual([{ actor_id: EDITOR, changed_field_ids: [FIELD_DAY, FIELD_NOTE] }])
+      const logs = (await q(`SELECT * FROM multitable_automation_executions WHERE rule_id = $1`, [rule.id])).rows
+      expect(logs).toMatchObject([{ initiated_by: EDITOR }, { initiated_by: EDITOR }])
+      for (const value of [WB_KEY, WB_NOTE]) expect(JSON.stringify(logs)).not.toContain(value)
+
+      // No such record outside, and two of them: one answer, from the reading and from a confirmation.
+      await q(`INSERT INTO ${EXTERNAL}."Details" VALUES ($1, 'other', 'one', 1), ($1, 'other', 'two', 1)`, [`twice${RUN}`])
+      for (const key of [`none${RUN}`, `twice${RUN}`]) {
+        await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [`rec_${key}`, SHEET, JSON.stringify({ [FIELD_ITEM]: key })])
+        const target = { recordId: `rec_${key}` }
+        const read = await supertest(app).post(`${fills}/${rule.id}`).set(as(EDITOR)).send(target)
+        expect(read.body, key).toEqual({ ok: true, fill: { ready: false, reason: 'nothing_found' } })
+        const blind = said(await supertest(app).post(`${fills}/${rule.id}/confirm`).set(as(EDITOR)).send({ ...target, recordVersion: 1, digest: '0'.repeat(64) }))
+        expect([blind.status, blind.body.error?.code], key).toEqual([409, 'ROW_WRITEBACK_NOT_ONE_ROW'])
+      }
+
+      // A directory sync locks the same people one by one, in its own order: the fill and the list give way, it goes on.
+      await poolManager.get().transaction(async (sync) => {
+        await sync.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [OWNER])
+        const filling = fill(EDITOR).then((answer) => answer)
+        await vi.waitFor(async () => {
+          expect((await q(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM users%FOR SHARE'`)).rows).toHaveLength(1)
+        }, { timeout: 5_000, interval: 10 })
+        await sync.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [EDITOR])
+        for (const answer of [await filling, await list(EDITOR)]) {
+          expect([said(answer).status, answer.body.error?.code]).toEqual([503, 'ROW_FILL_UNAVAILABLE'])
+        }
+      })
+
+      expect((await list(OUTSIDER)).body).toEqual({ ok: true, rules: [] })
+      const outside = said(await fill(OUTSIDER))
+      expect([outside.status, outside.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
+      const readOnly = said(await fill(READER))
+      expect([readOnly.status, readOnly.body.error?.code]).toEqual([403, 'ROW_FILL_DENIED'])
+
+      await q(`DELETE FROM role_permissions WHERE role_id = $1 AND permission_code LIKE 'integration:%'`, [OWNER_ROLE])
+      try {
+        expect((await fill(EDITOR)).body).toEqual({ ok: true, fill: { ready: false, reason: 'unavailable' } })
+      } finally {
+        await q(`INSERT INTO role_permissions (role_id, permission_code) VALUES ($1, 'integration:read'), ($1, 'integration:write')`, [OWNER_ROLE])
+      }
+      await service.updateRule(rule.id, SHEET, parseUpdateRuleInput({ actions: picked(), actionType: 'call_connection', actionConfig: picked()[0].config })!, OWNER)
+      expect((await list(EDITOR)).body).toEqual({ ok: true, rules: [{ id: unnamed.id, name: '' }, { id: sameName.id, name: 'fill' }] })
+      const unticked = said(await fill(EDITOR))
+      expect([unticked.status, unticked.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
+      expect(selects.mock.calls).toHaveLength(before + 6)
     })
   })
 

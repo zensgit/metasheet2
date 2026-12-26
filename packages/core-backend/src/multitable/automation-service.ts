@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { sql, type Kysely } from 'kysely'
 import type { EventBus } from '../integration/events/event-bus'
 import { Logger } from '../core/logger'
@@ -157,6 +158,7 @@ import {
   type SyntheticPreviewScope,
 } from '../integration/automation-synthetic-preview'
 import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewResult, type StepsPreviewScope } from '../integration/automation-steps-preview'
+import { listRowFills, runRowFill, type RowFillInput, type RowFillOptions, type RowFillSheet } from '../integration/automation-row-fill'
 import { loadTransformRecord } from '../integration/transform-engine-loader'
 import { loadYidaLocalDraftCompiler } from '../integration/yida-automation-preview'
 import type { Queryable } from './automation-durable-dispatcher'
@@ -176,7 +178,9 @@ import {
 // iPaaS S3-a1 — call_connection: the save gate, the acting-user check and the port they ask.
 import { getConnectionCallPort } from '../core/connection-call-port'
 import {
+  CALL_CONNECTION_ACTION_TYPE,
   carriesBranchSteps,
+  parsePersistedCallConnectionConfig,
   ruleCarriesCallConnection,
   topLevelSteps,
   validateCallConnectionConditions,
@@ -185,6 +189,7 @@ import {
 import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
 import {
   CREATOR_ORG_REFUSALS,
+  ROW_FILL_CREATOR_ONLY,
   USER_UNAUTHORIZED as CALL_CONNECTION_USER_UNAUTHORIZED,
   gateCallConnectionActor,
   gateCallConnectionEnable,
@@ -2839,6 +2844,14 @@ export class AutomationService {
     // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
     // it was just described with the CREATOR's access, and the answer goes back to this user.
     const enabledAfterWrite = input.enabled ?? (boundRule.enabled !== false)
+    if (nextActionShapeForConditions && (!authoringActorId || authoringActorId !== boundRule.created_by)) {
+      const firstRead = topLevelSteps(resultingShape).find((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+      if (firstRead && parsePersistedCallConnectionConfig(firstRead.config)?.rowInput?.forEditors
+        && (resultingShape.actionType !== boundRule.action_type || !isDeepStrictEqual(resultingShape.actionConfig, boundRule.action_config)
+          || !isDeepStrictEqual(resultingShape.actions, boundRule.actions))) {
+        throw new AutomationRuleValidationError(ROW_FILL_CREATOR_ONLY.message, ROW_FILL_CREATOR_ONLY.code)
+      }
+    }
     if (nextActionShapeForConditions || enabledAfterWrite) {
       const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'), boundRule.created_by)
         ?? (input.enabled === true && !nextActionShapeForConditions
@@ -3678,7 +3691,7 @@ export class AutomationService {
   async previewSteps(
     scope: StepsPreviewScope,
     body: unknown,
-    options: { readRow: StepsPreviewDeps['readRow']; clientSignal?: AbortSignal },
+    options: Pick<StepsPreviewDeps, 'readRow' | 'clientSignal' | 'checkRowFill'>,
   ): Promise<StepsPreviewResult> {
     const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
     const run = runStepsPreview(scope, body, {
@@ -3694,6 +3707,17 @@ export class AutomationService {
     // Shutdown aborts it and waits for its summary row.
     this.trackLifecycleTask(this.producerInFlight, run.then(() => {}), () => {})
     return run
+  }
+
+  listRowFills(scope: RowFillSheet, options: RowFillOptions) {
+    const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
+    return listRowFills(scope, options, transaction)
+  }
+
+  runRowFill(scope: StepsPreviewScope, input: RowFillInput, options: RowFillOptions) {
+    return runRowFill(scope, input, options, (checks) => this.previewSteps(scope, { recordId: input.recordId }, {
+      ...checks, clientSignal: options.clientSignal,
+    }))
   }
 
   /** The rule's action columns with every server-owned key stamped; null when no call_connection is involved. */

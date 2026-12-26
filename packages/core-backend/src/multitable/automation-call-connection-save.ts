@@ -22,6 +22,7 @@ import {
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
   isCallConnectionScheduleEnabled,
+  isRowFillEnabled,
   isRowWriteBackEnabled,
   isStepOnErrorEnabled,
   parseCallConnectionRequest,
@@ -60,14 +61,19 @@ export type CallConnectionRefusalCode =
   | 'CALL_CONNECTION_CHECK_UNAVAILABLE'
   | 'ROW_INPUT_PREVIEW_ONLY'
   | 'ROW_WRITEBACK_DISABLED'
+  | 'ROW_FILL_DISABLED'
+  | 'ROW_FILL_CREATOR_ONLY'
+  | 'ROW_FILL_SHARED_CONNECTION'
   | 'STEP_ON_ERROR_DISABLED'
   | 'STEP_CONDITIONS_DISABLED'
   | 'BRANCH_STEPS_DISABLED'
 
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
-/** A switch that is off is a 403; every other refusal of a save is a 400. */
-export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED', 'BRANCH_STEPS_DISABLED', 'PROJECT_SHEETS_DISABLED'])
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set([
+  'CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED',
+  'ROW_FILL_DISABLED', 'ROW_FILL_CREATOR_ONLY', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED', 'BRANCH_STEPS_DISABLED', 'PROJECT_SHEETS_DISABLED',
+])
 
 export interface CallConnectionReadDeps {
   /** Each check commits its own transaction before the next port call. */
@@ -93,6 +99,18 @@ const STEP_OUTPUTS_DISABLED: CallConnectionRefusal = Object.freeze({
 const ROW_WRITEBACK_DISABLED: CallConnectionRefusal = Object.freeze({
   code: 'ROW_WRITEBACK_DISABLED',
   message: "writing a result back to the picked row is disabled on this deployment (INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED is not 'true'): remove rowInput.writeBack",
+})
+const ROW_FILL_DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'ROW_FILL_DISABLED',
+  message: "row fill is disabled on this deployment (INTEGRATION_AUTOMATION_ROW_FILL_ENABLED is not 'true'): remove rowInput.forEditors",
+})
+export const ROW_FILL_CREATOR_ONLY: CallConnectionRefusal = Object.freeze({
+  code: 'ROW_FILL_CREATOR_ONLY',
+  message: 'only the creator can change the actions of a rule that fills rows for editors',
+})
+const ROW_FILL_SHARED_CONNECTION: CallConnectionRefusal = Object.freeze({
+  code: 'ROW_FILL_SHARED_CONNECTION',
+  message: 'a rule that fills rows for editors cannot use a shared connection',
 })
 const STEP_ON_ERROR_DISABLED: CallConnectionRefusal = Object.freeze({
   code: 'STEP_ON_ERROR_DISABLED',
@@ -291,6 +309,9 @@ export async function gateCallConnectionSave(
   if (!isAutomationStepOutputsEnabled() && (transforms.size > 0 || [...requests.values()].some(({ request }) => usesStepOutputs(request)))) return { refusal: STEP_OUTPUTS_DISABLED }
 
   if (!isRowWriteBackEnabled() && [...requests.values()].some(({ request }) => request.rowInput?.writeBack)) return { refusal: ROW_WRITEBACK_DISABLED }
+  const first = firstTopRead(requests.values())
+  const forEditors = first?.request.rowInput?.forEditors
+  if (forEditors && !isRowFillEnabled()) return { refusal: ROW_FILL_DISABLED }
 
   const continues = [...requests.values()].some(({ request }) => request.onError === 'continue') || [...transforms.values()].some(({ config }) => config.onError === 'continue')
   if (continues && !isStepOnErrorEnabled()) return { refusal: STEP_ON_ERROR_DISABLED }
@@ -307,6 +328,7 @@ export async function gateCallConnectionSave(
   for (const [index, { path, request }] of requests) {
     const described = await describe(request)
     if (described.ok === false) return { refusal: unavailable(path, described.reason) }
+    if (forEditors && described.share) return { refusal: ROW_FILL_SHARED_CONNECTION }
     const result = stampCallConnectionConfig(request, described, binding, path)
     if ('error' in result) return { refusal: invalid(result.error) }
     // What a run cannot parse back must never be stored.
@@ -321,7 +343,6 @@ export async function gateCallConnectionSave(
     if (!isRunValueStoreError(error)) throw error
     return { refusal: invalid(`call_connection: ${PLAN_MESSAGES[error.code] ?? error.code}`) }
   }
-  const first = firstTopRead(requests.values())
   for (const { path, config } of transforms.values()) {
     const source = plan.producers.find(({ stepKey }) => stepKey === config.source.fromStep)
     const rowColumns = config.source.withRow ? Object.keys(first?.request.rowInput?.columns ?? {}) : []
@@ -373,6 +394,7 @@ export async function gateCallConnectionEnable(
     .filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
     .flatMap((step) => parsePersistedCallConnectionConfig(step.config) ?? [])
   if (configs.length === 0) return null
+  if (!isRowFillEnabled() && configs.some((config) => config.rowInput?.forEditors)) return ROW_FILL_DISABLED
   if (branched) {
     if (!isCallConnectionActionEnabled()) return DISABLED
     if (!isStepOnErrorEnabled() && steps.some((step) => (step.config as { onError?: unknown })?.onError === 'continue')) return STEP_ON_ERROR_DISABLED

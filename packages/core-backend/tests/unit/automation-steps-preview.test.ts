@@ -106,6 +106,16 @@ describe('a preview', () => {
     expect(await preview({})).toMatchObject({ reason: 'ok' })
   })
 
+  it.each(['true', 'false'])('keeps the full creator preview with row fill set to %s', async (value) => {
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', value)
+    const writeBack = { fld_qty: 'qty' }
+    actions = [byRow({ rowInput: { columns: { item: 'fld_item' }, writeBack, forEditors: true } })]
+    expect(await preview({ recordId: 'rec_1' })).toMatchObject({
+      reason: 'ok', columns: ['code', 'qty'], rows: [{ code: 'SENTINEL-READ', qty: 2 }], writeBack,
+    })
+  })
+
   it('names the rows and columns a transform could not convert, and returns none', async () => {
     actions = [byRow(), shape([{ sourceField: 'code', targetField: 'n', transform: [{ fn: 'toNumber' }] }])]
     answer = () => rows([{ code: '1', qty: 1 }, { code: 'x', qty: 1 }])
@@ -492,6 +502,12 @@ describe('the picked row', () => {
 
   it('holds the declared columns only, an empty cell as null', async () => {
     expect(await read({ a: 'f1', b: 'f2' })).toEqual({ a: 'A', b: null })
+  })
+
+  it('for a fill the person needs no export right of their own', async () => {
+    const fill = (extra: Row) => readPickedRow({} as never, { sheetId: 's', recordId: 'rec_1', columns: { a: 'f1' }, fill: true }, allow(access(extra)))
+    expect(await fill({ canExport: false })).toEqual({ a: 'A' })
+    expect(await fill({ canExport: false, canRead: false })).toBeNull()
   })
 
   it.each<[string, Record<string, string>, Partial<PickedRowDependencies> | undefined]>([

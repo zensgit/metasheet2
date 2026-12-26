@@ -9,7 +9,7 @@
 
 首版不含：任何外部写入、宜搭草稿、在规则里使用 HTTP 或 K3。
 
-首版之后又做了这几项：定时运行、共享连接、按读到的结果走分支、在分支里读取和转换、一次读取失败后继续后面的读取、人确认后把结果写回点选的那一行。每项都有单独的开关，默认关（见第 2 节）。定时的开关关着时，含读取步骤的规则只能存为停用、手动预览。
+首版之后又做了这几项：定时运行、共享连接、按读到的结果走分支、在分支里读取和转换、一次读取失败后继续后面的读取、人确认后把结果写回点选的那一行、让同事也能从外部填入。每项都有单独的开关，默认关（见第 2 节）。定时的开关关着时，含读取步骤的规则只能存为停用、手动预览。
 
 ## 2. 打开之前
 
@@ -23,11 +23,12 @@
 | `INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED` | 分支里可以读取和转换 | 分支里有这两种步骤的规则不能保存或启用，已存的不会读取 |
 | `INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED` | 读取或转换失败后，继续后面的读取和转换 | 用到这个设置的规则不能保存，已存的失败后照常停下 |
 | `INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED` | 人看过预览并确认后，把唯一一行结果写回点选的那一行 | 有写回字段的规则不能保存，已存的只能看、不能写回 |
+| `INTEGRATION_AUTOMATION_ROW_FILL_ENABLED` | 规则创建者勾选后，能改这张表的同事可以在自己能改的那一行上「从外部填入」：读取用创建者的身份，写入用同事自己的权限。要先打开第 1、2 个和写回的开关 | 勾选了的规则不能保存，已勾选的也不能用 |
 | `MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED` | 已有开关：项目表登记 | 含读取步骤的规则一律不能保存 |
 
 - 都默认关，只认原文 `true`。只开第一个时什么都预览不了，所以前两个一起开。`INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED` 只是登记了名字，代码不读它。
 - 规则所在的表必须是**在用的项目表**，并且登记在规则创建者的租户下。普通多维表不行。
-- 只有规则创建者能预览。连接默认只有主人能用。共享之后，同租户里有集成读权限的人也能在自己的规则里用它，读取时用的仍是主人的数据库账号。
+- 只有规则创建者能预览。同事能用的只有「从外部填入」，并且要创建者先勾选。连接默认只有主人能用。共享之后，同租户里有集成读权限的人也能在自己的规则里用它，读取时用的仍是主人的数据库账号。
 - 共享之后，别人能用的是由**主人批准**的读取，以后新批准的也算在内。别人在这个连接上批准的读取，经共享用不了。
 - 建连接、试读和批准要有集成写权限，规则创建者还要对点选的行有读取和导出权限。页面上还不能把集成权限给普通账号，所以目前要用平台管理员账号，并且它只属于一个在用的组织。
 - 外部数据库请使用只读账号。
@@ -44,7 +45,9 @@
 7. **预览**：在自动化抽屉的「预览读取结果」里选规则、选一行，点「开始预览」。这会真正读取一次外部系统。
 8. **写回**（可选，要打开写回的开关）：在读取步骤的「预览后，把结果写回这一行」里，选「结果列」和「写到本表字段」。结果正好是一行时，预览下面会列出「现在的值」和「写入后」，点「确认写入」才会写。
 
-读到的值只在面板里显示，不进数据库或日志；只有人点了「确认写入」，才会写进点选的那一行。执行记录只留结果、原因和行列数。
+9. **让同事也能用**（可选，要打开从外部填入的开关）：在写回的字段下面勾选「让能改这张表的同事也能用」。同事在行的「更多操作」里点「从外部填入」，只看得到要写入的那几列，点「填入」才会写。规则停用时也能用；勾选期间只有创建者能改规则，别人只能删除；规则里的读取都要用自己的连接。
+
+读到的值只在页面上显示，不进数据库或日志；只有人点了「确认写入」或「填入」，才会写进点选的那一行。执行记录只留结果、原因和行列数。
 
 ## 4. 限制
 
@@ -55,7 +58,7 @@
 | 一份读取配置 | 50 列 |
 | 一次读取 | 来源 5 秒内没有答复就算超时。定时执行会等同一连接空出来，最多 20 秒，一步合计最多 30 秒；预览不等，直接提示正忙 |
 | 单步结果 | 1 MiB |
-| 预览频率 | 每人每分钟 20 次 |
+| 预览和从外部填入 | 合起来每人每分钟 20 次 |
 | 一条规则的动作数 | 编辑器里 3 个；服务端最多 8 个读取步骤 |
 | 同一连接 | 同时只有一个自动化读取 |
 
@@ -102,7 +105,7 @@
 | 规则编辑与预览面板 | `apps/web/src/multitable/components/` 下的 `MetaAutomationCallConnectionConfig.vue`、`MetaAutomationTransformRecordsConfig.vue`、`MetaAutomationStepsPreview.vue` |
 | 保存检查、执行 | `packages/core-backend/src/multitable/` 下的 `automation-call-connection*.ts`、`automation-transform-records.ts` |
 | 步骤间传值、按结果走分支 | 同目录的 `automation-run-values.ts`、`automation-step-outputs.ts`、`automation-step-condition-values.ts` |
-| 手动预览、写回 | `packages/core-backend/src/integration/` 下的 `automation-steps-preview.ts`、`automation-picked-row.ts`、`automation-row-writeback.ts` |
+| 手动预览、写回、从外部填入 | `packages/core-backend/src/integration/` 下的 `automation-steps-preview.ts`、`automation-picked-row.ts`、`automation-row-writeback.ts`、`automation-row-fill.ts` |
 | core 与插件的接口 | `packages/core-backend/src/core/connection-call-port.ts` |
 | 插件：准入、读取与共享 | `plugins/plugin-integration-core/lib/` 下的 `connection-call-service.cjs`、`connection-call-admission.cjs`、`read-source-*.cjs`、`connection-share-store.cjs` |
 

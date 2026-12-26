@@ -18,6 +18,7 @@ import {
   summarizeAutomationAction,
   type ActionSummarySnapshot,
 } from './automationActionSummary'
+import { CALL_CONNECTION_ACTION_TYPE, type CallConnectionRequest } from './callConnectionAuthoring'
 import type {
   AutomationAction,
   AutomationActionType,
@@ -118,6 +119,10 @@ export function ruleActions(rule: AutomationRule): AutomationAction[] {
     return [{ type: rule.actionType, config: isRecord(rule.actionConfig) ? rule.actionConfig : {} }]
   }
   return []
+}
+
+export function firstReadConfig(rule: AutomationRule): Partial<CallConnectionRequest> | undefined {
+  return ruleActions(rule).find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)?.config
 }
 
 export function flowStepCategory(type: string): FlowStepCategory {

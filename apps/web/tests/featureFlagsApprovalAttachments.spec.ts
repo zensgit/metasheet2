@@ -304,6 +304,7 @@ describe('integrationAutomationRunEvent feature flag', () => {
     ['automationStepOutputs', 'integrationAutomationCallConnection'],
     ['integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],
     ['integrationAutomationRowWriteBack', 'integrationAutomationCallConnection'],
+    ['integrationAutomationRowFill', 'integrationAutomationRowWriteBack'],
     ['integrationAutomationStepOnError', 'integrationAutomationCallConnection'],
     ['integrationAutomationStepConditions', 'integrationAutomationStepOnError'],
     ['integrationAutomationBranchSteps', 'integrationAutomationStepConditions'],
