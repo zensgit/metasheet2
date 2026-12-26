@@ -581,15 +581,18 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   return { kind: 'error', status: response.status }
 }
 
+/** `pending` makes the write conditional: the server answers 409 unless the task is still open at that
+ *  version and mode and the caller's own part is still open. */
 export async function completeTask(id: string, options?: {
-  pending: { version: number; completionMode: CompletionMode }
+  pending?: { version: number; completionMode: CompletionMode }
   assertSession: () => void
 }): Promise<CompleteTaskResult> {
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, {
       method: 'POST',
-      ...(options ? { assertSession: options.assertSession, body: JSON.stringify({ pending: options.pending }) } : {}),
+      ...(options ? { assertSession: options.assertSession } : {}),
+      ...(options?.pending ? { body: JSON.stringify({ pending: options.pending }) } : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -611,12 +614,13 @@ export async function completeTask(id: string, options?: {
   return { kind: 'error', status: response.status }
 }
 
-export async function reopenTask(id: string, scope: ReopenScope): Promise<ReopenTaskResult> {
+export async function reopenTask(id: string, scope: ReopenScope, assertSession?: () => void): Promise<ReopenTaskResult> {
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST',
       body: JSON.stringify({ scope }),
+      ...(assertSession ? { assertSession } : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
