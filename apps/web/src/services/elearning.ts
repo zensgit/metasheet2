@@ -231,6 +231,7 @@ export interface ElearningLearnerLatestAttempt {
 
 export interface ElearningLearnerExam {
   itemId: string
+  attemptsRemaining?: number
   latestAttempt: ElearningLearnerLatestAttempt | null
 }
 
@@ -277,6 +278,7 @@ export type ElearningLearnerCourse =
 
 export interface ElearningLearnerCourseList {
   courses: ElearningLearnerCourse[]
+  hasMore?: boolean
 }
 
 export interface ElearningWatchState {
@@ -946,9 +948,10 @@ function parseLearnerAssessmentCourse(
   value: Record<string, unknown>,
   status: number,
 ): ElearningLearnerAssessmentCourse {
-  if (!isPlainObject(value.exam) || !exactKeys(value.exam, ['itemId', 'latestAttempt'])) {
-    failShape(status)
-  }
+  if (!isPlainObject(value.exam)) failShape(status)
+  const hasRemaining = Object.hasOwn(value.exam, 'attemptsRemaining')
+  const keys = hasRemaining ? ['itemId', 'latestAttempt', 'attemptsRemaining'] : ['itemId', 'latestAttempt']
+  if (!exactKeys(value.exam, keys)) failShape(status)
   const base = parseLearnerCourseBase(value, status)
   const video = parseLearnerVideo(value.video, status)
   if ((video.status === 'completed') !== (video.completedAt !== null)) failShape(status)
@@ -958,6 +961,7 @@ function parseLearnerAssessmentCourse(
     exam: {
       itemId: requireUuid(value.exam.itemId, status),
       latestAttempt: parseLatestAttempt(value.exam.latestAttempt, status),
+      ...(hasRemaining ? { attemptsRemaining: requireSafeInt(value.exam.attemptsRemaining, status) } : {}),
     },
     completed: requireBoolean(value.completed, status),
   }
@@ -1241,13 +1245,19 @@ export async function setElearningCourseScope(
   }
 }
 
-export async function listMyElearningCourses(send: typeof apiFetch = apiFetch): Promise<ElearningLearnerCourseList> {
-  const payload = await requestJson('/api/elearning/me/courses?includeGradedScore=true', 200, { method: 'GET' }, send)
-  if (!isPlainObject(payload) || !exactKeys(payload, ['courses']) || !Array.isArray(payload.courses)) {
+export async function listMyElearningCourses(send: typeof apiFetch = apiFetch, offset = 0): Promise<ElearningLearnerCourseList> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 99_999_999) failShape(0)
+  const payload = await requestJson(`/api/elearning/me/courses?includeGradedScore=true&includeAttemptsRemaining=true&offset=${offset}`, 200, { method: 'GET' }, send)
+  if (!isPlainObject(payload) || !Array.isArray(payload.courses) || payload.courses.length > 100) failShape(200)
+  const paged = Object.hasOwn(payload, 'hasMore')
+  if (!exactKeys(payload, paged ? ['courses', 'hasMore'] : ['courses'])
+    || (paged && typeof payload.hasMore !== 'boolean') || (payload.hasMore && payload.courses.length !== 100)
+    || (!paged && offset > 0)) {
     failShape(200)
   }
   return {
     courses: payload.courses.map((course) => parseLearnerCourse(course, 200)),
+    ...(paged && { hasMore: payload.hasMore === true }),
   }
 }
 

@@ -555,6 +555,28 @@ describe('ElearningLearnerView', () => {
     expect(examBtn.disabled).toBe(true)
   })
 
+  it('keeps the first page on failure and lets a learner reach training beyond 100 courses', async () => {
+    const first = { courses: [course({ title: '旧课程' })], hasMore: true }
+    const last = { courses: [course({ title: '第101门', courseVersionId: VERSION_B })], hasMore: false }
+    h.list.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(last).mockResolvedValueOnce(first)
+    const root = mountView()
+    const button = (name: string) => root.querySelector<HTMLButtonElement>(`[data-testid="courses-${name}"]`)!
+    await flushUi()
+    expect(button('previous').disabled).toBe(true)
+    button('next').click()
+    await flushUi()
+    expect(root.textContent).toContain('旧课程')
+    button('next').click()
+    await flushUi()
+    expect(root.textContent).toContain('第101门')
+    expect(root.textContent).not.toContain('旧课程')
+    expect(button('next').disabled).toBe(true)
+    button('previous').click()
+    await flushUi()
+    expect(root.textContent).toContain('旧课程')
+    expect(h.list.mock.calls.map(args => args[1])).toEqual([0, 100, 100, 0])
+  })
+
   it('F13: renders the assignment deadline formatted in local time, never the raw ISO string', async () => {
     const due = new Date(2026, 7, 25, 9, 5, 30).toISOString()
     h.list.mockResolvedValue({
@@ -960,6 +982,44 @@ describe('ElearningLearnerView', () => {
     expect(h.submitExam).not.toHaveBeenCalled()
   })
 
+  it('preserves page one when a bookmarked exam on page two fails to load and finds it on browser forward', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
+    })
+    await router.push('/learn')
+    await router.push({ path: '/learn', query: { exam: VERSION } })
+    const first = { courses: [contentCourse()], hasMore: true }
+    const last = { courses: [completedVideoCourse()], hasMore: false }
+    h.list.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(async (_send, offset) => offset === 100 ? last : first)
+    const root = mountView(router)
+    await flushUi(40)
+    expect(root.textContent).toContain('阅读课程')
+    expect(root.querySelector('[data-testid="courses-next"]')).not.toBeNull()
+    router.back()
+    await flushUi(40)
+    router.forward()
+    await flushUi(60)
+    expect(root.querySelector('[data-testid="elearning-exam-page"]')).not.toBeNull()
+    expect(h.startExam).not.toHaveBeenCalled()
+  })
+
+  it('does not let an article bookmark override manual navigation to page two', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
+    })
+    await router.push({ path: '/learn', query: { result: VERSION_B } })
+    h.list.mockResolvedValueOnce({ courses: [contentCourse()], hasMore: true })
+      .mockResolvedValueOnce({ courses: [completedVideoCourse()], hasMore: false })
+    const root = mountView(router)
+    await flushUi(30)
+    root.querySelector<HTMLButtonElement>('[data-testid="courses-next"]')!.click()
+    await flushUi(30)
+    expect(root.textContent).toContain('示范课')
+    expect(h.list).toHaveBeenCalledTimes(2)
+    expect(h.startExam).not.toHaveBeenCalled()
+  })
+
   it('opens a valid exam from a stale exam bookmark without blocking the navigation', async () => {
     const router = createRouter({
       history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
@@ -1080,6 +1140,116 @@ describe('ElearningLearnerView', () => {
     expect(result?.textContent).toContain('7 / 10')
     expect(h.startExam).not.toHaveBeenCalled()
     expect(h.submitExam).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 1])('respects %s starts remaining after a failed grade while keeping the result accessible', async (attemptsRemaining) => {
+    const failed = gradedCourse({ autoScore: 2, earnedScore: 2, totalScore: 10, passed: false })
+    h.list.mockResolvedValue({ courses: [{ ...failed, exam: { ...failed.exam, attemptsRemaining } }] })
+    const root = mountView()
+    await flushUi()
+    const card = courseEl(root, COURSE)
+    const button = card.querySelector('[data-testid="elearning-start-exam"]')
+    if (attemptsRemaining) expect(button?.textContent).toContain('参加补考')
+    else expect(button).toBeNull()
+    expect(courseQuery(root, COURSE, 'elearning-attempts-remaining').textContent)
+      .toContain(attemptsRemaining ? '1' : '考试次数已用完')
+    expect(card.querySelector('[data-testid="elearning-view-result"]')).not.toBeNull()
+    expect(h.startExam).not.toHaveBeenCalled()
+  })
+
+  it('watches the assigned video, fails, explicitly retakes once, passes and refreshes the archive', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(), routes: [{ path: '/learn', component: ElearningLearnerView }],
+    })
+    await router.push('/learn')
+    h.capabilities.mockResolvedValue(v01Capabilities({}, { incentive: true }))
+    const exam = { itemId: EXAM_ITEM, latestAttempt: null, attemptsRemaining: 1 }
+    const first = { attemptId: ATTEMPT, attemptNo: 1, autoScore: 0, totalScore: 10, passed: false, status: 'graded' }
+    const second = { ...first, attemptId: ATTEMPT_B, attemptNo: 2, autoScore: 10, passed: true }
+    const failed = gradedCourse({ ...first, earnedScore: 0 })
+    const passed = gradedCourse({ ...second, earnedScore: 10 })
+    h.list.mockResolvedValueOnce({ courses: [course({ exam })] })
+      .mockResolvedValueOnce({ courses: [completedVideoCourse({ exam })] })
+      .mockResolvedValueOnce({ courses: [{ ...failed, exam: { ...failed.exam, attemptsRemaining: 1 } }] })
+      .mockResolvedValue({ courses: [{ ...passed, completed: true, exam: { ...passed.exam, attemptsRemaining: 0 } }] })
+    h.heartbeat.mockResolvedValue(watchState({ status: 'completed' }))
+    h.startExam.mockResolvedValueOnce(examStartResult())
+      .mockResolvedValueOnce(examStartResult({ attemptId: ATTEMPT_B, attemptNo: 2 }))
+    h.submitExam.mockResolvedValueOnce({ ...first, duplicate: false }).mockResolvedValueOnce({ ...second, duplicate: false })
+    const root = mountView(router)
+    const find = (name: string) => root.querySelector<HTMLButtonElement>(`[data-testid="elearning-${name}"]`)
+    await flushUi()
+    expect(find('start-exam')!.disabled).toBe(true)
+    find('start-watch')!.click()
+    await flushUi()
+    find('learner-video')!.dispatchEvent(new Event('play'))
+    await flushUi(30)
+    expect(find('start-exam')!.disabled).toBe(false)
+    async function submitAnswer(option: string) {
+      await flushUi(60)
+      expect(router.currentRoute.value.query).toEqual({ exam: VERSION })
+      selectOption(root, option)
+      await flushUi()
+      find('submit-exam')!.click()
+      await confirmSubmit(root)
+      await flushUi(60)
+      expect(router.currentRoute.value.query).toEqual({ result: VERSION })
+    }
+    find('start-exam')!.click()
+    await submitAnswer('b')
+    expect(find('exam-result')?.textContent).toContain('未通过')
+    expect(find('result-attempts')?.textContent).toContain('还可考试 1 次')
+    expect(h.startExam).toHaveBeenCalledTimes(1)
+    expect(h.getProfile).toHaveBeenCalledTimes(1)
+    find('retake-exam')!.click()
+    find('retake-exam')?.click()
+    await submitAnswer('a')
+    expect(h.startExam).toHaveBeenCalledTimes(2)
+    expect(h.submitExam).toHaveBeenLastCalledWith(ATTEMPT_B, { [Q1]: ['a'] }, expect.any(Function))
+    expect(find('result-page')?.textContent).toContain('第 2 次考试')
+    expect(find('exam-result')?.textContent).toContain('得分 10 / 10')
+    expect(find('retake-exam')).toBeNull()
+    expect(h.getProfile).toHaveBeenCalledTimes(2)
+    expect(h.listCertificates).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not offer an attempt from before submission when the catalog fails, then refreshes without starting an exam', async () => {
+    const first = { attemptId: ATTEMPT, attemptNo: 1, autoScore: 0, totalScore: 10, passed: false, status: 'graded' }
+    const failed = gradedCourse({ ...first, earnedScore: 0 })
+    h.list.mockResolvedValueOnce({ courses: [completedVideoCourse({
+      exam: { itemId: EXAM_ITEM, latestAttempt: null, attemptsRemaining: 1 },
+    })] }).mockRejectedValueOnce(new ElearningApiError('unavailable', 503))
+      .mockResolvedValue({ courses: [{ ...failed, exam: { ...failed.exam, attemptsRemaining: 0 } }] })
+    h.submitExam.mockResolvedValueOnce({ ...first, duplicate: false })
+    const root = mountView()
+    const find = (name: string) => root.querySelector<HTMLButtonElement>(`[data-testid="elearning-${name}"]`)
+    await flushUi()
+    find('start-exam')!.click()
+    await flushUi()
+    selectOption(root, 'b')
+    await flushUi()
+    find('submit-exam')!.click()
+    await confirmSubmit(root)
+    await flushUi()
+    expect(find('learner-status')?.textContent).toContain('已交卷')
+    expect(find('start-exam')).toBeNull()
+    expect(find('attempts-remaining')).toBeNull()
+    expect(find('retake-exam')).toBeNull()
+    find('refresh-result')!.click()
+    await flushUi()
+    expect(find('result-attempts')?.textContent).toContain('考试次数已用完')
+    expect(find('retake-exam')).toBeNull()
+    expect(h.startExam).toHaveBeenCalledTimes(1)
+    expect(h.submitExam).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows a final in-progress attempt to resume even when there are no new starts left', async () => {
+    const active = gradedCourse({ status: 'started', passed: null })
+    h.list.mockResolvedValue({ courses: [{ ...active, exam: { ...active.exam, attemptsRemaining: 0 } }] })
+    const root = mountView()
+    await flushUi()
+    expect(courseQuery(root, COURSE, 'elearning-start-exam').textContent).toContain('继续考试')
+    expect(courseEl(root, COURSE).textContent).not.toContain('考试次数已用完')
   })
 
   it('recovers the result link on a stale device when the last attempt was used elsewhere', async () => {
@@ -1685,6 +1855,7 @@ describe('ElearningLearnerView', () => {
     const root = mountView()
     await flushUi()
     expect(courseQuery(root, COURSE, 'elearning-latest-attempt').textContent).toBe(label)
+    if (!attempt.passed) expect(courseQuery(root, COURSE, 'elearning-start-exam').textContent).toContain('参加补考')
   })
 
   it('keeps awaiting-manual visible and disables retakes after refresh', async () => {

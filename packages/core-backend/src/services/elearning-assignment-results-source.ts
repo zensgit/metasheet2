@@ -85,19 +85,9 @@ export async function authorizeElearningAssignmentResultsInTransaction(
 // is the result publication fact used by elearning-notification-events. Question
 // correctness disclosure governs the separate exam review surface. No answers,
 // preliminary scores, or question-level records are selected for the export.
-const RESULTS_SQL = `/* elearning-assignment-results:rows */
-WITH selected AS (
-  SELECT a.org_id, a.id, a.course_version_id, a.created_at, v.title, c.status AS course_status
-    FROM elearning_assignments a
-    JOIN elearning_course_versions v ON v.org_id = a.org_id AND v.id = a.course_version_id
-    JOIN elearning_courses c ON c.org_id = v.org_id AND c.id = v.course_id
-   WHERE a.org_id = $1 AND a.id = $2
-), roster AS (
-  SELECT m.user_id, m.assigned_at, m.revoked_at
-    FROM selected s
-    JOIN elearning_assignment_members m
-      ON m.org_id = s.org_id AND m.assignment_id = s.id AND m.course_version_id = s.course_version_id
-), items AS (
+// Both report readers supply one pinned version (selected) and a unique
+// roster. Keep the completion and score publication rules identical.
+const RESULT_ROLLUP = `items AS (
   SELECT i.* FROM selected s
     JOIN elearning_course_version_items i ON i.org_id = s.org_id AND i.course_version_id = s.course_version_id
 ), requirements AS (
@@ -169,7 +159,22 @@ WITH selected AS (
     FROM roster r CROSS JOIN selected s CROSS JOIN requirements req
     LEFT JOIN content_rollup cs ON cs.user_id = r.user_id
     LEFT JOIN exam_rollup es ON es.user_id = r.user_id
-)
+)`
+
+const RESULTS_SQL = `/* elearning-assignment-results:rows */
+WITH selected AS (
+  SELECT a.org_id, a.id, a.course_version_id, a.created_at, v.title, c.status AS course_status
+    FROM elearning_assignments a
+    JOIN elearning_course_versions v ON v.org_id = a.org_id AND v.id = a.course_version_id
+    JOIN elearning_courses c ON c.org_id = v.org_id AND c.id = v.course_id
+   WHERE a.org_id = $1 AND a.id = $2
+), roster AS (
+  SELECT m.user_id, m.assigned_at, m.revoked_at
+    FROM selected s
+    JOIN elearning_assignment_members m
+      ON m.org_id = s.org_id AND m.assignment_id = s.id AND m.course_version_id = s.course_version_id
+),
+${RESULT_ROLLUP}
 SELECT st.*, coalesce(nullif(btrim(u.name), ''), st.user_id) AS learner_name, d.department_name,
        CASE WHEN st.course_progress = 'completed' THEN st.last_completed_at END AS completed_at
   FROM states st
@@ -242,5 +247,55 @@ export async function readElearningAssignmentResultsInTransaction(
         completedAt: row.completed_at == null ? null : timestamp(row.completed_at),
       }
     }),
+  }
+}
+
+// Organization-wide training administrators only. A batch is linked by a
+// composite FK, never guessed from an opaque, caller-provided source key.
+export async function readOnboardingRecords(
+  tx: ElearningAdminOperationQueryable,
+  input: Omit<ElearningAssignmentResultContext, 'assignmentId'> & { courseVersionId: string; offset: number },
+) {
+  if (!input.isGlobalAdmin || !input.canExportExamResults) throw new ElearningAdminAccessError('forbidden')
+  const { rows } = await tx.query(`WITH selected AS (
+      SELECT v.org_id, v.id AS course_version_id, v.title, v.created_at, c.status AS course_status
+      FROM elearning_onboarding_rules rule
+      JOIN elearning_course_versions v ON v.org_id = rule.org_id AND v.id = rule.course_version_id
+      JOIN elearning_courses c ON c.org_id = v.org_id AND c.id = v.course_id
+      WHERE rule.org_id = $1 AND rule.course_version_id = $2
+    ), roster AS (
+      SELECT m.user_id, m.assigned_at, m.revoked_at, a.deadline
+      FROM elearning_onboarding_batches b
+      JOIN elearning_assignments a ON a.org_id = b.org_id AND a.id = b.assignment_id
+      JOIN elearning_assignment_members m ON m.org_id = a.org_id AND m.assignment_id = a.id
+      WHERE b.org_id = $1 AND b.course_version_id = $2
+      ORDER BY m.assigned_at, m.user_id LIMIT 51 OFFSET $3
+    ), ${RESULT_ROLLUP}
+    SELECT st.*, coalesce(nullif(btrim(u.name), ''), st.user_id) AS learner_name,
+      (SELECT count(*)::int
+         FROM elearning_exam_attempts att
+         JOIN elearning_course_publish_requests pub
+           ON pub.org_id = att.org_id AND pub.course_version_id = att.course_version_id
+          AND pub.exam_item_id = att.course_version_item_id AND pub.exam_id = att.exam_id
+        WHERE att.org_id = $1 AND att.course_version_id = $2 AND att.user_id = st.user_id
+          AND att.expired_at IS NOT NULL AND att.started_at >= st.assigned_at) AS timed_out_attempts
+    FROM states st
+    LEFT JOIN user_orgs m ON m.org_id = $1 AND m.user_id = st.user_id AND m.is_active
+    LEFT JOIN users u ON u.id = m.user_id AND u.is_active
+    ORDER BY st.assigned_at, st.user_id`, [input.orgId, input.courseVersionId, input.offset])
+  return {
+    hasMore: rows.length > 50,
+    rows: rows.slice(0, 50).map(row => ({
+      learnerName: textValue(row.learner_name),
+      assignedAt: timestamp(row.assigned_at),
+      deadline: timestamp(row.deadline),
+      timedOutAttempts: row.timed_out_attempts as number,
+      assignmentStatus: row.revoked_at == null ? 'assigned' : 'revoked',
+      courseProgress: enumValue(COURSE_PROGRESS, row.course_progress),
+      examStatus: row.exam_status == null ? null : enumValue(EXAM_STATUS, row.exam_status),
+      score: score(row.score),
+      maxScore: score(row.max_score),
+      completedAt: row.course_progress === 'completed' ? timestamp(row.last_completed_at) : null,
+    })),
   }
 }

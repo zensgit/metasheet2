@@ -27,6 +27,7 @@ on:
       - 'apps/web/src/services/elearningCertificate.ts'
       - 'apps/web/src/services/elearningManualGrading.ts'
       - 'apps/web/src/services/elearningProfile.ts'
+      - 'apps/web/src/services/elearningOnboarding.ts'
       - 'apps/web/src/services/elearningPortal.ts'
       - 'apps/web/src/services/elearningPractice.ts'
       - 'apps/web/src/services/elearningAssessmentAdmin.ts'
@@ -63,6 +64,10 @@ on:
       - 'apps/web/src/views/ElearningManualGradingView.vue'
       - 'apps/web/src/views/ElearningManualGradingAttempt.vue'
       - 'apps/web/src/views/ElearningLearningProfileSection.vue'
+      - 'apps/web/src/views/ElearningOnboardingSection.vue'
+      - 'apps/web/src/views/ElearningOnboardingPlanFields.vue'
+      - 'apps/web/src/views/ElearningOnboardingMetrics.vue'
+      - 'apps/web/src/multitable/components/MetaAutomationOnboardingTemplate.vue'
       - 'apps/web/src/views/ElearningPortalAdminSection.vue'
       - 'apps/web/src/views/ElearningPortalHero.vue'
       - 'apps/web/src/views/ElearningPracticeAdminSection.vue'
@@ -108,6 +113,7 @@ on:
       - 'apps/web/tests/elearning-manual-grading-view.spec.ts'
       - 'apps/web/tests/elearning-learning-profile-client.spec.ts'
       - 'apps/web/tests/elearning-learning-profile-section.spec.ts'
+      - 'apps/web/tests/elearning-onboarding.spec.ts'
       - 'apps/web/tests/elearning-portal-admin.spec.ts'
       - 'apps/web/tests/elearning-portal-client.spec.ts'
       - 'apps/web/tests/elearning-portal-learner.spec.ts'
@@ -187,6 +193,7 @@ jobs:
             tests/elearning-manual-grading-view.spec.ts \
             tests/elearning-learning-profile-client.spec.ts \
             tests/elearning-learning-profile-section.spec.ts \
+            tests/elearning-onboarding.spec.ts \
             tests/elearning-portal-admin.spec.ts \
             tests/elearning-portal-client.spec.ts \
             tests/elearning-portal-learner.spec.ts \

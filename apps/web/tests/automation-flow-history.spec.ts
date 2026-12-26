@@ -34,6 +34,7 @@ import {
 import { formatBusinessTimestamp } from '../src/multitable/utils/business-timezone'
 import { automationLabel } from '../src/multitable/utils/meta-automation-labels'
 import { useLocale } from '../src/composables/useLocale'
+import * as api from '../src/utils/api'
 import type { AutomationExecution, AutomationRule } from '../src/multitable/types'
 import { epSelectValue, epSetSelect } from './helpers/epControls'
 
@@ -454,6 +455,152 @@ describe('manager: 从模板新建', () => {
     await click(q(container, '[data-automation-new-rule="template"]'))
     return q(container, '[data-automation-templates="true"]')!
   }
+
+  describe('organization onboarding flow', () => {
+    const url = '/api/elearning/onboarding'
+    const entry = '[data-automation-template="new-hire-training"]'
+    const today = '2026-12-10'
+    const id = '11111111-1111-4111-8111-111111111111'
+    const course = { courseVersionId: id, title: '设备操作' }
+    const overview = {
+      today, courses: [course], rules: [],
+      options: { departments: ['生产部'], positions: [], workTypes: [] },
+    }
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status })
+
+    beforeEach(() => {
+      localStorage.setItem('auth_token', 'training-session')
+      flags.elearning = true
+      useLocale().setLocale('zh-CN')
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      localStorage.removeItem('auth_token')
+    })
+
+    async function openTraining(response: Response) {
+      const send = vi.spyOn(api, 'apiFetch').mockResolvedValueOnce(response)
+      const { client, calls } = managerClient([], [])
+      const { container } = mountManager({ client })
+      await flushPromises()
+      const panel = await openTemplates(container)
+      expect(send).not.toHaveBeenCalled()
+      await click(q(panel, entry))
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(send).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'GET', assertSession: expect.any(Function) }))
+      const find = (key: string) => q(panel, `[data-testid="onboarding-${key}"]`)
+      async function change(key: string, value: string) {
+        const input = find(key) as HTMLInputElement
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        await flushPromises()
+      }
+      return { send, calls, panel, find, change }
+    }
+
+    it('does not offer organization training without the learning feature', async () => {
+      flags.elearning = false
+      const { container } = mountManager({ client: managerClient([], []).client })
+      await flushPromises()
+      expect(q(await openTemplates(container), entry)).toBeNull()
+    })
+
+    it.each([403, 404])('does not allow configuration after a %s from learning', async status => {
+      const { panel, send } = await openTraining(json({ error: 'internal detail' }, status))
+      expect(panel.textContent).toContain('学习管理权限')
+      expect(panel.textContent).not.toContain('internal detail')
+      expect(q(panel, '[data-automation-flow-edit]')).toBeNull()
+      expect(send).toHaveBeenCalledTimes(1)
+    }, TIMEOUT_MS)
+
+    it('edits a fixed visual flow and requires a fresh preview before enabling through the learning API only', async () => {
+      const { panel, send, calls, change, find } = await openTraining(json(overview))
+      const flow = q(panel, '[data-automation-flow-edit]')!
+      expect(flow.querySelectorAll('[data-flow-step]')).toHaveLength(3)
+      expect(q(flow, '[data-flow-add-step], [data-flow-step-action="remove"], [data-flow-step-action="up"], [data-flow-step-action="down"]')).toBeNull()
+      await click(q(flow, '[data-flow-trigger]'))
+      expect(document.activeElement).toBe(find('from'))
+      await change('from', '2026-12-08')
+      expect(flow.textContent).toContain('2026-12-08')
+      await click(q(flow, '[data-step-index="0"] [data-flow-step-action="configure"]'))
+      expect(document.activeElement).toBe(find('course'))
+      await change('course', id)
+      expect(flow.textContent).toContain(course.title)
+      await change('department', '生产部')
+      expect(q(flow, '[data-flow-trigger-detail]')?.textContent).toContain('生产部')
+      await click(q(flow, '[data-step-index="1"] [data-flow-step-action="configure"]'))
+      expect(document.activeElement).toBe(find('reminder'))
+      await change('reminder', '3')
+      expect(flow.textContent).toContain('每 3 天')
+      await click(q(flow, '[data-step-index="2"] [data-flow-step-action="configure"]'))
+      expect(document.activeElement).toBe(find('attempts'))
+      await change('attempts', '0')
+      expect(flow.textContent).toContain('仅使用试卷规定次数')
+      const counts = { eligibleCount: 4, missingHireDateCount: 2 }
+      send.mockResolvedValueOnce(json(counts))
+      await click(find('preview'))
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(send).toHaveBeenLastCalledWith(url + '/preview', expect.objectContaining({ method: 'POST', assertSession: expect.any(Function) }))
+      expect(find('enable')).not.toBeNull()
+      await change('days', '8')
+      expect(find('enable')).toBeNull()
+      expect(flow.textContent).toContain('8 天内完成')
+      send.mockResolvedValueOnce(json(counts))
+      await click(find('preview'))
+      const preview = send.mock.calls.at(-1)![1]!
+      expect(JSON.parse(String(preview.body))).toMatchObject({
+        courseVersionId: id, hireFrom: '2026-12-08', dueDays: 8, department: '生产部', reminderDays: 3, extraAttempts: 0,
+      })
+      send.mockResolvedValueOnce(json({ ok: true })).mockResolvedValueOnce(json({ ...overview, courses: [] }))
+      await click(find('enable'))
+      expect(send).toHaveBeenNthCalledWith(4, url, expect.objectContaining({
+        method: 'POST', body: preview.body, assertSession: expect.any(Function),
+      }))
+      expect(send).toHaveBeenCalledTimes(5)
+      expect(calls.filter(call => call.method !== 'GET')).toEqual([])
+    }, TIMEOUT_MS)
+
+    it('drops the training draft on organization or session changes', async () => {
+      const { panel, send, change, find } = await openTraining(json(overview))
+      await change('course', id)
+      send.mockResolvedValueOnce(json({ eligibleCount: 1, missingHireDateCount: 0 }))
+      await click(find('preview'))
+      expect(find('enable')).not.toBeNull()
+      localStorage.setItem('auth_token', 'another-session')
+      window.dispatchEvent(new Event('storage'))
+      await flushPromises()
+      expect(q(panel, '[data-training-template]')?.textContent).toContain('会话已变化')
+      expect(find('enable')).toBeNull()
+      expect(send).toHaveBeenCalledTimes(2)
+    }, TIMEOUT_MS)
+
+    it('reflects multiple courses and a certificate only when the learning service makes them available', async () => {
+      const second = { courseVersionId: '22222222-2222-4222-8222-222222222222', title: '车间安全' }
+      const { panel, send, change, find } = await openTraining(json({
+        ...overview, courses: [course, second], certificates: [{ key: 'workshop', name: '车间培训证书' }],
+      }))
+      const flow = q(panel, '[data-automation-flow-edit]')!
+      await change('course', id)
+      await change('add-course', second.courseVersionId)
+      await change('plan-title', '入职培训计划')
+      expect(q(flow, '[data-step-index="0"]')?.textContent).toContain('入职培训计划 · 设备操作 / 车间安全')
+      await click(q(flow, '[data-step-index="3"] [data-flow-step-action="configure"]'))
+      expect(document.activeElement).toBe(find('certificate'))
+      await change('certificate', 'workshop')
+      expect(flow.textContent).toContain('车间培训证书')
+      expect(send).toHaveBeenCalledTimes(1)
+    }, TIMEOUT_MS)
+
+    it('keeps a basic course usable without showing controls for unavailable settings', async () => {
+      const { panel, send } = await openTraining(json({ today, courses: [course], rules: [] }))
+      const flow = q(panel, '[data-automation-flow-edit]')!
+      expect(flow.querySelectorAll('[data-flow-step]')).toHaveLength(1)
+      expect(send).toHaveBeenCalledTimes(1)
+    }, TIMEOUT_MS)
+  })
 
   it('both switches off: both templates listed LOCKED with their reasons; clicking opens nothing', async () => {
     const { client, calls } = managerClient([], [])

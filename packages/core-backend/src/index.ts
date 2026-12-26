@@ -401,6 +401,8 @@ import {
   isElearningWatchSurfaceEnabled,
   resolveElearningCatalogFeature,
 } from './elearning/feature-flags'
+import { isElearningOnboardingEnabled } from './elearning/onboarding-flag'
+import { runDueElearningOnboarding } from './services/elearning-onboarding'
 import { createElearningMediaPlaybackRouter } from './routes/elearning-media-playback'
 import { isElearningCreditSurfaceEnabled } from './services/elearning-credit-ledger'
 import { getBootedElearningMediaRangeStore } from './services/elearning-media-runtime'
@@ -456,6 +458,7 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { userAccessTransaction } from './auth/user-access-transaction'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
 import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
@@ -3201,6 +3204,17 @@ export class MetaSheetServer {
                     throw new ElearningExamError('unavailable')
                   }
                   return settleExpiredElearningExamAttempt(poolManager.get(), input)
+                },
+              }
+            : undefined,
+        // Tenants and candidates are resolved by core, never by plugin input.
+        elearningOnboarding:
+          manifest.name === 'plugin-elearning' && isElearningOnboardingEnabled()
+            ? {
+                runDue: async () => {
+                  if (!isElearningOnboardingEnabled()) return
+                  const db = poolManager.get()
+                  await runDueElearningOnboarding({ query: db.query.bind(db), transaction: userAccessTransaction })
                 },
               }
             : undefined,

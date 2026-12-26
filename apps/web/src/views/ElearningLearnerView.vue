@@ -46,9 +46,11 @@
       v-else-if="pageResult"
       :title="pageCourse.title"
       :result="pageResult"
+      :attempts-remaining="resultAttemptsRemaining"
       :busy="busy"
       :is-zh="isZh"
       @refresh="void refreshResult()"
+      @retake="void retakeFromResult()"
       @back="void leavePage()"
     />
     <div v-else class="resume-exam">
@@ -102,8 +104,8 @@
     <ElearningPortalHero v-if="contentEnabled" />
 
     <ElearningCreditWalletSection v-if="incentiveEnabled" />
-    <ElearningCertificateWalletSection v-if="incentiveEnabled" />
-    <ElearningLearningProfileSection v-if="incentiveEnabled" />
+    <ElearningCertificateWalletSection v-if="incentiveEnabled" :key="`certificates-${completedRevision}`" />
+    <ElearningLearningProfileSection v-if="incentiveEnabled" :key="`archive-${completedRevision}`" />
 
     <ElearningPracticeLearnerSection v-if="practiceEnabled" />
 
@@ -124,6 +126,16 @@
     >
       {{ explainOrgContext(status) }}
     </p>
+
+    <nav v-if="courseOffset || moreCourses" class="course-pages" :aria-label="sessionOrgText('Course pages', '课程分页')">
+      <button
+        type="button" data-testid="courses-previous" :disabled="busy || loading || !!activeChallenge || !courseOffset"
+        @click="changeCoursePage(-1)">{{ sessionOrgText('Previous page', '上一页') }}</button>
+      <span aria-live="polite">{{ sessionOrgText(`Page ${coursePage}`, `第 ${coursePage} 页`) }}</span>
+      <button
+        type="button" data-testid="courses-next" :disabled="busy || loading || !!activeChallenge || !moreCourses"
+        @click="changeCoursePage(1)">{{ sessionOrgText('Next page', '下一页') }}</button>
+    </nav>
 
     <p v-if="ready && loading && courses.length === 0" class="elearning-muted">{{ elearningLabel('learner.loading', isZh) }}</p>
     <p v-else-if="ready && courses.length === 0 && statusTone !== 'error'" class="elearning-muted">{{ elearningLabel('learner.empty', isZh) }}</p>
@@ -154,6 +166,16 @@
         <div>
           <dt>{{ elearningLabel('learner.courseCompletion', isZh) }}</dt>
           <dd>{{ course.completed ? elearningLabel('status.completed', isZh) : elearningLabel('status.incomplete', isZh) }}</dd>
+        </div>
+        <div
+          v-if="isElearningAssessmentCourse(course) && canUseCourse(course)
+            && course.exam.attemptsRemaining !== undefined && course.video.status === 'completed'
+            && !canResumeExam(course) && !course.completed && !awaitingAttemptCount(course) && resultFor(course)?.status !== 'awaiting_manual'"
+        >
+          <dt>{{ sessionOrgText('Attempts remaining', '剩余考试次数') }}</dt>
+          <dd data-testid="elearning-attempts-remaining">
+            {{ noAttemptsLeft(course) ? sessionOrgText('No attempts left', '考试次数已用完') : course.exam.attemptsRemaining }}
+          </dd>
         </div>
         <div v-if="enrollmentEnabled && course.access.kind === 'visibility'">
           <dt>{{ elearningLabel('learner.enrollment', isZh) }}</dt>
@@ -194,7 +216,7 @@
         </button>
         <button
           type="button"
-          v-if="!exhausted.has(course.courseVersionId)"
+          v-if="!noAttemptsLeft(course) && !awaitingAttemptCount(course)"
           class="elearning-btn"
           :class="course.video.status === 'completed' ? 'elearning-btn--primary' : 'elearning-btn--secondary'"
           data-testid="elearning-start-exam"
@@ -208,9 +230,11 @@
           {{ starting === course.courseVersionId ? sessionOrgText('Opening exam…', '正在进入考试…')
             : resultFor(course)?.status === 'awaiting_manual'
             ? elearningLabel('learner.awaitingManual', isZh)
-            : course.exam.latestAttempt?.status === 'started' || (paper && !examLocked && examCourseVersionId === course.courseVersionId)
+            : canResumeExam(course)
               ? elearningLabel('learner.continueExam', isZh)
-              : elearningLabel('learner.startExam', isZh) }}
+              : resultFor(course)?.passed === false || course.exam.latestAttempt?.status === 'expired'
+                ? sessionOrgText('Retake exam', '参加补考')
+                : elearningLabel('learner.startExam', isZh) }}
         </button>
         <button
           v-if="resultFor(course)"
@@ -347,6 +371,10 @@ function sessionOrgText(en: string, zh: string): string {
 }
 
 const courses = ref<ElearningLearnerCourse[]>([])
+const coursePageSize = 100
+const courseOffset = ref(0)
+const moreCourses = ref(false)
+const coursePage = computed(() => 1 + courseOffset.value / coursePageSize)
 const loading = ref(false)
 const busy = ref(false)
 const scopeBusy = ref(false)
@@ -355,6 +383,7 @@ const assessmentReady = ref(false)
 const contentEnabled = ref(false)
 const enrollmentEnabled = ref(false)
 const incentiveEnabled = ref(false)
+const completedRevision = ref(0)
 const practiceEnabled = ref(false)
 // F11: null until GET /api/elearning/capabilities answers, then the deployment's MEDIA
 // capability under the master flag. Only a known-off answer swaps the subtitle.
@@ -382,12 +411,39 @@ const answeredQuestions = computed(() => paper.value?.questions.map(
   q => answerHasValue(answers.value[q.questionRevisionId]),
 ) ?? [])
 const pageResult = computed(() => pageCourse.value && resultFor(pageCourse.value))
+const resultAttemptsRemaining = computed(() => {
+  const course = pageCourse.value
+  if (!course || course.completed || !canUseCourse(course) || course.video.status !== 'completed'
+    || pageResult.value?.passed !== false || awaitingAttemptCount(course) || canResumeExam(course)) return undefined
+  return noAttemptsLeft(course) ? 0 : course.exam.attemptsRemaining
+})
+
+// A submit receipt confirms the grade, not whether the rule unlocked a retake.
+// Never reuse the count from before submission when the catalog refresh fails.
+function awaitingAttemptCount(course: ElearningLearnerAssessmentCourse): boolean {
+  const receipt = examResult.value
+  if (!receipt || course.courseVersionId !== examCourseVersionId.value || course.exam.attemptsRemaining === undefined) return false
+  const latest = course.exam.latestAttempt
+  return !latest || latest.attemptNo < receipt.attemptNo
+    || (latest.attemptNo === receipt.attemptNo && latest.status === 'started')
+}
 
 function resultFor(course: ElearningLearnerAssessmentCourse) {
   const latest = course.exam.latestAttempt
   if (examCourseVersionId.value === course.courseVersionId && examResult.value
     && (!latest || latest.attemptNo <= examResult.value.attemptNo)) return examResult.value
   return latest?.status === 'graded' || latest?.status === 'awaiting_manual' ? latest : null
+}
+
+function canResumeExam(course: ElearningLearnerAssessmentCourse): boolean {
+  return course.exam.latestAttempt?.status === 'started'
+    || (!!paper.value && !examLocked.value && examCourseVersionId.value === course.courseVersionId)
+}
+
+// The count covers new starts only. The final attempt can still be resumed or await grading.
+function noAttemptsLeft(course: ElearningLearnerAssessmentCourse): boolean {
+  if (canResumeExam(course) || resultFor(course)?.status === 'awaiting_manual') return false
+  return exhausted.value.has(course.courseVersionId) || course.exam.attemptsRemaining === 0
 }
 
 const examCountdownLabel = computed(() => (
@@ -937,18 +993,71 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
 
 let courseReadEpoch = 0
 
-async function refreshCourses(): Promise<void> {
+async function changeCoursePage(direction: -1 | 1) {
+  if (busy.value || loading.value || activeChallenge.value || !draftSession.isCurrent()) return
+  if (direction > 0 ? !moreCourses.value : !courseOffset.value) return
+  busy.value = true
+  startErrorVersion.value = null
+  writeStatus('', 'info')
+  try {
+    await refreshCourses(courseOffset.value + direction * coursePageSize)
+  } catch (error) {
+    if (draftSession.isCurrent()) writeStatus(formatError(error), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function refreshCourses(offset = courseOffset.value, locateBookmark = false): Promise<void> {
   if (!ready.value || !draftSession.isCurrent()) return
   const epoch = ++courseReadEpoch
-  const result = await listMyElearningCourses(draftSession.fetch)
+  let result = await listMyElearningCourses(draftSession.fetch, offset)
+  // A bookmarked exam/result may belong to a later page. Looking it up
+  // never starts an exam, and never fetches more than one page at a time.
+  const target = locateBookmark && assessmentReady.value ? destination.value?.version : undefined
+  if (target && !result.courses.some(item => item.courseVersionId === target)) {
+    try {
+      for (let next = 0; ; next += coursePageSize) {
+        if (!draftSession.isCurrent() || epoch !== courseReadEpoch || destination.value?.version !== target) break
+        const candidate = next === offset ? result : await listMyElearningCourses(draftSession.fetch, next)
+        if (destination.value?.version !== target) break
+        if (candidate.courses.some(item => isElearningAssessmentCourse(item) && item.courseVersionId === target)) {
+          offset = next
+          result = candidate
+          break
+        }
+        if (!candidate.hasMore) break
+      }
+    } catch (error) {
+      // Keep the successfully loaded page and its navigation available for retry.
+      if (draftSession.isCurrent() && epoch === courseReadEpoch && destination.value?.version === target) {
+        writeStatus(formatError(error), 'error')
+      }
+    }
+  }
   if (!draftSession.isCurrent() || epoch !== courseReadEpoch) return
+  if (courseOffset.value !== offset) {
+    stopWatchSession()
+    activeCourseVersionId.value = null
+    playbackSrc.value = ''
+    sessionId = null
+  }
+  courseOffset.value = offset
+  moreCourses.value = result.hasMore === true
   for (const course of result.courses) {
     if (!isElearningAssessmentCourse(course)) continue
     const latest = course.exam.latestAttempt
+    if (course.exam.attemptsRemaining) exhausted.value.delete(course.courseVersionId)
     if (latest?.status === 'graded' && latest.attemptId === examResult.value?.attemptId
       && (examResult.value.status === 'awaiting_manual' || latest.earnedScore !== undefined)) {
       examResult.value = null
     }
+  }
+  // Results and courses share the same page. Refresh the archive and wallet
+  // after a newly completed course without resetting their pagination on every read.
+  if (incentiveEnabled.value && courses.value.length) {
+    const pending = new Set(courses.value.filter(course => !course.completed).map(course => course.courseVersionId))
+    if (result.courses.some(course => course.completed && pending.has(course.courseVersionId))) completedRevision.value++
   }
   courses.value = assessmentReady.value
     ? result.courses
@@ -1394,11 +1503,17 @@ async function refreshResult(): Promise<void> {
   }
 }
 
+async function retakeFromResult(): Promise<void> {
+  if (pageCourse.value && resultAttemptsRemaining.value) await startExam(pageCourse.value)
+}
+
 async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void> {
   if (
     busy.value
     || !ready.value
     || course.video.status !== 'completed'
+    || awaitingAttemptCount(course)
+    || noAttemptsLeft(course)
     || resultFor(course)?.status === 'awaiting_manual'
   ) return
   const epochBeforeDraftDrain = examEpoch
@@ -1525,11 +1640,21 @@ async function submitExam(): Promise<void> {
   }
 }
 
+watch(() => destination.value?.version, async version => {
+  if (!version || pageCourse.value || !viewMounted || loading.value || busy.value || !assessmentReady.value
+    || (!moreCourses.value && !courseOffset.value)) return
+  try {
+    await refreshCourses(courseOffset.value, true)
+  } catch (error) {
+    if (draftSession.isCurrent() && destination.value?.version === version) writeStatus(formatError(error), 'error')
+  }
+})
+
 onMounted(() => {
   viewMounted = true
   loading.value = true
   void ensureV01Ready()
-    .then(() => refreshCourses())
+    .then(() => refreshCourses(0, true))
     .catch((error) => {
       if (!draftSession.isCurrent()) return
       writeStatus(formatError(error), 'error')
@@ -1547,6 +1672,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.course-pages { display: flex; align-items: center; justify-content: center; gap: 16px; }
+.course-pages button { font: inherit; min-height: 40px; padding: 6px 14px; border-radius: 8px; color: #2054b2; border: 1px solid #c6d9f2; background: white; cursor: pointer; }
+.course-pages button:disabled { opacity: 0.55; cursor: default; }
 .assessment-page[open] {
   position: fixed;
   inset: 0;

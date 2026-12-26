@@ -14,6 +14,7 @@ const FLAG_NAMES = [
   'ELEARNING_ASSESSMENT_ENABLED',
   'ELEARNING_ANALYTICS_ENABLED',
   'ELEARNING_NOTIFICATIONS_ENABLED',
+  'ELEARNING_ONBOARDING_ENABLED',
 ] as const
 const originalFlags = Object.fromEntries(
   FLAG_NAMES.map((name) => [name, process.env[name]]),
@@ -44,6 +45,34 @@ afterEach(() => {
 })
 
 describe('e-learning L2 reminder producer port scoping', () => {
+  it('limits onboarding to the enabled plugin and rechecks its gate on each scan', async () => {
+    setFlags({})
+    expect(contextFor('plugin-elearning').services.elearningOnboarding).toBeUndefined()
+    const enabled = {
+      ELEARNING_ENABLED: 'true',
+      ELEARNING_CONTENT_ENABLED: 'true',
+      ELEARNING_ASSIGNMENT_ENABLED: 'true',
+      ELEARNING_MEDIA_ENABLED: 'true',
+      ELEARNING_ASSESSMENT_ENABLED: 'true',
+      ELEARNING_ONBOARDING_ENABLED: 'true',
+    }
+    setFlags(enabled)
+    expect(contextFor('plugin-attendance').services.elearningOnboarding).toBeUndefined()
+    const port = contextFor('plugin-elearning').services.elearningOnboarding
+    if (!port) throw new Error('missing onboarding port')
+    const poolGet = vi.spyOn(poolManager, 'get').mockImplementation(() => {
+      throw new Error('database touched')
+    })
+    for (const name of Object.keys(enabled)) {
+      setFlags({ ...enabled, [name]: 'TRUE' })
+      await port.runDue()
+    }
+    expect(poolGet).not.toHaveBeenCalled()
+    setFlags(enabled)
+    await expect(port.runDue()).rejects.toThrow('database touched')
+    expect(poolGet).toHaveBeenCalledTimes(1)
+  })
+
   it('exposes sending only to the opted-in learning plugin and rechecks OFF before pool access', async () => {
     setFlags({ ELEARNING_ENABLED: 'true', ELEARNING_CONTENT_ENABLED: 'true', ELEARNING_NOTIFICATIONS_ENABLED: 'true' })
     const services = contextFor('plugin-elearning').services

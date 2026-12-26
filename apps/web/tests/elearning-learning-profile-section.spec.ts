@@ -94,6 +94,12 @@ describe('ElearningLearningProfileSection', () => {
     expect(view.textContent).toContain('Assessment course')
     expect(view.textContent).toContain('Article course')
     expect(view.querySelector('[data-testid="elearning-profile-more"]')).toBeNull()
+    h.getProfile.mockResolvedValueOnce({ summary: { completedCourses: 0, assessmentCourses: 0, contentCourses: 0 }, courses: [], nextCursor: null })
+    view.querySelector<HTMLButtonElement>('[data-testid="elearning-profile-refresh"]')!.click()
+    await flushUi()
+    expect(h.getProfile).toHaveBeenLastCalledWith(null, undefined, expect.any(Function))
+    expect(view.textContent).not.toContain('Assessment course')
+    expect(view.querySelector('[data-testid="elearning-profile-empty"]')).not.toBeNull()
   })
 
   it('keeps failed loading distinct from an empty archive', async () => {

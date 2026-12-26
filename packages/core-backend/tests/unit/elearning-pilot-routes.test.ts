@@ -597,6 +597,18 @@ describe('elearning routes (independent content/assignment/watch/exam gates)', (
     expect(app.learnerCalls).toEqual([{ orgId: ORG, userId: ACTOR, includeGradedScore: true }, { orgId: ORG, userId: ACTOR }])
   })
 
+  test('reports attempts left only on explicit opt-in, without trusting a client identity or allowance', async () => {
+    const app = makeApp({ env: FLAG_EXAM_ON })
+    const path = '/api/elearning/me/courses?includeAttemptsRemaining='
+    expect((await serve(app.app).get(path + 'true&userId=other&extraAttempts=25')).status).toBe(200)
+    expect((await serve(app.app).get(path + 'false')).status).toBe(200)
+    for (const suffix of ['yes', 'true&includeAttemptsRemaining=false']) {
+      expect((await serve(app.app).get(path + suffix)).status).toBe(400)
+    }
+    expect(app.learnerCalls).toEqual([{ orgId: ORG, userId: ACTOR, includeAttemptsRemaining: true },
+      { orgId: ORG, userId: ACTOR }])
+  })
+
   test('flag OFF / lookalikes → factory returns null (nothing registered)', () => {
     expect(isElearningWatchSurfaceEnabled({} as NodeJS.ProcessEnv)).toBe(false)
     const noopGuard: express.RequestHandler = (_req, _res, next) => next()

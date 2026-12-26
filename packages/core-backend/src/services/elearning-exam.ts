@@ -9,6 +9,8 @@ import {
   ElearningCourseAccessError,
   resolveElearningCourseAccess,
 } from './elearning-course-access'
+import { onboardingRetakeSql } from './elearning-onboarding-retake'
+import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
 import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
 import {
   awardElearningPassExamCreditInTransaction,
@@ -602,6 +604,7 @@ async function loadExamQuestions(
 export async function startElearningExam(
   db: ElearningExamDb,
   input: StartElearningExamInput,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<ElearningExamStartResult> {
   const orgId = requireActor(input.orgId)
   const userId = requireActor(input.userId)
@@ -644,7 +647,18 @@ export async function startElearningExam(
       if (attempts.some((row) => row.status === 'awaiting_manual')) {
         fail('conflict')
       }
-      if (attempts.length >= item.maxAttempts) fail('max_attempts')
+      if (attempts.length >= item.maxAttempts) {
+        // The immutable paper still governs ordinary attempts. Only a graded,
+        // unsuccessful result can unlock one more start on this exact roster.
+        const last = attempts.at(-1)
+        if (!isElearningOnboardingEnabled(env) || last?.status !== 'graded' || last.passed !== false
+            || attempts.some(a => a.passed || a.status === 'submitted')) fail('max_attempts')
+        const eligibility = await tx.query(
+          onboardingRetakeSql('start'),
+          [orgId, userId, item.versionId, last.id, attempts.length - item.maxAttempts],
+        )
+        if (eligibility.rows.length !== 1) fail('max_attempts')
+      }
 
       if (hasTimedElearningExamRules(item)) {
         assertElearningExamWindowOpen(item, await elearningExamDatabaseNow(tx))

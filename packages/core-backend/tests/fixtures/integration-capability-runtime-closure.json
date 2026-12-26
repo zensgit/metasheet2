@@ -63,6 +63,7 @@
     "packages/core-backend/src/routes/elearning-manual-grading.ts",
     "packages/core-backend/src/routes/elearning-media-playback.ts",
     "packages/core-backend/src/routes/elearning-media.ts",
+    "packages/core-backend/src/routes/elearning-onboarding.ts",
     "packages/core-backend/src/routes/elearning-pilot.ts",
     "packages/core-backend/src/routes/elearning-portal.ts",
     "packages/core-backend/src/routes/elearning-profile.ts",
@@ -1245,7 +1246,7 @@
     },
     {
       "path": "plugins/plugin-elearning/package.json",
-      "sha256": "e61561fabd8fdedec3dfd19e094d3fbaf5e7e27ee6e52d053a6fd6627ed9f5a6"
+      "sha256": "e27f0b84ffe10d82e0b0cbaafd874933d73d52bab4760eef05c8a41dca5ad9d2"
     },
     {
       "path": "plugins/plugin-integration-core/package.json",

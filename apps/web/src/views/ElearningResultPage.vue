@@ -15,8 +15,19 @@
         {{ isZh ? `第 ${result.attemptNo} 次考试` : `Attempt ${result.attemptNo}` }}
         <template v-if="'submittedAt' in result && result.submittedAt"> · {{ formatElearningDate(result.submittedAt, isZh) }}</template>
       </p>
-      <button v-if="pending" type="button" :disabled="busy" data-testid="elearning-refresh-result" @click="emit('refresh')">{{ isZh ? '刷新成绩' : 'Refresh result' }}</button>
-      <button type="button" class="primary" :disabled="busy" @click="emit('back')">{{ isZh ? '返回学习中心' : 'Back to learning' }}</button>
+      <p v-if="attemptsRemaining !== undefined" class="attempt" data-testid="elearning-result-attempts">
+        {{ attemptsRemaining
+          ? (isZh ? `还可考试 ${attemptsRemaining} 次。点击「参加补考」后开始考试。` : `${attemptsRemaining} attempt(s) left. The retake starts when you open it.`)
+          : (isZh ? '考试次数已用完' : 'No attempts left') }}
+      </p>
+      <button
+        v-if="attemptsRemaining" class="primary" type="button" :disabled="busy"
+        data-testid="elearning-retake-exam" @click="emit('retake')"
+      >{{ isZh ? '参加补考' : 'Retake exam' }}</button>
+      <button v-if="pending || result.passed === false" type="button" :disabled="busy" data-testid="elearning-refresh-result" @click="emit('refresh')">
+        {{ isZh ? '刷新成绩' : 'Refresh result' }}
+      </button>
+      <button type="button" :class="{ primary: !attemptsRemaining }" :disabled="busy" @click="emit('back')">{{ isZh ? '返回学习中心' : 'Back to learning' }}</button>
     </section>
   </div>
 </template>
@@ -29,10 +40,11 @@ import { elearningLabel, elearningExamScore, formatElearningDate } from './elear
 const props = defineProps<{
   title: string
   result: ElearningExamSubmitResult | ElearningLearnerLatestAttempt
+  attemptsRemaining?: number
   isZh: boolean
   busy: boolean
 }>()
-const emit = defineEmits<{ back: []; refresh: [] }>()
+const emit = defineEmits<{ back: []; refresh: []; retake: [] }>()
 const pending = computed(() => props.result.status !== 'graded')
 const score = computed(() => {
   const r = props.result

@@ -91,7 +91,9 @@ import type {
 } from '../services/elearning-manual-grading-read'
 import {
   ElearningLearnerCoursesError,
-  listElearningLearnerCourses,
+  ELEARNING_LEARNER_COURSES_LIMIT,
+  listElearningLearnerCoursePage,
+  type listElearningLearnerCourses,
   type ElearningLearnerCoursesDb,
   type ElearningLearnerCoursesErrorCode,
 } from '../services/elearning-learner-courses'
@@ -527,8 +529,6 @@ export function createElearningPilotRouter(
   const submitExam = deps.submitElearningExam ?? submitElearningExam
   const reviewExam = deps.getElearningExamReview ?? getElearningExamReview
   const publishCourse = deps.publishElearningCourse ?? publishElearningCourse
-  const listLearnerCourses =
-    deps.listElearningLearnerCourses ?? listElearningLearnerCourses
   const setCourseScope =
     deps.setElearningCourseScope ?? setElearningCourseScopeAuthorized
   const writeGuard = deps.writeGuard ?? deps.adminGuard
@@ -1406,7 +1406,7 @@ export function createElearningPilotRouter(
           orgId: ctx.orgId,
           userId: ctx.actorId,
           itemId,
-        })
+        }, envOf(deps))
         res.status(200).json(result)
       } catch (error) {
         if (error instanceof ElearningExamError) {
@@ -1557,15 +1557,35 @@ export function createElearningPilotRouter(
     asyncHandler(async (req: Request, res: Response) => {
       const ctx = recheck(req, res, 'content')
       if (!ctx) return
+      const remaining = readQueryValue(req.query, 'includeAttemptsRemaining')
+      if (remaining !== undefined && remaining !== 'true' && remaining !== 'false') return invalid(res)
       const gradedScore = readQueryValue(req.query, 'includeGradedScore')
       if (gradedScore !== undefined && gradedScore !== 'true' && gradedScore !== 'false') return invalid(res)
+      const rawOffset = readQueryValue(req.query, 'offset')
+      if (rawOffset !== undefined && (rawOffset === null || !/^(0|[1-9]\d{0,7})$/.test(rawOffset))) return invalid(res)
+      const offset = Number(rawOffset ?? 0)
       try {
-        const result = await listLearnerCourses(deps.db, {
+        const input = {
           orgId: ctx.orgId,
           userId: ctx.actorId,
+          ...(remaining === 'true' ? { includeAttemptsRemaining: true } : {}),
           ...(gradedScore === 'true' ? { includeGradedScore: true } : {}),
-        })
-        res.status(200).json({ courses: result })
+        }
+        // Older hosts may inject a complete, already authorized list.
+        const limit = ELEARNING_LEARNER_COURSES_LIMIT
+        const result = deps.listElearningLearnerCourses
+          ? await deps.listElearningLearnerCourses(deps.db, input, envOf(deps)).then(all => ({
+            courses: all.slice(offset, offset + limit), hasMore: all.length > offset + limit,
+          }))
+          : await listElearningLearnerCoursePage(deps.db, input, envOf(deps), offset)
+        // Preserve the closed legacy JSON shape. New clients opt into page metadata.
+        if (result.hasMore) {
+          const next = new URLSearchParams({ offset: String(offset + limit) })
+          if (remaining === 'true') next.set('includeAttemptsRemaining', 'true')
+          if (gradedScore === 'true') next.set('includeGradedScore', 'true')
+          res.links({ next: '/api/elearning/me/courses?' + next.toString() })
+        }
+        res.status(200).json(rawOffset === undefined ? { courses: result.courses } : result)
       } catch (error) {
         if (error instanceof ElearningLearnerCoursesError) {
           res.status(LEARNER_STATUS[error.code]).json({ error: error.code })

@@ -1293,6 +1293,7 @@ jobs:
             tests/unit/elearning-media-s3.test.ts \
             tests/unit/elearning-media-storage.test.ts \
             tests/unit/elearning-media-validation.test.ts \
+            tests/unit/elearning-onboarding-inbox.test.ts \
             tests/unit/elearning-pilot-routes.test.ts \
             tests/unit/elearning-pilot-runtime.test.ts \
             tests/unit/elearning-app-installation.test.ts \
@@ -1767,9 +1768,10 @@ jobs:
             tests/integration/elearning-assignment-results-source.db.test.ts \
             tests/integration/elearning-assignment-results-snapshot.db.test.ts \
             tests/integration/elearning-assignment-results-http.db.test.ts \
+            tests/integration/elearning-onboarding-followup.db.test.ts \
             --reporter=dot --reporter=json \
             --outputFile.json="$PWD/artifacts/elearning-assignment-results/vitest.json"
-          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3
+          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4
 
       # E-learning V0.1 M1 media quota reservation against real Postgres.
       # DATABASE_URL is required (bash :? and the suite throws).

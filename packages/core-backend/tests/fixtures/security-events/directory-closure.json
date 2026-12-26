@@ -9654,6 +9654,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/services/elearning-onboarding.ts",
+      "symbol": "runDueElearningOnboarding",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "abc03b44b4d02cbb6e11b8fd38cff0b9aaff6a50bdf003d2b16c22544af375d3",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/services/feishu-message-sender.ts",
       "symbol": "logOutcome",
       "category": "warning-or-error",
