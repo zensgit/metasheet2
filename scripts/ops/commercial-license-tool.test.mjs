@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -11,6 +11,24 @@ const cliPath = fileURLToPath(new URL('./commercial-license-tool.mjs', import.me
 function runCli(args) {
   return spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' })
 }
+
+test('keygen preserves existing key pairs and either half of a previous pair', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ms-commercial-keys-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const existing of [['private', 'public'], ['private'], ['public']]) {
+    const keyId = existing.join('-')
+    const file = kind => path.join(dir, keyId + '.' + kind + '.pem')
+    for (const kind of existing) writeFileSync(file(kind), 'original')
+    const result = runCli(['keygen', '--out-dir', dir, '--key-id', keyId])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /COMMERCIAL_LICENSE_KEY_ALREADY_EXISTS/)
+    assert.equal(result.stdout, '')
+    for (const kind of ['private', 'public']) {
+      if (existing.includes(kind)) assert.equal(readFileSync(file(kind), 'utf8'), 'original')
+      else assert.equal(existsSync(file(kind)), false)
+    }
+  }
+})
 
 test('commercial-license-tool CLI keygen -> issue -> verify round-trip and tamper/binding refusals', () => {
   const workDir = mkdtempSync(path.join(tmpdir(), 'ms-commercial-lic-'))

@@ -10,7 +10,7 @@
  */
 
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -299,6 +299,7 @@ function printHelp() {
 Commands:
   keygen  --out-dir <dir> [--key-id <id>]
           Generates an Ed25519 signing keypair (<keyId>.private.pem at 0600, <keyId>.public.pem at 0644).
+          Both files must be new. For rotation choose a new key ID.
 
   issue   --private-key <pem-file> --claims <claims.json> [--out <license.txt>]
           Signs canonical commercial license claims into an offline mslic_v1 token.
@@ -330,9 +331,19 @@ function runCli(argv) {
     })
     const privPath = path.join(outDir, `${keyId}.private.pem`)
     const pubPath = path.join(outDir, `${keyId}.public.pem`)
-    writeFileSync(privPath, privateKey, { encoding: 'utf8', mode: 0o600 })
-    chmodSync(privPath, 0o600)
-    writeFileSync(pubPath, publicKey, { encoding: 'utf8', mode: 0o644 })
+    // Re-running keygen for an active issuer must never replace either half of
+    // its key pair. Only roll back the private file created by this invocation.
+    let createdPrivate = false
+    try {
+      writeFileSync(privPath, privateKey, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+      createdPrivate = true
+      chmodSync(privPath, 0o600)
+      writeFileSync(pubPath, publicKey, { encoding: 'utf8', mode: 0o644, flag: 'wx' })
+    } catch (error) {
+      if (createdPrivate) unlinkSync(privPath)
+      if (error?.code === 'EEXIST') throw new Error('COMMERCIAL_LICENSE_KEY_ALREADY_EXISTS')
+      throw error
+    }
     console.log(JSON.stringify({ generated: true, keyId, publicKeyPath: pubPath, privateKeyPath: privPath }))
     return 0
   }
