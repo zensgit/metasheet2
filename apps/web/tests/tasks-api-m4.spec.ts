@@ -716,6 +716,28 @@ describe('listTasks — page and total', () => {
     expect(lastCall()[0]).toBe('/api/tasks?view=assigned&status=open')
   })
 
+  it.each(['text', 'description', null])('title search alone rejects searchIn=%s even on an empty page', async (searchIn) => {
+    const applied = { due: 'any', sort: null, searchIn }
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [itemBody], total: 1, nextCursor: null, applied }))
+    await expect(listTasks('assigned', undefined, 'open', 'alpha')).resolves.toEqual({ kind: 'unsupported' })
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0, nextCursor: null, applied }))
+    await expect(listTasks('assigned', { cursor: 'next' }, 'open', 'alpha')).resolves.toEqual({ kind: 'unsupported' })
+  })
+
+  it('title search alone accepts title and older replies without a declared scope', async () => {
+    for (const extra of [{ applied: { searchIn: 'title' } }, { applied: {} }, {}]) {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [itemBody], ...extra }))
+      await expect(listTasks('assigned', undefined, 'open', 'alpha')).resolves.toStrictEqual({ kind: 'ok', items: [itemBody] })
+    }
+  })
+
+  it('an empty or absent search leaves the default list unchanged', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], applied: { searchIn: 'text' } }))
+    for (const q of ['', undefined]) {
+      await expect(listTasks('assigned', undefined, 'open', q)).resolves.toStrictEqual({ kind: 'ok', items: [] })
+    }
+  })
+
   it('search: text that cannot be encoded reads as a failed request, with nothing sent', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
     await expect(listTasks('assigned', undefined, 'open', 'a\ud83d')).resolves.toEqual({ kind: 'error', status: 0 })

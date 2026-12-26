@@ -3974,7 +3974,7 @@ describe('/tasks — the due filter, the order and the board', () => {
     }
   })
 
-  it('rows read again during a move leave the board standing', async () => {
+  it.each([500, 200])('rows read again during a move leave the board standing (PUT %s)', async (status) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
     const errors = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -3989,9 +3989,25 @@ describe('/tasks — the due filter, the order and the board', () => {
       await flush()
       must(el, 'tasks-group')
       expect(errors.mock.calls.filter(([message]) => String(message).includes('Unhandled error'))).toEqual([])
-      answer.resolve(jsonResponse(500, {}))
+      expect(layout(el)[0]).toEqual(['tg_def', [], ['new']])
+      expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(['Title-new'])
+      expect(disabled(inRow(el, 'new', 'tasks-group-add-to-order'))).toBe(true)
+      await pick(el, 'new', 'tg_b')
+      const original = 'PUT /api/task-groups/items/t6 {"groupId":null,"position":1}'
+      expect(writes()).toEqual([original])
+      userPlacements = [at('tg_a', 'new', 0)]
+      answer.resolve(jsonResponse(status, status === 200 ? { taskId: 't6', groupId: 'tg_def', position: 1 } : {}))
       await flush()
       expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(['Title-new'])
+      expect(writes()).toEqual([original])
+      expect(board(el)?.getAttribute('aria-busy')).toBe('false')
+      if (status === 200) {
+        expect(layout(el)[1]).toEqual(['tg_a', ['new'], []])
+        await pick(el, 'new', '')
+        expect(writes()).toEqual([original, 'PUT /api/task-groups/items/new {"groupId":null,"position":0}'])
+      } else {
+        expect(layout(el)[0]).toEqual(['tg_def', [], ['new']])
+      }
     } finally {
       errors.mockRestore()
       vi.useRealTimers()

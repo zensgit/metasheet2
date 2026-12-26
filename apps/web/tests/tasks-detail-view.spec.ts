@@ -1523,6 +1523,29 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(h_.getTask).toHaveBeenCalledTimes(1)
   })
 
+  it('reopen all blocks held Enter and accepts a fresh press', async () => {
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAsViewer(DONE_ALL, 'u1')
+    const open = shown(el, 'tasks-detail-reopen-all-button')!
+    open.focus()
+    // jsdom leaves the native button click to the test.
+    const enter = (button: HTMLElement, repeat: boolean) => {
+      const key = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      if (button.dispatchEvent(key)) button.click()
+      return key.defaultPrevented
+    }
+    expect(enter(open, false)).toBe(false)
+    await flush()
+    const yes = shown(el, 'tasks-detail-reopen-all-confirm-yes')!
+    expect(document.activeElement).toBe(yes)
+    expect(enter(yes, true)).toBe(true)
+    expect(h_.reopenTask).not.toHaveBeenCalled()
+    yes.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    expect(enter(yes, false)).toBe(false)
+    await flush()
+    expect(h_.reopenTask.mock.calls).toEqual([['t1', 'all']])
+  })
+
   it('an open confirmation does not outlive its task: another task\'s detail starts from the button', async () => {
     const el = await mountAsViewer(DONE_ALL, 'u1')
     ;(shown(el, 'tasks-detail-reopen-all-button') as HTMLButtonElement).click()

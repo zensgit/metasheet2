@@ -441,6 +441,11 @@ const showUnavailable = computed(
 
 const rowsById = computed(() => new Map(props.items.map((item) => [item.id, item])))
 
+// The pending order cannot show rows that were absent when the move started.
+watch(rowsById, (_rows, previous) => {
+  if (override.value && props.items.some((item) => !previous.has(item.id))) override.value = null
+})
+
 /** A move in flight shows the order it started from, and the rows may be read again meanwhile. */
 function isLoaded(taskId: string): boolean {
   return rowsById.value.has(taskId)

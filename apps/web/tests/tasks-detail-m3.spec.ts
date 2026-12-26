@@ -766,6 +766,93 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     expectNoWrite()
   })
 
+  function escape(target: HTMLElement, extra: KeyboardEventInit = {}): boolean {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...extra })
+    target.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  it.each([['open', 'yes'], ['done', 'cancel']] as const)('Escape closes only the focused confirmation and preserves drafts (%s child, %s button)', async (status, action) => {
+    const child = { ...anyRow, status }
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.getTask.mockResolvedValue({
+      kind: 'ok',
+      task: { ...taskDetail({ status: 'done', assignees: [{ ...other, completedAt }], children: [child] }), listIds: ['l1', 'l2'] },
+    })
+    h_.listComments.mockResolvedValue({ kind: 'ok', items: [comment(), comment({ id: 'c2' })], total: 2 })
+    const el = await mountAt('/tasks/t1')
+    const [first, second] = shownAll(el, 'tasks-detail-comment')
+    const list = shownAll(el, 'tasks-detail-lists-item')[1]
+    h_.getTask.mockResolvedValueOnce(detail({ ...child, assignees: [mine, other] }))
+    toggle(el).click()
+    await flush()
+    clickOn(first, 'tasks-detail-comment-edit')
+    await flush()
+    typeInto(first, 'tasks-detail-comment-edit-input', 'unfinished edit')
+    typeInto(el, 'tasks-detail-comment-input', 'new draft')
+    clickOn(second, 'tasks-detail-comment-delete')
+    clickOn(el, 'tasks-detail-delete')
+    clickOn(list, 'tasks-detail-lists-remove')
+    clickOn(el, 'tasks-detail-reopen-all-button')
+    await flush()
+
+    const draft = shown(el, 'tasks-detail-comment-input')!
+    draft.focus()
+    expect(escape(draft)).toBe(false)
+    await flush()
+    expect(document.activeElement).toBe(draft)
+    const prompts = [
+      [second, 'comment-delete-confirm', 'comment-delete'],
+      [el, 'child', 'child-toggle'],
+      [list, 'lists-remove-confirm', 'lists-remove'],
+      [el, 'reopen-all-confirm', 'reopen-all-button'],
+      [el, 'delete-confirm', 'delete'],
+    ] as const
+    for (const [scope, prompt, opener] of prompts) {
+      const control = `tasks-detail-${prompt}-${prompt === 'child' && action === 'yes' ? 'confirm' : action}`
+      const button = shown(scope, control)!
+      expect(button, control).toBeTruthy()
+      button.focus()
+      expect(escape(button, { isComposing: true })).toBe(false)
+      expect(escape(button, { keyCode: 229 })).toBe(false)
+      await flush()
+      expect(document.activeElement).toBe(button)
+      expect(escape(button)).toBe(true)
+      await flush()
+      expect(shown(scope, control)).toBeNull()
+      expect(document.activeElement).toBe(shown(scope, `tasks-detail-${opener}`))
+      expect((shown(first, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe('unfinished edit')
+      expect((shown(el, 'tasks-detail-comment-input') as HTMLTextAreaElement).value).toBe('new draft')
+    }
+    expectNoWrite()
+    expect(h_.deleteComment).not.toHaveBeenCalled()
+    expect(h_.deleteTask).not.toHaveBeenCalled()
+    expect(h_.removeTaskFromList).not.toHaveBeenCalled()
+  })
+
+  it('Escape leaves confirmations open while a detail request is pending', async () => {
+    const el = await mountChildren([anyRow])
+    h_.getTask.mockResolvedValueOnce(detail({ ...anyRow, assignees: [other] }))
+    toggle(el).click()
+    await flush()
+    clickOn(el, 'tasks-detail-delete')
+    await flush()
+    const pending = deferred<unknown>()
+    h_.deleteTask.mockReturnValue(pending.promise)
+    const yes = shown(el, 'tasks-detail-delete-confirm-yes')!
+    expect(document.activeElement).toBe(yes)
+    expect(yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true }))).toBe(false)
+    yes.click()
+    escape(yes)
+    await flush()
+    escape(shown(el, 'tasks-detail-child-confirm')!)
+    await flush()
+    expect(shown(el, 'tasks-detail-delete-confirm-yes')).toBe(yes)
+    expect(shown(el, 'tasks-detail-child-confirm')).toBeTruthy()
+    pending.resolve({ kind: 'forbidden' })
+    await flush()
+  })
+
   it.each(['open', 'done'] as const)('confirms the any-mode effect for %s, then uses a fresh read and only self for reopen', async (status) => {
     const child = { ...anyRow, status }
     const el = await mountChildren([child])

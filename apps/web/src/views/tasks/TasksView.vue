@@ -193,13 +193,14 @@
                   :disabled="detailActionPending"
                   @click="openReopenAllConfirm"
                 >{{ t.reopenAll }}</button>
-                <span v-else data-testid="tasks-detail-reopen-all-confirm">
+                <span v-else data-testid="tasks-detail-reopen-all-confirm" @keydown.esc="cancelOnEscape($event, cancelReopenAllConfirm)">
                   <span id="tasks-detail-reopen-all-prompt" data-testid="tasks-detail-reopen-all-prompt">{{ t.reopenAllConfirmPrompt }}</span>
                   <button
                     type="button"
                     data-testid="tasks-detail-reopen-all-confirm-yes"
                     aria-describedby="tasks-detail-reopen-all-prompt"
                     :disabled="detailActionPending"
+                    @keydown.enter="ignoreHeldKey"
                     @click="onDetailReopen('all')"
                   >{{ t.reopenAllConfirm }}</button>
                   <button
@@ -250,6 +251,7 @@
               :error="listsError"
               @add="onAddTaskToList"
               @remove="onRemoveTaskFromList"
+              @keydown.esc="onListRemoveEscape"
             />
 
             <!-- M3 §3.1/§3.2: subtasks. `children`/`depth` are OPTIONAL-per-render even though
@@ -265,7 +267,7 @@
                 {{ t.parentLabel }}
                 <TaskParentLink :parent-id="detailResult.task.parentId" :refresh="detailResult.task" :before-request="peopleIdentityHolds" />
               </p>
-              <ul data-testid="tasks-detail-children" @keydown.esc="cancelChildConfirm($event)">
+              <ul data-testid="tasks-detail-children" @keydown.esc="childConfirm && cancelOnEscape($event, cancelChildConfirm)">
                 <li
                   v-for="child in detailResult.task.children ?? []"
                   :key="child.id"
@@ -514,12 +516,14 @@
                           aria-describedby="tasks-detail-comment-delete-prompt"
                           :disabled="detailActionPending"
                           @keydown.enter="ignoreHeldKey"
+                          @keydown.esc="cancelOnEscape($event, () => cancelCommentDeleteConfirm(comment.id))"
                           @click="onDeleteComment(comment.id)"
                         >{{ t.deleteConfirm }}</button>
                         <button
                           type="button"
                           data-testid="tasks-detail-comment-delete-confirm-cancel"
                           :disabled="detailActionPending"
+                          @keydown.esc="cancelOnEscape($event, () => cancelCommentDeleteConfirm(comment.id))"
                           @click="cancelCommentDeleteConfirm(comment.id)"
                         >{{ t.cancel }}</button>
                       </template>
@@ -568,7 +572,7 @@
 
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
-            <section v-if="canDeleteTask" class="tasks-view__delete-task" data-testid="tasks-detail-delete-section">
+            <section v-if="canDeleteTask" ref="deleteTaskRef" class="tasks-view__delete-task" data-testid="tasks-detail-delete-section">
               <button
                 v-if="!deleteConfirmVisible"
                 type="button"
@@ -576,12 +580,13 @@
                 :disabled="detailActionPending"
                 @click="onDeleteClick"
               >{{ t.deleteTask }}</button>
-              <div v-else data-testid="tasks-detail-delete-confirm">
+              <div v-else data-testid="tasks-detail-delete-confirm" @keydown.esc="cancelOnEscape($event, onDeleteCancel)">
                 <p>{{ t.deleteConfirmPrompt }}</p>
                 <button
                   type="button"
                   data-testid="tasks-detail-delete-confirm-yes"
                   :disabled="detailActionPending"
+                  @keydown.enter="ignoreHeldKey"
                   @click="onDeleteConfirm"
                 >{{ t.deleteConfirm }}</button>
                 <button
@@ -1605,6 +1610,7 @@ function canEditOwnComment(comment: Comment): boolean {
 }
 
 // Delete task.
+const deleteTaskRef = ref<HTMLElement | null>(null)
 const deleteConfirmVisible = ref(false)
 const deleteError = ref<string | null>(null)
 
@@ -2345,10 +2351,23 @@ function focusChild(id: string): void {
   target?.focus()
 }
 
-function cancelChildConfirm(event?: KeyboardEvent): void {
-  if (!childConfirm.value || (event && isInputMethodKey(event))) return
-  event?.preventDefault()
-  event?.stopPropagation()
+function cancelOnEscape(event: KeyboardEvent, cancel: () => void): void {
+  if (detailActionPending.value || isInputMethodKey(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  cancel()
+}
+
+function onListRemoveEscape(event: KeyboardEvent): void {
+  if (!(event.target instanceof Element)) return
+  // TaskDetailLists owns the confirmation and restores focus to the matching row.
+  const prompt = event.target.closest('[data-testid="tasks-detail-lists-remove-confirm"]')
+  const cancel = prompt?.querySelector<HTMLButtonElement>('[data-testid="tasks-detail-lists-remove-confirm-cancel"]')
+  if (cancel) cancelOnEscape(event, () => cancel.click())
+}
+
+function cancelChildConfirm(): void {
+  if (!childConfirm.value) return
   const { id } = childConfirm.value
   childConfirm.value = null
   focusChild(id)
@@ -3124,11 +3143,13 @@ function cancelCommentDeleteConfirm(commentId: string): void {
 function onDeleteClick(): void {
   deleteConfirmVisible.value = true
   deleteError.value = null
+  void focusAfterSwap(() => deleteTaskRef.value, 'tasks-detail-delete-confirm-yes')
 }
 
 function onDeleteCancel(): void {
   deleteConfirmVisible.value = false
   deleteError.value = null
+  void focusAfterSwap(() => deleteTaskRef.value, 'tasks-detail-delete')
 }
 
 /** §3.7: no cascade — `HAS_CHILDREN` (409, via `applyDetailFailure`'s `conflict` branch) shows
