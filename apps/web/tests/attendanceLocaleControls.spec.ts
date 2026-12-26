@@ -280,6 +280,99 @@ describe('locale date input native constraints', () => {
     } finally { mounted.dispose() }
   })
 
+  it('moves the keyboard entry when the active schedule tightens either bound without writing a date', async () => {
+    const mounted = await mountDate({ modelValue: '2026-10-12', min: '2026-10-12', max: '2026-10-15' })
+    try {
+      mounted.container.querySelector<HTMLButtonElement>('.attendance-locale-date__button')!.click()
+      await flush()
+      const active = () => Array.from(mounted.container.querySelectorAll<HTMLButtonElement>(
+        '[data-attendance-locale-date-popup] [data-date][tabindex="0"]:enabled',
+      )).map(button => button.dataset.date)
+      expect(active()).toEqual(['2026-10-12'])
+      const focusedDay = () => (document.activeElement as HTMLElement)?.dataset.date
+      mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-10-12"]')!.focus()
+      expect(focusedDay()).toBe('2026-10-12')
+      mounted.state.min = '2026-10-13'
+      await flush()
+      expect.soft(active()).toEqual(['2026-10-13'])
+      expect(focusedDay()).toBe('2026-10-13')
+      mounted.state.min = '2026-10-10'
+      mounted.state.max = '2026-10-11'
+      await flush()
+      expect.soft(active()).toEqual(['2026-10-11'])
+      expect(focusedDay()).toBe('2026-10-11')
+      expect(mounted.state.modelValue).toBe('2026-10-12')
+      expect(mounted.changes).toEqual([])
+      expect(mounted.inputs).toEqual([])
+    } finally { mounted.dispose() }
+  })
+
+  it('moves a focused day across months when min changes without focusing a disabled date', async () => {
+    const mounted = await mountDate({ modelValue: '2026-10-12', min: '2026-10-12', max: '2026-11-03' })
+    try {
+      mounted.container.querySelector<HTMLButtonElement>('.attendance-locale-date__button')!.click()
+      await flush()
+      mounted.container.querySelector<HTMLButtonElement>('[data-date="2026-10-12"]')!.focus()
+      const focusedDays: HTMLButtonElement[] = []
+      const recordFocus = (event: FocusEvent) => {
+        if (event.target instanceof HTMLButtonElement && event.target.dataset.date) focusedDays.push(event.target)
+      }
+      mounted.container.addEventListener('focusin', recordFocus)
+      mounted.state.min = '2026-11-01'
+      await flush()
+      mounted.container.removeEventListener('focusin', recordFocus)
+      expect(focusedDays.length).toBeGreaterThan(0)
+      for (const day of focusedDays) {
+        expect(day.disabled, day.dataset.date).toBe(false)
+      }
+      const focused = document.activeElement as HTMLButtonElement
+      expect(focused.dataset.date).toBe('2026-11-01')
+      expect(focused.disabled).toBe(false)
+      expect(mounted.container.querySelector('[data-attendance-locale-date-popup]')).not.toBeNull()
+      expect(mounted.state.modelValue).toBe('2026-10-12')
+      expect(mounted.changes).toEqual([])
+      expect(mounted.inputs).toEqual([])
+    } finally { mounted.dispose() }
+  })
+
+  it.each(['2026-10-11', '2026-10-15'])('keeps a keyboard entry without marking the bounds as today when %s is out of range', async modelValue => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 9, 12))
+    const mounted = await mountDate({ modelValue, min: '2026-10-12', max: '2026-10-14' })
+    try {
+      mounted.container.querySelector<HTMLButtonElement>('.attendance-locale-date__button')!.click()
+      await flush()
+      const popup = mounted.container.querySelector('[data-attendance-locale-date-popup]')
+      expect(popup, modelValue).not.toBeNull()
+      const days = Array.from(popup!.querySelectorAll<HTMLButtonElement>('[data-date]'))
+      expect(days.length, modelValue).toBeGreaterThan(0)
+      for (const button of days) {
+        const date = button.getAttribute('data-date') || ''
+        const outside = date < '2026-10-12' || date > '2026-10-14'
+        expect(button.disabled, `${modelValue} ${date}`).toBe(outside)
+      }
+      const tabStop = days.find(button => !button.disabled && button.tabIndex === 0)
+      expect(tabStop, modelValue).toBeTruthy()
+      const iso = tabStop!.getAttribute('data-date') || ''
+      expect(iso >= '2026-10-12' && iso <= '2026-10-14', modelValue).toBe(true)
+      expect(popup!.querySelector<HTMLButtonElement>(`[data-date="${modelValue}"]`)!.tabIndex, modelValue).not.toBe(0)
+      expect(tabStop!.getAttribute('aria-current')).toBeNull()
+      expect(tabStop!.getAttribute('aria-selected')).toBe('false')
+      expect(mounted.changes).toEqual([])
+      tabStop!.focus()
+      await flush()
+      expect(mounted.container.querySelector('[data-attendance-locale-date-popup]'), modelValue).not.toBeNull()
+      expect(document.activeElement, modelValue).toBe(tabStop)
+      tabStop!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flush()
+      expect(mounted.changes, modelValue).toEqual([iso])
+      expect(mounted.container.querySelector('[data-attendance-locale-date-popup]'), modelValue).toBeNull()
+    } finally {
+      mounted.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('publishes typed text the calendar cannot accept instead of keeping the previous day', async () => {
     const mounted = await mountDate()
     try {
@@ -373,6 +466,9 @@ describe('request work date MsDatePicker', () => {
   let container: HTMLDivElement | null = null
 
   beforeEach(() => {
+    // The first edit must change the date even when the test runs on December 25.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 23, 12))
     vi.clearAllMocks()
     localStorage.clear()
     useLocale().setLocale('en')
@@ -385,6 +481,7 @@ describe('request work date MsDatePicker', () => {
   afterEach(() => {
     app?.unmount()
     container?.remove()
+    vi.useRealTimers()
     localStorage.clear()
     useLocale().setLocale('en')
     app = null
@@ -421,6 +518,10 @@ describe('request work date MsDatePicker', () => {
     await flushUi(8)
     input = workDateInput(container!)
     expect(input.value).toBe('2026-12-25')
+    expect(timezoneReads('2026-12-25') - beforeCompact).toBe(1)
+    setField(input, '20261225')
+    await flushUi(8)
+    expect(workDateInput(container!).value).toBe('2026-12-25')
     expect(timezoneReads('2026-12-25') - beforeCompact).toBe(1)
 
     input.closest('[data-ms-date]')!.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
