@@ -847,6 +847,13 @@ describe('2026-09-10: export failure names the actual reason, not the generic wr
     expect(errorNode!.textContent).toContain('PREP_LINE_EXPORT_TARGET_TENANT_MISMATCH')
   })
 
+  it('an export whose row count cannot be read is not called empty', async () => {
+    for (const [header, count] of [[null, null], ['0', 0], ['8', 8]] as const) {
+      apiFetchMock.mockResolvedValue(new Response('workbook', { status: 200, headers: header === null ? {} : { 'X-Stock-Prep-Export-Row-Count': header } }))
+      expect((await exportStockPreparationPrepLines({ tenantId: 'default', projectNo: PROJECT_NO })).activeRowCount).toBe(count)
+    }
+  })
+
   it('every export tenant-wall code has its own Chinese sentence and a next step, and none is the generic', () => {
     for (const code of STOCK_PREP_EXPORT_TENANT_WALL_CODES) {
       const plain = stockPrepErrorPlain(code)

@@ -111,6 +111,8 @@ export interface StockPreparationLargeBomApplyCounts {
 /** Values-free snapshot rendered after every tick. */
 export interface StockPreparationLargeBomPullState {
   phase: StockPreparationLargeBomPullPhase
+  /** When PLM had been read. This page starts the reading and drives it to its end, so its own clock knows. */
+  readAt?: string
   jobId: string | null
   applyJobId: string | null
   expansionStatus: string | null
@@ -349,7 +351,7 @@ export async function runStockPreparationLargeBomPull(
       code: clampErrorCode(typeof errorType === 'string' ? errorType.toUpperCase() : undefined),
     }))
   }
-  emit({ percent: largeBomExpansionPercent(job.progress, job.budgets) })
+  emit({ percent: largeBomExpansionPercent(job.progress, job.budgets), readAt: new Date().toISOString() })
   if (isCancelled()) return state
 
   // ---- plan: does anything need a person? -----------------------------------------------------
