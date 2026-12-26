@@ -273,6 +273,7 @@
             :submitting="requestSubmitting"
             :can-submit="requestTimezone.ready.value"
             :resolve-times="requestTimezone.times"
+            v-model:manual-range="followLeaveRange"
             @cancel="closeDedicatedLeaveRequestCard"
             @invalid="leaveRangeInvalid = $event"
             @submit="submitDedicatedLeaveRequestCard"
@@ -870,6 +871,7 @@
                 id="attendance-request-minutes"
                 name="requestMinutes"
                 v-model="requestForm.minutes"
+                @input="followLeaveRange = false"
                 type="number"
                 min="0"
               />
@@ -10598,7 +10600,7 @@
 
 <script setup lang="ts">
 import { copyText } from '../utils/clipboard'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, watchSyncEffect } from 'vue'
 import { useRouter } from 'vue-router'
 import { getAuthPrincipalKey } from '../composables/authPrincipal'
 import { useFeatureFlags } from '../stores/featureFlags'
@@ -10717,6 +10719,7 @@ import { resolveAttendanceReadinessOrgId, useAttendanceApprovalDirectoryReadines
 import AttendanceReportFieldsSection from './attendance/AttendanceReportFieldsSection.vue'
 import AttendanceEmployeeWorkspace from './attendance/AttendanceEmployeeWorkspace.vue'
 import AttendanceEmployeeLeaveRequestCard from './attendance/AttendanceEmployeeLeaveRequestCard.vue'
+import { minutesFromResolvedLeaveRange } from './attendance/leaveRequestDurationDisplay'
 import AttendanceEmployeeMakeupRequestCard from './attendance/AttendanceEmployeeMakeupRequestCard.vue'
 import AttendanceEmployeeOvertimeRequestCard from './attendance/AttendanceEmployeeOvertimeRequestCard.vue'
 import AttendanceEmployeeShiftSwapRequestCard from './attendance/AttendanceEmployeeShiftSwapRequestCard.vue'
@@ -17280,13 +17283,21 @@ const scheduleDispatchForm = reactive({
 })
 
 const isLeaveRequest = computed(() => requestForm.requestType === 'leave')
-const invalidLeaveDates = computed(() => isLeaveRequest.value && (
-  (leaveRequestCardOpen.value && leaveRangeInvalid.value)
-  || Boolean(requestForm.requestedInAt) !== Boolean(requestForm.requestedOutAt)
-))
+const invalidLeaveDates = computed(() => isLeaveRequest.value && leaveRequestCardOpen.value && leaveRangeInvalid.value)
+
+// Preserve automatic duration across card remounts, but never overwrite a preset or typed minutes.
+const followLeaveRange = ref(false)
+watchSyncEffect(() => {
+  if (recordRequestPrefill.value) followLeaveRange.value = false
+  if (!isLeaveRequest.value || leaveRequestCardOpen.value || !followLeaveRange.value) return
+  const minutes = minutesFromResolvedLeaveRange(requestTimezone.times())
+  requestForm.minutes = minutes === null ? '' : String(minutes)
+})
+
 watch(isLeaveRequest, leave => {
   if (leave) return
   if (leaveRequestCardOpen.value && leaveRangeInvalid.value) {
+    followLeaveRange.value = false
     requestForm.requestedInAt = ''
     requestForm.requestedOutAt = ''
     requestForm.minutes = ''
@@ -18780,6 +18791,9 @@ async function openDedicatedLeaveRequestCard(): Promise<void> {
 }
 
 function closeDedicatedLeaveRequestCard(): void {
+  // A date awaiting its time belongs only to the open picker.
+  if (requestForm.requestedInAt.endsWith('T')) requestForm.requestedInAt = ''
+  if (requestForm.requestedOutAt.endsWith('T')) requestForm.requestedOutAt = ''
   leaveRequestCardOpen.value = false
   leaveRangeInvalid.value = false
 }
@@ -18797,6 +18811,7 @@ function prepareRequestDraft(requestType: AttendanceRequest['request_type'], wor
   const dateChanged = requestForm.workDate !== workDate
   requestForm.workDate = workDate
   if (dateChanged || typeChanged) {
+    followLeaveRange.value = false
     requestForm.requestedInAt = ''
     requestForm.requestedOutAt = ''
     requestForm.minutes = ''
@@ -24620,7 +24635,7 @@ function validateRequestForm(): string | null {
   }
 
   if (requestType === 'leave') {
-    if (invalidLeaveDates.value) return tr('Complete both leave dates and times', '请填写完整的请假起止日期和时间')
+    if (invalidLeaveDates.value) return tr('Check the leave date and time', '请检查请假日期和时间')
     if (!requestForm.leaveTypeId) return tr('Leave type is required', '请假类型为必选项')
     const leaveType = leaveTypes.value.find(item => item.id === requestForm.leaveTypeId)
     if (leaveType?.requiresAttachment && !requestForm.attachmentUrl.trim()) {
@@ -27174,6 +27189,7 @@ function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
     selectedLeaveType.value,
   )
   if (!result) return
+  followLeaveRange.value = false
   requestForm.requestedInAt = result.requestedInAt
   requestForm.requestedOutAt = result.requestedOutAt
   requestForm.minutes = String(result.minutes)

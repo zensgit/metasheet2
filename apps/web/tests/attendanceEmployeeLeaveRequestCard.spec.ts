@@ -65,7 +65,7 @@ describe('dedicated leave card derived duration', () => {
     expect(form.reason).toBe('keep')
   })
 
-  it('emits invalid for one missing date while preserving both-empty submit semantics', async () => {
+  it('allows a single complete endpoint and both empty endpoints', async () => {
     const invalid: boolean[] = []
     let submits = 0
     const form = mountCard(undefined, {
@@ -79,11 +79,11 @@ describe('dedicated leave card derived duration', () => {
     await nextTick()
     expect(form.requestedInAt).toBe('')
     expect(form.requestedOutAt).toBe('2026-04-15T18:00')
-    expect(root!.querySelector('[data-leave-range-error]')?.textContent).toContain('Set both leave dates')
-    expect(invalid.at(-1)).toBe(true)
-    expect(submit.disabled).toBe(true)
+    expect(root!.querySelector('[data-leave-range-error]')).toBeNull()
+    expect(invalid.at(-1)).toBe(false)
+    expect(submit.disabled).toBe(false)
     submit.click()
-    expect(submits).toBe(0)
+    expect(submits).toBe(1)
 
     setInput(fieldInput('end'), '')
     await nextTick()
@@ -93,7 +93,7 @@ describe('dedicated leave card derived duration', () => {
     expect(invalid.at(-1)).toBe(false)
     expect(submit.disabled).toBe(false)
     submit.click()
-    expect(submits).toBe(1)
+    expect(submits).toBe(2)
   })
 
   it.each([
