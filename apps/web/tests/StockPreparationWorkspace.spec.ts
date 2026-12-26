@@ -855,7 +855,7 @@ describe('StockPreparationWorkspace shell', () => {
         confirm.mockReturnValue(true)
         root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-help"]')!.click()
         await nextTick()
-        expect(h.router.replace).toHaveBeenLastCalledWith({ query: { projectNo: registration.projectNo } })
+        expect(h.router.replace).toHaveBeenLastCalledWith({ query: { projectNo: registration.projectNo, tab: 'help' } })
         expect(root.querySelector('[data-testid="material-rules-settings"]')).toBeNull()
       } finally { confirm.mockRestore() }
     })
@@ -2226,9 +2226,35 @@ describe('StockPreparationWorkspace shell', () => {
     })
   })
 
+  it('restores a filtered list on board back but opens the plain list from the menu', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.route.query = { q: 'syn', status: 'pending_decision', keep: 'context' }
+    answerListReads()
+    const root = await mountShell()
+    const open = async () => {
+      const button = await waitForSelector(root, '[data-testid="stock-prep-operator-home-card-open"]')
+      ;(button as HTMLButtonElement).click()
+      await flushUi()
+      h.route.query = h.router.replace.mock.calls.at(-1)![0].query
+      expect(h.route.query).toEqual({ keep: 'context', projectNo: 'SYN-OLD-1' })
+    }
+    await open()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!.click()
+    await waitForSelector(root, '[data-testid="stock-prep-operator-home-card"]')
+    expect(h.router.replace).toHaveBeenLastCalledWith({ query: { q: 'syn', status: 'pending_decision', keep: 'context' } })
+    h.route.query = h.router.replace.mock.calls.at(-1)![0].query
+    expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!.value).toBe('syn')
+    expect(listed(root)).toEqual(['SYN-OLD-1', 'SYN-OLD-2'])
+    await open()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!.click()
+    await waitForSelector(root, '[data-testid="stock-prep-operator-home-card"]')
+    expect(h.router.replace).toHaveBeenLastCalledWith({ query: { tab: 'home', keep: 'context' } })
+    expect(listed(root)).toHaveLength(3)
+  })
+
   it.each(['project-query', 'home'])('leaving the list clears a bare `?tab=%s` — no filter key left is not "clean"', async (tab) => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
-    h.route.query = { tab }
+    h.route.query = { tab, keep: 'context' }
     answerQueueReads()
     const root = await mountShell()
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
@@ -2237,7 +2263,7 @@ describe('StockPreparationWorkspace shell', () => {
     ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
     await flushUi()
     expect(h.router.replace).toHaveBeenCalledTimes(1)
-    expect(h.router.replace.mock.calls[0][0]).toEqual({ query: {} })
+    expect(h.router.replace.mock.calls[0][0]).toEqual({ query: { tab: 'confirmation-queue', keep: 'context' } })
   })
 
   // A 纯 read principal could not open 项目查询 and cannot open 项目列表: the link folds to their own
@@ -2254,7 +2280,7 @@ describe('StockPreparationWorkspace shell', () => {
     ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
     await flushUi()
     expect(h.router.replace).toHaveBeenCalledTimes(1)
-    expect(h.router.replace.mock.calls[0][0]).toEqual({ query: {} })
+    expect(h.router.replace.mock.calls[0][0]).toEqual({ query: { tab: 'help' } })
   })
 
   it('a notice never replaces the panel, and does not follow the admin onto the next tab', async () => {

@@ -1,4 +1,4 @@
-/** The one workflow form field that takes its first value from the table. Matched by its exact label on both sides. */
+/** The one workflow form field that takes its first value from the table. */
 export const PROJECT_NO_LABEL = '项目号'
 
 export interface ProjectNoPrefill {
@@ -14,8 +14,11 @@ export interface ProjectNoPrefill {
 export function projectNoPrefill(
   fields: ReadonlyArray<{ id: string; name: string; type: string }>,
   rows: ReadonlyArray<Record<string, unknown> | undefined>,
+  projectNoFieldId?: string,
 ): ProjectNoPrefill {
-  const named = fields.filter(field => field.name === PROJECT_NO_LABEL)
+  const named = projectNoFieldId
+    ? fields.filter(field => field.id === projectNoFieldId)
+    : fields.filter(field => field.name === PROJECT_NO_LABEL || field.name === 'Project No')
   if (named.length !== 1 || !['string', 'longText'].includes(named[0].type)) return { value: '', mixed: false }
   const values = rows.map(row => row?.[named[0].id])
   const filled = values.filter((value): value is string => typeof value === 'string' && !!value.trim())

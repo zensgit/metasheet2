@@ -250,6 +250,8 @@ export interface StockPrepProjectTargetState {
   rowCountBounded: boolean | null
   lastPulledAt: string | null
   lastPullOutcome: StockPrepProjectTargetPullOutcome | null
+  /** The last pull's clamped code, or null. Optional: an older server does not send it. */
+  lastPullCode?: string | null
   archivedAt: string | null
   /** Computed by the server on the PULL tier. Advisory here — the routes re-check. */
   may: { create: boolean; archive: boolean; restore: boolean }
@@ -284,6 +286,8 @@ export interface StockPrepProjectTargetListItem {
   missingComponentsCount?: number | null
   procurementOpenCount?: number | null
   warehouseOpenCount?: number | null
+  /** When the last pull ran, whatever came of it; null = never pulled. */
+  lastPullAt?: string | null
   /** The last pull's clamped error code (never a message), or null. */
   lastPullCode?: string | null
 }
@@ -354,6 +358,7 @@ export function clampStockPrepProjectTargetState(raw: unknown): StockPrepProject
     rowCountBounded: boolOrNull(raw.rowCountBounded),
     lastPulledAt: timestampOf(raw.lastPulledAt),
     lastPullOutcome: outcome,
+    lastPullCode: clampErrorCode(raw.lastPullCode),
     archivedAt: timestampOf(raw.archivedAt),
     may: { create: may.create, archive: may.archive, restore: may.restore },
   }
@@ -406,6 +411,7 @@ export function clampStockPrepProjectTargetList(raw: unknown): StockPrepProjectT
       missingComponentsCount: countOf(entry.missingComponentsCount),
       procurementOpenCount: countOf(entry.procurementOpenCount),
       warehouseOpenCount: countOf(entry.warehouseOpenCount),
+      lastPullAt: timestampOf(entry.lastPullAt),
       lastPullCode: clampErrorCode(entry.lastPullCode),
     })
   }
