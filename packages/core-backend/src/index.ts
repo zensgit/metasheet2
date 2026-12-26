@@ -2319,6 +2319,7 @@ export class MetaSheetServer {
     }
     this.app.get('/health', healthHandler)
     this.app.get('/api/health', healthHandler)
+    this.app.get('/api/__s2a_probe_unlisted', (_req, res) => { res.status(204).end() })
     // DELETE transport probe (authenticated by the global gate above; see routes/method-probe.ts).
     this.app.use(methodProbeRouter())
 
