@@ -83,7 +83,6 @@ const UNREACHED_USE_SITES: Readonly<Record<string, string>> = {
 const UNMOUNTED_ROUTE_FILES = [
   'packages/core-backend/src/routes/admin-directory-feishu.ts',
   'packages/core-backend/src/routes/admin-grant-proofs.ts',
-  'packages/core-backend/src/routes/metrics-demo.ts',
 ]
 
 const siteKey = (site: SourceSite): string => `${site.file} ${site.within} ${site.callee}(${site.arg})`
