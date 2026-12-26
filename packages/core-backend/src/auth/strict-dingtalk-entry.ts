@@ -1289,7 +1289,6 @@ export async function refreshStrictSession(
   const env = input.env ?? process.env
   const continued = await continueAuthorized(input.caller, input.payload, env)
   if (!continued) return null
-  if (requiresActiveOrg(input) && !await orgIsActive(input.caller, continued.context.orgId)) return null
   const maxAge = readConfiguredStrictSessionMaxAgeSeconds(env)
   if (maxAge == null) return null
   const user = principalFrom(continued.row)
