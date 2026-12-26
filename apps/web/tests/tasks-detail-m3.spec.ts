@@ -1553,6 +1553,9 @@ describe('TasksView detail — comment delivery', () => {
   const inputId = 'tasks-detail-comment-input'
   const formId = 'tasks-detail-comment-form'
   const originalId = 'tasks-detail-comment-original'
+  const reloadId = 'tasks-detail-comments-reload'
+  const staleId = 'tasks-detail-comments-stale'
+  const missingId = 'tasks-detail-comment-missing'
   const warning = '无法确认发布结果，评论可能已经发出。重发前请先查看评论列表。'
   const thread = (...items: ReturnType<typeof comment>[]) => ({ kind: 'ok', items, total: items.length })
   const old = comment({ id: 'old' })
@@ -1572,6 +1575,14 @@ describe('TasksView detail — comment delivery', () => {
     const field = shown(el, id)
     expect(field).toBeInstanceOf(HTMLTextAreaElement)
     return field as HTMLTextAreaElement
+  }
+
+  async function postWithFailedReread(): Promise<HTMLElement> {
+    h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce({ kind: 'error', status: 503 })
+    h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 0 })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    return el
   }
 
   it.each([0, 503, 200, undefined])('confirms a new own comment after status %s without reposting', async (status) => {
@@ -1617,6 +1628,215 @@ describe('TasksView detail — comment delivery', () => {
     expect((shown(el, 'tasks-detail-comment-submit') as HTMLButtonElement).disabled).toBe(false)
     if (reason === 'partial reread') expect(shown(el, 'tasks-detail-comments-truncated')).toBeTruthy()
     if (reason === 'failed reread') expect(shown(el, 'tasks-detail-comment')?.dataset.commentId).toBe('old')
+    if (['unknown viewer', 'missing baseline', 'partial baseline', 'partial reread', 'failed reread'].includes(reason)) {
+      expect(shown(el, missingId)).toBeNull()
+    } else {
+      expect(shown(el, missingId)?.textContent).toContain('可以重发')
+    }
+  })
+
+  it('marks stale comments and retries only the read until the post is confirmed', async () => {
+    const el = await postWithFailedReread()
+    expect(shown(el, staleId)?.textContent).toBe('评论列表未更新，请先重新读取，暂勿重发。')
+    expect(shown(el, reloadId)?.textContent).toBe('重新读取评论')
+    isZh.value = false
+    h_.listComments.mockRejectedValueOnce(new Error('offline'))
+    clickOn(el, reloadId)
+    await flush()
+    expect(shown(el, staleId)?.textContent).toBe('The comment list hasn’t been updated. Reload comments before posting again.')
+    expect(shown(el, reloadId)?.textContent).toBe('Reload comments')
+    expect(shown(el, 'tasks-detail-comment')?.dataset.commentId).toBe('old')
+    expect(shown(el, missingId)).toBeNull()
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+
+    const read = deferred<unknown>()
+    h_.listComments.mockReturnValueOnce(read.promise)
+    clickOn(el, reloadId)
+    clickOn(el, reloadId)
+    submitForm(el, formId)
+    await flush()
+    expect(h_.listComments.mock.calls.map(([id]) => id)).toEqual(['t1', 't1', 't1', 't1'])
+    expect((shown(el, reloadId) as HTMLButtonElement).disabled).toBe(true)
+    expect((shown(el, 'tasks-detail-comment-submit') as HTMLButtonElement).disabled).toBe(true)
+    read.resolve(thread(old, posted))
+    await flush()
+    expect(h_.createComment.mock.calls).toEqual([['t1', 'hello']])
+    expect(shownAll(el, 'tasks-detail-comment').map((row) => row.dataset.commentId)).toEqual(['old', 'posted'])
+    expect(recoveryField(el, inputId).value).toBe('')
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, staleId)).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(shown(el, missingId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers reposting only after a full retry without a new live match', async () => {
+    const el = await postWithFailedReread()
+    typeInto(el, inputId, 'next')
+    h_.listComments.mockResolvedValueOnce(thread(
+      old,
+      comment({ id: 'other', authorId: 'u2' }),
+      comment({ id: 'elsewhere', taskId: 't2' }),
+      comment({ id: 'different', body: 'next' }),
+      // Keep matching text so only the deleted flag rules this row out.
+      comment({ id: 'gone', deleted: true }),
+    ))
+    clickOn(el, reloadId)
+    await flush()
+    expect(shown(el, missingId)?.textContent).toBe('已读取全部评论，未找到这条新评论，可以重发。')
+    expect(shown(el, staleId)).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(5)
+    expect(recoveryField(el, inputId).value).toBe('next')
+    expect(recoveryField(el).value).toBe('hello')
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+    expect(h_.createComment).toHaveBeenCalledTimes(1)
+    isZh.value = false
+    await flush()
+    expect(shown(el, missingId)?.textContent).toContain('You can post it again.')
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    await post(el)
+    expect(shown(el, missingId)).toBeNull()
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, originalId)).toBeNull()
+  })
+
+  it('keeps the pre-post ids when a partial retry already includes the new comment', async () => {
+    const el = await postWithFailedReread()
+    h_.listComments.mockResolvedValueOnce({ ...thread(old, posted), total: 2001 }).mockResolvedValueOnce(thread(old, posted))
+    isZh.value = false
+    clickOn(el, reloadId)
+    await flush()
+    expect(shownAll(el, 'tasks-detail-comment')).toHaveLength(2)
+    expect(shown(el, staleId)?.textContent).toContain('Only some comments were loaded.')
+    expect(shown(el, missingId)).toBeNull()
+    expect(recoveryField(el, inputId).value).toBe('hello')
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+    clickOn(el, reloadId)
+    await flush()
+    expect(shown(el, 'tasks-detail-comments-truncated')).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(recoveryField(el, inputId).value).toBe('')
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces the stale notice when the next post is refused', async () => {
+    const el = await postWithFailedReread()
+    const next = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(next.promise)
+    await post(el, 'next')
+    expect(shown(el, staleId)).toBeTruthy()
+    next.resolve({ kind: 'validation', code: 'COMMENT_TOO_LONG' })
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe('评论内容过长')
+    expect(shown(el, reloadId)).toBeNull()
+    expect(shown(el, staleId)).toBeNull()
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+  })
+
+  it('confirms the normalized original on retry and keeps other originals and the new draft', async () => {
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el, 'earlier')
+    const sent = '  cafe\u0301\n'
+    typeInto(el, inputId, sent)
+    first.resolve({ kind: 'forbidden' })
+    await flush()
+    submitForm(el, formId)
+    typeInto(el, inputId, 'next')
+    h_.listComments.mockRejectedValueOnce(new Error('offline'))
+    second.resolve({ kind: 'error', status: 502 })
+    await flush()
+    const originals = () => shownAll(el, originalId).map((field) => (field as HTMLTextAreaElement).value)
+    expect(originals()).toEqual(['earlier', sent])
+    h_.listComments.mockResolvedValueOnce(thread(comment({ body: 'café' })))
+    clickOn(el, reloadId)
+    await flush()
+    expect(originals()).toEqual(['earlier'])
+    expect(recoveryField(el, inputId).value).toBe('next')
+    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, reloadId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['stale', 'missing'])('keeps the %s post notice through edits and deletes', async (state) => {
+    const el = await postWithFailedReread()
+    if (state === 'missing') {
+      h_.listComments.mockResolvedValueOnce(thread(old))
+      clickOn(el, reloadId)
+      await flush()
+    }
+    const noticeId = state === 'stale' ? staleId : missingId
+    const notice = shown(el, noticeId)?.textContent
+    expect(notice).toBeTruthy()
+    h_.editComment.mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'old', body: 'edited' }) })
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    typeInto(el, 'tasks-detail-comment-edit-input', 'edited')
+    clickOn(el, 'tasks-detail-comment-edit-save')
+    await flush()
+    expect(shown(el, noticeId)?.textContent).toBe(notice)
+    h_.deleteComment.mockResolvedValueOnce({ kind: 'validation', code: 'UNKNOWN' })
+      .mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'old', deleted: true, body: null }) })
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    expect(shown(el, noticeId)?.textContent).toBe(notice)
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toContain('操作失败')
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('已删除')
+    expect(shown(el, noticeId)?.textContent).toBe(notice)
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
+    expect(!!shown(el, reloadId)).toBe(state === 'stale')
+    if (state === 'stale') {
+      h_.listComments.mockResolvedValueOnce(thread(comment({ id: 'old', deleted: true, body: null }), posted))
+      clickOn(el, reloadId)
+      await flush()
+      expect(shown(el, noticeId)).toBeNull()
+      expect(recoveryField(el, inputId).value).toBe('')
+    }
+  })
+
+  it('keeps appended rows, the editor and delete confirmation across capped rereads', async () => {
+    const prefix = Array.from({ length: 2000 }, (_, i) => comment({ id: String(i), deleted: true, body: null }))
+    h_.listComments.mockResolvedValueOnce(thread(...prefix)).mockResolvedValue({ ...thread(...prefix), total: 2003 })
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: old })
+      .mockResolvedValueOnce({ kind: 'ok', comment: posted })
+      .mockResolvedValueOnce({ kind: 'error', status: 502 })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    await post(el)
+    clickOn(el, 'tasks-detail-comment-edit')
+    await flush()
+    const editor = recoveryField(el, 'tasks-detail-comment-edit-input')
+    typeInto(el, 'tasks-detail-comment-edit-input', 'unsaved edit')
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    const confirm = shown(el, 'tasks-detail-comment-delete-confirm-yes')
+    expect(confirm).toBeTruthy()
+    await post(el, 'unconfirmed')
+    for (const read of ['automatic', 'manual']) {
+      if (read === 'manual') {
+        clickOn(el, reloadId)
+        await flush()
+      }
+      expect(shownAll(el, 'tasks-detail-comment').length).toBe(2002)
+      expect(shown(el, 'tasks-detail-comment-edit-input')).toBe(editor)
+      expect(editor.value).toBe('unsaved edit')
+      expect(shown(el, 'tasks-detail-comment-delete-confirm-yes')).toBe(confirm)
+      expect(shown(el, 'tasks-detail-comments-truncated')).toBeTruthy()
+      expect(shown(el, staleId)?.textContent).toBe('评论未读全，暂时无法确认，请勿重发。')
+      expect(shown(el, missingId)).toBeNull()
+      expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
+      expect(recoveryField(el, inputId).value).toBe('unconfirmed')
+    }
+    expect(h_.listComments).toHaveBeenCalledTimes(3)
+    expect(h_.createComment).toHaveBeenCalledTimes(3)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -1832,7 +2052,7 @@ describe('TasksView detail — comment delivery', () => {
     expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('current')
   })
 
-  it.each(['task', 'account'])('discards originals and late rereads when switching %s', async (scope) => {
+  it.each(['task', 'account', 'task during retry', 'account during retry'])('discards originals and late rereads when switching %s', async (scope) => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'first-viewer')
     try {
@@ -1845,11 +2065,17 @@ describe('TasksView detail — comment delivery', () => {
       await flush()
       expect(recoveryField(el).value).toBe('original')
       const read = deferred<unknown>()
+      if (scope.endsWith('during retry')) h_.listComments.mockResolvedValueOnce({ kind: 'error' })
       h_.listComments.mockReturnValueOnce(read.promise)
       await post(el, 'late')
+      if (scope.endsWith('during retry')) {
+        expect(shown(el, staleId)).toBeTruthy()
+        clickOn(el, reloadId)
+        await flush()
+      }
       const probe = h_.listComments.mock.calls.at(-1)?.[1].isSuperseded
       expect(probe()).toBe(false)
-      if (scope === 'task') {
+      if (scope.startsWith('task')) {
         h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ id: 't2' }) })
         await router!.push('/tasks/t2')
       } else {
@@ -1859,6 +2085,8 @@ describe('TasksView detail — comment delivery', () => {
       }
       await flush()
       expect(probe()).toBe(true)
+      expect(shown(el, staleId)).toBeNull()
+      expect(shown(el, reloadId)).toBeNull()
       expect(shown(el, originalId)).toBeNull()
       expect((shown(el, inputId) as HTMLTextAreaElement).value).toBe('')
       typeInto(el, inputId, 'current')
@@ -2978,9 +3206,9 @@ describe('TasksView detail — per-task state resets on navigation', () => {
     await router!.push('/tasks/t2')
     await flush()
 
-    forT2.resolve({ kind: 'ok', items: [comment({ id: 'c2', taskId: 't2', body: 'from-t2' })] })
+    forT2.resolve({ kind: 'ok', items: [comment({ id: 'c2', taskId: 't2', body: 'from-t2' })], total: 1 })
     await flush()
-    forT1.resolve({ kind: 'ok', items: [comment({ id: 'c1', taskId: 't1', body: 'from-t1' })] })
+    forT1.resolve({ kind: 'ok', items: [comment({ id: 'c1', taskId: 't1', body: 'from-t1' })], total: 1 })
     await flush()
 
     const bodies = shownAll(el, 'tasks-detail-comment-body').map((node) => node.textContent)
