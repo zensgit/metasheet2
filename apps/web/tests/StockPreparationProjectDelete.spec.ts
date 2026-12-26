@@ -245,6 +245,18 @@ describe('备料项目交付清理工作台', () => {
     expect(callsFor('/delete/confirm')).toHaveLength(1)
   })
 
+  it.each([
+    ['zh-CN', '项目正在处理,暂不能删除。处理完再重新预览;如果是中断的拉取,5 分钟后就可以。'],
+    ['en', 'The project is busy and cannot be deleted yet. Preview again when processing finishes. If a pull was interrupted, you can preview again after 5 minutes.'],
+  ])('says when to preview a busy project again (%s)', async (locale, message) => {
+    mock.locale = locale
+    mockRoutes({ preview: () => failure(409, 'STOCK_PREPARATION_PROJECT_DELETE_BUSY') })
+    mount(() => h(StockPreparationProjectDelete, { projectNo: PROJECT, scope }))
+    await vi.waitFor(() => expect(find('open')).not.toBeNull())
+    await click('open')
+    await vi.waitFor(() => expect(find('error')?.textContent).toBe(message))
+  })
+
   it.each([['attachment', '附件'], ['recovery', '恢复档案']])('explains the %s retention blocker before issuing a code', async (reason, label) => {
     mockRoutes({ preview: () => new Response(JSON.stringify({ ok: false, error: {
       code: 'STOCK_PREPARATION_PROJECT_DELETE_DEPENDENCY', details: { reason },
