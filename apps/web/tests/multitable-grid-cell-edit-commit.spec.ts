@@ -17,7 +17,7 @@
  * grid root instead would make the corresponding mutation (see the PR's mutation ledger) vacuous.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, reactive, type App } from 'vue'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import type { MetaField, MetaRecord } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
@@ -47,14 +47,14 @@ function makeRows(): MetaRecord[] {
   ]
 }
 
-function mountGrid(rows: MetaRecord[], onPatchCell: (...args: unknown[]) => void): HTMLDivElement {
+function mountGrid(rows: MetaRecord[], onPatchCell: (...args: unknown[]) => void, fields = FIELDS): HTMLDivElement {
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp({
     render() {
       return h(MetaGridTable, {
         rows,
-        visibleFields: FIELDS,
+        visibleFields: fields,
         sortRules: [],
         loading: false,
         currentPage: 1,
@@ -283,6 +283,93 @@ describe('MetaGridTable cell-edit commit reliability (D1-D4)', () => {
     expect(patchSpy).not.toHaveBeenCalled()
     expect(editorInput(root)).toBeNull()
     outside.remove()
+  })
+
+  it.each(['blur', 'Tab', 'click'])('does not restore an untouched draft on %s after a remote save', async (exit) => {
+    const rows = reactive(makeRows())
+    const patchSpy = vi.fn()
+    const root = mountGrid(rows, patchSpy)
+    await flushUi()
+    clickThenDblclick(cellAt(root, 0, 0))
+    await flushUi()
+
+    rows[0] = { id: 'r0', version: 2, data: { title: 'Remote', score: 10 } }
+    await flushUi()
+    const input = editorInput(root)!
+    expect(input.value).toBe('Row 0')
+    if (exit === 'blur') input.dispatchEvent(new FocusEvent('blur', { relatedTarget: gridEl(root) }))
+    else if (exit === 'Tab') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    else cellAt(root, 1, 0).click()
+    await flushUi()
+
+    expect(editorInput(root)).toBeNull()
+    expect(patchSpy).not.toHaveBeenCalled()
+  })
+
+  it('uses the opening version only when the edited cell changed', async () => {
+    const rows = reactive(makeRows())
+    const patchSpy = vi.fn()
+    const root = mountGrid(rows, patchSpy)
+    await flushUi()
+
+    async function editTitleAndRefresh(nextRow: MetaRecord) {
+      clickThenDblclick(cellAt(root, 0, 0))
+      await flushUi()
+      typeInto(editorInput(root)!, 'Local')
+      rows[0] = nextRow
+      await flushUi()
+      editorInput(root)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await flushUi()
+    }
+
+    await editTitleAndRefresh({ id: 'r0', version: 2, data: { title: 'Row 0', score: 20 } })
+    await editTitleAndRefresh({ id: 'r0', version: 3, data: { title: 'Remote', score: 20 } })
+    expect(patchSpy.mock.calls).toEqual([
+      ['r0', 'title', 'Local', 2],
+      ['r0', 'title', 'Local', 2],
+    ])
+  })
+
+  it('uses the pre-keystroke value and version for a competing type-to-edit save', async () => {
+    const rows = reactive(makeRows())
+    const patchSpy = vi.fn()
+    const root = mountGrid(rows, patchSpy)
+    await flushUi()
+    cellAt(root, 0, 0).click()
+    gridEl(root).dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true, cancelable: true }))
+    await flushUi()
+
+    rows[0] = { id: 'r0', version: 2, data: { title: 'Remote', score: 10 } }
+    await flushUi()
+    cellAt(root, 1, 0).click()
+    await flushUi()
+    expect(patchSpy.mock.calls).toEqual([['r0', 'title', 'z', 1]])
+  })
+
+  it('compares multi-select values by content when a row is refreshed', async () => {
+    const rows = reactive<MetaRecord[]>([{ id: 'r0', version: 1, data: { tags: ['A'] } }])
+    const patchSpy = vi.fn()
+    const root = mountGrid(rows, patchSpy, [
+      { id: 'tags', name: 'Tags', type: 'multiSelect', options: [{ value: 'A' }, { value: 'B' }] },
+      FIELDS[1]!,
+    ])
+    await flushUi()
+
+    async function selectAndRefresh(tag: string, version: number) {
+      clickThenDblclick(cellAt(root, 0, 0))
+      await flushUi()
+      const select = root.querySelector('select[multiple]') as HTMLSelectElement
+      select.value = tag
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      rows[0] = { id: 'r0', version, data: { tags: ['A'], score: version } }
+      await flushUi()
+      cellAt(root, 0, 1).click()
+      await flushUi()
+    }
+
+    await selectAndRefresh('A', 2)
+    await selectAndRefresh('B', 3)
+    expect(patchSpy.mock.calls).toEqual([['r0', 'tags', ['B'], 3]])
   })
 
   it('switching editor cells via startEdit commits the previously open editor first (never two drafts)', async () => {
