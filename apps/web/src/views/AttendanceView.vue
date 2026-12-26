@@ -10939,7 +10939,6 @@ import {
 import {
   buildLeaveQuickFill,
   computeLeaveMinutesDaysEquivalent,
-  hasValidLeaveQuickFillShiftWindow,
   type AttendanceLeaveQuickFillKind,
   type AttendanceLeaveQuickFillShiftWindow,
 } from './attendance/halfDayLeaveHelper'
@@ -17188,14 +17187,13 @@ const requestForm = reactive({
   attachmentUrl: '',
 })
 
-// The work-date picker keeps an illegal draft locally. Remount it when the
-// account, organization, request type, or an external work-date write changes,
-// so that draft cannot be submitted or carried into the next context.
+// Keep invalid date drafts across history filter changes. Only a session,
+// request type or external work-date change should remount the inputs.
 const requestWorkDateInvalid = ref(false)
 const requestWorkDatePickerEpoch = ref(0)
 const requestWorkDateFieldKey = computed(() => [
   currentUserId.value ?? '',
-  orgId.value,
+  attendanceSessionGuard.orgId,
   requestForm.requestType,
   attendanceSessionStale.value ? 'stale' : 'current',
   String(requestWorkDatePickerEpoch.value),
@@ -27152,25 +27150,23 @@ const leaveQuickFillShiftWindow = computed<AttendanceLeaveQuickFillShiftWindow |
   return { workStartTime: rule.workStartTime, workEndTime: rule.workEndTime }
 })
 
-// Single source of truth for "shift window missing -> hide the buttons, don't guess a default"
-// (design-lock §2/§3) -- also gates the half-day rounding note below, since that note is about
-// the same buttons.
-const canQuickFillLeave = computed(() =>
-  isLeaveRequest.value
-  && Boolean(requestForm.leaveTypeId)
-  // workDate is a clearable `type=date` input; without it buildLeaveQuickFill() no-ops (review
-  // P3) — gate the buttons + rounding note on it too so a cleared date hides them consistently
-  // rather than showing dead buttons. An illegal draft still holds the previous ISO; hide the
-  // shortcut so it cannot overwrite the request from that stale day.
-  && !requestWorkDateInvalid.value
-  && Boolean(requestForm.workDate)
-  && hasValidLeaveQuickFillShiftWindow(leaveQuickFillShiftWindow.value),
-)
+// All presets require the same inputs. A failed preview must leave the card's invalid draft intact.
+const leaveQuickFillMorningHalfPreview = computed(() => {
+  if (!isLeaveRequest.value || !requestForm.leaveTypeId || requestWorkDateInvalid.value
+    || selectedLeaveType.value?.defaultMinutesPerDay == null) return null
+  return buildLeaveQuickFill(
+    'morning_half',
+    requestForm.workDate,
+    leaveQuickFillShiftWindow.value,
+    selectedLeaveType.value,
+  )
+})
+const canQuickFillLeave = computed(() => leaveQuickFillMorningHalfPreview.value !== null)
 
 // One-time seed only: this is a plain click handler, not a watcher, so it never re-applies and
 // never clobbers a manual edit made after the click (design-lock §2 "预填后用户编辑不回弹").
 function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
-  if (requestWorkDateInvalid.value) return
+  if (!canQuickFillLeave.value) return
   const result = buildLeaveQuickFill(
     kind,
     requestForm.workDate,
@@ -27188,13 +27184,7 @@ function applyLeaveQuickFill(kind: AttendanceLeaveQuickFillKind): void {
 // to a half-day button. am_half/pm_half share the same minutes arithmetic, so either kind works
 // here as the source of the note.
 const leaveQuickFillHalfDayNote = computed(() => {
-  if (!canQuickFillLeave.value) return ''
-  const result = buildLeaveQuickFill(
-    'morning_half',
-    requestForm.workDate,
-    leaveQuickFillShiftWindow.value,
-    selectedLeaveType.value,
-  )
+  const result = leaveQuickFillMorningHalfPreview.value
   if (!result) return ''
   const perDay = selectedLeaveType.value?.defaultMinutesPerDay
   if (result.minutes === result.exactMinutes) {

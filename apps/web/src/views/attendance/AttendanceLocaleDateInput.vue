@@ -107,14 +107,6 @@ function closeCalendar(): void {
   open.value = false
 }
 
-// The shared panel only sets aria-disabled. This control's day buttons stay
-// native-disabled outside min/max, using the same bounds as the text field.
-function syncRangeDisabled(): void {
-  root.value?.querySelectorAll<HTMLButtonElement>('[data-attendance-locale-date-popup] [data-date]').forEach((button) => {
-    button.disabled = isOutsideRange(button.getAttribute('data-date') || '')
-  })
-}
-
 function onFocusOut(event: FocusEvent): void {
   if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) open.value = false
 }
@@ -165,10 +157,9 @@ onBeforeUnmount(() => {
         :selected="selectedIso"
         :min="props.min"
         :max="props.max"
+        :native-range-disabled="true"
         @select="pick"
         @cancel="closeCalendar"
-        @vue:mounted="syncRangeDisabled"
-        @vue:updated="syncRangeDisabled"
       />
       <span class="attendance-locale-date__actions">
         <button type="button" data-attendance-locale-date-clear @click="clearValue">{{ isZh ? '清除' : 'Clear' }}</button>
