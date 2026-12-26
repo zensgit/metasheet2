@@ -13,6 +13,7 @@ export default defineConfig({
     maxConcurrency: 1,
     include: [
       'tests/integration/yida-initialization-runtime-realdb.test.ts',
+      'tests/integration/yida-target-edit-draft-realdb.test.ts',
       'tests/integration/stock-preparation-yida-initialization-http-realdb.test.ts',
       'tests/integration/stock-preparation-yida-owner-http-realdb.test.ts',
       'tests/integration/stock-preparation-yida-owner-browser-realdb.test.ts',

@@ -4,6 +4,7 @@
   <StockPreparationYidaTargetEditor
     v-if="c.editing && c.state && c.client" ref="editor" :state="c.state" :client="c.client" :session-client="c.sessionClient"
     :sheet-id="sheetId" :views="views" :fields="c.columns" :targets="c.targets" :existing="c.editing.target" :previous="c.editing.setting"
+    :restored="c.editing.draft" :draft-unavailable="c.draftsUnavailable" @draft-change="c.updateDraft" @draft-warning="c.draftWarning = $event"
     @registered="c.targets = $event" @busy="c.busy = $event" @close="c.editing = null" @saved="c.saved"
   />
   <div v-else-if="manage" class="sp-target-settings__tools">
@@ -16,12 +17,19 @@
   </div>
   <p v-if="c.error" role="alert">{{ c.error }}</p>
   <p v-if="c.notice" role="status">{{ c.notice }}</p>
+  <p v-if="manage && c.draftWarning" role="alert">{{ c.draftWarning }}</p>
   <p v-if="c.busy && !c.loaded" role="status">正在读取当前表配置…</p>
   <div v-if="manage" v-show="!c.editing" class="sp-target-settings__content">
     <slot v-if="!c.canEdit" name="edit-hint">
       <p>新增或修改映射需要同时开启“保存及复用连接”“测试连接”和“读取表单字段”。</p>
     </slot>
     <template v-if="c.loaded">
+      <div v-for="item in c.editDrafts" :key="item.targetRef" class="sp-target-settings__tools">
+        <strong>未完成的编辑 · {{ item.targetRef ? (item.draft.baseVersion ? '编辑配置' : '关联本表') : '添加目标' }}
+          {{ item.draft.name || item.draft.formUuid }}</strong>
+        <button type="button" :disabled="c.blocked" data-testid="sp-target-resume" @click="c.resume(item)">继续填写</button>
+        <button type="button" :disabled="c.blocked" data-testid="sp-target-discard" @click="c.discard(item)">丢弃草稿</button>
+      </div>
       <p v-if="c.canEdit" class="sp-target-settings__guide">
         使用已有宜搭表单，请点「关联本表」或「编辑」。要推送到另一张表单，请点「添加目标」。
       </p>
@@ -89,6 +97,11 @@ function columnName(setting: YidaTargetSetting, source: string) {
 }
 /** Only asks. The host closes, and once it has disposed the controller this does not ask again. */
 function mayLeave(): boolean {
+  if (c.value.state?.setupDraftsEnabled && dirty.value && !c.value.saving) {
+    return window.confirm(locale.value === 'zh-CN'
+      ? '配置还没有正式保存。离开后只能恢复已同步的草稿，未保存的连接凭据不会保留。确定离开吗？'
+      : 'Only synced draft edits can be restored. Unsaved credentials will be lost. Leave anyway?')
+  }
   return !c.value.saving && (!dirty.value || window.confirm(locale.value === 'zh-CN'
     ? '宜搭配置还没有保存，离开会丢失。确定离开吗？'
     : 'The YiDa settings are not saved and will be lost. Leave anyway?'))

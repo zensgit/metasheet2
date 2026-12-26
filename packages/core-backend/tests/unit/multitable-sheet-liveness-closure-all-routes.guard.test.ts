@@ -1158,10 +1158,10 @@ function guardedYidaSettings(): Exemption {
     stillTrue: h => {
       const module = 'integration/yida-target-settings.ts'
       const host = functionCode('integration/yida-sheet-source-host.ts', 'resolveAccess')
-      const access = functionCode(module, 'access').replace(/\s+/g, ' ')
+      const access = functionCode(module, 'assertYidaTargetSheetAccess').replace(/\s+/g, ' ')
       const execute = functionCode(module, 'execute')
       const sheet = execute.indexOf('const sheetId = text(action.sheetId)')
-      const check = execute.indexOf('await access(req, actor, sheet, sheetId, next)')
+      const check = execute.indexOf('await assertYidaTargetSheetAccess(req, actor, sheet, sheetId, next)')
       const wiring = readSource('index.ts')
       return h.code.includes('targetSettings.execute(req, owner, sheetSource, targets, input, signal,')
         && wiring.includes('this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(),')
@@ -1300,7 +1300,7 @@ const COVERED: Record<string, CoveredFile> = {
     },
   },
   'routes/integration-yida-owner.ts': {
-    minHandlers: 29,
+    minHandlers: 30,
     minInScope: 4,
     exempt: {
       'POST /target-settings/list': guardedYidaSettings(),
@@ -1309,6 +1309,23 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /target-settings/draft': guardedYidaSettings(),
       'POST /target-settings/history': guardedYidaSettings(),
       'POST /target-settings/review': guardedYidaSettings(),
+    },
+    // The edit port parses the complete request body, including sheetId, in the runtime.
+    unaddressed: {
+      touches: /\beditDrafts\b/,
+      named: {
+        'POST /target-settings/edit-drafts': {
+          reason: 'The edit runtime checks the same live sheet, read and export permissions inside every draft transaction.',
+          stillTrue: h => {
+            const module = 'integration/yida-target-edit-draft-runtime.ts'
+            return h.code.includes('editDrafts.execute(req, owner, sheetSource, targets, req.body, signal)')
+              && readSource('index.ts').includes('}), this.yidaTargetEditDraftRuntime))')
+              && batchGateOrder(functionCode(module, 'execute'), 'await database.transaction(',
+                'await authorize(trx, req, actor, sheet, task.sheetId)', 'await trx.query(')
+              && functionCode(module, 'authorize').includes('await assertYidaTargetSheetAccess(req, actor, sheet, sheetId)')
+          },
+        },
+      },
     },
   },
   'routes/stock-preparation-row-handoffs.ts': {

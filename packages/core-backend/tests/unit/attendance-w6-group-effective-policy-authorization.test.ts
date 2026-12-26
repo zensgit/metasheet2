@@ -1116,8 +1116,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 69
-  const FROZEN_SAFE_HASH = '39834f7f1d2ad8932ae02cd381a7ac699a38f297232ccd8df8ffda89b96e54b7'
+  const FROZEN_SAFE_COUNT = 70
+  const FROZEN_SAFE_HASH = 'd92f4525279e54f69e59f6c1e9e8e96caa917b981c52ade312149af091428b56'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1173,6 +1173,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaReconciliationRuntime//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaSavedConnectionRuntime//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaSetupDraftRuntime//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaTargetEditDraftRuntime//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaInitializationRuntime//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>PropertyAccessExpression//.yidaOwnerRuntime//#0",
       // #7251 target settings inject three runtime checks and one saved-connection resolver.
@@ -1238,7 +1239,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       assertValidPartition(part, independentThisStarts(source, SCOPE))
     })
 
-    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 63, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
+    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 70, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
       expect(part.safe.length).toBe(FROZEN_SAFE_COUNT)
       for (const o of part.safe) expect(FROZEN_SAFE_KEYS.has(o.key)).toBe(true)
       const hash = createHash('sha256').update(part.safe.map((o) => o.key).sort().join('\n')).digest('hex')
@@ -1262,7 +1263,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
     })
 
     it.each(['yidaOwnerRuntime', 'yidaInitializationRuntime', 'yidaConnectionTestRuntime', 'yidaReconciliationRuntime',
-      'yidaSavedConnectionRuntime', 'yidaSetupDraftRuntime', 'yidaSavedConnectionResolver', 'pluginRuntimeSecurityService'])(
+      'yidaSavedConnectionRuntime', 'yidaSetupDraftRuntime', 'yidaTargetEditDraftRuntime', 'yidaSavedConnectionResolver', 'pluginRuntimeSecurityService'])(
       'a new use of the registered %s still lands in UNKNOWN rather than inheriting a property-name exemption',
       (property) => {
         const marker = 'private setupMiddleware(): void {'

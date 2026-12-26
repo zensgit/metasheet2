@@ -140,6 +140,7 @@ jobs:
                 apps/web/src/utils/localePreference.ts|\
                 apps/web/src/composables/useMobileViewport.ts|\
                 apps/web/src/composables/useStockPrepSessionGuard.ts|\
+                apps/web/src/composables/useYidaTargetEditDraft.ts|\
                 apps/web/src/composables/useYidaTargetSettings.ts|\
                 apps/web/src/composables/authPrincipal.ts|\
                 apps/web/src/router/multitableRoute.ts|\

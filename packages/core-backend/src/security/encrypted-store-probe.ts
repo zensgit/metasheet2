@@ -272,6 +272,15 @@ export const ENCRYPTED_STORE_CATALOG: readonly EncryptedStoreCatalogEntry[] = Ob
     sql: `SELECT payload_encrypted AS value FROM integration_yida_setup_drafts WHERE payload_encrypted <> '' LIMIT $1`,
   }),
   catalogEntry({
+    store: 'integration_yida_target_edit_drafts',
+    field: 'payload_encrypted',
+    scheme: 'platform-enc',
+    prefixOn: 'raw',
+    columns: ['payload_encrypted'],
+    maxRows: YIDA_MAX_ROWS,
+    sql: `SELECT payload_encrypted AS value FROM integration_yida_target_edit_drafts WHERE payload_encrypted <> '' LIMIT $1`,
+  }),
+  catalogEntry({
     store: 'integration_yida_draft_targets',
     field: 'target_encrypted',
     scheme: 'platform-enc',

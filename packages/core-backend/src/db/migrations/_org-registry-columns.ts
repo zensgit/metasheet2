@@ -124,4 +124,5 @@ export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, stri
   'directory_home_org_reviews.org_id': 'zzzz20261223220000_org_home_organization.ts',
   'user_home_org.org_id': 'zzzz20261223220000_org_home_organization.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
+  'integration_yida_target_edit_drafts.tenant_id': 'zzzz20261226100000_create_integration_yida_target_edit_drafts.ts',
 })
