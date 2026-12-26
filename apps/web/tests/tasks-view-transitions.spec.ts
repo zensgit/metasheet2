@@ -33,6 +33,7 @@ const h_ = vi.hoisted(() => ({
   loadTasksContext: vi.fn(),
   listTasks: vi.fn(),
   getTask: vi.fn(),
+  deleteTask: vi.fn(),
   createTask: vi.fn(),
   completeTask: vi.fn(),
   reopenTask: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock('../src/tasks/tasksContext', () => ({
 vi.mock('../src/tasks/tasksApi', () => ({
   listTasks: h_.listTasks,
   getTask: h_.getTask,
+  deleteTask: h_.deleteTask,
   // Package 1b: the detail page reads the names on the task; a bare stub answers undefined,
   // which the page reads as "no names" and leaves the ids as they are.
   getTaskPeople: vi.fn(),
@@ -113,6 +115,10 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import TasksView from '../src/views/tasks/TasksView.vue'
 import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
+import { installTaskListReturn, rememberTaskListOrigin, taskListOrigin } from '../src/tasks/taskListReturn'
+import { installTodoReturn, rememberTodoPosition } from '../src/todo/todoReturn'
+import { notifyAuthPrincipalChange, TOKEN_KEYS } from '../src/composables/authPrincipal'
+import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 
 function taskItem(over: Partial<{ id: string; title: string; status: 'open' | 'done'; completion_mode: 'all' | 'any' }> = {}) {
   return {
@@ -519,5 +525,178 @@ describe('TasksView hidden-by-filter create notice — its link and a route chan
     expect(router!.currentRoute.value.path).toBe('/tasks')
     expect(h_.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done')
     expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+  })
+})
+
+describe('TasksView return from a named task list', () => {
+  let stopList: () => void
+  let stopTodo: () => void
+
+  async function mountNamed(path: string) {
+    const stub = defineComponent({ render: () => null })
+    router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/tasks', name: 'tasks', component: TasksView },
+        { path: '/tasks/:id', name: 'task-detail', component: TasksView },
+        { path: '/task-lists/:id', name: 'task-list-detail', component: stub },
+        { path: '/todo', name: 'todo-center', component: stub },
+      ],
+    })
+    stopTodo = installTodoReturn(router)
+    stopList = installTaskListReturn(router)
+    await router.push(path)
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp({ render: () => h(RouterView) })
+    app.use(router)
+    app.mount(container)
+    await flush()
+    return router
+  }
+
+  afterEach(() => {
+    stopList()
+    stopTodo()
+    localStorage.removeItem(TOKEN_KEYS[0])
+    localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+  })
+
+  async function openFromList(listId = 'tl_1') {
+    const nav = await mountNamed('/task-lists/' + encodeURIComponent(listId))
+    rememberTaskListOrigin('/tasks/t1', listId)
+    await nav.push('/tasks/t1')
+    await flush()
+    return nav
+  }
+
+  function expectBack(href = '/tasks', text = '返回任务列表'): void {
+    const link = shown(container!, 'tasks-detail-back-link')
+    expect(link?.getAttribute('href')).toBe(href)
+    expect(link?.textContent).toContain(text)
+  }
+
+  it.each([
+    ['tl_1', '/task-lists/tl_1'],
+    ['a/b c', '/task-lists/a%2Fb%20c'],
+  ])('links the clicked task back to list %s', async (id, href) => {
+    await openFromList(id)
+    expectBack(href, '返回清单')
+    expect(taskListOrigin('/tasks/t1?other')).toBeNull()
+    expect(taskListOrigin(undefined)).toBeNull()
+  })
+
+  it('drops the list on another task and does not restore it on browser Back', async () => {
+    const nav = await openFromList()
+    await nav.push('/tasks/t2')
+    await flush()
+    expectBack()
+    expect(taskListOrigin('/tasks/t1')).toBeNull()
+    nav.back()
+    await vi.waitFor(() => expect(nav.currentRoute.value.path).toBe('/tasks/t1'))
+    expectBack()
+  })
+
+  it('returns to /tasks on a direct load', async () => {
+    await mountNamed('/tasks/t1')
+    expectBack()
+  })
+
+  it('rejects a remembered href for another task', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks/t2', 'tl_1')
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack()
+    expect(taskListOrigin('/tasks/t2')).toBeNull()
+  })
+
+  it('requires both the named list source and the task detail destination', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks', 'tl_1')
+    await nav.push('/tasks')
+    expect(taskListOrigin('/tasks')).toBeNull()
+    rememberTaskListOrigin('/tasks/t1', 'tl_1')
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack()
+  })
+
+  it('rejects a click if the session signature changes before navigation', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks/t1', 'tl_1')
+    localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack()
+    localStorage.removeItem(TOKEN_KEYS[0])
+    expect(taskListOrigin('/tasks/t1')).toBeNull()
+  })
+
+  it('checks the signature on read and updates the visible link on a session change', async () => {
+    await openFromList()
+    expectBack('/task-lists/tl_1', '返回清单')
+    localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+    expect(taskListOrigin('/tasks/t1')).toBeNull()
+    window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+    await flush()
+    expectBack()
+    localStorage.removeItem(TOKEN_KEYS[0])
+    expect(taskListOrigin('/tasks/t1')).toBeNull()
+  })
+
+  it('clears a pending click on a session reset even with the same signature', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    rememberTaskListOrigin('/tasks/t1', 'tl_1')
+    notifyAuthPrincipalChange()
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack()
+  })
+
+  it('never accepts two matching invalid signatures', async () => {
+    localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing' }))
+    await openFromList()
+    expectBack()
+  })
+
+  it('consumes a failed navigation without keeping the click for a retry', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    const unblock = nav.beforeEach(() => false)
+    rememberTaskListOrigin('/tasks/t1', 'tl_1')
+    expect(await nav.push('/tasks/t1')).toBeTruthy()
+    expect(taskListOrigin('/tasks/t1')).toBeNull()
+    unblock()
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack()
+  })
+
+  it('clears the current hop even when navigation away fails', async () => {
+    const nav = await openFromList()
+    nav.beforeEach(() => false)
+    expect(await nav.push('/tasks')).toBeTruthy()
+    await flush()
+    expect(nav.currentRoute.value.path).toBe('/tasks/t1')
+    expectBack()
+  })
+
+  it('returns to the originating list after confirming delete', async () => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail() })
+    h_.deleteTask.mockResolvedValue({ kind: 'ok', id: 't1', deleted: true })
+    const nav = await openFromList()
+    shown(container!, 'tasks-detail-delete')!.click()
+    await flush()
+    shown(container!, 'tasks-detail-delete-confirm-yes')!.click()
+    await vi.waitFor(() => expect(nav.currentRoute.value.fullPath).toBe('/task-lists/tl_1'))
+    expect(h_.deleteTask).toHaveBeenCalledWith('t1')
+  })
+
+  it('keeps the existing return to My to-dos', async () => {
+    const nav = await mountNamed('/todo')
+    rememberTodoPosition('/tasks/t1', { scrollTop: 0, query: '', source: 'task', sort: 'updated', page: 1 })
+    await nav.push('/tasks/t1')
+    await flush()
+    expectBack('/todo', '返回我的待办')
   })
 })

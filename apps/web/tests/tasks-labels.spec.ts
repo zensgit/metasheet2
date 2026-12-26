@@ -202,6 +202,7 @@ import TasksSettingsView from '../src/views/tasks/TasksSettingsView.vue'
 import TasksTodoBadge from '../src/tasks/TasksTodoBadge.vue'
 import TaskListView from '../src/views/tasks/TaskListView.vue'
 import { useLocale } from '../src/composables/useLocale'
+import * as taskListReturn from '../src/tasks/taskListReturn'
 import {
   TASKS_CODE_KEYS,
   TASKS_EN,
@@ -1320,6 +1321,20 @@ describe('locale flip after mount — TasksView', () => {
     await flush()
     expect(el.querySelector('h1')?.textContent).toBe('任务详情')
     expect(must(el, 'tasks-detail-parent-error').textContent?.trim()).toBe('无效的父任务')
+  })
+
+  it('detail: the back link to a named list follows the locale', async () => {
+    const origin = vi.spyOn(taskListReturn, 'taskListOrigin').mockReturnValue('tl_1')
+    try {
+      const el = await mountViewAt('/tasks/t1')
+      expect(must(el, 'tasks-detail-back-link').textContent).toContain('返回清单')
+
+      setLocale('en')
+      await flush()
+      expect(must(el, 'tasks-detail-back-link').textContent).toContain('Back to the list')
+    } finally {
+      origin.mockRestore()
+    }
   })
 
   it('detail: the viewer-local instants follow the locale too', async () => {
