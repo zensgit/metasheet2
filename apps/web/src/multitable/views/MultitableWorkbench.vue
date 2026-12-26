@@ -516,7 +516,7 @@
           :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :can-comment="effectiveRowActions.canComment"
           :comment-presence="commentPresenceState.presenceByRecordId.value"
-          @select-record="onSelectRecord" @go-to-page="grid.goToPage" @create-record="onKanbanCreateRecord"
+          @select-record="onSelectRecord" @go-to-page="onGoToPage" @create-record="onKanbanCreateRecord"
           @open-comments="onOpenRecordComments"
           @open-field-comments="onOpenGridFieldComments"
           :view-id="workbench.activeViewId.value" :view-config-refusals="viewConfigRefusals" :view-settings-locked-hint="sharedViewSettingsLockedHint"
@@ -642,7 +642,7 @@
           :remote-cursors-by-cell="sheetPresenceState.remoteCursorsByCell.value"
           @cursor-focus="onCellCursorFocus"
           @select-record="onSelectRecord" @toggle-sort="onToggleSort" @patch-cell="onPatchCell"
-          @go-to-page="grid.goToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
+          @go-to-page="onGoToPage" @load-more="grid.loadMore" @open-link-picker="onGridLinkPicker" @open-person-picker="onGridPersonPicker" @resize-column="onSetColumnWidth"
           @bulk-delete="onBulkDelete" @bulk-edit="onBulkEditRequest" @bulk-restore="onBulkRestoreRequest" @reorder-field="onReorderField"
           @create-record="onAddRecord"
           @create-manual-row="openManualRowDialog"
@@ -677,6 +677,7 @@
         :fetch-record="fetchLinkedRecordFn"
         :opener-el="inspectorOpenerEl"
         :field-errors="inspectorFieldErrors"
+        :date-reverts="inspectorDateReverts"
         :sheet-id="workbench.activeSheetId.value ?? undefined"
         :view-id="workbench.activeViewId.value ?? undefined"
         :base-id="activeBaseId || undefined"
@@ -2427,6 +2428,9 @@ const formFieldErrors = ref<Record<string, string>>({})
 type InspectorFieldErrorOrigin = 'field' | 'conflict'
 const inspectorFieldErrorEntries = ref<Record<string, { message: string; origin: InspectorFieldErrorOrigin }>>({})
 const inspectorPatchOwners = new Map<string, object>()
+// Counts, per field, the saves that failed with nothing shown under the field. A date box keeps the day it was given until
+// its value changes, and for a record that is not on the page a failed save changes nothing.
+const inspectorDateReverts = ref<Record<string, number>>({})
 const inspectorFieldErrors = computed<Record<string, string>>(() =>
   Object.fromEntries(Object.entries(inspectorFieldErrorEntries.value).map(([fieldId, entry]) => [fieldId, entry.message])),
 )
@@ -2929,8 +2933,17 @@ const gridUsesInfiniteScroll = computed(() => grid.groupFields.value.length === 
 // internally before emitting, so this is belt-and-suspenders.
 const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canLoadMore.value)
 // Rows-per-page select (MetaGridTable footer): store the choice for this user + sheet, then reload page 1 at it.
+// A half-typed filter date blocks these until it is corrected. The panel that explains it may be closed by now.
+function blockedByFilterDraft(): boolean {
+  if (!grid.filterInvalid?.value || toolbarViewSettingsLockedHint.value) return false
+  showError(isZh.value ? '筛选条件里有未填完的日期或时间，请先改好或删除该条件。' : 'A filter has an unfinished date or time. Correct or remove it first.')
+  return true
+}
+function onGoToPage(page: number) {
+  if (!blockedByFilterDraft()) grid.goToPage(page)
+}
 function onSetGridPageSize(size: number) {
-  if (grid.filterInvalid?.value && !toolbarViewSettingsLockedHint.value) return
+  if (blockedByFilterDraft()) return
   const next = clampGridPageSize(size)
   writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)
@@ -3886,7 +3899,7 @@ async function onMentionPopoverSelect(payload: { rowId: string; fieldId: string 
 }
 
 function onToggleSort(fieldId: string) {
-  if (grid.filterInvalid?.value || toolbarViewSettingsLockedHint.value) return
+  if (toolbarViewSettingsLockedHint.value || blockedByFilterDraft()) return
   // The next step from the arrow the header shows.
   const ex = appliedSortRules.value.find((r) => r.fieldId === fieldId)
   if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
@@ -5303,6 +5316,9 @@ async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unk
     // rendered, still open on this record). Asked synchronously, before any write — see the doc on
     // `canAnchorFieldError` in MetaRecordInspector.vue. `false`/unmounted → today's toast, no entry.
     const anchorable = own && recordInspectorRef.value?.canAnchorFieldError(record.id, fieldId) === true && latestRequest
+    const revertDate = () => {
+      if (latestRequest) inspectorDateReverts.value = { ...inspectorDateReverts.value, [fieldId]: (inspectorDateReverts.value[fieldId] ?? 0) + 1 }
+    }
     const toastText = (text: string) => text || metaCoreLabel('grid.errorPatchCell', isZh.value)
     if (route === 'field') {
       const message = fieldAnchoredPatchMessage(failure)
@@ -5312,6 +5328,7 @@ async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unk
         setInspectorFieldError(fieldId, message, 'field')
         return
       }
+      revertDate()
       showError(toastText(message))
       return
     }
@@ -5323,9 +5340,11 @@ async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unk
       // path always fired: round 1 suppressed it, round 2 restores it so §4 item 11's "all other codes
       // keep the toast" is true verbatim (banner + marker + toast).
       if (anchorable) setInspectorFieldError(fieldId, conflictMessage.value || failure.message, 'conflict')
+      else revertDate()
       showError(toastText(failure.message))
       return
     }
+    revertDate()
     showError(toastText(failure.message))
     return
   }
