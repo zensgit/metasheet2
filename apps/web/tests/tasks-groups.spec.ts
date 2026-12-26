@@ -3127,6 +3127,168 @@ describe('/task-lists/:id — filtered board', () => {
   })
 })
 
+describe('phone list groups', () => {
+  const organize = 'tasks-group-organize'
+  const remove = 'tasks-list-detail-item-remove'
+  const join = 'tasks-group-add-to-order'
+  const select = 'tasks-group-move-to'
+  let media: EventTarget & { matches: boolean }
+
+  beforeEach(() => {
+    media = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', () => media)
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function resize(narrow: boolean) {
+    media.matches = narrow
+    media.dispatchEvent(Object.assign(new Event('change'), { matches: narrow }))
+    await flush()
+  }
+
+  it('organizes one group including its unsorted tail, leaving only title, status and due when closed', async () => {
+    listRows.tl_1[0].subtask_progress = { done: 1, total: 3 }
+    listPlacements.tl_1.push(at('tg_l1', 't2', 0))
+    const el = await mountAt('/task-lists/tl_1')
+    const group = section(el, 'tg_l1')
+    const toggle = must(group, organize)
+    expect(shownAll(el, organize)).toHaveLength(2)
+    expect(toggle.textContent).toBe('整理')
+    expect(toggle.getAttribute('aria-controls')).toBe(group.id)
+    expect(group.id).toBeTruthy()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(Array.from(rowOf(el, 't1').children, node => node.getAttribute('data-testid'))).toEqual([
+      'tasks-list-detail-item-link', 'tasks-list-detail-item-status', 'tasks-list-detail-item-due',
+    ])
+    expect(el.querySelector('[data-task-id] :is(button, select, [draggable])')).toBeNull()
+    await click(group, organize)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(shownAll(el, remove)).toHaveLength(2)
+    expect(shownAll(el, select)).toHaveLength(2)
+    must(rowOf(el, 't1'), 'task-subtask-progress')
+    must(rowOf(el, 't1'), join)
+    must(rowOf(el, 't2'), 'tasks-group-move-down')
+    expect(shown(rowOf(el, 't3'), remove)).toBeNull()
+    await clickIn(el, 't2', remove)
+    expect(document.activeElement).toBe(inRow(el, 't2', remove + '-confirm-yes'))
+    await clickIn(el, 't2', remove + '-confirm-cancel')
+    expect(document.activeElement).toBe(inRow(el, 't2', remove))
+    await click(group, organize)
+    expect(document.activeElement).toBe(toggle)
+    expect(el.querySelector('[data-task-id] :is(button, select, [draggable])')).toBeNull()
+  })
+
+  it('offers no organize button to readers on flat or grouped rows', async () => {
+    for (const id of ['tl_1', 'tl_2']) lists[id] = listBody(id, { myRole: 'read', ownerId: 'u9', createdBy: 'u9' })
+    h_.listGroupsReply.mockImplementationOnce(NOT_FOUND)
+    const el = await mountAt('/task-lists/tl_1')
+    must(el, 'tasks-list-detail-items')
+    expect(shown(el, organize)).toBeNull()
+    await go('/task-lists/tl_2')
+    expect(board(el)).toBeTruthy()
+    expect(shown(el, organize)).toBeNull()
+  })
+
+  it('keeps flat removal behind one toggle for editors', async () => {
+    h_.isZh = false
+    lists.tl_1 = listBody('tl_1', { myRole: 'edit', ownerId: 'u9' })
+    h_.listGroupsReply.mockImplementationOnce(NOT_FOUND)
+    const el = await mountAt('/task-lists/tl_1')
+    expect(shown(el, remove)).toBeNull()
+    expect(text(el, organize)).toBe('Organize')
+    expect(must(el, organize).getAttribute('aria-controls')).toBe(must(el, 'tasks-list-detail-items').id)
+    await click(el, organize)
+    expect(shownAll(el, remove)).toHaveLength(3)
+    await resize(false)
+    expect(document.activeElement).toBe(inRow(el, 't1', remove))
+  })
+
+  it('reveals the destination and restores the same task after a join, cross-group move and step', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    await click(section(el, 'tg_l1'), organize)
+    inRow(el, 't1', join).focus()
+    await clickIn(el, 't1', join)
+    expect(document.activeElement).toBe(inRow(el, 't1', select))
+    await pick(el, 't1', 'tg_x')
+    expect(document.activeElement).toBe(inRow(el, 't1', select))
+    expect(must(section(el, 'tg_x'), organize).getAttribute('aria-expanded')).toBe('true')
+    inRow(el, 't1', 'tasks-group-move-up').focus()
+    await clickIn(el, 't1', 'tasks-group-move-up')
+    expect(document.activeElement).toBe(inRow(el, 't1', select))
+    expect(writes()).toHaveLength(3)
+  })
+
+  it('keeps a dragged task visible for organizing while the move is pending', async () => {
+    const move = deferred<Response>()
+    h_.listPlaceReply.mockReturnValueOnce(move.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(section(el, 'tg_x'), organize)
+    await drag(el, 't3', { group: 'tg_l1' })
+    expect(must(section(el, 'tg_l1'), organize).getAttribute('aria-expanded')).toBe('true')
+    expect(disabled(inRow(el, 't3', select))).toBe(true)
+    move.resolve(codeResponse('INVALID_GROUP'))
+    await flush()
+    expect(disabled(inRow(el, 't3', select))).toBe(false)
+  })
+
+  it('stays open during a move and reveals the server group on late failure without stealing focus', async () => {
+    const late = deferred<Response>()
+    h_.listPlaceReply.mockReturnValueOnce(late.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(section(el, 'tg_l1'), organize)
+    inRow(el, 't1', join).focus()
+    await clickIn(el, 't1', join)
+    await resize(false)
+    await resize(true)
+    const toggle = must(section(el, 'tg_l1'), organize)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(disabled(toggle)).toBe(true)
+    const other = must(el, 'tasks-list-detail-members')
+    other.focus()
+    listPlacements.tl_1.push(at('tg_x', 't1', 1))
+    late.resolve(codeResponse('INVALID_POSITION'))
+    await flush()
+    expect(must(section(el, 'tg_x'), organize).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(other)
+  })
+
+  it('retains focused controls across widths without reading again and resets on another list', async () => {
+    media.matches = false
+    const el = await mountAt('/task-lists/tl_1')
+    const before = calls().length
+    expect(shown(el, organize)).toBeNull()
+    const move = inRow(el, 't3', select)
+    move.focus()
+    await resize(true)
+    expect(document.activeElement).toBe(move)
+    expect(shown(rowOf(el, 't1'), join)).toBeNull()
+    await click(section(el, 'tg_l1'), organize)
+    await resize(false)
+    expect(document.activeElement).toBe(inRow(el, 't1', remove))
+    expect(calls()).toHaveLength(before)
+    await resize(true)
+    expect(document.activeElement).toBe(inRow(el, 't1', remove))
+    await go('/task-lists/tl_2')
+    expect(must(el, organize).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keeps row controls in wide order without matchMedia', async () => {
+    vi.stubGlobal('matchMedia', undefined)
+    const el = await mountAt('/task-lists/tl_1')
+    expect(shown(el, organize)).toBeNull()
+    const order = (id: string) => Array.from(rowOf(el, id).querySelectorAll('button, a, select'), node => node.getAttribute('data-testid'))
+    expect(order('t1')).toEqual(['tasks-list-detail-item-link', remove, join, select])
+    expect(order('t3')).toEqual(['tasks-list-detail-item-link', remove, 'tasks-group-move-up', 'tasks-group-move-down', select])
+  })
+
+  it('wraps long group names and keeps compact row spacing within the phone breakpoint', async () => {
+    const source = (await import('../src/views/tasks/TaskGroupBoard.vue?raw')).default
+    const phone = source.split('@media (max-width: 640px)')[1]
+    expect(phone).toMatch(/\.tasks-group-board--compact\s*\{[^}]*overflow-wrap: anywhere;/)
+    expect(phone).toMatch(/\.tasks-group-board--compact \.tasks-group-board__row\s*\{[^}]*padding: 4px 0;/)
+  })
+})
+
 describe('/task-lists/:id — who may change the groups', () => {
   it.each(['owner', 'edit'] as const)('%s: moves, handles and the group forms', async (role) => {
     lists.tl_1 = listBody('tl_1', { myRole: role, ownerId: role === 'owner' ? 'u1' : 'u9' })

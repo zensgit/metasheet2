@@ -780,23 +780,153 @@ describe('list page — local filters', () => {
     await flush()
   }
 
-  it.each(['return link', 'browser Back'] as const)('restores due order with fresh rows via %s', async (way) => {
+  const filters = 'tasks-list-detail-filters-toggle'
+  const organize = 'tasks-group-organize'
+
+  function phone() {
+    const media = Object.assign(new EventTarget(), { matches: true })
+    const match = vi.fn(() => media)
+    vi.stubGlobal('matchMedia', match)
+    return async (width: number) => {
+      expect(match).toHaveBeenCalledWith('(max-width: 640px)')
+      media.matches = width <= 640
+      media.dispatchEvent(Object.assign(new Event('change'), { matches: media.matches }))
+      await flush()
+    }
+  }
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('counts active phone list filters and preserves fields, focus and requests across 640px', async () => {
+    const resize = phone()
+    const el = await mountAt('/task-lists/tl_1')
+    const toggle = must(el, filters)
+    const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!
+    expect(text(el, filters)).toBe('筛选')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(panel.hidden).toBe(true)
+    for (const field of [search(el), status(el), sort(el)]) expect(field.closest('[inert]')).toBe(panel)
+    const reads = fetchCalls().length
+    await click(el, filters)
+    expect(panel.hidden || panel.hasAttribute('inert')).toBe(false)
+    await typeInto(el, 'tasks-list-detail-search', '  ')
+    expect(text(el, filters)).toBe('筛选')
+    await typeInto(el, 'tasks-list-detail-search', 'Two')
+    await chooseStatus(el, 'done')
+    await chooseSort(el, 'due')
+    await click(el, filters)
+    expect(text(el, filters)).toBe('筛选 (3)')
+    expect(panel.hidden).toBe(true)
+    expect(ids(el)).toEqual(['t2'])
+    const input = search(el)
+    await resize(641)
+    expect(shown(el, filters)).toBeNull()
+    expect(document.activeElement).toBe(input)
+    await resize(640)
+    expect(document.activeElement).toBe(input)
+    expect(must(el, filters).getAttribute('aria-expanded')).toBe('true')
+    expect([input.value, status(el).value, sort(el).value]).toEqual(['Two', 'done', 'due'])
+    await click(el, 'tasks-list-detail-clear-filters')
+    expect(text(el, filters)).toBe('筛选 (1)')
+    expect(fetchCalls()).toHaveLength(reads)
+  })
+
+  it('reveals phone list filters before restoring search focus when a row disappears', async () => {
+    phone()
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, filters)
+    await chooseStatus(el, 'done')
+    await click(el, filters)
+    await click(el, organize)
+    await click(el, 'tasks-list-detail-item-remove')
+    items.tl_1 = [item('t2', 'Task Two')]
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(document.activeElement).toBe(search(el))
+    expect(search(el).closest('[hidden], [inert]')).toBeNull()
+  })
+
+  it.each(['removed', 'refused', 'moved on'])('restores phone list removal focus when needed (%s)', async (outcome) => {
+    const resize = phone()
+    const pending = deferred<Response>()
+    if (outcome !== 'removed') h_.removeItemReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    if (outcome === 'refused') await resize(641)
+    else await click(el, organize)
+    await click(el, 'tasks-list-detail-item-remove')
+    await click(el, 'tasks-list-detail-item-remove-confirm-yes')
+    if (outcome === 'refused') {
+      // jsdom can leave focus on a disabled button after blur.
+      const link = must(el, 'tasks-list-detail-back-link')
+      link.focus()
+      link.blur()
+      expect(document.activeElement).toBe(document.body)
+      await resize(320)
+      expect(must(el, organize).getAttribute('aria-expanded')).toBe('true')
+    }
+    if (outcome === 'moved on') must(el, filters).focus()
+    if (outcome !== 'removed') {
+      pending.resolve(jsonResponse(500, {}))
+      await flush()
+    }
+    const target = outcome === 'moved on' ? filters : outcome === 'removed' ? organize : 'tasks-list-detail-item-remove'
+    expect(document.activeElement).toBe(must(el, target))
+  })
+
+  it.each(['list', 'account'])('folds phone list filters and group controls on a new %s', async (change) => {
+    phone()
+    const previous = localStorage.getItem('auth_token')
+    try {
+      const el = await mountAt('/task-lists/tl_1')
+      await click(el, filters)
+      await click(el, organize)
+      if (change === 'list') await go('/task-lists/tl_2')
+      else {
+        localStorage.setItem('auth_token', 'another-list-reader')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        await flush()
+      }
+      for (const id of [filters, organize]) expect(must(el, id).getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('sizes phone list controls and checkbox labels and wraps long names', async () => {
+    const source = (await import('../src/views/tasks/TaskListView.vue?raw')).default
+    const create = (await import('../src/views/tasks/TaskListCreateForm.vue?raw')).default
+    const compact = source.split('@media (max-width: 640px)')[1]
+    expect(compact).toMatch(/\.tasks-list-page--compact :deep\(:is\(button, select, input, a\)\)\s*\{[^}]*min-height: 32px;[^}]*max-width: 100%;/)
+    expect(compact).toMatch(/\.tasks-list-page--compact :deep\(a\)\s*\{[^}]*display: inline-flex;/)
+    expect(compact).toMatch(/\.tasks-list-page--compact\s*\{[^}]*overflow-wrap: anywhere;/)
+    expect(compact).toMatch(/\.tasks-list-page__filters\[hidden\]\s*\{[^}]*display: none;/)
+    expect(create.split('@media (max-width: 640px)')[1]).toMatch(/fieldset label\s*\{[^}]*display: inline-flex;[^}]*min-height: 32px;/)
+  })
+
+  it.each(['return link', 'browser Back', 'phone Back'] as const)('restores due order with fresh rows via %s', async (way) => {
+    if (way === 'phone Back') phone()
     items.tl_1 = [item('t1', 'Undated'), item('t2', 'Early', { due_at: '2031-03-01T08:00:00Z' })]
     const el = await mountAt('/task-lists/tl_1')
     busListeners.push(installTaskListReturn(router!))
     const storage = vi.spyOn(Storage.prototype, 'setItem')
     try {
+      if (way === 'phone Back') await click(el, filters)
       await chooseSort(el, 'due')
       // Vue can skip the link's click after capture if it was mounted in the same millisecond.
       await new Promise(resolve => setTimeout(resolve, 5))
       await click(el, 'tasks-list-detail-item-link')
       await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/tasks/t2'))
       items.tl_1[1].status = 'done'
-      if (way === 'browser Back') router!.back()
+      if (way !== 'return link') router!.back()
       else await go('/task-lists/tl_1')
       await vi.waitFor(() => expect(router!.currentRoute.value.fullPath).toBe('/task-lists/tl_1'))
       await flush()
       expect(sort(el).value).toBe('due')
+      if (way === 'phone Back') {
+        expect(text(el, filters)).toBe('筛选 (1)')
+        expect(must(el, filters).getAttribute('aria-expanded')).toBe('false')
+      }
       expect(ids(el)).toEqual(['t2', 't1'])
       expect(text(el, 'tasks-list-detail-item-status')).toBe(TASKS_ZH.statusDone)
       expect(storage).not.toHaveBeenCalled()

@@ -3,6 +3,7 @@
     v-if="model"
     ref="rootRef"
     class="tasks-group-board"
+    :class="{ 'tasks-group-board--compact': narrow }"
     data-testid="tasks-list"
     :data-scope="scope"
     :aria-busy="pending ? 'true' : 'false'"
@@ -33,6 +34,7 @@
     <section
       v-for="(group, groupIndex) in boardGroups"
       :key="groupKey(group)"
+      :id="narrow ? `tasks-group-${groupIndex}` : undefined"
       class="tasks-group"
       data-testid="tasks-group"
       :data-group-id="group.id ?? ''"
@@ -45,6 +47,17 @@
         <h3 :id="`tasks-group-heading-${groupIndex}`" class="tasks-group__name" data-testid="tasks-group-name">{{ group.name }}</h3>
         <span class="tasks-group__count" data-testid="tasks-group-count">{{ fmt.groupsItemCount(countOf(group)) }}</span>
         <template v-if="canManage">
+          <button
+            v-if="narrow && countOf(group)"
+            type="button"
+            class="tasks-view__toggle"
+            data-testid="tasks-group-organize"
+            :aria-controls="`tasks-group-${groupIndex}`"
+            :aria-describedby="`tasks-group-heading-${groupIndex}`"
+            :aria-expanded="!collapsed(groupKey(group))"
+            :disabled="pending"
+            @click="toggleGroup(groupKey(group), $event)"
+          >{{ t.organize }}</button>
           <TaskGroupOrderControls
             :group-name="group.name"
             :up-disabled="!groupOrderEnabled || groupIndex === 0"
@@ -149,7 +162,7 @@
           @drop.stop="onDropOnRow(groupKey(group), taskId, $event)"
         >
           <span
-            v-if="canManage"
+            v-if="canManage && !collapsed(groupKey(group))"
             class="tasks-group-board__handle"
             data-testid="tasks-group-drag-handle"
             role="img"
@@ -158,8 +171,8 @@
             @dragstart="onDragStart(taskId, $event)"
             @dragend="onDragEnd"
           ></span>
-          <slot name="row" :item="rowOf(taskId)" />
-          <span v-if="canManage" class="tasks-group-board__moves">
+          <slot name="row" :item="rowOf(taskId)" :collapsed="collapsed(groupKey(group))" />
+          <span v-if="canManage && !collapsed(groupKey(group))" class="tasks-group-board__moves">
             <button
               type="button"
               data-testid="tasks-group-move-up"
@@ -210,8 +223,8 @@
             @dragover="onDragOver"
             @drop.stop="onDropOnRow(DEFAULT_GROUP_KEY, taskId, $event)"
           >
-            <slot name="row" :item="rowOf(taskId)" />
-            <span v-if="canManage" class="tasks-group-board__moves">
+            <slot name="row" :item="rowOf(taskId)" :collapsed="collapsed(DEFAULT_GROUP_KEY)" />
+            <span v-if="canManage && !collapsed(DEFAULT_GROUP_KEY)" class="tasks-group-board__moves">
               <button
                 type="button"
                 data-testid="tasks-group-add-to-order"
@@ -280,9 +293,26 @@
         @click="onRefresh"
       >{{ t.groupsRefresh }}</button>
     </div>
-    <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid" @keydown.capture="onListRemoveKey">
+    <button
+      v-if="narrow && canManage && items.length"
+      type="button"
+      class="tasks-view__toggle"
+      data-testid="tasks-group-organize"
+      aria-controls="tasks-group-flat"
+      :aria-expanded="!collapsed(null)"
+      :disabled="pending"
+      @click="toggleGroup(null, $event)"
+    >{{ t.organize }}</button>
+    <ul
+      v-if="items.length > 0"
+      :id="narrow ? 'tasks-group-flat' : undefined"
+      class="tasks-group-board__flat"
+      :class="{ 'tasks-group-board--compact': narrow }"
+      :data-testid="flatTestid"
+      @keydown.capture="onListRemoveKey"
+    >
       <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id" :aria-label="item.title">
-        <slot name="row" :item="item" />
+        <slot name="row" :item="item" :collapsed="collapsed(null)" />
       </li>
     </ul>
   </template>
@@ -366,6 +396,7 @@ import {
 
 const props = defineProps<{
   scope: TaskGroupScope
+  narrow?: boolean
   identityHolds: () => boolean
   /** Host interactions also supersede an automatic read that started before them. */
   hostInteractionGeneration?: () => number
@@ -409,7 +440,7 @@ const emit = defineEmits<{
 }>()
 
 // [fe-33] each row's content is the host's: the flat list and the board render the same slot.
-defineSlots<{ row(props: { item: TaskListItem }): unknown }>()
+defineSlots<{ row(props: { item: TaskListItem; collapsed: boolean }): unknown }>()
 
 const { isZh } = useLocale()
 const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
@@ -497,6 +528,47 @@ const hiddenCount = computed(() => model.value?.hidden.length ?? 0)
 function countOf(group: TaskGroup): number {
   return orderedIds(group).length + (group.isDefault ? tailIds.value.length : 0)
 }
+
+// The flat list has no group key. The unsorted tail shares the default group's key.
+const openGroups = ref(new Set<string | null>())
+
+function collapsed(key: string | null): boolean {
+  return props.narrow === true && !openGroups.value.has(key)
+}
+
+function toggleGroup(key: string | null, event: MouseEvent): void {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  if (openGroups.value.has(key)) openGroups.value.delete(key)
+  else openGroups.value.add(key)
+}
+
+function revealTask(taskId: string): void {
+  if (!model.value) openGroups.value.add(null)
+  else {
+    const location = locateTask(model.value, taskId)
+    if (location) openGroups.value.add(location.key)
+  }
+}
+
+watch(() => props.canManage, () => openGroups.value.clear())
+
+watch(() => props.narrow, async (small) => {
+  const active = document.activeElement
+  if (small && props.canManage) {
+    if (!props.pending) openGroups.value.clear()
+    // Disabling a pending removal can already have blurred the confirm button.
+    const prompt = props.pending && document.querySelector('[data-testid="tasks-list-detail-item-remove-confirm"]')
+    const control = prompt || (active?.matches('button, select') ? active : null)
+    const taskId = control?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+    if (taskId) revealTask(taskId)
+  } else if (active?.matches('[data-testid="tasks-group-organize"]')) {
+    const group = document.getElementById(active.getAttribute('aria-controls') ?? '')
+    await nextTick()
+    if (document.activeElement !== document.body) return
+    const first = group?.querySelector<HTMLElement>('[data-task-id] :is(button:enabled, select:enabled)')
+    ;(first ?? group?.querySelector<HTMLElement>('a[href]'))?.focus()
+  }
+})
 
 // [fe-35] the board's index space must be the server's for a move to count right. Under a status
 // filter the hidden entries keep it so (`tasks/tasksGroupBoard.ts`, G2-core design §4.1).
@@ -604,6 +676,7 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
   const token = beginWrite()
   if (token === null) return
   if (control !== null) watchMoveFocus(move.taskId, control)
+  if (props.scope === 'list') openGroups.value.add(move.key)
   const applied = applyMove(board, move)
   // The place the user sees: the shown index, which the PUT position exceeds by the hidden entries
   // before it.
@@ -638,6 +711,8 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
     await applyFailure(result, () => undefined)
   } finally {
     endWrite(token)
+    // A failed move can return to another group after the user has focused something else.
+    if (token === writeToken && props.narrow && props.canManage) revealTask(move.taskId)
     if (control !== null) void restoreFocus(token, move.taskId, control)
   }
 }
@@ -1166,5 +1241,22 @@ onBeforeUnmount(() => {
   flex-basis: 100%;
   margin: 0;
   color: var(--el-color-danger, #c45656);
+}
+
+@media (max-width: 640px) {
+  .tasks-group-board--compact {
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-group-board--compact .tasks-group-board__row {
+    gap: 4px 8px;
+    padding: 4px 0;
+  }
+
+  .tasks-group-board--compact .tasks-group__rename,
+  .tasks-group-board--compact .tasks-group__column-moves {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
 }
 </style>

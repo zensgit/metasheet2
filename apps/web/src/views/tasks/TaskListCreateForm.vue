@@ -282,4 +282,12 @@ defineExpose({ reset })
   margin: 0;
   color: var(--el-color-danger);
 }
+
+@media (max-width: 640px) {
+  .tasks-list-page--compact .list-create-task fieldset label {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+  }
+}
 </style>

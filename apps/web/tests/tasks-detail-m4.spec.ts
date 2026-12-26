@@ -732,6 +732,178 @@ describe('Create from task', () => {
 // Rendering
 // ---------------------------------------------------------------------------------------------
 
+describe('phone task editor', () => {
+  const toggle = 'tasks-detail-editor-toggle'
+  const panel = 'tasks-detail-editor'
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  function viewport(width = 390) {
+    const media = Object.assign(new EventTarget(), { matches: width <= 640 })
+    const match = vi.fn(() => media)
+    vi.stubGlobal('matchMedia', match)
+    return async (next: number) => {
+      expect(match).toHaveBeenCalledWith('(max-width: 640px)')
+      media.matches = next <= 640
+      media.dispatchEvent(Object.assign(new Event('change'), { matches: media.matches }))
+      await flush()
+    }
+  }
+
+  it.each([641, undefined])('keeps the wide controls in order at %s or without matchMedia', async (width) => {
+    if (width) viewport(width)
+    else vi.stubGlobal('matchMedia', undefined)
+    const el = await mountAt('/tasks/t1')
+    expect(shown(el, toggle)).toBeNull()
+    const order = ['tasks-detail-complete-button', 'tasks-detail-editor-title', 'tasks-detail-editor-description',
+      'tasks-detail-editor-due-date', 'tasks-detail-editor-submit', 'tasks-detail-comment-input']
+    const visible = Array.from(el.querySelectorAll<HTMLElement>('button, input, textarea')).filter(node => !node.closest('[hidden], [inert]'))
+    expect(visible.map(node => node.dataset.testid).filter(id => id && order.includes(id))).toEqual(order)
+  })
+
+  it('keeps the summary, completion and comment outside the folded form', async () => {
+    viewport()
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ title: '检查设备', listIds: [] })))
+    const el = await mountAt('/tasks/t1')
+    const button = must(el, toggle)
+    const editor = must(el, panel)
+    expect(text(el, toggle)).toBe('编辑任务')
+    expect(button.getAttribute('aria-controls')).toBe(editor.id)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(editor.hidden).toBe(true)
+    expect(must(el, 'tasks-detail-editor-form').closest('[inert]')).toBe(editor)
+    for (const id of ['title', 'due', 'assignees', 'complete-button', 'comment-input']) {
+      expect(must(el, `tasks-detail-${id}`).closest('[hidden], [inert]')).toBeNull()
+    }
+    await click(el, toggle)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(editor.hidden || editor.hasAttribute('inert')).toBe(false)
+  })
+
+  it('completes a task and posts a comment without opening the editor', async () => {
+    viewport(390)
+    const task = detailBody({ title: '点检设备', listIds: [] })
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, task))
+      .mockReturnValueOnce(jsonResponse(200, { ...task, status: 'done', version: 4 }))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-complete-button')
+    expect(requests('POST', '/api/tasks/t1/complete')).toHaveLength(1)
+    expect(text(el, 'tasks-detail-status')).toBe(TASKS_ZH.statusDone)
+    const post = { id: 'c1', taskId: 't1', authorId: 'u1', body: '已检查', deleted: false, createdAt: '2031-03-15T02:00:00Z' }
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, post))
+    h_.commentsReply.mockReturnValueOnce(jsonResponse(200, { items: [post], total: 1 }))
+    typeComment(el, post.body)
+    await click(el, 'tasks-detail-comment-submit')
+    expect(requests('POST', '/api/tasks/t1/comments')).toHaveLength(1)
+    expect(text(el, 'tasks-detail-comment-body')).toBe(post.body)
+    expect(must(el, panel).hidden).toBe(true)
+    expect(patchBodies()).toEqual([])
+  })
+
+  it('puts the comment input before secondary sections and older comments on phones', async () => {
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    const phone = source.split('@media (max-width: 640px)')[1]
+    expect(phone).toMatch(/\.tasks-view--detail-compact \.tasks-view__detail\s*\{[^}]*gap: 4px;/)
+    expect(phone).toMatch(/\.tasks-view--detail-compact :is\(\.tasks-detail-lists, \.tasks-view__subtasks, \.tasks-view__followers,[^{]*\{[^}]*order: 1;/)
+    expect(phone).toMatch(/\.tasks-view--detail-compact \.tasks-view__comments > ul\s*\{[^}]*order: 1;/)
+  })
+
+  it('sizes detail controls and wraps long text on phones', async () => {
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    const phone = source.split('@media (max-width: 640px)')[1]
+    expect(phone).toMatch(/\.tasks-view--detail-compact :deep\(:is\(button, select, input, textarea, a\)\)\s*\{[^}]*min-height: 32px;[^}]*max-width: 100%;/)
+    expect(phone).toMatch(/\.tasks-view--detail-compact :deep\(a\)\s*\{[^}]*display: inline-flex;/)
+    expect(phone).toMatch(/\.tasks-view--detail-compact\s*\{[^}]*overflow-wrap: anywhere;/)
+    expect(phone).toMatch(/\.tasks-view__create-comment\s*\{[^}]*flex-wrap: wrap;/)
+  })
+
+  it('guards a folded draft and resets on a new task', async () => {
+    viewport()
+    const el = await mountAt('/tasks/t1')
+    await click(el, toggle)
+    await typeInto(el, 'title', 'Mine')
+    await click(el, toggle)
+    expect(document.activeElement).toBe(must(el, toggle))
+    expect(text(el, toggle)).toContain('未保存')
+    expect(unloadPrevented()).toBe(true)
+    const leave = go('/tasks/t2')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('任务有未保存的修改')
+    await click(el, 'tasks-description-continue')
+    await leave
+    await click(el, toggle)
+    expect(control(el, 'title').value).toBe('Mine')
+    await discardAndGo(el, '/tasks/t2')
+    expect(must(el, panel).hidden).toBe(true)
+    expect(text(el, toggle)).toBe('编辑任务')
+  })
+
+  it('preserves focus and an unfinished date across 640px without requests', async () => {
+    const resize = viewport(640)
+    h_.zh = false
+    const el = await mountAt('/tasks/t1')
+    const reads = fetchCalls().length
+    expect(text(el, toggle)).toBe('Edit task')
+    await click(el, toggle)
+    await changeTo(el, 'due-date', '2026-12')
+    await click(el, toggle)
+    expect(text(el, toggle)).toMatch(/unsaved/i)
+    expect(unloadPrevented()).toBe(true)
+    const leave = go('/tasks')
+    await flush(30)
+    expect(text(el, 'tasks-description-leave')).toContain('You have unsaved changes to this task.')
+    await click(el, 'tasks-description-continue')
+    await leave
+    const title = control(el, 'title')
+    await resize(641)
+    expect(shown(el, toggle)).toBeNull()
+    expect(document.activeElement).toBe(title)
+    await resize(320)
+    expect(document.activeElement).toBe(title)
+    expect(title.closest('[hidden], [inert]')).toBeNull()
+    expect(control(el, 'due-date').value).toBe('2026-12')
+    expect(fetchCalls()).toHaveLength(reads)
+  })
+
+  it('focuses the first invalid field without sending a patch', async () => {
+    viewport()
+    const el = await mountAt('/tasks/t1')
+    await click(el, toggle)
+    await typeInto(el, 'title', ' ')
+    await save(el)
+    expect(document.activeElement).toBe(control(el, 'title'))
+    expect(must(el, panel).hidden).toBe(false)
+    expect(patchBodies()).toEqual([])
+  })
+
+  it.each([
+    [422, 'INVALID_DESCRIPTION', 'description'],
+    [409, 'VERSION_CONFLICT', 'heading'],
+    [500, 'INTERNAL', 'heading'],
+    [422, 'INVALID_DESCRIPTION', 'comment'],
+    [409, 'VERSION_CONFLICT', 'comment'],
+  ] as const)('reopens after %i %s with focus on %s', async (status, code, target) => {
+    viewport()
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await click(el, toggle)
+    await typeInto(el, 'title', 'Mine')
+    await save(el)
+    await click(el, toggle)
+    expect(must(el, panel).hidden).toBe(true)
+    const comment = target === 'comment' ? typeComment(el, '正在检查') : null
+    comment?.focus()
+    pending.resolve(jsonResponse(status, { error: { code }, currentVersion: 4 }))
+    await flush(30)
+    expect(must(el, toggle).getAttribute('aria-expanded')).toBe('true')
+    expect(control(el, 'title').closest('[hidden], [inert]')).toBeNull()
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(document.activeElement).toBe(comment ?? must(el, `tasks-detail-editor-${target}`))
+    if (comment) expect(comment.value).toBe('正在检查')
+  })
+})
+
 describe('FE-4 editor — when it renders', () => {
   it('renders for an editable task with a version, its controls holding the task in the canonical form', async () => {
     const el = await mountAt('/tasks/t1')
@@ -4715,6 +4887,19 @@ describe('package 1b — account switches on the detail page', () => {
     expect(unloadPrevented()).toBe(false)
     await go('/tasks/t2')
     expect(router!.currentRoute.value.path).toBe('/tasks/t2')
+  })
+
+  it('phone task editor folds on account switch', async ({ onTestFinished }) => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-editor-toggle')
+    await typeInto(el, 'title', 'Private')
+    signInHere(TOKEN_B)
+    await flush(30)
+    expect(must(el, 'tasks-detail-editor').hidden).toBe(true)
+    expect(text(el, 'tasks-detail-editor-toggle')).toBe('编辑任务')
+    expect(control(el, 'title').value).toBe('Plan')
   })
 
   it('description leave prompt survives a token refresh and clears on account switch', async () => {

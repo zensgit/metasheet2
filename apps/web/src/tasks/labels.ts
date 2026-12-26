@@ -32,6 +32,7 @@ export const TASKS_ZH = {
   viewDelegated: '我委派的',
   viewAnyRole: '任一角色',
   filters: '筛选',
+  organize: '整理',
   createOptions: '更多选项',
   createOptionsSet: '更多选项（已设置）',
   groupByLabel: '分组方式',
@@ -305,6 +306,7 @@ export const TASKS_ZH = {
   // /tasks/:id — the editor (design §4.3, §7.2, §7.3). The submit button reads `save`.
   // RULED(2026-10-07): [R03] — editing through one PATCH, with a review prompt after a 409.
   editorHeading: '编辑任务',
+  editorUnsaved: '编辑任务（未保存）',
   editorTitleLabel: '标题',
   editorDescriptionLabel: '描述',
   editorDueDateLabel: '截止日期',
@@ -566,6 +568,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   viewDelegated: 'Delegated by me',
   viewAnyRole: 'Any role',
   filters: 'Filters',
+  organize: 'Organize',
   createOptions: 'More options',
   createOptionsSet: 'More options (set)',
   groupByLabel: 'Group by',
@@ -810,6 +813,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   detailSourceRecord: 'Multitable record',
 
   editorHeading: 'Edit task',
+  editorUnsaved: 'Edit task (unsaved)',
   editorTitleLabel: 'Title',
   editorDescriptionLabel: 'Description',
   editorDueDateLabel: 'Due date',

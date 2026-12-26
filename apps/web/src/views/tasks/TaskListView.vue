@@ -1,5 +1,5 @@
 <template>
-  <section ref="pageRef" class="tasks-list-page" aria-labelledby="tasks-list-detail-title">
+  <section ref="pageRef" class="tasks-list-page" :class="{ 'tasks-list-page--compact': narrow }" aria-labelledby="tasks-list-detail-title">
     <header class="tasks-list-page__header">
       <h1 id="tasks-list-detail-title" ref="titleRef" tabindex="-1" data-testid="tasks-list-detail-title">{{ headerTitle }}</h1>
       <router-link class="tasks-list-page__back-link" to="/tasks" data-testid="tasks-list-detail-back-link">
@@ -110,7 +110,8 @@
             <button type="button" data-testid="tasks-list-detail-items-retry" :disabled="pending" @click="retryItems">{{ t.listItemsRetry }}</button>
           </template>
           <template v-else>
-            <div class="tasks-list-page__filters">
+            <button v-if="narrow" v-bind="filtersPanel.button">{{ filterCount ? `${t.filters} (${filterCount})` : t.filters }}</button>
+            <div v-bind="filtersPanel.panel" class="tasks-list-page__filters">
               <div>
                 <label for="tasks-list-detail-search">{{ t.searchLabel }}</label>
                 <input
@@ -195,6 +196,7 @@
             <TaskGroupBoard
               v-model:pending="pending"
               scope="list"
+              :narrow="narrow"
               :list-id="listId"
               :items="displayedItems"
               :rows-filtered="rowsFiltered"
@@ -211,16 +213,16 @@
               @org-missing="orgMissing = true"
               @refresh-unmount="focusAfterBoardRefresh"
             >
-              <template #row="{ item }">
+              <template #row="{ item, collapsed }">
                 <router-link
                   :to="`/tasks/${encodeURIComponent(item.id)}`"
                   data-testid="tasks-list-detail-item-link"
                   @click.capture="rememberOrigin($event, item.id)"
                 >{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <TaskSubtaskProgress :progress="item.subtask_progress" />
+                <TaskSubtaskProgress v-if="!collapsed" :progress="item.subtask_progress" />
                 <TaskRowDue :row="item" :overdue="overdueIds.has(item.id)" prefix="tasks-list-detail-item" />
-                <template v-if="canManage">
+                <template v-if="canManage && !collapsed">
                   <button
                     v-if="confirmingRemoveId !== item.id"
                     type="button"
@@ -474,6 +476,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TaskGroupBoard from './TaskGroupBoard.vue'
+import { useTaskPanels } from '../../tasks/useTaskPanels'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import TaskListCreateForm from './TaskListCreateForm.vue'
 import TaskListMembersDialog from './TaskListMembersDialog.vue'
@@ -656,6 +659,8 @@ function acceptActorNames(items: readonly TaskListEvent[], switches: number, mod
 const membersOpen = ref(false)
 const membersButton = ref<HTMLButtonElement | null>(null)
 const pageRef = ref<HTMLElement | null>(null)
+const { narrow, useDisclosure } = useTaskPanels(pageRef)
+const filtersPanel = useDisclosure('tasks-list-detail-filters')
 const titleRef = ref<HTMLElement | null>(null)
 
 // Late-result guards: each read compares its generation, each write the token; a route edge and
@@ -683,6 +688,7 @@ const statusFilter = ref<TaskStatusFilter>('all')
 const sortOrder = ref<'list' | 'due'>('list')
 const byDue = computed(() => sortOrder.value === 'due')
 const filtering = computed(() => statusFilter.value !== 'all' || searchTerm.value !== '')
+const filterCount = computed(() => [searchTerm.value !== '', statusFilter.value !== 'all', byDue.value].filter(Boolean).length)
 const hiddenCreatedId = ref<string | null>(null)
 const hiddenReopenId = ref<string | null>(null)
 
@@ -726,7 +732,9 @@ watch(visibleItems, async (rows) => {
   const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
   if (!row?.dataset.taskId || !pageRef.value?.contains(row) || !isHidden(row.dataset.taskId)) return
   await nextTick()
-  if (document.activeElement === document.body) searchField.value?.focus()
+  if (document.activeElement !== document.body) return
+  if (filtersPanel.collapsed) filtersPanel.reveal('tasks-list-detail-search')
+  else searchField.value?.focus()
 })
 
 // The viewer's own id, resolved once per account, for the creator half of the archive rule.
@@ -1321,6 +1329,8 @@ async function runListTaskCreation(
 async function onRemoveTask(taskId: string): Promise<void> {
   const id = listId.value
   if (!actorNames.identityHolds() || pending.value) return
+  const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
+  const group = row?.closest('.tasks-group') ?? pageRef.value
   banner.value = null
   const token = ++writeToken
   pending.value = true
@@ -1337,6 +1347,15 @@ async function onRemoveTask(taskId: string): Promise<void> {
     })
   } finally {
     if (token === writeToken) pending.value = false
+    if (narrow.value && row?.dataset.taskId === taskId) {
+      await nextTick()
+      if (token === writeToken && document.activeElement === document.body) {
+        const target = (row.isConnected && row.querySelector<HTMLElement>('[data-testid="tasks-list-detail-item-remove"]'))
+          || group?.querySelector<HTMLElement>('[data-testid="tasks-group-organize"]')
+          || pageRef.value?.querySelector<HTMLElement>('[aria-controls="tasks-list-detail-filters"]')
+        ;(target ?? titleRef.value)?.focus()
+      }
+    }
   }
 }
 
@@ -1372,6 +1391,7 @@ async function reloadListQuietly(): Promise<void> {
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
   hostInteractions += 1
+  filtersPanel.expanded = false
   resetFilters()
   sortOrder.value = 'list'
   listGeneration += 1
@@ -1565,6 +1585,45 @@ onBeforeUnmount(() => {
     flex: 1 1 10em;
     min-width: 0;
     max-width: max-content;
+  }
+}
+
+@media (max-width: 640px) {
+  .tasks-list-page--compact {
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-list-page--compact .tasks-list-page__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+    margin-bottom: 4px;
+  }
+
+  .tasks-list-page--compact h1 {
+    margin: 0;
+    font-size: 1.4rem;
+  }
+
+  .tasks-list-page--compact .tasks-list-page__body {
+    gap: 8px;
+  }
+
+  .tasks-list-page--compact :deep(:is(button, select, input, a)) {
+    min-height: 32px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tasks-list-page--compact :deep(a) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tasks-list-page__filters[hidden] {
+    display: none;
   }
 }
 </style>

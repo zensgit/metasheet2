@@ -1,5 +1,5 @@
 <template>
-  <section ref="viewRef" class="tasks-view" aria-labelledby="tasks-view-title">
+  <section ref="viewRef" class="tasks-view" :class="{ 'tasks-view--detail-compact': taskId && narrow }" aria-labelledby="tasks-view-title">
     <template v-if="contextState?.state === 'ready'">
       <!-- `/tasks/:id` loads this SAME component (tasks-routes.spec.ts gate 22). Backend PR #6062
            ships `GET /api/tasks/:id`; this renders its real states. Design lock §5.2 "引导流三触发"
@@ -7,7 +7,7 @@
            that reuses the SAME `orgMissingFromAction` flag / guidance block the list branch uses, so
            it is checked first, before the detail read's own states. -->
       <template v-if="taskId">
-        <header class="tasks-view__header">
+        <header class="tasks-view__header" :class="{ 'tasks-view__header--compact': narrow }">
           <h1 id="tasks-view-title" ref="detailHeadingRef" tabindex="-1">{{ t.detailTitle }}</h1>
           <router-link class="tasks-view__back-link" :to="backPath" data-testid="tasks-detail-back-link">
             &larr; {{ backPath === '/todo' ? t.backToTodos : backPath === '/tasks' ? t.backToList : t.backToTaskList }}
@@ -35,7 +35,7 @@
             <div id="tasks-description-prompt">
               <template v-if="commentEditChange">{{ t.commentEditLeavePrompt }}</template>
               <template v-else>
-                <div v-if="editorState.dirty">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
+                <div v-if="editorUnsaved">{{ editorState.saveUnknown ? t.editorSaveUnknown : t.descriptionLeavePrompt }}</div>
                 <div v-if="commentDirty">{{ t.commentLeavePrompt }}</div>
               </template>
             </div>
@@ -78,7 +78,7 @@
           <div
             v-if="detailResult.kind === 'ok'"
             v-show="!childRefreshFailed"
-            :inert="!!descriptionLeave && 'write' in descriptionLeave"
+            :inert="descriptionLeave && 'write' in descriptionLeave ? true : undefined"
             class="tasks-view__detail"
             data-testid="tasks-detail"
           >
@@ -322,7 +322,11 @@
                  section's remove controls follow `canEdit`, its add picker the member-management
                  ability (`[fe-47]`: adding a task to a list takes a direct role on it, the same
                  predicate). -->
+            <button v-if="narrow && editorAvailable && editorState.draft" v-bind="editorPanel.button">
+              {{ editorUnsaved ? t.editorUnsaved : t.editorHeading }}
+            </button>
             <TaskDetailEditor
+              v-bind="editorPanel.panel"
               ref="detailEditor"
               v-if="editorAvailable && editorState.draft"
               :task="detailResult.task"
@@ -1226,7 +1230,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { onAuthSessionSwitch } from '../../composables/authPrincipal'
 import { useAuth } from '../../composables/useAuth'
@@ -1286,7 +1290,6 @@ import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
 import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
-import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { isInputMethodKey } from '../../tasks/focusTrap'
 import { onListsChanged } from '../../tasks/tasksListsBus'
 import {
@@ -1340,6 +1343,8 @@ import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
+import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { useTaskPanels } from '../../tasks/useTaskPanels'
 import { onTodoSessionChange, todoSessionGuard } from '../../todo/session'
 import { randomUuid } from '../../utils/uuid'
 
@@ -1637,59 +1642,14 @@ const createdNoticeRef = ref<HTMLElement | null>(null)
 const statusSwitcherRef = ref<HTMLElement | null>(null)
 let noticeFocus: { id: string; page: number; showOpen: boolean } | undefined
 
-const phoneMedia = typeof window === 'undefined' ? undefined : window.matchMedia?.('(max-width: 640px)')
-const narrow = ref(phoneMedia?.matches ?? false)
-function onWidthChange(event: MediaQueryListEvent): void {
+const viewRef = ref<HTMLElement | null>(null)
+const { narrow, useDisclosure } = useTaskPanels(viewRef, () => {
   // Widening disables submit again if a folded date or time is invalid.
-  if (!event.matches && createDueInvalid.value && document.activeElement?.getAttribute('data-testid') === 'tasks-create-submit') {
+  if (createDueInvalid.value && document.activeElement?.getAttribute('data-testid') === 'tasks-create-submit') {
     revealInvalidDue()
   }
-  narrow.value = event.matches
-}
-phoneMedia?.addEventListener?.('change', onWidthChange)
-onBeforeUnmount(() => phoneMedia?.removeEventListener?.('change', onWidthChange))
-
-function useDisclosure(id: string, keepOpen?: () => boolean) {
-  const expanded = ref(false)
-  const collapsed = computed(() => narrow.value && !expanded.value)
-  const panel = computed(() => ({ id, hidden: collapsed.value, inert: collapsed.value || undefined }))
-  const button = computed(() => ({
-    type: 'button' as const,
-    class: 'tasks-view__toggle',
-    'data-testid': `${id}-toggle`,
-    'aria-controls': id,
-    'aria-expanded': expanded.value,
-    onClick(event: MouseEvent) {
-      if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
-      expanded.value = !expanded.value
-    },
-  }))
-
-  watch(narrow, async (small) => {
-    const content = viewRef.value?.querySelector<HTMLElement>(`#${id}`)
-    const focused = document.activeElement
-    if (small) {
-      expanded.value = Boolean(content?.contains(focused) || keepOpen?.())
-    } else if (focused?.getAttribute('aria-controls') === id) {
-      // The toggle disappears on wide screens. Continue at its first available control.
-      await nextTick()
-      content?.querySelector<HTMLElement>('input:enabled, select:enabled, button:enabled, a[href]')?.focus()
-    }
-  })
-
-  function reveal(field: string): void {
-    if (!collapsed.value) return
-    expanded.value = true
-    // A failure can arrive after the user has moved on: open the panel, but leave the focus alone.
-    const focused = document.activeElement
-    const content = viewRef.value?.querySelector(`#${id}`)
-    if (focused && focused !== document.body && focused.getAttribute('aria-controls') !== id
-      && !focused.closest('form')?.contains(content ?? null)) return
-    void focusAfterSwap(() => viewRef.value, field)
-  }
-  return reactive({ expanded, collapsed, panel, button, reveal })
-}
-
+})
+const editorPanel = useDisclosure('tasks-detail-editor')
 const listsPanel = useDisclosure('tasks-lists')
 const filtersPanel = useDisclosure('tasks-filters')
 const optionsPanel = useDisclosure('tasks-create-options', () => createPeoplePickerOpen.value)
@@ -3280,7 +3240,6 @@ type MembershipChange =
   | { kind: 'add'; userId: string; fromInput: boolean }
   | { kind: 'pick'; picked: TaskPeoplePicked; retry?: 'retry' | 'skip' }
 
-const viewRef = ref<HTMLElement | null>(null)
 const membershipConfirm = shallowRef<MembershipChange | null>(null)
 const membershipNotice = ref<TaskStatus | 'replaced' | null>(null)
 watch(detailActionPending, (pending) => {
@@ -4155,7 +4114,9 @@ const unavailableDraft = computed(() => {
 })
 type DraftPrompt = { origin: HTMLElement | null } & ({ resolve: (leave: boolean) => void } | { write: () => void })
 const descriptionLeave = shallowRef<DraftPrompt | null>(null)
-const hasUnsavedChanges = computed(() => editorState.value.dirty || commentDirty.value)
+// Unfinished dates live in the picker until it can emit a valid value.
+const editorUnsaved = computed(() => editorState.value.dirty || (narrow.value && !!detailEditor.value?.entryInvalid))
+const hasUnsavedChanges = computed(() => editorUnsaved.value || commentDirty.value)
 let historyDelta = 0
 
 function confirmDraftLoss(write: () => void, userId?: string): void {
@@ -4423,6 +4384,18 @@ function setEditorError(slot: EditorErrorSlot, code: string): void {
   editorState.value = { ...editorState.value, fieldErrors: { [slot]: code } }
 }
 
+async function revealEditorFailure(): Promise<void> {
+  if (narrow.value) editorPanel.expanded = true
+  const state = editorState.value
+  await nextTick()
+  if (state !== editorState.value || editorPanel.collapsed || descriptionLeave.value) return
+  const focused = document.activeElement
+  if (narrow.value && focused && focused !== document.body
+    && focused.getAttribute('aria-controls') !== editorPanel.panel.id
+    && !viewRef.value?.querySelector('#tasks-detail-editor')?.contains(focused)) return
+  detailEditor.value?.focusError(narrow.value)
+}
+
 // RULED(2026-10-07): [R03] — the edit is one `PATCH /api/tasks/:id` under `expectedVersion`;
 // a 409 reloads the task, keeps the draft and asks the viewer to review it.
 /**
@@ -4445,6 +4418,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
   const failed = precheckTaskPatch(patch, state.draft)
   if (failed) {
     setEditorError(failed.slot, failed.code)
+    void revealEditorFailure()
     return
   }
   const touchesBadge = BADGE_PATCH_KEYS.some((key) => key in patch)
@@ -4468,11 +4442,14 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     }
     if (result.kind === 'conflict' && result.code === 'VERSION_CONFLICT') {
       editorState.value = { ...editorState.value, phase: 'reloading', conflictVersion: result.currentVersion ?? null }
-      await loadDetail(id)
+      // Keep the comment field mounted if the viewer has moved on during the save.
+      await loadDetail(id, undefined, narrow.value)
       // A reload that landed moved the phase on already (the `detailResult` watch). A failed one
       // leaves the detail's own error state on screen, and the phase still ends here. A route edge
       // during the reload reset the editor to `idle`, which this leaves alone.
-      if (detailActionHolds(token) && editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
+      if (!detailActionHolds(token)) return
+      if (editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
+      void revealEditorFailure()
       return
     }
     const saveUnknown = result.kind === 'error' && (!result.status || (result.status >= 200 && result.status < 300) || result.status >= 500)
@@ -4482,6 +4459,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
       else setEditorError(editorSlotForCode(code, patch), code)
     }
     applyDetailFailure(result, onCode, onCode)
+    void revealEditorFailure()
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
@@ -4611,6 +4589,7 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  editorPanel.expanded = false
   listsPanel.expanded = false
   filtersPanel.expanded = false
   optionsPanel.expanded = false
@@ -5101,12 +5080,12 @@ onMounted(loadPageForReader)
     align-items: center;
   }
 
-  .tasks-view__toggle {
+  :global(.tasks-view__toggle) {
     justify-self: start;
     padding: 0 8px;
   }
 
-  .tasks-view__toggle::after {
+  :global(.tasks-view__toggle::after) {
     content: '';
     display: inline-block;
     width: 6px;
@@ -5117,7 +5096,7 @@ onMounted(loadPageForReader)
     transform: rotate(45deg);
   }
 
-  .tasks-view__toggle[aria-expanded='true']::after {
+  :global(.tasks-view__toggle[aria-expanded='true']::after) {
     transform: rotate(225deg) translate(-2px, -2px);
   }
 
@@ -5143,6 +5122,67 @@ onMounted(loadPageForReader)
   .tasks-view__main :deep(.tasks-group-board__row) {
     gap: 4px 8px;
     padding: 4px 0;
+  }
+
+  .tasks-view--detail-compact {
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-view--detail-compact :deep(:is(button, select, input, textarea, a)) {
+    min-height: 32px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tasks-view--detail-compact :deep(a) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tasks-view--detail-compact .tasks-view__child input {
+    min-width: 32px;
+  }
+
+  .tasks-view--detail-compact .tasks-view__detail {
+    gap: 4px;
+    reading-flow: flex-visual;
+  }
+
+  .tasks-view--detail-compact .tasks-view__member-pick {
+    margin: 0;
+  }
+
+  .tasks-view--detail-compact .tasks-view__detail-assignee {
+    align-items: center;
+    gap: 4px 8px;
+  }
+
+  .tasks-view--detail-compact :is(.tasks-detail-lists, .tasks-view__subtasks, .tasks-view__followers, .task-activity, .tasks-view__delete-task) {
+    order: 1;
+  }
+
+  .tasks-view--detail-compact .tasks-view__comments {
+    display: flex;
+    flex-direction: column;
+    reading-flow: flex-visual;
+    gap: 4px;
+  }
+
+  .tasks-view--detail-compact .tasks-view__comments > ul {
+    order: 1;
+    padding: 0;
+  }
+
+  .tasks-view--detail-compact .tasks-view__create-comment {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tasks-view--detail-compact .tasks-view__create-comment textarea {
+    flex: 1 1 10rem;
+    min-width: 0;
   }
 }
 </style>
