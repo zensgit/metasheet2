@@ -751,6 +751,41 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
   })
 
+  it('the group selector, due headings and task counts', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-23T12:00:00Z'))
+      h_.resolveViewerTimeZone.mockReturnValue('UTC')
+      const dated = (id: string, day: string) => ({ ...listItem({ id }), due_date: day, due_time: null, time_zone: 'UTC' })
+      h_.listTasks.mockResolvedValue({
+        kind: 'ok',
+        items: [
+          dated('past', '2026-12-22'), dated('today', '2026-12-23'), dated('tomorrow', '2026-12-24'),
+          dated('week', '2026-12-25'), dated('later', '2026-12-28'),
+          { ...dated('earlier', '2026-12-22'), status: 'done' },
+          listItem({ id: 'none-1' }), listItem({ id: 'none-2' }),
+        ],
+      })
+      const el = await mountViewAt('/tasks')
+      const select = must(el, 'tasks-group-by') as HTMLSelectElement
+      expect(select.labels?.[0]?.textContent).toBe('Group by')
+      expect(Array.from(select.options, (option) => option.text)).toEqual(['Default', 'Due date'])
+      select.value = 'due'
+      select.dispatchEvent(new Event('change'))
+      await flush()
+
+      const groups = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="tasks-list-group"]'))
+      expect(groups.map((group) => group.querySelector('h2')?.textContent)).toEqual([
+        'Overdue', 'Today', 'Tomorrow', 'This week', 'Later', 'Earlier', 'No due date',
+      ])
+      expect(groups.map((group) => must(group, 'tasks-list-group-count').textContent))
+        .toEqual([1, 1, 1, 1, 1, 1, 2].map(TASKS_FMT_EN.groupsItemCount))
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('empty state', async () => {
     h_.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
     const el = await mountViewAt('/tasks')

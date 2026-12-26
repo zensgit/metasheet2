@@ -3364,3 +3364,173 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
   })
 })
+
+describe('/tasks — group loaded rows by due date', () => {
+  const wednesday = 23
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, wednesday, 12))
+  })
+
+  function dated(id: string, days: number, over: Partial<Row> = {}): Row {
+    return row(id, { due_date: `2026-12-${wednesday + days}`, due_time: null, time_zone: 'UTC', ...over })
+  }
+
+  async function choose(el: HTMLElement, value: 'default' | 'due'): Promise<void> {
+    const select = must(el, 'tasks-group-by') as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  function entries(el: HTMLElement) {
+    const list = must(el, 'tasks-list')
+    expect(shownAll(el, 'tasks-list')).toEqual([list])
+    expect(list.tagName).toBe('UL')
+    return Array.from(list.children, (item) => {
+      expect(item.tagName).toBe('LI')
+      if (item.getAttribute('data-testid') === 'tasks-list-group') {
+        return [item.getAttribute('data-group'), item.querySelector('h2')?.textContent, text(item, 'tasks-list-group-count')]
+      }
+      expect(item.getAttribute('data-testid')).toBe('tasks-list-item')
+      return text(item, 'tasks-list-item-link')
+    })
+  }
+
+  it('starts at Default and keeps the plain list and its four-element dated rows intact', async () => {
+    assigned = [dated('b', 1), dated('a', 0), dated('c', 1)]
+    const el = await mountAt('/tasks')
+    const select = must(el, 'tasks-group-by') as HTMLSelectElement
+    expect(select.value).toBe('default')
+    expect(select.labels?.[0]?.textContent).toBe('分组方式')
+    expect(Array.from(select.options, (option) => [option.value, option.text])).toEqual([
+      ['default', '默认'], ['due', '按截止日期'],
+    ])
+    expect(board(el)).not.toBeNull()
+    await click(el, 'tasks-view-switch-following')
+    expect(entries(el)).toEqual(['Title-b', 'Title-a', 'Title-c'])
+    const list = must(el, 'tasks-list')
+    expect(Array.from(list.childNodes).some((node) => node.nodeType === Node.COMMENT_NODE)).toBe(false)
+    const original = list.innerHTML
+    await choose(el, 'due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-a', ['tomorrow', '明天', '2 项'], 'Title-b', 'Title-c'])
+    for (const item of shownAll(el, 'tasks-list-item')) expect(item.children).toHaveLength(4)
+    await choose(el, 'default')
+    expect(must(el, 'tasks-list').innerHTML).toBe(original)
+  })
+
+  it('orders the seven headings and counts, preserving list order and row markup without a read', async () => {
+    assigned = [
+      row('none'), dated('week-b', 4), dated('tomorrow', 1), dated('earlier', -1, { status: 'done' }),
+      dated('later', 5), dated('today', 0), dated('overdue', -1), dated('week-a', 2),
+    ]
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-view-switch-following')
+    const markup = () => new Map(shownAll(el, 'tasks-list-item').map((item) => [text(item, 'tasks-list-item-link'), item.outerHTML]))
+    const plain = markup()
+    const before = calls().length
+    await choose(el, 'due')
+    expect(calls()).toHaveLength(before)
+    expect(entries(el)).toEqual([
+      ['overdue', '已逾期', '1 项'], 'Title-overdue',
+      ['today', '今天', '1 项'], 'Title-today',
+      ['tomorrow', '明天', '1 项'], 'Title-tomorrow',
+      ['week', '本周内', '2 项'], 'Title-week-b', 'Title-week-a',
+      ['later', '以后', '1 项'], 'Title-later',
+      ['earlier', '更早', '1 项'], 'Title-earlier',
+      ['none', '无截止日期', '1 项'], 'Title-none',
+    ])
+    expect(markup()).toEqual(plain)
+  })
+
+  it('unmounts the assigned board and stops both personal reads until Default returns', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    const before = calls().length
+    await choose(el, 'due')
+    expect(board(el)).toBeNull()
+    expect(entries(el)).toEqual([['none', '无截止日期', '6 项'], ...assigned.map((item) => item.title)])
+    expect(calls()).toHaveLength(before)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    await choose(el, 'default')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect(reads(USER_GROUPS)).toBe(2)
+    expect(reads(USER_PLACEMENTS)).toBe(2)
+    expect(reads(ASSIGNED)).toBe(1)
+  })
+
+  it('keeps the choice across all views and detail, and resets it on a fresh page', async () => {
+    assigned = [dated('t1', 0)]
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    for (const view of ['following', 'created', 'delegated', 'any_role', 'assigned']) {
+      await click(el, `tasks-view-switch-${view}`)
+      expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+      expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+    }
+    await go('/tasks/t1')
+    await go('/tasks')
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    await go('/task-lists/tl_1')
+    expect(shown(el, 'tasks-group-by')).toBeNull()
+    await go('/tasks')
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('default')
+    expect(board(el)).not.toBeNull()
+  })
+
+  it('keeps the truncated notice and groups only loaded rows until Load more adds to them', async () => {
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: [row('none'), dated('first', 1)], total: 4 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [dated('second', 1), dated('today', 0)], total: 4 }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    expect(text(el, 'tasks-list-truncated')).toBe('共 4 条任务，已加载 2 条；可加载更多或按标题搜索')
+    expect(entries(el)).toEqual([['tomorrow', '明天', '1 项'], 'Title-first', ['none', '无截止日期', '1 项'], 'Title-none'])
+    expect(h_.tasksReply).toHaveBeenCalledTimes(1)
+    await click(el, 'tasks-list-load-more')
+    expect(h_.tasksReply).toHaveBeenCalledTimes(2)
+    expect(entries(el)).toEqual([
+      ['today', '今天', '1 项'], 'Title-today',
+      ['tomorrow', '明天', '2 项'], 'Title-first', 'Title-second',
+      ['none', '无截止日期', '1 项'], 'Title-none',
+    ])
+    expect(shown(el, 'tasks-list-truncated')).toBeNull()
+    expect(shown(el, 'tasks-list-load-more')).toBeNull()
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+  })
+
+  it.each([
+    { action: 'complete', status: 'open', next: 'done', button: 'reopen', request: 'POST /api/tasks/t1/complete' },
+    { action: 'reopen', status: 'done', next: 'open', button: 'complete', request: 'POST /api/tasks/t1/reopen {"scope":"self"}' },
+  ] as const)('guards $action per row and regroups the result after reload', async ({ action, status, next, button, request }) => {
+    assigned = ['t1', 't2'].map((id) => dated(id, -1, { status, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const [first, other] = shownAll(el, `tasks-${action}-button`)
+    const pending = deferred<Response>()
+    h_.apiFetch.mockReturnValueOnce(pending.promise)
+    first.click()
+    first.click()
+    await flush()
+    expect(writes()).toEqual([request])
+    expect(disabled(first)).toBe(true)
+    expect(disabled(other)).toBe(false)
+    assigned = [{ ...assigned[0], status: next }, assigned[1]]
+    pending.resolve(jsonResponse(200, { done: next === 'done' }))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    expect(disabled(must(el, `tasks-${button}-button`))).toBe(false)
+    expect(entries(el)).toEqual([
+      ['overdue', '已逾期', '1 项'], next === 'open' ? 'Title-t1' : 'Title-t2',
+      ['earlier', '更早', '1 项'], next === 'done' ? 'Title-t1' : 'Title-t2',
+    ])
+  })
+})

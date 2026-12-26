@@ -582,6 +582,13 @@
                 @click="switchStatus(statusOption.value)"
               >{{ t[statusOption.labelKey] }}</button>
             </nav>
+            <div class="tasks-view__group-by">
+              <label for="tasks-group-by">{{ t.groupByLabel }}</label>
+              <select id="tasks-group-by" v-model="groupBy" data-testid="tasks-group-by">
+                <option value="default">{{ t.groupByDefault }}</option>
+                <option value="due">{{ t.groupByDue }}</option>
+              </select>
+            </div>
             <!-- Title search, on top of the view and the status above. The box stays on the page while
                  the rows below reload, so typing keeps its focus. -->
             <div class="tasks-view__search">
@@ -746,7 +753,7 @@
               data-testid="tasks-list-truncated"
             >{{ fmt.listTruncated(listResult.items.length, listResult.total) }}</p>
             <TaskPersonalGroups
-              v-if="listResult.kind === 'ok' && currentView === 'assigned'"
+              v-if="listResult.kind === 'ok' && currentView === 'assigned' && groupBy === 'default'"
               :items="listResult.items"
               :rows-filtered="currentStatus !== 'all' || activeSearch !== ''"
               :rows-searched="activeSearch !== ''"
@@ -789,37 +796,43 @@
               </template>
             </TaskPersonalGroups>
             <ul v-else-if="listResult.kind === 'ok'" class="tasks-view__list" data-testid="tasks-list">
-              <li v-for="task in listResult.items" :key="task.id" class="tasks-view__item" data-testid="tasks-list-item">
-                <router-link
-                  class="tasks-view__item-title"
-                  :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  data-testid="tasks-list-item-link"
-                >{{ task.title }}</router-link>
-                <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <TaskSubtaskProgress :progress="task.subtask_progress" />
-                <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
-                <router-link
-                  v-if="task.completion_mode === 'all'"
-                  :to="`/tasks/${encodeURIComponent(task.id)}`"
-                  data-testid="tasks-row-detail-action"
-                >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
-                <button
-                  v-else-if="task.status === 'open'"
-                  type="button"
-                  data-testid="tasks-complete-button"
-                  :disabled="rowActionPending.has(task.id)"
-                  :aria-label="fmt.rowCompleteNamed(task.title)"
-                  @click="onComplete(task.id)"
-                >{{ t.complete }}</button>
-                <button
-                  v-else
-                  type="button"
-                  data-testid="tasks-reopen-button"
-                  :disabled="rowActionPending.has(task.id)"
-                  :aria-label="fmt.rowReopenNamed(task.title)"
-                  @click="onReopen(task.id)"
-                >{{ t.reopen }}</button>
-              </li>
+              <template v-for="{ heading, task } in listEntries" :key="heading ? heading.key : `task:${task.id}`">
+                <li v-if="heading" class="tasks-view__group-heading" data-testid="tasks-list-group" :data-group="heading.key">
+                  <h2 class="tasks-view__group-title">{{ t[dueGroupLabels[heading.key]] }}</h2>
+                  <span data-testid="tasks-list-group-count">{{ fmt.groupsItemCount(heading.items.length) }}</span>
+                </li>
+                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item">
+                  <router-link
+                    class="tasks-view__item-title"
+                    :to="`/tasks/${encodeURIComponent(task.id)}`"
+                    data-testid="tasks-list-item-link"
+                  >{{ task.title }}</router-link>
+                  <span class="tasks-view__item-status">{{ task.status === 'done' ? t.statusDone : t.statusOpen }}</span>
+                  <TaskSubtaskProgress :progress="task.subtask_progress" />
+                  <TaskRowDue :row="task" :overdue="overdueIds.has(task.id)" prefix="tasks-list-item" />
+                  <router-link
+                    v-if="task.completion_mode === 'all'"
+                    :to="`/tasks/${encodeURIComponent(task.id)}`"
+                    data-testid="tasks-row-detail-action"
+                  >{{ task.status === 'open' ? t.rowCompleteInDetail : t.rowReopenInDetail }}</router-link>
+                  <button
+                    v-else-if="task.status === 'open'"
+                    type="button"
+                    data-testid="tasks-complete-button"
+                    :disabled="rowActionPending.has(task.id)"
+                    :aria-label="fmt.rowCompleteNamed(task.title)"
+                    @click="onComplete(task.id)"
+                  >{{ t.complete }}</button>
+                  <button
+                    v-else
+                    type="button"
+                    data-testid="tasks-reopen-button"
+                    :disabled="rowActionPending.has(task.id)"
+                    :aria-label="fmt.rowReopenNamed(task.title)"
+                    @click="onReopen(task.id)"
+                  >{{ t.reopen }}</button>
+                </li>
+              </template>
             </ul>
             <p v-else-if="listResult.kind === 'error'" class="tasks-view__message" data-testid="tasks-list-error" role="alert">
               {{ listResult.invalidSearch === true ? t.searchInvalid : t.listLoadFailed }}
@@ -962,6 +975,7 @@ import TaskDetailLists, { type DetailListsError, type MyListsState } from './Tas
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskParentLink from './TaskParentLink.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
+import { useTaskDueGroups, type TaskDueGroup } from '../../tasks/tasksDueGroups'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
@@ -1035,6 +1049,30 @@ type ListRenderState =
 
 const listResult = ref<ListRenderState>({ kind: 'loading' })
 const overdueIds = useOverdueTaskRows(() => listResult.value.kind === 'ok' ? listResult.value.items : [])
+const groupBy = ref<'default' | 'due'>('default')
+const dueGroups = useTaskDueGroups(
+  () => (groupBy.value === 'due' && listResult.value.kind === 'ok' ? listResult.value.items : []),
+  () => overdueIds.value,
+)
+
+const dueGroupLabels: Record<TaskDueGroup['key'], keyof TasksText> = {
+  overdue: 'rowOverdue',
+  today: 'dueGroupToday',
+  tomorrow: 'dueGroupTomorrow',
+  week: 'dueGroupWeek',
+  later: 'dueGroupLater',
+  earlier: 'dueGroupEarlier',
+  none: 'noDueDate',
+}
+
+type ListEntry = { heading: TaskDueGroup; task?: never } | { heading?: never; task: TaskListItem }
+
+const listEntries = computed<ListEntry[]>(() => {
+  if (listResult.value.kind !== 'ok') return []
+  if (groupBy.value === 'default') return listResult.value.items.map((task) => ({ task }))
+  return dueGroups.value.flatMap((heading) => [{ heading }, ...heading.items.map((task) => ({ task }))])
+})
+
 const loadingMore = ref(false)
 const loadedMore = ref(false)
 const loadMoreFailed = ref(false)
@@ -3075,6 +3113,19 @@ onMounted(loadPageForReader)
   gap: 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--el-border-color-lighter, #eee);
+}
+
+.tasks-view__group-by,
+.tasks-view__group-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.tasks-view__group-title {
+  font-size: 1em;
+  margin: 0;
 }
 
 /* Up to 960px. Above that width none of these rules apply.
