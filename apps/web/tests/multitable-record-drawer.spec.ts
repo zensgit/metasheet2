@@ -506,23 +506,20 @@ describe('MetaRecordDrawer', () => {
     container.remove()
   })
 
-  it('removes attachments through deleteAttachmentFn without emitting patch', async () => {
+  it('removes attachments through deleteAttachmentFn without emitting patch after the record refresh', async () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
-    const deleteAttachmentFn = vi.fn().mockResolvedValue(undefined)
+    const record = ref({ id: 'rec_remove_2', version: 1, data: { fld_files: ['att_remove'] } })
+    const deleteAttachmentFn = vi.fn(async () => {
+      record.value = { id: 'rec_remove_2', version: 2, data: { fld_files: [] } }
+    })
     const patchSpy = vi.fn()
 
     const app = createApp({
       render() {
         return h(MetaRecordDrawer, {
           visible: true,
-          record: {
-            id: 'rec_remove_2',
-            version: 1,
-            data: {
-              fld_files: ['att_remove'],
-            },
-          },
+          record: record.value,
           fields: [
             { id: 'fld_files', name: 'Files', type: 'attachment' },
           ],
@@ -549,14 +546,14 @@ describe('MetaRecordDrawer', () => {
     app.mount(container)
     await nextTick()
 
-    ;(container.querySelector('.meta-attachment-list__remove') as HTMLButtonElement | null)?.click()
-    await nextTick()
-    await nextTick()
+    container.querySelector<HTMLButtonElement>('.meta-attachment-list__remove')!.click()
+    await flushUi()
 
     expect(deleteAttachmentFn).toHaveBeenCalledWith('att_remove', {
       recordId: 'rec_remove_2',
       fieldId: 'fld_files',
     })
+    expect(container.querySelector('.meta-attachment-list__remove')).toBeNull()
     expect(patchSpy).not.toHaveBeenCalled()
 
     app.unmount()

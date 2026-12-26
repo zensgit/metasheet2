@@ -290,7 +290,7 @@ describe('MetaRecordAttachmentsPanel (W2 S5)', () => {
 
       expect(deleteAttachmentFn).toHaveBeenCalledWith('att_1', { recordId: 'rec_1', fieldId: 'fld_a' })
       // An attachment write names its record (the drawer can move to another one before it ends).
-      expect(onPatch).toHaveBeenCalledWith('fld_a', ['att_2'], 'rec_1')
+      expect(onPatch).toHaveBeenCalledWith('fld_a', ['att_2'], 'rec_1', ['att_1'])
     })
 
     it('selecting a file calls uploadFn (the SAME fn the fields panel uses) then emits patch with the new id appended', async () => {
@@ -482,8 +482,30 @@ describe('MetaRecordAttachmentsPanel (W2 S5)', () => {
       removal.resolve()
       await flushUi()
 
-      // Still shown: three arguments, no removed ids.
-      expect(onPatch.mock.calls).toEqual([['fld_a', ['att_a2', 'att_a3'], 'rec_A']])
+      expect(onPatch.mock.calls).toEqual([['fld_a', ['att_a2', 'att_a3'], 'rec_A', ['att_a1']]])
+    })
+
+    it('does not patch a refreshed record after DELETE already removed the file', async () => {
+      const removal = deferred<void>()
+      const deleteAttachmentFn = vi.fn(() => removal.promise)
+      const { container, set, onPatch } = mountA({ deleteAttachmentFn })
+      await flushUi()
+      container.querySelector<HTMLButtonElement>('.meta-attachment-list__remove')!.click()
+      set({ record: { id: 'rec_A', version: 3, data: { fld_a: ['att_new'] } } })
+      await flushUi()
+      removal.resolve()
+      await flushUi()
+
+      expect(deleteAttachmentFn).toHaveBeenCalledWith('att_a1', { recordId: 'rec_A', fieldId: 'fld_a' })
+      expect(onPatch).not.toHaveBeenCalled()
+      expect(fileInput(container).disabled).toBe(false)
+    })
+
+    it('still removes locally when the host has no delete callback', async () => {
+      const { container, onPatch } = mountA()
+      await flushUi()
+      container.querySelector<HTMLButtonElement>('.meta-attachment-list__remove')!.click()
+      expect(onPatch.mock.calls).toEqual([['fld_a', [], 'rec_A']])
     })
 
     it('A\'s late upload does not end rec_B\'s own upload activity (B\'s input stays disabled until B\'s upload ends)', async () => {
