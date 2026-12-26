@@ -1346,7 +1346,8 @@ describe('Single-row dispatch from the current change plan', () => {
     const note = q(root, 'stock-prep-selected-reduction-next-step')?.textContent
     expect(note).toContain('这里只能扣减原需求及其补差')
     expect(note).toMatch(/待确认.*发起人/)
-    expect(q(root, 'stock-prep-selected-reduction')?.querySelector('tfoot td:last-child')?.textContent).toBe('1')
+    // One model: the page shows no total row.
+    expect(q(root, 'stock-prep-selected-reduction')?.querySelector('tbody td:last-child')?.textContent).toBe('1')
     expect(q(root, 'stock-prep-reduction-edit')).toBeNull()
     expect(q(root, preflightControl)).toBeNull()
     expect(q(root, 'stock-prep-selected-reduction-apply')).toBeNull()
