@@ -239,6 +239,10 @@ const grantDbFiles = [
   // MO-A3a home organization (own scratch database, all migrations).
   'tests/integration/org-home.db.test.ts',
   'tests/integration/org-home-isolation.db.test.ts',
+  // MO-S1 strict sessions (own scratch database).
+  'tests/integration/strict-session.db.test.ts',
+  // MO-S1: the ways around the strict session gate (own scratch database).
+  'tests/integration/strict-session-bypasses.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined

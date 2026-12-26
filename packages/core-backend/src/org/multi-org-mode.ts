@@ -44,6 +44,21 @@ export function isMultiOrgStrict(env: NodeJS.ProcessEnv = process.env, options: 
 }
 
 /**
+ * The mode of one request. The server records its own (switch, seal and any override its factory was given) on every
+ * request before anything else reads it; a symbol key is out of reach of anything a request brings. A request that no
+ * server marked (a router mounted on its own) answers from the process's switch and seal.
+ */
+const REQUEST_STRICT = Symbol('multiOrgStrict')
+
+export function markRequestStrict(req: object, strict: boolean): void {
+  (req as { [REQUEST_STRICT]?: boolean })[REQUEST_STRICT] = strict
+}
+
+export function isRequestStrict(req: object): boolean {
+  return (req as { [REQUEST_STRICT]?: boolean })[REQUEST_STRICT] ?? isMultiOrgStrict()
+}
+
+/**
  * The persisted latch as this process reads it.
  * - `not_installed`: the registry does not exist yet (an image that runs before the MO-A2a migration); nothing can be
  *   latched there.
