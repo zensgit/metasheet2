@@ -1284,6 +1284,186 @@ describe('TasksView detail — complete and reopen a subtask', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('TasksView detail — assignees and completion mode', () => {
+  const done = { userId: 'u1', completedAt: '2026-09-28T00:00:00.000Z' }
+  const pending = { userId: 'u2', completedAt: null }
+  const confirm = 'tasks-detail-membership-confirm-yes'
+  const cancel = 'tasks-detail-membership-confirm-cancel'
+  const prompt = 'tasks-detail-membership-prompt'
+  const select = 'tasks-detail-completion-mode-select'
+  const remove = 'tasks-detail-assignee-remove'
+
+  function switchTo(el: HTMLElement, mode: 'any' | 'all'): void {
+    const control = shown(el, select) as HTMLSelectElement
+    control.value = mode
+    control.dispatchEvent(new Event('change'))
+  }
+
+  it.each(['mode', 'remove'] as const)('confirms whole-task completion before %s and returns focus only to its opener', async (action) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ assignees: [done, pending] }) })
+    const write = action === 'mode' ? h_.setCompletionMode : h_.removeAssignee
+    write.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-delete')
+    await flush()
+    const opener = action === 'mode' ? shown(el, select)! : shownAll(el, remove)[1]
+    const open = async () => {
+      opener.focus()
+      if (action === 'mode') switchTo(el, 'any')
+      else opener.click()
+      await flush()
+      expect(write).not.toHaveBeenCalled()
+      expect((shown(el, select) as HTMLSelectElement).value).toBe('all')
+      expect(shown(el, prompt)?.textContent).toContain('这会把整个任务标记为完成')
+      expect(shown(el, prompt)?.textContent).toContain(action === 'mode' ? '任一负责人完成' : 'u2')
+      expect(document.activeElement).toBe(shown(el, confirm))
+    }
+    await open()
+    const button = shown(el, confirm)!
+    expect(button.getAttribute('aria-describedby')).toBe(shown(el, prompt)!.id)
+    for (const repeat of [true, false]) {
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      button.dispatchEvent(enter)
+      expect(enter.defaultPrevented).toBe(repeat)
+    }
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }))
+    await flush()
+    expect(shown(el, confirm)).toBe(button)
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    button.dispatchEvent(escape)
+    await flush()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(shown(el, confirm)).toBeNull()
+    expect(shown(el, 'tasks-detail-delete-confirm')).toBeTruthy()
+    expect(document.activeElement).toBe(opener)
+    await open()
+    clickOn(el, cancel)
+    await flush()
+    expect(document.activeElement).toBe(opener)
+    await open()
+    clickOn(el, confirm)
+    await flush()
+    expect(write.mock.calls).toEqual([['t1', action === 'mode' ? 'any' : 'u2']])
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(shown(el, confirm)).toBeNull()
+  })
+
+  it.each([
+    ['no completed row', 'open', 'all', [pending], 'any'],
+    ['already done', 'done', 'all', [done], 'any'],
+    ['any to all', 'done', 'any', [done, pending], 'all'],
+    ['last row', 'open', 'all', [pending], 'remove'],
+    ['another unfinished row', 'open', 'all', [done, pending, { userId: 'u3', completedAt: null }], 'remove'],
+    ['any removal', 'open', 'any', [done, pending], 'remove'],
+    ['done removal', 'done', 'all', [done, pending], 'remove'],
+  ] as const)('writes immediately without a status change: %s', async (_case, status, completionMode, assignees, action) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status, completionMode, assignees: [...assignees] }) })
+    h_.removeAssignee.mockResolvedValue({ kind: 'ok' })
+    h_.setCompletionMode.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAt('/tasks/t1')
+    if (action === 'remove') shownAll(el, remove)[assignees.length - 1].click()
+    else switchTo(el, action)
+    await flush()
+    expect(shown(el, prompt)).toBeNull()
+    if (action === 'remove') expect(h_.removeAssignee).toHaveBeenCalledTimes(1)
+    else expect(h_.setCompletionMode).toHaveBeenCalledWith('t1', action)
+  })
+
+  it.each(['mode', 'remove'] as const)('drops a stale %s confirmation after a detail refresh', async (action) => {
+    const original = taskDetail({ assignees: [done, pending] })
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: original })
+      .mockResolvedValueOnce({ kind: 'ok', task: taskDetail({ assignees: [{ ...done, completedAt: null }, pending] }) })
+      .mockResolvedValue({ kind: 'ok', task: original })
+    h_.addFollower.mockResolvedValue({ kind: 'ok', task: { followers: ['f1'] } })
+    const el = await mountAt('/tasks/t1')
+    if (action === 'mode') switchTo(el, 'any')
+    else shownAll(el, remove)[1].click()
+    await flush()
+    expect(shown(el, confirm)).toBeTruthy()
+    for (const id of ['f1', 'f2']) {
+      typeInto(el, 'tasks-detail-add-follower-input', id)
+      submitForm(el, 'tasks-detail-add-follower-form')
+      await flush()
+      expect(shown(el, confirm)).toBeNull()
+    }
+    expect(h_.getTask).toHaveBeenCalledTimes(3)
+    expect(h_.setCompletionMode).not.toHaveBeenCalled()
+    expect(h_.removeAssignee).not.toHaveBeenCalled()
+  })
+
+  it('does not carry a confirmation to another task with the same assignees', async () => {
+    h_.getTask.mockImplementation(async (id: string) => ({ kind: 'ok', task: taskDetail({ id, assignees: [done, pending] }) }))
+    const el = await mountAt('/tasks/t1')
+    switchTo(el, 'any')
+    await flush()
+    expect(shown(el, confirm)).toBeTruthy()
+    await router!.push('/tasks/t2')
+    await flush()
+    expect(shown(el, confirm)).toBeNull()
+    expect(h_.setCompletionMode).not.toHaveBeenCalled()
+  })
+
+  it('confirms reopening for a new id and invalidates the old prompt on edit', async () => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'done', assignees: [done] }) })
+    h_.addAssignee.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-add-assignee-by-id-toggle')
+    typeInto(el, 'tasks-detail-add-assignee-input', 'u2')
+    await flush()
+    clickOn(el, 'tasks-detail-add-assignee-submit')
+    await flush()
+    expect(shown(el, prompt)?.textContent).toContain('重新打开已完成的任务')
+    expect(document.activeElement).toBe(shown(el, confirm))
+    typeInto(el, 'tasks-detail-add-assignee-input', 'u3')
+    await flush()
+    expect(shown(el, confirm)).toBeNull()
+    clickOn(el, 'tasks-detail-add-assignee-submit')
+    await flush()
+    expect(shown(el, prompt)?.textContent).toContain('u3')
+    expect(h_.addAssignee).not.toHaveBeenCalled()
+    clickOn(el, confirm)
+    await flush()
+    expect(h_.addAssignee.mock.calls).toEqual([['t1', 'u3']])
+  })
+
+  it('returns a cancelled keyboard add to the id input and drops the prompt when folded', async () => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'done' }) })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, 'tasks-detail-add-assignee-by-id-toggle')
+    await flush()
+    const input = shown(el, 'tasks-detail-add-assignee-input')!
+    input.focus()
+    typeInto(el, 'tasks-detail-add-assignee-input', 'u2')
+    submitForm(el, 'tasks-detail-add-assignee-form')
+    await flush()
+    clickOn(el, cancel)
+    await flush()
+    expect(document.activeElement).toBe(input)
+    submitForm(el, 'tasks-detail-add-assignee-form')
+    await flush()
+    expect(shown(el, confirm)).toBeTruthy()
+    clickOn(el, 'tasks-detail-add-assignee-by-id-toggle')
+    await flush()
+    expect(shown(el, confirm)).toBeNull()
+    expect(h_.addAssignee).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['existing id', 'all', [done], 'u1'],
+    ['any mode', 'any', [done], 'u2'],
+    ['invalid id', 'all', [done], 'bad id'],
+    ['full roster', 'all', Array.from({ length: 50 }, (_, i) => ({ ...done, userId: String(i) })), 'u2'],
+  ] as const)('no reopen step for %s', async (_case, completionMode, assignees, id) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'done', completionMode, assignees: [...assignees] }) })
+    h_.addAssignee.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAt('/tasks/t1')
+    typeInto(el, 'tasks-detail-add-assignee-input', id)
+    submitForm(el, 'tasks-detail-add-assignee-form')
+    await flush()
+    expect(shown(el, confirm)).toBeNull()
+    expect(h_.addAssignee).toHaveBeenCalledWith('t1', id)
+  })
+
   it('adding an assignee calls addAssignee, reloads, notifies, and clears the input', async () => {
     h_.addAssignee.mockResolvedValue({ kind: 'ok', task: { id: 't1', status: 'open', completionMode: 'all', assignees: [{ userId: 'u9', completedAt: null }] } })
     h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: taskDetail() })

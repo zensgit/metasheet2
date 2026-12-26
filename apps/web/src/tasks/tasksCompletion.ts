@@ -18,8 +18,31 @@
  * nothing is reported, and the buttons stay as they were.
  */
 import type { CompletionMode, TaskChild, TaskDetail } from './tasksApi'
+import { DISPATCH_ASSIGNEE_LIMIT, isValidAssigneeId } from './recordTaskDispatch'
 
 export type TaskCompletionSource = Pick<TaskDetail, 'status' | 'completionMode' | 'assignees' | 'canReopen'>
+
+type MembershipSource = Pick<TaskDetail, 'status' | 'completionMode' | 'assignees'>
+
+// task-membership.ts only promotes on removal. An empty roster keeps its previous status.
+export function removalCompletesTask(task: MembershipSource, userId: string): boolean {
+  if (task.status !== 'open' || task.completionMode !== 'all') return false
+  const remaining = task.assignees.filter((row) => row.userId !== userId)
+  return remaining.length < task.assignees.length && remaining.length > 0
+    && remaining.every((row) => row.completedAt != null)
+}
+
+export function modeChangeCompletesTask(task: MembershipSource, mode: CompletionMode): boolean {
+  return task.status === 'open' && task.completionMode === 'all' && mode === 'any'
+    && task.assignees.some((row) => row.completedAt != null)
+}
+
+export function additionReopensTask(task: MembershipSource, ids: string[]): boolean {
+  if (task.status !== 'done' || task.completionMode !== 'all' || task.assignees.length >= DISPATCH_ASSIGNEE_LIMIT) return false
+  // Existing assignees are no-ops. A refused add stops the batch before later ids are sent.
+  const firstNew = ids.find((id) => !task.assignees.some((row) => row.userId === id))
+  return isValidAssigneeId(firstNew)
+}
 
 /** Why a complete click would change nothing. */
 export type CompleteNoopReason = 'not_assignee' | 'own_part_done'

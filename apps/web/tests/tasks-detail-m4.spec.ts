@@ -3390,6 +3390,7 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(shown(el, 'task-people-picker')).toBeNull()
     expect(shown(el, 'tasks-detail-membership-error')).toBeNull()
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
   })
 
   it('stops at the first refusal and shows its code next to the assignee form', async () => {
@@ -3414,6 +3415,85 @@ describe('package 1b — the people picker on the detail page', () => {
     expect(shown(el, 'tasks-action-error')).toBeNull()
     expect(detailReads()).toBe(2)
     expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
+    expect(text(el, 'tasks-detail-batch-added')).toBe('已添加：赵六')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：钱七')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('请管理员先为其开通任务权限')
+    expect(text(el, 'tasks-detail-batch-untouched')).toBe('还没尝试：孙八')
+    must(el, 'tasks-detail-batch-retry').focus()
+    await click(el, 'tasks-detail-batch-retry')
+    await flush()
+    expect(h_.assigneeReply.mock.calls.map(([, body]) => body)).toEqual([
+      '{"userId":"u7"}', '{"userId":"u8"}', '{"userId":"u8"}', '{"userId":"u9"}',
+    ])
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+    expect(shown(el, 'tasks-detail-membership-error')).toBeNull()
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
+  })
+
+  it.each([0, 200, 503])('marks an uncertain follower as pending verification (%s) and can skip to untouched names', async (status) => {
+    h_.peopleSearchReply.mockImplementation(() => found([
+      { id: 'u7', name: '林林', canUseTasks: true },
+      { id: 'u8', name: '林林', canUseTasks: true },
+      { id: 'u9', name: '', canUseTasks: true },
+    ]))
+    h_.followerReply.mockResolvedValueOnce(jsonResponse(200, { id: 't1', followers: ['u8'] }))
+    if (status) h_.followerReply.mockResolvedValueOnce(jsonResponse(status, {}))
+    else h_.followerReply.mockRejectedValueOnce(new Error('offline'))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-pick-follower')
+    await searchFor(el, '林')
+    for (const id of ['u8', 'u7', 'u9']) tick(el, id)
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    await flush()
+    expect(text(el, 'tasks-detail-batch-added')).toBe('已添加：林林 · u8')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('待核对：林林 · u7')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('未收到明确的添加结果')
+    expect(text(el, 'tasks-detail-batch-untouched')).toBe('还没尝试：u9')
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+    expect(h_.followerReply).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-follower'))
+    const held = deferred<Response>()
+    h_.followerReply.mockReturnValueOnce(held.promise)
+    must(el, 'tasks-detail-batch-skip').focus()
+    await click(el, 'tasks-detail-batch-skip')
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+    expect(h_.followerReply.mock.calls.map(([, body]) => body)).toEqual(['{"userId":"u8"}', '{"userId":"u7"}', '{"userId":"u9"}'])
+    const back = must(el, 'tasks-detail-back-link')
+    back.focus()
+    held.resolve(jsonResponse(200, { id: 't1', followers: ['u8', 'u9'] }))
+    await flush()
+    expect(document.activeElement).toBe(back)
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+  })
+
+  it('confirms reopening once for a selection with an existing and a new assignee', async () => {
+    h_.zh = false
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({
+      status: 'done', assignees: [{ userId: 'u1', completedAt: '2031-03-15T02:00:00.000Z' }],
+    })))
+    h_.peopleSearchReply.mockImplementation(() => found([
+      { id: 'u1', name: 'Alex', canUseTasks: true }, { id: 'u7', name: 'Sam', canUseTasks: true },
+    ]))
+    const el = await mountAt('/tasks/t1')
+    const yes = 'tasks-detail-membership-confirm-yes'
+    for (const answer of ['cancel', 'yes']) {
+      await click(el, 'tasks-detail-pick-assignee')
+      await searchFor(el, 'a')
+      tick(el, 'u1')
+      tick(el, 'u7')
+      await flush()
+      await click(el, 'task-people-picker-confirm')
+      expect(document.activeElement).toBe(must(el, yes))
+      expect(text(el, 'tasks-detail-membership-prompt')).toContain('Alex, Sam')
+      expect(text(el, 'tasks-detail-membership-prompt')).toContain('This will reopen the completed task.')
+      expect(h_.assigneeReply).not.toHaveBeenCalled()
+      await click(el, `tasks-detail-membership-confirm-${answer}`)
+      await flush()
+      expect(document.activeElement).toBe(must(el, 'tasks-detail-pick-assignee'))
+    }
+    expect(h_.assigneeReply.mock.calls.map(([, body]) => body)).toEqual(['{"userId":"u1"}', '{"userId":"u7"}'])
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
   })
 
   it('assignee mode: someone who cannot use tasks yet is marked and cannot be ticked; follower mode: marked and can be', async () => {
@@ -3978,6 +4058,107 @@ describe('package 1b — account switches on the detail page', () => {
 
   const addBodies = (kind: MemberKind) => requests('POST', ADD_PATH[kind]).map(([, init]) => init?.body)
   const followerTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent?.trim() ?? '')
+
+  it.each(['task', 'account', 'picker', 'id'] as const)('clears a stopped batch on a new %s', async (change) => {
+    const el = await mountAt('/tasks/t1')
+    h_.followerReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'LIMIT' } }))
+    await tickTwo(el, 'follower')
+    await click(el, 'task-people-picker-confirm')
+    expect(shown(el, 'tasks-detail-batch-added')).toBeNull()
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：赵六')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('人数已达上限')
+    expect(text(el, 'tasks-detail-batch-untouched')).toBe('还没尝试：钱七')
+    expect(addBodies('follower')).toEqual(['{"userId":"u7"}'])
+    if (change === 'task') await go('/tasks/t2')
+    else if (change === 'account') signInHere(TOKEN_B)
+    else if (change === 'picker') await click(el, PICK.assignee)
+    else {
+      await click(el, 'tasks-detail-add-assignee-by-id-toggle')
+      const input = must(el, 'tasks-detail-add-assignee-input') as HTMLInputElement
+      input.value = 'u3'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      await click(el, 'tasks-detail-add-assignee-submit')
+    }
+    await flush()
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+    expect(shown(el, ADD_ERROR.follower)).toBeNull()
+  })
+
+  it('checks reopening on retry and retains the last failed name until success', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.assigneeReply.mockResolvedValueOnce(addedU7('assignee'))
+      .mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INACTIVE_ORG_MEMBER' } }))
+      .mockResolvedValueOnce(jsonResponse(403, {}))
+    h_.detailReply.mockResolvedValueOnce(jsonResponse(200, detailBody({ status: 'done' })))
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await flush()
+    expect(shown(el, 'tasks-detail-batch-untouched')).toBeNull()
+    const retry = 'tasks-detail-batch-retry'
+    await click(el, retry)
+    expect(text(el, 'tasks-detail-membership-prompt')).toContain('重新打开')
+    expect(addBodies('assignee')).toHaveLength(2)
+    await click(el, 'tasks-detail-membership-confirm-cancel')
+    expect(document.activeElement).toBe(must(el, retry))
+    await click(el, retry)
+    await click(el, 'tasks-detail-membership-confirm-yes')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('添加失败：钱七')
+    expect(text(el, 'tasks-detail-batch-stopped')).toContain('您没有权限修改此任务')
+    expect(addBodies('assignee')).toEqual(['{"userId":"u7"}', '{"userId":"u8"}', '{"userId":"u8"}'])
+    await click(el, retry)
+    await click(el, 'tasks-detail-membership-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+    expect(document.activeElement).toBe(must(el, PICK.assignee))
+  })
+
+  it('does not send the remaining names across a silent account switch', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.assigneeReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    signInSilently(TOKEN_B)
+    await click(el, 'tasks-detail-batch-retry')
+    await flush()
+    expect(addBodies('assignee')).toEqual(['{"userId":"u7"}'])
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+  })
+
+  it('returns focus after a retry click that did not focus the button', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.followerReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    await tickTwo(el, 'follower')
+    await click(el, 'task-people-picker-confirm')
+    expect(document.activeElement).toBe(must(el, PICK.follower))
+    await click(el, 'tasks-detail-batch-retry')
+    await flush()
+    expect(addBodies('follower')).toEqual(['{"userId":"u7"}', '{"userId":"u7"}', '{"userId":"u8"}'])
+    expect(document.activeElement).toBe(must(el, PICK.follower))
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+  })
+
+  it('drops a pending assignee retry when adding a follower by id', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ status: 'done' })))
+    h_.assigneeReply.mockResolvedValueOnce(jsonResponse(403, {}))
+    const el = await mountAt('/tasks/t1')
+    await tickTwo(el, 'assignee')
+    await click(el, 'task-people-picker-confirm')
+    await click(el, 'tasks-detail-membership-confirm-yes')
+    await click(el, 'tasks-detail-batch-retry')
+    must(el, 'tasks-detail-membership-confirm-yes')
+    await click(el, 'tasks-detail-add-follower-by-id-toggle')
+    const input = must(el, 'tasks-detail-add-follower-input') as HTMLInputElement
+    input.value = 'u3'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    await click(el, 'tasks-detail-add-follower-submit')
+    await flush()
+    expect(addBodies('follower')).toEqual(['{"userId":"u3"}'])
+    expect(shown(el, 'tasks-detail-membership-confirm-yes')).toBeNull()
+    expect(shown(el, 'tasks-detail-batch')).toBeNull()
+    expect(addBodies('assignee')).toEqual(['{"userId":"u7"}'])
+  })
 
   for (const kind of ['assignee', 'follower'] as const) {
     for (const [how, switchTo] of [
