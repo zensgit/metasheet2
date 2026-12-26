@@ -2214,6 +2214,24 @@ async function main() {
     }
   })
 
+  await run('a comparison that a split takes just over the limit says how many lines of each type to read', async () => {
+    const at = (parent, part) => JSON.stringify([parent, part])
+    const readOver = async (others) => {
+      const lines = (snapshotBatchId, part) => [
+        ...[at('a', 'x'), at('b', 'y'), at('c', part)].map(pathKey => ({ childDrawingNo: 'shared', pathKey })),
+        ...Array.from({ length: others }, (_, i) => ({ childDrawingNo: 'D' + i, pathKey: at('o', 'd' + i) })),
+      ].map(line => ({ snapshotBatchId, childVersion: 'A', designQty: 1, ...line }))
+      const input = diffInput({ ...fullFixture(), sheet_line: [...lines('b1', 'x'), ...lines('b2', 'y')] }, { baseSnapshotBatchId: 'b1' })
+      const error = await listSnapshotDiffRows(input).then(() => null, caught => caught)
+      assert.deepEqual([error?.status, error?.code], [422, 'SNAPSHOT_READS_ROWS_TOO_LARGE'])
+      const added = await listSnapshotDiffRows({ ...input, diffType: 'added' })
+      assert.deepEqual([added.rowCount, added.heldRowCount], [1, 2])
+      return error.details
+    }
+    assert.deepEqual(await readOver(1997), { maxRows: 2000, byDiffType: { added: 1, removed: 1, unchanged: 1999 }, heldRowCount: 2 })
+    assert.deepEqual(await readOver(1998), { maxRows: 2000 }, 'it was already too large before the split')
+  })
+
   await run('diff and rows refuse a different requested project, including an explicitly named pair', async () => {
     for (const read of diffReads) {
       for (const baseSnapshotBatchId of [undefined, 'b1']) {
