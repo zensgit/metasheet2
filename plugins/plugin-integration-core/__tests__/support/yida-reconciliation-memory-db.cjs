@@ -34,6 +34,7 @@ function uniques(table, row, rows) {
     if (clash(['tenant_id', 'target_ref'], r => r.status === 'running')) return 'uniq_integration_yida_reconciliation_running'
   }
   if (table === 'integration_yida_reconciliation_pages' && clash(['run_id', 'page_number'])) return 'integration_yida_reconciliation_pages_number'
+  if (table === 'integration_yida_reconciliation_count_keys' && clash(['run_id', 'business_key_digest'])) return 'integration_yida_reconciliation_count_keys_pkey'
   if (table === 'integration_yida_reconciliation_observations' && clash(['run_id', 'observed_instance_id'])) return 'integration_yida_reconciliation_observations_instance'
   return null
 }
@@ -51,10 +52,17 @@ function createMemoryDb() {
       async select(table, { where } = {}) { await note(table, 'select'); return rows(table).filter(row => matches(row, where)).map(row => ({ ...row })) },
       async selectOne(table, where) { await note(table, 'selectOne'); const row = rows(table).find(r => matches(r, where)); return row ? { ...row } : null },
       async selectOneForUpdate(table, where) { await note(table, 'selectOneForUpdate'); const row = rows(table).find(r => matches(r, where)); return row ? { ...row } : null },
+      async deleteRows(table, where) {
+        await note(table, 'delete')
+        const removed = rows(table).filter(row => matches(row, where))
+        tables.set(table, rows(table).filter(row => !matches(row, where)))
+        return removed
+      },
       async insertOne(table, input) {
         await note(table, 'insert')
         if (state.failInsert && state.failInsert(table, input)) throw new Error('SYNTHETIC_INSERT_FAILURE')
-        const row = { created_at: new Date(0).toISOString(), ...(table === 'integration_yida_reconciliation_runs' || table === 'integration_yida_reconciliation_pages' ? DEFAULT_COUNTS : {}),
+        const row = { ...(table === 'integration_yida_reconciliation_count_keys' ? {} : { created_at: new Date(0).toISOString() }),
+          ...(table === 'integration_yida_reconciliation_runs' || table === 'integration_yida_reconciliation_pages' ? DEFAULT_COUNTS : {}),
           ...(table === 'integration_yida_reconciliation_runs' ? { next_page_number: 1, pages_done: 0, total_count_first: null, total_count_last: null, last_error_code: null, finished_at: null } : {}),
           ...(table === 'integration_yida_delivery_ledger' ? { claim_token: null, claim_actor_id: null, ack_status_code: null, ack_instance_id: null, observed_instance_id: null } : {}),
           ...input }
