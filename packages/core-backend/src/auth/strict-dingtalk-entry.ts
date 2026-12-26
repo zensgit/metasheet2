@@ -1311,7 +1311,6 @@ export async function switchStrictSessionOrg(
   const continued = await continueAuthorized(input.caller, input.payload, env)
   if (!continued) return null
   if (input.orgId !== continued.context.orgId) refuse('SESSION_ORG_NOT_MEMBER', 403)
-  if (requiresActiveOrg(input) && !await orgIsActive(input.caller, input.orgId)) refuse('SESSION_ORG_NOT_MEMBER', 403)
   const maxAge = readConfiguredStrictSessionMaxAgeSeconds(env)
   if (maxAge == null) return null
   const user = principalFrom(continued.row)
