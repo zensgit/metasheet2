@@ -24048,7 +24048,8 @@ async function loadFocusedAttendanceRequest(): Promise<AttendanceRequest | null>
   const response = await apiFetch(`/api/attendance/requests/${encodeURIComponent(requestId)}?${query.toString()}`)
   const data = await response.json()
   if (!response.ok || !data.ok) {
-    if (response.status === 403 && data.error?.message === 'Authenticated organization not found') {
+    if (response.status === 403 && (data.error?.code === 'SESSION_ORG_REQUIRED'
+      || data.error?.message === 'Authenticated organization not found')) {
       throw new Error(tr('Select a session organization at the top of the workbench. If none is available, contact an administrator.',
         '请在工作台顶部选择会话组织。若没有可选组织，请联系管理员添加组织成员资格。'))
     }

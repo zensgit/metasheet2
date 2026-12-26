@@ -822,8 +822,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "0a1f0216cad5389423a0d28f431388ebac15eeed97bb233a6b689132df4442f3",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "927e60ff15a89c5cd51cbc09fb0b93d626a956992409c7d1009611a55bed91df",
+      "review": "Re-reviewed the closed file set, which now also names attendance-session-org.cjs for the refusal of the attendance effective-policy route. The require statement and the path checks are unchanged, and the target is still a literal member of the set. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
       "from": "plugins/plugin-integration-core/lib/stock-preparation-remnant-acknowledgement.cjs",

@@ -37,6 +37,7 @@ import * as path from 'path'
 export const PLUGIN_ATTENDANCE_LIB_CLOSED_FILE_SET: readonly string[] = Object.freeze([
   'attendance-group-fixed-schedule-effectiveness-service.cjs',
   'attendance-group-fixed-schedule-producer-key.cjs',
+  'attendance-session-org.cjs',
   'attendance-shift-service.cjs',
 ])
 
