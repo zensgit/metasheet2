@@ -564,6 +564,324 @@ async function deduplicationCoversChildrenNotJustRoots() {
   assert.equal(plan.counts.manual_confirm, 0)
 }
 
+// The child sorts before its parent. Sorting the discovered ids alone cannot fix this case.
+function nestedFolderCatalog() {
+  return baseCatalog({
+    DN_PDM_PathInfo: [{ OBJ_ID: 'NODE-ROOT' }],
+    DN_PDM_OrderHeadInfo: [],
+    DN_PDM_OrderDetailInfo: [],
+    DN_PDM_PartLibraryInfo: ['Z', 'B', 'C'].map((id) => part(id, id)),
+    DN_PDM_BomHeadInfo: ['B', 'Z'].map((id) => ({
+      part_id: id, bom_id: `BOM-${id}`, SysVer: 'V1', bom_able: true, path_id: 'NODE-ROOT',
+    })),
+    DN_PDM_BomDetailsInfo: [
+      { bom_pid: 'BOM-Z', part_id: 'B', Bom_ExAttr1: 3 },
+      { bom_pid: 'BOM-B', part_id: 'C', Bom_ExAttr1: 4 },
+    ],
+  })
+}
+
+async function folderChildrenNeverBecomeExtraRoots() {
+  const catalog = nestedFolderCatalog()
+  for (const readConcurrency of [undefined, 4]) {
+    for (let order = 0; order < 2; order += 1) {
+      const { result, adapter } = await expand(catalog, { readPlan: subtreePlan(), readConcurrency })
+      assert.equal(result.status, 'expanded')
+      assert.deepEqual(result.rows.map((row) => row.totalQuantity), [1, 3, 12])
+      assert.equal(result.summary.subtree.rootsExpanded, 1)
+      assert.equal(result.summary.subtree.rootsSkippedAlreadyExpanded, 1)
+      assert.equal(result.summary.subtree.rootQuantitySource.subtreeDefault, 1)
+      assert.equal(adapter.calls.length, 13, 'same reads as the original parent-first walk')
+      assert.equal(result.summary.readCount, adapter.calls.length)
+      catalog.DN_PDM_BomHeadInfo.reverse()
+    }
+  }
+  const exact = await expand(catalog, { readPlan: subtreePlan({ maxReadCount: 13 }), maxRows: 3 })
+  assert.equal(exact.result.status, 'expanded')
+  const short = await expand(catalog, { readPlan: subtreePlan({ maxReadCount: 12 }) })
+  assert.deepEqual(errorTypes(short.result), ['read_count_exceeded'])
+  assert.equal(short.adapter.calls.length, 12)
+  const shallow = await expand(catalog, { readPlan: subtreePlan(), maxDepth: 1 })
+  assert.deepEqual(errorTypes(shallow.result), ['max_depth_exceeded'], 'the cached child is deeper under its parent')
+  let elapsed = 0
+  const expired = await expand(catalog, { readPlan: subtreePlan(), startedAtMs: 0, now: () => ++elapsed, maxElapsedMs: 13 })
+  assert.deepEqual(errorTypes(expired.result), ['read_time_limit_exceeded'])
+  assert.equal(expired.adapter.calls.length, 13, 'the elapsed budget still applies during replay')
+}
+
+async function shuffledFolderRootsKeepEverySharedPath() {
+  // Z -> B -> C and A -> M -> B -> C. M has no folder head. Z also has another child.
+  const catalog = nestedFolderCatalog()
+  catalog.DN_PDM_PartLibraryInfo.push(part('A', 'A'), part('M', 'M'), part('D', 'D'))
+  catalog.DN_PDM_BomHeadInfo.push(
+    { ...catalog.DN_PDM_BomHeadInfo[0], part_id: 'A', bom_id: 'BOM-A' },
+    { ...catalog.DN_PDM_BomHeadInfo[0], part_id: 'M', bom_id: 'BOM-M', path_id: null },
+  )
+  catalog.DN_PDM_BomDetailsInfo.push(
+    { bom_pid: 'BOM-A', part_id: 'M', Bom_ExAttr1: 2 },
+    { bom_pid: 'BOM-M', part_id: 'B', Bom_ExAttr1: 5 },
+    { bom_pid: 'BOM-Z', part_id: 'D', Bom_ExAttr1: 7 },
+  )
+  // Seeded Fisher-Yates so every failure can be replayed.
+  let seed = 103
+  function shuffle(rows) {
+    for (let i = rows.length - 1; i > 0; i -= 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      const j = Math.floor((seed / 2 ** 32) * (i + 1))
+      const tmp = rows[i]
+      rows[i] = rows[j]
+      rows[j] = tmp
+    }
+  }
+  let expected
+  for (let i = 0; i < 32; i += 1) {
+    shuffle(catalog.DN_PDM_BomHeadInfo)
+    shuffle(catalog.DN_PDM_BomDetailsInfo)
+    const { result, adapter } = await expand(catalog, { readPlan: subtreePlan(), readConcurrency: i % 2 ? 4 : 1 })
+    assert.equal(result.status, 'expanded')
+    assert.equal(adapter.calls.length, 21, 'five entry reads, six parts, six head lookups and four detail reads')
+    assert.equal(result.summary.subtree.rootsExpanded, 2)
+    assert.equal(result.summary.subtree.rootsSkippedAlreadyExpanded, 1)
+    assert.equal(result.rows.length, 8)
+    assert.deepEqual(result.rows.filter((row) => row.componentSourceId === 'C')
+      .map((row) => row.totalQuantity).sort((a, b) => a - b), [12, 40])
+    assert.equal(duplicateExpandedKeyDiagnosticsForRows(result.rows), undefined)
+    const rows = result.rows.map((row) => JSON.stringify(row)).sort()
+    if (!expected) expected = rows
+    assert.ok(rows.every((row, index) => row === expected[index]), 'rows including path keys must survive a shuffle')
+  }
+
+  // Shared errors and collapsed siblings are counted once per actual path, even though
+  // both walks reuse the same assembly. The missing list names the path that was walked first.
+  const details = catalog.DN_PDM_BomDetailsInfo
+  details.push({ ...details.find((row) => row.bom_pid === 'BOM-B') })
+  details.push({ bom_pid: 'BOM-B', part_id: 'MISSING', Bom_ExAttr1: 1 })
+  for (const rowErrorLimit of [1, 2]) {
+    catalog.DN_PDM_BomHeadInfo.reverse()
+    const { result } = await expand(catalog, { readPlan: subtreePlan(), rowErrorLimit, readConcurrency: 4 })
+    assert.deepEqual(errorTypes(result), [])
+    assert.equal(result.rows.length, 8)
+    assert.equal(result.summary.duplicateSiblingsCollapsed, 2)
+    assert.equal(result.rowErrors.length, rowErrorLimit)
+    assert.ok(result.rowErrors.every((error) => error.type === 'missing_component'))
+    if (rowErrorLimit === 1) assert.deepEqual(result.summary.rowErrorTypeCounts, { missing_component: 2 })
+    else assert.deepEqual(result.rowErrors.map((error) => error.depth).sort(), [2, 3])
+    assert.equal(result.missingComponentDistinctCount, 1)
+    const firstPath = result.rows[0].componentSourceId === 'A' ? ['A', 'M', 'B', 'MISSING'] : ['Z', 'B', 'MISSING']
+    assert.deepEqual(result.missingComponents, [{
+      componentSourceId: 'MISSING', parentSourceId: 'B', bomId: 'BOM-B',
+      path: JSON.stringify(firstPath), depth: firstPath.length - 1, occurrenceCount: 2, parentCount: 1,
+    }])
+  }
+  details.splice(-2)
+
+  // Only the indirect path remains.
+  catalog.DN_PDM_BomHeadInfo = catalog.DN_PDM_BomHeadInfo.filter((head) => head.part_id !== 'Z')
+  const indirect = await expand(catalog, { readPlan: subtreePlan() })
+  assert.deepEqual(indirect.result.rows.map((row) => row.totalQuantity), [1, 2, 10, 40])
+}
+
+async function folderCandidatesCannotHideACycle() {
+  const catalog = nestedFolderCatalog()
+  catalog.DN_PDM_BomDetailsInfo[1].part_id = 'Z'
+  for (let order = 0; order < 2; order += 1) {
+    const { result } = await expand(catalog, { readPlan: subtreePlan() })
+    assert.equal(result.status, 'failed')
+    assert.deepEqual(errorTypes(result), ['cycle_detected'])
+    catalog.DN_PDM_BomHeadInfo.reverse()
+  }
+}
+
+async function missingFolderPartsAllowPartialApply() {
+  const catalog = nestedFolderCatalog()
+  catalog.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-B', part_id: 'MISSING', Bom_ExAttr1: 1 })
+  // The same active head outside the folder is the single-root control.
+  const childHead = catalog.DN_PDM_BomHeadInfo[0]
+  for (const pathId of [null, 'NODE-ROOT', 'NODE-ROOT']) {
+    childHead.path_id = pathId
+    const { result, adapter } = await expand(catalog, { readPlan: subtreePlan(), readConcurrency: 4 })
+    assert.deepEqual(errorTypes(result), [])
+    assert.deepEqual(result.rows.map((row) => row.totalQuantity), [1, 3, 12])
+    assert.deepEqual(result.rowErrors, [{ type: 'missing_component', field: 'OBJ_ID', depth: 2 }])
+    assert.equal(result.missingComponentDistinctCount, 1)
+    assert.deepEqual(result.missingComponents, [{
+      componentSourceId: 'MISSING', parentSourceId: 'B', bomId: 'BOM-B',
+      path: JSON.stringify(['Z', 'B', 'MISSING']), depth: 2, occurrenceCount: 1, parentCount: 1,
+    }])
+    assert.equal(adapter.calls.length, 14)
+    const { input, preview, confirm } = folderPull(catalog)
+    const partial = await preview(input)
+    assert.equal(partial.status, 'manual_confirm_required')
+    assert.equal(partial.canApply, true)
+    assert.equal(partial.counts.manual_confirm, 1)
+    const applied = await confirm(partial, { acceptManualConfirmHold: true })
+    assert.equal(applied.apply.counts.created, 3)
+    assert.equal(applied.apply.counts.held, 1)
+    catalog.DN_PDM_BomHeadInfo.reverse()
+  }
+}
+
+async function rejectedDetailsLeaveCandidatesAsRoots() {
+  for (const field of ['Bom_ExAttr1', 'part_id']) {
+    const catalog = nestedFolderCatalog()
+    delete catalog.DN_PDM_BomDetailsInfo[0][field]
+    for (let order = 0; order < 2; order += 1) {
+      const { result } = await expand(catalog, { readPlan: subtreePlan() })
+      assert.deepEqual(errorTypes(result), [])
+      assert.deepEqual(result.rowErrors.map((entry) => entry.type), [
+        field === 'part_id' ? 'missing_component_source_id' : 'invalid_quantity',
+      ])
+      assert.equal(result.summary.subtree.rootsExpanded, 2)
+      assert.equal(result.summary.subtree.rootsSkippedAlreadyExpanded, 0)
+      assert.deepEqual(componentIds(result).sort(), ['B', 'C', 'Z'])
+      assert.deepEqual(result.rows.filter((row) => row.componentSourceId === 'B').map((row) => row.depth), [0])
+      assert.equal(result.rows.find((row) => row.componentSourceId === 'C').totalQuantity, 4)
+      catalog.DN_PDM_BomHeadInfo.reverse()
+    }
+  }
+}
+
+async function missingCandidateKeepsFirstParentPath() {
+  const catalog = nestedFolderCatalog()
+  catalog.DN_PDM_PartLibraryInfo = catalog.DN_PDM_PartLibraryInfo.filter((row) => row.OBJ_ID !== 'B')
+  for (let order = 0; order < 2; order += 1) {
+    const { result } = await expand(catalog, { readPlan: subtreePlan(), readConcurrency: 4 })
+    assert.deepEqual(errorTypes(result), [])
+    assert.equal(result.rows.length, 1)
+    // The failed child probe did not emit a row, so the independent root probe still counts.
+    assert.deepEqual(result.rowErrors.map(({ type, depth }) => [type, depth]), [
+      ['missing_component', 1], ['missing_component', 0],
+    ])
+    assert.deepEqual(result.missingComponents, [{
+      componentSourceId: 'B', parentSourceId: 'Z', bomId: 'BOM-Z', path: JSON.stringify(['Z', 'B']),
+      depth: 1, occurrenceCount: 2, parentCount: 2,
+    }])
+    catalog.DN_PDM_BomHeadInfo.reverse()
+  }
+}
+
+async function folderSiblingDedupeKeepsTheOtherCandidate() {
+  const catalog = nestedFolderCatalog()
+  // Drivers can supply an integer quantity as bigint. It still dedupes against its numeric form.
+  catalog.DN_PDM_BomDetailsInfo.push({ ...catalog.DN_PDM_BomDetailsInfo[0], Bom_ExAttr1: 3n })
+  const duplicate = await expand(catalog, { readPlan: subtreePlan() })
+  assert.equal(duplicate.result.status, 'expanded')
+  assert.equal(duplicate.result.summary.duplicateSiblingsCollapsed, 1)
+  catalog.DN_PDM_BomDetailsInfo.pop()
+  catalog.DN_PDM_PartLibraryInfo.push({ ...catalog.DN_PDM_PartLibraryInfo[1], OBJ_ID: 'D' })
+  catalog.DN_PDM_BomDetailsInfo.push({ ...catalog.DN_PDM_BomDetailsInfo[0], part_id: 'D' })
+  const childHead = catalog.DN_PDM_BomHeadInfo[0]
+  childHead.path_id = null
+  // Equal siblings: the first one the source returns stays, as in the order module. Sorting them would
+  // swap the kept part id, and with it the row's key, for projects that are already on a sheet.
+  const firstSibling = () => catalog.DN_PDM_BomDetailsInfo.find((row) => row.bom_pid === 'BOM-Z').part_id
+  for (const readConcurrency of [1, 4, 1, 4]) {
+    catalog.DN_PDM_BomDetailsInfo.reverse()
+    const { result } = await expand(catalog, { readPlan: subtreePlan(), readConcurrency })
+    assert.equal(result.status, 'expanded')
+    assert.equal(result.summary.duplicateSiblingsCollapsed, 1)
+    assert.deepEqual(componentIds(result), firstSibling() === 'B' ? ['Z', 'B', 'C'] : ['Z', 'D'])
+  }
+  childHead.path_id = 'NODE-ROOT'
+  catalog.DN_PDM_BomHeadInfo.push({ ...catalog.DN_PDM_BomHeadInfo[0], part_id: 'D', bom_id: 'BOM-D' })
+  catalog.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-D', part_id: 'C', Bom_ExAttr1: 2 })
+  for (const readConcurrency of [1, 4, 1, 4]) {
+    const { result } = await expand(catalog, { readPlan: subtreePlan(), readConcurrency })
+    assert.equal(result.status, 'expanded')
+    assert.equal(result.summary.duplicateSiblingsCollapsed, 1)
+    assert.equal(result.summary.subtree.rootsExpanded, 2)
+    assert.deepEqual(componentIds(result).sort(), ['B', 'C', 'C', 'D', 'Z'])
+    const kept = firstSibling()
+    assert.equal(result.rows.find((row) => row.componentSourceId === kept).depth, 1)
+    assert.equal(result.rows.find((row) => row.componentSourceId === (kept === 'B' ? 'D' : 'B')).depth, 0)
+    catalog.DN_PDM_BomHeadInfo.reverse()
+    catalog.DN_PDM_BomDetailsInfo.reverse()
+  }
+}
+
+async function folderHeadsWithoutPartsAreSkipped() {
+  const unknown = nestedFolderCatalog()
+  unknown.DN_PDM_BomHeadInfo.unshift({ bom_id: 'NO-PART', path_id: 'NODE-ROOT', bom_able: true })
+  const { result } = await expand(unknown, { readPlan: subtreePlan() })
+  assert.equal(result.status, 'expanded')
+  assert.equal(result.summary.subtree.rootsDiscovered, 2)
+  assert.deepEqual(result.rows.map((row) => row.totalQuantity), [1, 3, 12])
+}
+
+async function failedFolderReadsStillBlockApply() {
+  const sourceAdapter = createAdapter(nestedFolderCatalog())
+  const read = sourceAdapter.read
+  sourceAdapter.read = (input) => {
+    if (input.object === PLM_STOCK_PREPARATION_BOM_READ_PLAN.bomDetail.object) throw new Error('synthetic driver message')
+    return read(input)
+  }
+  const failed = await expandPlmProjectBom({ projectNo: PROJECT_NO, readPlan: subtreePlan(), sourceAdapter })
+  assert.deepEqual(errorTypes(failed), ['read_failed'])
+  assert.equal(failed.status, 'failed')
+  assert.ok(!JSON.stringify(summarizeBomExpansionForEvidence(failed)).includes('synthetic driver message'))
+}
+
+function folderPull(catalog) {
+  const actions = require('../lib/stock-preparation-table-actions.cjs')
+  const kit = require('./support/stock-preparation-project-write-lock-kit.cjs')
+  const lock = kit.createLibWriteLockHarness()
+  const preview = lock.wrapDryRun(actions.dryRunStockPreparationAction)
+  const apply = lock.wrapApply(actions.applyStockPreparationAction)
+  const records = kit.createRecordsApi()
+  const action = kit.goldenAction()
+  action.source.readPlan = subtreePlan()
+  const input = {
+    action, parameters: { projectNo: PROJECT_NO }, sourceAdapter: createAdapter(catalog),
+    recordsApi: records.recordsApi, tokenStore: kit.createConsumableStorage(),
+  }
+  const confirm = (dryRun, extra = {}) => apply({
+    ...input, permission: 'write', sandboxPolicy: kit.SANDBOX_POLICY, dryRunToken: dryRun.dryRunToken, ...extra,
+  })
+  return { kit, input, preview, confirm, records }
+}
+
+async function previouslyDoubledFolderRowsRequireConfirmation() {
+  const catalog = nestedFolderCatalog()
+  const { kit, input, preview, confirm, records } = folderPull(catalog)
+
+  // Explicit unit order lines produce the exact five legacy positions. Both orders must survive
+  // even though one assembly is also a child and both heads are on the folder tree.
+  catalog.DN_PDM_OrderHeadInfo = [{ OBJ_ID: 'ORDER-1', path_id: 'NODE-ROOT' }]
+  catalog.DN_PDM_OrderDetailInfo = ['B', 'Z'].map((id) => ({ order_id: 'ORDER-1', part_id: id, quantity: 1 }))
+  const first = await preview(input)
+  assert.equal(first.status, 'ready')
+  assert.equal((await confirm(first)).apply.counts.created, 5)
+  assert.deepEqual(records.rows.map(({ data }) => data.totalQuantity), [1, 4, 1, 3, 12])
+
+  catalog.DN_PDM_OrderHeadInfo = []
+  const next = await preview(input)
+  assert.equal(next.status, 'manual_confirm_required')
+  assert.ok(next.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+  assert.equal(next.counts.manual_confirm, 2)
+  assert.equal(next.counts.inactive, 0)
+  const held = await confirm(next, { acceptManualConfirmHold: true })
+  assert.equal(held.apply.counts.held, 2)
+  assert.equal(held.apply.counts.inactive, 0)
+  assert.equal(records.rows.filter(({ data }) => data.active).length, 5)
+  assert.equal(records.writes().length, 5, 'acknowledging holds must leave the old rows untouched')
+
+  // A clean table gets just the nested branch, even if the source reorders between preview and apply.
+  const clean = kit.createRecordsApi()
+  input.recordsApi = clean.recordsApi
+  const ready = await preview(input)
+  assert.equal(ready.status, 'ready')
+  catalog.DN_PDM_BomHeadInfo.reverse()
+  const applied = await confirm(ready)
+  assert.equal(applied.status, 'succeeded')
+  assert.deepEqual(clean.rows.map(({ data }) => data.totalQuantity), [1, 3, 12])
+  assert.ok(clean.rows.every(({ data }, index) => data.idempotencyKey === records.rows[index + 2].data.idempotencyKey))
+
+  catalog.DN_PDM_BomDetailsInfo[1].part_id = 'Z'
+  const blocked = await preview(input)
+  assert.equal(blocked.canApply, false)
+  assert.ok(!blocked.dryRunToken)
+}
+
 async function twoHeadsOnOnePartAreOneRoot() {
   // The measured customer shape: one part carrying two BOM heads. Two roots would carry
   // BYTE-IDENTICAL idempotency keys -> the planner groups them -> `duplicate_expanded_key` ->
@@ -1183,6 +1501,17 @@ async function main() {
   console.log('  ✓ G-10 a lying project-ENTRY read cannot seed either root segment with a foreign project')
   await deduplicationCoversChildrenNotJustRoots()
   await twoHeadsOnOnePartAreOneRoot()
+  await folderChildrenNeverBecomeExtraRoots()
+  await missingFolderPartsAllowPartialApply()
+  await rejectedDetailsLeaveCandidatesAsRoots()
+  await missingCandidateKeepsFirstParentPath()
+  await folderSiblingDedupeKeepsTheOtherCandidate()
+  await folderHeadsWithoutPartsAreSkipped()
+  await shuffledFolderRootsKeepEverySharedPath()
+  await folderCandidatesCannotHideACycle()
+  await failedFolderReadsStillBlockApply()
+  await previouslyDoubledFolderRowsRequireConfirmation()
+  console.log('  ✓ nested folder roots, shuffled shared paths, cycles, read limits and previous writes')
   console.log('  ✓ G-05 必修②: de-dup covers children, and two heads on one part are one root')
   await theBudgetAndCeilingsAreEnforcedAtNormalization()
   await overrunsAreGlobalFailuresNotBackgroundJobs()
