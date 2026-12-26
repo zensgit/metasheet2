@@ -487,6 +487,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/users/profile-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List platform-wide department and position labels for user provisioning */
+        get: operations["getAdminUserProfileOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create an account with optional invitation */
+        post: operations["createAdminManagedUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals": {
         parameters: {
             query?: never;
@@ -30460,6 +30494,156 @@ export interface operations {
             };
             /** @description Could not complete intake */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAdminUserProfileOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Distinct nonblank labels from nondeleted members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            departments: string[];
+                            positions: string[];
+                        };
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User profile options unavailable */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createAdminManagedUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description Create skips invitation issuance. Invite requires email. Omission preserves email-based issuance for legacy clients.
+                     * @enum {string}
+                     */
+                    onboardingMode?: "create" | "invite";
+                    name: string;
+                    email?: string;
+                    username?: string;
+                    mobile?: string;
+                    department?: string;
+                    position?: string;
+                    employeeNo?: string;
+                    /** Format: date */
+                    hireDate?: string;
+                    /** @description Organization of the selected attendance group or default shift. */
+                    orgId?: string;
+                    /** @description Explicit membership organization. Must match the resolved group or shift organization if either is selected. */
+                    attendanceOrgId?: string;
+                    /** Format: uuid */
+                    attendanceGroupId?: string;
+                    /** Format: uuid */
+                    defaultShiftId?: string;
+                    /** Format: date */
+                    defaultShiftStartDate?: string;
+                    role?: string;
+                    roleId?: string;
+                    presetId?: string;
+                    /** Format: password */
+                    password?: string;
+                    isActive?: boolean;
+                    admissionNamespaces?: string[];
+                } | unknown | unknown | unknown;
+            };
+        };
+        responses: {
+            /** @description The account was created. In explicit invite mode a missing or empty onboarding.acceptInviteUrl means the invitation could not be confirmed. Keep the login instructions and check the invitation ledger instead of repeating account creation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid onboarding mode, account fields or conflicting organization */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown role, organization, attendance group or default shift */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflicting account or concurrent update */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account creation or snapshot read failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Required schema unavailable or update outcome unconfirmed */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

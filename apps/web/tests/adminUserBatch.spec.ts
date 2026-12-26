@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildUpdateExportCsv,
+  buildUpdateExportCsv, buildImportTemplateCsv, normalizeImportRows,
   describeImportLimitExceeded,
   describeReimportReceipt,
   parseCsv,
@@ -32,6 +32,40 @@ describe('adminUserBatch', () => {
       'b@example.com',
       'c@example.com',
     ])
+  })
+
+  it('keeps catalog references out of imports and reads the localized profile and shift columns', () => {
+    const shift = '22222222-2222-4222-8222-222222222222'
+    const csv = buildImportTemplateCsv([['默认班次', '早班', shift], ['岗位', '检验', '检验']])
+    expect(normalizeImportRows(parseCsv(csv))).toEqual([])
+    const rows = normalizeImportRows(parseCsv('姓名,邮箱,岗位,默认班次,班次生效日期\n林岚,lin@example.test,检验,' + shift + ',2026-12-10'))
+    expect(validateImportRows(rows, new Set())[0]).toMatchObject({ ok: true, onboarding: {
+      position: '检验', defaultShiftId: shift, defaultShiftStartDate: '2026-12-10',
+    } })
+    const named = [{ ...rows[0], defaultShiftId: '早班' }]
+    expect(validateImportRows(named, new Set(), { defaultShiftId: [{ id: shift, name: '早班' }] })[0].onboarding?.defaultShiftId).toBe(shift)
+    expect(validateImportRows(named, new Set(), { defaultShiftId: [{ id: shift, name: '早班' }, { id: 'other', name: '早班' }] })[0].ok).toBe(false)
+    expect(validateImportRows([{ ...rows[0], defaultShiftId: '' }], new Set())[0].ok).toBe(false)
+  })
+
+  it('derives attendance context from resolved choices, not an uploaded orgId, and rejects conflicting organizations', () => {
+    const group = { id: '11111111-1111-4111-8111-111111111111', name: '总装一组', orgId: 'org-alpha' }
+    const shift = { id: '22222222-2222-4222-8222-222222222222', name: '早班', orgId: 'org-beta' }
+    const catalog = { attendanceGroupId: [group], defaultShiftId: [shift] }
+    const row = (fields: Record<string, string>) => validateImportRows(
+      [{ email: 'lin@example.test', orgId: 'forged', ...fields }], new Set(), catalog,
+    )[0]
+    expect(row({ attendanceGroupId: group.name })).toEqual({
+      index: 0, email: 'lin@example.test', name: '', department: '', roleId: '', ok: true, message: '可以导入',
+      orgId: group.orgId, onboarding: { attendanceGroupId: group.id },
+    })
+    const byShift = row({ defaultShiftId: shift.id, attendanceOrgId: shift.orgId })
+    expect(byShift.orgId).toBe(shift.orgId)
+    expect(byShift.onboarding).toEqual({ defaultShiftId: shift.id, attendanceOrgId: shift.orgId })
+    expect(row({ attendanceOrgId: group.orgId }).orgId).toBeUndefined()
+    expect(row({ attendanceGroupId: group.id, defaultShiftId: shift.name }).ok).toBe(false)
+    expect(row({ attendanceGroupId: group.name, attendanceOrgId: shift.orgId }).ok).toBe(false)
+    expect(row({ defaultShiftId: shift.id, attendanceOrgId: group.orgId }).ok).toBe(false)
   })
 
   it('validates import rows for format, duplicates, and unknown roles', () => {
