@@ -216,6 +216,41 @@ describe('material handoff progress and actions', () => {
     })
   })
 
+  it('displays a retired choice without submitting it when only the result changes', async () => {
+    const { client } = await render(batch([row('A', { canHandle: true, editableFields: [
+      { id: 'status', type: 'select', name: '备料状态', options: ['待备料', '已备料'], value: '旧状态' },
+    ] })]))
+    client.updateStockPrepHandoffRow.mockResolvedValueOnce(batch([row('A')]))
+    button('保存办理结果')!.click()
+    await nextTick()
+    const status = root.querySelector<HTMLSelectElement>('form select')!
+    expect(status.value).toBe('旧状态')
+    expect(status.selectedOptions[0].disabled).toBe(true)
+    expect([...status.options].filter(o => !o.disabled).map(o => o.value)).toEqual(['', '待备料', '已备料'])
+    inputValue(root.querySelector<HTMLTextAreaElement>('form textarea')!, '已核对')
+    await nextTick()
+    button('确认保存办理结果')!.click()
+    await flush()
+    expect(client.updateStockPrepHandoffRow.mock.calls[0][3]).toEqual({
+      action: 'save', expectedVersion: 3, recordVersion: 7, operationId: expect.any(String), result: '已核对',
+    })
+  })
+
+  it.each(['已备料', ''])('submits a replacement or an explicit empty string for a retired choice (%#)', async value => {
+    const { client } = await render(batch([row('A', { canHandle: true, editableFields: [
+      { id: 'status', type: 'select', name: '备料状态', options: ['已备料'], value: '旧状态' },
+    ] })]))
+    client.updateStockPrepHandoffRow.mockResolvedValueOnce(batch([row('A')]))
+    button('保存办理结果')!.click()
+    await nextTick()
+    const status = root.querySelector<HTMLSelectElement>('form select')!
+    await select(value, status)
+    expect(status.value).toBe(value)
+    button('确认保存办理结果')!.click()
+    await flush()
+    expect(client.updateStockPrepHandoffRow.mock.calls[0][3]).toMatchObject({ data: { status: value } })
+  })
+
   it('retains physical drafts, including explicit empty, false and zero, when the result changes or retry is needed', async () => {
     const material = row('A', { canHandle: true, editableFields: [
       { id: 'days', type: 'number', name: '提前周期', value: 10 },

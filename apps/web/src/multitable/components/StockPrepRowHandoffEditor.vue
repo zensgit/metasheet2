@@ -31,6 +31,11 @@
           <input
             v-if="field.type === 'boolean'" type="checkbox" :checked="draftValue(field) === true"
             @change="setCheck(field.id, $event)">
+          <select v-else-if="field.type === 'select'" :value="draftValue(field) ?? ''" @change="setValue(field, $event)">
+            <option value="">{{ t('（空）', '(empty)') }}</option>
+            <option v-if="isRetiredChoice(field)" disabled :value="draftValue(field)">{{ draftValue(field) }}</option>
+            <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option>
+          </select>
           <textarea
             v-else-if="field.type === 'longText'" :value="String(draftValue(field) ?? '')"
             @input="setValue(field, $event)" />
@@ -83,11 +88,20 @@ function draftValue(field: HandoffField) {
   if (Object.prototype.hasOwnProperty.call(changes.value, field.id)) return changes.value[field.id]
   return props.review ? props.review.fields.find(f => f.id === field.id)?.value : field.value
 }
+function isRetiredChoice(field: HandoffField) {
+  const value = draftValue(field)
+  return value != null && value !== '' && !field.options?.includes(String(value))
+}
 function setCheck(id: string, event: Event) {
   if (event.target instanceof HTMLInputElement) changes.value[id] = event.target.checked
 }
 function setValue(field: HandoffField, event: Event) {
   const input = event.target
+  if (input instanceof HTMLSelectElement) {
+    // The single-choice codec uses the empty string for a cleared cell.
+    changes.value[field.id] = input.value
+    return
+  }
   if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return
   changes.value[field.id] = field.type === 'number' && input.value !== '' ? Number(input.value) : input.value || null
 }

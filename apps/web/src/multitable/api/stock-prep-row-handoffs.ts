@@ -8,7 +8,8 @@ export interface HandoffSummary {
 export interface HandoffField {
   id: string
   name: string
-  type: 'string' | 'longText' | 'number' | 'boolean' | 'date'
+  type: 'string' | 'longText' | 'number' | 'boolean' | 'date' | 'select'
+  options?: string[]
   value: string | number | boolean | null
 }
 export interface HandoffMaterialReview {
