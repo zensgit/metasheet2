@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs'
 import express from 'express'
 import request from 'supertest'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PluginLoader } from '../../src/core/plugin-loader'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { initAdminRoutes } from '../../src/routes/admin-routes'
 import { usePinnedServer } from '../utils/pinned-server'
 
-vi.mock('../../src/rbac/service', () => ({ isAdmin: vi.fn().mockResolvedValue(true) }))
+vi.mock('../../src/rbac/service', () => ({ isAdmin: async () => true }))
 vi.mock('../../src/db/pg', () => ({ pool: null }))
 vi.mock('../../src/services/SnapshotService', () => ({}))
 vi.mock('../../src/audit/audit', () => ({}))
@@ -17,12 +17,12 @@ const pinned = usePinnedServer()
 const plugin = 'plugin-elearning'
 const reason = { reasonCode: 'FEATURE_SWITCH_OFF', switchName: 'ELEARNING_ENABLED' }
 
-function mountAdmin(registryOnly = false) {
+function mountAdmin(registryOnly = false, failures = new Map<string, string>()) {
   const loaded = new Map([plugin, 'other'].map(name => [name, { manifest: { name, version: '1' } }]))
   if (registryOnly) loaded.delete(plugin)
   const pluginLoader = {
     getPlugins: () => loaded,
-    getFailedPlugins: () => new Map(),
+    getFailedPlugins: () => failures,
     get: (name: string) => loaded.get(name),
   } as unknown as PluginLoader
   const runtime: { status: 'active' | 'inactive' | 'failed' } = { status: 'inactive' }
@@ -44,8 +44,15 @@ function mountAdmin(registryOnly = false) {
   return runtime
 }
 
+let originalSwitch: string | undefined
+beforeEach(() => {
+  originalSwitch = process.env.ELEARNING_ENABLED
+  delete process.env.ELEARNING_ENABLED
+})
+
 afterEach(() => {
-  vi.unstubAllEnvs()
+  if (originalSwitch === undefined) delete process.env.ELEARNING_ENABLED
+  else process.env.ELEARNING_ENABLED = originalSwitch
   vi.restoreAllMocks()
 })
 
@@ -61,7 +68,8 @@ it('reports the reason only for inactive e-learning with the master switch off',
     ['false', 'active', false],
     ['false', 'failed', false],
   ] as const) {
-    vi.stubEnv('ELEARNING_ENABLED', value)
+    if (value === undefined) delete process.env.ELEARNING_ENABLED
+    else process.env.ELEARNING_ENABLED = value
     runtime.status = status
     const enabled = await api.post(`/api/admin/plugins/${plugin}/enable`).expect(200)
     const detail = await api.get(`/api/admin/plugins/${plugin}`).expect(200)
@@ -85,10 +93,29 @@ it('reports the reason only for inactive e-learning with the master switch off',
 })
 
 it('explains registry-only inactive rows', async () => {
-  vi.stubEnv('ELEARNING_ENABLED', undefined)
   mountAdmin(true)
   const inventory = await request(pinned.url()).get('/api/admin/plugins').expect(200)
   expect(inventory.body.list).toContainEqual(expect.objectContaining({ name: plugin, ...reason }))
+})
+
+it('keeps a failed Enable on a registry-only row instead of blaming the switch', async () => {
+  const runtime = mountAdmin(true)
+  runtime.status = 'failed'
+  const api = request(pinned.url())
+  await api.post(`/api/admin/plugins/${plugin}/enable`).expect(200)
+  const inventory = await api.get('/api/admin/plugins').expect(200)
+  const row = inventory.body.list.find((item: { name: string }) => item.name === plugin)
+  expect(row).toMatchObject({ status: 'failed' })
+  expect(row).not.toHaveProperty('reasonCode')
+  expect(row).not.toHaveProperty('switchName')
+})
+
+it('reports loader failure in detail instead of blaming the switch', async () => {
+  mountAdmin(true, new Map([[plugin, 'load failed']]))
+  const detail = await request(pinned.url()).get(`/api/admin/plugins/${plugin}`).expect(200)
+  expect(detail.body.plugin).toMatchObject({ status: 'failed', error: 'load failed' })
+  expect(detail.body.plugin).not.toHaveProperty('reasonCode')
+  expect(detail.body.plugin).not.toHaveProperty('switchName')
 })
 
 it('uses the same e-learning switch predicate as activation', () => {

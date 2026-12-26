@@ -527,16 +527,17 @@ router.get('/plugins', requireAdminRole(), async (_req: Request, res: Response) 
 
     for (const entry of registry.values()) {
       if (list.some(item => item.name === entry.name)) continue;
+      const runtime = getPluginRuntimeState(entry.name);
       list.push({
         name: entry.name,
         displayName: entry.display_name ?? entry.name,
         description: entry.description ?? null,
         version: entry.version ?? null,
         author: entry.author ?? null,
-        status: 'inactive',
-        ...pluginInactiveReason(entry.name, 'inactive'),
-        error: entry.error_message ?? null,
-        lastAttempt: null,
+        status: runtime.status,
+        ...pluginInactiveReason(entry.name, runtime.status),
+        error: runtime.error ?? entry.error_message ?? null,
+        lastAttempt: runtime.lastAttempt ?? null,
         registryStatus: entry.status ?? null,
         lastActivated: entry.last_activated ?? null
       });
@@ -561,11 +562,14 @@ router.get('/plugins/:id', requireAdminRole(), async (req: Request, res: Respons
   try {
     const registry = await loadPluginRegistry();
     const loaded = services.pluginLoader?.get(id);
-    const runtime = getPluginRuntimeState(id);
+    const failure = loaded ? undefined : services.pluginLoader?.getFailedPlugins().get(id);
+    const runtime: PluginRuntimeState = failure === undefined
+      ? getPluginRuntimeState(id)
+      : { status: 'failed', error: failure };
     const registryEntry = registry.get(id);
     const configEntry = await loadPluginConfig(id);
 
-    if (!loaded && !registryEntry) {
+    if (!loaded && !registryEntry && failure === undefined) {
       res.status(404).json({
         success: false,
         error: 'Plugin not found',

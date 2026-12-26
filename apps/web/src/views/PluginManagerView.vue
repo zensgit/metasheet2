@@ -58,6 +58,9 @@
           {{ isZh
             ? `功能开关 ${plugin.switchName} 未开启。请在服务器配置中开启此开关并重启服务。`
             : `${plugin.switchName} is off. Turn it on in the server configuration and restart the service.` }}
+          <span v-if="plugin.registryStatus === 'disabled'">
+            {{ isZh ? '重启后，请点击 Enable 启用插件。' : 'After restarting, click Enable.' }}
+          </span>
         </p>
         <p v-if="plugin.description" class="plugin-card__desc">{{ plugin.description }}</p>
 
