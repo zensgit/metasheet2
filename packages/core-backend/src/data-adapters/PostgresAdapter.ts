@@ -119,8 +119,14 @@ export class PostgresAdapter extends BaseDataAdapter {
         min: this.config.poolConfig?.min || 2,
         idleTimeoutMillis: this.config.poolConfig?.idleTimeout || 10000,
         connectionTimeoutMillis: this.config.poolConfig?.acquireTimeout || 30000,
-        types: externalPgTypes
+        types: externalPgTypes,
+        // Finds a source that went away without closing the connection; its query would otherwise never end.
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 10_000
       })
+      // The source may close an idle connection at any time (restart, failover, firewall). The pool has dropped it
+      // by the time it says so and later queries use another; without a listener Node would end this whole process.
+      this.pool.on('error', () => {})
 
       // Test connection
       await this.pool.query('SELECT 1')
