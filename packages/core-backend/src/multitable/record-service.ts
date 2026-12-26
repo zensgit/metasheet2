@@ -1767,6 +1767,10 @@ export class RecordService {
         continue
       }
       if (field.type === 'select') {
+        if (value === null) {
+          patch[fieldId] = ''
+          continue
+        }
         const verdict = classifySelectCellValue(value, field.options ?? [])
         if (verdict === 'not_string') {
           fieldErrors[fieldId] = 'Select value must be a string'

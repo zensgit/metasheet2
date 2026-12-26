@@ -638,7 +638,7 @@ export class RecordWriteService {
         if (inputError) throw new RecordValidationError(inputError)
 
         if (field.type === 'select') {
-          const verdict = classifySelectCellValue(change.value, field.options ?? [])
+          const verdict = classifySelectCellValue(change.value ?? '', field.options ?? [])
           if (verdict === 'not_string') {
             throw new RecordValidationError(`Select value must be string: ${change.fieldId}`)
           }
@@ -1108,7 +1108,8 @@ export class RecordWriteService {
             continue
           }
 
-          patch[change.fieldId] = normalizeCheckboxInput(field.type, change.value)
+          // A cleared select is stored as the empty string, whichever way it was cleared.
+          patch[change.fieldId] = field.type === 'select' ? change.value ?? '' : normalizeCheckboxInput(field.type, change.value)
           applied += 1
         }
 
