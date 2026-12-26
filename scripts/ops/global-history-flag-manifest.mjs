@@ -1750,7 +1750,6 @@ export function isActivated(spec, rawValue) {
   if (spec.type !== 'boolean') return false
   const value = String(rawValue ?? '')
   // Older readers: on unless switched off (`offValues`), or on for any of several words (`activationValues`).
-  if (spec.offValues) return !spec.offValues.includes(value.trim().toLowerCase())
   if (spec.activationValues) return spec.activationValues.includes(value.trim().toLowerCase())
   if (spec.caseInsensitive) return value.trim().toLowerCase() === spec.activationValue
   return value === spec.activationValue
