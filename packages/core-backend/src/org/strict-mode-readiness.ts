@@ -193,6 +193,6 @@ export async function readStrictModeReadiness(query: IsolationRulesQuery, regist
     ready: loginSource.met && switches.every(item => item.met),
     switches,
     loginSource,
-    platformAdministratorsWithoutOrganization: Number(admins?.count ?? 0),
+    platformAdministratorsWithoutOrganization: 0,
   }
 }
