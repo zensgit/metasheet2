@@ -273,11 +273,13 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     refusal = error instanceof StepsPreviewError ? error : new StepsPreviewError('UNAVAILABLE')
   }
 
+  // A path, a transform diagnostic, or even the number of steps can give away which branch ran, in the record too.
+  const told = hasBranchSteps && !released ? [] : steps
   const verdict = stopped ? `${STEP_OUTPUT_REASON_OUTCOME[stopped as StepOutputReason]}(${stopped})` : null
   try {
     await deps.transaction((trx) => deps.recordSummary(trx, {
       executionId, ruleId: scope.ruleId, sheetId: scope.sheetId, actorId: scope.actorId, triggeredAt, finishedAt: new Date().toISOString(),
-      durationMs: Math.round(performance.now() - startedAt), error: refusal?.message ?? verdict, steps,
+      durationMs: Math.round(performance.now() - startedAt), error: refusal?.message ?? verdict, steps: told,
     }))
   } catch {
     // A preview nobody can find afterwards is not shown.
@@ -289,8 +291,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   return {
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
     reason,
-    // A path, a transform diagnostic, or even the number of steps can give away which branch ran.
-    steps: hasBranchSteps && !released ? [] : steps,
+    steps: told,
     ...(released && branches.length > 0 ? { branches } : {}),
     ...(delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed && (!hasBranchSteps || released) ? { failed } : {}),

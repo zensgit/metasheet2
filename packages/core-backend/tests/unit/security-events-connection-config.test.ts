@@ -22,6 +22,7 @@ describe('database connection configuration', () => {
     vi.doMock('pg', () => ({ Pool: class {
       constructor(config: Record<string, unknown>) { configs.push(config) }
       connect() { throw new Error('unexpected connection') }
+      on() { return this }
       async end() {}
     } }))
     try {
