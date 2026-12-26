@@ -2155,6 +2155,65 @@ async function main() {
     ...overrides,
   })
 
+  await run('admin diff separates a replacement when both PLM parts remain in both batches', async () => {
+    const parts = { ...bom, three: ['J2601-03'] }
+    const shared = [...frame, ['main', 'three', 1], ['one', 'm8', 1], ['two', 'm10', 1]]
+    for (const relations of [false, true]) {
+      const receive = (version, part, quantity) => receivedBom(version, 'main', parts,
+        [...shared, ['three', part, quantity]].map((use, i) => [...use, 'mount-' + i]), relations)
+      const before = await receive(1, 'm8', 4)
+      const after = await receive(2, 'm10', 6)
+      const project = projectSnapshotChanges(after, before)
+      assert.equal(project.reviewCount, 1, 'the project compatibility projection still holds one possible move')
+      assert.deepEqual(project.details.rows.map(row => row.changes).sort(), [['added'], ['removed']])
+
+      const sheet_line = [before, after].flatMap(batch => [...batch.lines.values()].map(line =>
+        ({ ...line, snapshotBatchId: 'b' + batch.snapshotVersion })))
+      for (const compareSpecs of [true, false]) {
+        const input = diffInput({ ...fullFixture(), sheet_line }, { compareSpecs })
+        const { changeCounts } = await getSnapshotDiff(input)
+        assert.deepEqual(changeCounts, {
+          added: 1, removed: 1, quantityChanged: 0, unitChanged: 0, versionChanged: 0, pathChanged: 0,
+          missingChildBom: 0, fingerprintChanged: 0, componentCodeChanged: 0, materialChanged: 0,
+          ...(compareSpecs ? { specChanged: 0 } : {}),
+        })
+        const { rows, heldRowCount } = await listSnapshotDiffRows({ ...input, baseSnapshotBatchId: 'b1' })
+        assert.deepEqual([rows.length, heldRowCount], [8, 2])
+        const changed = rows.filter(row => row.diffType !== 'unchanged')
+        assert.deepEqual(changed.map(row => row.changeTypes).sort(), [['added'], ['removed']])
+        const removed = changed.find(row => row.diffType === 'removed')
+        const added = changed.find(row => row.diffType === 'added')
+        assert.ok(removed.currentSnapshotLineId === null && before.lines.get(removed.previousSnapshotLineId)?.designQty === 4)
+        assert.ok(added.previousSnapshotLineId === null && after.lines.get(added.currentSnapshotLineId)?.designQty === 6)
+      }
+    }
+  })
+
+  await run('admin diff keeps moves and edits unless two distinct parts are proven in both batches', async () => {
+    const at = (parent, part) => JSON.stringify([parent, part])
+    const x = at('a', 'x')
+    const y = at('b', 'y')
+    const from = at('c', 'x')
+    const to = at('c', 'y')
+    for (const [shared, previous, current, version = 'A'] of [
+      [[x, y], from, at('d', 'x')], // same part moved
+      [[x, y], from, from, 'B'], // same position, new version
+      [[], from, to], [[x], from, to], [[y], from, to], // possible reissue
+      [[x, y], '/old', '/new'], [[x, y], from, '{'], [[x, y], '[null]', to],
+      [[at('a', ' '), y], at('c', ' '), to], // no PLM id
+    ]) {
+      const lines = (snapshotBatchId, pathKey, childVersion, spec, designQty) => {
+        const row = { snapshotBatchId, childDrawingNo: 'shared', childVersion: 'A', designQty: 1 }
+        return [...shared.map(pathKey => ({ ...row, pathKey })), { ...row, pathKey, childVersion, spec, designQty }]
+      }
+      const sheet_line = [...lines('b1', previous, 'A', 'old', 4), ...lines('b2', current, version, 'new', 6)]
+      const { rows } = await listSnapshotDiffRows(diffInput({ ...fullFixture(), sheet_line }, { reviewStatus: 'held' }))
+      assert.deepEqual(rows.map(row => row.changeTypes), [
+        ['quantity_changed', previous === current ? 'version_changed' : 'path_changed', 'spec_changed'],
+      ])
+    }
+  })
+
   await run('diff and rows refuse a different requested project, including an explicitly named pair', async () => {
     for (const read of diffReads) {
       for (const baseSnapshotBatchId of [undefined, 'b1']) {
