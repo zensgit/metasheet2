@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Look at the names of the staging backups (read only)
+      - name: Remove 29 old backups of the staging database, keep the newest 10 and the 4 made by hand (approved by the owner on 2026-12-26)
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -51,18 +51,46 @@ jobs:
           ssh_opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -i ~/.ssh/deploy_key"
 
           cat > look.sh <<'LOOK'
-          set -uo pipefail
+          set -euo pipefail
           export LC_ALL=C
-          D="$HOME/window-runner-backups"
-          echo "=== LOOK START (reads only) ==="
-          # Letters that are not in this list are printed as their number.
-          mask() { awk '{ line = $0; out = ""; while (match(line, /[A-Za-z]+/)) { w = substr(line, RSTART, RLENGTH); ok = tolower(w) ~ /^(staging|pre|post|before|after|migrate|migration|deploy|manual|w|t|z|dump|sql|gz|backup|rehearsal|grade|access|[a-f])$/; out = out substr(line, 1, RSTART - 1) (ok ? w : "<" RLENGTH ">"); line = substr(line, RSTART + RLENGTH) } print out line }'; }
-          find "$D" -maxdepth 1 -type f -printf '%TY-%Tm-%Td %TH:%TM|%s|%f\n' | sort | while IFS='|' read -r day size name; do
-            [[ "$name" =~ ^staging-2026[01][0-9][0-3][0-9]T[0-9]{6}Z-pre-migrate[.]dump$ ]] && r=usual || r="OTHER"
-            printf '%s | %6d KB | %s | %s\n' "$day" "$((size / 1024))" "$r" "$(mask <<<"$name")"
-          done
-          echo "--- folders and other things in there"
-          find "$D" -mindepth 1 -maxdepth 1 ! -type f -printf '%TY-%Tm-%Td|%y|%f\n' | sort | while IFS='|' read -r day type name; do printf '%s | %s | %s MB | %s files | %s\n' "$day" "$type" "$(du -sm "$D/$name" | cut -f1)" "$(find "$D/$name" -type f | wc -l)" "$(mask <<<"$name")"; done
+          D="${BACKUPS:-$HOME/window-runner-backups}"
+          echo "=== LOOK START ==="
+          free() { df -Pm "$D" | awk 'NR==2 {print $4}'; }
+          echo "free before: $(free) MB"
+          mapfile -t files < <(find "$D" -maxdepth 1 -type f -printf '%f\n' | sort)
+          all=(); other=()
+          for f in "${files[@]}"; do if [[ "$f" =~ ^staging-2026[01][0-9][0-3][0-9]T[0-9]{6}Z-pre-migrate[.]dump$ ]]; then all+=("$f"); else other+=("$f"); fi; done
+          [[ ${#all[@]} == 39 && ${#other[@]} == 4 ]] || { echo "STOP: ${#all[@]} automatic and ${#other[@]} other backups instead of 39 and 4, nothing was removed"; exit 1; }
+          old=("${all[@]:0:29}"); keep=("${all[@]:29}")
+          [[ "${old[0]}" == staging-20260714T* && "${old[28]}" == staging-20261122T* && "${keep[0]}" == staging-20261211T* && ${#keep[@]} == 10 ]] || { echo "STOP: the dates are not the expected ones, nothing was removed"; exit 1; }
+          for f in "${keep[@]}"; do [[ -s "$D/$f" ]] || { echo "STOP: a backup that is to be kept is empty, nothing was removed"; exit 1; }; done
+          echo "to remove: ${#old[@]}, from ${old[0]:8:8} to ${old[28]:8:8}, $(cd "$D" && du -cm -- "${old[@]}" | tail -1 | cut -f1) MB"
+          echo "to keep:   ${#keep[@]}, from ${keep[0]:8:8} to ${keep[9]:8:8}"
+          for f in "${old[@]}"; do rm -- "$D/$f"; done
+          mapfile -t left < <(find "$D" -maxdepth 1 -type f -printf '%f\n' | sort); mapfile -t want < <(printf '%s\n' "${keep[@]}" "${other[@]}" | sort)
+          [[ "${left[*]}" == "${want[*]}" ]] && echo "removed 29, the 10 newest and the 4 made by hand are still there" || echo "WARNING: ${#left[@]} backups are left, not the expected 14"
+          echo "free after: $(free) MB"
           echo "=== LOOK END ==="
           LOOK
+          # Try the script on made-up files first. Only when it behaves as intended is it sent to the server.
+          make_files() {
+            rm -rf "$1"; mkdir -p "$1"
+            for one in 20260714:3 20260727:1 20260810:1 20260815:1 20260816:1 20260824:3 20260906:1 20260912:1 20260921:1 20260929:2 20261007:1 20261010:1 20261012:1 20261014:1 20261016:1 20261028:1 20261104:2 20261105:2 20261106:1 20261109:1 20261121:1 20261122:1 20261211:2 20261215:1 20261223:1 20261224:3 20261225:3; do
+              for i in $(seq 1 "${one#*:}"); do echo x > "$1/staging-${one%:*}T0${i}0000Z-pre-migrate.dump"; done
+            done
+            for i in staging-20260727T0058Z-pre-repair staging-20260727t0100z-pre-repair staging-20260727t0104z-pre-repair staging-20261012T055558Z-pre-one-two-three; do echo x > "$1/$i.dump"; done
+          }
+          T="$(mktemp -d)"
+          make_files "$T/a"; BACKUPS="$T/a" bash look.sh
+          [[ "$(ls "$T/a" | wc -l)" == 14 && "$(ls "$T/a" | grep -c -- -pre-migrate.dump)" == 10 && "$(ls "$T/a" | grep -- -pre-migrate.dump | head -1)" == staging-20261211T010000Z-pre-migrate.dump ]] || { echo "self-test 1 failed"; exit 1; }
+          make_files "$T/b"; echo x > "$T/b/staging-20261226T010000Z-pre-migrate.dump"
+          if BACKUPS="$T/b" bash look.sh > "$T/out"; then echo "self-test 2 failed"; exit 1; fi; [[ "$(ls "$T/b" | wc -l)" == 44 ]] && grep STOP "$T/out" || { echo "self-test 2 failed"; exit 1; }
+          make_files "$T/c"; mv "$T/c/staging-20260714T010000Z-pre-migrate.dump" "$T/c/other.dump"
+          if BACKUPS="$T/c" bash look.sh > "$T/out"; then echo "self-test 3 failed"; exit 1; fi; [[ "$(ls "$T/c" | wc -l)" == 43 ]] && grep STOP "$T/out" || { echo "self-test 3 failed"; exit 1; }
+          make_files "$T/d"; rm "$T/d/staging-20261225T010000Z-pre-migrate.dump"
+          if BACKUPS="$T/d" bash look.sh > "$T/out"; then echo "self-test 4 failed"; exit 1; fi; [[ "$(ls "$T/d" | wc -l)" == 42 ]] && grep STOP "$T/out" || { echo "self-test 4 failed"; exit 1; }
+          make_files "$T/e"; : > "$T/e/staging-20261225T010000Z-pre-migrate.dump"
+          if BACKUPS="$T/e" bash look.sh > "$T/out"; then echo "self-test 5 failed"; exit 1; fi; [[ "$(ls "$T/e" | wc -l)" == 43 ]] && grep STOP "$T/out" || { echo "self-test 5 failed"; exit 1; }
+          echo "SELF-TESTS PASSED"
+          echo "##### on the server"
           ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s < look.sh 2>&1 | cut -c1-300
