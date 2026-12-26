@@ -70,12 +70,8 @@ export interface StrictModeReadiness {
 function isStockPreparationTenantClaimRequired(): boolean {
   const root = resolve(__dirname, '../..')
   const workspace = resolve(root, basename(root) === 'dist' ? '../../..' : '../..')
-  let routes: { __internals: { stockPreparationTenantClaimRequired(): boolean } }
-  try {
-    routes = createRequire(__filename)(resolve(workspace, 'plugins/plugin-integration-core/lib/http-routes.cjs')) as typeof routes
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return false
-    throw error
+  const routes = createRequire(__filename)(resolve(workspace, 'plugins/plugin-integration-core/lib/http-routes.cjs')) as {
+    __internals: { stockPreparationTenantClaimRequired(): boolean }
   }
   return routes.__internals.stockPreparationTenantClaimRequired()
 }
