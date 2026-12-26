@@ -3087,7 +3087,9 @@ async function loadObjects(side: WorkbenchSide): Promise<void> {
   }
   const requestSystemKind = selectedSystemForSide(side)?.kind || ''
   try {
-    const objects = await listExternalSystemObjects(systemId, currentScope())
+    const listed = await listExternalSystemObjects(systemId, currentScope())
+    // A list the server cut short ends with a sentence instead of one more object.
+    const objects = listed.filter((object) => typeof object !== 'string')
     if (side === 'source') {
       sourceObjects.value = objects
       sourceObjectName.value = objects[0]?.name || ''
@@ -3096,7 +3098,10 @@ async function loadObjects(side: WorkbenchSide): Promise<void> {
       targetObjectName.value = objects[0]?.name || ''
     }
     if (objects.length > 0) await loadSchema(side)
-    setStatus(`已加载 ${objects.length} 个${side === 'source' ? '来源' : '目标'}数据集`, 'success')
+    const datasets = side === 'source' ? '来源数据集' : '目标数据集'
+    setStatus(objects.length < listed.length
+      ? `${datasets}太多，只列出了前 ${objects.length} 个`
+      : `已加载 ${objects.length} 个${datasets}`, 'success')
   } catch (error) {
     setStatus(formatSideConnectionError(error, 'objects', side, requestSystemKind), 'error')
   }

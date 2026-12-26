@@ -603,11 +603,12 @@ export async function approveReadSourceConfig(id: string, scope: IntegrationScop
   return normalizeReadSourceConfigRow(await parseReadSourceResponse<unknown>(response))
 }
 
-export async function retireReadSourceConfig(id: string, scope: IntegrationScope): Promise<ReadSourceConfigRow | null> {
+/** `from` is the status the person saw: the server refuses if it has changed since. */
+export async function retireReadSourceConfig(id: string, scope: IntegrationScope, from: ReadSourceStatus): Promise<ReadSourceConfigRow | null> {
   const query = buildQuery({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const response = await apiFetch(`/api/integration/read-source-configs/${encodeURIComponent(id)}/retire${query}`, {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify({ from }),
   })
   return normalizeReadSourceConfigRow(await parseReadSourceResponse<unknown>(response))
 }

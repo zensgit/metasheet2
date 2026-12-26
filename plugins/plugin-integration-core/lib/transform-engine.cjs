@@ -138,7 +138,7 @@ function normalizeTransformStep(step) {
   }
 }
 
-function applyTransform(value, step, sourceRecord) {
+function applyTransform(value, step, sourceRecord, { toDate, toNumber }) {
   const { fn, args } = normalizeTransformStep(step)
   if (!SUPPORTED_TRANSFORMS.has(fn)) {
     throw new TransformError(`unsupported transform: ${fn}`, { fn })
@@ -153,12 +153,14 @@ function applyTransform(value, step, sourceRecord) {
       return value === undefined || value === null ? value : String(value).toLowerCase()
     case 'toNumber': {
       if (isBlank(value)) return value
-      return normalizeFiniteNumber(value)
+      const number = normalizeFiniteNumber(value)
+      return toNumber ? toNumber(number) : number
     }
     case 'toDate': {
       if (isBlank(value)) return value
       const normalized = typeof value === 'string' ? value.trim() : value
       if (normalized === '') return ''
+      if (toDate) return toDate(normalized, args.format)
       const date = value instanceof Date ? value : new Date(normalized)
       if (Number.isNaN(date.getTime())) {
         throw new TransformError('toDate failed', { value })
@@ -203,14 +205,18 @@ function applyTransform(value, step, sourceRecord) {
   }
 }
 
-function transformValue(value, transform, sourceRecord = {}) {
+function transformValue(value, transform, sourceRecord = {}, own = {}) {
   return normalizeTransformList(transform).reduce(
-    (current, step) => applyTransform(current, step, sourceRecord),
+    (current, step) => applyTransform(current, step, sourceRecord, own),
     value,
   )
 }
 
-function transformRecord(sourceRecord, fieldMappings = []) {
+/**
+ * `own` may hold the caller's own reading of a day, `toDate(value, format)`, and its check of a number just read,
+ * `toNumber(number)`. Both return the value to go on with, or throw. Pipelines pass neither.
+ */
+function transformRecord(sourceRecord, fieldMappings = [], own = {}) {
   if (!isPlainObject(sourceRecord)) {
     throw new TransformError('sourceRecord must be an object')
   }
@@ -234,7 +240,7 @@ function transformRecord(sourceRecord, fieldMappings = []) {
         fieldValue = mapping.defaultValue
       }
 
-      setPath(value, targetField, transformValue(fieldValue, mapping.transform, sourceRecord))
+      setPath(value, targetField, transformValue(fieldValue, mapping.transform, sourceRecord, own))
     } catch (error) {
       errors.push({
         field: targetField || null,
