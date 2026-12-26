@@ -84,6 +84,8 @@ import { isStepConditionsEnabled } from '../multitable/automation-step-condition
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
+import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
+import { isRequestStrict } from '../org/multi-org-mode'
 import { parseUserActivationStatus } from '../auth/user-activation'
 import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { auditLog } from '../audit/audit'
@@ -326,6 +328,34 @@ function strictDingTalkRequestFields(req: Request): { ipAddress: string; userAge
   }
 }
 
+// MO-S1: a strict server's mode, added to a call only when strict, so compatibility calls keep their shape. Every
+// route that verifies, issues, renews, lists or switches a session passes it, so one server answers one way.
+function strictMode(req: Request): [multiOrgStrict?: boolean] {
+  return isRequestStrict(req) ? [true] : []
+}
+
+function strictOption(req: Request): { multiOrgStrict?: boolean } {
+  return isRequestStrict(req) ? { multiOrgStrict: true } : {}
+}
+
+/** The same for the strict DingTalk session calls, which take it under another name. */
+function activeOrgOption(req: Request): { requireActiveOrg?: boolean } {
+  return isRequestStrict(req) ? { requireActiveOrg: true } : {}
+}
+
+function strictOptions(req: Request): [options?: { multiOrgStrict: boolean }] {
+  return isRequestStrict(req) ? [{ multiOrgStrict: true }] : []
+}
+
+/** The organization a session signed for this request may carry. */
+function resolveRequestSessionTenant(
+  req: Request, userId: string, client?: Parameters<typeof authService.resolveSessionTenantId>[2],
+): Promise<string | undefined> {
+  const requested = resolveRequestTenantId(req)
+  if (isRequestStrict(req)) return authService.resolveSessionTenantId(userId, requested, client, true)
+  return client ? authService.resolveSessionTenantId(userId, requested, client) : authService.resolveSessionTenantId(userId, requested)
+}
+
 function resolveRequestTenantId(req: Request): string | undefined {
   const headers = req.headers as Record<string, unknown> | undefined
   const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : undefined
@@ -506,7 +536,7 @@ async function requireAuthenticatedUser(req: Request, res: Response): Promise<{ 
     return null
   }
 
-  const user = await authService.verifyToken(token)
+  const user = await authService.verifyToken(token, ...strictOptions(req))
   if (!user) {
     res.status(401).json({
       success: false,
@@ -824,7 +854,7 @@ async function issueAuthSessionToken(
     requiresEmptyScope?: boolean
   },
 ): Promise<string> {
-  const tenantId = await authService.resolveSessionTenantId(user.id, resolveRequestTenantId(req))
+  const tenantId = await resolveRequestSessionTenant(req, user.id)
   const tokenUser = tenantId ? { ...user, tenantId } : user
   let token: string
   if (options.origin?.kind === 'password') {
@@ -923,6 +953,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
       ipAddress: ip,
       userAgent: req.headers['user-agent'] || null,
       tenantId: resolveRequestTenantId(req),
+      ...strictOption(req),
     })
 
     if (!result) {
@@ -1026,7 +1057,7 @@ authRouter.post('/register', requireSelfRegistrationEnabled, registerRateLimiter
     }
 
     // 注册成功，自动生成token
-    const tenantId = await authService.resolveSessionTenantId(user.id, resolveRequestTenantId(req))
+    const tenantId = await resolveRequestSessionTenant(req, user.id)
     const token = authService.createToken(tenantId ? { ...user, tenantId } : user, { externalAuth: false })
     logger.info(`Successful registration for ${cleanEmail} from ${ip}`)
 
@@ -1236,7 +1267,7 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
           origin: closedPasswordOrigin(),
         })
         // Roles can change while we wait for the next second.
-        const currentUser = await authService.verifyToken(sessionToken)
+        const currentUser = await authService.verifyToken(sessionToken, ...strictOptions(req))
         if (currentUser) result = { user: currentUser, token: sessionToken }
       }
     } catch (error) {
@@ -1469,6 +1500,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
             return binding.refreshStrictSession({
               caller: client,
               payload: strictPayload,
+              ...activeOrgOption(req),
               ...strictDingTalkRequestFields(req),
             })
           })
@@ -1492,7 +1524,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
     }
 
     // 刷新token
-    const newToken = await authService.refreshToken(token)
+    const newToken = await authService.refreshToken(token, ...strictMode(req))
 
     if (!newToken) {
       return res.status(401).json({
@@ -1535,7 +1567,7 @@ authRouter.post('/logout', async (req: Request, res: Response) => {
       })
     }
 
-    const user = await authService.verifyToken(token)
+    const user = await authService.verifyToken(token, ...strictOptions(req))
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -1583,7 +1615,7 @@ authRouter.get('/session-orgs', async (req: Request, res: Response) => {
     const authResult = await requireAuthenticatedUser(req, res)
     if (!authResult) return
     const { user } = authResult
-    const orgs = await authService.listActiveMembershipOrgIds(user.id)
+    const orgs = await authService.listActiveMembershipOrgIds(user.id, ...strictMode(req))
     const currentOrgId = typeof user.tenantId === 'string' && orgs.includes(user.tenantId)
       ? user.tenantId : null
     return res.json({ success: true, data: { orgs, currentOrgId } })
@@ -1617,6 +1649,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
               caller: client,
               payload: signed,
               orgId,
+              ...activeOrgOption(req),
               ...strictDingTalkRequestFields(req),
             })
           })
@@ -1645,7 +1678,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
     const orgId = namedOrgId(body.orgId) ?? body.orgId
     const switched = await authService.switchOrdinarySessionOrg(token, user, orgId, {
       ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
-    })
+    }, ...strictMode(req))
     if (switched.kind === 'not_member') {
       return res.status(403).json({ success: false, error: 'Not a member of the requested organization', code: 'SESSION_ORG_NOT_MEMBER' })
     }
@@ -2032,7 +2065,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
             unionId: profile.unionId,
           },
         }, async (client) => {
-          const tenantId = await authService.resolveSessionTenantId(activateUserId, resolveRequestTenantId(req), client)
+          const tenantId = await resolveRequestSessionTenant(req, activateUserId, client)
           const registered = await registerDingTalkSession(client, activateUserId, req)
           return { ...registered, tenantId }
         })
@@ -2096,6 +2129,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
           code,
           selector: { connectionId: loginSource.connectionId, corpId: loginSource.corpId },
           expectedAppKey: loginSource.appKey,
+          ...activeOrgOption(req),
           ...strictDingTalkRequestFields(req),
         })
         if (strictOutcome.status === 'issued') {
@@ -2210,8 +2244,8 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
  */
 authRouter.post('/login/dingtalk/container', async (req: Request, res: Response) => {
   try {
-    const flag = String(process.env.DINGTALK_CONTAINER_LOGIN_ENABLED ?? '').trim().toLowerCase()
-    if (!localStrict && !['true', '1', 'yes'].includes(flag)) {
+    const containerLoginEnabled = isDingTalkContainerLoginEnabled()
+    if (!localStrict && !containerLoginEnabled) {
       return res.status(404).json({
         success: false,
         error: 'DingTalk container login is not enabled',
@@ -2245,7 +2279,7 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
       connectionId: req.body?.connectionId, corpId: req.body?.corpId,
     }, localStrict?.loginSourceEnv)
     if (loginSource.strict) refuseDingTalkSource()
-    if (!['true', '1', 'yes'].includes(flag)) {
+    if (!containerLoginEnabled) {
       return res.status(404).json({
         success: false, error: 'DingTalk container login is not enabled', code: 'container_login_disabled',
       })
@@ -2338,7 +2372,7 @@ authRouter.get('/verify', async (req: Request, res: Response) => {
     }
 
     // 验证token
-    const user = await authService.verifyToken(token)
+    const user = await authService.verifyToken(token, ...strictOptions(req))
 
     if (!user) {
       return res.status(401).json({
@@ -2375,7 +2409,7 @@ authRouter.get('/me', async (req: Request, res: Response) => {
       })
     }
 
-    const user = await authService.verifyToken(token)
+    const user = await authService.verifyToken(token, ...strictOptions(req))
 
     if (!user) {
       return res.status(401).json({
@@ -2417,7 +2451,7 @@ authRouter.get('/users', async (req: Request, res: Response) => {
       })
     }
 
-    const user = await authService.verifyToken(token)
+    const user = await authService.verifyToken(token, ...strictOptions(req))
     if (!user) {
       return res.status(401).json({
         success: false,

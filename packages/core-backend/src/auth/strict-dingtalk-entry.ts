@@ -5,6 +5,8 @@ import { assessSecurityActionPrivilege, PrivilegeInputsUnavailableError } from '
 import { evaluateUserAuthenticationGate } from './user-activation'
 import { decryptStoredSecretValue } from '../security/encrypted-secrets'
 import { poolManager } from '../integration/db/connection-pool'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { isOrgActive } from '../org/org-membership'
 import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import {
@@ -211,6 +213,9 @@ export type StrictDingTalkSignInInput = {
   env?: Readonly<Record<string, string | undefined>>
   ipAddress?: string | null
   userAgent?: string | null
+  /** Set by a strict multi-organization server: a suspended or closed organization issues no session (MO-S1).
+   *  Unset, the process's own mode answers. */
+  requireActiveOrg?: boolean
 }
 
 export type StrictDingTalkSignInResult =
@@ -258,6 +263,8 @@ export type StrictSessionContinueInput = {
   env?: Readonly<Record<string, string | undefined>>
   ipAddress?: string | null
   userAgent?: string | null
+  /** As on sign-in: a suspended or closed organization renews and switches no session (MO-S1). */
+  requireActiveOrg?: boolean
 }
 
 export type StrictSessionSwitchInput = StrictSessionContinueInput & {
@@ -301,6 +308,14 @@ function rowsOf(result: { rows?: readonly Record<string, unknown>[] | unknown } 
 
 async function queryRows(caller: QueryCaller, sql: string, params: unknown[] = []): Promise<GrantRow[]> {
   return rowsOf(await caller.query(sql, params))
+}
+
+function requiresActiveOrg(input: { requireActiveOrg?: boolean }): boolean {
+  return input.requireActiveOrg ?? isMultiOrgStrict()
+}
+
+function orgIsActive(caller: QueryCaller, orgId: string): Promise<boolean> {
+  return isOrgActive(async (sql, params) => ({ rows: await queryRows(caller, sql, params) }), orgId)
 }
 
 function textValue(value: unknown): string | null {
@@ -1066,6 +1081,7 @@ async function issueOnRoot(
     ))
     if (locked.length !== 1) loginRefused()
     const row = locked[0]
+    if (requiresActiveOrg(input) && !await orgIsActive(tx, String(row.grant_org_id))) loginRefused()
     if (row.application_revision !== snapshot.applicationRevision) loginRefused()
     if (row.capability_revision !== snapshot.capabilityRevision) loginRefused()
     if (row.grant_material_fingerprint !== snapshot.materialFingerprint) loginRefused()
@@ -1273,6 +1289,7 @@ export async function refreshStrictSession(
   const env = input.env ?? process.env
   const continued = await continueAuthorized(input.caller, input.payload, env)
   if (!continued) return null
+  if (requiresActiveOrg(input) && !await orgIsActive(input.caller, continued.context.orgId)) return null
   const maxAge = readConfiguredStrictSessionMaxAgeSeconds(env)
   if (maxAge == null) return null
   const user = principalFrom(continued.row)
@@ -1294,6 +1311,7 @@ export async function switchStrictSessionOrg(
   const continued = await continueAuthorized(input.caller, input.payload, env)
   if (!continued) return null
   if (input.orgId !== continued.context.orgId) refuse('SESSION_ORG_NOT_MEMBER', 403)
+  if (requiresActiveOrg(input) && !await orgIsActive(input.caller, input.orgId)) refuse('SESSION_ORG_NOT_MEMBER', 403)
   const maxAge = readConfiguredStrictSessionMaxAgeSeconds(env)
   if (maxAge == null) return null
   const user = principalFrom(continued.row)
@@ -1305,7 +1323,7 @@ export async function switchStrictSessionOrg(
   return { token, user }
 }
 
-function capturedSignInRequest(input: Omit<StrictDingTalkSignInInput, 'createToken' | 'readExp' | 'readIssuedAt' | 'transaction'>): Pick<StrictDingTalkSignInInput, 'code' | 'selector' | 'expectedAppKey' | 'transport' | 'env' | 'ipAddress' | 'userAgent'> {
+function capturedSignInRequest(input: Omit<StrictDingTalkSignInInput, 'createToken' | 'readExp' | 'readIssuedAt' | 'transaction'>): Pick<StrictDingTalkSignInInput, 'code' | 'selector' | 'expectedAppKey' | 'transport' | 'env' | 'ipAddress' | 'userAgent' | 'requireActiveOrg'> {
   const transport = input.transport
   return {
     code: input.code,
@@ -1314,6 +1332,7 @@ function capturedSignInRequest(input: Omit<StrictDingTalkSignInInput, 'createTok
     env: input.env,
     ipAddress: input.ipAddress,
     userAgent: input.userAgent,
+    requireActiveOrg: input.requireActiveOrg,
     transport: transport
       ? {
           fetchFn: transport.fetchFn,
