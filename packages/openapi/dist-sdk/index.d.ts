@@ -9183,6 +9183,13 @@ export interface paths {
                     };
                 };
                 400: components["responses"]["ValidationError"];
+                /** @description Self-registration is disabled */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description Conflict */
                 409: {
                     headers: {

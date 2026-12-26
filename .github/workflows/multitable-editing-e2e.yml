@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/multitable-editing-e2e.yml'
       - 'scripts/verify-multitable-editing-e2e.sh'
+      - 'scripts/verify-multitable-editing-e2e.test.mjs'
       - 'packages/core-backend/tests/e2e/editing-report.mjs'
       - 'packages/core-backend/tests/e2e/playwright.config.ts'
       - 'packages/core-backend/tests/e2e/playwright.editing.config.ts'
@@ -50,6 +51,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20.x
+      - run: node --test scripts/verify-multitable-editing-e2e.test.mjs
       - uses: pnpm/action-setup@v4
         with:
           version: 10.16.1

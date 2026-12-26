@@ -41666,6 +41666,9 @@
           "400": {
             "$ref": "#/components/responses/ValidationError"
           },
+          "403": {
+            "description": "Self-registration is disabled"
+          },
           "409": {
             "description": "Conflict"
           },
