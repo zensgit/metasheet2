@@ -645,6 +645,7 @@ function globalHistoryFlagsInSource() {
   // (lib/yida-issue-confirm-writeback.cjs), so this one family is scanned in the plugin lib, the members-page precedent.
   const yidaIssueConfirm = grepPluginFlagTokens('INTEGRATION_YIDA_ISSUE_CONFIRM_[A-Z_0-9]+').filter((t) => !t.endsWith('_'))
   const userRecycle = grepFlagTokens('USER_RECYCLE_[A-Z_0-9]+_ENABLED')
+  const commercialLicense = grepFlagTokens('COMMERCIAL_LICENSE_[A-Z_0-9]+_ENABLED')
   const strictSessionLifetime = grepFlagTokens('EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS')
   const externalNotifications = grepFlagTokens('EXTERNAL_NOTIFICATION_[A-Z_0-9]+_ENABLED')
   const directoryDeprovision = grepFlagTokens('DIRECTORY_DEPROVISION_[A-Z_0-9]+_ENABLED')
@@ -674,7 +675,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...commercialLicense, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -1010,7 +1011,7 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('COMMERCIAL_LICENSE_ENFORCEMENT_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT')])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT')])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,

@@ -2279,9 +2279,6 @@ export class MetaSheetServer {
     // method-keyed guard must be mounted ABOVE this line.
     this.app.use(methodOverrideMiddleware)
 
-    // Covers both core and plugin routes, including the PLM federation aliases.
-    this.app.use(commercialLicenseRouter())
-
     // 健康检查
     const healthHandler = (req: Request, res: Response) => {
       const endTimer = (res as unknown as Record<string, unknown>).__metricsTimer as ((opts: { route: string; method: string }) => (statusCode: number) => void) | undefined
@@ -2313,6 +2310,10 @@ export class MetaSheetServer {
     this.app.get('/api/health', healthHandler)
     // DELETE transport probe (authenticated by the global gate above; see routes/method-probe.ts).
     this.app.use(methodProbeRouter())
+
+    // Keep session and organization checks ahead of commercial entitlements.
+    // Covers both core and plugin routes, including the PLM federation aliases.
+    this.app.use(commercialLicenseRouter())
 
     // 路由：认证（登录/注册/token管理）
     this.app.use('/api/auth', authRouter)
