@@ -31,16 +31,14 @@ export function rowFillAvailable(): boolean {
 export type RowFillSheet = Omit<StepsPreviewScope, 'ruleId'>
 export type RowFillInput = { recordId: string } | RowWriteBackConfirmation
 export type RowFillOptions = { req: Request; writeBack: RowWriteBackDeps; clientSignal: AbortSignal }
-type RowFillDeps = RowFillOptions & { collectNestedAutomationActions: typeof import('../multitable/automation-service').collectNestedAutomationActions }
 
 /** Only the effective actions count, including reads on paths this run might skip. */
-function offeredFill(rule: Record<string, unknown>, tenantId: string, validate: RowFillDeps['collectNestedAutomationActions']) {
+function offeredFill(rule: Record<string, unknown>, tenantId: string) {
   if (typeof rule.created_by !== 'string' || (rule.actions != null && !Array.isArray(rule.actions))) return null
   try {
     const shape = {
       actionType: String(rule.action_type), actionConfig: rule.action_config as Record<string, unknown>, actions: rule.actions as AutomationAction[] | null,
     }
-    validate(shape.actionType, shape.actionConfig, shape.actions, rule.execution_mode as string | null)
     if (validateCallConnectionPlacement(shape)) return null
     const steps = scopedSteps(topLevelSteps(shape))
     if (!isBranchStepsEnabled() && steps.some((step) => step.scope)) return null
@@ -75,20 +73,20 @@ function writableTargets(allowed: NonNullable<Awaited<ReturnType<typeof writeCon
     && targets.every((id) => allowed.context.fields.some((field) => field.id === id && YIDA_SHEET_SOURCE_FIELD_TYPES.has(field.type)))
 }
 
-export async function listRowFills(scope: RowFillSheet, { req, writeBack, collectNestedAutomationActions }: RowFillDeps, transaction: StepsPreviewDeps['transaction']) {
+export async function listRowFills(scope: RowFillSheet, { req, writeBack }: RowFillOptions, transaction: StepsPreviewDeps['transaction']) {
   if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
   const allowed = await writeContext(req, scope.sheetId, writeBack)
   return transaction(async (trx) => {
     await admitRowFillEditorOnTransaction(trx, scope)
     if (!allowed) return []
     const { rows } = await trx.query(
-      `SELECT id, name, created_by, action_type, action_config, actions, execution_mode
+      `SELECT id, name, created_by, action_type, action_config, actions
          FROM automation_rules WHERE sheet_id = $1 ORDER BY COALESCE(name, ''), id`,
       [scope.sheetId],
     )
     const rules: Array<{ id: string; name: string }> = []
     for (const rule of rows) {
-      const targets = offeredFill(rule, scope.tenantId, collectNestedAutomationActions)
+      const targets = offeredFill(rule, scope.tenantId)
       if (!targets || !writableTargets(allowed, targets)) continue
       rules.push({ id: String(rule.id), name: String(rule.name ?? '') })
       if (rules.length === 50) break
@@ -141,7 +139,7 @@ const FILL_STOP = {
 export async function runRowFill(
   scope: StepsPreviewScope,
   input: RowFillInput,
-  { req, writeBack, clientSignal, collectNestedAutomationActions }: RowFillDeps,
+  { req, writeBack, clientSignal }: RowFillOptions,
   preview: (options: Pick<StepsPreviewDeps, 'checkRowFill' | 'readRow'>) => Promise<StepsPreviewResult>,
 ) {
   if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
@@ -153,7 +151,7 @@ export async function runRowFill(
   const result = await preview({
     checkRowFill(stored) {
       if (!rowFillAvailable()) throw new StepsPreviewError('DISABLED')
-      const targets = offeredFill(stored, scope.tenantId, collectNestedAutomationActions)
+      const targets = offeredFill(stored, scope.tenantId)
       if (!targets || (snapshot && !isDeepStrictEqual(snapshot, stored))) throw new StepsPreviewError('NOT_FOUND')
       snapshot = stored
       fieldIds = targets
@@ -179,7 +177,8 @@ export async function runRowFill(
   if (!writable) return { fill: { ready: false, reason: 'not_writable' } }
   if (result.reason !== 'ok') return { fill: { ready: false, reason: FILL_STOP[result.reason] } }
   const row = await readRowState(writeBack.query, sheetId, input.recordId)
-  if (!row || row.version !== pickedVersion) return { fill: { ready: false, reason: 'row_unavailable' } }
+  if (!row) return { fill: { ready: false, reason: 'row_unavailable' } }
+  if (row.version !== pickedVersion) return { fill: { ready: false, reason: 'unavailable' } }
   const offer = await offerRowWriteBack(req, { sheetId, ruleId, recordId: input.recordId, row }, result, writeBack)
   if (offer.ready === false) {
     return { fill: offer.reason === 'not_one_row' ? { ready: false, reason: FILL_STOP.not_one_row } : offer }

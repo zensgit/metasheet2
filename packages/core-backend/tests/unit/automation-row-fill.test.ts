@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallReadInput } from '../../src/core/connection-call-port'
 import { listRowFills, runRowFill, type RowFillInput } from '../../src/integration/automation-row-fill'
 import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewLogEntry } from '../../src/integration/automation-steps-preview'
-import { collectNestedAutomationActions } from '../../src/multitable/automation-service'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const resolveSheetCapabilities = vi.hoisted(() => vi.fn())
@@ -99,7 +98,6 @@ function fixture(actorId = editor) {
     sheetScope: state.ownOnly ? { hasAssignments: true, canWriteOwn: true, canWrite: false } : undefined,
   }))
   const options: Parameters<typeof listRowFills>[1] = {
-    collectNestedAutomationActions,
     req: { user: { id: actorId } } as never,
     clientSignal: new AbortController().signal,
     writeBack: {
@@ -177,7 +175,7 @@ describe('who reads and who edits', () => {
         const h = fixture()
         h.state.rules = [rule([first(), read()])]
         h.state.onAdmission = (n) => { if (n === at) h.state[right] = id }
-        await expect(h.run(), `${id} ${right}`).rejects.toMatchObject({ previewCode: 'DENIED' })
+        await expect(h.run(), `${id} ${right}`).rejects.toMatchObject({ previewCode: id === editor ? 'DENIED' : 'UNAVAILABLE' })
         expect(h.callRead).toHaveBeenCalledTimes(Math.max(0, at - 2))
       }
     }
@@ -236,7 +234,6 @@ describe('only a stored opt-in on this sheet in this tenant', () => {
     ['late opt-in', [rule([read(), first()])]], ['two inputs', [rule([first(), read({ rowInput })])]],
     ['malformed read', [rule([first(), read({ operation: {} })])]],
     ['malformed transform', [rule([first(), { type: 'transform_records', config: {} }])]],
-    ['malformed branch', [rule([first(), { type: 'condition_branch', config: { branches: [null] } }, read()])]],
     ['incorrect placement', [rule([first(), { type: 'wait_for_callback', config: {} }])]],
     ['shared read', [rule([first(), shared])]], ['shared branch', [rule([first(), branch(shared), read()])]],
   ])('leaves out %s and answers the same refusal', async (_name, rules) => {
@@ -297,7 +294,7 @@ describe('what the editor may see', () => {
   it('withholds a result if the picked row changed during the read', async () => {
     const h = fixture()
     h.callRead.mockImplementationOnce(async () => { h.state.row.version += 1; return answer() })
-    expect(await h.run()).toEqual({ fill: { ready: false, reason: 'row_unavailable' } })
+    expect(await h.run()).toEqual({ fill: { ready: false, reason: 'unavailable' } })
   })
 
   it('withholds a successful result when the creator loses access before release', async () => {

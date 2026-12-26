@@ -1385,7 +1385,7 @@ function validateParallelBranchConfig(config: unknown, path: string): Automation
   return nestedActions
 }
 
-export function collectNestedAutomationActions(
+function collectNestedAutomationActions(
   actionType: string,
   actionConfig: Record<string, unknown>,
   actions: AutomationAction[] | null | undefined,
@@ -3710,11 +3710,11 @@ export class AutomationService {
 
   listRowFills(scope: RowFillSheet, options: RowFillOptions) {
     const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
-    return listRowFills(scope, { ...options, collectNestedAutomationActions }, transaction)
+    return listRowFills(scope, options, transaction)
   }
 
   runRowFill(scope: StepsPreviewScope, input: RowFillInput, options: RowFillOptions) {
-    return runRowFill(scope, input, { ...options, collectNestedAutomationActions }, (checks) => this.previewSteps(scope, { recordId: input.recordId }, {
+    return runRowFill(scope, input, options, (checks) => this.previewSteps(scope, { recordId: input.recordId }, {
       ...checks, clientSignal: options.clientSignal,
     }))
   }

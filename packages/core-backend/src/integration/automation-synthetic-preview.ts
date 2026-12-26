@@ -349,7 +349,7 @@ export async function admitPreviewOnTransaction(
 ) {
   // L1
   const rules = (await trx.query(checkRowFill
-    ? 'SELECT id, sheet_id, created_by, name, action_type, action_config, actions, execution_mode, updated_at FROM automation_rules WHERE id = $1 FOR SHARE'
+    ? 'SELECT id, sheet_id, created_by, action_type, action_config, actions, updated_at FROM automation_rules WHERE id = $1 FOR SHARE'
     : 'SELECT id, sheet_id, created_by FROM automation_rules WHERE id = $1 FOR SHARE', [scope.ruleId])).rows
   if (rules.length !== 1 || rules[0]?.id !== scope.ruleId || rules[0]?.sheet_id !== scope.sheetId) fail('NOT_FOUND')
   if (checkRowFill) checkRowFill(rules[0])
@@ -360,9 +360,10 @@ export async function admitPreviewOnTransaction(
   // L3
   const owner = checkRowFill ? { ...scope, actorId: String(rules[0].created_by) } : scope
   const actorRefusal = await refuseActor(trx, owner)
-  if (actorRefusal) fail(actorRefusal)
+  // DENIED is about the person who asks; an editor can do nothing about a right the creator lost.
+  if (actorRefusal) fail(checkRowFill ? 'UNAVAILABLE' : actorRefusal)
   const scoped = await lockPreviewSheetCapabilities(trx, owner.sheetId, owner.actorId)
-  if (!scoped.canManageAutomation) fail('DENIED')
+  if (!scoped.canManageAutomation) fail(checkRowFill ? 'UNAVAILABLE' : 'DENIED')
   if (checkRowFill) await admitRowFillEditorOnTransaction(trx, scope)
   return rules[0]
 }
