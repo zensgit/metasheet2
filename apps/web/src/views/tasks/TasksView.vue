@@ -22,9 +22,9 @@
             {{ t.commentNewLabel }}
             <textarea readonly :value="newCommentBody" data-testid="tasks-detail-comment-draft"></textarea>
           </label>
-          <label v-for="original in failedCommentBodies" :key="original">
+          <label v-for="post in commentPosts" :key="post.token">
             {{ t.commentOriginal }}
-            <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
+            <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
           </label>
         </template>
         <template v-else>
@@ -562,26 +562,30 @@
                 ></textarea>
                 <button type="submit" data-testid="tasks-detail-comment-submit" :disabled="detailActionPending">{{ t.postComment }}</button>
               </form>
-              <div v-if="commentError || unconfirmedComment" class="tasks-view__message" role="alert">
-                <div data-testid="tasks-detail-comment-error">
-                  <div v-if="commentError">{{ codeMessage(commentError, t) }}</div>
-                  <div v-if="unconfirmedComment">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
-                </div>
-                <strong v-if="unconfirmedComment === 'missing'" data-testid="tasks-detail-comment-missing">{{ t.commentNotFound }}</strong>
-                <template v-else-if="unconfirmedComment === 'failed' || unconfirmedComment === 'partial'">
-                  <strong data-testid="tasks-detail-comments-stale">{{ unconfirmedComment === 'partial' ? t.commentsReadIncomplete : t.commentsNotUpdated }}</strong>
-                  <button
-                    type="button"
-                    data-testid="tasks-detail-comments-reload"
-                    :disabled="detailActionPending"
-                    @click="onReloadComments"
-                  >{{ t.reloadComments }}</button>
+              <div v-if="commentError" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-error">
+                {{ codeMessage(commentError, t) }}
+              </div>
+              <div v-for="post in commentPosts" :key="post.token" class="tasks-view__message" role="alert" data-testid="tasks-detail-comment-attempt">
+                <label>
+                  {{ t.commentOriginal }}
+                  <textarea readonly :value="post.body" data-testid="tasks-detail-comment-original"></textarea>
+                </label>
+                <template v-if="post.state !== 'refused'">
+                  <div data-testid="tasks-detail-comment-error">{{ codeMessage('COMMENT_UNCONFIRMED', t) }}</div>
+                  <strong
+                    v-if="post.state === 'missing' && !uncheckedCommentTexts.has(normalizeUserText(post.body))"
+                    data-testid="tasks-detail-comment-missing"
+                  >{{ t.commentNotFound }}</strong>
+                  <strong v-else data-testid="tasks-detail-comments-stale">{{ commentCheckMessage(post) }}</strong>
                 </template>
               </div>
-              <label v-for="original in failedCommentBodies" :key="original">
-                {{ t.commentOriginal }}
-                <textarea readonly :value="original" data-testid="tasks-detail-comment-original"></textarea>
-              </label>
+              <button
+                v-if="uncheckedCommentTexts.size"
+                type="button"
+                data-testid="tasks-detail-comments-reload"
+                :disabled="detailActionPending"
+                @click="onReloadComments"
+              >{{ t.reloadComments }}</button>
             </section>
 
             <TaskActivity :task-id="detailResult.task.id" />
@@ -722,6 +726,7 @@
                 type="button"
                 data-testid="tasks-list-refresh"
                 :disabled="refreshingList || listResult.kind === 'loading'"
+                @keydown.enter="ignoreHeldKey"
                 @click="reloadListQuietly()"
               >{{ t.groupsRefresh }}</button>
             </div>
@@ -1565,21 +1570,16 @@ const commentsTruncated = ref(false)
 let commentsGeneration = 0
 const newCommentBody = ref('')
 const newCommentComposing = ref(false)
-const failedCommentBodies = ref(new Set<string>())
 const commentError = ref<string | null>(null)
-type CommentAttempt = { body: string; before: Set<string> | null }
-type CommentNotice = 'failed' | 'partial' | 'missing' | 'unknown'
-const unconfirmedComments = ref(new Set<CommentAttempt & { state: CommentNotice }>())
-const unconfirmedComment = computed(() => {
-  let notice: CommentNotice | undefined
-  for (const { body, state } of unconfirmedComments.value) {
-    // A refusal replaces the notice for an overwritten draft, but never hides a retained original.
-    if (commentError.value && body !== newCommentBody.value && !failedCommentBodies.value.has(body)) continue
-    if (state === 'failed' || state === 'partial') return state
-    if (!notice || state === 'unknown') notice = state
-  }
-  return notice
-})
+type CommentPost = { token: number; body: string } & (
+  | { state: 'refused' }
+  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null }
+)
+const commentPosts = ref(new Set<CommentPost>())
+// An earlier absence cannot make a later attempt with the same text safe to repeat.
+const uncheckedCommentTexts = computed(() => new Set(Array.from(commentPosts.value)
+  .filter(needsCommentCheck)
+  .map((post) => normalizeUserText(post.body))))
 const editingCommentId = ref<string | null>(null)
 const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
@@ -3007,57 +3007,60 @@ async function onLeave(): Promise<void> {
   }
 }
 
-function finishCommentPost(body: string, commentId: string): void {
-  // Different drafts can normalize to the same text. One row can confirm only one of them.
-  for (const attempt of unconfirmedComments.value) {
-    if (attempt.state === 'missing' && attempt.body === body) unconfirmedComments.value.delete(attempt)
-    else attempt.before?.add(commentId)
+function needsCommentCheck(post: CommentPost): boolean {
+  return post.state === 'unchecked' || post.state === 'partial'
+}
+
+function commentCheckMessage(post: CommentPost): string {
+  if (post.state === 'partial') return t.value.commentsReadIncomplete
+  if (post.state === 'missing') return t.value.commentRetryPending
+  if (post.state === 'unchecked' && (!post.before || !currentUserId.value)) return t.value.commentCannotVerify
+  return t.value.commentsNotUpdated
+}
+
+function finishCommentPost(body: string, commentId: string, confirmed?: CommentPost): void {
+  const text = normalizeUserText(body)
+  // A receipt settles one outstanding send. Keep its id out of all later matches.
+  const retry = confirmed ?? Array.from(commentPosts.value).find((post) =>
+    needsCommentCheck(post) && normalizeUserText(post.body) === text)
+  for (const post of commentPosts.value) {
+    if (post === retry || (!needsCommentCheck(post) && normalizeUserText(post.body) === text)) {
+      commentPosts.value.delete(post)
+    } else if (post.state !== 'refused') post.before?.add(commentId)
   }
   orgMissingFromAction.value = false
-  failedCommentBodies.value.delete(body)
-  if (!newCommentComposing.value && newCommentBody.value === body) newCommentBody.value = ''
+  if (!newCommentComposing.value && normalizeUserText(newCommentBody.value) === text) newCommentBody.value = ''
   notifyTasksChanged()
 }
 
-function reconcileCommentPosts(id: string, items: Comment[] | 'partial' | undefined, fullRead: boolean): void {
-  const authorId = currentUserId.value
-  for (const attempt of unconfirmedComments.value) {
-    if (attempt.state === 'missing') continue
-    const { body, before } = attempt
-    if (!items || items === 'partial') {
-      attempt.state = items ?? 'failed'
-    } else if (!before || !authorId) {
-      if (fullRead) attempt.state = 'unknown'
-    } else {
-      const savedBody = normalizeUserText(body)
-      const match = items.find((item) => !before.has(item.id) && item.taskId === id
-        && !item.deleted && item.authorId === authorId && item.body === savedBody)
-      if (match) {
-        unconfirmedComments.value.delete(attempt)
-        finishCommentPost(body, match.id)
-        continue
-      }
-      if (fullRead) {
-        attempt.state = 'missing'
-        attempt.before = null
-      }
-    }
-  }
-  for (const { body } of unconfirmedComments.value) {
-    if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
-  }
-}
-
-async function checkCommentPosts(id: string, token: number, attempt?: CommentAttempt): Promise<void> {
+async function checkCommentPosts(id: string, token: number): Promise<void> {
   const items = await loadComments(id)
   if (!detailActionHolds(token)) return
-  if (attempt) unconfirmedComments.value.add({ ...attempt, state: 'failed' })
-  reconcileCommentPosts(id, items, Array.isArray(items))
+  const authorId = currentUserId.value
+  const unchecked = uncheckedCommentTexts.value
+  for (const post of commentPosts.value) {
+    if (post.state === 'refused') continue
+    if (!Array.isArray(items)) {
+      if (post.state !== 'missing') post.state = items ?? 'unchecked'
+      continue
+    }
+    const { before, body } = post
+    if (!before || !authorId) {
+      post.state = 'unchecked'
+      continue
+    }
+    const text = normalizeUserText(body)
+    if (post.state === 'missing' && unchecked.has(text)) continue
+    const match = items.find((item) => !before.has(item.id) && item.taskId === id
+      && !item.deleted && item.authorId === authorId && normalizeUserText(item.body ?? '') === text)
+    if (match) finishCommentPost(body, match.id, post)
+    else post.state = 'missing'
+  }
 }
 
 async function onReloadComments(): Promise<void> {
   const id = currentActionTask()
-  if (!id || !unconfirmedComments.value.size || detailActionPending.value) return
+  if (!id || !uncheckedCommentTexts.value.size || detailActionPending.value) return
   clearCommentDeleteFailure()
   const token = ++detailActionToken
   detailActionPending.value = true
@@ -3093,17 +3096,11 @@ async function onCreateComment(): Promise<void> {
       return
     }
     if (result.kind === 'ok') {
-      const retry = Array.from(unconfirmedComments.value).find((attempt) => attempt.body === body)
-      if (retry) unconfirmedComments.value.delete(retry)
       finishCommentPost(body, result.comment.id)
       if (commentsResult.value.kind === 'ok') {
         // A list read that was still out can already hold it.
         const others = commentsResult.value.items.filter((comment) => comment.id !== result.comment.id)
         commentsResult.value = { kind: 'ok', items: [...others, result.comment] }
-        // Earlier rows can prove a match, but appending a receipt cannot prove another post is absent.
-        reconcileCommentPosts(id, others, false)
-      } else if (unconfirmedComments.value.size) {
-        await checkCommentPosts(id, token)
       } else {
         // The list is still loading or failed to load, so there is nothing to append to: re-read
         // it (bumping the generation also discards a stale in-flight read that predates this post).
@@ -3116,10 +3113,13 @@ async function onCreateComment(): Promise<void> {
       !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
     )
     if (uncertain) {
-      await checkCommentPosts(id, token, { body, before })
+      commentPosts.value.add({ token, body, before, state: 'unchecked' })
+      await checkCommentPosts(id, token)
       return
     }
-    if (newCommentComposing.value || newCommentBody.value !== body) failedCommentBodies.value.add(body)
+    if (newCommentComposing.value || normalizeUserText(newCommentBody.value) !== normalizeUserText(body)) {
+      commentPosts.value.add({ token, body, state: 'refused' })
+    }
     applyDetailFailure(result, (code) => { commentError.value = code })
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
@@ -3228,7 +3228,7 @@ async function restoreCommentDeleteFocus(commentId: string): Promise<void> {
   ;(confirm ?? row)?.focus()
 }
 
-/** Opening the confirmation moves focus to Confirm, so a held Enter would go on to press it. */
+// Focus can move to a different button before the user releases Enter.
 function ignoreHeldKey(event: KeyboardEvent): void {
   if (event.repeat) event.preventDefault()
 }
@@ -3700,9 +3700,8 @@ function resetPageState(): void {
   taskPeopleReady.value = false
   authorScope = undefined
   newCommentBody.value = ''
-  failedCommentBodies.value.clear()
+  commentPosts.value.clear()
   commentError.value = null
-  unconfirmedComments.value.clear()
   editingCommentId.value = null
   editingCommentBody.value = ''
   editCommentError.value = null

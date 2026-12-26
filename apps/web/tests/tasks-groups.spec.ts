@@ -4079,6 +4079,16 @@ describe('/tasks — the due filter, the order and the board', () => {
     must(el, status === 503 ? 'tasks-list-error' : 'tasks-list-empty')
     const fallback = must(el, due === 'any' ? 'tasks-status-switch-all' : 'tasks-list-refresh')
     expect(document.activeElement).toBe(move === 'stay' ? fallback : move === 'search' ? must(el, 'tasks-search-input') : document.body)
+    if (move === 'stay' && due === 'none') {
+      const reads = taskReads().length
+      const enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      // jsdom does not click a button for an uncancelled Enter.
+      if (fallback.dispatchEvent(enter(true))) fallback.click()
+      await flush()
+      expect(taskReads()).toHaveLength(reads)
+      expect(document.activeElement).toBe(fallback)
+      expect(fallback.dispatchEvent(enter(false))).toBe(true)
+    }
   })
 
   it.each([

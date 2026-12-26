@@ -403,6 +403,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:pending': [value: boolean]
   'org-missing': []
+  'refresh-unmount': []
 }>()
 
 // [fe-33] each row's content is the host's: the flat list and the board render the same slot.
@@ -976,6 +977,7 @@ useTaskGroupBoardRefresh({
 })
 
 onBeforeUnmount(() => {
+  if (restoreRefresh) emit('refresh-unmount')
   cancelRefreshFocus()
   noteInteraction()
   writeToken += 1

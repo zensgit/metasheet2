@@ -514,6 +514,33 @@ describe('list page — context and page states', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — items', () => {
+  it.each(['stay', 'back link', 'removed row', 'unfocused'] as const)(
+    'focuses the title after a 503 removes the board only if focus stayed on refresh (%s)',
+    async (move) => {
+      const el = await mountAt('/task-lists/tl_1')
+      const rows = deferred<Response>()
+      h_.itemsReply.mockReturnValueOnce(rows.promise)
+      const refresh = must(el, 'tasks-groups-refresh')
+      const back = must(el, 'tasks-list-detail-back-link')
+      if (move !== 'unfocused') refresh.focus()
+      refresh.click()
+      await flush()
+      expect(disabled(el, 'tasks-groups-refresh')).toBe(true)
+      // jsdom keeps focus on a disabled button until it is blurred.
+      refresh.blur()
+      if (move === 'back link') back.focus()
+      if (move === 'removed row') must(el, 'tasks-list-detail-item-link').focus()
+
+      rows.resolve(jsonResponse(503, {}))
+      await flush()
+      must(el, 'tasks-list-detail-items-unavailable')
+      expect(refresh.isConnected).toBe(false)
+      expect(document.activeElement).toBe(
+        move === 'stay' ? must(el, 'tasks-list-detail-title') : move === 'back link' ? back : document.body,
+      )
+    },
+  )
+
   it('marks a timed row overdue when its deadline passes while the named list stays open', async () => {
     vi.useFakeTimers()
     const timeout = vi.spyOn(globalThis, 'setTimeout')

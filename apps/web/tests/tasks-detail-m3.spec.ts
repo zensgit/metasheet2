@@ -1608,6 +1608,82 @@ describe('TasksView detail — comment delivery', () => {
     return el
   }
 
+  const a = 'cafe\u0301\n'
+  const b = ' B '
+  const c = 'C\n'
+  const invalid = 'x'.repeat(5001)
+  const failed = { kind: 'error', status: 503 }
+  const partial = { ...thread(), total: 1 }
+  const foundB = thread(comment({ body: 'B\n' }))
+  type Step = { send?: string; read?: typeof failed | ReturnType<typeof thread>; originals: string[]; retry?: string[] }
+
+  it.each<[string, Step[]]>([
+    ['retry without the last newline', [
+      { send: c, read: thread(), originals: [c], retry: [c] },
+      { send: 'C', originals: [] },
+    ]],
+    ['validation after a failed read', [
+      { send: a, read: thread(), originals: [a], retry: [a] },
+      { send: b, read: failed, originals: [a, b], retry: [a] },
+      { send: invalid, originals: [a, b], retry: [a] },
+      { send: 'café', originals: [b] },
+      { read: foundB, originals: [] },
+    ]],
+    ['partial read and unrelated receipt', [
+      { send: b, read: failed, originals: [b] },
+      { send: a, read: partial, originals: [b, a] },
+      { send: 'other', originals: [b, a] },
+      { read: foundB, originals: [a], retry: [a] },
+      { send: 'café', originals: [] },
+    ]],
+    ['three posts checked together', [
+      { send: a, read: thread(), originals: [a], retry: [a] },
+      { send: b, read: failed, originals: [a, b], retry: [a] },
+      { send: c, read: failed, originals: [a, b, c], retry: [a] },
+      { read: partial, originals: [a, b, c], retry: [a] },
+      { read: thread(comment({ body: 'café' }), comment({ id: 'c', body: 'C' })), originals: [b], retry: [b] },
+      { send: 'B', originals: [] },
+    ]],
+    ['same text with a different ending', [
+      { send: a, read: thread(), originals: [a], retry: [a] },
+      { send: 'café', read: failed, originals: [a, 'café'] },
+      { send: invalid, originals: [a, 'café'] },
+      { send: 'café', originals: [] },
+    ]],
+    ['retry before a complete read', [
+      { send: a, read: failed, originals: [a] },
+      { send: b, read: failed, originals: [a, b] },
+      { send: 'café', originals: [b] },
+      { read: foundB, originals: [] },
+    ]],
+  ])('keeps originals and offers a retry only for verified absences (%s)', async (_name, steps) => {
+    const el = await mountAt('/tasks/t1')
+    for (const { send, read, originals, retry = [] } of steps) {
+      if (read) h_.listComments.mockResolvedValueOnce(read)
+      if (!send) {
+        clickOn(el, reloadId)
+        await flush()
+      } else if (send === invalid) {
+        const count = h_.createComment.mock.calls.length
+        await post(el, send)
+        expect(h_.createComment).toHaveBeenCalledTimes(count)
+        expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe('评论内容过长')
+      } else {
+        h_.createComment.mockResolvedValueOnce(read ? failed : { kind: 'ok', comment: comment({ id: send, body: send }) })
+        await post(el, send)
+      }
+      const rows = shownAll(el, 'tasks-detail-comment-attempt')
+      expect(rows.map((row) => {
+        const field = recoveryField(row)
+        expect(field.readOnly).toBe(true)
+        expect(field.disabled).toBe(false)
+        return field.value
+      })).toEqual(originals)
+      expect(rows.filter((row) => row.textContent!.includes('可以重发')).map((row) => recoveryField(row).value)).toEqual(retry)
+      expect(shownAll(el, reloadId)).toHaveLength(retry.length < originals.length ? 1 : 0)
+    }
+  })
+
   it.each([0, 503, 200, undefined])('confirms a new own comment after status %s without reposting', async (status) => {
     const sent = ' \u200bcafe\u0301\n'
     const saved = comment({ id: 'new', body: 'café' })
@@ -1653,6 +1729,9 @@ describe('TasksView detail — comment delivery', () => {
     if (reason === 'failed reread') expect(shown(el, 'tasks-detail-comment')?.dataset.commentId).toBe('old')
     if (['unknown viewer', 'missing baseline', 'partial baseline', 'partial reread', 'failed reread'].includes(reason)) {
       expect(shown(el, missingId)).toBeNull()
+      if (['unknown viewer', 'missing baseline', 'partial baseline'].includes(reason)) {
+        expect(shown(el, staleId)?.textContent).toContain('无法核对，请勿重发')
+      }
     } else {
       expect(shown(el, missingId)?.textContent).toContain('可以重发')
     }
@@ -1743,7 +1822,7 @@ describe('TasksView detail — comment delivery', () => {
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
-  it('replaces the stale notice when the next post is refused', async () => {
+  it('keeps the stale notice through a refusal until that post succeeds', async () => {
     const el = await postWithFailedReread()
     const next = deferred<unknown>()
     h_.createComment.mockReturnValueOnce(next.promise)
@@ -1752,6 +1831,11 @@ describe('TasksView detail — comment delivery', () => {
     next.resolve({ kind: 'validation', code: 'COMMENT_TOO_LONG' })
     await flush()
     expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe('评论内容过长')
+    expect(recoveryField(el).value).toBe('hello')
+    expect(shown(el, staleId)).toBeTruthy()
+    expect(shown(el, reloadId)).toBeTruthy()
+    h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: posted })
+    await post(el)
     expect(shown(el, reloadId)).toBeNull()
     expect(shown(el, staleId)).toBeNull()
     expect(h_.listComments).toHaveBeenCalledTimes(2)
@@ -1774,16 +1858,15 @@ describe('TasksView detail — comment delivery', () => {
     await flush()
     expect(recoveryField(el, inputId).value).toBe('')
     expect(h_.listComments).toHaveBeenCalledTimes(2)
-    if (outcome !== 'already visible') {
-      expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
-      expect(shown(el, staleId)).toBeTruthy()
-      expect(shown(el, missingId)).toBeNull()
-      expect(recoveryField(el).value).toBe(' hello ')
-      h_.listComments.mockResolvedValueOnce(outcome === 'saved' ? thread(old, posted, next) : thread(old, next))
-      clickOn(el, reloadId)
-      await flush()
-      expect(h_.listComments).toHaveBeenCalledTimes(3)
-    }
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
+    expect(shown(el, staleId)).toBeTruthy()
+    if (outcome === 'already visible') expect(shown(el, staleId)?.textContent).toContain('评论未读全')
+    expect(shown(el, missingId)).toBeNull()
+    expect(recoveryField(el).value).toBe(' hello ')
+    h_.listComments.mockResolvedValueOnce(outcome === 'missing' ? thread(old, next) : thread(old, posted, next))
+    clickOn(el, reloadId)
+    await flush()
+    expect(h_.listComments).toHaveBeenCalledTimes(3)
     expect(h_.createComment).toHaveBeenCalledTimes(2)
     expect(shown(el, reloadId)).toBeNull()
     if (outcome === 'missing') {
@@ -1836,6 +1919,12 @@ describe('TasksView detail — comment delivery', () => {
     h_.listComments.mockResolvedValueOnce(thread(posted))
     await post(el)
     expect(recoveryField(el, inputId).value).toBe('')
+    expect(shown(el, originalId)).toBeNull()
+    expect(shown(el, missingId)).toBeNull()
+    // The same server row now predates the next attempt.
+    h_.listComments.mockResolvedValueOnce(thread(posted))
+    await post(el, ' hello ')
+    expect(shown(el, missingId)).toBeTruthy()
     expect(recoveryField(el).value).toBe(' hello ')
     h_.listComments.mockResolvedValueOnce(thread(posted, comment({ id: 'retry' })))
     await post(el, ' hello ')
@@ -1849,12 +1938,20 @@ describe('TasksView detail — comment delivery', () => {
     { source: 'reread', body: 'hello' },
   ])('uses the same normalized row only once after a $source for "$body"', async ({ source, body }) => {
     const el = await postWithFailedReread()
+    if (source === 'receipt') {
+      // A direct receipt settles one of the two outstanding attempts without a read.
+      h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 503 })
+      h_.listComments.mockResolvedValueOnce({ kind: 'error', status: 503 })
+      await post(el)
+      expect(shownAll(el, originalId)).toHaveLength(2)
+    }
     h_.createComment.mockResolvedValueOnce(source === 'receipt'
       ? { kind: 'ok', comment: posted }
       : { kind: 'error', status: 503 })
     h_.listComments.mockResolvedValueOnce(thread(old, posted))
     await post(el, body)
     if (source === 'receipt') {
+      expect(shownAll(el, originalId)).toHaveLength(1)
       expect(recoveryField(el).value).toBe('hello')
       clickOn(el, reloadId)
       await flush()
@@ -1908,6 +2005,7 @@ describe('TasksView detail — comment delivery', () => {
     clickOn(el, 'tasks-detail-comment-edit-save')
     await flush()
     expect(shown(el, noticeId)?.textContent).toBe(notice)
+    expect(recoveryField(el).value).toBe('hello')
     h_.deleteComment.mockResolvedValueOnce({ kind: 'validation', code: 'UNKNOWN' })
       .mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'old', deleted: true, body: null }) })
     clickOn(el, 'tasks-detail-comment-delete')
@@ -1920,6 +2018,7 @@ describe('TasksView detail — comment delivery', () => {
     await flush()
     expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe('已删除')
     expect(shown(el, noticeId)?.textContent).toBe(notice)
+    expect(recoveryField(el).value).toBe('hello')
     expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(warning)
     expect(!!shown(el, reloadId)).toBe(state === 'stale')
     if (state === 'stale') {

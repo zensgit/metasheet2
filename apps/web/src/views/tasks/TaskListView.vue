@@ -1,7 +1,7 @@
 <template>
   <section ref="pageRef" class="tasks-list-page" aria-labelledby="tasks-list-detail-title">
     <header class="tasks-list-page__header">
-      <h1 id="tasks-list-detail-title" data-testid="tasks-list-detail-title">{{ headerTitle }}</h1>
+      <h1 id="tasks-list-detail-title" ref="titleRef" tabindex="-1" data-testid="tasks-list-detail-title">{{ headerTitle }}</h1>
       <router-link class="tasks-list-page__back-link" to="/tasks" data-testid="tasks-list-detail-back-link">
         &larr; {{ t.backToList }}
       </router-link>
@@ -134,6 +134,7 @@
               flat-testid="tasks-list-detail-items"
               row-testid="tasks-list-detail-item"
               @org-missing="orgMissing = true"
+              @refresh-unmount="focusAfterBoardRefresh"
             >
               <template #row="{ item }">
                 <router-link
@@ -564,6 +565,7 @@ function acceptActorNames(items: readonly TaskListEvent[], switches: number, mod
 const membersOpen = ref(false)
 const membersButton = ref<HTMLButtonElement | null>(null)
 const pageRef = ref<HTMLElement | null>(null)
+const titleRef = ref<HTMLElement | null>(null)
 
 // Late-result guards: each read compares its generation, each write the token; a route edge and
 // leaving the page advance all of them.
@@ -816,6 +818,14 @@ async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void>
     kind: 'ok',
     placements: snapshot.placements.items,
     truncated: snapshot.placements.items.length < snapshot.placements.total,
+  }
+}
+
+async function focusAfterBoardRefresh(): Promise<void> {
+  await nextTick()
+  // The items error has no retry button once the board is gone.
+  if (itemsResult.value.kind === 'unavailable' && document.activeElement === document.body) {
+    titleRef.value?.focus()
   }
 }
 
