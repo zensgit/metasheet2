@@ -10,6 +10,11 @@
   overtime rules (min / rounding / max) stay server-side — this card does not
   invent a client rounding policy. Hours display reuses the leave-card 0.5
   step because the shared overtime form has no tighter hour increment.
+
+  With `resolveTimes` the duration is the real time between the two confirmed
+  instants, so it stays right on a day the clocks change. The server keeps the
+  minutes it receives. It follows the zone and the choice for a repeated time
+  only while the minutes are still the ones this card wrote.
 -->
 <template>
   <section
@@ -138,10 +143,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   formatLeaveDurationHours,
   minutesFromDateTimeRange,
+  minutesFromInstantRange,
   workDateFromDateTimeLocal,
   type LeaveDurationDisplayUnit,
 } from './leaveRequestDurationDisplay'
@@ -168,6 +174,7 @@ const props = defineProps<{
   overtimeRules: OvertimeRuleOption[]
   submitting: boolean
   canSubmit?: boolean
+  resolveTimes?: () => { requestedInAt: string; requestedOutAt: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -198,13 +205,22 @@ const durationUnitLabel = computed(() => (
     : props.tr('hours', '小时')
 ))
 
+const rangeMinutes = computed(() => (
+  props.resolveTimes
+    ? minutesFromInstantRange(props.resolveTimes())
+    : minutesFromDateTimeRange(props.requestForm.requestedInAt, props.requestForm.requestedOutAt)
+))
+
+// What this card wrote last. Minutes from elsewhere (typed in the general form, quick fill) stay.
+let written: string | null = null
+
 function syncMinutesFromRange(): void {
-  const minutes = minutesFromDateTimeRange(
-    props.requestForm.requestedInAt,
-    props.requestForm.requestedOutAt,
-  )
-  props.requestForm.minutes = minutes === null ? '' : String(minutes)
+  written = rangeMinutes.value === null ? '' : String(rangeMinutes.value)
+  props.requestForm.minutes = written
 }
+watch(rangeMinutes, () => {
+  if (props.resolveTimes && props.requestForm.minutes === written) syncMinutesFromRange()
+}, { flush: 'sync' })
 
 function onRuleChange(event: Event): void {
   props.requestForm.overtimeRuleId = (event.target as HTMLSelectElement).value
