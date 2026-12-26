@@ -688,7 +688,7 @@
               >{{ t.reloadComments }}</button>
             </section>
 
-            <TaskActivity :task-id="detailResult.task.id" />
+            <TaskActivity :task-id="detailResult.task.id" @click="focusRevision++" />
 
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
@@ -4115,7 +4115,7 @@ const unavailableDraft = computed(() => {
 type DraftPrompt = { origin: HTMLElement | null } & ({ resolve: (leave: boolean) => void } | { write: () => void })
 const descriptionLeave = shallowRef<DraftPrompt | null>(null)
 // Unfinished dates live in the picker until it can emit a valid value.
-const editorUnsaved = computed(() => editorState.value.dirty || (narrow.value && !!detailEditor.value?.entryInvalid))
+const editorUnsaved = computed(() => editorState.value.dirty || !!detailEditor.value?.entryInvalid)
 const hasUnsavedChanges = computed(() => editorUnsaved.value || commentDirty.value)
 let historyDelta = 0
 
@@ -4160,12 +4160,15 @@ function prepareDeparture(): () => Promise<void> {
 function discardChanges(): void {
   if (!peopleIdentityHolds()) return
   const pending = descriptionLeave.value
-  if (pending && 'write' in pending) {
-    descriptionLeave.value = null
-    return pending.write()
+  if (pending) {
+    // Resolve the prompt first. Clearing the last invalid field cancels a pending navigation.
+    settleDescriptionLeave(true)
+    if (detailEditor.value?.entryInvalid) detailEditor.value.resetEntries()
+    if ('write' in pending) pending.write()
+    return
   }
   const change = commentEditChange.value
-  if (!change) return settleDescriptionLeave(true)
+  if (!change) return
   const previousId = editingCommentId.value
   const next = commentsResult.value.kind === 'ok'
     ? commentsResult.value.items.find((comment) => comment.id === change.nextId) : undefined
@@ -4253,8 +4256,13 @@ watch(hasUnsavedChanges, (changed, _previous, onCleanup) => {
   })
 }, { flush: 'sync' })
 
-watch(() => descriptionLeave.value && editorState.value.phase === 'pending', (saving) => {
-  if (saving !== null) void focusAfterSwap(() => viewRef.value, saving ? 'tasks-description-saving' : 'tasks-description-continue')
+const leavePromptSelector = '[data-testid="tasks-description-leave"]'
+watch(() => descriptionLeave.value && editorState.value.phase === 'pending', (saving, wasSaving) => {
+  if (saving === null || (wasSaving && !document.activeElement?.closest(leavePromptSelector))) return
+  void focusAfterSwap(
+    () => wasSaving && document.activeElement !== document.body ? null : viewRef.value,
+    saving ? 'tasks-description-saving' : 'tasks-description-continue',
+  )
 })
 
 // The editor needs a backend with `PATCH /api/tasks/:id`. That route and the detail's four S4 keys
@@ -4384,16 +4392,19 @@ function setEditorError(slot: EditorErrorSlot, code: string): void {
   editorState.value = { ...editorState.value, fieldErrors: { [slot]: code } }
 }
 
-async function revealEditorFailure(): Promise<void> {
-  if (narrow.value) editorPanel.expanded = true
-  const state = editorState.value
-  await nextTick()
-  if (state !== editorState.value || editorPanel.collapsed || descriptionLeave.value) return
+async function revealEditorFailure(revision: number): Promise<void> {
+  editorPanel.expanded = true
+  // Loading the last activity page can remove the user's button and leave focus on the body.
   const focused = document.activeElement
-  if (narrow.value && focused && focused !== document.body
-    && focused.getAttribute('aria-controls') !== editorPanel.panel.id
-    && !viewRef.value?.querySelector('#tasks-detail-editor')?.contains(focused)) return
-  detailEditor.value?.focusError(narrow.value)
+  const canFocus = focused === document.body
+    ? revision === focusRevision
+    : focused?.closest(`#tasks-detail-editor, [aria-controls="tasks-detail-editor"], ${leavePromptSelector}`)
+  if (!canFocus) return
+  const state = editorState.value
+  const beforeRender = focusRevision
+  await nextTick()
+  if (state !== editorState.value || editorPanel.collapsed || beforeRender !== focusRevision) return
+  detailEditor.value?.focusError()
 }
 
 // RULED(2026-10-07): [R03] — the edit is one `PATCH /api/tasks/:id` under `expectedVersion`;
@@ -4415,10 +4426,11 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
   const detail = detailResult.value
   const state = editorState.value
   if (!editorAvailable.value || detail.kind !== 'ok' || detail.task.version === undefined || state.draft === null) return
+  const revision = focusRevision
   const failed = precheckTaskPatch(patch, state.draft)
   if (failed) {
     setEditorError(failed.slot, failed.code)
-    void revealEditorFailure()
+    void revealEditorFailure(revision)
     return
   }
   const touchesBadge = BADGE_PATCH_KEYS.some((key) => key in patch)
@@ -4443,13 +4455,13 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
     if (result.kind === 'conflict' && result.code === 'VERSION_CONFLICT') {
       editorState.value = { ...editorState.value, phase: 'reloading', conflictVersion: result.currentVersion ?? null }
       // Keep the comment field mounted if the viewer has moved on during the save.
-      await loadDetail(id, undefined, narrow.value)
+      await loadDetail(id, undefined, true)
       // A reload that landed moved the phase on already (the `detailResult` watch). A failed one
       // leaves the detail's own error state on screen, and the phase still ends here. A route edge
       // during the reload reset the editor to `idle`, which this leaves alone.
       if (!detailActionHolds(token)) return
       if (editorState.value.phase === 'reloading') editorState.value = { ...editorState.value, phase: 'conflict' }
-      void revealEditorFailure()
+      void revealEditorFailure(revision)
       return
     }
     const saveUnknown = result.kind === 'error' && (!result.status || (result.status >= 200 && result.status < 300) || result.status >= 500)
@@ -4459,7 +4471,7 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
       else setEditorError(editorSlotForCode(code, patch), code)
     }
     applyDetailFailure(result, onCode, onCode)
-    void revealEditorFailure()
+    void revealEditorFailure(revision)
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }

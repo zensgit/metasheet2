@@ -305,6 +305,7 @@
     >{{ t.organize }}</button>
     <ul
       v-if="items.length > 0"
+      ref="rootRef"
       :id="narrow ? 'tasks-group-flat' : undefined"
       class="tasks-group-board__flat"
       :class="{ 'tasks-group-board--compact': narrow }"
@@ -550,15 +551,18 @@ function revealTask(taskId: string): void {
   }
 }
 
+// Disabling the confirm button can blur it before the rows change.
+function pendingRemoval(): Element | null {
+  return props.pending ? rootRef.value?.querySelector('[data-testid="tasks-list-detail-item-remove-confirm"]') ?? null : null
+}
+
 watch(() => props.canManage, () => openGroups.value.clear())
 
 watch(() => props.narrow, async (small) => {
   const active = document.activeElement
   if (small && props.canManage) {
     if (!props.pending) openGroups.value.clear()
-    // Disabling a pending removal can already have blurred the confirm button.
-    const prompt = props.pending && document.querySelector('[data-testid="tasks-list-detail-item-remove-confirm"]')
-    const control = prompt || (active?.matches('button, select') ? active : null)
+    const control = pendingRemoval() ?? (active?.matches('button, select') ? active : null)
     const taskId = control?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
     if (taskId) revealTask(taskId)
   } else if (active?.matches('[data-testid="tasks-group-organize"]')) {
@@ -712,7 +716,7 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
   } finally {
     endWrite(token)
     // A failed move can return to another group after the user has focused something else.
-    if (token === writeToken && props.narrow && props.canManage) revealTask(move.taskId)
+    if (token === writeToken && props.scope === 'list' && props.canManage) revealTask(move.taskId)
     if (control !== null) void restoreFocus(token, move.taskId, control)
   }
 }
@@ -735,6 +739,16 @@ async function restoreFocus(token: number, taskId: string, control: MoveControl)
 
 watch(() => model.value !== null, async (shown) => {
   const active = document.activeElement
+  if (props.pending && props.canManage && props.scope === 'list') {
+    const prompt = pendingRemoval()
+    const removing = prompt?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+    if (removing) revealTask(removing)
+    else if (shown && openGroups.value.has(null)) {
+      for (const group of boardGroups.value) if (countOf(group)) openGroups.value.add(groupKey(group))
+    } else if (!shown && openGroups.value.size) openGroups.value.add(null)
+    // The list restores focus after removal finishes.
+    if (prompt?.contains(active)) return
+  }
   // An automatic refresh can replace the focused button without a click.
   if (active && active === refreshRef.value && !props.pending) {
     await nextTick()

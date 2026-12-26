@@ -28,7 +28,13 @@
         {{ t.listPageLoadFailed }}
       </p>
 
-      <div v-else class="tasks-list-page__body" data-testid="tasks-list-detail" :aria-busy="pending ? 'true' : 'false'">
+      <div
+        v-else
+        class="tasks-list-page__body"
+        data-testid="tasks-list-detail"
+        :aria-busy="pending ? 'true' : 'false'"
+        @focusin="pending && noteHostInteraction()"
+      >
         <p v-if="bannerMessage" class="tasks-list-page__message" data-testid="tasks-list-detail-banner" role="alert">{{ bannerMessage }}</p>
 
         <div class="tasks-list-page__meta">
@@ -340,7 +346,7 @@
           />
         </section>
 
-        <section class="tasks-list-page__events" data-testid="tasks-list-detail-events-section">
+        <section class="tasks-list-page__events" data-testid="tasks-list-detail-events-section" @click="pending && noteHostInteraction()">
           <button
             type="button"
             data-testid="tasks-list-detail-events-toggle"
@@ -1329,34 +1335,37 @@ async function runListTaskCreation(
 async function onRemoveTask(taskId: string): Promise<void> {
   const id = listId.value
   if (!actorNames.identityHolds() || pending.value) return
-  const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
-  const group = row?.closest('.tasks-group') ?? pageRef.value
+  const interaction = hostInteractionGeneration()
+  let group: Element | null = null
   banner.value = null
   const token = ++writeToken
   pending.value = true
   try {
     const result = await removeTaskFromList(id, taskId)
     if (token !== writeToken || !actorNames.identityHolds()) return
+    // The flat list may have been replaced by groups while the request was in flight.
+    group = pageRef.value?.querySelector('[data-testid="tasks-list-detail-item-remove-confirm"]')?.closest('.tasks-group') ?? null
     confirmingRemoveId.value = null
     if (result.kind === 'ok') {
       await refreshListItems()
-      return
+    } else {
+      applyWriteFailure(result, (code) => {
+        banner.value = { kind: 'code', code }
+      })
     }
-    applyWriteFailure(result, (code) => {
-      banner.value = { kind: 'code', code }
-    })
   } finally {
     if (token === writeToken) pending.value = false
-    if (narrow.value && row?.dataset.taskId === taskId) {
-      await nextTick()
-      if (token === writeToken && document.activeElement === document.body) {
-        const target = (row.isConnected && row.querySelector<HTMLElement>('[data-testid="tasks-list-detail-item-remove"]'))
-          || group?.querySelector<HTMLElement>('[data-testid="tasks-group-organize"]')
-          || pageRef.value?.querySelector<HTMLElement>('[aria-controls="tasks-list-detail-filters"]')
-        ;(target ?? titleRef.value)?.focus()
-      }
-    }
   }
+  await nextTick()
+  if (token !== writeToken || interaction !== hostInteractionGeneration() || document.activeElement !== document.body) return
+  const row = Array.from(pageRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? []).find(
+    element => element.dataset.taskId === taskId,
+  )
+  const organize = group?.isConnected
+    ? group.querySelector<HTMLElement>('[data-testid="tasks-group-organize"]:enabled')
+    : pageRef.value?.querySelector<HTMLElement>('[aria-controls="tasks-group-flat"]:enabled')
+  const target = row?.querySelector<HTMLElement>('[data-testid="tasks-list-detail-item-remove"]:enabled') ?? organize ?? titleRef.value
+  target?.focus()
 }
 
 // ---- the members dialog ----------------------------------------------------------------------

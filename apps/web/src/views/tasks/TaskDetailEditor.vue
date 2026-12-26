@@ -354,7 +354,7 @@ type EntryField = DateField | TimeField | 'remindAt'
 const pinnedModels = ref<Partial<Record<EntryField, string>>>({})
 const entryInvalid = computed(() => Object.keys(pinnedModels.value).length > 0)
 
-defineExpose({ entryInvalid, focusError })
+defineExpose({ entryInvalid, resetEntries, focusError })
 
 const DATE_PAIRS: ReadonlyArray<{
   date: DateField
@@ -525,9 +525,13 @@ function onReminderAt(value: string): void {
   update({ remindAt: value, remindTouched: true })
 }
 
-function onDiscard(): void {
+function resetEntries(): void {
   pinnedModels.value = {}
   pickerEpoch.value += 1
+}
+
+function onDiscard(): void {
+  resetEntries()
   emit('discard')
   void focusAfterSwap(() => root.value, 'tasks-detail-editor-heading')
 }
@@ -541,9 +545,8 @@ function onSubmit(): void {
   emit('submit', changes)
 }
 
-function focusError(fallbackToHeading: boolean): void {
+function focusError(): void {
   const target = FOCUS_TARGETS.find(([slot]) => props.fieldErrors[slot])
-  if (!target && !fallbackToHeading) return
   root.value?.querySelector<HTMLElement>(`[data-testid="${target?.[1] ?? 'tasks-detail-editor-heading'}"]`)?.focus()
 }
 </script>

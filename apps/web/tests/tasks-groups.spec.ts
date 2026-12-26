@@ -3203,6 +3203,38 @@ describe('phone list groups', () => {
     expect(document.activeElement).toBe(inRow(el, 't1', remove))
   })
 
+  it('keeps organize open when groups arrive during a flat removal that fails', async () => {
+    const groups = deferred<Response>()
+    const removal = deferred<Response>()
+    h_.listGroupsReply.mockReturnValueOnce(groups.promise)
+    h_.removeItemReply.mockReturnValueOnce(removal.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, organize)
+    await clickIn(el, 't3', remove)
+    await clickIn(el, 't3', remove + '-confirm-yes')
+    groups.resolve(page(listGroups.tl_1, ''))
+    await flush()
+    const toggle = must(section(el, 'tg_x'), organize)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(disabled(toggle)).toBe(true)
+    expect(disabled(inRow(el, 't3', remove + '-confirm-yes'))).toBe(true)
+    removal.resolve(jsonResponse(500, {}))
+    await flush()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(disabled(toggle)).toBe(false)
+    expect(document.activeElement).toBe(inRow(el, 't3', remove))
+  })
+
+  it('keeps organize open when a refresh falls back to flat rows with the same permissions', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    await click(section(el, 'tg_x'), organize)
+    h_.listPlacementsReply.mockResolvedValueOnce(jsonResponse(500, {}))
+    await click(el, 'tasks-groups-refresh')
+    must(el, 'tasks-groups-unavailable')
+    expect(must(el, organize).getAttribute('aria-expanded')).toBe('true')
+    must(rowOf(el, 't3'), remove)
+  })
+
   it('reveals the destination and restores the same task after a join, cross-group move and step', async () => {
     const el = await mountAt('/task-lists/tl_1')
     await click(section(el, 'tg_l1'), organize)

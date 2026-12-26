@@ -873,6 +873,90 @@ describe('list page — local filters', () => {
     expect(document.activeElement).toBe(must(el, target))
   })
 
+  it.each(['rotated failure', 'rotated success', 'failed reload'])('restores list removal focus after %s', async (outcome) => {
+    const resize = phone()
+    const pending = deferred<Response>()
+    h_.removeItemReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, organize)
+    const row = shownAll(el, 'tasks-list-detail-item')[1]
+    await click(row, 'tasks-list-detail-item-remove')
+    await click(row, 'tasks-list-detail-item-remove-confirm-yes')
+    if (outcome === 'failed reload') h_.itemsReply.mockReturnValueOnce(jsonResponse(503, {}))
+    else await resize(844)
+    if (outcome === 'rotated failure') pending.resolve(jsonResponse(500, {}))
+    else {
+      items.tl_1.pop()
+      pending.resolve(jsonResponse(200, { listId: 'tl_1', taskId: 't2' }))
+    }
+    await flush()
+    if (outcome === 'failed reload') must(el, 'tasks-list-detail-items-unavailable')
+    expect(document.activeElement).toBe(outcome === 'rotated failure'
+      ? must(row, 'tasks-list-detail-item-remove') : must(el, 'tasks-list-detail-title'))
+  })
+
+  it.each([true, false])('keeps removal focus in the group loaded during confirmation (group still has tasks: %s)', async (remaining) => {
+    phone()
+    const groups = deferred<Response>()
+    const pending = deferred<Response>()
+    h_.removeItemReply.mockReturnValueOnce(pending.promise)
+    if (remaining) items.tl_1.push(item('t3', 'Third'))
+    h_.apiFetch.mockImplementation((path: string, init?: FetchInit) => {
+      if (path.startsWith('/api/task-lists/tl_1/groups?')) return groups.promise
+      if (path.startsWith('/api/task-lists/tl_1/group-items?')) return page(
+        items.tl_1.slice(1).map(({ id }, position) => ({ groupId: 'work', taskId: id, position })), '',
+      )
+      return fakeFetch(path, init)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, organize)
+    await click(shownAll(el, 'tasks-list-detail-item')[1], 'tasks-list-detail-item-remove')
+    await click(el, 'tasks-list-detail-item-remove-confirm-yes')
+    groups.resolve(page([
+      { id: 'home', scope: 'list', name: 'Home', position: 0, isDefault: true },
+      { id: 'work', scope: 'list', name: 'Work', position: 1, isDefault: false },
+    ], ''))
+    await flush()
+    items.tl_1.splice(1, 1)
+    pending.resolve(jsonResponse(200, { listId: 'tl_1', taskId: 't2' }))
+    await flush()
+    const work = shownAll(el, 'tasks-group')[1]
+    expect(document.activeElement).toBe(remaining ? must(work, organize) : must(el, 'tasks-list-detail-title'))
+  })
+
+  it('leaves focus alone when a failed reload unmounts the row the reader moved to during removal', async () => {
+    const reload = deferred<Response>()
+    const el = await mountAt('/task-lists/tl_1')
+    h_.itemsReply.mockReturnValueOnce(reload.promise)
+    await click(el, 'tasks-list-detail-item-remove')
+    await click(el, 'tasks-list-detail-item-remove-confirm-yes')
+    shownAll(el, 'tasks-list-detail-item-link')[1].focus()
+    reload.resolve(jsonResponse(503, {}))
+    await flush()
+    must(el, 'tasks-list-detail-items-unavailable')
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves focus alone after the last activity page replaces load more during removal', async () => {
+    phone()
+    const pending = deferred<Response>()
+    h_.removeItemReply.mockReturnValueOnce(pending.promise)
+    events.tl_1 = Array.from({ length: 101 }, (_, i) => event(`ev${i}`, 'renamed'))
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, organize)
+    await click(el, 'tasks-list-detail-item-remove')
+    await click(el, 'tasks-list-detail-item-remove-confirm-yes')
+    await click(el, 'tasks-list-detail-events-toggle')
+    must(el, 'tasks-list-detail-events-more').focus()
+    await click(el, 'tasks-list-detail-events-more')
+    expect(shown(el, 'tasks-list-detail-events-more')).toBeNull()
+    expect(document.activeElement).toBe(document.body)
+    pending.resolve(jsonResponse(500, {}))
+    await flush()
+    must(el, 'tasks-list-detail-banner')
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it.each(['list', 'account'])('folds phone list filters and group controls on a new %s', async (change) => {
     phone()
     const previous = localStorage.getItem('auth_token')

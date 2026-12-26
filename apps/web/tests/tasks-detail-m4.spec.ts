@@ -865,6 +865,140 @@ describe('phone task editor', () => {
     expect(fetchCalls()).toHaveLength(reads)
   })
 
+  it('guards a folded date after widening until the user discards it', async () => {
+    const resize = viewport()
+    const el = await mountAt('/tasks/t1')
+    await click(el, toggle)
+    await changeTo(el, 'due-date', '2026-12')
+    await click(el, toggle)
+    await resize(844)
+    expect(unloadPrevented()).toBe(true)
+    await click(el, 'tasks-detail-back-link')
+    await flush()
+    must(el, 'tasks-description-leave')
+    await click(el, 'tasks-description-continue')
+    expect(control(el, 'due-date').value).toBe('2026-12')
+    await discardAndGo(el, '/tasks')
+    expect(router!.currentRoute.value.path).toBe('/tasks')
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it.each(['delete', 'leave', 'leave with access'])('discards the folded date on %s', async (action) => {
+    viewport()
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ canLeave: true, followers: ['u1'] })))
+    const el = await mountAt('/tasks/t1')
+    await click(el, toggle)
+    await changeTo(el, 'due-date', '2026-12')
+    await click(el, toggle)
+    if (action === 'delete') await click(el, 'tasks-detail-delete')
+    await click(el, action === 'delete' ? 'tasks-detail-delete-confirm-yes' : 'tasks-detail-leave')
+    must(el, 'tasks-description-leave')
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, action === 'delete' ? { id: 't1', deleted: true } : { id: 't1', followers: [] }))
+    if (action === 'leave') h_.detailReply.mockReturnValueOnce(jsonResponse(404, {}))
+    await click(el, 'tasks-description-discard')
+    await flush(30)
+    if (action === 'leave with access') {
+      expect(control(el, 'due-date').value).toBe('2031-03-15')
+      expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    } else {
+      expect(router!.currentRoute.value.path).toBe('/tasks')
+    }
+    expect(unloadPrevented()).toBe(false)
+  })
+
+  it.each([390, 844])('focuses the invalid title with the leave prompt open at %i', async (width) => {
+    viewport(width)
+    const el = await mountAt('/tasks/t1')
+    if (width === 390) await click(el, toggle)
+    await typeInto(el, 'title', '')
+    await click(el, 'tasks-detail-back-link')
+    await flush()
+    must(el, 'tasks-description-leave')
+    control(el, 'submit').focus()
+    await save(el)
+    must(el, 'tasks-detail-editor-title-error')
+    expect(document.activeElement).toBe(control(el, 'title'))
+    expect(patchBodies()).toEqual([])
+  })
+
+  it.each([
+    ['prompt', 422], ['comment', 422], ['prompt', 409], ['comment', 409],
+  ] as const)('respects focus on the %s when a pending save returns %i during navigation', async (target, status) => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await save(el)
+    const leave = go('/tasks')
+    await flush(30)
+    expect(document.activeElement).toBe(must(el, 'tasks-description-saving'))
+    const comment = target === 'comment' ? typeComment(el, 'Still here') : null
+    comment?.focus()
+    const code = status === 409 ? 'VERSION_CONFLICT' : 'INVALID_TITLE'
+    pending.resolve(jsonResponse(status, { error: { code } }))
+    await flush()
+    const errorTarget = status === 409 ? 'tasks-detail-editor-heading' : 'tasks-detail-editor-title'
+    expect(document.activeElement).toBe(comment ?? must(el, errorTarget))
+    await click(el, 'tasks-description-continue')
+    await leave
+  })
+
+  it.each([409, 500])('focuses the wide editor heading on %i when focus stays in the editor', async (status) => {
+    viewport(844)
+    h_.patchReply.mockReturnValueOnce(jsonResponse(status, { error: { code: 'VERSION_CONFLICT' } }))
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    control(el, 'submit').focus()
+    await save(el)
+    expect(document.activeElement).toBe(must(el, 'tasks-detail-editor-heading'))
+  })
+
+  it.each([409, 422])('keeps the same focused comment after widening and a late %i', async (status) => {
+    const resize = viewport()
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await click(el, toggle)
+    await typeInto(el, 'title', 'Mine')
+    await save(el)
+    await click(el, toggle)
+    const comment = typeComment(el, '正在检查')
+    comment.focus()
+    await resize(844)
+    const code = status === 409 ? 'VERSION_CONFLICT' : 'INVALID_TITLE'
+    pending.resolve(jsonResponse(status, { error: { code }, currentVersion: 4 }))
+    await flush(30)
+    must(el, status === 409 ? 'tasks-detail-editor-conflict' : 'tasks-detail-editor-title-error')
+    expect(must(el, 'tasks-detail-comment-input')).toBe(comment)
+    expect(document.activeElement).toBe(comment)
+    expect(comment.value).toBe('正在检查')
+  })
+
+  it.each([390, 844])('leaves focus alone after the last activity page removes Load more during save at %i', async (width) => {
+    viewport(width)
+    const pending = deferred<Response>()
+    h_.patchReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    if (width === 390) await click(el, toggle)
+    await typeInto(el, 'title', 'Mine')
+    await save(el)
+    if (width === 390) await click(el, toggle)
+    const event = { eventType: 'created', occurredAt: '2031-03-15T02:00:00Z', actorName: 'Sam' }
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [event], nextCursor: 'next' }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [event], nextCursor: null }))
+    await click(el, 'tasks-detail-activity-toggle')
+    // Some browsers do not focus a clicked button.
+    if (width === 390) must(el, 'tasks-detail-activity-more').focus()
+    await click(el, 'tasks-detail-activity-more')
+    expect(shown(el, 'tasks-detail-activity-more')).toBeNull()
+    expect(shownAll(el, 'tasks-detail-activity-event')).toHaveLength(2)
+    expect(document.activeElement).toBe(document.body)
+    pending.resolve(jsonResponse(422, { error: { code: 'INVALID_TITLE' } }))
+    await flush()
+    must(el, 'tasks-detail-editor-title-error')
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('focuses the first invalid field without sending a patch', async () => {
     viewport()
     const el = await mountAt('/tasks/t1')
@@ -5842,7 +5976,8 @@ describe('D2 detail editor — shared date and time inputs', () => {
     expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
 
     await changeTo(el, 'due-date', '20270229')
-    await go('/tasks/t2')
+    expect(unloadPrevented()).toBe(true)
+    await discardAndGo(el, '/tasks/t2')
     expect(control(el, 'due-date').value).toBe('2031-03-15')
     expect(control(el, 'title').value).toBe('Title-t2')
   })
