@@ -336,8 +336,10 @@ const readTests = {
   },
   async 'a hidden column the config names: the refusal says that and what to do, but not to an operator who may not read the sheet'() {
     const answer = { readableFieldIds: ['fld_code'], hiddenFieldIds: ['fld_name'] }
-    const named = await refusal(readWorld({ port: sheetReadPort(answer) }).read())
-    assert.match(named.message, /configuration names a column .*remove it from the source's fields.* show it again/)
+    for (const request of [{}, { filters: { fld_name: 'x' } }]) {
+      const named = await refusal(readWorld({ port: sheetReadPort(answer) }).read(request))
+      assert.match(named.message, /configuration names a column .*remove it from the source's fields and field id map .* show it again/)
+    }
     const denied = await refusal(readWorld({ port: sheetReadPort(null) }).read())
     assert.match(denied.message, /needs read access to all of it$/)
   },

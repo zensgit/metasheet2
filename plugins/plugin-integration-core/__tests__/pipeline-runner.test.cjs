@@ -509,6 +509,7 @@ async function testRunReadsWithTheRequestersRight() {
   const removed = createStagingRunHarness({ port: sheetReadPort((_input, call) => (call === 1 ? { readableFieldIds: ['code'] } : null)) })
   await assertRunRefused(removed, { runAs: 'user', operatorId: 'u_requester' }, 'the right is removed after page 1')
   assert.equal(removed.queries.length, 1, 'page 2 was not queried')
+  assert.deepEqual(removed.written.map((row) => row.FNumber), ['M-1', 'M-2'], 'the rows of page 1 stay written')
 }
 
 async function main() {
