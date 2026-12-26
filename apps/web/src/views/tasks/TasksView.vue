@@ -89,6 +89,7 @@
               type="button"
               class="tasks-view__create-from"
               data-testid="tasks-detail-create-from"
+              :disabled="detailActionPending"
               @keydown.enter="ignoreHeldKey"
               @click="$event.detail < 2 && createFromTask()"
             >{{ t.createFromTask }}</button>
@@ -933,6 +934,7 @@
               <button
                 type="submit"
                 data-testid="tasks-create-submit"
+                @click="$event.detail > 1 && $event.preventDefault()"
                 :disabled="creating || newTitle.trim().length === 0 || createDueInvalid"
               >{{ t.create }}</button>
             </form>
@@ -1733,7 +1735,7 @@ const newCommentComposing = ref(false)
 const commentError = ref<string | null>(null)
 type CommentPost = { body: string } & (
   | { state: 'refused' | 'resend' }
-  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string }
+  | { state: 'unchecked' | 'partial' | 'missing'; before: Set<string> | null; createKey: string; sentDuring: number }
 )
 const commentPosts = ref(new Map<string, CommentPost>())
 // A later edit can give a confirmed row the text of a different pending comment.
@@ -2299,7 +2301,8 @@ async function createFromTask(): Promise<void> {
     const failure = await router.push('/tasks')
     if (failure || !peopleIdentityHolds() || reader !== peopleIdentitySwitches
       || route.fullPath !== '/tasks' || !createTitleRef.value) return
-    pendingPrefill.value = { title, completionMode }
+    // The box shows one line, so a stored line break would be sent without being seen.
+    pendingPrefill.value = { title: title.replace(/\s*[\r\n]+\s*/g, ' '), completionMode }
     if (newTitle.value || newCompletionMode.value !== emptyCreateMode || !newCreatorAssigned.value
       || newAssignees.value.size || newDueDate.value || newDueTime.value) {
       await focusAfterSwap(() => listMainRef.value, 'tasks-create-replace')
@@ -3432,7 +3435,8 @@ function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed'
     const match = commentsResult.value.items.find((item) => !before.has(item.id) && !matchedCommentIds.has(item.id) && item.taskId === id
       && !item.deleted && item.authorId === authorId && normalizeUserText(item.body ?? '') === text)
     if (match) finishCommentPost(text, body, match)
-    else if (source === 'read') post.state = 'missing'
+    // Only a read that began after the latest send can say the comment is not there.
+    else if (source === 'read' && commentsGeneration > post.sentDuring) post.state = 'missing'
   }
 }
 
@@ -3471,9 +3475,11 @@ async function onCreateComment(): Promise<void> {
   const original = commentPosts.value.get(text)
   const retry = original && 'createKey' in original ? original : undefined
   let before: Set<string> | null = null
+  const sentDuring = commentsGeneration
   if (retry) {
     retry.body = body
     retry.state = 'unchecked'
+    retry.sentDuring = sentDuring
   } else if (commentsResult.value.kind === 'ok' && !commentsTruncated.value) {
     // A later read may already include the first send.
     before = new Set(commentsResult.value.items.map((comment) => comment.id))
@@ -3509,9 +3515,7 @@ async function onCreateComment(): Promise<void> {
       !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
     )
     if (uncertain) {
-      // A read that began before this send may have marked the retry as missing while it was out.
-      if (retry) retry.state = 'unchecked'
-      else commentPosts.value.set(text, { body, before, state: 'unchecked', createKey })
+      if (!retry) commentPosts.value.set(text, { body, before, state: 'unchecked', createKey, sentDuring })
       await loadComments(id)
       return
     }
@@ -4147,6 +4151,9 @@ function resetPageState(): void {
   }
   cancelPickerFocus()
   createPeoplePickerOpen.value = false
+  // A half-typed date is gone with its field; the one it was replacing must not come back unasked.
+  if (createDueDateInvalid.value) newDueDate.value = ''
+  if (createDueInvalid.value) newDueTime.value = ''
   resetCreateDueControls()
   actionErrorKind.value = null
   // A navigation away invalidates whatever detail action was in flight for the PREVIOUS id — bump

@@ -3258,6 +3258,17 @@ describe('creating a task in the current list', () => {
     expect(writeBodies().filter(([path]) => path === '/api/tasks').at(-1)).toEqual(first)
   })
 
+  it('drops the kept draft when the member can only read by the time the items come back', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    h_.itemsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    await start(el)
+    must(el, 'tasks-list-detail-items-unavailable')
+    lists.tl_1.myRole = 'read'
+    await click(el, 'tasks-list-detail-items-retry')
+    expect(shown(el, 'tasks-list-detail-items-unavailable')).toBeNull()
+    expect(el.querySelector('[data-testid="list-create-form"]')).toBeNull()
+  })
+
   it('asks for a check after a key conflict, then creates the same draft with a new key', async () => {
     h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
       .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))

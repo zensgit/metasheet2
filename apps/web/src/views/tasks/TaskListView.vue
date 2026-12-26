@@ -801,12 +801,13 @@ const eventsHasMore = computed(
 // ---- reads -----------------------------------------------------------------------------------
 
 /** The list itself. `quiet` (after a write) keeps the page as it is until the answer lands. */
-async function loadList(options: { quiet?: boolean } = {}): Promise<void> {
+async function loadList(options: { quiet?: boolean; keepOnError?: boolean } = {}): Promise<void> {
   listGeneration += 1
   const mine = listGeneration
   if (!options.quiet) listResult.value = { kind: 'loading' }
   const result = await getTaskList(listId.value)
   if (mine !== listGeneration || !actorNames.identityHolds()) return
+  if (options.keepOnError && result.kind === 'error') return
   listResult.value = result.kind === 'ok' ? { kind: 'ok', list: result.list } : { kind: result.kind }
   if (result.kind === 'ok' && result.list.myRole === 'read') clearCreateRetryBanner()
   if (!options.quiet && result.kind === 'ok' && eventsOpen.value) void loadEventsFirstPage()
@@ -1211,6 +1212,10 @@ function onTaskPicked(picked: TaskPicked): void {
 async function retryItems(): Promise<void> {
   if (pending.value || !actorNames.identityHolds()) return
   titleRef.value?.focus()
+  const id = listId.value
+  // The role first: a member who can only read now must not get the kept form back.
+  await loadList({ quiet: true, keepOnError: true })
+  if (id !== listId.value || listResult.value.kind !== 'ok' || !actorNames.identityHolds()) return
   await Promise.all([loadItems(), loadPlacements({ quiet: true })])
 }
 
