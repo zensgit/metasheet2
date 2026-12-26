@@ -18,11 +18,12 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
  * the first write that needs it, a placements read renumbers each group densely — so the REAL
  * tasksApi client builds every request and parses every answer, and request bodies are asserted as
  * serialized. Also mocked: `loadTasksContext`, the badge bus, `useAuth` (the viewer's own id) and
- * `useLocale` (ZH). The router is real: `/tasks` and `/tasks/:id` on TasksView, `/task-lists/:id` on
+ * `useLocale` (ZH by default). The router is real: `/tasks` and `/tasks/:id` on TasksView, `/task-lists/:id` on
  * TaskListView.
  */
 
 const h_ = vi.hoisted(() => ({
+  isZh: true,
   apiFetch: vi.fn(),
   loadTasksContext: vi.fn(),
   notifyTasksChanged: vi.fn(),
@@ -91,8 +92,8 @@ vi.mock('../src/composables/useAuth', () => ({
 
 vi.mock('../src/composables/useLocale', () => ({
   useLocale: () => ({
-    locale: ref('zh-CN'),
-    isZh: ref(true),
+    locale: ref(h_.isZh ? 'zh-CN' : 'en-US'),
+    isZh: ref(h_.isZh),
     setLocale: vi.fn(),
   }),
 }))
@@ -638,6 +639,7 @@ const GROUPED_LAYOUT: Array<[string, string[], string[]]> = [
 ]
 
 beforeEach(() => {
+  h_.isZh = true
   unexpected = []
   createdSeq = 0
   seedPlain()
@@ -1040,6 +1042,46 @@ describe('/tasks — the assigned view\'s states (design §2.4)', () => {
     expect(root.getAttribute('data-scope')).toBe('user')
     expect(shownAll(el, 'tasks-list')).toEqual([root])
     for (const id of VIEW_STATE_IDS) expect(shown(el, id), id).toBeNull()
+  })
+
+  it.each(['stay', 'search', 'removed row', 'unfocused'] as const)('hands the failed read refresh to the enabled board button only if focus stayed (%s)', async (move) => {
+    h_.userGroupsReply.mockResolvedValueOnce(jsonResponse(500, {}))
+    const el = await mountAt('/tasks')
+    const retry = must(el, 'tasks-groups-refresh')
+    const groups = deferred<Response>()
+    const rows = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    h_.tasksReply.mockReturnValueOnce(rows.promise)
+    if (move !== 'unfocused') retry.focus()
+    retry.click()
+    await flush()
+    expect(disabled(retry)).toBe(true)
+    // jsdom keeps focus on a disabled button until it is blurred.
+    retry.blur()
+    if (move === 'search') must(el, 'tasks-search-input').focus()
+    if (move === 'removed row') {
+      inRow(el, 't3', 'tasks-list-item-link').focus()
+      assigned = assigned.filter((item) => item.id !== 't3')
+      rows.resolve(page(assigned, ''))
+      await flush()
+      expect(document.activeElement).toBe(document.body)
+    }
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(retry.isConnected).toBe(false)
+    const refresh = must(board(el)!, 'tasks-groups-refresh')
+    if (move !== 'removed row') {
+      expect(disabled(refresh)).toBe(true)
+      rows.resolve(page(assigned, ''))
+      await flush()
+    }
+    expect(disabled(refresh)).toBe(false)
+    expect(document.activeElement).toBe(move === 'stay' ? refresh : move === 'search' ? must(el, 'tasks-search-input') : document.body)
+    if (move === 'stay') {
+      const enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      expect(refresh.dispatchEvent(enter(true))).toBe(false)
+      expect(refresh.dispatchEvent(enter(false))).toBe(true)
+    }
   })
 
   it('no groups and no placements: every row in the default group\'s unsorted tail, in the list\'s order', async () => {
@@ -3220,6 +3262,39 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
   beforeEach(clearStorage)
   afterEach(clearStorage)
 
+  it.each(['link', 'show open', 'search', 'outside', 'left during load'] as const)('moves focus to the new row only from inside the disappearing notice (%s)', async (focus) => {
+    window.localStorage.setItem('metasheet.tasks.statusFilter', 'done')
+    const el = await mountAt('/tasks')
+    await typeInto(must(el, 'tasks-create-title'), 'Fresh')
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 'fresh', version: 1 }))
+    await submit(must(el, 'tasks-create-form'))
+    const notice = must(el, 'tasks-create-hidden-notice')
+    const pending = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(pending.promise)
+    const showOpen = focus === 'show open' || focus === 'left during load'
+    if (showOpen) {
+      const button = must(notice, 'tasks-create-hidden-show-open')
+      button.focus()
+      button.click()
+    } else {
+      if (focus !== 'outside') must(notice, 'tasks-create-hidden-open-task').focus()
+      must(el, 'tasks-groups-refresh').click()
+    }
+    await flush()
+    if (focus === 'search') must(el, 'tasks-search-input').focus()
+    if (focus === 'left during load') {
+      const search = must(el, 'tasks-search-input')
+      search.focus()
+      search.blur()
+    }
+    pending.resolve(page([row('other'), row('fresh', { title: 'Fresh', status: showOpen ? 'open' : 'done' })], ''))
+    await flush()
+    expect(notice.isConnected).toBe(false)
+    const expected = focus === 'link' || focus === 'show open' ? rowOf(el, 'fresh')
+      : focus === 'search' ? must(el, 'tasks-search-input') : document.body
+    expect(document.activeElement).toBe(expected)
+  })
+
   it('g2core|board|under the default 未完成 a placed completed task is a hidden entry: moves stay on, a status line names it', async () => {
     seedWithPlacedDone()
     const el = await mountAt('/tasks')
@@ -3617,6 +3692,116 @@ describe('/tasks — group loaded rows by due date', () => {
     await complete('t1')
     expect(document.activeElement).toBe(must(el, 'tasks-status-switch-open'))
     window.localStorage.removeItem('metasheet.tasks.statusFilter')
+  })
+
+  it.each([
+    ['default', 'tasks-list-item-link', true],
+    ['due', 'tasks-complete-button', true],
+    ['default', 'tasks-complete-button', false],
+    ['due', 'tasks-list-item-link', false],
+  ] as const)('follows the last focused row through a %s reload from %s only if it survives (%s)', async (grouping, control, survives) => {
+    assigned = ['a', 'b', 'c'].map((id) => dated(id, 0, { completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, grouping)
+    const pending = deferred<Response>()
+    h_.completeReply.mockReturnValueOnce(pending.promise)
+    const action = inRow(el, 'a', 'tasks-complete-button')
+    action.focus()
+    action.click()
+    await flush()
+    inRow(el, 'b', 'tasks-list-item-link').focus()
+    const last = inRow(el, 'c', control)
+    last.focus()
+    expect(document.activeElement).toBe(last)
+    assigned = assigned.filter((item) => survives || item.id !== 'c')
+    pending.resolve(jsonResponse(200, { done: true }))
+    await flush()
+    expect(last.isConnected).toBe(false)
+    expect(document.activeElement).toBe(survives ? rowOf(el, 'c') : document.body)
+  })
+
+  it.each(['zh', 'en'] as const)('names the focused flat and board rows by title and keeps the action names (%s)', async (locale) => {
+    h_.isZh = locale === 'zh'
+    seedGrouped()
+    assigned = assigned.map((item) => ({ ...item, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    const action = inRow(el, 't4', 'tasks-complete-button')
+    expect(action.getAttribute('aria-label')).toBe(h_.isZh ? '完成任务「Title-t4」' : 'Complete task "Title-t4"')
+    action.focus()
+    action.click()
+    assigned = assigned.map((item) => item.id === 't4' ? { ...item, status: 'done', title: '新标题 New title' } : item)
+    await flush()
+    const checkFocus = () => {
+      const target = rowOf(el, 't4')
+      expect(document.activeElement).toBe(target)
+      expect(target.getAttribute('tabindex')).toBe('-1')
+      expect(target.getAttribute('aria-label')).toBe('新标题 New title')
+      expect(target.hasAttribute('aria-labelledby')).toBe(false)
+      expect(target.hasAttribute('aria-describedby')).toBe(false)
+      expect(must(target, 'tasks-reopen-button').getAttribute('aria-label')).toBe(
+        h_.isZh ? '重启任务「新标题 New title」' : 'Reopen task "新标题 New title"',
+      )
+    }
+    expect(board(el)).toBeNull()
+    checkFocus()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(board(el)).not.toBeNull()
+    checkFocus()
+    expect(rowOf(el, 't3').getAttribute('aria-label')).toBe('Title-t3')
+    expect(writes()).toEqual(['POST /api/tasks/t4/complete'])
+  })
+
+  it.each(['forward', 'backward'] as const)('uses the displayed due order across pages to look %s after reloading page one', async (direction) => {
+    const first = [dated('later', 2), dated('earlier', -1), dated('after', 1), dated('before', -1)]
+    const second = [dated('acted', 0, { completion_mode: 'any' }), dated('gone', 0)]
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: first, total: 6 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: second, total: 6 }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    await click(el, 'tasks-list-load-more')
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['earlier', 'before', 'acted', 'gone', 'after', 'later'])
+    const items = direction === 'forward' ? first : first.filter((item) => item.id === 'earlier' || item.id === 'before')
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items, total: items.length + 1 }))
+    const button = inRow(el, 'acted', 'tasks-complete-button')
+    button.focus()
+    await clickIn(el, 'acted', 'tasks-complete-button')
+    must(el, 'tasks-list-load-more')
+    const target = rowOf(el, direction === 'forward' ? 'after' : 'before')
+    expect(document.activeElement).toBe(target)
+    expect(target.getAttribute('aria-label')).toBe(text(target, 'tasks-list-item-link'))
+  })
+
+  it('follows the old board order even when the surviving rows change places', async () => {
+    seedGrouped()
+    assigned = assigned.map((item) => ({ ...item, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t5', 't2', 't6', 't3', 't4', 't1'])
+    const action = inRow(el, 't2', 'tasks-complete-button')
+    action.focus()
+    action.click()
+    assigned = assigned.filter((item) => item.id !== 't2')
+    userPlacements = []
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't3', 't4', 't5', 't6'])
+    expect(document.activeElement).toBe(rowOf(el, 't6'))
+  })
+
+  it.each(['default', 'due'] as const)('uses the first displayed %s row when every old row is gone', async (grouping) => {
+    assigned = [row('a', { completion_mode: 'any' }), row('b')]
+    const el = await mountAt('/tasks')
+    await choose(el, grouping)
+    assigned = [row('server-first'), dated('shown-first', 0)]
+    userGroups = [userGroup('tg_def', '默认分组', 0, true)]
+    userPlacements = [at('tg_def', 'shown-first', 0)]
+    const button = inRow(el, 'a', 'tasks-complete-button')
+    button.focus()
+    button.click()
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['shown-first', 'server-first'])
+    expect(document.activeElement).toBe(rowOf(el, 'shown-first'))
   })
 
   it('leaves focus alone when the viewer moved it during a row action or never had it there', async () => {

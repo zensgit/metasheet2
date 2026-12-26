@@ -553,7 +553,7 @@
              switches this page to the guidance block above. -->
         <div class="tasks-view__columns">
           <TaskListsSidebar class="tasks-view__sidebar" :capture-reader="captureListsReader" @org-missing="onListsOrgMissing" />
-          <div class="tasks-view__main">
+          <div ref="listMainRef" class="tasks-view__main">
             <nav class="tasks-view__switcher" :aria-label="t.viewSwitcherLabel">
               <button
                 v-for="viewOption in VIEWS"
@@ -733,6 +733,7 @@
             <div data-testid="tasks-create-hidden-live" role="status">
               <div
                 v-if="createdHidden !== null"
+                ref="createdNoticeRef"
                 class="tasks-view__created-hidden"
                 data-testid="tasks-create-hidden-notice"
               >
@@ -821,7 +822,7 @@
                   <h2 class="tasks-view__group-title">{{ t[dueGroupLabels[heading.key]] }}</h2>
                   <span data-testid="tasks-list-group-count">{{ fmt.groupsItemCount(heading.items.length) }}</span>
                 </li>
-                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item" :data-task-id="task.id">
+                <li v-else-if="task" class="tasks-view__item" data-testid="tasks-list-item" :data-task-id="task.id" :aria-label="task.title">
                   <router-link
                     class="tasks-view__item-title"
                     :to="`/tasks/${encodeURIComponent(task.id)}`"
@@ -1227,12 +1228,27 @@ const createdHiddenText = computed(() => {
   if (hidden.byStatus) return t.value.createdHiddenByFilter
   return hidden.byDue ? t.value.createdHiddenByDue : t.value.createdHiddenBySearch
 })
-// Time passing can bring the task into the filter after all.
-watch(listResult, (list) => {
-  if (list.kind === 'ok' && list.items.some((item) => item.id === createdHidden.value?.id)) createdHidden.value = null
-})
-// The status switch's nav, for moving focus after the notice's action removes the notice.
+const listMainRef = ref<HTMLElement | null>(null)
+const createdNoticeRef = ref<HTMLElement | null>(null)
 const statusSwitcherRef = ref<HTMLElement | null>(null)
+let noticeFocus: { id: string; page: number } | undefined
+
+// The notice can disappear before the read starts showing rows, or when a later read finds the task.
+watch([createdHidden, listResult], async ([notice, list], [previous]) => {
+  if (notice && list.kind === 'ok' && list.items.some((item) => item.id === notice.id)) {
+    createdHidden.value = null
+    return
+  }
+  if (previous && !notice && createdNoticeRef.value?.contains(document.activeElement)) {
+    noticeFocus = { id: previous.id, page: listPageToken }
+  }
+  if (!noticeFocus || list.kind === 'loading') return
+  const { id, page } = noticeFocus
+  noticeFocus = undefined
+  await nextTick()
+  if (page !== listPageToken || document.activeElement !== document.body) return
+  focusRow(taskRows().find((row) => row.dataset.taskId === id))
+})
 
 // ---------------------------------------------------------------------------------------------
 // M3 (backend contract §3.1, §3.3-§3.7): subtasks, membership, followers, comments, delete.
@@ -1861,12 +1877,9 @@ watch(searchInput, (raw) => {
   }, TASK_SEARCH_DEBOUNCE_MS)
 })
 
-/** The hidden-by-filter notice's action: the same switch as pressing 未完成. The notice (and the
- *  button that was pressed) goes away, so focus moves to the 未完成 button it pressed for the
- *  viewer instead of falling back to the page body. */
 function onShowOpenFromNotice(): void {
   switchStatus('open')
-  void focusAfterSwap(() => statusSwitcherRef.value, 'tasks-status-switch-open')
+  if (document.activeElement === document.body) void focusAfterSwap(() => statusSwitcherRef.value, 'tasks-status-switch-open')
 }
 
 function resetCreatePeople(): void {
@@ -2041,27 +2054,61 @@ function releaseRow(id: string, reader: number): void {
   rowActionPending.value = pending
 }
 
-/** The rows are built anew after a row action, and its button is disabled meanwhile, so a browser drops
- *  focus to the page body. The returned function puts it on the task's row, or on the nearest row
- *  left when the filter hides that one. The row and not its button: a held Enter would act again. */
+// A reload removes even the row the viewer moved to while the write was pending.
+let focusedRowId: string | undefined
+function rowIdAt(target: EventTarget | null): string | undefined {
+  return target instanceof Element && listMainRef.value?.contains(target)
+    ? target.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+    : undefined
+}
+
+function rememberFocus(event: FocusEvent): void {
+  noticeFocus = undefined
+  if (rowActionPending.value.size) focusedRowId = rowIdAt(event.target)
+}
+onMounted(() => document.addEventListener('focusin', rememberFocus))
+onBeforeUnmount(() => document.removeEventListener('focusin', rememberFocus))
+
+function taskRows(): HTMLElement[] {
+  return Array.from(listMainRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
+}
+
+function focusRow(row: HTMLElement | undefined): void {
+  if (!row) return
+  // A held Enter would activate the replacement button.
+  row.tabIndex = -1
+  row.focus()
+}
+
 function holdRowFocus(id: string): () => Promise<void> {
-  const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
-  const root = row?.closest('.tasks-view')
-  if (!root || row?.dataset.taskId !== id) return async () => {}
+  focusedRowId = rowIdAt(document.activeElement)
   const page = listPageToken
-  const rows = () => Array.from(root.querySelectorAll<HTMLElement>('[data-task-id]'))
-  const ids = rows().map((element) => element.dataset.taskId)
+  const ids = taskRows().map((element) => element.dataset.taskId)
   const at = ids.indexOf(id)
   const nearest = [...ids.slice(at), ...ids.slice(0, at).reverse()]
   return async () => {
     await nextTick()
-    if (page !== listPageToken || document.activeElement !== document.body) return
-    const left = rows()
-    const target = nearest.map((wanted) => left.find((element) => element.dataset.taskId === wanted)).find(Boolean)
-      ?? statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
-    if (!target) return
-    if (!target.matches('button')) target.tabIndex = -1
-    target.focus()
+    if (page !== listPageToken || !focusedRowId || document.activeElement !== document.body) return
+    const rows = taskRows()
+    const byId = new Map(rows.map((row) => [row.dataset.taskId, row]))
+    if (focusedRowId !== id) {
+      focusRow(byId.get(focusedRowId))
+      return
+    }
+    const target = byId.get(nearest.find((wanted) => byId.has(wanted)))
+    const first = rows[0]
+    if (target) {
+      focusRow(target)
+    } else if (first) {
+      // The first flat row may move when the board arrives.
+      if (groupsPersonally.value) {
+        first.dataset.focusFirst = ''
+        first.addEventListener('blur', () => { delete first.dataset.focusFirst }, { once: true })
+      }
+      focusRow(first)
+    } else if (listResult.value.kind === 'empty') {
+      statusSwitcherRef.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
+    }
   }
 }
 

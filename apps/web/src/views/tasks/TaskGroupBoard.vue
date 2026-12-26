@@ -19,7 +19,13 @@
       }}
     </p>
     <div class="tasks-group-board__toolbar">
-      <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
+      <button
+        type="button"
+        data-testid="tasks-groups-refresh"
+        :disabled="pending"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+        @click="onRefresh"
+      >{{ t.groupsRefresh }}</button>
     </div>
 
     <section
@@ -128,6 +134,7 @@
           class="tasks-group-board__row"
           :data-testid="rowTestid"
           :data-task-id="taskId"
+          :aria-label="titleOf(taskId)"
           @dragover="onDragOver"
           @drop.stop="onDropOnRow(groupKey(group), taskId, $event)"
         >
@@ -188,6 +195,7 @@
             class="tasks-group-board__row"
             :data-testid="rowTestid"
             :data-task-id="taskId"
+            :aria-label="titleOf(taskId)"
             @dragover="onDragOver"
             @drop.stop="onDropOnRow(DEFAULT_GROUP_KEY, taskId, $event)"
           >
@@ -255,7 +263,7 @@
       <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
     </div>
     <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid">
-      <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id">
+      <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id" :aria-label="item.title">
         <slot name="row" :item="item" />
       </li>
     </ul>
@@ -618,17 +626,17 @@ async function restoreFocus(taskId: string, control: MoveControl): Promise<void>
   target?.focus()
 }
 
-/** The flat rows are replaced by the board once the groups are read. Focus stays on the same task: on
- *  its row, not on the row's action, which a held Enter would press again. */
+/** Keep the task, or the first position if none of the old tasks survived the reload. */
 watch(() => model.value !== null, async (shown) => {
   if (!shown) return
-  const taskId = document.activeElement?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+  const active = document.activeElement
+  const taskId = active?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
   if (taskId === undefined) return
+  const first = active?.hasAttribute('data-focus-first')
   await nextTick()
   if (document.activeElement !== document.body) return
-  const row = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? []).find(
-    (element) => element.getAttribute('data-task-id') === taskId,
-  )
+  const rows = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
+  const row = first ? rows[0] : rows.find((element) => element.dataset.taskId === taskId)
   if (row === undefined) return
   row.tabIndex = -1
   row.focus()
@@ -883,14 +891,29 @@ async function onDelete(group: TaskGroup): Promise<void> {
   }
 }
 
-// Manual refresh re-reads the rows, the groups and the placements under the shared write flag.
-async function onRefresh(): Promise<void> {
+let restoreRefresh = false
+function cancelRefreshFocus(): void {
+  restoreRefresh = false
+  document.removeEventListener('focusin', cancelRefreshFocus)
+}
+
+async function onRefresh(event: MouseEvent): Promise<void> {
   const token = beginWrite()
   if (token === null) return
+  if (!model.value && event.currentTarget === document.activeElement) {
+    restoreRefresh = true
+    document.addEventListener('focusin', cancelRefreshFocus)
+  }
   try {
     await props.reload({ items: true })
   } finally {
     endWrite(token)
+    // The board may appear while its refresh button is still disabled.
+    await nextTick()
+    if (restoreRefresh && document.activeElement === document.body) {
+      rootRef.value?.querySelector<HTMLButtonElement>('[data-testid="tasks-groups-refresh"]')?.focus()
+    }
+    cancelRefreshFocus()
   }
 }
 
@@ -904,6 +927,7 @@ useTaskGroupBoardRefresh({
 })
 
 onBeforeUnmount(() => {
+  cancelRefreshFocus()
   noteInteraction()
   writeToken += 1
   // A write still in flight hands the shared flag back here: its answer never reaches the host.
