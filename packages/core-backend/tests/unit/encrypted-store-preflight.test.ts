@@ -36,20 +36,23 @@ function fake(value?: string, fault = '') {
   let onError: (error: Error) => void = () => { throw new Error(rawError) }
   const statements: string[] = []
   const client = {
-    on(_name: 'error', listener: () => void) { onError = listener },
+    on(_name: 'error', listener: (error: Error) => void) { onError = listener },
     async connect() {
-      if (fault === 'connect') throw new Error(rawError)
       if (fault === 'event') onError(new Error(rawError))
     },
     async query(sql: string, params?: unknown[]) {
       statements.push(sql)
-      if (sql === 'SET default_transaction_read_only = on') {
-        if (fault === 'set') throw new Error(rawError)
-        readonly = fault !== 'off'
+      if (sql === 'BEGIN READ ONLY') {
+        if (readonly || fault === 'begin') throw new Error(rawError)
+        readonly = true
         return { rows: [] }
       }
-      if (sql === 'SHOW transaction_read_only') return { rows: [{ transaction_read_only: readonly ? 'on' : 'off' }] }
       if (!readonly) throw new Error(rawError)
+      if (sql === 'ROLLBACK') {
+        readonly = false
+        if (fault === 'rollback') throw new Error(rawError)
+        return { rows: [] }
+      }
       if (sql === ENCRYPTED_STORE_COLUMNS_SQL) {
         return { rows: params?.[0] === first.store && fault !== 'missing' ? first.columns.map(attname => ({ attname })) : [] }
       }
@@ -69,26 +72,66 @@ describe('encrypted store preflight', () => {
     const before = { ...process.env }
     const result = await runDatabase(setting === 'same' ? env : { ...env, [setting]: other }, () => client)
     expect(result.code).toBe(setting === 'same' ? 0 : 3)
-    expect(statements.slice(0, 2)).toEqual(['SET default_transaction_read_only = on', 'SHOW transaction_read_only'])
-    for (const sql of statements.slice(2)) expect(sql).toMatch(/^\s*SELECT\b/i)
+    for (let index = 0; index < statements.length; index += 3) {
+      expect(statements.slice(index, index + 3)).toEqual(['BEGIN READ ONLY', expect.stringMatching(/^\s*SELECT\b/i), 'ROLLBACK'])
+    }
     expect(client.end).toHaveBeenCalledOnce()
     expect(process.env).toEqual(before)
     safe(result, ciphertext, other)
   })
 
-  it.each(['connect', 'set', 'off', 'event', 'end', 'missing', 'read'])('closes after %s and gives incomplete priority', async fault => {
+  it.each(['begin', 'rollback', 'event', 'end', 'missing', 'read'])('closes after %s and gives incomplete priority', async fault => {
     const ciphertext = await seal()
     const { client, statements } = fake(ciphertext, fault)
     const result = await runDatabase({ ...env, ENCRYPTION_SALT: generate() }, () => client)
     expect(result.code).toBe(2)
     expect(client.end).toHaveBeenCalledOnce()
-    if (fault === 'off') expect(statements).toHaveLength(2)
+    if (fault === 'begin') expect(new Set(statements)).toEqual(new Set(['BEGIN READ ONLY']))
+    if (fault === 'rollback') expect(statements).toContain('ROLLBACK')
     if (fault === 'read') {
-      expect(statements).toContain(second.sql)
+      const index = statements.indexOf(first.sql)
+      expect(statements.slice(index, index + 5)).toEqual([first.sql, 'ROLLBACK', 'BEGIN READ ONLY', second.sql, 'ROLLBACK'])
       expect(result.lines.join('\n')).toContain('read_failed')
       expect(result.lines.join('\n')).toContain('Total encrypted=1 cannot-open=1')
     }
     safe(result, ciphertext)
+  })
+
+  it.each([
+    ['ECONNREFUSED', 'Cannot reach the server.'],
+    ['28P01', 'Login refused.'],
+    ['28000', 'Login refused.'],
+    ['3D000', 'Database does not exist.'],
+    ['CERT_HAS_EXPIRED', 'TLS problem.'],
+    ['53300', 'Other connection failure (SQLSTATE 53300).'],
+    [rawError, 'Other connection failure.'],
+  ])('classifies connection failures without raw details (case %#)', async (code, expected) => {
+    const { client } = fake()
+    client.connect = async () => { throw Object.assign(new Error(rawError), { code }) }
+    const result = await runDatabase(env, () => client)
+    expect(result.code).toBe(2)
+    expect(result.lines[0]).toBe(expected)
+    expect(client.end).toHaveBeenCalledOnce()
+    safe(result)
+  })
+
+  it('defaults an absent NODE_ENV to production including TLS', async () => {
+    const text = Object.entries(env).filter(([name]) => name !== 'NODE_ENV').map(([name, value]) => `${name}=${value}`).join('\n')
+    const result = await main(args, { NODE_ENV: 'development' }, async () => text,
+      file => runDatabase(file, config => {
+        expect(config.ssl).toMatchObject({ rejectUnauthorized: true })
+        return fake().client
+      }))
+    expect(result.code).toBe(0)
+    expect(result.lines.filter(line => line.includes('assuming production'))).toHaveLength(1)
+    safe(result)
+  })
+
+  it.each(['\u00a0APP_NAME=x', 'APP_NAME=x\u00a0', 'APP_NAME="中"'])('rejects non-ASCII on the raw setting line (case %#)', async line => {
+    const run = vi.fn()
+    const result = await main(args, {}, async () => `# 注释\nUNRELATED=中\n${line}`, run)
+    expect(result).toEqual({ code: 2, lines: ['Non-ASCII APP_NAME line 3'] })
+    expect(run).not.toHaveBeenCalled()
   })
 
   it('uses file TLS, port and search path without merging shell defaults', async () => {
@@ -122,8 +165,8 @@ describe('encrypted store preflight', () => {
     const text = `\uFEFF ENCRYPTION_KEY = "${env.ENCRYPTION_KEY}"\r\n# comment\nENCRYPTION_KEY=${env.ENCRYPTION_KEY}`
     const parsed = parseEnv(text, { ENCRYPTION_KEY: other, unrelated: plaintext })
     expect(parsed.errors).toEqual([])
-    expect(parsed.env).toEqual({ ENCRYPTION_KEY: env.ENCRYPTION_KEY })
-    expect(parsed.warnings[0]).toContain('ENCRYPTION_KEY')
+    expect(parsed.env).toEqual({ ENCRYPTION_KEY: env.ENCRYPTION_KEY, NODE_ENV: 'production' })
+    expect(parsed.warnings.join('\n')).toContain('ENCRYPTION_KEY')
     const result = await main(args, {}, async () => `${text}\nENCRYPTION_KEY=${other}`)
     expect(result).toEqual({ code: 2, lines: ['Conflict ENCRYPTION_KEY lines 1, 3, 4'] })
     safe([result, parsed.warnings], other)

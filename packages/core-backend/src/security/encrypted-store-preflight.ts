@@ -21,14 +21,17 @@ export function parseEnv(text: string, inherited: NodeJS.ProcessEnv) {
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim()
     const number = index + 1
+    const equals = line.indexOf('=')
+    const key = (equals < 0 ? line : line.slice(0, equals)).trim()
+    const name = key.replace(/^export\s+/i, '').toUpperCase()
+    if (settings.has(name) && /[^\x00-\x7F]/.test(raw)) {
+      errors.push(`Non-ASCII ${name} line ${number}`)
+      continue
+    }
     if (/[\r\0\u0085\uFEFF\uFFFD]/.test(raw)) {
       errors.push(`Ambiguous line ${number}`)
       continue
     }
-    if (!line || line.startsWith('#')) continue
-    const equals = line.indexOf('=')
-    const key = (equals < 0 ? line : line.slice(0, equals)).trim()
-    const name = key.replace(/^export\s+/i, '').toUpperCase()
     if (!settings.has(name)) continue
     let value = line.slice(equals + 1).trim()
     const quoted = /^["']/.test(value)
@@ -44,6 +47,10 @@ export function parseEnv(text: string, inherited: NodeJS.ProcessEnv) {
     env[name] = value
   }
   for (const name of conflicts) errors.push(`Conflict ${name} lines ${seen.get(name)?.join(', ')}`)
+  if (!errors.length && env.NODE_ENV === undefined) {
+    env.NODE_ENV = 'production'
+    warnings.push('NODE_ENV absent from file; assuming production, including TLS defaults.')
+  }
   for (const name of settings) {
     if (inherited[name] !== undefined && inherited[name] !== env[name]) {
       warnings.push(`Warning: process ${name} differs; startup may use different settings.`)

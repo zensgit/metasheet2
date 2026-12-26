@@ -19,6 +19,8 @@
 
    `--help` 查看清单。用 UTF-8、每行一个赋值、注释单独一行，不用 `export`。引号内空格属于材料。预检只用该文件，不继承终端的数据库参数。需要完整的 PostgreSQL `DATABASE_URL`（含账号、密码、主机、库名）；非默认端口写入地址。TLS 按文件中的 `NODE_ENV` 和 `DB_SSL` 系列设置处理，地址中的 TLS 参数可能覆盖它们。仅支持地址参数 `ssl`、`sslmode` 和简单的 `options` 搜索路径；也可用简单的 `PGOPTIONS` 搜索路径。不要为了通过预检关闭 TLS 或把外部密钥抄进文件。不支持的注入方式改走获批后的启动检查。
 
+   文件未声明 `NODE_ENV` 时，预检会提示并按两个启动脚本默认的生产模式处理，包括 TLS 默认设置。Windows PowerShell 5.1 可能用不同编码读取文件，因此决定预检结果的设置整行（含首尾空白）必须是 ASCII；否则预检拒绝，只标出设置名和行号。不要自行改写旧材料。
+
 4. 立即看退出码（PowerShell 用 `$LASTEXITCODE`，Linux shell 用 `$?`）。逐字段看加密数、打不开数、明文数、未检查的旧格式数、状态和合计。`sample` 是无序抽样，不代表全表；缺表、缺列、未选中的行、明文及旧格式都不证明能解密。明文也不保证业务接受。
 
    | 退出码 | 怎么办 |
@@ -58,5 +60,5 @@
 
 ## 不要做
 
-- 不要用 `scripts/ops/multitable-onprem-repair-helper.sh generate-secret` 或 `scripts/ops/multitable-onprem-preflight.sh` 打印的生成命令恢复旧材料。执行会生成新材料并打印出来，前者还会改文件。
+- 不要用生成命令恢复旧材料：它们生成的是**新材料**。`scripts/ops/multitable-onprem-repair-helper.sh generate-secret` 会写配置文件。`scripts/ops/multitable-onprem-preflight.sh` 只给出建议；执行其中调用该助手的快捷命令或含 Python 写入步骤的生成片段都会写文件，单独执行 `openssl rand` 不写配置文件。
 - 不要在命令行传材料，不要导出环境、截屏或粘贴密文、连接地址、错误堆栈。不要删表、清空配置、手工改密文、重跑初始化或开启外部写入来验证。

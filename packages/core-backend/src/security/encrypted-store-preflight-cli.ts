@@ -11,7 +11,7 @@ const usage = 'Usage: node packages/core-backend/dist/src/security/encrypted-sto
 const failure = (reason: string): Result => ({ code: 2, lines: [reason, afterStart] })
 
 interface Connection {
-  on(event: 'error', listener: () => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
   connect(): Promise<unknown>
   query: EncryptedStoreProbeQuery
   end(): Promise<unknown>
@@ -41,9 +41,31 @@ function configFor(env: NodeJS.ProcessEnv): ClientConfig | null {
     connectionTimeoutMillis: 10000, statement_timeout: 30000, query_timeout: 45000 }
 }
 
+function connectionFailure(error: unknown): Result {
+  const code = (error as { code?: unknown } | null)?.code
+  const message = error instanceof Error ? error.message : ''
+  if (code === '28P01' || code === '28000') return failure('Login refused.')
+  if (code === '3D000') return failure('Database does not exist.')
+  if (typeof code === 'string' && /^(ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_|SELF_SIGNED_|UNABLE_TO_)/.test(code) ||
+    message === 'The server does not support SSL connections') return failure('TLS problem.')
+  if (typeof code === 'string' && /^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE)$/.test(code) ||
+    message === 'timeout expired') return failure('Cannot reach the server.')
+  const state = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? ` (SQLSTATE ${code})` : ''
+  return failure(`Other connection failure${state}.`)
+}
+
+async function transactionCommand(connection: Connection, sql: 'BEGIN READ ONLY' | 'ROLLBACK') {
+  try {
+    await connection.query(sql)
+  } catch {
+    // A transaction failure must never look like a missing table or column to the probe.
+    throw new Error('Read-only transaction failed.')
+  }
+}
+
 export async function runDatabase(env: NodeJS.ProcessEnv, create: (config: ClientConfig) => Connection): Promise<Result> {
   let client: Connection | undefined
-  let failed = false
+  let failed: Result | undefined
   let result: Result
   try {
     const { getEncryptionMaterialIssues } = await import('./encrypted-secrets')
@@ -52,20 +74,26 @@ export async function runDatabase(env: NodeJS.ProcessEnv, create: (config: Clien
     if (!config) return failure('Missing or unsupported database configuration.')
     const connection = create(config)
     client = connection
-    connection.on('error', () => { failed = true })
-    await connection.connect()
-    await connection.query('SET default_transaction_read_only = on')
-    const check = await connection.query('SHOW transaction_read_only')
-    if ((check.rows[0] as { transaction_read_only?: string })?.transaction_read_only !== 'on') {
-      return failure('Read-only mode not confirmed.')
+    connection.on('error', error => { failed ??= connectionFailure(error) })
+    try {
+      await connection.connect()
+    } catch (error) {
+      return connectionFailure(error)
     }
-    result = await checkStores((sql, params) => connection.query(sql, params), env)
+    result = await checkStores(async (sql, params) => {
+      await transactionCommand(connection, 'BEGIN READ ONLY')
+      try {
+        return await connection.query(sql, params)
+      } finally {
+        await transactionCommand(connection, 'ROLLBACK')
+      }
+    }, env)
   } catch {
     result = failure('Configuration or database check failed.')
   } finally {
-    try { await client?.end() } catch { failed = true }
+    try { await client?.end() } catch (error) { failed ??= connectionFailure(error) }
   }
-  return failed ? failure('Database connection failed.') : result
+  return failed ?? result
 }
 
 function isolatedCheck(env: NodeJS.ProcessEnv): Promise<Result> {
