@@ -1,4 +1,5 @@
-import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect, type ComputedRef } from 'vue'
+import { buildYidaStaticPlan, type YidaStaticRowIssue } from '../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { randomUuid } from '../utils/uuid'
 import { YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
   type YidaOwnerObservation, type YidaOwnerPreview } from '../services/integration/yidaOwner'
@@ -29,14 +30,18 @@ export interface YidaDelivery {
   retrySubmissionId?: string
   retryNeedsObservation?: boolean
   uncertain?: boolean
-  error?: string
+  error?: string | ComputedRef<string>
 }
+
+// An unavailable cell is distinct from a visible cell with no value. The note says why the table may look different.
+export type YidaCellLookup = (recordId: string, fieldId: string) => { name: string; value: unknown; note?: string } | undefined
 
 interface DeliveryProps {
   client: YidaOwnerClient
   settings: readonly YidaTargetSetting[]
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
+  readCell?: YidaCellLookup
 }
 
 export function deliverySize(items: readonly YidaDelivery[]) {
@@ -48,11 +53,45 @@ export function deliverySize(items: readonly YidaDelivery[]) {
 // The server answers these only while drafting, after reading the row with the user's current rights.
 // The user has to correct that row, so its name stays.
 const rowDataErrors: Readonly<Record<string, string>> = {
-  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。',
-  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的字段在备料表中是空的，请填写后重新预览。',
+  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。看不出是哪一列时，请先刷新页面。',
+  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。',
 }
 
-function markFailure(item: YidaDelivery, error: unknown) {
+function rowDataMessage(item: YidaDelivery, code: string, readCell?: YidaCellLookup) {
+  if (!readCell || item.hideContent || item.preview) return
+  const { config, columns } = item.setting
+  const row: Record<string, unknown> = {}
+  const names = new Map<string, string>()
+  for (const { fieldId, source } of columns) {
+    const cell = readCell(item.recordId, fieldId)
+    if (!cell?.name) continue
+    names.set(source, `「${cell.name}」${cell.note ? `（${cell.note}）` : ''}`)
+    row[source] = cell.value ?? null
+  }
+  if (!names.size) return
+  let issues: YidaStaticRowIssue[]
+  try { issues = buildYidaStaticPlan({ config, rows: [row] }).rows[0].issues } catch { return }
+  const empty = code === 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY'
+  // The planner also sees omitted, unreadable columns as missing. Only name cells we could read.
+  const matches = [...names].filter(([source]) => issues.some(issue => {
+    if (!issue.fields?.some(field => field.source === source)) return false
+    if (!empty) return issue.code === 'FIELD_OPTION_INVALID'
+    return issue.code === 'FIELD_REQUIRED' || (issue.code === 'KEY_MISSING' && !config.emptyKeyFields.includes(source))
+  }))
+  if (!matches.length) return
+  const list = matches.slice(0, 3).map(([source, name]) => {
+    if (empty) return name
+    const value = String(row[source])
+    const chars = Array.from(value)
+    return `${name}的值「${chars.slice(0, 40).join('')}${chars.length > 40 ? '…' : ''}」${value === value.trim() ? '' : '（首尾有空格）'}`
+  }).join(empty ? '' : '、')
+  const subject = `从当前页面的数据看，${list}${matches.length > 3 ? `等 ${matches.length} 列` : ''}`
+  return empty
+    ? `${subject}是空的，推送到这个目标时${matches.length > 1 ? '都' : ''}不能为空。请填写后重新预览。如果表里已经填了，请先刷新页面。`
+    : `${subject}没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。如果这一行刚更新过，请先刷新页面。`
+}
+
+function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {
   const code = error instanceof YidaOwnerClientError ? error.code : ''
   // A lost read permission can also surface as a conflict or a masked submission
   // failure. A later grant lookup only proves metadata, never source readability.
@@ -68,7 +107,7 @@ function markFailure(item: YidaDelivery, error: unknown) {
   } else if (code.endsWith('_CONFLICT')) {
     item.error = '配置、权限或记录已变化，请重新预览。'
   } else if (rowDataErrors[code]) {
-    item.error = rowDataErrors[code]
+    item.error = computed(() => rowDataMessage(item, code, props.readCell) ?? rowDataErrors[code])
   } else {
     item.error = code ? `操作未完成（${code}），请核对后重新预览。` : '操作未完成，请核对后重新预览。'
   }
@@ -97,7 +136,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   const lifetime = new AbortController()
   const { signal } = lifetime
   function failure(item: YidaDelivery, error: unknown) {
-    const unknown = markFailure(item, error)
+    const unknown = markFailure(item, error, props)
     if (!signal.aborted && item.hideContent) hideLabel(item.recordId)
     // A name kept for a data problem goes as soon as another target refuses the same row for any other reason, before or after.
     const sameRow = [...active.value, ...history.value].filter(other => other.recordId === item.recordId)

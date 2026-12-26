@@ -341,7 +341,7 @@
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
           :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
-          :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
+          :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels" :read-cell="readYidaCell"
         />
         <div
           v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && !capabilitiesStale && canSubmitApproval"
@@ -7637,6 +7637,7 @@ const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
   }
   return { selected: !!selection.size, rows, fields: fields.map(({ id, name }) => ({ id, name })) }
 })
+const yidaPageRecords = computed(() => new Map(grid.rows.value.map(row => [row.id, row])))
 const yidaAvailableRows = computed(() => {
   const viewId = workbench.activeViewId.value
   if (!canOpenYidaTargets.value || !grid.rowsMatchQuery.value || workbench.loading.value || workbench.error.value
@@ -7645,7 +7646,7 @@ const yidaAvailableRows = computed(() => {
   const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
   if (!displayed?.length) return []
   const primary = resolvePrimaryField(visiblePageFields.value)
-  const records = new Map(grid.rows.value.map(row => [row.id, row]))
+  const records = yidaPageRecords.value
   // Replacing the page or committing a non-title edit must also invalidate a preview.
   return displayed.flatMap(({ id, version }) => {
     const row = records.get(id)
@@ -7656,6 +7657,19 @@ const yidaAvailableRows = computed(() => {
 })
 const yidaRowLabels = computed(() => Object.fromEntries(yidaAvailableRows.value.map(row => [row.id, row.label])))
 const yidaGridSelection = computed(() => handoffSelection.value.filter(id => Object.hasOwn(yidaRowLabels.value, id)))
+function readYidaCell(recordId: string, fieldId: string) {
+  const row = Object.hasOwn(yidaRowLabels.value, recordId) ? yidaPageRecords.value.get(recordId) : undefined
+  if (!row) return
+  // A column hidden by this view still arrives with its row. One without a value stays unknown: it may be a column this account cannot read.
+  const known = Object.hasOwn(row.data, fieldId)
+  const hidden = known && viewHiddenFieldIds.value.has(fieldId)
+  const field = (hidden ? propertyVisibleGridFields : visiblePageFields).value.find(field => field.id === fieldId)
+  if (!field) return
+  const dates = effectiveDemandDates.value
+  const calculated = dates?.fieldId === fieldId && dates.byRecord.get(recordId)?.status === 'calculated'
+  return { name: field.name, value: known ? row.data[fieldId] : undefined,
+    note: hidden && !scopedGridFields.value.some(field => field.id === fieldId) ? '当前视图已隐藏' : calculated ? '表里显示的是自动计算的日期' : undefined }
+}
 // A new handoff must reflect the current page's checkboxes.
 watch(() => grid.rows.value, () => { handoffSelection.value = [] })
 // Follow-up replaces the grid without necessarily changing the loaded page.

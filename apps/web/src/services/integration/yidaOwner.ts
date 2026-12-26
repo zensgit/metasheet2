@@ -452,7 +452,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         })
       } catch { current(); throw new YidaOwnerClientError('YIDA_OWNER_UNAVAILABLE') }
       current()
-      if (response.status === 401) { invalidate(); throw new YidaOwnerClientError('UNAUTHORIZED') }
+      if (response.status === 401) { invalidate('UNAUTHORIZED'); throw new YidaOwnerClientError('UNAUTHORIZED') }
       let envelope: Row
       try {
         const contentType = response.headers.get('content-type'), length = response.headers.get('content-length')
