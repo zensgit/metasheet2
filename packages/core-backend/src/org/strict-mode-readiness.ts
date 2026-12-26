@@ -91,7 +91,7 @@ const SWITCHES: readonly SwitchSpec[] = [
   // The core reads it nowhere; the attendance plugin and the test setup take the exact 'true'.
   { key: 'RBAC_BYPASS', requirement: 'unset', enabled: () => process.env.RBAC_BYPASS === 'true' },
   { key: 'ENABLE_METRICS_STREAM', requirement: 'off', enabled: () => isMetricsStreamEnabled() },
-  { key: 'DIRECTORY_DEPROVISION_ENABLED', requirement: 'report-only', enabled: () => isDirectoryDeprovisionEnabled() },
+  { key: 'DIRECTORY_DEPROVISION_ENABLED', requirement: 'report-only', enabled: () => false },
   { key: 'APPROVAL_S1_ORG_PIN_ENABLED', requirement: 'report-only', enabled: () => isOrgPinEnabled() },
   { key: 'DINGTALK_CONTAINER_LOGIN_ENABLED', requirement: 'report-only', enabled: () => isDingTalkContainerLoginEnabled() },
 ]
