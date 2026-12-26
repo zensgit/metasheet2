@@ -455,7 +455,7 @@ import { useZIndex } from 'element-plus'
 import { useLocale } from '../../composables/useLocale'
 import type {
   ApiToken,
-  DingTalkGroupDelivery,
+  DingTalkGroupDeliveryListItem,
   DingTalkGroupDestination,
   Webhook,
   WebhookCreateInput,
@@ -566,7 +566,7 @@ const editingDingTalkGroupId = ref<string | null>(null)
 const editingDingTalkGroupOriginal = ref<{ webhookUrl: string; hasSecret: boolean } | null>(null)
 const dingTalkDeliveriesGroupId = ref<string | null>(null)
 const dingTalkDeliveriesLoading = ref(false)
-const dingTalkDeliveries = ref<DingTalkGroupDelivery[]>([])
+const dingTalkDeliveries = ref<DingTalkGroupDeliveryListItem[]>([])
 let dingTalkDeliveriesRequestToken = 0
 const dingTalkGroupDraft = ref({
   name: '',

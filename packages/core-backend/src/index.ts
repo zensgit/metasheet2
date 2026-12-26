@@ -442,7 +442,9 @@ import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminOrgsRouter } from './routes/admin-orgs'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
-import { isMultiOrgStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
+import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
+import { actingOrgOf } from './org/acting-org'
+import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { secretManager } from './security/SecretManager'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
@@ -920,6 +922,12 @@ export class MetaSheetServer {
     // WebSocket setup is now handled by CollabService via start()
     this.initializeCache()
     this.registerInternalPluginApis()
+  }
+
+  /** MO-S1: this server's mode for a token check made outside a request, added only when strict. */
+  private strictTokenOptions(): [options?: { multiOrgStrict: boolean }] {
+    // Optional: the plugin SDK factory is also exercised on a bare prototype, which has no fence and is not strict.
+    return this.multiOrgFence?.isStrict() ? [{ multiOrgStrict: true }] : []
   }
 
   /**
@@ -1642,7 +1650,7 @@ export class MetaSheetServer {
         verifyToken: async (token: string) => {
           const sessionClass = classifyVerifiedSessionPayload(authService.readTokenPayload(token))
           if (sessionClass === 'strict' || sessionClass === 'conflict') return null
-          return await authService.verifyToken(token)
+          return await authService.verifyToken(token, ...this.strictTokenOptions())
         },
         checkPermission: (user: UserInfo, resource: string, action: string) => {
           // Convert UserInfo to User for authService
@@ -2239,9 +2247,9 @@ export class MetaSheetServer {
     this.app.use(correlationContextEnrichmentMiddleware)
 
     this.app.use((req: Request, _res: Response, next: NextFunction) => {
-      const tenantId = typeof req.user?.tenantId === 'string' && req.user.tenantId.trim().length > 0
-        ? req.user.tenantId.trim()
-        : undefined
+      // Strict mode seeds the tenant context from the verified claim alone (MO-S1).
+      const claim = isRequestStrict(req) ? actingOrgOf(req) : req.user?.tenantId
+      const tenantId = typeof claim === 'string' && claim.trim().length > 0 ? claim.trim() : undefined
       if (!tenantId) {
         return next()
       }
@@ -2276,6 +2284,11 @@ export class MetaSheetServer {
     // tenant ALS wrapper keys on `req.user.tenantId` (both asserted in the spec). Any future
     // method-keyed guard must be mounted ABOVE this line.
     this.app.use(methodOverrideMiddleware)
+
+    // MO-S1 (I-06): strict mode only — a session request acts in one organization, which is active, or is refused.
+    // Below the override on purpose: its exceptions are by method and path, and it must judge the verb the router
+    // will dispatch, so a rewritten request can only lose an exception. No route sits between the gate and here.
+    this.app.use(strictSessionOrgMiddleware())
 
     // 健康检查
     const healthHandler = (req: Request, res: Response) => {
@@ -5365,7 +5378,7 @@ export class MetaSheetServer {
     try {
       const collabService = this.injector.get(ICollabService)
       collabService.setTokenVerifier(async (token: string) => {
-        const user = await authService.verifyToken(token)
+        const user = await authService.verifyToken(token, ...this.strictTokenOptions())
         return user?.id?.toString() ?? null
       })
       collabService.setSheetRoomAuthChecker(async ({ sheetId, userId }) => {
@@ -5507,7 +5520,7 @@ export class MetaSheetServer {
         // JWT token verifier: verify token, extract trusted userId
         yjsWsAdapter.setTokenVerifier(async (token: string) => {
           try {
-            const user = await authService.verifyToken(token)
+            const user = await authService.verifyToken(token, ...this.strictTokenOptions())
             return user?.id?.toString() ?? null
           } catch {
             return null

@@ -1,5 +1,5 @@
 /**
- * argv: <pool: ours|lock-holder|bare> <when: idle|borrowed> <how: reset|terminated>
+ * argv: <pool: ours|bare> <when: idle|borrowed> <how: reset|terminated>
  * Speaks just enough of the PostgreSQL protocol on a loopback port to accept connections and then
  * drop them. Prints SURVIVED and exits 0 only if the process outlives the loss and can borrow again.
  */
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const pool = kind === 'bare'
     ? new Pool(options)
     : new (await import('../../src/integration/db/connection-pool')).ConnectionPool({
-      ...options, name: 'survival', exitWhenBorrowedConnectionIsLost: kind === 'lock-holder',
+      ...options, name: 'survival',
     }).getInternalPool()
 
   const client = await pool.connect()
