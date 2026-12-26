@@ -5,8 +5,8 @@
  *     tsx tests/multi-org/run-lanes.ts
  *
  * Each lane gets a database of its own, created here on that server and migrated; the lanes' counts are added up into
- * artifacts/multi-org/missing-org.json. It counts, it does not gate: failing test files are reported, and only a lane
- * that leaves no report (or no database) makes it exit non-zero.
+ * artifacts/multi-org/missing-org.json. It counts, it does not gate: failing test files are reported. It exits
+ * non-zero for a lane that leaves no report (or no database), and for a file given to a lane that did not run.
  */
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -14,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Client } from 'pg'
 import { LANES, partition } from './lanes'
-import { isDisposableDatabase, mergeReports, testFileResults, type Report } from './recorder'
+import { isDisposableDatabase, mergeReports, testFileResults, unaccountedFiles, type Report } from './recorder'
 
 const backend = path.resolve(__dirname, '../..')
 const artifacts = path.join(backend, 'artifacts/multi-org')
@@ -66,8 +66,10 @@ async function main(): Promise<void> {
       fs.rmSync(written, { force: true })
       pnpm(['exec', 'vitest', 'run', '--config', lane.config, '--reporter=dot', '--reporter=json',
         `--outputFile.json=${results}`, ...files], { ...env, DATABASE_URL: url })
-      const tests = fs.existsSync(results) ? testFileResults(JSON.parse(fs.readFileSync(results, 'utf8')), backend) : null
+      const ran = fs.existsSync(results) ? JSON.parse(fs.readFileSync(results, 'utf8')) : null
+      const tests = ran ? testFileResults(ran, backend) : null
       if (!tests) problems.push(`${lane.name}: no test results`)
+      else problems.push(...unaccountedFiles(files, ran, backend).map(one => `${lane.name}: ${one}`))
       let counts: Pick<Report, 'inserts' | 'attributed'> | null = null
       if (lane.counted) {
         if (!fs.existsSync(written)) problems.push(`${lane.name}: no report`)

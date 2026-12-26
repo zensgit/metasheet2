@@ -6,10 +6,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setup } from '../multi-org/global-setup'
-import { ADMIN_REVIEW, ATTENDANCE_TIMEZONE, FIXED_NAME, LANES, partition, SANDBOXED } from '../multi-org/lanes'
+import {
+  ADMIN_REVIEW, ATTENDANCE_TIMEZONE, BUSINESS_CHECK, FIXED_NAME, LANES, partition, PERMISSION_BROWSER,
+  PERMISSION_LIFECYCLE, PERMISSION_UX_ADMIN, PERMISSION_UX_LEGACY, PERMISSION_UX_WITNESS, SANDBOXED, TASKS_ENABLEMENT,
+  UNCOVERED_AUTHORIZATION,
+} from '../multi-org/lanes'
 import {
   isDisposableDatabase, mergeOrigins, mergeReports, normalizeStatement, originOfStack, reportOfDatabase, summarizeWrites,
-  testFileResults,
+  testFileResults, unaccountedFiles,
 } from '../multi-org/recorder'
 
 const backend = path.resolve(__dirname, '../..')
@@ -71,7 +75,10 @@ describe('MO-H0 multi-organization run', () => {
     expect([...[...lanes.values()].flat(), ...notRun.map(one => one.file)].sort()).toEqual([...onDisk].sort())
     for (const one of notRun) expect(one.why.length, one.file).toBeGreaterThan(20)
     // A name in a list that is no file any more would leave the real file in the default lane.
-    for (const list of [ADMIN_REVIEW, ATTENDANCE_TIMEZONE, FIXED_NAME, SANDBOXED]) {
+    for (const list of [
+      ADMIN_REVIEW, ATTENDANCE_TIMEZONE, BUSINESS_CHECK, FIXED_NAME, PERMISSION_BROWSER, PERMISSION_LIFECYCLE,
+      PERMISSION_UX_ADMIN, PERMISSION_UX_LEGACY, PERMISSION_UX_WITNESS, SANDBOXED, TASKS_ENABLEMENT, UNCOVERED_AUTHORIZATION,
+    ]) {
       expect(list.files.filter(file => !onDisk.includes(file))).toEqual([])
     }
     // Only the lane whose suites accept one shared CI name goes uncounted; every other database is named disposable.
@@ -88,6 +95,43 @@ describe('MO-H0 multi-organization run', () => {
     const tasks = names(read('.github/workflows/tasks-realdb.yml')).filter(file => file.includes('/task-') && !file.includes('enablement'))
     expect(tasks.length).toBeGreaterThan(20)
     expect(partition(tasks).lanes.get('tasks')).toEqual([...new Set(tasks)].sort())
+  })
+
+  // A file given to a lane whose config excludes it is never run, and vitest says nothing about it.
+  it('gives no lane a file that its config leaves out', async () => {
+    const { lanes } = partition(onDisk)
+    for (const lane of LANES) {
+      const { test } = (await import(`../../${lane.config}`)).default as { test: { include: string[]; exclude: string[] } }
+      // The exclusions that name test files; `*` stands for the rest of one name.
+      const excluded = test.exclude.filter(entry => entry.startsWith('tests/'))
+        .map(entry => new RegExp(`^${entry.replace(/\./g, '\\.').replace(/\*/g, '[^/]*')}$`))
+      const files = lanes.get(lane.name)!
+      for (const file of files) expect(excluded.some(pattern => pattern.test(file)), `${lane.name}: ${file}`).toBe(false)
+      // A config that lists its files one by one runs those and no others.
+      if (test.include.every(entry => !/[*?{]/.test(entry))) expect([...files].sort(), lane.name).toEqual([...test.include].sort())
+    }
+  })
+
+  it('says a workflow runs a suite only where its runner names it', () => {
+    const { notRun } = partition(onDisk)
+    const runner = read('scripts/ops/permission-authorization-operation-realdb.mjs')
+    const claimed = notRun.filter(one => one.why.includes('permission-authorization-operation-realdb.yml'))
+    expect(claimed.length).toBeGreaterThan(10)
+    for (const { file } of claimed) expect(runner, file).toContain(path.basename(file))
+    const workflows = fs.readdirSync(path.join(backend, '../../.github/workflows')).map(name => read(`.github/workflows/${name}`))
+    for (const file of UNCOVERED_AUTHORIZATION.files) {
+      for (const text of [runner, ...workflows]) expect(text.includes(path.basename(file)), file).toBe(false)
+    }
+  })
+
+  it('names every given file that did not run, and every result nobody asked for', () => {
+    const file = (name: string, status: string, states: string[]) => ({
+      name: `/r/${name}`, status, message: '', assertionResults: states.map(state => ({ status: state, failureMessages: [] })),
+    })
+    // A file that failed in a hook is already reported as failing, not as unaccounted.
+    expect(unaccountedFiles(['a', 'b', 'c', 'd'], { testResults: [
+      file('a', 'passed', ['passed']), file('c', 'passed', ['pending']), file('d', 'failed', []), file('e', 'passed', ['passed']),
+    ] }, '/r')).toEqual(['b: no result', 'c: no case ran', 'e: not given to this lane'])
   })
 
   it('accepts the suffix a suite-named database gets, and no shared name', () => {

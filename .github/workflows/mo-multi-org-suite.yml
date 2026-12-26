@@ -3,15 +3,15 @@ name: MO multi-organization suite
 # MO-H0: the whole integration suite on throwaway databases with a second organization and isolation enforced,
 # reporting the inserts that brought no organization and who issued them. Each file gets the flags and the database
 # its CI lane gives it (packages/core-backend/tests/multi-org/lanes.ts). It counts, it does not gate: a failing test
-# file does not fail the job, a lane that leaves no report does. MO-S3 needs the count at zero.
+# file does not fail the job; a lane that leaves no report does, and so does a file that was given to a lane and did
+# not run. MO-S3 needs the count at zero.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - '.github/workflows/mo-multi-org-suite.yml'
       - 'packages/core-backend/tests/multi-org/**'
-      - 'packages/core-backend/vitest.multi-org.config.ts'
-      - 'packages/core-backend/vitest.multi-org-admin.config.ts'
+      - 'packages/core-backend/vitest.multi-org*.config.ts'
 
 permissions:
   contents: read
@@ -99,7 +99,7 @@ jobs:
               "", "Failing files:",
               ...lanes.flatMap(l => (l.failures || []).map(f => `- ${l.name} · ${f.file}: ${f.message}`)),
             ].join("\n"))
-            if (problems.length) { console.error(`lanes without a result: ${problems.join("; ")}`); process.exitCode = 1 }
+            if (problems.length) { console.error(`incomplete run: ${problems.join("; ")}`); process.exitCode = 1 }
             // More attributed than counted means the report mixes in writes that are not of these counts.
             if (overcounted.length) { console.error(`overcounted tables: ${overcounted.join(", ")}`); process.exitCode = 1 }
           ' > multi-org-summary.md || status=$?
