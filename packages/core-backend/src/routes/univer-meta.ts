@@ -5110,8 +5110,30 @@ const ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL = `SELECT DISTINCT sheet_id FROM
  *  in ADVISORY_FIXED_KEY1_REGISTRY; two-int4 keys are a lock space apart from the one-key sheet fences. */
 export const ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1 = 0x41543137
 
+/** AOI-17 — the longest one wait for that lock lasts, in ms (an edit that runs again on a changed field waits again). */
+const ATTENDANCE_MIRROR_FIELD_READS_LOCK_WAIT_MS = 3000
+
+/** AOI-17 — the most edits of this process that wait for that lock at one time, each holding a pool connection. */
+const ATTENDANCE_MIRROR_FIELD_READS_LOCK_MAX_WAITERS = 5
+/** AOI-17 — how many of them there are now; an edit that gets the lock at once counts while it asks for it. */
+let attendanceMirrorFieldReadsLockWaiters = 0
+
 /** AOI-17 — the field types an edit of which (the type before or after it) takes that lock. */
 const ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES = new Set(['link', 'lookup', 'rollup', 'formula'])
+
+/** AOI-17 — a field edit that did not get that lock: it waited for the limit, or the most edits were waiting already. Its
+ *  transaction rolls back. Answered 503 FIELD_EDIT_BUSY (`sendAttendanceMirrorFieldEditBusy`), not sent again here. */
+class AttendanceMirrorFieldEditBusyError extends Error {
+  constructor() {
+    super('Another field change is being saved. Try again in a moment.')
+    this.name = 'AttendanceMirrorFieldEditBusyError'
+  }
+}
+
+function sendAttendanceMirrorFieldEditBusy(res: Response, err: AttendanceMirrorFieldEditBusyError) {
+  res.setHeader('Retry-After', '1')
+  return res.status(503).json({ ok: false, error: { code: 'FIELD_EDIT_BUSY', message: err.message } })
+}
 
 /**
  * AOI-17 — under enforcement, a field edit whose field is a link, lookup, rollup or formula before or after it (`types`,
@@ -5122,10 +5144,30 @@ const ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES = new Set(['link', 'lookup', 'rol
  * Every such edit's check
  * (`isAttendanceMirrorFieldEditRefused`) and write then run one after another, on reads made after the wait, whatever
  * sheets they touch. Switch off, or none of those types: no statement.
+ *
+ * The wait is limited to `ATTENDANCE_MIRROR_FIELD_READS_LOCK_WAIT_MS` by a transaction-local `lock_timeout`; with the lock
+ * held, the value it had before is put back, so later lock waits of the transaction keep theirs. A wait that ends
+ * without the lock (55P03 of the acquisition alone), and an edit that comes while
+ * `ATTENDANCE_MIRROR_FIELD_READS_LOCK_MAX_WAITERS` others are in here (no statement for it), throw
+ * `AttendanceMirrorFieldEditBusyError`.
  */
 async function enterAttendanceMirrorFieldReadsLock(query: AttendanceMirrorSourceQueryFn, types: ReadonlyArray<string>): Promise<boolean> {
   if (!readAttendanceSessionOrgEnforceFlagV1() || !types.some((type) => ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES.has(type))) return false
-  await query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1, 1])
+  if (attendanceMirrorFieldReadsLockWaiters >= ATTENDANCE_MIRROR_FIELD_READS_LOCK_MAX_WAITERS) throw new AttendanceMirrorFieldEditBusyError()
+  let lockTimeout: string
+  attendanceMirrorFieldReadsLockWaiters += 1
+  try {
+    lockTimeout = ((await query("SELECT current_setting('lock_timeout') AS lock_timeout")).rows[0] as { lock_timeout: string }).lock_timeout
+    await query("SELECT set_config('lock_timeout', $1, true)", [String(ATTENDANCE_MIRROR_FIELD_READS_LOCK_WAIT_MS)])
+    try {
+      await query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1, 1])
+    } catch (err) {
+      throw (err as { code?: unknown } | null)?.code === '55P03' ? new AttendanceMirrorFieldEditBusyError() : err
+    }
+  } finally {
+    attendanceMirrorFieldReadsLockWaiters -= 1
+  }
+  await query("SELECT set_config('lock_timeout', $1, true)", [lockTimeout])
   return true
 }
 
@@ -14110,6 +14152,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // 409 RECOVERY_IN_PROGRESS shape as reset/revert.
       const writerFenceResponse = sendWriterFenceConflict(res, err)
       if (writerFenceResponse) return writerFenceResponse
+      if (err instanceof AttendanceMirrorFieldEditBusyError) return sendAttendanceMirrorFieldEditBusy(res, err)
       if (err instanceof TombstoneCaptureCapExceededError) {
         return res.status(422).json({ ok: false, error: { code: 'TOMBSTONE_CAPTURE_CAP_EXCEEDED', message: err.message } })
       }
@@ -16492,6 +16535,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
       if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
+      if (err instanceof AttendanceMirrorFieldEditBusyError) return sendAttendanceMirrorFieldEditBusy(res, err)
       if (err instanceof PermissionError) {
         return sendForbidden(res, err.message)
       }
@@ -17181,6 +17225,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
       if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
+      if (err instanceof AttendanceMirrorFieldEditBusyError) return sendAttendanceMirrorFieldEditBusy(res, err)
       if (err instanceof PermissionError) {
         return sendForbidden(res, err.message)
       }
@@ -17657,6 +17702,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(422).json({ ok: false, error: { code: 'TOMBSTONE_CAPTURE_CAP_EXCEEDED', message: err.message } })
       }
       if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
+      if (err instanceof AttendanceMirrorFieldEditBusyError) return sendAttendanceMirrorFieldEditBusy(res, err)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       // W0-1 L4cov / D-H1: fence-then-block-checked forward field-delete → a durable recovery block or a
