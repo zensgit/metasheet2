@@ -172,8 +172,6 @@ async function readEnvironmentApplication(query: IsolationRulesQuery, registry: 
   const { appKey, configuredCorp } = readDingTalkLoginAppEnv()
   if (!appKey) return { configured: false, resolvesToOneBoundSource: false }
   // Two names for the application that disagree: ordinary sign-in takes one of them, strict DingTalk login neither.
-  const names = [process.env.DINGTALK_CLIENT_ID?.trim(), process.env.DINGTALK_APP_KEY?.trim()].filter(Boolean)
-  if (new Set(names).size > 1) return { configured: true, resolvesToOneBoundSource: false }
   return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, registry, appKey, configuredCorp) }
 }
 
