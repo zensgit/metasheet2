@@ -338,6 +338,24 @@ describe('listComments', () => {
     expect(result).toEqual({ kind: 'ok', items: [commentBody], total: 1 })
   })
 
+  it('reads and posts under the session they started in', async () => {
+    localStorage.setItem('auth_token', 'token-a')
+    try {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
+      await listComments('t1')
+      const read = lastCall()[1]?.assertSession as () => void
+      await createComment('t1', 'hello')
+      const post = (lastCall()[1] as { assertAuthSession: () => void }).assertAuthSession
+      expect(read).not.toThrow()
+      expect(post).not.toThrow()
+      localStorage.setItem('auth_token', 'token-b')
+      expect(read).toThrow('TODO_SESSION_CHANGED')
+      expect(post).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
   it('resolves ok with an empty items array', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
     await expect(listComments('t1')).resolves.toEqual({ kind: 'ok', items: [], total: 0 })

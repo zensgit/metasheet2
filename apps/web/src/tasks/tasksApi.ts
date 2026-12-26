@@ -1022,6 +1022,7 @@ async function fetchCommentsPage(id: string, offset: number): Promise<ListCommen
   try {
     response = await apiFetch(
       `/api/tasks/${encodeURIComponent(id)}/comments?limit=${COMMENTS_PAGE_LIMIT}&offset=${offset}`,
+      { assertSession: todoSessionGuard() },
     )
   } catch {
     return { kind: 'error', status: 0 }
@@ -1093,6 +1094,8 @@ export async function createComment(id: string, body: string): Promise<CommentAc
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/comments`, {
       method: 'POST',
       body: JSON.stringify({ body }),
+      // An answer to the previous account must not sign the new one out.
+      assertAuthSession: todoSessionGuard(),
     })
   } catch {
     return { kind: 'error', status: 0 }
