@@ -126,8 +126,8 @@ function strictServer(records: MetaRecord[], pageIds: string[], options: ServerO
       const resolve = resolvers.shift()!
       held.push(() => resolve(response))
     },
-    async release() {
-      held.shift()!()
+    async release(index = 0) {
+      held.splice(index, 1)[0]!()
       await tick()
     },
   }
@@ -2791,6 +2791,122 @@ describe('grid writes stay bound to the session they were made in', () => {
 describe('undo and redo go out in their record\'s turn, from the version the edit left, and never over someone else\'s save', () => {
   beforeEach(() => {
     useLocale().setLocale('en')
+  })
+
+  it('undoes and redoes the last date edited when two records answer in reverse order', async () => {
+    const { grid, server, step, sentSince } = await setupHistory(
+      ['r1', 'r2'].map(id => ({ id, version: 1, data: { f_due: '2026-10-01' } })),
+    )
+    const first = grid.patchCell('r1', 'f_due', '2026-10-02', 1)
+    const second = grid.patchCell('r2', 'f_due', '2026-10-03', 1)
+    server.store()
+    await server.answer()
+    expect(await second).toBeNull()
+    await grid.undo()
+    expect(server.sent).toHaveLength(2)
+    await server.release()
+    expect(await first).toBeNull()
+
+    await step('undo')
+    expect(sentSince(2)).toEqual([['r2', 'f_due', '2026-10-01', 2]])
+    expect(server.stored.get('r1')!.data.f_due).toBe('2026-10-02')
+    expect(server.stored.get('r2')!.data.f_due).toBe('2026-10-01')
+    await step('redo')
+    expect(sentSince(3)).toEqual([['r2', 'f_due', '2026-10-03', 3]])
+    expect(server.stored.get('r2')!.data.f_due).toBe('2026-10-03')
+  })
+
+  it.each([false, true])('replays three records in edit order after reversed responses (middle rejected: %s)', async (rejectMiddle) => {
+    const ids = ['r1', 'r2', 'r3']
+    const { grid, server, step } = await setupHistory(
+      ids.map(id => ({ id, version: 1, data: { f1: 'old' } })),
+      { reject: change => rejectMiddle && change.recordId === 'r2' },
+    )
+    const writes = ids.map(id => grid.patchCell(id, 'f1', 'new', 1))
+    server.store()
+    server.store()
+    await server.answer()
+    await server.release(1)
+    await server.release()
+    await Promise.all(writes)
+
+    const saved = rejectMiddle ? ['r1', 'r3'] : ids
+    expect(grid.editHistory.value.map(edit => edit.recordId)).toEqual(saved)
+    for (const _id of saved) await step('undo')
+    expect(server.sent.slice(3).map(change => change.recordId)).toEqual([...saved].reverse())
+    expect(grid.canUndo.value).toBe(false)
+    for (const _id of saved) await step('redo')
+    expect(server.sent.slice(3 + saved.length).map(change => change.recordId)).toEqual(saved)
+    expect(grid.canRedo.value).toBe(false)
+    expect(server.stored.get('r2')!.data.f1).toBe(rejectMiddle ? 'old' : 'new')
+  })
+
+  it('branches only on success after undo and puts a replaced edit at its newest position across records', async () => {
+    const { grid, server, edit, step } = await setupHistory(undefined, { reject: change => change.value === 'bad' })
+    await edit('r1', 'f3', 'discarded')
+    await step('undo')
+    const rejected = grid.patchCell('r2', 'f1', 'bad', 7)
+    await server.answer()
+    expect(await rejected).toMatchObject({ code: 'VALIDATION_ERROR' })
+    expect(grid.canRedo.value).toBe(true)
+    const version = row(grid).version
+    void grid.patchCell('r1', 'f1', 'b', version)
+    const replaced = grid.patchCell('r1', 'f2', 'y', version)
+    void grid.patchCell('r2', 'f1', 'next', 7)
+    void grid.patchCell('r1', 'f2', 'z', version)
+    void grid.patchCell('r2', 'f2', 'last', 7)
+    server.store()
+    await server.answerAll()
+    await server.release()
+    await server.answerAll()
+    expect(await replaced).toBe(CELL_WRITE_SUPERSEDED)
+    expect(grid.editHistory.value.map(entry => entry.newValue)).toEqual(['b', 'next', 'z', 'last'])
+    expect(grid.canRedo.value).toBe(false)
+    await step('undo')
+    await step('undo')
+    expect(server.stored.get('r2')!.data.f2).toBe('')
+    expect(server.stored.get('r1')!.data.f2).toBe('x')
+  })
+
+  it('keeps single edits in order around a partially successful bulk patch outside the undo history', async () => {
+    const { grid, server, step } = await setupHistory([r1(), r2(), ...['r3', 'r4'].map(id => ({ id, version: 1, data: {} }))])
+    void grid.patchCell('r1', 'f1', 'b', 1)
+    const batch = grid.bulkPatch({ recordIds: ['r3', 'r4'], fieldId: 'f1', value: 'bulk' })
+    void grid.patchCell('r2', 'f1', 'last', 7)
+    server.store()
+    await server.answer(json({ ok: true, data: {
+      updated: [{ recordId: 'r3', version: 2 }], failed: [{ recordId: 'r4', code: 'VERSION_CONFLICT' }],
+    } }))
+    await server.answer()
+    await server.release()
+    expect(await batch).toEqual({ updated: ['r3'], failed: [{ recordId: 'r4', reason: 'VERSION_CONFLICT' }] })
+    await step('undo')
+    await step('undo')
+    expect(server.sent.slice(3).map(change => change.recordId)).toEqual(['r2', 'r1'])
+    expect(grid.canUndo.value).toBe(false)
+  })
+
+  it('a late bulk fill response clears only edits made before the fill', async () => {
+    const { grid, server, edit, step } = await setupHistory()
+    await edit('r2', 'f1', 'before')
+    const batch = grid.patchBulkChanges([
+      { recordId: 'r1', fieldId: 'f1', value: 'bulk', expectedVersion: 1 },
+      { recordId: 'r1', fieldId: 'f2', value: 'fill', expectedVersion: 1 },
+    ])
+    server.store()
+    await edit('r2', 'f1', 'after')
+    await edit('r2', 'f1', 'last')
+    await step('undo')
+    expect(server.stored.get('r2')!.data.f1).toBe('after')
+    await server.release()
+    expect((await batch).updated).toEqual(['r1'])
+    expect(grid.editHistory.value.map(entry => entry.newValue)).toEqual(['after', 'last'])
+    expect(grid.canRedo.value).toBe(true)
+    await step('redo')
+    await step('undo')
+    await step('undo')
+    expect(server.stored.get('r2')!.data.f1).toBe('before')
+    expect(grid.canUndo.value).toBe(false)
   })
 
   it.each(['undo', 'redo'] as const)('%s of a cell someone else saved since is refused: their value stays on the server and on the page, the user is told, and the other steps still run', async (action) => {
