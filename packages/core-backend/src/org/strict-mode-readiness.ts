@@ -12,7 +12,7 @@ import { basename, resolve } from 'node:path'
 import { shouldAutoLinkEmail, shouldAutoProvision } from '../auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
 import { DirectoryWebLoginError, readDirectoryWebLogin } from '../auth/directory-web-login'
-import { DINGTALK_LOGIN_SOURCE_SQL, readDingTalkLoginAppEnv } from '../auth/dingtalk-login-source'
+import { readDingTalkLoginAppEnv } from '../auth/dingtalk-login-source'
 import { isPlmEnabled } from '../config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../directory/deprovision-flag'
 import { isDingTalkIntegrationScopedCredentialsEnabled } from '../integrations/dingtalk/integration-scoped-credentials-flag'
@@ -141,7 +141,7 @@ async function movedToStrictLogin(query: IsolationRulesQuery, connectionId: unkn
 async function resolvesToOneBoundSource(
   query: IsolationRulesQuery, registry: boolean, appKey: string, corp: string | null, connectionId?: string,
 ): Promise<boolean> {
-  const rows = (await query(DINGTALK_LOGIN_SOURCE_SQL, [appKey, corp])).rows
+  const rows = (await query(`SELECT id::text, org_id, corp_id, status FROM directory_integrations WHERE provider = 'dingtalk' ORDER BY id LIMIT 2`, [])).rows
   const row = rows.length === 1 ? rows[0] : undefined
   if (!row || row.status !== 'active' || !row.corp_id || !row.org_id) return false
   if (connectionId !== undefined && row.id !== connectionId) return false
