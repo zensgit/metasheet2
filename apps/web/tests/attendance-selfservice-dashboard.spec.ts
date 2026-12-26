@@ -3276,19 +3276,19 @@ describe('Attendance self-service dashboard', () => {
     await flushUi()
 
     const requestType = container!.querySelector<HTMLSelectElement>('#attendance-request-type')
-    const workDate = container!.querySelector<HTMLInputElement>('#attendance-request-work-date')
+    const workDate = () => container!.querySelector<HTMLInputElement>('#attendance-request-work-date')
     const leaveButton = container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')
     const missingPunchButton = container!.querySelector<HTMLButtonElement>('[data-selfservice-action="missing-punch"]')
 
     expect(requestType).toBeTruthy()
-    expect(workDate).toBeTruthy()
+    expect(workDate()).toBeTruthy()
     expect(leaveButton).toBeTruthy()
     expect(missingPunchButton).toBeTruthy()
 
     leaveButton!.click()
     await flushUi(3)
     expect(requestType?.value).toBe('leave')
-    expect(workDate?.value).toBe('2026-04-15')
+    expect(workDate()?.value).toBe('2026-04-15')
     expect(container!.querySelector('[data-attendance-leave-request-card]')).toBeTruthy()
     expect(container!.querySelector('[data-attendance-makeup-request-card]')).toBeNull()
     expect(container!.querySelector('[data-attendance-overtime-request-card]')).toBeNull()
@@ -3296,7 +3296,7 @@ describe('Attendance self-service dashboard', () => {
     missingPunchButton!.click()
     await flushUi(3)
     expect(requestType?.value).toBe('missed_check_in')
-    expect(workDate?.value).toBe('2026-04-15')
+    expect(workDate()?.value).toBe('2026-04-15')
     expect(container!.querySelector('[data-attendance-leave-request-card]')).toBeNull()
     expect(container!.querySelector('[data-attendance-makeup-request-card]')).toBeTruthy()
     expect(container!.querySelector('[data-attendance-overtime-request-card]')).toBeNull()
@@ -3304,7 +3304,7 @@ describe('Attendance self-service dashboard', () => {
     container!.querySelector<HTMLButtonElement>('[data-selfservice-action="overtime"]')!.click()
     await flushUi(3)
     expect(requestType?.value).toBe('overtime')
-    expect(workDate?.value).toBe('2026-04-15')
+    expect(workDate()?.value).toBe('2026-04-15')
     expect(container!.querySelector('[data-attendance-leave-request-card]')).toBeNull()
     expect(container!.querySelector('[data-attendance-makeup-request-card]')).toBeNull()
     expect(container!.querySelector('[data-attendance-overtime-request-card]')).toBeTruthy()
@@ -4786,18 +4786,79 @@ describe('Attendance self-service dashboard', () => {
     expect(requestPostCount()).toBe(0)
   })
 
-  it.each(['start', 'end'] as const)('blocks both submits after clearing only the leave %s, but permits both empty', async field => {
-    const { card, submit } = await openSharedLeaveDraft()
+  it.each([
+    ['start', 'card'], ['end', 'card'],
+    ['start', 'cancel'], ['end', 'cancel'],
+    ['start-time', 'cancel'], ['end-time', 'cancel'],
+  ] as const)('submits only the remaining leave endpoint after clearing %s via %s', async (field, path) => {
+    const { card, form, submit } = await openSharedLeaveDraft()
     setFormValue(card, `[data-leave-card-${field}]`, '')
     await flushUi()
-    card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!.click()
+    const cardSubmit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+    if (field.endsWith('-time')) {
+      expect(cardSubmit.disabled).toBe(true)
+      expect(submit.disabled).toBe(true)
+    }
+    if (path === 'cancel') {
+      card.querySelector<HTMLButtonElement>('[data-leave-card-cancel="footer"]')!.click()
+      await flushUi()
+      expect(card.isConnected).toBe(false)
+      findButton(form, 'Submit request').click()
+    } else {
+      cardSubmit.click()
+    }
     await flushUi()
-    expect(requestPostCount()).toBe(0)
-    submit.click()
-    await flushUi()
-    expect(requestPostCount()).toBe(0)
+    expect(requestPostCount()).toBe(1)
+    expect(latestRequestPostBody()).toStrictEqual({
+      requestType: 'leave', leaveTypeId: 'leave-annual', orgId: 'default', workDate: '2026-04-15',
+      expectedTimezoneContextFingerprint: 'c'.repeat(64),
+      ...(field.startsWith('start')
+        ? { requestedOutAt: '2026-04-15T03:00:00.000Z' }
+        : { requestedInAt: '2026-04-15T01:00:00.000Z' }),
+    })
+  })
 
-    setFormValue(card, field === 'start' ? '[data-leave-card-end]' : '[data-leave-card-start]', '')
+  it.each(['cancel', 'switch', 'reopen', 'explicit', 'preset'] as const)(
+    'submits the current leave duration after %s and a shared end-time change', async path => {
+      if (path === 'preset') installHistoricalOnlyRecords({ id: 'yesterday', work_date: '2026-04-14' }, [])
+      const { card, form } = await openSharedLeaveDraft()
+      if (path === 'switch') {
+        setFormValue(form, '#attendance-request-type', 'time_correction')
+        await flushUi()
+        setFormValue(form, '#attendance-request-type', 'leave')
+      } else if (path === 'reopen') {
+        container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+      } else {
+        if (path === 'preset') {
+          form.querySelector<HTMLButtonElement>('[data-leave-quickfill-kind="full_day"]')!.click()
+          await flushUi()
+          expect(form.querySelector<HTMLInputElement>('#attendance-request-minutes')!.value).toBe('480')
+        }
+        if (path === 'explicit') setFormValue(form, '#attendance-request-minutes', '90')
+        card.querySelector<HTMLButtonElement>('[data-leave-card-cancel="footer"]')!.click()
+      }
+      await flushUi()
+      expect(card.isConnected).toBe(false)
+      setFormValue(form, '#attendance-request-out', '2026-04-15T12:00')
+      await flushUi()
+      const minutes = path === 'explicit' ? 90 : path === 'preset' ? 480 : 180
+      expect.soft(form.querySelector<HTMLInputElement>('#attendance-request-minutes')!.value).toBe(String(minutes))
+      findButton(form, 'Submit request').click()
+      await flushUi()
+      expect(requestPostCount()).toBe(1)
+      expect(latestRequestPostBody()).toStrictEqual({
+        requestType: 'leave', leaveTypeId: 'leave-annual', orgId: 'default', workDate: '2026-04-15',
+        requestedInAt: '2026-04-15T01:00:00.000Z', requestedOutAt: '2026-04-15T04:00:00.000Z',
+        expectedTimezoneContextFingerprint: 'c'.repeat(64), minutes,
+      })
+    },
+  )
+
+  it('permits leave submission with both dates empty', async () => {
+    const { card, submit } = await openSharedLeaveDraft()
+    setFormValue(card, '[data-leave-card-start]', '')
+    await flushUi()
+    setFormValue(card, '[data-leave-card-end]', '')
     await flushUi()
     submit.click()
     await flushUi()
