@@ -130,6 +130,7 @@ describe('Multitable POST /patch partialSuccess', () => {
       },
     })
     expect(patchRecordsMock).toHaveBeenCalledTimes(2)
+    expect(patchRecordsMock.mock.calls.map(([input]) => input.source)).toEqual(['rest', 'rest'])
     expect([...patchRecordsMock.mock.calls[0][0].changesByRecord.keys()]).toEqual(['rec_ok'])
     expect([...patchRecordsMock.mock.calls[1][0].changesByRecord.keys()]).toEqual(['rec_stale'])
     // LOCK-12: both per-record patchRecords calls in this loop must share ONE server-minted batchId, so
@@ -176,6 +177,27 @@ describe('Multitable POST /patch partialSuccess', () => {
       { recordId: 'rec_2', version: 4 },
     ])
     expect(patchRecordsMock).toHaveBeenCalledTimes(1)
+    expect(patchRecordsMock.mock.calls[0][0].source).toBe('rest')
     expect([...patchRecordsMock.mock.calls[0][0].changesByRecord.keys()]).toEqual(['rec_1', 'rec_2'])
+  })
+
+  test('distinguishes a viewless grid edit from a legacy undo to an empty value', async () => {
+    const property = { validation: [{ type: 'required' }] }
+    const { app } = await createApp({
+      queryHandler: sql => {
+        if (sql.includes('FROM meta_fields WHERE sheet_id')) {
+          return { rows: [{ id: 'fld_title', name: 'Title', type: 'string', property, order: 1 }] }
+        }
+        if (sql.includes('FROM meta_sheets WHERE id = $1')) return { rows: [{ id: 'sheet_partial' }] }
+        if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+        throw new Error('Unexpected patch fixture query')
+      },
+    })
+    const changes = [{ recordId: 'rec_1', fieldId: 'fld_title', value: null, expectedVersion: 3 }]
+    patchRecordsMock.mockResolvedValue({ updated: [{ recordId: 'rec_1', version: 4 }] })
+    await request(app).post('/api/multitable/patch').send({ sheetId: 'sheet_partial', changes, partialSuccess: false }).expect(200)
+    await request(app).post('/api/multitable/patch').send({ sheetId: 'sheet_partial', changes }).expect(200)
+    expect(patchRecordsMock.mock.calls[0][0].fieldById.get('fld_title').property).toEqual(property)
+    expect(patchRecordsMock.mock.calls.map(([input]) => input.source)).toEqual(['rest', undefined])
   })
 })

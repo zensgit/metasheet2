@@ -36,6 +36,24 @@ describe('bulk fill preview', () => {
     const plan = planBulkFill({ ...input(), onlyEmpty: true, values: [...input().values, { fieldId: 'done', value: true }] })
     expect(plan.cells.map(cell => [cell.recordId, cell.fieldId])).toEqual([['a', 'title'], ['b', 'count'], ['b', 'done']])
   })
+  it('skips blank required entries while preserving other columns and the fill-empty-only rule', () => {
+    const source = input()
+    source.values[0].value = '   '
+    const optional = planBulkFill(source)
+    expect(optional.cells[0].value).toBe('   ')
+    for (const rule of [{ property: { validation: [{ type: 'required' }] } }, { property: { required: true } }, { required: true }]) {
+      source.fields = [{ ...fields[0], ...rule }, fields[1]]
+      const plan = planBulkFill(source)
+      expect(bulkFillChanges(plan)).toEqual([
+        { recordId: 'a', fieldId: 'count', value: 42, expectedVersion: 5 },
+        { recordId: 'b', fieldId: 'count', value: 42, expectedVersion: 8 },
+      ])
+      expect(plan.skippedRequiredFields).toBe(true)
+      expect(bulkFillChanges(planBulkFill({ ...source, onlyEmpty: true }))).toEqual([
+        { recordId: 'b', fieldId: 'count', value: 42, expectedVersion: 8 },
+      ])
+    }
+  })
   it('accounts for missing and locked rows; deduplicates the original selection', () => {
     const source = input()
     source.rows[1].locked = true
@@ -96,6 +114,21 @@ describe('bulk fill interaction', () => {
     expect(dialog.emitted('apply')?.[1][0]).toEqual(bulkFillChanges(planBulkFill(input()), ['b']))
     await click('Reload and preview failed records')
     expect(dialog.emitted('refresh-failed')).toEqual([[['b']]])
+  })
+  it('explains skipped required entries in the preview and sends only the other column', async () => {
+    const required = { ...fields[0], property: { validation: [{ type: 'required' }] } }
+    wrapper = mountDialog({ visible: true, fields: [required, fields[1]], rows: rows(), recordIds: ['a', 'b'], canEdit: true })
+    await nextTick()
+    await choose(0, 'title', '   ')
+    await click('+ Add another column')
+    await choose(1, 'count', '42')
+    await click('Preview changes')
+    expect(document.body.textContent).toContain('Skipped blank entries for required fields.')
+    await click('Apply changes')
+    expect(wrapper.emitted('apply')?.[0][0]).toEqual([
+      { recordId: 'a', fieldId: 'count', value: 42, expectedVersion: 5 },
+      { recordId: 'b', fieldId: 'count', value: 42, expectedVersion: 8 },
+    ])
   })
   it('keeps the preview frozen until an explicit reload, then re-previews failures', async () => {
     const dialog = await open()

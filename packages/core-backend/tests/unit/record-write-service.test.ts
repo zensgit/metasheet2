@@ -202,6 +202,60 @@ describe('RecordWriteService', () => {
     expect(result.updated[0]).toEqual({ recordId: 'rec1', version: 2 })
   })
 
+  describe('required fields on interactive edits', () => {
+    const managed = { validation: [{ type: 'required', message: 'custom text' }] }
+    function edit(value: unknown) {
+      const input = buildTestInput({ source: 'rest' })
+      input.fieldById.get('fld_name')!.property = managed
+      input.changesByRecord.set('rec1', [{ fieldId: 'fld_name', value }])
+      return input
+    }
+
+    it.each([null, '', '  '])('rejects a newly empty required value before writing', async value => {
+      const service = new RecordWriteService(pool, eventBus as never, helpers)
+      await expect(service.patchRecords(edit(value))).rejects.toMatchObject({
+        code: 'REQUIRED_FIELD', message: 'Required fields cannot be cleared.',
+      })
+      expect(pool.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE meta_records'), expect.anything())
+    })
+
+    it('checks the normalized result and accepts both boolean required markers', async () => {
+      const service = new RecordWriteService(pool, eventBus as never, helpers)
+      for (const required of [{ property: { required: true } }, { required: true }]) {
+        const input = edit([' '])
+        input.fieldById.set('fld_name', { type: 'multiSelect', readOnly: false, hidden: false, ...required })
+        await expect(service.patchRecords(input)).rejects.toMatchObject({ code: 'REQUIRED_FIELD' })
+      }
+    })
+
+    it('allows unrelated edits, empty-to-empty and the final nonempty value of a repeated field', async () => {
+      const service = new RecordWriteService(pool, eventBus as never, helpers)
+      const input = edit(null)
+      input.fieldById.get('fld_age')!.property = managed
+      input.changesByRecord.get('rec1')!.push({ fieldId: 'fld_name', value: 'new' })
+      await expect(service.patchRecords(input)).resolves.toMatchObject({ updated: [{ version: 2 }] })
+      input.changesByRecord.set('rec1', [{ fieldId: 'fld_age', value: null }, { fieldId: 'fld_name', value: 'new' }])
+      await expect(service.patchRecords(input)).resolves.toMatchObject({ updated: [{ version: 2 }] })
+    })
+
+    it('uses the stored value under lock, treating blanks as empty and zero and false as populated', async () => {
+      for (const before of [null, '  ', [], 0, false]) {
+        const locked = createMockPool({ SELECT_FOR_UPDATE: { rows: [{ id: 'rec1', version: 1, data: { fld_name: before } }] } })
+        const service = new RecordWriteService(locked, eventBus as never, helpers)
+        const write = service.patchRecords(edit(null))
+        if (before === 0 || before === false) await expect(write).rejects.toMatchObject({ code: 'REQUIRED_FIELD' })
+        else await expect(write).resolves.toMatchObject({ updated: [{ version: 2 }] })
+      }
+    })
+
+    it('does not change writes from restore, the document bridge or unspecified callers', async () => {
+      const service = new RecordWriteService(pool, eventBus as never, helpers)
+      for (const source of ['restore', 'yjs-bridge', undefined] as const) {
+        await expect(service.patchRecords({ ...edit(null), source })).resolves.toMatchObject({ updated: [{ version: 2 }] })
+      }
+    })
+  })
+
   it('converts only exact checkbox literals in the patch sent to storage', async () => {
     const service = new RecordWriteService(pool, eventBus as never, helpers)
     const data = { done: 'true', pending: 'false', upper: 'FALSE', padded: ' true ', other: 1, blank: null, text: 'true' }

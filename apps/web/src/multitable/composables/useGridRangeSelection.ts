@@ -154,13 +154,15 @@ export function useGridRangeSelection(options: Options) {
     const code = error && typeof error === 'object' && 'code' in error
       ? String(error.code) : error instanceof Error ? error.message : ''
     status.value = ['INVALID_RANGE', 'TOO_LARGE', 'INVALID_CLIPBOARD', 'PASTE_SIZE_MISMATCH', 'OUT_OF_BOUNDS', 'READ_ONLY',
-      'INVALID_VALUE', 'INCOMPATIBLE_TYPE', 'INVALID_SERIES', 'RANGE_STALE', 'RANGE_READ_ONLY', 'RANGE_BUSY'].includes(code)
+      'INVALID_VALUE', 'REQUIRED_FIELD', 'INCOMPATIBLE_TYPE', 'INVALID_SERIES', 'RANGE_STALE', 'RANGE_READ_ONLY', 'RANGE_BUSY'].includes(code)
       ? code : 'FAILED'
   }
-  async function commit({ changes, skippedLockedCells, skippedDates }: RangePlan, context: string) {
+  async function commit({ changes, skippedLockedCells, skippedRequiredCells, skippedDates }: RangePlan, context: string) {
     if (!changes.length) {
       if (options.contextKey() !== context) return
-      if (skippedDates) status.value = skippedLockedCells ? 'PLM_DATES_SKIPPED' : 'DATES_SKIPPED'
+      if (skippedDates && skippedRequiredCells) status.value = 'DATES_REQUIRED_SKIPPED'
+      else if (skippedDates) status.value = skippedLockedCells ? 'PLM_DATES_SKIPPED' : 'DATES_SKIPPED'
+      else if (skippedRequiredCells) status.value = skippedLockedCells ? 'REQUIRED_AND_PLM' : 'REQUIRED_FIELD'
       else if (skippedLockedCells) status.value = 'READ_ONLY_PLM_SYSTEM'
       return
     }
@@ -176,7 +178,9 @@ export function useGridRangeSelection(options: Options) {
     }
     // A successful projection can change row versions and clear selection; do not label it stale.
     if (options.contextKey() !== context) return
-    if (skippedDates) status.value = skippedLockedCells ? 'DONE_PLM_DATES_SKIPPED' : 'DONE_DATES_SKIPPED'
+    if (skippedDates && skippedRequiredCells) status.value = 'DONE_DATES_REQUIRED_SKIPPED'
+    else if (skippedDates) status.value = skippedLockedCells ? 'DONE_PLM_DATES_SKIPPED' : 'DONE_DATES_SKIPPED'
+    else if (skippedRequiredCells) status.value = skippedLockedCells ? 'DONE_REQUIRED_AND_PLM_SKIPPED' : 'DONE_REQUIRED_SKIPPED'
     else status.value = skippedLockedCells ? 'DONE_PLM_SKIPPED' : 'DONE'
   }
   async function pointerUp(event: MouseEvent) {

@@ -24917,6 +24917,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // to apply them. Skipped/denied records are simply never written under it (no oracle change).
       const batchId = randomUUID()
 
+      // Grid undo/redo shares this route. It sends one versioned cell with neither viewId nor
+      // partialSuccess. Keep that ambiguous legacy shape and token callers on their original path.
+      const mayBeHistoryReplay = parsed.data.viewId === undefined && parsed.data.partialSuccess === undefined
+        && parsed.data.changes.length === 1 && parsed.data.changes[0].expectedVersion !== undefined
+      const source = !req.apiTokenId && !mayBeHistoryReplay ? 'rest' as const : undefined
+
       if (parsed.data.partialSuccess === true) {
         const updated: Array<{ recordId: string; version: number }> = []
         const records: Array<{ recordId: string; data: Record<string, unknown> }> = []
@@ -24929,6 +24935,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           try {
             const result = await recordWriteService.patchRecords({
               sheetId,
+              source,
               changesByRecord: new Map([[recordId, recordChanges]]) as Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>,
               actorId: getRequestActorId(req),
               fields,
@@ -24975,6 +24982,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const result = await recordWriteService.patchRecords({
         sheetId,
+        source,
         changesByRecord: changesByRecord as Map<string, Array<{ fieldId: string; value: unknown; expectedVersion?: number }>>,
         actorId: getRequestActorId(req),
         fields,

@@ -20,7 +20,7 @@ import type {
 } from '../types'
 import { MultitableApiClient, multitableClient } from '../api/client'
 import { isFieldAlwaysReadOnly, isPropertyHiddenField } from '../utils/field-permissions'
-import { cloneRangeValue, isRangeWritableFieldType, type RangeChange } from '../utils/grid-range-fill'
+import { cloneRangeValue, isRangeWritableFieldType, isRequiredEmpty, type RangeChange } from '../utils/grid-range-fill'
 import { writePersonalConfigMerged } from '../utils/personal-config-write'
 import { metaCoreLabel } from '../utils/meta-core-labels'
 import { bulkFailureReason } from '../utils/meta-bulk-edit-labels'
@@ -2046,10 +2046,16 @@ export function useMultitableGrid(opts: {
     // Take the edit's place before it waits for its record. A replacement gets its own, later place.
     const order = replay ? 0 : ++lastEditOrder
     const row = rows.value.find((r) => r.id === recordId)
+    const field = fields.value.find((field) => field.id === fieldId)
+    const oldValue = row ? row.data[fieldId] : options?.previousValue
+    if (!replay && !manualWrite && field && isRequiredEmpty(field, value) && !isRequiredEmpty(field, oldValue)) {
+      error.value = fallback('grid.errorRequiredField')
+      return { recordId, fieldId, attemptedValue: value, code: 'REQUIRED_FIELD', message: error.value }
+    }
     const entryLinkSummaries = options?.previousLinkSummaries ?? linkSummaries.value[recordId]?.[fieldId]
     const write: QueuedCellWrite = {
       boundTo: rowsIdentityAtCall,
-      fieldId, value, inPage: Boolean(row), oldValue: row ? row.data[fieldId] : options?.previousValue,
+      fieldId, value, inPage: Boolean(row), oldValue,
       oldLinkSummaries: entryLinkSummaries, shownOn: row, replay, wake: () => {},
     }
     const sheetId = opts.sheetId.value || undefined
@@ -2067,7 +2073,7 @@ export function useMultitableGrid(opts: {
       nextLinkSummaries = options?.nextLinkSummaries
       setLinkSummaries(recordId, fieldId, nextLinkSummaries)
       write.nextLinkSummaries = nextLinkSummaries
-    } else if (Array.isArray(value) && fields.value.find((field) => field.id === fieldId)?.type === 'link') {
+    } else if (Array.isArray(value) && field?.type === 'link') {
       nextLinkSummaries = options?.nextLinkSummaries ?? entryLinkSummaries?.filter((item) => value.map(String).includes(item.id))
       setLinkSummaries(recordId, fieldId, nextLinkSummaries)
       write.nextLinkSummaries = nextLinkSummaries
@@ -2161,6 +2167,8 @@ export function useMultitableGrid(opts: {
       : client.patchRecords({
         sheetId,
         viewId: replay ? undefined : viewId,
+        // Keep a viewless edit distinct from the legacy single-cell history replay on /patch.
+        ...(!replay && !viewId ? { partialSuccess: false } : {}),
         changes: [{ recordId, fieldId, value: sentValue, expectedVersion }],
       })
 
@@ -2449,7 +2457,8 @@ export function useMultitableGrid(opts: {
     const offset = page.value.offset
     const checkSession = captureWriteGuard()
     if (rangePending) throw new Error('RANGE_BUSY')
-    const type = fields.value.find(field => field.id === args.fieldId)?.type
+    const field = fields.value.find(item => item.id === args.fieldId)
+    const type = field?.type
     const live = new Map(rows.value.map(row => [row.id, row.version]))
     const changes: CellChange[] = []
     const failed: Array<{ recordId: string; reason: string }> = []
@@ -2473,6 +2482,7 @@ export function useMultitableGrid(opts: {
       changes.push({ recordId, fieldId: args.fieldId, value, expectedVersion })
     }
     if (!changes.length) return { updated: [], failed }
+    if (field && isRequiredEmpty(field, args.value)) throw new Error(fallback('grid.errorRequiredField'))
 
     activeGridWrites++
     try {

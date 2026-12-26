@@ -66,6 +66,23 @@ async function setup(extra: { holdsHistory?: () => boolean } = {}) {
 describe('useMultitableGrid undo/redo while a cell patch is in flight', () => {
   beforeEach(() => useLocale().setLocale('en'))
 
+  it('reports a required clear before optimistic edits or bulk writes, without blocking undo', async () => {
+    const { grid, patchRecords } = await setup()
+    grid.fields.value[0].property = { validation: [{ type: 'required' }] }
+    const message = 'Required fields cannot be cleared.'
+    const save = grid.patchCell('r1', 'f1', '  ', 5)
+    expect(grid.rows.value[0].data.f1).toBe('old')
+    expect(await save).toMatchObject({ code: 'REQUIRED_FIELD', message })
+    await expect(grid.bulkPatch({ fieldId: 'f1', value: null, recordIds: ['r1', 'r2'] })).rejects.toThrow(message)
+    expect(patchRecords).not.toHaveBeenCalled()
+    grid.editHistory.value[0].oldValue = null
+    await grid.undo()
+    expect(patchRecords).toHaveBeenCalledTimes(1)
+    expect(patchRecords.mock.calls[0][0].changes[0].value).toBeNull()
+    expect(patchRecords.mock.calls[0][0].viewId).toBeUndefined()
+    expect(patchRecords.mock.calls[0][0].partialSuccess).toBeUndefined()
+  })
+
   it('does nothing until the patch settles; then undo reverts that very patch', async () => {
     const { grid, patchFetch, patchRecords } = await setup()
     // mid-history: both an undo and a redo are available while the patch is in flight

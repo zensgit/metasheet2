@@ -1,5 +1,6 @@
 import type { CellChange, MetaField, MetaRecord } from '../types'
 import { isFieldAlwaysReadOnly, isFieldBulkEditable } from './field-permissions'
+import { isRequiredEmpty } from './grid-range-fill'
 
 export interface BulkFillValue { fieldId: string; value: unknown }
 export interface BulkFillPreviewCell extends CellChange { before: unknown; expectedVersion: number }
@@ -7,6 +8,7 @@ export interface BulkFillPlan {
   cells: BulkFillPreviewCell[]
   recordIds: string[]
   skipped: Array<{ recordId: string; reason: 'missing' | 'readonly' | 'unchanged' }>
+  skippedRequiredFields: boolean
 }
 
 export function isBulkFillEmpty(value: unknown): boolean {
@@ -30,14 +32,15 @@ export function planBulkFill(input: {
     throw new Error('INVALID_FIELDS')
   }
   const fields = new Map(input.fields.map(field => [field.id, field]))
-  for (const value of input.values) {
-    const field = fields.get(value.fieldId)
+  const values = input.values.filter(({ fieldId, value }) => {
+    const field = fields.get(fieldId)
     if (!field || isFieldAlwaysReadOnly(field) || !isFieldBulkEditable({
       field, canEdit: input.canEdit, fieldPermission: input.fieldPermissions?.[field.id],
     })) throw new Error('READONLY_FIELD')
-  }
+    return !isRequiredEmpty(field, value)
+  })
   const rows = new Map(input.rows.map(row => [row.id, row]))
-  const plan: BulkFillPlan = { cells: [], recordIds: [], skipped: [] }
+  const plan: BulkFillPlan = { cells: [], recordIds: [], skipped: [], skippedRequiredFields: values.length < input.values.length }
   for (const recordId of new Set(input.recordIds)) {
     const row = rows.get(recordId)
     if (!row || !Number.isSafeInteger(row.version) || row.version < 0) {
@@ -48,7 +51,7 @@ export function planBulkFill(input: {
       plan.skipped.push({ recordId, reason: 'readonly' })
       continue
     }
-    const cells = input.values.flatMap(({ fieldId, value }) => {
+    const cells = values.flatMap(({ fieldId, value }) => {
       const before = row.data[fieldId]
       if (input.onlyEmpty && !isBulkFillEmpty(before)) return []
       if (JSON.stringify(before ?? null) === JSON.stringify(value ?? null)) return []

@@ -74,7 +74,7 @@ function toLength(value: unknown): number | null {
 // Single-rule validators
 // ---------------------------------------------------------------------------
 
-function validateRequired(value: unknown): boolean {
+export function validateRequired(value: unknown): boolean {
   return !isEmpty(value)
 }
 
