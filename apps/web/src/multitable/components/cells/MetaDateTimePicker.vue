@@ -166,8 +166,7 @@ function onPanelMouseDown(event: MouseEvent) {
 function atTabEdge(panel: HTMLElement, active: HTMLElement, shiftKey: boolean): boolean {
   const stops = [...panel.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')]
     .filter(element => element.tabIndex >= 0 && !element.disabled)
-  const index = stops.indexOf(active)
-  return index >= 0 && index === (shiftKey ? 0 : stops.length - 1)
+  return stops[shiftKey ? 0 : stops.length - 1] === active
 }
 
 function onPanelKeydown(event: KeyboardEvent) {
