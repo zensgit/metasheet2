@@ -1,5 +1,5 @@
 const crypto = require('crypto')
-const { parseImportAbsoluteDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
+const { parseImportAbsoluteDate, canonicalizeImportRowWorkDate, normalizeImportCalendarRows, iterateImportCalendarRows } = require('./lib/attendance-import-calendar.cjs')
 const {
   previousCalendarDates, createDailyCalendarScheduler,
   loadDailyCalendarDefaultRule, loadDailyCalendarOrgPlans,
@@ -68,6 +68,7 @@ const { registerAttendanceTimezoneTargetRoutes } = require('./lib/attendance-tim
 const { createAttendanceTimezoneReadContext } = require('./lib/attendance-timezone-read-context.cjs')
 const { withTimezoneExportColumns, formatAttendanceTimezoneExportLabel, formatAttendanceTimezoneSourceLabel } = require('./lib/attendance-timezone-export-columns.cjs')
 const { createAttendanceTimezoneRuntime } = require('./lib/attendance-timezone-runtime.cjs')
+const { readFrozenTimezones, assertFrozenTimezones } = require('./lib/attendance-timezone-companion-store.cjs')
 const { authorizeAttendanceTimezoneManage } = require('./lib/attendance-timezone-manage-authority.cjs')
 const { createBusinessTripService, getBusinessTripServerInstant } = require('./lib/attendance-business-trip.cjs')
 const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./lib/attendance-timezone-policy-store.cjs')
@@ -13598,6 +13599,21 @@ function resolveShiftOverrideFromMappings(shiftMappings, facts, fieldValues, use
   return null
 }
 
+// Two names of one zone, such as US/Eastern and America/New_York.
+function isSameTimezone(left, right) {
+  if (!left || !right) return false
+  const zone = (timeZone) => new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone
+  try { return left === right || zone(left) === zone(right) } catch { return false }
+}
+
+// On a frozen day a mapping that names the company's zone of today, its default rule's, gives the frozen zone.
+// One that already names the frozen zone, by any of its names, stays as written.
+function pinFrozenMappingZone(shiftOverride, companyTimezone, frozenTimezone) {
+  if (!frozenTimezone || !isSameTimezone(shiftOverride?.timezone, companyTimezone)
+    || isSameTimezone(shiftOverride.timezone, frozenTimezone)) return shiftOverride
+  return { ...shiftOverride, timezone: frozenTimezone }
+}
+
 function applyAttendancePolicies({ policies, facts, fieldValues, metrics, options }) {
   const nextMetrics = { ...metrics }
   const warnings = []
@@ -16435,6 +16451,8 @@ async function loadWorkDateAttributionTailMinutes(db) {
 
 function createPluginAttendanceWorkDateResolver(db, options = {}) {
   const explicitActiveCurrentPort = options.activeCurrent ?? null
+  // Frozen days (frozenDayTimezones): a candidate of such a day is read in the day's frozen zone.
+  const frozenDayZones = options.frozenDayZones ?? null
   const resolver = createAttendanceWorkDateResolver({
     toWorkDate,
     buildZonedDate: options.effectiveTimezone === undefined ? buildZonedDate
@@ -16448,6 +16466,9 @@ function createPluginAttendanceWorkDateResolver(db, options = {}) {
         lockScheduleFacts: options.lockScheduleFacts === true,
         strictSources: options.strictSources === true,
       })
+      if (frozenDayZones) {
+        return candidates.map(candidate => ({ ...candidate, timezone: frozenDayZones.get(candidate.workDate) ?? candidate.timezone }))
+      }
       return options.effectiveTimezone === undefined ? candidates
         : candidates.map(candidate => ({ ...candidate, timezone: options.effectiveTimezone }))
     },
@@ -16480,6 +16501,32 @@ const LIVE_CALENDAR_FALLBACK_WORK_DATE_REASONS = new Set([
   WORK_DATE_REASON.NO_PUBLISHED_CANDIDATE,
 ])
 
+// Attribution of a frozen day reads the day and the day before it each in its own frozen zone; a day
+// without one keeps its shift zone. Null when the day itself is not frozen: main's reading applies.
+function frozenDayTimezones(frozenTimezones, userId, workDate) {
+  if (!frozenTimezones.has(`${userId}:${workDate}`)) return null
+  const zones = new Map()
+  for (const day of [workDate, addDaysToDateKey(workDate, -1)]) {
+    const zone = frozenTimezones.get(`${userId}:${day}`)
+    if (zone) zones.set(day, zone)
+  }
+  return zones
+}
+
+// The day that a row's text names, also when a time or a zone follows a date with slashes, dots or no separators.
+function importRowDay(workDate) {
+  const yearFirst = /^(?:\d{4}[/.]\d{1,2}[/.]\d{1,2}|\d{8})/.exec(workDate)
+  return yearFirst ? canonicalizeImportRowWorkDate(yearFirst[0]) : normalizeDateOnly(workDate) ?? workDate
+}
+
+// A row on a frozen day whose text is not the day itself, for example with a zone suffix, is refused: clocks and
+// weekdays are calculated from that text. In both languages, because the web page shows the sentence as it is.
+function importWorkDateFormatMessage(rowNumber, workDate) {
+  const text = String(workDate).slice(0, 40)
+  return `Data row ${rowNumber}: the work date "${text}" cannot be used, because the timezone of this day is frozen. Write every work date of the import as YYYY-MM-DD, for example 2026-07-08. `
+    + `第 ${rowNumber} 行数据：这一天的时区已经冻结，不能使用工作日期“${text}”。请把本次导入的所有工作日期写成“年-月-日”，例如 2026-07-08。`
+}
+
 async function resolveImportRowWorkDateAttribution(options) {
   const {
     db,
@@ -16490,11 +16537,12 @@ async function resolveImportRowWorkDateAttribution(options) {
     lastOutAt,
     timezone,
     explicitShiftId,
+    frozenDayZones,
   } = options
   if (!userId || !workDate || (!firstInAt && !lastOutAt)) {
     return { resolution: null, frozenAttribution: null }
   }
-  const { adapters } = createPluginAttendanceWorkDateResolver(db)
+  const { adapters } = createPluginAttendanceWorkDateResolver(db, { frozenDayZones })
   // W4C-3a: request the full winner so prepareOnly can freeze closed attribution/context.
   // Opt-in flag is byte-identical for callers that ignore the additive out-params.
   const resolution = await adapters.import.resolveImportWorkDate({
@@ -21366,6 +21414,10 @@ async function upsertAttendanceRecord(options) {
       'attendance record is operator-retired',
     )
   }
+  // A frozen day keeps its zone: refuse a re-zoning write before any effect.
+  if (existing[0] && existing[0].timezone !== timezone) {
+    await assertFrozenTimezones(client, HttpError, { orgId, writes: [{ userId, workDate, timezone }] })
+  }
 
   const values = computeAttendanceRecordUpsertValues({
     existingRow: existing[0] ?? null,
@@ -22480,13 +22532,17 @@ async function applyAttendanceResultEdit(trx, options) {
 
   // (4) Resolve the record's effective rule + timezone (drives §3.5a tier recompute + the edit window).
   // (5) Edit window (§3.3 / §9.1) — work_date within editWindowDays of org-tz today.
-  const { context, timezone } = await resolveAttendanceResultEditWindowContext(trx, {
+  const windowContext = await resolveAttendanceResultEditWindowContext(trx, {
     enforceSessionOrg: options.enforceSessionOrg,
     orgId,
     userId: record.user_id,
     workDate,
     editWindowDays,
   })
+  // A frozen day keeps its frozen zone; the edit window above stays measured against today's zone.
+  const { context } = windowContext
+  const frozenTimezones = await readFrozenTimezones(trx, { orgId, days: [{ userId: record.user_id, workDate }] })
+  const timezone = frozenTimezones.get(`${record.user_id}:${workDate}`) ?? windowContext.timezone
 
   // W4C-3c: operator-retired parents are terminal for ordinary writers (including manual edit).
   if (String(record.visibility_state ?? '') === 'retired'
@@ -22503,7 +22559,9 @@ async function applyAttendanceResultEdit(trx, options) {
     ?? recordMetaForRecompute?.workDateAttributionV1
     ?? null
   const frozenForRecompute = parseFrozenWorkDateAttribution(rawFrozenForRecompute)
-  const { adapters: recomputeAdapters } = createPluginAttendanceWorkDateResolver(trx)
+  const { adapters: recomputeAdapters } = createPluginAttendanceWorkDateResolver(trx, {
+    frozenDayZones: frozenDayTimezones(frozenTimezones, record.user_id, workDate),
+  })
   const recomputeResolution = await recomputeAdapters.recompute.resolveRecomputeWorkDate({
     orgId,
     userId: record.user_id,
@@ -27552,7 +27610,7 @@ module.exports = {
       return Array.from(targets.values())
     }
 
-    async function assertAttendanceImportRowsAllowed(req, res, { orgId, rows, payload, fallbackUserId, actorAccess, operation }) {
+    async function assertAttendanceImportRowsAllowed(req, res, { orgId, rows, payload, fallbackUserId, actorAccess, operation, preparedDays }) {
       const access = actorAccess ?? await resolveAttendanceImportActor(req, res)
       if (!access) return null
 
@@ -27573,7 +27631,7 @@ module.exports = {
         const actorContext = await loadAttendanceScopeContextForUser(db, orgId, access.userId)
         const scopes = (await loadActiveAttendanceSchedulerScopesForActor(orgId, actorContext))
           .filter(scope => normalizeStringArray(scope.actions).includes('import'))
-        const targets = resolveAttendanceImportScopeTargets(rows, payload, fallbackUserId, userIdentifierIndex)
+        const targets = preparedDays ?? resolveAttendanceImportScopeTargets(rows, payload, fallbackUserId, userIdentifierIndex)
         let allowed = targets.length > 0
         for (const target of targets) {
           const facts = await resolveAttendanceUserSchedulerScopeFacts(db, orgId, target.userId, { workDate: target.workDate })
@@ -27589,7 +27647,7 @@ module.exports = {
           respondAttendanceSchedulerScopeForbidden(res)
           return null
         }
-        return resolvedAccess
+        return { ...resolvedAccess, checkedDays: new Set(targets.map(target => `${target.userId}:${target.workDate}`)) }
       } catch (error) {
         if (isDatabaseSchemaError(error)) {
           res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance scheduling tables missing' } })
@@ -27607,6 +27665,18 @@ module.exports = {
 
     async function assertAttendanceImportCommitAllowed(req, res, options) {
       return assertAttendanceImportRowsAllowed(req, res, { ...options, operation: 'commit' })
+    }
+
+    // The preparation reads the rows' dates again, so a default zone changed since the scope check can give a row
+    // another day. A scoped importer's days that were not checked are checked now, before any effect.
+    async function assertAttendanceImportPlanAllowed(req, res, access, plan) {
+      if (access.fullImport) return access
+      const preparedDays = [
+        ...plan.recordWrites,
+        ...plan.items.map(item => ({ userId: item.resolvedUserId, workDate: item.resolvedWorkDate })),
+      ].filter(({ userId, workDate }) => userId && workDate && !access.checkedDays?.has(`${userId}:${workDate}`))
+      if (!preparedDays.length) return access
+      return assertAttendanceImportCommitAllowed(req, res, { orgId: access.orgId, preparedDays, actorAccess: access })
     }
 
     async function assertAttendanceGroupInActorOrg(client, res, { groupId, orgId }) {
@@ -29920,6 +29990,7 @@ module.exports = {
 		      const groupFirstSourceOrdinals = new Map()
 	      const scopeWorkDates = new Set()
 	      const scopeUserIds = new Set()
+	      const scopeDays = new Map()
 		      const rowScan = await rowSource.iterateRows((row, sourceOrdinal) => {
 	        const workDate = row?.workDate
 	        if (typeof workDate === 'string' && workDate.trim()) scopeWorkDates.add(workDate.trim())
@@ -29928,6 +29999,7 @@ module.exports = {
 	          userIdentifierIndex,
 	        }).userId
 	        if (rowUserId) scopeUserIds.add(rowUserId)
+	        if (rowUserId && workDate) scopeDays.set(`${rowUserId}:${workDate}`, { userId: rowUserId, workDate })
 		        if (groupSync) {
 		          appendAttendanceGroupName(groupNames, row)
 		          const groupKey = resolveAttendanceGroupKey(row)
@@ -30270,6 +30342,16 @@ module.exports = {
 	            maxSpanDays: ATTENDANCE_IMPORT_PREFETCH_MAX_SPAN_DAYS,
 	          })
 	        }
+	        // The day as this import's writer names it: a plan carries the normalized day, the direct writer
+	        // below binds the row's own text, which PostgreSQL may read as another day.
+	        const writtenDay = (workDate) => (prepareOnly ? importRowDay(workDate) : workDate)
+	        // Days with a frozen timezone: past the prefetch limits each row reads its own.
+	        const scopeFrozenTimezones = shouldPrefetchWorkContext
+	          ? await readFrozenTimezones(trx, {
+	            orgId,
+	            days: Array.from(scopeDays.values(), (day) => ({ userId: day.userId, workDate: writtenDay(day.workDate) })),
+	          })
+	          : null
 
 				            // Bulk-prefetch existing attendance_records to avoid per-row SELECT ... FOR UPDATE.
 				            const recordUpsertsBuffer = []
@@ -30307,6 +30389,9 @@ module.exports = {
 	              orgId,
 	              sourceBatchId: resolvedBatchId,
 	            })
+	            // A frozen day keeps its zone: refuse the whole import before a plan is returned. Rows of one day are
+	            // one write, whose zone is the last row's.
+	            await assertFrozenTimezones(trx, HttpError, { orgId, writes: folded.recordWrites })
 	            preparedPlanRecordWrites.push(...folded.recordWrites)
 	            const applyItems = chunk
 	              .map((item) => ({ item, targetRef: folded.targetRefBySourceOrdinal.get(item.sourceOrdinal) }))
@@ -30331,6 +30416,8 @@ module.exports = {
 	            return
 	          }
 
+	          // The direct writer binds each row's own date text: the same check on that text, before any write.
+	          await assertFrozenTimezones(trx, HttpError, { orgId, writes: chunk })
 	          const upsertRows = []
 	          for (const item of chunk) {
 	            const existingRow = existingMap.get(`${item.userId}:${item.workDate}`) ?? undefined
@@ -30634,7 +30721,7 @@ module.exports = {
 	              scopeContextByUser: rowScopeContextByUser,
 	            }
 	          }
-	          const context = resolveWorkContextFromPrefetch({
+	          const resolvedContext = resolveWorkContextFromPrefetch({
 	            orgId,
 	            userId: rowUserId,
 	            workDate,
@@ -30648,6 +30735,20 @@ module.exports = {
 	            defaultRule: ruleOverride,
 	            enforceSessionOrg: attendanceSessionOrgEnforce,
 	          })
+	          // A frozen day keeps its frozen zone; everything else is today's. New objects: the shared rule is
+	          // never changed in place.
+	          const rowDay = writtenDay(workDate)
+	          // An upload is scanned again: a row that is now on a day the first scan did not see reads its own too.
+	          const frozenTimezones = scopeFrozenTimezones && scopeDays.has(`${rowUserId}:${workDate}`)
+	            ? scopeFrozenTimezones
+	            : await readFrozenTimezones(trx, { orgId, days: [{ userId: rowUserId, workDate: rowDay }] })
+	          const frozenTimezone = frozenTimezones.get(`${rowUserId}:${rowDay}`)
+	          if (frozenTimezone && rowDay !== workDate) {
+	            throw new HttpError(422, 'IMPORT_WORK_DATE_FORMAT_UNSUPPORTED', importWorkDateFormatMessage(sourceOrdinal + 1, workDate))
+	          }
+	          const context = frozenTimezone
+	            ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenTimezone } }
+	            : resolvedContext
 
 	          const mapped = applyFieldMappings(row.fields ?? {}, mapping)
 	          const valueFor = (key) => {
@@ -30677,12 +30778,12 @@ module.exports = {
 	            isWorkingDay: context.isWorkingDay,
 	          }
 	          const baseUserGroups = resolveUserGroups(activeRuleSetConfig?.policies?.userGroups, baseFacts, fieldValues)
-	          const shiftOverride = resolveShiftOverrideFromMappings(
+	          const shiftOverride = pinFrozenMappingZone(resolveShiftOverrideFromMappings(
 	            activeRuleSetConfig?.policies?.shiftMappings,
 	            baseFacts,
 	            fieldValues,
 	            baseUserGroups
-	          )
+	          ), baseRule.timezone, frozenTimezone)
 
 	          const shiftRange = resolveShiftTimeRange(shiftNameRaw)
 	          const baseRuleForMetrics = shiftRange ? { ...context.rule, ...shiftRange } : context.rule
@@ -30721,6 +30822,7 @@ module.exports = {
 	            lastOutAt,
 		            timezone: ruleForMetrics.timezone,
 	            explicitShiftId: valueFor('shiftId') || valueFor('shift_id') || null,
+	            frozenDayZones: frozenDayTimezones(frozenTimezones, rowUserId, rowDay),
 	          })
 	          const statusRaw = rawStatusValue
 	          const statusOverride = statusRaw != null ? resolveStatusOverride(statusRaw, statusMap) : null
@@ -40653,6 +40755,7 @@ module.exports = {
               }
             }
             const frozenTarget = freshRequestTimezoneTargets.get(trx)
+            let frozenTimezones = new Map()
             async function readDecisionWorkContext() {
               const baseRule = frozenTarget?.rule ?? await loadDefaultRule(trx, orgId, 'request-decision', 'strict', attendanceSessionOrgEnforce)
               if (frozenTarget) return { rule: frozenTarget.rule, isWorkingDay: frozenTarget.isWorkingDay, holiday: null }
@@ -40662,11 +40765,20 @@ module.exports = {
                 referenceSegments: decisionReferenceSegments,
               })
             }
+            // For the branches that write the day's record: a frozen day keeps its frozen zone.
+            async function readRecordWorkContext() {
+              const context = legacyContext ?? await readDecisionWorkContext()
+              if (frozenTarget) return context
+              const workDate = normalizeDateOnly(requestRow.work_date)
+              frozenTimezones = await readFrozenTimezones(trx, { orgId, days: [{ userId: requestRow.user_id, workDate }] })
+              const frozenTimezone = frozenTimezones.get(`${requestRow.user_id}:${workDate}`)
+              return frozenTimezone ? { ...context, rule: { ...context.rule, timezone: frozenTimezone } } : context
+            }
             // Legacy approval reads even for schedule-only requests. Preserve its query order.
             const legacyContext = attendanceSessionOrgEnforce ? null : await readDecisionWorkContext()
             let adjustmentTimezone = legacyContext?.rule.timezone
             if (requestType === 'missed_check_in' || requestType === 'missed_check_out' || requestType === 'time_correction') {
-              const context = legacyContext ?? await readDecisionWorkContext()
+              const context = await readRecordWorkContext()
               const timezone = context.rule.timezone
               adjustmentTimezone = timezone
               const approvedMinutes = await loadApprovedMinutes(trx, orgId, requestRow.user_id, requestRow.work_date)
@@ -40684,7 +40796,8 @@ module.exports = {
                 ?? null
               const frozenAttribution = parseFrozenWorkDateAttribution(rawFrozenAttribution)
               const { adapters: correctionAdapters } = createPluginAttendanceWorkDateResolver(trx,frozenTarget
-                ? {effectiveTimezone:frozenTarget.timezone,strictSources:true} : {})
+                ? {effectiveTimezone:frozenTarget.timezone,strictSources:true}
+                : {frozenDayZones:frozenDayTimezones(frozenTimezones,requestRow.user_id,normalizeDateOnly(requestRow.work_date))})
               const frozenFrame = attendanceTimezoneRuntime.requestTargetFactsFor(trx)?.frame
               const correctionResolution = frozenTarget && frozenFrame?.identity.source === 'legacy_repair'
                 && frozenFrame.orgId === orgId && frozenFrame.userId === String(requestRow.user_id)
@@ -40731,7 +40844,7 @@ module.exports = {
                 client: trx,
               })
             } else if (requestType === 'leave' || requestType === 'overtime') {
-              const context = legacyContext ?? await readDecisionWorkContext()
+              const context = await readRecordWorkContext()
               const timezone = context.rule.timezone
               adjustmentTimezone = timezone
               const approvedMinutes = await loadApprovedMinutes(trx, orgId, requestRow.user_id, requestRow.work_date)
@@ -40773,7 +40886,7 @@ module.exports = {
                 client: trx,
               })
             } else if (requestType === 'outdoor_punch') {
-              const context = legacyContext ?? await readDecisionWorkContext()
+              const context = await readRecordWorkContext()
               const timezone = context.rule.timezone
               // ② S3 外勤审批 (#2304): final approve materialises the deferred outdoor punch as ONE real
               // punch event (the original eventType + occurredAt, source='outdoor_approval') and appends the
@@ -44405,7 +44518,7 @@ module.exports = {
             userMapSourceFields: parsed.data.userMapSourceFields,
           }
           const previewUserIndex = scopedAccess.userIdentifierIndex
-          for (const row of rows) {
+          for (const [rowIndex, row] of rows.entries()) {
             const shouldRender = previewLimit == null || preview.length < previewLimit
             const workDate = row.workDate
             const rowUserRef = resolveImportRowUserReference(row, {
@@ -44534,7 +44647,7 @@ module.exports = {
                 }
               }
             }
-            const context = await resolveWorkContext({
+            const resolvedContext = await resolveWorkContext({
               db,
               orgId,
               userId: rowUserId,
@@ -44542,6 +44655,22 @@ module.exports = {
               defaultRule: ruleOverride,
               enforceSessionOrg: attendanceSessionOrgEnforce,
             })
+            // As in the import commit: a frozen day keeps its frozen zone, everything else is today's.
+            const frozenDay = importRowDay(workDate)
+            const frozenTimezone = (await readFrozenTimezones(db, { orgId, days: [{ userId: rowUserId, workDate: frozenDay }] }))
+              .get(`${rowUserId}:${frozenDay}`)
+            if (frozenTimezone && frozenDay !== workDate) {
+              previewStats.invalid += 1
+              preview.push({
+                userId: rowUserId, workDate, firstInAt: null, lastOutAt: null, workMinutes: 0, lateMinutes: 0, earlyLeaveMinutes: 0,
+                leaveMinutes: 0, overtimeMinutes: 0, status: 'invalid', isWorkday: undefined,
+                warnings: [importWorkDateFormatMessage(rowIndex + 1, workDate)], appliedPolicies: [], userGroups: [],
+              })
+              continue
+            }
+            const context = frozenTimezone
+              ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenTimezone } }
+              : resolvedContext
             const mapped = applyFieldMappings(row.fields ?? {}, mapping)
             const valueFor = (key) => {
               if (mapped[key]?.value !== undefined) return mapped[key].value
@@ -44570,12 +44699,12 @@ module.exports = {
               isWorkingDay: context.isWorkingDay,
             }
             const baseUserGroups = resolveUserGroups(activeRuleSetConfig?.policies?.userGroups, baseFacts, fieldValues)
-            const shiftOverride = resolveShiftOverrideFromMappings(
+            const shiftOverride = pinFrozenMappingZone(resolveShiftOverrideFromMappings(
               activeRuleSetConfig?.policies?.shiftMappings,
               baseFacts,
               fieldValues,
               baseUserGroups
-            )
+            ), baseRule.timezone, frozenTimezone)
 
             const shiftRange = resolveShiftTimeRange(shiftNameRaw)
             const baseRuleForMetrics = shiftRange ? { ...context.rule, ...shiftRange } : context.rule
@@ -44992,6 +45121,7 @@ module.exports = {
 	            prepareOnly: true,
 	            resolvedUserIdentifierIndex: scopedAccess.userIdentifierIndex,
 	          })
+	          if (!await assertAttendanceImportPlanAllowed(req, res, scopedAccess, preparedPlan)) return
 	          // Pass the prepared plan through unchanged. Do not re-fingerprint
 	          // attribution/policy leaves here — core freeze authority is separate.
 	          const commitResult = await syncImportPort.commitSyncImportPlan({
@@ -45070,7 +45200,9 @@ module.exports = {
 	            },
 	          })
 	        } catch (error) {
-	          if (error instanceof HttpError) {
+	          // The same request may have been committed since the lookup above, before the day was frozen.
+	          const isFrozenZoneRefusal = Boolean(idempotencyKey) && error?.code === 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
+	          if (error instanceof HttpError && !isFrozenZoneRefusal) {
 	            res.status(error.status).json(attendanceHttpErrorBody(error))
 	            return
 	          }
@@ -45113,9 +45245,10 @@ module.exports = {
           const isConcurrentUploadCleanupRace = Boolean(idempotencyKey)
             && hasCsvUploadSource
             && String(error?.code ?? '') === 'ENOENT'
-          if ((isIdempotencyUnique || isConcurrentUploadCleanupRace) && await hasImportBatchIdempotencyColumn(db)) {
+          if ((isIdempotencyUnique || isConcurrentUploadCleanupRace || isFrozenZoneRefusal) && await hasImportBatchIdempotencyColumn(db)) {
             try {
-              for (let attempt = 0; attempt < 4; attempt += 1) {
+              const attempts = isFrozenZoneRefusal ? 1 : 4
+              for (let attempt = 0; attempt < attempts; attempt += 1) {
 	                const existing = await loadIdempotentImportBatch(
 	                  db,
 	                  orgId,
@@ -45149,13 +45282,17 @@ module.exports = {
                   })
                   return
                 }
-                if (attempt < 3) {
+                if (attempt < attempts - 1) {
                   await new Promise((resolve) => setTimeout(resolve, 25))
                 }
               }
             } catch (_error) {
               // Fall through to generic error response.
             }
+          }
+          if (error instanceof HttpError) {
+            res.status(error.status).json(attendanceHttpErrorBody(error))
+            return
           }
           logger.error('Attendance import commit failed', error)
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to import attendance' } })
@@ -45699,6 +45836,7 @@ module.exports = {
 	          prepareOnly: true,
 	          resolvedUserIdentifierIndex: scopedAccess.userIdentifierIndex,
 	        })
+	        if (!await assertAttendanceImportPlanAllowed(req, res, scopedAccess, preparedPlan)) return
 	        const commitResult = await syncImportPort.commitSyncImportPlan({
 	          ...preparedPlan,
 	          actorPosture: importAccess.fullAdmin ? 'platform_admin' : 'attendance_admin',

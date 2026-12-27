@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -11,6 +11,7 @@ import {
   previewAttendanceTimezoneLegacyRepairV1 as preview,
   applyAttendanceTimezoneLegacyRepairV1 as apply,
   type AttendanceLegacyRepairEvidenceV1,
+  type AttendanceLegacyRepairPoolV1,
 } from '../../src/attendance/attendance-timezone-legacy-repair'
 import { createOnlinePunchDbFixture, punchClock } from '../utils/attendance-online-punch-db'
 
@@ -45,19 +46,20 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
       client.release()
     }
   }
-  async function historical(subject?: Actor) {
+  async function historical(subject?: Actor, day = workDate) {
+    const on = (hour: string) => day + 'T' + hour + ':00.000Z'
     const actor = subject ?? await live.user()
     await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [actor.userId])
     const recordId = randomUUID()
     await live.pool.query(`INSERT INTO attendance_records
       (id,org_id,user_id,work_date,timezone,first_in_at,status,is_workday,meta,created_at,updated_at)
       VALUES($1,$2,$3,$4,'UTC',$5,'partial',true,$6::jsonb,$5,$5)`,
-    [recordId,live.orgId,actor.userId,workDate,at('09:00'),JSON.stringify({ severe_late_count:0,severe_late_minutes:0,absence_late_count:0 })])
+    [recordId,live.orgId,actor.userId,day,on('09:00'),JSON.stringify({ severe_late_count:0,severe_late_minutes:0,absence_late_count:0 })])
     const original = await row(recordId)
     const evidence: AttendanceLegacyRepairEvidenceV1 = {
-      schemaVersion:1,kind:'archived_legacy_rule_context',orgId:live.orgId,userId:actor.userId,recordId,workDate,timezone:'UTC',
+      schemaVersion:1,kind:'archived_legacy_rule_context',orgId:live.orgId,userId:actor.userId,recordId,workDate:day,timezone:'UTC',
       expectedRecordFingerprint:attendanceLegacyRepairRecordFingerprintV1(original),
-      archive:{reference:'synthetic-original-default-context',capturedAt:at('09:00'),reviewedBy:admin.userId,attestation:'historical_source_reviewed'},
+      archive:{reference:'synthetic-original-default-context',capturedAt:on('09:00'),reviewedBy:admin.userId,attestation:'historical_source_reviewed'},
       rule:{id:randomUUID(),orgId:live.orgId,timezone:'UTC',workStartTime:'09:00',workEndTime:'18:00',isOvernight:false,
         workingDays:[0,1,2,3,4,5,6],lateGraceMinutes:0,earlyGraceMinutes:0,roundingMinutes:1,
         severeLateThresholdMinutes:30,absenceLateThresholdMinutes:60,flexMode:null,flexRequiredMinutes:null,
@@ -65,7 +67,7 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
       calendar:{isWorkingDay:true,holiday:null},
       noWinningAssignment:{reasonCode:'UNSCHEDULED_NO_SHIFT',attestation:'no_winning_assignment_at_original_record_freeze'},
       attribution:{tailMinutes:120,approvedOvertimeWindows:[],attestation:'complete_historical_tail_and_approved_overtime'},
-      absoluteWindow:{startAt:at('09:00'),endAt:at('18:00')},attributionWindow:{startAt:at('09:00'),endAt:at('20:00')},
+      absoluteWindow:{startAt:on('09:00'),endAt:on('18:00')},attributionWindow:{startAt:on('09:00'),endAt:on('20:00')},
     }
     return {actor,recordId,original,evidence}
   }
@@ -105,8 +107,14 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
     await preview(live.pool,input(h.evidence))
     expect(await live.counts(h.actor.userId)).toEqual(before)
     expect((await live.pool.query('SELECT count(*)::int AS n FROM attendance_timezone_context_companions WHERE record_id=$1',[h.recordId])).rows).toEqual([{n:0}])
+    const revision=async()=>(await live.pool.query(`SELECT revision::text FROM attendance_record_target_revisions
+      WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,[live.orgId,h.actor.userId,workDate])).rows
+    const unrepaired=await revision()
+    expect(unrepaired).toHaveLength(1)
     const approved=await repair(h.evidence)
     expect(await row(h.recordId)).toEqual(h.original)
+    // The repair's one record write changes no value and bumps the day's target revision exactly once.
+    expect(await revision()).toEqual([{revision:String(Number(unrepaired[0].revision)+1)}])
     expect((await inspect(live.pool,{orgId:live.orgId,actorId:admin.userId})).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_PREFLIGHT_READY')
     await live.pool.query("UPDATE attendance_rules SET timezone='Asia/Tokyo',work_start_time='08:00',work_end_time='17:00' WHERE org_id=$1 AND is_default=true",[live.orgId])
     await addChangedHistoricalAssignment(h.actor)
@@ -114,9 +122,10 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
     expect(accepted.status,accepted.body.error?.code).toBe(200)
     expect(await row(h.recordId)).toMatchObject({timezone:'UTC',work_date:workDate,first_in_at:h.original.first_in_at,late_minutes:0,early_leave_minutes:0})
     expect(new Date((await row(h.recordId)).last_out_at).toISOString()).toBe(at('18:00'))
-    const after=await row(h.recordId)
+    const after=await row(h.recordId),afterRevision=await revision()
     expect((await apply(live.pool,approved)).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_ALREADY_APPLIED')
     expect(await row(h.recordId)).toEqual(after)
+    expect(await revision()).toEqual(afterRevision)
     const events=await live.pool.query('SELECT event_type,timezone,work_date::text FROM attendance_events WHERE org_id=$1 AND user_id=$2',[live.orgId,h.actor.userId])
     expect(events.rows).toEqual([{event_type:'check_out',timezone:'UTC',work_date:workDate}])
   })
@@ -249,6 +258,61 @@ describe('controlled legacy timezone repair actual HTTP/PostgreSQL', () => {
       expect(await row(h.recordId)).toEqual(h.original)
     } finally {await rm(directory,{recursive:true,force:true})}
   },60000)
+  // A result edit runs in one SERIALIZABLE transaction that also reads the companion. Stage a
+  // snapshot that predates the repair: the real repair stops after it has locked the record and
+  // before it writes the companion; the real result edit opens its transaction and waits on a lock
+  // the repair holds; then the repair freezes the day and commits. The edit window is measured from
+  // the real clock, so this case uses a recent day.
+  it('a result edit whose snapshot predates the repair keeps the repaired zone',async()=>{
+    const day=new Date(Date.now()-3*86400000).toISOString().slice(0,10)
+    punchClock.setOnlinePunchInstantForTests(day+'T20:00:00.000Z')
+    const edit=(recordId: string)=>live.request('/api/attendance/anomaly-result-edits',admin.token,{
+      orgId:live.orgId,recordId,expectedCalculationId:null,expectedCalculationVersion:null,
+      targetStatus:'normal',reason:'synthetic repair race check',evidence:[],idempotencyKey:randomUUID(),
+    })
+    const zones=async(recordId: string)=>(await live.pool.query(`SELECT r.timezone AS record_zone,c.timezone AS frozen_zone
+      FROM attendance_records r LEFT JOIN attendance_timezone_context_companions c ON c.record_id=r.id AND c.org_id=r.org_id
+      WHERE r.id=$1`,[recordId])).rows
+    const h=await historical(undefined,day),request=input(h.evidence),plan=await preview(live.pool,request)
+    const approved={...request,approvedSourceSha256:plan.sourceSha256,approvedPlanSha256:plan.planSha256}
+    // Today's rule is in another zone: an edit of a day without a companion writes Asia/Tokyo.
+    await live.pool.query("UPDATE attendance_rules SET timezone='Asia/Tokyo' WHERE org_id=$1 AND is_default=true",[live.orgId])
+    const control=await historical(undefined,day),controlled=await edit(control.recordId)
+    expect(controlled.status,controlled.raw).toBe(200)
+    expect(await zones(control.recordId)).toEqual([{record_zone:'Asia/Tokyo',frozen_zone:null}])
+    let reached!: (pid: number) => void
+    const atGate=new Promise<number>(done=>{reached=done})
+    let open!: () => void
+    const gate=new Promise<void>(done=>{open=done})
+    const gated: AttendanceLegacyRepairPoolV1={async connect(){
+      const client=await live.pool.connect()
+      return {release:()=>client.release(),async query(text: string,values?: unknown[]){
+        if(text.includes('INSERT INTO attendance_timezone_context_companions')){
+          reached((await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+          await gate
+        }
+        return client.query(text,values)
+      }}
+    }}
+    const repaired=apply(gated,approved)
+    let edited: ReturnType<typeof live.request> | undefined
+    let early: Awaited<ReturnType<typeof live.request>> | undefined
+    try {
+      const repairPid=await Promise.race([atGate,repaired.then(()=>{ throw new Error('repair finished before its companion insert') })])
+      edited=edit(h.recordId)
+      void edited.then(response=>{early=response},()=>undefined)
+      await vi.waitFor(async()=>{
+        if(early) throw new Error('edit answered before waiting on the repair: '+early.status+' '+early.raw)
+        const waiting=await live.pool.query(`SELECT pid FROM pg_stat_activity
+          WHERE pid<>$1 AND wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid))`,[repairPid])
+        expect(waiting.rows).toHaveLength(1)
+      },{timeout:15000,interval:20})
+    } finally { open() }
+    expect((await repaired).code).toBe('ATTENDANCE_TIMEZONE_LEGACY_REPAIR_APPLIED')
+    const result=await edited!
+    expect(await zones(h.recordId)).toEqual([{record_zone:'UTC',frozen_zone:'UTC'}])
+    expect(result.status,result.raw).toBe(200)
+  })
   it('preflight splits a same-zone untracked record out of BLOCKED only under multi-timezone off and the same default zone',async()=>{
     const scan=async()=>(await inspect(live.pool,{orgId:live.orgId,actorId:admin.userId})).counts
     const base=await scan()

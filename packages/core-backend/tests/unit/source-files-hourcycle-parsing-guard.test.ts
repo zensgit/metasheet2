@@ -389,6 +389,13 @@ const KNOWN_SITES: KnownSite[] = [
     kind: 'display',
   },
   {
+    // plugin-attendance/index.cjs `isSameTimezone()` — resolvedOptions().timeZone only
+    // canonicalizes the zone name; the formatter is never formatted or parsed.
+    file: 'plugins/plugin-attendance/index.cjs',
+    lineText: "const zone = (timeZone) => new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone",
+    kind: 'display',
+  },
+  {
     // plugin-attendance/index.cjs `getCachedIntlDateTimeFormat()` — the shared factory's OWN
     // construction. Its literal options are always `{ ...options, timeZone: tz }`: no
     // hour12/hourCycle token ever appears here directly — the real options come from each
@@ -787,7 +794,8 @@ describe('repo guard: h24-midnight hourCycle/hour12 parsing hazard (issue #4922)
     // 41 = 38 + the quiet-hours parsing formatter (hourCycle 'h23') + the YiDa issue-confirm write-back (slice Y9a):
     // one zone-validity probe and one hour-free date key.
     // 42 = 41 + the resolvedOptions-only canonicalization of the additional display timezones.
-    expect(KNOWN_SITES.length).toBe(42)
+    // 43 = 42 + the attendance import's zone-name comparison (resolvedOptions only).
+    expect(KNOWN_SITES.length).toBe(43)
   })
 
   it('KNOWN_SITES covers exactly the real Intl.DateTimeFormat sites in the domain (set equality via coverageDiff — a new site reds this until classified)', () => {

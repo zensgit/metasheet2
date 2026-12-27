@@ -721,6 +721,23 @@ const CURATED_DEBT_ENTRIES = [
     ].includes([site.relPath, site.enclosingSymbol, site.table, site.verb].join('::')),
   },
 
+  {
+    id: 'X10',
+    title: 'Multi-timezone frozen-zone guard: the operator legacy repair writes its locked record without changing a value, after appending the companion, so a stale-snapshot writer retries.',
+    owningSlice: 'attendance-multitimezone-frozen-zone-guard',
+    sharedHook: false,
+    canonicalizedBy: 'attendance-multitimezone-frozen-zone-guard',
+    // One exact site: runRepair's `UPDATE attendance_records SET updated_at=updated_at` on the record
+    // it already holds FOR UPDATE, under the reviewed source/plan approval, the rollout/runtime locks
+    // and the original-row CAS. It changes no value (to_jsonb(record) and the reviewed fingerprint stay
+    // the same, so the zone guard does not fire); its only effect is the revision trigger's bump, which
+    // makes a REPEATABLE READ/SERIALIZABLE writer whose snapshot predates the companion fail with
+    // 40001. An attendance_records writer in any other symbol or file, or another verb, is not claimed.
+    claims: (site) =>
+      [site.relPath, site.enclosingSymbol, site.table, site.verb].join('::')
+        === 'packages/core-backend/src/attendance/attendance-timezone-legacy-repair.ts::runRepair::attendance_records::update',
+  },
+
 ]
 
 // Non-attendance generic-shared-function allowlist (§8.4: "Shared tables such as

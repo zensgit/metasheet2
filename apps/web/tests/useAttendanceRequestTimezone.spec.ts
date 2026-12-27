@@ -181,6 +181,23 @@ describe('related document trusted target timezone state', () => {
     expect(attendanceTimezoneErrorMessage(code, (_en, zh) => zh)).toBe('有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
     expect(attendanceTimezoneErrorMessage(code, en => en)).toBe('Some employees have shifts that have already started (under the current or the changed settings), and this change would affect them. Nothing was saved. Save again after those shifts have ended.')
   })
+  it('explains a refused write when the day timezone is already frozen', () => {
+    const code = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
+    const toZh = (_en: string, zh: string) => zh
+    const toEn = (en: string) => en
+    const zh = '这一天的时区已经冻结，因此写入已被拒绝，考勤记录没有任何改动。'
+    const en = 'This day\'s timezone is frozen, so the write was refused. No attendance records were changed.'
+    expect(attendanceTimezoneErrorMessage(code, toZh)).toBe(zh)
+    expect(attendanceTimezoneErrorMessage(code, toZh)).toBe(attendanceTimezoneErrorMessage(code, toZh))
+    expect(attendanceTimezoneErrorMessage(code, toEn)).toBe(en)
+    expect(attendanceTimezoneErrorMessage(code, toEn)).toBe(attendanceTimezoneErrorMessage(code, toEn))
+    expect(zh).not.toBe(code)
+    expect(en).not.toBe(code)
+    expect(zh.length).toBeGreaterThan(0)
+    expect(en.length).toBeGreaterThan(0)
+    expect(attendanceTimezoneErrorMessage('ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT', toZh)).toBe('有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
+    expect(attendanceTimezoneErrorMessage('SERVER_BODY_NOT_SHOWN', toEn)).toBeNull()
+  })
   it('does not guess a target after HTTP or network failure', async () => {
     const f = fixture(vi.fn(async () => response({ ok: false, error: { code: 'private-value' } }, 409)))
     await settle();expect(f.state.failed.value).toBe(true);expect(f.state.times()).toBeNull()

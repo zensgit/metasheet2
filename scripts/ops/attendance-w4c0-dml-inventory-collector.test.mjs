@@ -1720,3 +1720,30 @@ test('D3 trip authority curated claims match four live exact DML sites and rejec
   assert.deepEqual(classified.unclaimed, [])
   assert.deepEqual(classified.claimsByEntryId.get('X09'), [parent])
 })
+
+test('frozen-zone repair record write is one exact claimed site and rejects neighboring writers', () => {
+  const entry = CURATED_DEBT_ENTRIES.find(candidate => candidate.id === 'X10')
+  assert.equal(entry?.canonicalizedBy, 'attendance-multitimezone-frozen-zone-guard')
+  const relPath = 'packages/core-backend/src/attendance/attendance-timezone-legacy-repair.ts'
+  const sites = scanFileForDmlSites(relPath, fs.readFileSync(path.join(rootDir, relPath), 'utf8'))
+    .filter(site => site.table === 'attendance_records')
+  assert.deepEqual(sites.map(site => [site.enclosingSymbol, site.verb]), [['runRepair', 'update']])
+  const tracked = classifyCensus(sites).trackedSites
+  assert.equal(tracked.length, 1)
+  const classified = classifyTrackedSites(tracked)
+  assert.deepEqual(classified.unclaimed, [])
+  assert.deepEqual(classified.claimsByEntryId.get('X10'), tracked)
+  for (const change of [
+    { relPath: 'packages/core-backend/src/attendance/attendance-timezone-unreviewed.ts' },
+    { enclosingSymbol: 'inspectAttendanceTimezoneLegacyRepairV1' },
+    { table: 'attendance_requests' },
+    { verb: 'delete' },
+  ]) {
+    assert.equal(entry.claims({ ...tracked[0], ...change }), false,
+      'changing any exact identity component must not inherit the repair claim')
+  }
+  const neighbor = scanFileForDmlSites(relPath,
+    'async function neighboringRepairWriter(db) { await db.query("UPDATE attendance_records SET timezone=$1 WHERE id=$2") }')
+  assert.equal(neighbor.length, 1)
+  assert.equal(classifyTrackedSites(classifyCensus(neighbor).trackedSites).unclaimed.length, 1)
+})
