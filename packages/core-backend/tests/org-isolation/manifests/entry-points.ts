@@ -2334,6 +2334,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'delay plugins/plugin-integration-core/lib/yida-form-transport.cjs createYidaFormTransport.send setTimeout((function))',
     'delay plugins/plugin-integration-core/lib/yida-token-client.cjs createYidaTokenClient.startFlight setTimeout((function))',
     'delay src/auth/user-access-transaction.ts runUserAccessTransaction.arm setTimeout((function))',
+    'delay src/data-adapters/MSSQLAdapter.ts MSSQLAdapter.query setTimeout((function))',
     'delay src/gateway/RateLimiter.ts MemoryRateLimitStore.set setTimeout((function))',
     'delay src/lifecycle/client-connection-shutdown.ts createClientConnectionShutdown.begin setTimeout(closeClients)',
     'delay src/lifecycle/client-connection-shutdown.ts createClientConnectionShutdown.begin.closeClients setTimeout(lastClose)',
