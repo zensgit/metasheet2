@@ -108,6 +108,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)': 'object',
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)': 'object',
   'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()': 'object',
+  'scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)': 'object',
   // MX-33
   'GET /api/plm-embed/bom-review/context': 'ticket',
   'GET /api/plm-embed/config': 'none',
@@ -173,6 +174,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'timer plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs AttendanceSessionOrgShadowRecorderV1.start setInterval((function))': 'object',
   'timer src/services/AttendanceScheduler.ts AttendanceScheduler.startTickLoop setInterval((function))': 'object',
   'workday-provider plugin-attendance': 'object',
+  'timer-alias plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler setTimeout(setTimer = setTimeout)': 'object',
   // MX-42
   'plugin-api after-sales-approval-bridge.getRefundApproval': 'object',
   'plugin-api after-sales-approval-bridge.submitRefundApproval': 'object',
@@ -216,4 +218,5 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   // MX-50
   'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)': 'object',
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()': 'object',
+  'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))': 'object',
 }

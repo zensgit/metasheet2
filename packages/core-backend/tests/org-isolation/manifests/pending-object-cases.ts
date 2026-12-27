@@ -795,6 +795,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)',
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)',
   'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()',
+  'scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)',
   // MX-33
   'DELETE /api/plm-embed/discussion/threads/:threadId/comments/:commentId',
   'DELETE /api/plm-workbench/filter-presets/team/:id',
@@ -1213,6 +1214,8 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'socket src/services/CollabService.ts CollabService.onConnection this.io.on(connection)',
   'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)',
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()',
+  'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))',
+  'listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)',
   // MX-51
   'port src/index.ts MetaSheetServer.startOnce collabService.setCommentRoomAuthChecker((function))',
   'port src/index.ts MetaSheetServer.startOnce collabService.setSheetRoomAuthChecker((function))',
@@ -1259,6 +1262,10 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:subscribe)',
   'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:unsubscribe)',
   'socket src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.register socket.on(yjs:update)',
+  'listener src/collab/yjs-sync-service.ts YjsSyncService.publish doc.on(update)',
+  'listener src/collab/yjs-sync-service.ts YjsSyncService.applyRecordValues doc.on(update)',
+  'listener src/collab/yjs-websocket-adapter.ts stageYjsUpdate staging.on(afterTransaction)',
+  'subscription src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.setRealtimeProtection protection.subscribe((function))',
   // MX-54
   'subscription src/services/CollabService.ts CollabService.setupEventListeners this.eventBus.subscribe(spreadsheet.cell.updated)',
   // MX-55
@@ -1272,6 +1279,8 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-56
   'push src/index.ts MetaSheetServer.createCoreAPI.broadcastTo this.injector.get(ICollabService).broadcastTo(room)',
   'push src/index.ts MetaSheetServer.createCoreAPI.sendTo this.injector.get(ICollabService).sendTo(userId)',
+  'listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)',
+  'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)',
   // MX-60
   'schedule src/directory/directory-sync-scheduler.ts applySchedule scheduler.schedule(jobName)',
   'start src/index.ts MetaSheetServer.startOnce startDirectorySyncScheduler()',

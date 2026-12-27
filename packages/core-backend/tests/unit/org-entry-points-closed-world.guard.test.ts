@@ -60,6 +60,18 @@ const UNREACHED_ROUTE_SITES: Readonly<Record<string, string>> = {
     'not called: see above',
   'plugins/sample-basic/index.cjs install ctx.api.http.addRoute(get)':
     'the plugin loader calls activate, never install',
+  // The scan reads shapes, not types, and errs towards reporting: what only looks like a registration is named here.
+  'packages/core-backend/src/canary/CanaryInterceptor.ts CanaryInterceptor.wrap router.route(topic)':
+    'not a registration: the canary router picks a message version',
+  'packages/core-backend/src/data-adapters/PLMAdapter.ts PLMAdapter.removeBomSubstitute this.delete(`/api/v1/bom/${bomLineId}/substitutes/${substituteId}`)':
+    'not a registration: the adapter calls the PLM server',
+  'packages/core-backend/src/routes/univer-meta.ts runRecoveryPostCommitSideEffects r.patch()':
+    'not a registration: a field of a record',
+  // Dormant: the loader calls activate, and this plugin only has onLoad. Wired up, both would answer without credentials.
+  'plugins/plugin-telemetry-otel/dist/index.js get(/metrics)':
+    'dormant: onLoad is never called, and the plugin needs FEATURE_OTEL',
+  'plugins/plugin-telemetry-otel/dist/index.js get(/metrics/otel)':
+    'dormant: see above',
 }
 
 /** `app.use`/`router.use` sites the walk cannot reach: the other branch of a switch, or a fallback. */
@@ -89,7 +101,10 @@ const UNMOUNTED_ROUTE_FILES = [
   'packages/core-backend/src/routes/metrics-demo.ts',
 ]
 
-const siteKey = (site: SourceSite): string => `${site.file} ${site.within} ${site.callee}(${site.arg})`
+/** A build names things as it pleases, so a compiled plugin's site is told by its verb and path alone. */
+const siteKey = (site: SourceSite): string => /^plugins\/[^/]+\/dist\//.test(site.file)
+  ? `${site.file} ${site.callee.split('.').pop()}(${site.arg})`
+  : `${site.file} ${site.within} ${site.callee}(${site.arg})`
 
 let runtime: RuntimeInventory
 let scan: StaticScan
@@ -411,6 +426,58 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     expect(difference(owed, PENDING_OBJECT_CASES), 'write the case, or list the row in pending-object-cases.ts').toEqual([])
     expect(difference(PENDING_OBJECT_CASES, owed), 'listed rows that have a case now, or are gone: delete the lines').toEqual([])
     expect(PENDING_OBJECT_CASES.length).toBe(new Set(PENDING_OBJECT_CASES).size)
+  })
+})
+
+/** The same entry written another way is still seen: each of these once stayed out of sight. */
+describe('the static scan sees an entry however it is written', () => {
+  const found = scanText('packages/core-backend/src/snippet.ts', `
+    export function wire(context, router, importQueue, emitter, socket) {
+      context.app.get('/through-the-context', handler)
+      const { get } = router
+      const bound = router.post.bind(router)
+      context.host.put('/on-an-unknown-receiver', handler)
+      router.get(ENDPOINTS.users, handler)
+      const tick = setInterval
+      const { setTimeout: later } = globalThis
+      cron.job('* * * * *', sweep)
+      new cron.CronJob('* * * * *', sweep)
+      const jobs = importQueue
+      jobs.process('commit', worker)
+      emitter.on('record.created', onRecord)
+      emitter.subscribe('record.created', (record) => sweep(record))
+      socket.on('join', join)
+      const cronLibrary = require('node-cron')
+    }
+  `)
+  const nonHttp = found.nonHttp.map(site => `${site.kind} ${site.callee}`)
+
+  it('routes: through the context, destructured, bound, on an unknown receiver, or with a path kept elsewhere', () => {
+    expect(found.routeSites.map(site => site.callee)).toEqual(
+      ['context.app.get', 'router destructured', 'router.post', 'context.host.put', 'router.get'])
+  })
+
+  it('timers kept under another name, other schedulers, and a scheduling library', () => {
+    expect(nonHttp.filter(entry => /^(timer|schedule)/.test(entry))).toEqual([
+      'timer-alias setInterval', 'timer-alias setTimeout', 'schedule cron.job', 'schedule new cron.CronJob', 'scheduler-lib require',
+    ])
+  })
+
+  it('a queue in a variable, an emitter, a subscriber and a socket in a file that names no socket library', () => {
+    expect(nonHttp.filter(entry => /^(queue|listener|subscription|socket)/.test(entry))).toEqual(
+      ['queue jobs.process', 'listener emitter.on', 'subscription emitter.subscribe', 'listener socket.on'])
+  })
+
+  it('not a stream\'s lifecycle, not a query builder\'s on, not a timer type', () => {
+    const quiet = scanText('packages/core-backend/src/snippet.ts', `
+      stream.on('error', reject)
+      process.on('SIGTERM', stop)
+      join.on('r.user_id', '=', userId)
+      let handle: ReturnType<typeof setTimeout>
+      interface Timers { setTimeout(callback: () => void, ms: number): unknown }
+      cache.get('/a-key')
+    `)
+    expect([...quiet.nonHttp, ...quiet.routeSites].map(site => site.callee)).toEqual([])
   })
 })
 

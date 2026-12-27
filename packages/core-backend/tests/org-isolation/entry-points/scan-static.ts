@@ -11,8 +11,13 @@
  *   call site of the kinds above. A job is what the schedulers take — an object or class with a `name` and a `run` —
  *   and each one is its own entry, identified by file and name.
  *
- * What it does not see: a loop written as `while (…) { await sleep() }`, and a registration reached only through a
- * computed method name on a receiver that is not a router.
+ * Shapes are matched by what is called, not by who is called, and err towards reporting: an entry written another way
+ * (a route through `context.app`, a bound or destructured verb, a timer kept under another name, a queue or an emitter
+ * held in a variable) has to show up, and what turns out not to be an entry is named with its reason by the guard.
+ *
+ * What it still does not see: a loop written as `while (…) { await sleep() }`; a method name computed at run time on a
+ * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and a listener
+ * for a stream or process lifecycle event (`LIFECYCLE_EVENT`) in a file that has no socket library.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -32,7 +37,9 @@ export interface SourceSite {
   arg: string
 }
 
-export type NonHttpKind = 'timer' | 'delay' | 'queue' | 'schedule' | 'socket' | 'subscription' | 'start' | 'port' | 'job' | 'push'
+export type NonHttpKind =
+  | 'timer' | 'delay' | 'timer-alias' | 'queue' | 'schedule' | 'scheduler-lib' | 'socket' | 'listener' | 'subscription'
+  | 'start' | 'port' | 'job' | 'push'
 
 export interface StaticScan {
   /** `x.get/post/…(path, …)`, `x.route(p)`, `addRoute(method, path, …)` */
@@ -91,7 +98,7 @@ export function runtimeSourceFiles(): string[] {
 }
 
 const VERBS = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'options', 'head'])
-const ROUTER_RECEIVER = /^(this\.)?(app|r|router|authRouter)$|[Rr]outer$|[Rr]outes$/
+const ROUTER_RECEIVER = /^(this\.)?r$|(^|\.)(app|router|authRouter)$|[Rr]outer$|[Rr]outes$/
 
 function textOf(node: ts.Node, source: ts.SourceFile): string {
   const text = node.getText(source).replace(/\s+/g, ' ')
@@ -137,6 +144,12 @@ const QUEUE_RECEIVER = /([Qq]ueue|(^|\.)provider)$/
 const SCHEDULE_RECEIVER = /(cron|[Ss]cheduler|delayService|^this)$/
 const ROUTER_FACTORY = /^(express\.)?Router$|^express$/
 const ROUTER_TYPE = /^(express\.)?(Router|IRouter|Express|Application)$/
+const LISTEN_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
+/** Events every stream, connection and process has: nothing enters the server through them. */
+const LIFECYCLE_EVENT = /^(error|data|end|close|finish|drain|open|timeout|aborted|connect|ready|SIG[A-Z]+)$/
+const SUBSCRIBE_METHODS = new Set(['subscribe', 'subscribePattern', 'createRpcHandler'])
+const TIMER_NAME = /^(setInterval|setTimeout|setImmediate)$/
+const SCHEDULER_LIBRARY = /^(cron|node-cron|croner|node-schedule|bull|bullmq|agenda|bree|toad-scheduler)$/
 const START_NAME = /^(start|boot|subscribe|resume|recover|reconcile|requeue|schedule)([A-Z]|$)|^initialize$/
 const PORT_NAME = /^(register[A-Z]\w*(Port|Provider|Resolver|Source|Handler|Sink)|set[A-Z]\w*(Checker|Broadcaster|Resolver|Provider|Port|Interceptor))$/
 
@@ -153,6 +166,39 @@ function routerNames(source: ts.SourceFile): Set<string> {
   }
   visit(source)
   return names
+}
+
+const isFunction = (node: ts.Node): boolean => ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+
+/** A path held somewhere else, whatever its name is. A literal that does not look like a path is not one. */
+const isHeldElsewhere = (node: ts.Node | undefined): boolean => !!node
+  && (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isCallExpression(node))
+
+const startsWithSlash = (node: ts.Node | undefined): boolean => !!node
+  && ((ts.isStringLiteralLike(node) && node.text.startsWith('/')) || (ts.isTemplateExpression(node) && node.head.text.startsWith('/')))
+
+/** `emitter.on(event, handler)`: the handler second, so a query builder's `.on(column, '=', value)` is not one. */
+function isListener(call: ts.CallExpression): boolean {
+  const [event, handler] = call.arguments
+  if (!event || !handler) return false
+  if (!(isFunction(handler) || ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler))) return false
+  return !(ts.isStringLiteralLike(event) && LIFECYCLE_EVENT.test(event.text))
+}
+
+/**
+ * A timer function named without being called there: kept, passed on or renamed, to be called under a name no other
+ * rule knows. Not a member of a type and not a property being named.
+ */
+function isTimerAlias(node: ts.Identifier): boolean {
+  if (!TIMER_NAME.test(node.text)) return false
+  const parent = node.parent
+  if (ts.isCallExpression(parent) && parent.expression === node) return false
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node
+    && ts.isCallExpression(parent.parent) && parent.parent.expression === parent) return false
+  if (ts.isImportSpecifier(parent)) return parent.propertyName === node
+  if ((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent)
+    || ts.isMethodSignature(parent) || ts.isPropertySignature(parent)) && parent.name === node) return false
+  return true
 }
 
 /** A `setTimeout` that only bounds or sleeps an await: written inside a Promise, or settling one. */
@@ -263,11 +309,36 @@ export function scanText(
     })
   }
 
+  const inType = (node: ts.Node): boolean => {
+    for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) if (ts.isTypeNode(parent)) return true
+    return false
+  }
+
   const visit = (node: ts.Node): void => {
     const scopeName = nameOfScope(node, source)
     if (scopeName) scope.push(scopeName)
     const jobName = jobNameOf(node, source)
     if (jobName && !factoryParameter(node, jobName, source)) job(node, jobName)
+    if (ts.isIdentifier(node) && isTimerAlias(node) && !inType(node)) {
+      result.nonHttp.push({ kind: 'timer-alias', ...site(node, node.text, node.parent) })
+    }
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && SCHEDULER_LIBRARY.test(node.moduleSpecifier.text)
+      && !node.importClause?.isTypeOnly) {
+      result.nonHttp.push({ kind: 'scheduler-lib', ...site(node, 'import', node.moduleSpecifier) })
+    }
+    if (ts.isNewExpression(node) && /(Cron|CronJob)$/.test(node.expression.getText(source))) {
+      result.nonHttp.push({ kind: 'schedule', ...site(node, `new ${textOf(node.expression, source)}`, node.arguments?.[0]) })
+    }
+    // A verb taken off a router without being called there: bound, kept, passed on or destructured.
+    if (ts.isPropertyAccessExpression(node) && (VERBS.has(node.name.text) || node.name.text === 'route')
+      && isRouter(textOf(node.expression, source)) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+      result.routeSites.push(site(node.name, `${textOf(node.expression, source)}.${node.name.text}`, undefined))
+    }
+    if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer
+      && isRouter(textOf(node.initializer, source))
+      && node.name.elements.some(element => VERBS.has((element.propertyName ?? element.name).getText(source)))) {
+      result.routeSites.push(site(node.name, `${textOf(node.initializer, source)} destructured`, node.name))
+    }
     if (ts.isCallExpression(node)) {
       const target = node.expression
       const [first] = node.arguments
@@ -275,6 +346,9 @@ export function scanText(
         const name = target.text
         const position = jobMakers.get(name)
         if (position !== undefined) job(node, node.arguments[position])
+        if (name === 'require' && first && ts.isStringLiteralLike(first) && SCHEDULER_LIBRARY.test(first.text)) {
+          result.nonHttp.push({ kind: 'scheduler-lib', ...site(target, name, first) })
+        }
         if (name === 'setInterval') result.nonHttp.push({ kind: 'timer', ...site(target, name, first) })
         else if (name === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...site(target, name, first) }) }
         else if (name === 'addRoute') result.routeSites.push(site(target, name, first))
@@ -287,12 +361,16 @@ export function scanText(
         const here = () => site(target.name, callee, first)
         if (method === 'setInterval') result.nonHttp.push({ kind: 'timer', ...here() })
         else if (method === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...here() }) }
-        else if (method === 'process' && QUEUE_RECEIVER.test(receiver)) result.nonHttp.push({ kind: 'queue', ...here() })
-        else if (method === 'schedule' && SCHEDULE_RECEIVER.test(receiver)) result.nonHttp.push({ kind: 'schedule', ...here() })
+        else if (method === 'process' && (QUEUE_RECEIVER.test(receiver) || node.arguments.some(isFunction)
+          || (!!first && ts.isStringLiteralLike(first) && node.arguments.length >= 2))) result.nonHttp.push({ kind: 'queue', ...here() })
+        else if (method === 'schedule' && (SCHEDULE_RECEIVER.test(receiver) || node.arguments.some(isFunction))) {
+          result.nonHttp.push({ kind: 'schedule', ...here() })
+        } else if (method === 'job' && /cron/i.test(receiver)) result.nonHttp.push({ kind: 'schedule', ...here() })
         else if (method === 'addRoute') result.routeSites.push(here())
         else if (method === 'registerJob') result.nonHttp.push({ kind: 'job', ...here() })
-        else if (VERBS.has(method) && isRouter(receiver) && looksLikePath(first) && node.arguments.length >= 2) result.routeSites.push(here())
-        else if (method === 'route' && isRouter(receiver) && looksLikePath(first)) result.routeSites.push(here())
+        else if (VERBS.has(method) && node.arguments.length >= 2
+          && (isRouter(receiver) ? looksLikePath(first) || isHeldElsewhere(first) : startsWithSlash(first))) result.routeSites.push(here())
+        else if (method === 'route' && isRouter(receiver) && (looksLikePath(first) || isHeldElsewhere(first))) result.routeSites.push(here())
         else if (method === 'use' && isRouter(receiver)) result.useSites.push(here())
         if (PORT_NAME.test(method)) result.nonHttp.push({ kind: 'port', ...here() })
         if (usesSockets && (method === 'on' || method === 'of') && SOCKET_RECEIVER.test(receiver) && first && ts.isStringLiteralLike(first)) {
@@ -301,6 +379,10 @@ export function scanText(
           result.nonHttp.push({ kind: 'subscription', ...here() })
         } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
           result.nonHttp.push({ kind: 'start', ...here() })
+        } else if (LISTEN_METHODS.has(method) && isListener(node)) {
+          result.nonHttp.push({ kind: 'listener', ...here() })
+        } else if (SUBSCRIBE_METHODS.has(method) && node.arguments.some(isFunction)) {
+          result.nonHttp.push({ kind: 'subscription', ...here() })
         }
         // Where something is sent to a user or a room: the outbound side of the realtime surface.
         if (method === 'sendTo' || method === 'broadcastTo') result.nonHttp.push({ kind: 'push', ...here() })
