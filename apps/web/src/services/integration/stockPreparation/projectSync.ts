@@ -59,7 +59,12 @@
 // lifted into a result. The one business string on this whole surface is the project number the
 // OPERATOR TYPED, which the panel echoes back to them and which never comes from a response.
 import { apiFetch } from '../../../utils/api'
-import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
+import {
+  buildQueryString,
+  TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS,
+  type IntegrationApiEnvelope,
+  type IntegrationScope,
+} from '../workbench'
 import { createMaterialRulesApi } from './materialChangeRules'
 import { latestRestoredQuantityReviews, restoredQuantityReviewContextOf, type RestoredQuantityReview } from './refreshChangePlan'
 import { createStockPrepRefreshQueueApi, readLatestStockPrepQuantityReview } from './refreshQueue'
@@ -86,6 +91,7 @@ export type StockPreparationProjectSyncStepStatus = 'pending' | 'ok' | 'skip' | 
 /** The closed reason vocabulary. The panel maps these to prose; nothing else reaches the DOM. */
 export type StockPreparationProjectSyncReason =
   | 'SPLIT_BATCH_REVIEW_REQUIRED'
+  | 'INCOMPLETE_REPARENTED_PREP_FIELDS'
   // 1. 试算
   | 'PLAN_READY'
   | 'PLAN_HELD_FOR_CONFIRMATION'
@@ -857,6 +863,7 @@ export function classifyRefreshApplyFailure(
   errorCode: string | null,
   context: { status?: number; partial?: boolean | null; detailReason?: string | null } = {},
 ): StockPreparationProjectSyncReason | null {
+  if (context.status === 409 && errorCode === TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS) return 'INCOMPLETE_REPARENTED_PREP_FIELDS'
   if (context.status === 409 && context.detailReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON
     && (errorCode === 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED' || errorCode === STOCK_PREP_CHANGE_PLAN_STALE_CODE)) {
     return 'WRITE_PROTECTED_SPEC_CHANGE'
@@ -934,6 +941,7 @@ export function classifyPlanReadFailureReason(
     return STOCK_PREP_PROJECT_SHEET_ONLY_REFUSAL_REASONS[errorCode]
   }
   if (errorCode === 'TARGET_SHEET_FOREIGN_PROJECT') return 'PLAN_READ_FAILED_FOREIGN_PROJECT'
+  if (status === 409 && errorCode === TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS) return 'INCOMPLETE_REPARENTED_PREP_FIELDS'
   if (errorCode === STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return 'SPLIT_BATCH_REVIEW_REQUIRED'
   // PR B: BY CODE, ahead of the status rules, and a FAILURE on both (classifyPlanStep marks every reason of a
   // refused dry run `fail`): the panel never auto-starts the large lane on a pilot project's over-cap refusal

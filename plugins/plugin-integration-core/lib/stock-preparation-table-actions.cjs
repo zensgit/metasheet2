@@ -70,6 +70,7 @@ const {
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
+const { hasReparentedPrepFields } = require('./stock-preparation-reparented-prep-fields.cjs')
 const { holdFingerprint, isOrdinarySpecificationOnlyChange } = require('./stock-preparation-continuation-pairing.cjs')
 const {
   buildConflictPolicyReview,
@@ -3120,6 +3121,24 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   }
 }
 
+// An incomplete expansion cannot transfer preparation fields. Accepting held rows would still
+// retire their filled predecessors, so check the final plan before minting and again under the lease.
+function assertSafePartialPull({ expansion, existingRows, plan, hasGlobalErrors }) {
+  // Global failures (including a bounded preview) already have their own refusal path.
+  if (hasGlobalErrors || !plan.counts[DECISIONS.INACTIVE] || isCompleteComputation(expansion)) return
+  const inactiveKeys = new Set(plan.decisions
+    .filter((decision) => decision.decision === DECISIONS.INACTIVE)
+    .map((decision) => decision.idempotencyKey))
+  if (hasReparentedPrepFields(existingRows, expansion.rows, inactiveKeys)) {
+    throw new StockPreparationTableActionError(
+      409,
+      'TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS',
+      'The BOM is incomplete. Correct the PLM data and pull again to preserve preparation fields on moved parts.',
+      { partial: false },
+    )
+  }
+}
+
 // The `record` of every ADD decision of `plan` — what the manual-row reminder compares against (ADR §5.3: ADD only).
 function addRecordsOfPlan(plan) {
   const decisions = plan && Array.isArray(plan.decisions) ? plan.decisions : []
@@ -3352,6 +3371,7 @@ async function dryRunStockPreparationAction(input = {}) {
   // none left => 409 STATE_MOVED `execution_finished_during_preview` (preview again), before the reconciliation. The
   // preview's answer is advisory; the apply's in-lease row check is the guarantee.
   const recovery = dryRun.refresh && dryRun.refresh.governed ? await previewRecoveryRechecked(dryRun.refresh) : null
+  if (!recovery) assertSafePartialPull(dryRun)
   // PR-3a (design §8.4, D-13 / TD-24): THE ONE hold reconciliation of a governed, COMPLETE preview — after the
   // pilot guard and BEFORE the token block, so a store failure (503) or a decision that landed since the consult
   // (409 STATE_MOVED) leaves no token and no `small_preview` bump. A settling preview settles here.
@@ -3973,12 +3993,16 @@ async function applyStockPreparationAction(input = {}) {
   //   acceptManualConfirmHold included: a suspension is never a manual_confirm) -> the token's refresh binding.
   // Not governed: a token carrying a refresh binding was minted for a governed project and is refused.
   let refreshOutcome = null
-  if (dryRun.refresh && dryRun.refresh.governed) {
+  const governedApply = Boolean(dryRun.refresh && dryRun.refresh.governed)
+  if (governedApply) {
     refreshOutcome = await reconcileComputation(dryRun, {
       lane: 'small_apply',
       prepareProtectedSpecReopen: input.prepareProtectedSpecReopen,
     })
     assertNoUnfinishedExecution(dryRun.refresh.consult, projectWriteGuard)
+  }
+  assertSafePartialPull(dryRun)
+  if (governedApply) {
     if (!dryRun.refresh.complete) {
       throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable', { reason: 'refresh_incomplete_computation', partial: false })
     }
@@ -4015,7 +4039,6 @@ async function applyStockPreparationAction(input = {}) {
   // No-op on the sandbox path (mode!=='production'); rejects before any write on the production path.
   const cleanRowCount = (dryRun.plan.counts[DECISIONS.ADD] || 0) + (dryRun.plan.counts[DECISIONS.UPDATE] || 0)
   assertProductionCleanRowsWithinBound(applyGate, cleanRowCount)
-  const governedApply = Boolean(dryRun.refresh && dryRun.refresh.governed)
   const intentExpectedRecords = governedApply ? expectedRecordsOf(dryRun) : null
   // A confirmation may predate opt-in. A governed project can also receive
   // direct updates after its pilot marker is cleared. Check every planned

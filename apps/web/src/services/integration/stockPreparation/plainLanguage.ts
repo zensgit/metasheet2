@@ -1179,6 +1179,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '把复核页的每一页都看完后再完成复核。',
     enNext: 'Read every page of the review, then complete it.',
   }),
+  TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS: Object.freeze({
+    zh: '部分零件更换了父件，BOM 展开不完整。为保留已填写的备料信息，本次未写入。',
+    en: 'Some parts moved to a new parent. The BOM is incomplete, so the pull stopped before writing any rows to protect your preparation details.',
+    zhNext: '请先在 PLM 中补全缺件或修正其他 BOM 异常，再重新拉取。',
+    enNext: 'Add the missing components in PLM or correct other BOM issues, then pull again.',
+  }),
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED: Object.freeze({
     zh: '备料表已有按批次拆分下发的物料，本次自动同步已暂停。',
     en: 'Automatic sync paused because the preparation sheet already contains materials dispatched in separate batches.',
@@ -3830,6 +3836,7 @@ export function stockPrepEnumPlain(
  */
 export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
   SPLIT_BATCH_REVIEW_REQUIRED: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED,
+  INCOMPLETE_REPARENTED_PREP_FIELDS: STOCK_PREP_ERROR_PLAIN.TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS,
   // 1. 试算
   PLAN_READY: Object.freeze({
     zh: '算好了,没有需要人拿主意的地方',

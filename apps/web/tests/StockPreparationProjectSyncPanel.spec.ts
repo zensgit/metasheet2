@@ -1035,6 +1035,24 @@ describe('StockPreparationProjectSyncPanel', () => {
     if (blockedStep === 'dry-run') expect(double.apply).not.toHaveBeenCalled()
   })
 
+  it.each(['dry-run', 'apply'] as const)('explains how to protect preparation data when an incomplete pull blocks %s', async (blockedStep) => {
+    const code = 'TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS'
+    const reject = vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/refresh', { code, detailPartial: false }))
+    const double = api(blockedStep === 'dry-run' ? { dryRun: reject } : { apply: reject })
+    const root = mountPanel({ api: double, canOpenRefreshQueue: true })
+    await runSync(root)
+
+    const step = root.querySelector(`[data-step="${blockedStep}"]`)
+    expect(step?.getAttribute('data-status')).toBe('fail')
+    expect(step?.textContent).toContain('更换了父件')
+    expect(step?.textContent).toContain('未写入')
+    expect(step?.textContent).toContain('在 PLM 中补全缺件')
+    expect(step?.textContent).toContain('重新拉取')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-tech"]')?.textContent).toContain(code)
+    expect(double.archive).not.toHaveBeenCalled()
+    if (blockedStep === 'dry-run') expect(double.apply).not.toHaveBeenCalled()
+  })
+
   it('P-07: a bare 403 on the plan is named as a permission refusal', async () => {
     const double = api({
       dryRun: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(403, '/dry-run', {})),

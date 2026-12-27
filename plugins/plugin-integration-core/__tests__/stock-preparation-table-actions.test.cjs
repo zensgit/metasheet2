@@ -1548,6 +1548,68 @@ async function testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch() 
   }
 }
 
+function addMissingSiblingBranch(data) {
+  data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-D', bom_id: 'BOM-D', SysVer: 'V1', bom_able: true })
+  data.DN_PDM_BomDetailsInfo.push({ bom_pid: 'BOM-D', part_id: 'PART-MISSING', Bom_ExAttr1: '1' })
+}
+
+async function testIncompletePullRefusesPreparedMoveBeforeAnyWrite() {
+  for (const [part, days] of [['PART-A', 4], ['PART-B', 0]]) {
+    let source
+    const fixture = createReparentedPullFixture((data) => { source = data })
+    const { records, options, preview, apply } = fixture
+    await apply(await preview())
+    const old = records.rows.find(({ data }) => data.componentSourceId === part)
+    await records.recordsApi.patchRecord({ sheetId: old.sheetId, recordId: old.id, changes: { leadTimeDays: days } })
+    fixture.pullFromUpperAssembly()
+    const complete = await preview()
+    assert.equal(complete.status, 'ready')
+    const before = clone(records.rows)
+    const calls = records.calls.length
+    addMissingSiblingBranch(source)
+    const refused = (error) => {
+      assert.equal(error.status, 409)
+      assert.equal(error.code, 'TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS')
+      assert.deepEqual(error.details, { partial: false })
+      assert.doesNotMatch(error.message, /P-001|PART-|BOM-|synthetic-/)
+      return true
+    }
+    await assert.rejects(preview(), refused)
+    assert.equal(options.tokenStore.map.size, 1, 'the refused preview minted no new token')
+    // Even a token from before the missing part appeared must pass the in-lease check.
+    await assert.rejects(apply(complete, { acceptManualConfirmHold: true }), refused)
+    assert.equal(records.calls.slice(calls).every(([method]) => method === 'queryRecords'), true)
+    assert.deepEqual(records.rows, before)
+
+    source.DN_PDM_PartLibraryInfo.push({ OBJ_ID: 'PART-MISSING', IdentityNo: 'M-001', IdentityName: 'Pin', Material: 'Iron', SysVer: 'V1' })
+    await apply(await preview())
+    const visible = await reparentedPullFillViewRows(fixture)
+    const moved = visible.find(({ data }) => data.componentSourceId === part)
+    assert.equal(old.data.active, false)
+    assert.notEqual(moved.id, old.id)
+    assert.equal(moved.data.leadTimeDays, days)
+  }
+}
+
+async function testIncompletePullStillAllowsUnfilledMovesAndUnrelatedRemovals() {
+  for (const removed of [false, true]) {
+    const fixture = createReparentedPullFixture((data) => {
+      addMissingSiblingBranch(data)
+      if (removed) data.DN_PDM_BomDetailsInfo = data.DN_PDM_BomDetailsInfo.filter((edge) => edge.part_id !== 'PART-A')
+    })
+    if (removed) await fillChildAssembly(fixture)
+    else await fixture.apply(await fixture.preview())
+    fixture.pullFromUpperAssembly()
+    const preview = await fixture.preview()
+    assert.deepEqual(preview.evidence.expansion.errorTypes, ['missing_component'])
+    assert.equal(preview.status, 'manual_confirm_required')
+    assert.equal(preview.canApply, true)
+    const result = await fixture.apply(preview, { acceptManualConfirmHold: true })
+    assert.equal(result.apply.counts.inactive, 3)
+    assert.equal(result.apply.counts.created, removed ? 2 : 5)
+  }
+}
+
 async function testReparentedPullPreservesPrepValuesInFillView() {
   const fixture = createReparentedPullFixture()
   const { bolts, nuts } = await fillChildAssembly(fixture)
@@ -1932,6 +1994,8 @@ async function testExistingInactiveRowsRequireSeparateRepair() {
 }
 
 async function main() {
+  await testIncompletePullStillAllowsUnfilledMovesAndUnrelatedRemovals()
+  await testIncompletePullRefusesPreparedMoveBeforeAnyWrite()
   await testLargeBomReparentStopsBeforeWritingAndFullPullCanContinue()
   testLargeBomReparentNeedsTheWholeOldPathUnderTheNewOne()
   await testLargeBomReparentChecksOnlyFilledFieldsAcrossTheWholeBranch()

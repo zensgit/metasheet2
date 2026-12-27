@@ -1,3 +1,4 @@
+import type { AppLocale } from '../../composables/useLocale'
 import { apiFetch } from '../../utils/api'
 import { STOCK_PREP_ERROR_PLAIN } from './stockPreparation/plainLanguage'
 
@@ -1674,6 +1675,17 @@ export async function listIntegrationTableActions(scope: IntegrationScope = {}):
   const response = await apiFetch(`/api/integration/table-actions${query ? `?${query}` : ''}`)
   const data = await parseIntegrationResponse<IntegrationTableActionMetadata[]>(response)
   return Array.isArray(data) ? data : []
+}
+
+export const TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS = 'TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS'
+
+export function integrationTableActionErrorMessage(error: unknown, locale: AppLocale): string {
+  const code = integrationApiErrorCode(error)
+  if (code === TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS) {
+    const entry = STOCK_PREP_ERROR_PLAIN[code]
+    return locale === 'zh-CN' ? entry.zh + (entry.zhNext ?? '') : [entry.en, entry.enNext].join(' ').trim()
+  }
+  return error instanceof Error ? error.message : String(error)
 }
 
 export async function dryRunIntegrationTableAction(

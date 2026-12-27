@@ -20,6 +20,7 @@ import { STOCK_PREP_PROJECT_TARGET_ERROR_CODES } from '../src/services/integrati
 import {
   INTEGRATION_VALUES_FREE_ROUTE_FAILURE_CODES,
   integrationApiErrorCode,
+  integrationTableActionErrorMessage,
   integrationValuesFreeRouteFailureMessage,
   parseIntegrationResponse,
 } from '../src/services/integration/workbench'
@@ -82,6 +83,21 @@ describe('stock-prep values-free route failure — plain language', () => {
       expect((error as Error & { status?: number }).status).toBe(500)
       expect(integrationValuesFreeRouteFailureMessage(code)).toBe(error.message)
     }
+  })
+
+  it('explains the incomplete pull refusal in both workbench locales without showing the server message', async () => {
+    const code = 'TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS'
+    const error = await caught(parseIntegrationResponse(envelopeResponse(409, {
+      code, message: SERVER_FIXED_SENTENCE, details: { partial: false },
+    })))
+    const zh = integrationTableActionErrorMessage(error, 'zh-CN')
+    const en = integrationTableActionErrorMessage(error, 'en')
+    expect(zh).toContain('更换了父件')
+    expect(zh).toContain('在 PLM 中补全缺件')
+    expect(en).toContain('new parent')
+    expect(en).toContain('missing components in PLM')
+    expect(en).toContain('pull again')
+    expect(zh + en).not.toContain(SERVER_FIXED_SENTENCE)
   })
 
   it('every other code keeps the server message exactly as before', async () => {

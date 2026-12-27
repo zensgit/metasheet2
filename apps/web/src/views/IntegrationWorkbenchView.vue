@@ -491,6 +491,7 @@ import {
   getPlmDataSourceCapabilities,
   installIntegrationStaging,
   integrationApiErrorCode,
+  integrationTableActionErrorMessage,
   isDeadLetterReplayable,
   listIntegrationDeadLetters,
   listIntegrationPipelineRuns,
@@ -510,6 +511,7 @@ import {
   saveIntegrationTableActionConflictPolicies,
   syncIntegrationStockPreparationOptions,
   syncIntegrationFieldOptions,
+  TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS,
   testExternalSystemConnection,
   upsertWorkbenchExternalSystem,
   upsertIntegrationPipeline,
@@ -4535,7 +4537,7 @@ async function dryRunTableAction(): Promise<void> {
       : '表动作 dry-run 完成，可进入 apply 确认。'
     setStatus(message, result.canApply ? 'success' : 'error')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : String(error), 'error')
+    setStatus(integrationTableActionErrorMessage(error, locale.value), 'error')
   } finally {
     runningTableAction.value = ''
   }
@@ -4573,7 +4575,8 @@ async function applyTableAction(): Promise<void> {
     tableActionAcceptDuplicateResolution.value = false
     setStatus(`表动作 apply 完成：${result.status}`, result.status === 'failed' ? 'error' : 'success')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : String(error), 'error')
+    if (integrationApiErrorCode(error) === TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS) resetTableActionReview()
+    setStatus(integrationTableActionErrorMessage(error, locale.value), 'error')
   } finally {
     runningTableAction.value = ''
   }

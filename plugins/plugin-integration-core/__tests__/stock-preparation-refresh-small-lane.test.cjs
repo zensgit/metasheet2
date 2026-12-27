@@ -677,6 +677,31 @@ function resetSource(w) {
   w.action = baseAction()
 }
 
+test('after pilot exit an incomplete pull cannot retire a prepared subtree on preview or apply', async () => {
+  const w = await world()
+  await w.firstPullApplied()
+  // The execution keeps the project governed, but pilot candidate detection no longer protects the old rows.
+  await w.clearPilot()
+  assert.equal((await w.consult()).governed, true)
+  const root = w.sheet.rows.find((row) => row.data.componentSourceId === 'S-001')
+  await w.sheet.api.patchRecord({ sheetId: SHEET, recordId: root.id, changes: { leadTimeDays: 4 } })
+  const ready = await w.dryRun()
+  assert.equal(ready.status, 'ready')
+  assert.ok(ready.dryRunToken)
+
+  w.source.state.data = F.secondPullSource({ sLine: false, extraOrders: [{ part: 'GHOST-9', qty: 1 }] })
+  const before = w.env.snapshot()
+  const writes = w.sheet.writes()
+  const refusal = { status: 409, code: 'TABLE_ACTION_INCOMPLETE_REPARENTED_PREP_FIELDS' }
+  const preview = await expectCode(w.dryRun(), refusal)
+  assert.deepEqual(preview.details, { partial: false })
+  const apply = await expectCode(w.apply(ready.dryRunToken, { acceptManualConfirmHold: true }), refusal)
+  assert.deepEqual(apply.details, { partial: false })
+  assert.equal(w.env.snapshot(), before)
+  assert.equal(w.sheet.writes(), writes)
+  assert.equal(await w.tokenRecord(ready.dryRunToken), null)
+})
+
 // ── SL-AP1 (R-4): a governed token over an INCOMPLETE recompute ───────────────────────────────────
 
 test('SL-AP1 (R-4) a governed token whose in-lease recompute is incomplete (soft / hard row error, global error, truncated, bounded, not found) is refused 409 TABLE_ACTION_DRY_RUN_NOT_APPLYABLE `refresh_incomplete_computation` — never a TypeError / 500 — with no reconcile, no execution, no write, the token burned', async () => {
