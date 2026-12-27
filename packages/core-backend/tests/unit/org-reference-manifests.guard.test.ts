@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, createPayloadProgram, payloadTypeDigest, payloadWriterDigest, type PayloadBinding } from '../org-isolation/payload-digest'
-import { unboundJsonWriterSiteList, unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
+import { unboundJsonWriterSiteList, unboundJsonWriterSites, jsonWriterSites } from '../org-isolation/json-writer-sites'
 import { OWNERSHIP_RESOLVERS, ownershipBasis, parentChain } from '../org-isolation/ownership'
 import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn, unboundAcceptanceProblems, unboundReasonProblems } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
@@ -243,6 +243,10 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       // No operand is a literal: every piece is a constant, one of them itself a `+` of literals, two from another file.
       constantsOnly: `(query: any) => { const HEAD = 'UPDATE approval_instances '; const SET = "SET policy_snapshot = '{}'"; return query(HEAD + SET, []) }`,
       importedParts: `(query: any) => query(PART_HEAD + PART_SET, [])`,
+      // Final review: the `FROM` of `IS NOT DISTINCT FROM` ended the SET list, so what followed it went unseen.
+      afterDistinctFrom: `(query: any) => query('UPDATE approval_instances SET updated_at = CASE WHEN id IS NOT DISTINCT FROM $1 THEN now() END, ${set.slice(4)}', [])`,
+      tupleSet: `(query: any) => query('UPDATE approval_instances SET (status, policy_snapshot) = ($1, $2) WHERE id = $3', [])`,
+      onConflict: `(query: any) => query('INSERT INTO approval_instances (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET policy_snapshot = $2', [])`,
     }
     const parts = 'packages/core-backend/src/services/zz-e11-writer-parts.ts'
     const scratch = scratchBackend()
@@ -441,6 +445,51 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), ...probes] } }
       expect(unboundJsonWriterSites(scratch, bound, programOf(scratch, bound))).toEqual([])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
+
+  // Final review: the integration plugin writes most of its rows through its db helper, with no SQL at the call.
+  it('E11 closed world: a write through the plugin db helper is a site, and a table that cannot be read is reported', () => {
+    const scratch = scratchBackend()
+    try {
+      const probe = 'plugins/plugin-e11-probe/index.cjs'
+      fs.mkdirSync(path.join(scratch, 'plugins/plugin-e11-probe'), { recursive: true })
+      fs.writeFileSync(path.join(scratch, 'plugins/plugin-e11-probe/tables.cjs'),
+        "module.exports = { TABLES: Object.freeze({ run: 'integration_runs' }) }\n")
+      fs.writeFileSync(path.join(scratch, probe), [
+        "const { TABLES } = require('./tables.cjs')",
+        "const RUNS = 'integration_runs'",
+        'async function literalRow(db, userId) { await db.insertOne(TABLES.run, { id: 1, details: { reviewerUserId: userId } }) }',
+        "async function builtRow(db, userId) { const set = { status: 'done' }; set.details = { userId }; await db.updateRow(RUNS, set, { id: 1 }) }",
+        'async function unreadRow(trx, row) { await trx.upsertOne(RUNS, row, { conflictColumns: [] }) }',
+        'async function manyRows(db, rows) { await db.insertMany(RUNS, rows.map(one => one)) }',
+        // Controls: no bound column, and a helper that only passes a write on.
+        "async function otherColumn(db) { await db.updateRow(RUNS, { status: 'x' }, { id: 1 }) }",
+        'function wrap(db) { return { async insertOne(table, row) { return db.insertOne(table, { ...row, created_at: 1 }) } } }',
+        'async function unreadTable(db, table) { await db.insertOne(table, { id: 1 }) }',
+        'module.exports = { literalRow, builtRow, unreadRow, manyRows, otherColumn, wrap, unreadTable }',
+        '',
+      ].join('\n'))
+      const key = 'integration_runs.details'
+      const rows = { [key]: PERSISTED_REFERENCES[key] }
+      const program = programOf(scratch, rows)
+      const unread: string[] = []
+      const found = jsonWriterSites(scratch, rows, program, unread).filter(site => site.file === probe).map(site => site.fn)
+      expect(found.sort()).toEqual(['builtRow', 'literalRow', 'manyRows', 'unreadRow'])
+      expect(unread.filter(line => line.startsWith(probe)).map(line => line.split(' | ')[1])).toEqual(['unreadTable'])
+      // A `write` binding holds a helper write as it holds any other.
+      const site = unboundJsonWriterSiteList(scratch, rows, program).find(one => one.file === probe && one.fn === 'literalRow')!
+      const bound = {
+        [key]: { ...rows[key], writer: [...bindingsOf(rows), { kind: 'write' as const, file: probe, symbol: 'literalRow', write: site.id.split(' | ')[3], column: 'details' }] },
+      }
+      const left = unboundJsonWriterSiteList(scratch, bound, programOf(scratch, bound)).filter(one => one.file === probe).map(one => one.fn)
+      expect(left.sort()).toEqual(['builtRow', 'manyRows', 'unreadRow'])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
+
+  it('E11 closed world: every write through the plugin db helper names a table that can be read', () => {
+    const unread: string[] = []
+    jsonWriterSites(repo, PERSISTED_REFERENCES, repoProgram(), unread)
+    expect(unread).toEqual([])
   }, 300_000)
 
   it('E11 closed world: every row left in the backlog says why, naming the functions, and no reason is left over', () => {

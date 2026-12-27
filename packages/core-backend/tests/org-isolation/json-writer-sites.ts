@@ -14,7 +14,10 @@
  *     table or a column list is folded in. A `write` binding names one literal, not a `+` chain;
  *   - Kysely: `.insertInto('<table>') ... .values({ <column>: ... })` and `.updateTable('<table>') ... .set({ <column>: ... })`,
  *     the table name also behind a type assertion (`'data_sources' as never`, attack round 5); values handed over as a
- *     variable count for every bound json column of the table.
+ *     variable count for every bound json column of the table;
+ *   - the integration plugin's db helper (final review of MO-H0): `insertOne` / `insertOneIfAbsent` / `upsertOne` /
+ *     `insertMany` / `updateRow (<table>, <row>)`; a row whose keys cannot be read counts for every bound column of its
+ *     table, and a table that cannot be read is reported on its own (`unread`).
  * A site is bound when one of its enclosing declarations (function, method, class, variable statement) is in the
  * closure of its row's writer (payload-digest.ts), so a change there changes the pinned digest, or when a `write`
  * binding of the row names it. The sites that are not
@@ -25,12 +28,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 import type { PersistedReferenceEntry } from './manifests/types'
-import { closureEntry, enclosingName, payloadWriterClosure, siteText, sqlText, writeId, type PayloadBinding, type PayloadWriter } from './payload-digest'
+import {
+  closureEntry, createPayloadProgram, enclosingName, helperWriteName, isHelperWrite, payloadWriterClosure, setAssignments, siteText,
+  sqlText, writeId, type PayloadBinding, type PayloadWriter,
+} from './payload-digest'
 
 export interface JsonWriterSite { key: string; file: string; fn: string; line: number; ancestors: string[]; text: string }
 
 const SQL_INSERT = /INSERT INTO (?:public\.)?"?(\w+)"?(?: AS (?:"\w+"|\w+))? ?\(([^)]*)\)/gi
-const SQL_UPDATE = /(?:^|[^\w])UPDATE (?:public\.)?"?(\w+)"?(?: (?:AS )?(?!SET\b)\w+)? SET (.*?)(?= WHERE | RETURNING | FROM |$)/gi
+const SQL_UPDATE = /(?:^|[^\w])UPDATE (?:public\.)?"?(\w+)"?(?: (?:AS )?(?!SET\b)\w+)? SET /gi
+const SQL_CONFLICT_UPDATE = /\bON CONFLICT\b.*?\bDO UPDATE SET /gi
 
 function ancestorsOf(root: string, node: ts.Node): string[] {
   const out: string[] = []
@@ -143,7 +150,96 @@ function constantString(node: ts.Expression, checker: ts.TypeChecker | undefined
   const initializer = ts.isIdentifier(at) ? constantInitializer(at, checker) : null
   if (initializer) return constantString(initializer, checker, depth + 1)
   const type = checker?.getTypeAtLocation(at)
-  return type?.isStringLiteral() ? type.value : null
+  if (type?.isStringLiteral()) return type.value
+  const member = checker && memberInitializer(at, checker)
+  return member ? constantString(member, checker, depth + 1) : null
+}
+
+/** What `tables.run`, or a destructured `run`, is initialized with in the object it comes from. */
+function memberInitializer(at: ts.Identifier | ts.PropertyAccessExpression, checker: ts.TypeChecker): ts.Expression | null {
+  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(at) ? at.name : at)
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
+  for (const declaration of symbol?.declarations ?? []) {
+    if (ts.isPropertyAssignment(declaration)) return declaration.initializer
+    if (ts.isShorthandPropertyAssignment(declaration)) {
+      const value = checker.getShorthandAssignmentValueSymbol(declaration)?.valueDeclaration
+      if (value && ts.isVariableDeclaration(value)) return value.initializer ?? null
+    }
+    if (ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)) {
+      const name = declaration.propertyName ?? declaration.name
+      if (!ts.isIdentifier(name)) continue
+      const property = checker.getTypeAtLocation(declaration.parent).getProperty(name.text)
+      for (const source of property?.declarations ?? []) if (ts.isPropertyAssignment(source)) return source.initializer
+    }
+  }
+  return null
+}
+
+/** The name a property is written under, when it is not computed. */
+const propertyKey = (name: ts.PropertyName): string | null =>
+  ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : null
+
+/** Whether `name` is given another value, or merged into, somewhere in its function. */
+function replaced(name: ts.Identifier): boolean {
+  const scope = enclosingFunction(name)
+  if (!scope) return true
+  let found = false
+  const look = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left)
+      && node.left.text === name.text) found = true
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'assign'
+      && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && node.arguments[0].text === name.text) found = true
+    ts.forEachChild(node, look)
+  }
+  look(scope)
+  return found
+}
+
+/** The keys the row of a helper write can carry; null when they cannot all be read. */
+function rowKeys(row: ts.Expression, depth = 0): Set<string> | null {
+  if (depth > 6) return null
+  const at = unwrapped(row)
+  const union = (parts: Array<Set<string> | null>): Set<string> | null =>
+    parts.some(part => part === null) ? null : new Set(parts.flatMap(part => [...part!]))
+  if (ts.isConditionalExpression(at)) return union([rowKeys(at.whenTrue, depth + 1), rowKeys(at.whenFalse, depth + 1)])
+  if (ts.isArrayLiteralExpression(at)) return union(at.elements.map(element => rowKeys(element, depth + 1)))
+  if (ts.isObjectLiteralExpression(at)) {
+    return union(at.properties.map(property => {
+      if (ts.isSpreadAssignment(property)) return rowKeys(property.expression, depth + 1)
+      const key = property.name ? propertyKey(property.name) : null
+      return key === null ? null : new Set([key])
+    }))
+  }
+  if (!ts.isIdentifier(at) || replaced(at)) return null
+  const local = localObject(at)
+  if (!local || local.dynamic) return null
+  return union([rowKeys(local.literal, depth + 1), new Set(local.assigned)])
+}
+
+/**
+ * A helper that only passes another helper write on (`async insertOne(table, row) { return db.insertOne(table, row) }`):
+ * the table and the row are its caller's, whose own call is a site. It may add columns, none of them a bound one.
+ */
+function forwards(call: ts.CallExpression, bound: ReadonlySet<string>): boolean {
+  const table = unwrapped(call.arguments[0])
+  let scope = enclosingFunction(call)
+  while (scope && !((ts.isMethodDeclaration(scope) || ts.isFunctionDeclaration(scope)) && scope.name
+    && ts.isIdentifier(scope.name) && helperWriteName(scope.name.text))) scope = enclosingFunction(scope)
+  if (!scope || !ts.isFunctionLike(scope) || !ts.isIdentifier(table)) return false
+  const [tableName, rowName] = scope.parameters.map(parameter => (ts.isIdentifier(parameter.name) ? parameter.name.text : ''))
+  if (table.text !== tableName) return false
+  const passed = (node: ts.Expression): boolean => {
+    const at = unwrapped(node)
+    if (ts.isIdentifier(at)) return at.text === rowName
+    if (ts.isConditionalExpression(at)) return passed(at.whenTrue) && passed(at.whenFalse)
+    if (!ts.isObjectLiteralExpression(at)) return false
+    return at.properties.every(property => {
+      if (ts.isSpreadAssignment(property)) return passed(property.expression)
+      const key = property.name ? propertyKey(property.name) : null
+      return key !== null && !bound.has(key)
+    })
+  }
+  return passed(call.arguments[1])
 }
 
 /**
@@ -190,8 +286,9 @@ function enclosingFunction(node: ts.Node): ts.Node | undefined {
   return undefined
 }
 
-/** Every write of a bound json column in the backend source and the plugins (see the header for the shapes). */
-export function jsonWriterSites(root: string, rows: Readonly<Record<string, PersistedReferenceEntry>>, program: ts.Program): JsonWriterSite[] {
+/** Every write of a bound json column in the backend source and the plugins (see the header for the shapes). `unread`
+ *  collects the helper writes whose table cannot be read: `<file> | <enclosing function> | <id of the write>`. */
+export function jsonWriterSites(root: string, rows: Readonly<Record<string, PersistedReferenceEntry>>, program: ts.Program, unread: string[] = []): JsonWriterSite[] {
   const checker = program.getTypeChecker() // binds every file: parent pointers for the enclosing declarations
   const columns = new Map<string, Set<string>>()
   for (const [key, row] of Object.entries(rows)) {
@@ -208,13 +305,19 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
     if (!fileName.startsWith(src) || fileName.startsWith(migrations) || source.isDeclarationFile) continue
     sources.push(source)
   }
-  for (const fileName of pluginSources(root)) {
-    // A plugin file the program holds (a bound writer) is read from it, so its declarations print as in the closures.
-    const held = program.getSourceFile(fileName)
-    if (held) { sources.push(held); continue }
-    const kind = /\.ts$/.test(fileName) ? ts.ScriptKind.TS : ts.ScriptKind.JS
-    sources.push(ts.createSourceFile(fileName, fs.readFileSync(fileName, 'utf8'), ts.ScriptTarget.ES2022, true, kind))
+  // The plugins are read with types of their own, so a table name imported from another plugin file is known whether
+  // or not a row binds the file that writes it. (Their declarations print the same as in the closures.)
+  const plugins = pluginSources(root)
+  const pluginProgram = createPayloadProgram(root, plugins.map(file => path.relative(root, file)))
+  const pluginChecker = pluginProgram.getTypeChecker()
+  const pluginFiles = new Set<ts.SourceFile>()
+  for (const fileName of plugins) {
+    const source = pluginProgram.getSourceFile(fileName)
+    if (!source) throw new Error(`json writer sites: cannot read ${fileName}`)
+    pluginFiles.add(source)
+    sources.push(source)
   }
+  const boundColumns = new Set([...columns.values()].flatMap(set => [...set]))
   const sites: JsonWriterSite[] = []
   for (const source of sources) {
     // Repository-relative with `/` on every OS, as payload-digest.ts and manifests/unbound-json-writers.ts write it.
@@ -234,8 +337,8 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
       }
       look(scope)
     }
-    // A plugin file the program does not hold has no types: its constants are read from the file alone.
-    const types = program.getSourceFile(source.fileName) ? checker : undefined
+    const inPlugin = pluginFiles.has(source)
+    const types = inPlugin ? pluginChecker : checker
     const visit = (node: ts.Node): void => {
       const folded = foldedSql(node, types)
       if (folded) {
@@ -248,11 +351,21 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
           const spliced = listed.some(c => c.includes('$X'))
           for (const column of bound) if (spliced || listed.includes(column)) add(m[1].toLowerCase(), column, node)
         }
-        for (const m of sql.matchAll(SQL_UPDATE)) {
-          const bound = columns.get(m[1].toLowerCase())
-          if (!bound) continue
-          if (/^\s*\$X/.test(m[2])) { splicedAssignments(m[1].toLowerCase(), bound, node); continue }
-          for (const column of bound) if (new RegExp(`(?:^|[ ,(])"?${column}"? ?=`).test(m[2])) add(m[1].toLowerCase(), column, node)
+        const assigns = (table: string, from: number) => {
+          const bound = columns.get(table)
+          if (!bound) return
+          const assignments = setAssignments(sql, from)
+          if (/^\$X/.test(assignments[0])) { splicedAssignments(table, bound, node); return }
+          // `column = …`, or `(a, b) = (…)`.
+          const named = new Set(assignments.flatMap(assignment => assignment.slice(0, assignment.indexOf('=') + 1)
+            .replace(/[()"=]/g, ' ').split(',').map(name => name.trim().toLowerCase())))
+          for (const column of bound) if (named.has(column)) add(table, column, node)
+        }
+        for (const m of sql.matchAll(SQL_UPDATE)) assigns(m[1].toLowerCase(), m.index! + m[0].length)
+        // `ON CONFLICT … DO UPDATE SET` writes the table of the insert it belongs to.
+        for (const m of sql.matchAll(SQL_CONFLICT_UPDATE)) {
+          const into = [...sql.slice(0, m.index).matchAll(/INSERT INTO (?:public\.)?"?(\w+)"?/gi)].pop()
+          if (into) assigns(into[1].toLowerCase(), m.index! + m[0].length)
         }
       }
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
@@ -276,6 +389,16 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
           for (const name of local?.assigned ?? []) names.add(name)
           const spread = objects.some(o => o.properties.some(p => ts.isSpreadAssignment(p))) || !!local?.dynamic
           for (const column of bound) if (objects.length === 0 || spread || names.has(column)) add(table, column, node)
+        }
+      }
+      if (inPlugin && isHelperWrite(node)) {
+        const table = tableLiteral(node.arguments[0], types)
+        if (table === null) {
+          if (!forwards(node, boundColumns)) unread.push(`${file} | ${enclosingName(node, source)} | ${writeId(siteText(node, source))}`)
+        } else {
+          const bound = columns.get(table.toLowerCase())
+          const keys = bound ? rowKeys(node.arguments[1]) : null
+          for (const column of bound ?? []) if (keys === null || keys.has(column)) add(table.toLowerCase(), column, node)
         }
       }
       // The literals of a folded `+` chain are not statements of their own.

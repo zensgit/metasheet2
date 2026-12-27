@@ -61,6 +61,18 @@ export function enclosingName(node: ts.Node, source: ts.SourceFile): string {
   return names.reverse().join('.') || '<module>'
 }
 
+/** The structured writes of the integration plugin's db helper (lib/db.cjs): `(table, row | set, …)`, no SQL at the
+ *  call. */
+const HELPER_WRITES = new Set(['insertOne', 'insertOneIfAbsent', 'upsertOne', 'insertMany', 'updateRow'])
+
+export const helperWriteName = (name: string): boolean => HELPER_WRITES.has(name)
+
+export function isHelperWrite(node: ts.Node): node is ts.CallExpression {
+  if (!ts.isCallExpression(node) || node.arguments.length < 2) return false
+  const callee = node.expression
+  return HELPER_WRITES.has(ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '')
+}
+
 const isValuesCall = (node: ts.Node): boolean => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
   && (node.expression.name.text === 'values' || node.expression.name.text === 'set')
 
@@ -68,7 +80,7 @@ const isValuesCall = (node: ts.Node): boolean => ts.isCallExpression(node) && ts
 function writeNodes(source: ts.SourceFile, symbol: string, write: string): ts.Node[] {
   const found: ts.Node[] = []
   const visit = (node: ts.Node): void => {
-    if ((sqlText(node) !== null || isValuesCall(node)) && writeId(siteText(node, source)) === write
+    if ((sqlText(node) !== null || isValuesCall(node) || isHelperWrite(node)) && writeId(siteText(node, source)) === write
       && enclosingName(node, source) === symbol) found.push(node)
     ts.forEachChild(node, visit)
   }
@@ -156,6 +168,14 @@ function splitTopLevel(text: string, end?: RegExp): string[] {
   return parts.map(part => part.trim())
 }
 
+/** `IS [NOT] DISTINCT FROM` is one operator: its `FROM` does not end a `SET` list. */
+const DISTINCT_FROM = /\bDISTINCT\s+FROM\b/gi
+
+/** The assignments of a `SET` list that starts at `from`: cut at the commas of its own level, up to the clause after it. */
+export function setAssignments(sql: string, from: number): string[] {
+  return splitTopLevel(sql.slice(from).replace(DISTINCT_FROM, 'DISTINCT_FROM'), /^(?:WHERE|RETURNING|FROM)\b|^;/i)
+}
+
 /** The SQL expressions a statement stores in `column`: from its VALUES tuples and its SET lists; null when unclear. */
 function storedExpressions(sql: string, column: string): string[] | null {
   const out: string[] = []
@@ -182,7 +202,7 @@ function storedExpressions(sql: string, column: string): string[] | null {
     }
   }
   for (const set of sql.matchAll(/\bSET\s+/gi)) {
-    for (const assignment of splitTopLevel(sql.slice(set.index! + set[0].length), /^(?:WHERE|RETURNING|FROM)\b/i)) {
+    for (const assignment of setAssignments(sql, set.index! + set[0].length)) {
       const equals = assignment.indexOf('=')
       if (equals > 0 && named(assignment.slice(0, equals))) out.push(assignment.slice(equals + 1))
     }
@@ -196,8 +216,8 @@ function storedExpressions(sql: string, column: string): string[] | null {
  * parameter list built elsewhere): the whole statement is followed then.
  */
 function boundValues(write: ts.Node, column: string): ts.Expression[] | null {
-  if (ts.isCallExpression(write) && isValuesCall(write)) {
-    const row = write.arguments[0]
+  if (ts.isCallExpression(write) && (isValuesCall(write) || isHelperWrite(write))) {
+    const row = write.arguments[isValuesCall(write) ? 0 : 1]
     if (!row || !ts.isObjectLiteralExpression(row)) return row ? [row] : null
     const found: ts.Expression[] = []
     for (const property of row.properties) {
