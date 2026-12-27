@@ -13,7 +13,7 @@ import { setup } from '../multi-org/global-setup'
 import {
   ADMIN_REVIEW, ATTENDANCE_TIMEZONE, BUSINESS_CHECK, FIXED_NAME, LANES, partition, PERMISSION_BROWSER,
   PERMISSION_LIFECYCLE, PERMISSION_UX_ADMIN, PERMISSION_UX_LEGACY, PERMISSION_UX_WITNESS, SANDBOXED, suiteEnvironment,
-  TASKS_ENABLEMENT, UNCOVERED_AUTHORIZATION,
+  TASKS_ENABLEMENT, UNCOVERED_AUTHORIZATION, createsDatabase, DATABASE_CREATORS,
 } from '../multi-org/lanes'
 import {
   isDisposableDatabase, mergeOrigins, mergeReports, normalizeStatement, originOfStack, reportOfDatabase, summarizeWrites,
@@ -228,6 +228,21 @@ describe('MO-H0 multi-organization run', () => {
     expect(summaryExit({ ...clean, problems: ['default: tests/integration/a.test.ts: no result'] })).toBe(1)
     expect(summaryExit({ ...clean, overcounted: ['approval_instances'] })).toBe(1)
   }, 60_000)
+
+  // Final review: the report left out that a suite with a database of its own inserts where nothing counts.
+  it('knows each way a test file makes a database of its own', () => {
+    for (const creator of DATABASE_CREATORS) expect(createsDatabase(`const made = await ${creator}(url)`), creator).toBe(true)
+    expect(createsDatabase('await admin.query(`CREATE DATABASE "${name}"`)')).toBe(true)
+    expect(createsDatabase('await admin.query(`CREATE TABLE t (id text)`)')).toBe(false)
+    const helpers = path.join(backend, 'tests/helpers')
+    // The ledger of user-access sites only quotes such a statement.
+    const creating = fs.readdirSync(helpers).filter(name => name !== 'user-access-site-ledger.ts')
+      .filter(name => /CREATE\s+DATABASE/.test(fs.readFileSync(path.join(helpers, name), 'utf8')))
+    const unnamed = creating.filter(name => !DATABASE_CREATORS.some(creator =>
+      fs.readFileSync(path.join(helpers, name), 'utf8').includes(`export async function ${creator}(`)))
+    expect(unnamed).toEqual([])
+    expect(creating.length).toBeGreaterThan(0)
+  })
 
   it('accepts the suffix a suite-named database gets, and no shared name', () => {
     expect(isDisposableDatabase('admin_review_synthetic_mo_multiorg')).toBe(true)

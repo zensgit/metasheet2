@@ -176,6 +176,13 @@ export function suiteEnvironment(inherited: Readonly<Record<string, string | und
   return environment
 }
 
+/** The functions of tests/helpers that make a database of their own. */
+export const DATABASE_CREATORS = ['createMigratedScratchDatabase', 'createMultiOrgFixture', 'createP11ScratchDatabase'] as const
+const CREATES_DATABASE = new RegExp(`CREATE\\s+DATABASE|\\b(?:${DATABASE_CREATORS.join('|')})\\s*\\(`)
+
+/** True for a test file that makes a database: the recorder is not there, so what it inserts into it is in no count. */
+export const createsDatabase = (source: string): boolean => CREATES_DATABASE.test(source)
+
 /** The files of each lane, and those this run does not execute. Every file is in exactly one of them. */
 export function partition(files: readonly string[]): { lanes: Map<string, string[]>; notRun: Array<{ file: string; why: string }> } {
   const lanes = new Map<string, string[]>(LANES.map(lane => [lane.name, []]))

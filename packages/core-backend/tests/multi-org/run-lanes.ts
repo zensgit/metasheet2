@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Client } from 'pg'
-import { LANES, partition, suiteEnvironment } from './lanes'
+import { createsDatabase, LANES, partition, suiteEnvironment } from './lanes'
 import { isDisposableDatabase, mergeReports, testFileResults, unaccountedFiles, type Report } from './recorder'
 
 const backend = path.resolve(__dirname, '../..')
@@ -38,6 +38,7 @@ async function main(): Promise<void> {
   }
   const urlOf = (database: string): string => Object.assign(new URL(base), { pathname: `/${database}` }).toString()
   const { lanes, notRun } = partition(integrationFiles())
+  const ownDatabase = [...lanes.values()].flat().filter(file => createsDatabase(fs.readFileSync(path.join(backend, file), 'utf8'))).sort()
   fs.rmSync(artifacts, { recursive: true, force: true })
   fs.mkdirSync(path.join(artifacts, 'lanes'), { recursive: true })
 
@@ -86,7 +87,7 @@ async function main(): Promise<void> {
     await server.end()
   }
   fs.writeFileSync(path.join(artifacts, 'missing-org.json'), JSON.stringify(
-    { ...mergeReports(reports), lanes: summaries, notRun, problems }, null, 2) + '\n')
+    { ...mergeReports(reports), lanes: summaries, notRun, ownDatabase, problems }, null, 2) + '\n')
   if (problems.length) {
     console.error(`multi-org run: ${problems.join('; ')}`)
     process.exitCode = 1

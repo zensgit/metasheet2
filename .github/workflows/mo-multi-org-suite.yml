@@ -94,6 +94,8 @@ jobs:
               "|---|---|---|---|---|---|---|---|", ...rows,
               "", "| lane | files given | passed | failed | skipped | inserts |", "|---|---|---|---|---|---|",
               ...lanes.map(l => `| ${l.name} | ${l.given} | ${dash(l.passed)} | ${dash(l.failed)} | ${dash(l.skipped)} | ${l.counted ? dash(l.inserts) : "not counted"} |`),
+              "", `Files that also make a database of their own (${(report.ownDatabase || []).length}); what they insert there is in no count above:`,
+              (report.ownDatabase || []).map(file => file.split("/").pop()).join(", "),
               "", "Not run here:",
               ...[...new Set(notRun.map(n => n.why))].map(why => `- ${why}: ${notRun.filter(n => n.why === why).map(n => n.file.split("/").pop()).join(", ")}`),
               "", "Failing files:",
