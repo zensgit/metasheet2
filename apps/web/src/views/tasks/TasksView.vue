@@ -694,7 +694,7 @@
               >{{ t.reloadComments }}</button>
             </section>
 
-            <TaskActivity :task-id="detailResult.task.id" @click="focusRevision++" />
+            <TaskActivity :key="activityKey" :task-id="detailResult.task.id" @click="focusRevision++" />
 
             <!-- M3 §3.7: delete, with an INLINE confirm step (no window.confirm — see the M3
                  frontend design doc). -->
@@ -1535,6 +1535,7 @@ type DetailRenderState =
   | { kind: 'error' }
 
 const detailResult = ref<DetailRenderState>({ kind: 'loading' })
+const activityKey = ref(0)
 const detailSubtaskProgress = computed(() => {
   if (detailResult.value.kind !== 'ok') return undefined
   const children = detailResult.value.task.children ?? []
@@ -2235,8 +2236,8 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
   // A secondary action can refresh this same task while the editor still has invalid text, and a
   // subtask action while the viewer types elsewhere on the page. Keep it mounted for that read.
   // Loading would withdraw the reopen offer before we know whether the task changed.
-  const keep = keepVisible || childAction !== undefined || detailEditor.value?.entryInvalid || reopenAllConfirmVisible.value
-  if (!keep || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
+  const keep = keepVisible || childAction !== undefined || detailEditor.value?.entryInvalid
+  if ((!keep && !reopenAllConfirmVisible.value) || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
     detailResult.value = { kind: 'loading' }
   }
   const result = await (childAction ? getTask(id, childAction.assertSession) : getTask(id))
@@ -2248,6 +2249,10 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
       reopenAllConfirmVisible.value = false
       return false
     }
+  }
+  // If only the reopen prompt kept the page mounted, a new version needs fresh activity.
+  if (!keep && detailResult.value.kind === 'ok' && result.kind === 'ok' && detailResult.value.task.version !== result.task.version) {
+    activityKey.value++
   }
   childReload = childAction !== undefined
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
@@ -3144,7 +3149,7 @@ async function onDetailReopen(scope: ReopenScope): Promise<void> {
       return
     }
     if (applyActionOutcome(result.kind) === 'ok') {
-      reopenAllConfirmVisible.value = false
+      if (scope === 'all') reopenAllConfirmVisible.value = false
       await loadDetail(id)
     }
   } finally {
@@ -4856,6 +4861,8 @@ onMounted(loadPageForReader)
 }
 
 #tasks-detail-membership-prompt {
+  flex-basis: 100%;
+  min-height: 2lh;
   overflow-wrap: anywhere;
 }
 

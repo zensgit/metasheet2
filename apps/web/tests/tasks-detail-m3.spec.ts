@@ -1544,6 +1544,7 @@ describe('TasksView detail — assignee replacement', () => {
     expect(source).toMatch(/@media \(max-width: 720px\)[\s\S]*?\.tasks-view__detail-assignee\s*\{[^}]*flex-wrap:\s*wrap;/)
     expect(source).toMatch(/\.tasks-view__detail-assignee-id\s*\{[^}]*overflow-wrap:\s*anywhere;/)
     expect(source).toMatch(/#tasks-detail-membership-prompt\s*\{[^}]*overflow-wrap:\s*anywhere;/)
+    expect(source).toMatch(/#tasks-detail-membership-prompt\s*\{[^}]*flex-basis: 100%;[^}]*min-height: 2lh;/)
   })
 
   it.each([
@@ -2151,6 +2152,38 @@ describe('TasksView detail — reopen all during a refresh', () => {
     submitForm(el, 'tasks-detail-add-follower-form')
     await flush()
   }
+
+  it('keeps reopen all after a no-op self reopen but closes it after reopening for everyone', async () => {
+    h_.getCurrentUserId.mockRejectedValueOnce(new Error())
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const el = await openConfirm()
+    const confirmation = shown(el, prompt)
+    expect(confirmation).toBeTruthy()
+    clickOn(el, 'tasks-detail-reopen-button')
+    await flush()
+    expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self')
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, prompt)).toBe(confirmation)
+
+    clickOn(el, 'tasks-detail-reopen-all-confirm-yes')
+    await flush()
+    expect(h_.reopenTask).toHaveBeenLastCalledWith('t1', 'all')
+    expect(shown(el, prompt)).toBeNull()
+    expect(shown(el, opener)).toBeTruthy()
+  })
+
+  it('keeps activity on a subtask refresh even when the parent version changes with reopen all open', async () => {
+    const child = { id: 'c1', title: 'Child', status: 'open', completionMode: 'all', depth: 1 }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...task, children: [child] } })
+    const el = await openConfirm()
+    const activity = shown(el, 'tasks-detail-activity-section')
+    expect(activity).toBeTruthy()
+    h_.getTask.mockResolvedValueOnce({ kind: 'not_found' }).mockResolvedValueOnce({ kind: 'ok', task: { ...task, version: 4 } })
+    clickOn(el, 'tasks-detail-child-toggle')
+    await flush()
+    expect(shown(el, opener)).toBeTruthy()
+    expect(shown(el, 'tasks-detail-activity-section')).toBe(activity)
+  })
 
   it('keeps reopen all open when adding an existing follower returns the same task', async () => {
     const el = await openConfirm()

@@ -1663,7 +1663,7 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(h_.reopenTask).not.toHaveBeenCalled()
   })
 
-  it('a reload of the same task closes an open confirmation: an editor save brings the button back and sends no reopen', async () => {
+  it.each([3, 4])('an editor save closes reopen all and resets activity only on a new version (read v%s)', async (version) => {
     const editable = taskDetail({
       ...DONE_ALL,
       version: 3,
@@ -1674,6 +1674,12 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     })
     h_.patchTask.mockResolvedValue({ kind: 'ok', id: 't1', version: 4 })
     const el = await mountAsViewer(editable, 'u1')
+    const created = { eventType: 'created', occurredAt: '2026-12-18T00:00:00Z', actorName: '备料员' }
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'ok', items: [created], nextCursor: null })
+    const activity = shown(el, 'tasks-detail-activity-toggle')!
+    activity.click()
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-event')).toBeTruthy()
     ;(shown(el, 'tasks-detail-reopen-all-button') as HTMLButtonElement).click()
     await flush()
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeTruthy()
@@ -1682,10 +1688,16 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     title.value = 'Task One renamed'
     title.dispatchEvent(new Event('input'))
     await flush()
+    if (version === 4) h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...editable, title: title.value, version } })
     ;(shown(el, 'tasks-detail-editor-submit') as HTMLButtonElement).click()
     await flush()
     expect(h_.patchTask).toHaveBeenCalledTimes(1)
     expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, 'tasks-detail-title')?.textContent).toBe(version === 4 ? 'Task One renamed' : editable.title)
+    const toggle = shown(el, 'tasks-detail-activity-toggle')
+    expect(toggle === activity).toBe(version === 3)
+    expect(toggle?.getAttribute('aria-expanded')).toBe(version === 3 ? 'true' : 'false')
+    expect(shown(el, 'tasks-detail-activity-event') !== null).toBe(version === 3)
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeNull()
     expect(shown(el, 'tasks-detail-reopen-all-button')).toBeTruthy()
     expect(h_.reopenTask).not.toHaveBeenCalled()
