@@ -4,6 +4,8 @@ set -euo pipefail
 export COPYFILE_DISABLE=1
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=onprem-package-content.sh
+source "${ROOT_DIR}/scripts/ops/onprem-package-content.sh"
 OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/output/releases/multitable-onprem}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 BUILD_WEB="${BUILD_WEB:-0}"
@@ -95,7 +97,14 @@ REQUIRED_PATHS=(
   "packages/core-backend/package.json"
   "packages/core-backend/scripts/smoke-sqlserver.ts"
   "packages/mssql-readonly-utils"
-  "packages/openapi/dist-sdk"
+  # Ship the SDK's published JS and type declarations, not its TS implementation
+  # or build/test tooling. Keep the workspace manifest for frozen installs.
+  "packages/openapi/dist-sdk/package.json"
+  "packages/openapi/dist-sdk/index.js"
+  "packages/openapi/dist-sdk/index.d.ts"
+  "packages/openapi/dist-sdk/client.js"
+  "packages/openapi/dist-sdk/client.d.ts"
+  "packages/openapi/dist-sdk/README.md"
   # The compiled runner also loads live SQL from src/db/migrations. Preserve
   # those names for existing Kysely migration histories, not only fresh installs.
   "packages/core-backend/src/db/migrations"
@@ -728,6 +737,7 @@ for rel in "${REQUIRED_PATHS[@]}"; do
   copy_path "$rel"
 done
 prune_node_modules "$PACKAGE_ROOT"
+prune_non_runtime_artifacts "$PACKAGE_ROOT"
 
 assert_packaged_web_range_fill
 
@@ -895,6 +905,8 @@ else
 fi
 assert_no_macos_metadata_entries "$ARCHIVE_TGZ_TMP_PATH" tgz "tgz package"
 assert_no_macos_metadata_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
+assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_TGZ_TMP_PATH" tgz "tgz package"
+assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
 write_sha_file "$ARCHIVE_TGZ_TMP_PATH"
 write_sha_file "$ARCHIVE_ZIP_TMP_PATH"
 write_sha_file "$BOOTSTRAP_PS1_TMP_PATH"

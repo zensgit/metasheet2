@@ -159,7 +159,6 @@ import {
   type SyntheticPreviewScope,
 } from '../integration/automation-synthetic-preview'
 import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewResult, type StepsPreviewScope } from '../integration/automation-steps-preview'
-import { listRowFills, runRowFill, type RowFillInput, type RowFillOptions, type RowFillSheet } from '../integration/automation-row-fill'
 import { loadTransformRecord } from '../integration/transform-engine-loader'
 import { loadYidaLocalDraftCompiler } from '../integration/yida-automation-preview'
 import type { Queryable } from './automation-durable-dispatcher'
@@ -1681,6 +1680,20 @@ export async function resolveAutomationSchedulerLeaderOptions(): Promise<Automat
   return { leaderLock, ownerId, ttlMs }
 }
 
+// The same read-committed admission transaction backs previews and their optional callers.
+export function runAutomationPreviewTransaction<T>(work: (trx: Queryable) => Promise<T>): Promise<T> {
+  return poolManager.get().transaction(async ({ query }) => {
+    await query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    const trx: Queryable = {
+      query: async (sqlText: string, params?: unknown[]) => {
+        const result = await query(sqlText, params) as { rows?: Array<Record<string, unknown>>; rowCount?: number | null }
+        return { rows: Array.isArray(result?.rows) ? result.rows : [], rowCount: result?.rowCount ?? null }
+      },
+    }
+    return work(trx)
+  })
+}
+
 /**
  * Production dependencies of the synthetic integration preview: the host pool's RC transaction (the same
  * shape as the YiDa runtimes' host transaction in index.ts), the exact-literal switch read on every run,
@@ -1688,18 +1701,7 @@ export async function resolveAutomationSchedulerLeaderOptions(): Promise<Automat
  */
 function createDefaultSyntheticPreviewDependencies(logService: AutomationLogService): SyntheticPreviewRuntimeDependencies {
   return {
-    database: {
-      transaction: (work) => poolManager.get().transaction(async ({ query }) => {
-        await query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-        const trx: Queryable = {
-          query: async (sqlText: string, params?: unknown[]) => {
-            const result = await query(sqlText, params) as { rows?: Array<Record<string, unknown>>; rowCount?: number | null }
-            return { rows: Array.isArray(result?.rows) ? result.rows : [], rowCount: result?.rowCount ?? null }
-          },
-        }
-        return work(trx)
-      }),
-    },
+    database: { transaction: runAutomationPreviewTransaction },
     // Its own exact-literal switch only (never derived from another AUTOMATION_* / INTEGRATION_* flag).
     readEnablement: () => (isSyntheticIntegrationPreviewEnabled() ? 'true' : 'false'),
     loadCompiler: loadYidaLocalDraftCompiler,
@@ -3711,12 +3713,11 @@ export class AutomationService {
     body: unknown,
     options: Pick<StepsPreviewDeps, 'readRow' | 'clientSignal' | 'checkRowFill'>,
   ): Promise<StepsPreviewResult> {
-    const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
     const run = runStepsPreview(scope, body, {
       ...options,
       ...this.callConnectionReadDeps('save'),
       query: this.queryFn,
-      transaction,
+      transaction: runAutomationPreviewTransaction,
       loadTransformRecord,
       recordSummary: (trx, entry) => this.logService.recordStepsPreviewSummary((sqlText, params) => trx.query(sqlText, params), entry),
       track: (task) => this.trackLifecycleTask(this.integrationJobsInFlight, task.then(() => {}), () => {}),
@@ -3725,17 +3726,6 @@ export class AutomationService {
     // Shutdown aborts it and waits for its summary row.
     this.trackLifecycleTask(this.producerInFlight, run.then(() => {}), () => {})
     return run
-  }
-
-  listRowFills(scope: RowFillSheet, options: RowFillOptions) {
-    const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
-    return listRowFills(scope, options, transaction)
-  }
-
-  runRowFill(scope: StepsPreviewScope, input: RowFillInput, options: RowFillOptions) {
-    return runRowFill(scope, input, options, (checks) => this.previewSteps(scope, { recordId: input.recordId }, {
-      ...checks, clientSignal: options.clientSignal,
-    }))
   }
 
   /** The rule's action columns with every server-owned key stamped; null when no call_connection is involved. */

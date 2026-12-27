@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseApprovalNotificationLink } from '../../../../apps/web/src/multitable/utils/approval-notification-link'
 import { Logger } from '../../src/core/logger'
+import { createRowFillService } from '../../src/integration/automation-row-fill'
 import * as previews from '../../src/integration/automation-steps-preview'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { AutomationApprovalBridgeService } from '../../src/multitable/automation-approval-bridge-service'
 import type { ExecutionLedgerKind } from '../../src/multitable/automation-execution-ledger'
 import type { AutomationExecution } from '../../src/multitable/automation-executor'
 import type { ScheduleCallback } from '../../src/multitable/automation-scheduler'
-import { AutomationService, toExecutorRule, type AutomationQueryFn, type AutomationRule } from '../../src/multitable/automation-service'
+import { AutomationService, runAutomationPreviewTransaction, toExecutorRule, type AutomationQueryFn, type AutomationRule } from '../../src/multitable/automation-service'
 import { AutomationSuspensionService, computeActionFingerprint } from '../../src/multitable/automation-suspension-service'
 import { buildApprovalCompletionEvent } from '../../src/services/ApprovalCompletionEvent'
 
@@ -275,7 +276,8 @@ describe('runs excluded from failure notices', () => {
     vi.stubEnv('AUTOMATION_STEP_OUTPUTS_ENABLED', 'true')
     vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
     vi.stubEnv('INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', 'true')
-    const result = await h.service.runRowFill(scope, { recordId: event.recordId }, {
+    const fills = createRowFillService(h.service, runAutomationPreviewTransaction)
+    const result = await fills.runRowFill(scope, { recordId: event.recordId }, {
       req: {} as never, writeBack: {} as never, clientSignal: new AbortController().signal,
     })
     expect(result).toEqual({ fill: { ready: false, reason: 'unavailable' } })

@@ -13,6 +13,7 @@ import {
   topLevelSteps,
   validateCallConnectionPlacement,
 } from '../multitable/automation-call-connection'
+import type { AutomationService } from '../multitable/automation-service'
 import type { AutomationAction } from '../multitable/automation-actions'
 import type { StepOutputReason } from '../multitable/automation-step-outputs'
 import { parsePersistedTransformRecordsConfig, TRANSFORM_RECORDS_ACTION_TYPE } from '../multitable/automation-transform-records'
@@ -31,6 +32,20 @@ export function rowFillAvailable(): boolean {
 export type RowFillSheet = Omit<StepsPreviewScope, 'ruleId'>
 export type RowFillInput = { recordId: string } | RowWriteBackConfirmation
 export type RowFillOptions = { req: Request; writeBack: RowWriteBackDeps; clientSignal: AbortSignal }
+
+// Bind the integration to the host's preview lifecycle only after the route admits a live editor.
+export function createRowFillService(host: Pick<AutomationService, 'previewSteps'>, transaction: StepsPreviewDeps['transaction']) {
+  return {
+    listRowFills(scope: RowFillSheet, options: RowFillOptions) {
+      return listRowFills(scope, options, transaction)
+    },
+    runRowFill(scope: StepsPreviewScope, input: RowFillInput, options: RowFillOptions) {
+      return runRowFill(scope, input, options, (checks) => host.previewSteps(scope, { recordId: input.recordId }, {
+        ...checks, clientSignal: options.clientSignal,
+      }))
+    },
+  }
+}
 
 /** Only the effective actions count, including reads on paths this run might skip. */
 function offeredFill(rule: Record<string, unknown>, tenantId: string) {
