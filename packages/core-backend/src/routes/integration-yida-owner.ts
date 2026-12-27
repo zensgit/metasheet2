@@ -7,6 +7,7 @@ import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, ty
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
+import { captureYidaTargetEditDraftContent, type YidaTargetEditDraftRuntime } from '../integration/yida-target-edit-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
 import {
@@ -639,7 +640,7 @@ export { YIDA_OWNER_HTTP_PREFIX } from '../integration/yida-owner-http-observati
 export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initializationPort?: YidaInitializationHttpPort,
   connectionTestPort?: YidaConnectionTestHttpPort, sheetSource?: YidaSheetSourceDependencies,
   reconciliationPort?: YidaReconciliationHttpPort, savedConnectionPort?: YidaSavedConnectionHttpPort,
-  setupDraftPort?: YidaSetupDraftHttpPort, targetSettings?: YidaTargetSettings): Router {
+  setupDraftPort?: YidaSetupDraftHttpPort, targetSettings?: YidaTargetSettings, editDrafts?: YidaTargetEditDraftRuntime): Router {
   const router = Router()
   // Issue #7066 shape bit, read per request (exact 'true' in the saved-connection runtime). OFF = the connection paths
   // fall through to the generic 404 and the test/initialization bodies keep their original closed key sets.
@@ -952,6 +953,33 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     if (!setupDraftsEnabled()) { next(); return }
     return handler(req, res, next)
   }
+  // Editing a mapping has no delivery operation. Both switches must be on, even for discovery.
+  router.post('/target-settings/edit-drafts', whenSetupDrafts(whenMultiTarget(route(200, async (req, owner, signal) => {
+    if (!sheetSource || !initializationPort?.targets || !editDrafts) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    const { targets } = targetsView(await initializationPort.targets(owner, { signal }))
+    const result = await editDrafts.execute(req, owner, sheetSource, targets, req.body, signal)
+    return dto(() => {
+      if ('drafts' in result) {
+        const { drafts } = record(result, ['drafts'])
+        if (!Array.isArray(drafts) || drafts.length > 17) fail()
+        return { drafts: drafts.map(value => {
+          const row = record(value, ['targetRef', 'version', 'draft', 'connectionRevoked'])
+          if (typeof row.connectionRevoked !== 'boolean') fail()
+          return { targetRef: row.targetRef === '' ? '' : id(row.targetRef), version: integer(row.version, 1, 2147483647),
+            draft: captureYidaTargetEditDraftContent(row.draft), connectionRevoked: row.connectionRevoked }
+        }) }
+      }
+      if ('version' in result) {
+        const body = record(req.body, ['kind', 'sheetId', 'targetRef', 'expectedVersion', 'draft'])
+        const expected = integer(body.expectedVersion, 0, 2147483646)
+        const version = integer(record(result, ['version']).version, 1, 2147483647)
+        if (body.kind !== 'save' || (expected !== 0 && version !== expected + 1)) fail()
+        return { version }
+      }
+      if (record(result, ['discarded']).discarded !== true) fail()
+      return { discarded: true }
+    })
+  }))))
   router.get('/initialization/draft', whenSetupDrafts(route(200, async (req, owner) => {
     empty(req.body)
     const result = await setupDraftPort!.read(owner)

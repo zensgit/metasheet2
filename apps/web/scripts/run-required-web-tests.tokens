@@ -665,6 +665,7 @@ StockPreparationYidaPreview
 StockPreparationYidaProjectSettings
 StockPreparationYidaPushHistory
 StockPreparationYidaSetupEntry
+StockPreparationYidaTargetEditDrafts
 StockPreparationYidaTargets
 StockPreparationYidaTargetSettings
 stockPrepDecisionSession.spec.ts

@@ -11,6 +11,7 @@ import { SCRATCH_OWNER, startOwnedPostgres } from './lib/stock-preparation-plm-o
 // customer configuration, migration CLI, or source mutation is accepted.
 export const TEST_FILES = Object.freeze([
   'tests/integration/yida-initialization-runtime-realdb.test.ts',
+  'tests/integration/yida-target-edit-draft-realdb.test.ts',
   'tests/integration/stock-preparation-yida-owner-http-realdb.test.ts',
   'tests/integration/stock-preparation-yida-owner-browser-realdb.test.ts',
   'tests/integration/stock-preparation-yida-initialization-http-realdb.test.ts',
@@ -278,8 +279,8 @@ export default class Collector {
 
 export function validateTaskReceipt(receipt) {
   assert.deepEqual(receipt.files, [...TEST_FILES].sort())
-  assert.deepEqual(receipt.counts, { files: 6, tests: 89, passed: 89, failed: 0, skipped: 0,
-    sentinels: 6, retries: 0, repeats: 0, unhandled: 0, missingRetryFields: 0 })
+  assert.deepEqual(receipt.counts, { files: 7, tests: 94, passed: 94, failed: 0, skipped: 0,
+    sentinels: 7, retries: 0, repeats: 0, unhandled: 0, missingRetryFields: 0 })
   assert.deepEqual(receipt.policy, { pool: 'forks', config: CONFIG, retry: 0, repeat: 0,
     watch: false, filtered: false, setupFiles: 0, globalSetup: 0 })
   return true
@@ -401,7 +402,7 @@ async function worker(owner, ownerPath, ownerSha) {
     for (const file of [tasks, json]) assert(plain(file, false, 0o600).size < 4 * 1024 * 1024)
     validateTaskReceipt(JSON.parse(fs.readFileSync(tasks, 'utf8')))
     const report = JSON.parse(fs.readFileSync(json, 'utf8'))
-    assert.equal(report.success, true); assert.equal(report.numTotalTests, 89); assert.equal(report.numPassedTests, 89)
+    assert.equal(report.success, true); assert.equal(report.numTotalTests, 94); assert.equal(report.numPassedTests, 94)
     for (const key of ['numFailedTests', 'numPendingTests', 'numTodoTests']) assert.equal(report[key], 0)
     assert.deepEqual(native.assertBrowserNetworkIsolation(), isolation)
     verifyHashes(owner)
@@ -418,7 +419,7 @@ async function worker(owner, ownerPath, ownerSha) {
     // available; only the original owned-PG module removes its own PG subtree.
     const receiptRaw = JSON.stringify({ protocol: owner.protocol,
       ownerSha, sourceSha: hash(JSON.stringify(owner.hashes)), passed, cleanup,
-      tests: passed ? 89 : 0, sentinels: passed ? 6 : 0, business: passed ? 83 : 0,
+      tests: passed ? 94 : 0, sentinels: passed ? 7 : 0, business: passed ? 87 : 0,
       isolatedNetwork: isolation.isolatedNetwork, unixIpcIsolated: false,
       sameProcessHostileCodeIsolated: false, filesystemIsolated: false, failureStage, result })
     privateWrite(path.join(evidence, 'receipt.json'), receiptRaw)
@@ -475,13 +476,13 @@ export function reportOuterResult(owner, ownerSha, terminal, evidence, write = c
     const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'))
     assert.equal(receipt.ownerSha, ownerSha); assert.equal(receipt.sourceSha, hash(JSON.stringify(owner.hashes)))
     assert.equal(receipt.cleanup, 'stopped-owned-pg-removed')
-    assert.equal(receipt.passed, true); assert.equal(receipt.tests, 89)
+    assert.equal(receipt.passed, true); assert.equal(receipt.tests, 94)
     passed = terminal.passed
   } catch { /* Original refusal remains; diagnostics carry only fixed fields. */ }
   if (!passed) write('YIDA_BROWSER_CI_CHILD_FAILED ' + JSON.stringify(
     childFailureDiagnostic(terminal, evidence, ownerSha, hash(JSON.stringify(owner.hashes)), postHashesVerified)))
-  write('YIDA_BROWSER_CI_RESULT ' + JSON.stringify({ passed, tests: passed ? 89 : 0,
-    business: passed ? 83 : 0, sentinels: passed ? 6 : 0 }))
+  write('YIDA_BROWSER_CI_RESULT ' + JSON.stringify({ passed, tests: passed ? 94 : 0,
+    business: passed ? 87 : 0, sentinels: passed ? 7 : 0 }))
   if (!passed) process.exitCode = 1
   return passed
 }

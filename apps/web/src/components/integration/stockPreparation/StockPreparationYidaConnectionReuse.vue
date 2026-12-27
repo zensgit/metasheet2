@@ -120,6 +120,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
+import type { YidaEditDestination } from '../../../services/integration/yidaOwner'
 
 const props = defineProps<{
   state: YidaInitializationState
@@ -127,9 +128,13 @@ const props = defineProps<{
   locked?: boolean
   forTarget?: boolean
   preset?: { appType: string; formUuid: string; connectionId?: string }
+  restore?: YidaEditDestination
 }>()
 type Catalog = Readonly<{ connectionId: string; appType: string; formUuid: string; fields: readonly YidaFormFieldDefinition[] }>
-const emit = defineEmits<{ 'catalog-change': [catalog: Catalog | null] }>()
+const emit = defineEmits<{
+  'catalog-change': [catalog: Catalog | null]
+  'destination-change': [destination: YidaEditDestination, edited: boolean]
+}>()
 const enabled = computed(() => props.state.status === 'initialized' && props.state.savedConnectionsEnabled)
 const canRead = computed(() => props.state.connectionTestEnabled && props.state.formFieldsReadEnabled)
 const connections = shallowRef<readonly YidaSavedConnection[]>([])
@@ -188,8 +193,8 @@ function beginNew() {
   if (!props.forTarget || !available.value || !listed.value || !canRead.value) return
   clearCatalog()
   confirmingRevoke.value = false
-  newApp.value = props.preset?.appType ?? ''
-  newForm.value = props.preset?.formUuid ?? ''
+  newApp.value = props.preset?.appType ?? props.restore?.appType ?? ''
+  newForm.value = props.preset?.formUuid ?? props.restore?.formUuid ?? ''
   adding.value = true
 }
 async function testAndSave() {
@@ -249,7 +254,22 @@ function resetSelection() {
   notice.value = ''; error.value = ''; clearCatalog()
 }
 watch(name, () => { confirmed.value = false }, { flush: 'sync' })
-watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; confirmingRevoke.value = false; notice.value = '' }, { flush: 'sync' })
+watch(selectedId, () => {
+  const restore = props.restore
+  formUuid.value = props.preset?.formUuid ?? (restore && selected.value?.appType === restore.appType ? restore.formUuid : '')
+  confirmed.value = false; confirmingRevoke.value = false; notice.value = ''
+}, { flush: 'sync' })
+// This is the complete boundary with the edit draft. The credential inputs stay local.
+function destination(edited: boolean) {
+  if (!props.forTarget || !props.state.setupDraftsEnabled) return
+  emit('destination-change', adding.value
+    ? { connectionId: '', appType: newApp.value, formUuid: newForm.value }
+    : { connectionId: selectedId.value, appType: selected.value?.appType ?? props.preset?.appType ?? props.restore?.appType ?? '',
+        formUuid: formUuid.value || (!selected.value ? props.preset?.formUuid ?? props.restore?.formUuid ?? '' : '') }, edited)
+}
+watch([selectedId, formUuid, newApp, newForm, adding], () => {
+  if (!props.locked && listed.value && pending.value !== 'list') destination(true)
+}, { flush: 'sync' })
 watch([() => props.preset?.appType, () => props.preset?.formUuid, () => props.preset?.connectionId, () => props.forTarget, () => props.locked], cancelNew, { flush: 'sync' })
 watch([selectedId, formUuid], () => { clearCatalog(); error.value = '' }, { flush: 'sync' })
 watch(() => props.state, () => {
@@ -261,7 +281,13 @@ watch(() => props.state, () => {
   if (enabled.value) void reload()
 }, { deep: true, flush: 'sync' })
 onBeforeUnmount(() => { controller?.abort(); clearNew(); clearCatalog() })
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  const restore = props.restore
+  if (!restore || !listed.value || !props.state.setupDraftsEnabled) return
+  if (restore.connectionId && !selected.value) notice.value = '原连接不可用，请重新选择连接。'
+  if (selected.value && mayRead.value) await readForm()
+})
 
 async function perform<T>(kind: NonNullable<typeof pending.value>, request: (signal: AbortSignal) => Promise<T>, apply: (value: T) => void) {
   if (!available.value) return
@@ -303,12 +329,18 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
 async function reload() {
   if (!available.value) return
   clearNew()
-  resetSelection(); connections.value = []; listed.value = false
+  listed.value = false; resetSelection(); connections.value = []
   await perform('list', signal => props.sessionClient().listConnections(signal), list => {
     connections.value = list; listed.value = true
     const preset = props.preset
-    if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
+    const restore = props.restore
+    if (restore) {
+      const saved = choices.value.find(item => item.connectionId === restore.connectionId && item.appType === restore.appType)
+      selectedId.value = saved?.connectionId ?? ''
+      formUuid.value = preset?.formUuid ?? restore.formUuid
+    } else if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
       : choices.value.length === 1 ? choices.value[0] : undefined)?.connectionId ?? ''
+    destination(false)
   })
 }
 async function save() {

@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { createYidaInitializationClient, type YidaInitializationState } from '../services/integration/yidaInitialization'
-import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
+import { createYidaOwnerClient, YidaOwnerClientError, type YidaEditDraft, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 import type { MetaField } from '../multitable/types'
 
@@ -38,7 +38,10 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   const access = ref<YidaSettingsAccess>('idle')
   const state = shallowRef<YidaInitializationState>(), client = shallowRef<YidaOwnerClient>()
   const targets = shallowRef<readonly YidaOwnerTarget[]>([]), settings = shallowRef<readonly YidaTargetSetting[]>([])
-  const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting } | null>(null)
+  const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting; draft?: YidaEditDraft } | null>(null)
+  const editDrafts = shallowRef<YidaEditDraft[]>([])
+  const draftWarning = ref('')
+  const draftsUnavailable = ref(false)
   const columnIds = shallowRef<ReadonlySet<string>>(new Set())
   /** A view may hide a column that a form needs, so what the current view shows does not decide. */
   const columns = computed(() => options.fields().filter(field => columnIds.value.has(field.id)))
@@ -59,6 +62,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     initialization?.dispose(); client.value?.dispose()
     state.value = undefined; client.value = undefined
     editing.value = null; targets.value = []; settings.value = []; columnIds.value = new Set()
+    editDrafts.value = []; draftWarning.value = ''; draftsUnavailable.value = false
     loaded.value = false; busy.value = false; error.value = ''; notice.value = ''
   }
   // The clients end the session on a refusal BEFORE the caller's catch runs, and the server uses one code for the owner
@@ -93,6 +97,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   async function load() {
     if (!client.value || blocked.value) return
     busy.value = true; loaded.value = false; error.value = ''; notice.value = ''
+    editDrafts.value = []; draftWarning.value = ''; draftsUnavailable.value = false
     ownerProven = false
     try {
       const list = await client.value.targets(signal)
@@ -102,6 +107,17 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
       if (signal.aborted || !options.active()) return
       if (configured.some(s => !list.some(t => t.targetRef === s.targetRef && t.appType === s.config.target.appType
         && t.formUuid === s.config.target.formUuid))) throw new Error()
+      if (state.value?.setupDraftsEnabled && canEdit.value) {
+        try {
+          const items = await client.value.listEditDrafts(options.sheetId(), signal)
+          if (signal.aborted || !options.active()) return
+          editDrafts.value = items
+        } catch {
+          if (signal.aborted || !options.active()) return
+          draftsUnavailable.value = true
+          draftWarning.value = '无法读取草稿，这次不会自动保存。可以继续填写并正式保存配置。'
+        }
+      }
       targets.value = list; settings.value = configured; columnIds.value = readable
       options.onListLoaded?.(configured)
       loaded.value = true
@@ -117,7 +133,38 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   }
   function edit(target?: YidaOwnerTarget, setting?: YidaTargetSetting) {
     if (blocked.value || !loaded.value || !canEdit.value) return
+    const pending = editDrafts.value.find(item => item.targetRef === (target?.targetRef ?? ''))
+      ?? editDrafts.value.find(item => item.draft.registeredTargetRef === target?.targetRef)
+    if (pending) { resume(pending); return }
     editing.value = { target, setting }; notice.value = ''; error.value = ''
+  }
+  function resume(item: YidaEditDraft) {
+    if (blocked.value || !loaded.value || !canEdit.value || !editDrafts.value.includes(item)) return
+    const targetRef = item.targetRef || item.draft.registeredTargetRef
+    // Registration may have committed just before the browser closed. The list is authoritative.
+    const target = targets.value.find(t => targetRef ? t.targetRef === targetRef
+      : t.slot > 1 && t.appType === item.draft.appType && t.formUuid === item.draft.formUuid)
+    if (targetRef && !target) { error.value = '草稿对应的目标不可用，请刷新列表。'; return }
+    const setting = settings.value.find(s => s.targetRef === target?.targetRef)
+    editing.value = { target, setting, draft: item }; notice.value = ''; error.value = ''
+  }
+  function updateDraft(targetRef: string, item?: YidaEditDraft) {
+    if (signal.aborted) return
+    editDrafts.value = editDrafts.value.filter(row => row.targetRef !== targetRef)
+    if (item) editDrafts.value = [...editDrafts.value, item]
+  }
+  async function discard(item: YidaEditDraft) {
+    if (!client.value || blocked.value || !editDrafts.value.includes(item)) return
+    busy.value = true
+    try {
+      await client.value.discardEditDraft({ sheetId: options.sheetId(), targetRef: item.targetRef, expectedVersion: item.version }, signal)
+      updateDraft(item.targetRef)
+      if (!signal.aborted) { notice.value = '已丢弃草稿。'; draftWarning.value = '' }
+    } catch (reason) {
+      if (signal.aborted) return
+      draftWarning.value = reason instanceof YidaOwnerClientError && reason.code === 'YIDA_SETUP_DRAFT_CONFLICT'
+        ? '另一窗口已更新草稿，请刷新列表后核对。' : '未能丢弃草稿，请刷新列表后重试。'
+    } finally { busy.value = false }
   }
   function saved(setting: YidaTargetSetting) {
     settings.value = [...settings.value.filter(s => s.targetRef !== setting.targetRef), setting]
@@ -139,6 +186,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     } finally { busy.value = false }
   }
   return {
+    editDrafts, draftWarning, draftsUnavailable, resume, updateDraft, discard,
     access, state, client, sessionClient, signal, targets, settings, columns, entries, enabledEntries, loaded, busy, blocked, saving,
     error, notice, canEdit, missingEditSwitches, editing, start, load, edit, saved, toggle, dispose: () => end('idle'),
   }
