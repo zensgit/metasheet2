@@ -3499,6 +3499,7 @@ describe('/task-lists/:id — one write at a time with the page', () => {
     h_.listRenameReply.mockImplementationOnce(() => answer.promise)
     const el = await mountAt('/task-lists/tl_1')
     await click(el, 'tasks-list-detail-rename')
+    await typeInto(must(el, 'tasks-list-detail-rename-input'), 'Groceries')
     await submit(must(el, 'tasks-list-detail-rename-form'))
     expect(boardControlsEnabled(el).every((enabled) => !enabled)).toBe(true)
     expect(handles(el).every((value) => value === 'false')).toBe(true)

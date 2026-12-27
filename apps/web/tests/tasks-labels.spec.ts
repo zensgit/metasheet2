@@ -2270,6 +2270,7 @@ describe('EN locale — the list page renders no CJK', () => {
     const el = await mountListPage()
 
     await click(el, 'tasks-list-detail-rename')
+    typeInto(el, 'tasks-list-detail-rename-input', 'Renamed')
     for (const [result, copy] of [
       [{ kind: 'validation', code: 'INVALID_NAME' }, 'The name cannot be empty'],
       [{ kind: 'validation', code: 'NAME_TOO_LONG' }, 'The name is too long'],
