@@ -1,6 +1,9 @@
 // Internal persistence proof only: real 090+091 DDL, production db/store and
 // distinct PostgreSQL sessions. No runner, sender, authority or external-service client.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import {
+  YIDA_RECONCILIATION_COUNT_KEYS_DOWN_SQL, YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL,
+} from '../../src/db/migrations/zzzz20261226090000_add_integration_yida_reconciliation_count_keys'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -521,8 +524,11 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
     tables: (await owner.query(`SELECT relname FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r' ORDER BY 1`)).rows,
     guard: await guardDefinition(),
   })
-  /** One reconciliation run (one page, completed) through the production store on its own connection. */
-  async function reconcileOnce(entries: Array<[string, string]>, mode: 'count' | 'register' = 'register') {
+  /** Open or resume a run and commit one page through a fresh production store. */
+  async function reconcileOnce(entries: Array<[string, string]>, mode: 'count' | 'register' = 'register',
+    page?: { commandId: string; pageNumber: number; pageSize: number; totalCount: number }) {
+    const { commandId, pageNumber, pageSize, totalCount } = page
+      ?? { commandId: randomUUID(), pageNumber: 1, pageSize: 50, totalCount: entries.length }
     const client = await pool.connect()
     try {
       await client.query(`SET search_path TO ${ident(schema)}`)
@@ -541,22 +547,54 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
       const plan = await import(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-reconciliation-plan.mjs')).href) as {
         classifyYidaReconcileRecord(input: Row): string; yidaReconcileCompletion(input: Row): Row; yidaReconcilePayloadDigest(input: Row): string }
       const store = createYidaReconciliationStore({ db, context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner' } })
-      const run = await db.transaction(trx => store.openRunInTransaction(trx, { commandId: randomUUID(), targetRef: 'synthetic-target',
-        projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: 'd'.repeat(64), mode, pageSize: 50 }))
-      return await store.commitPage({ runId: run.id, pageNumber: 1, totalCount: entries.length, responseDigest: 'e'.repeat(64),
+      const run = await db.transaction(trx => store.openRunInTransaction(trx, { commandId, targetRef: 'synthetic-target',
+        projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: 'd'.repeat(64), mode, pageSize }))
+      return await store.commitPage({ runId: run.id, pageNumber, totalCount, responseDigest: 'e'.repeat(64),
         entries: entries.map(([instance, digest]) => ({ observedInstanceId: instance, kind: 'comparable', businessKeyDigest: digest })),
         evidence: { targetRef: 'synthetic-target', planRevision: 'synthetic-plan-revision', formUuid: 'synthetic-form',
           credentialRef: 'synthetic-credential', credentialGeneration: 1,
           payloadDigest: (input: Row) => plan.yidaReconcilePayloadDigest({ formUuid: 'synthetic-form', ...input }) },
         classify: (holder: unknown, observedInstanceId: string) => plan.classifyYidaReconcileRecord({ mode, holder, observedInstanceId }),
-        completion: (input: Row) => plan.yidaReconcileCompletion({ ...input, pageSize: 50 }) })
+        completion: (input: Row) => plan.yidaReconcileCompletion({ ...input, pageSize }) })
     } finally { client.release() }
   }
+
+  it('⑦.5 RC11: count keys survive migration replay and a restart, then expire on completion', async () => {
+    const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
+    await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL)
+    const countKeys = async () => (await owner.query('SELECT count(*)::int AS n FROM integration_yida_reconciliation_count_keys')).rows[0].n
+    const page = { commandId: randomUUID(), pageSize: 1, totalCount: 2 }
+    const started = await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]], 'count', { ...page, pageNumber: 1 })
+    expect(started.run.status).toBe('running')
+    expect((await rows('integration_yida_reconciliation_runs'))[0].count_keys_page).toBe(1)
+    expect(await countKeys()).toBe(1)
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL)
+    expect(await countKeys()).toBe(1)
+    // Two stores try the same cursor on separate connections. Only one may commit the page and clean up.
+    const resume = () => outcome(reconcileOnce([['FINST-legacy-2', 'b'.repeat(64)]], 'count', { ...page, pageNumber: 2 }))
+    const attempts = await Promise.all([resume(), resume()])
+    expect(attempts.flatMap(result => result.ok ? [] : [result.code])).toEqual(['YIDA_RECONCILE_STORE_STALE'])
+    expect(attempts.flatMap(result => result.ok ? [result.value.run] : [])).toMatchObject([
+      { status: 'completed', counts: { scanned: 2, would_register: 1, duplicate_remote: 1, registered: 0 } },
+    ])
+    expect(await countKeys()).toBe(0)
+    expect([(await rows(LEDGER)).length, (await rows(AUDIT)).length]).toEqual([0, 0])
+
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_DOWN_SQL)
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_DOWN_SQL)
+    expect((await owner.query("SELECT to_regclass('integration_yida_reconciliation_count_keys') AS rel")).rows[0].rel).toBeNull()
+    const [run] = await rows('integration_yida_reconciliation_runs')
+    expect(Object.hasOwn(run, 'count_keys_page')).toBe(false)
+    expect(run.pages_done).toBe(2)
+    expect((await rows('integration_yida_reconciliation_pages')).length).toBe(2)
+  })
 
   it('⑦.5 RC11: a reconciled_existing row occupies the CREATE fence; the send path cannot prepare the same seven keys', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL) // replayable
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL)
     const page = await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]])
     expect(page.run.status).toBe('completed')
     expect(page.run.counts.registered).toBe(1)
@@ -676,6 +714,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
   it('⑦.5 F2: a crashed running run is resumed by its commandId, or abandoned by its owner so a new commandId can start', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL)
     const runs = await reconcileStore(), stranger = await reconcileStore('synthetic-other-owner')
     try {
       const crashed = randomUUID(), fresh = randomUUID()
@@ -768,6 +807,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
     await owner.query(`CREATE SCHEMA ${ident(schema)}`)
     await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl090 + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL); await owner.query(ddl091); await owner.query(ddlBinding); await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_COUNT_KEYS_UP_SQL)
     await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]], 'count')
     expect((await rows(LEDGER)).length).toBe(0)
     expect(await pgFailure(owner.query(YIDA_RECONCILED_EXISTING_DOWN_SQL)))

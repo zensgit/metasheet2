@@ -337,6 +337,7 @@ on:
       - 'packages/core-backend/src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events.ts'
       - 'packages/core-backend/src/db/migrations/zzzz20261217120000_create_integration_yida_material_reviews.ts'
+      - 'packages/core-backend/src/db/migrations/zzzz20261226090000_add_integration_yida_reconciliation_count_keys.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-browser-realdb.test.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-http-realdb.test.ts'
       - 'packages/core-backend/tests/integration/stock-preparation-yida-owner-send-port-realdb.test.ts'
