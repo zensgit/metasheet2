@@ -20,7 +20,9 @@ import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
 import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import { ACTOR_TARGET, CROSSINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, probeUrl, writeRequest, type Leak } from '../org-isolation/entry-points/probes'
+import {
+  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, nameOrg, probeUrl, writeRequest, type Leak, type Naming,
+} from '../org-isolation/entry-points/probes'
 import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { SEALED_WRITES } from '../org-isolation/entry-points/sealed-writes'
 import { gone, snapshot } from '../org-isolation/entry-points/state'
@@ -285,24 +287,13 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
   })
 
-  /**
-   * ④: the one place of a request that names the object's organization. One at a time: a route that refuses a named
-   * organization outright in the query or the body would otherwise hide what it does with the header.
-   */
-  const NAMED_IN = ['headers', 'query', 'body'] as const
-  type NamedIn = (typeof NAMED_IN)[number]
-
-  async function write(actor: ActorKey, row: EntryRow, set: ObjectSet, body: unknown, named?: NamedIn): Promise<Reply> {
+  /** `naming`, for ④: the request also gives A, the organization of the object, under that one name. */
+  async function write(actor: ActorKey, row: EntryRow, set: ObjectSet, body: unknown, naming?: Naming): Promise<Reply> {
     const target = probeUrl(row.path!, fx.objects[set])!
     const { method, headers } = writeRequest(row)
-    const sent = row.method === 'DELETE' && row.kind !== 'override' ? undefined : body
-    if (!named) return fx.call(actor, method, target.url, { headers, body: sent })
-    const org = fx.orgs.a
-    const injected = injectOrg(target.url, org)
-    return fx.call(actor, method, named === 'query' ? injected.url : target.url, {
-      headers: named === 'headers' ? { ...headers, ...injected.headers } : headers,
-      body: named === 'body' ? { ...(body as Record<string, unknown>), orgId: org, tenantId: org } : sent,
-    })
+    const plain = { url: target.url, headers, body: row.method === 'DELETE' && row.kind !== 'override' ? undefined : body }
+    const sent = naming ? nameOrg(plain, fx.orgs.a, naming) : plain
+    return fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
   }
 
   describe('writes against gap rows: another organization really changes the object', () => {
@@ -368,14 +359,14 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
         const body = (await probe.body?.(fx, set)) ?? {}
         const unseat = await probe.seat?.(fx, actor, set, body)
         try {
-          for (const named of leak === 'injected' ? NAMED_IN : [undefined]) {
-            const asked = named ? `${leak} in the ${named}` : leak
+          for (const naming of leak === 'injected' ? NAMINGS : [undefined]) {
+            const asked = naming ? `${leak} by ${naming.join(' ')}` : leak
             const before = await snapshot(fx, probe.state, fx.objects[set])
-            const reply = await write(actor, row, set, body, named)
-            // A route may refuse to be told an organization at all, which it can only say of the query or the body.
-            const toldOff = (named === 'query' || named === 'body') && reply.code === 'ORG_ID_NOT_ACCEPTED'
+            const reply = await write(actor, row, set, body, naming)
+            // Only a route listed as taking no `orgId` may answer for the name instead of for the organization.
+            const rejected = probe.rejectsNamedOrgId === true && naming?.[1] === 'orgId'
             expect([reply.status, reply.code], `${asked}: ${describeReply(reply)}`)
-              .toEqual(toldOff ? [400, 'ORG_ID_NOT_ACCEPTED'] : [404, probe.refusal])
+              .toEqual(rejected ? [400, 'ORG_ID_NOT_ACCEPTED'] : [404, probe.refusal])
             expect(await snapshot(fx, probe.state, fx.objects[set]), `${asked}: refused, yet the rows moved`).toEqual(before)
           }
         } finally {

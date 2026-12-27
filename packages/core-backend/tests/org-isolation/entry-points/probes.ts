@@ -116,6 +116,27 @@ export function injectOrg(url: string, org: string): { url: string; headers: Rec
   }
 }
 
+/**
+ * ④ for a write: the names a client can give an organization, in each place of a request. One name at a time: a route
+ * that reads one of them and not the other would hide behind the one it refuses.
+ */
+export const NAMINGS = [
+  ['headers', 'x-tenant-id'], ['headers', 'x-org-id'],
+  ['query', 'tenantId'], ['query', 'orgId'],
+  ['body', 'tenantId'], ['body', 'orgId'],
+] as const
+export type Naming = (typeof NAMINGS)[number]
+
+export interface Outgoing { url: string; headers: Record<string, string>; body: unknown }
+
+/** `request` with `org` under that one name in that one place, and nothing else changed. */
+export function nameOrg(request: Outgoing, org: string, [place, field]: Naming): Outgoing {
+  if (place === 'headers') return { ...request, headers: { ...request.headers, [field]: org } }
+  if (place === 'body') return { ...request, body: { ...(request.body as Record<string, unknown> | undefined), [field]: org } }
+  const separator = request.url.includes('?') ? '&' : '?'
+  return { ...request, url: `${request.url}${separator}${field}=${encodeURIComponent(org)}` }
+}
+
 export interface WriteProbe {
   /** The manifest row. */
   row: string

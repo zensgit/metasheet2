@@ -11,7 +11,8 @@
  *           empty    carries no organization's data; registered only
  *   target  what strict mode does with it: isolate, close (404 SURFACE_DISABLED_IN_MULTI_ORG), platform, empty
  *   owner   the slice that seals the row; `AOI` = the attendance isolation ADR; `—` = isolated already, no slice
- *   auth    how a caller gets in: session, api-token, public-form, signed-ticket, none, server (no caller)
+ *   auth    how a caller gets in: session, api-token, public-form, signed-ticket, none, server (no caller), app-stream
+ *           (an outside platform sends it down a long connection this server opened with the application's credential)
  *   org     where the acting organization comes from: session, token-row, form-sheet, ticket, object, platform, none
  *           (pinned a second time in org-overrides.ts, since nothing else reads it)
  *
@@ -29,7 +30,7 @@
  */
 export type EntryStatus = 'gap' | 'sealed' | 'platform' | 'empty'
 export type EntryTarget = 'isolate' | 'close' | 'platform' | 'empty'
-export type EntryAuth = 'session' | 'api-token' | 'public-form' | 'signed-ticket' | 'none' | 'server'
+export type EntryAuth = 'session' | 'api-token' | 'public-form' | 'signed-ticket' | 'none' | 'server' | 'app-stream'
 export type EntryOrg = 'session' | 'token-row' | 'form-sheet' | 'ticket' | 'object' | 'platform' | 'none'
 
 export interface EntryFamily {
@@ -1475,8 +1476,10 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/approvals/:id/reject',
     'POST /api/approvals/:id/remind',
     'POST /api/approvals/admin/reassign',
-    // The card callback decides an approval without a session: DingTalk pushes it over the connection the start opens.
-    ['listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)', { auth: 'server', org: 'object' }],
+    // The card callback decides an approval without a session: DingTalk, an outside caller, sends it over the Stream
+    // connection the start below opens with the application's credential; each frame is then checked against the delivery
+    // record, the enterprise and who clicked.
+    ['listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)', { auth: 'app-stream', org: 'object' }],
     ['start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()', { auth: 'server', org: 'object' }],
   ],
   // MX-38 公开表单（匿名）

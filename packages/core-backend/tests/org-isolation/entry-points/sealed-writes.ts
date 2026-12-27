@@ -18,6 +18,8 @@ export interface SealedWrite {
   state: StateQuery
   /** The code the organization check answers its 404 with. */
   refusal: 'NOT_FOUND' | 'GROUP_NOT_FOUND' | 'DIRECTORY_INTEGRATION_NOT_FOUND'
+  /** The route takes no `orgId` from anyone: named in the query or the body it answers 400 `ORG_ID_NOT_ACCEPTED`. */
+  rejectsNamedOrgId?: true
   /** Who performs the control, in the organization of set `a`. */
   owner: ActorKey
   /** Who reaches across, where the usual person would be turned away before the organization is looked at. */
@@ -371,6 +373,7 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
   'PATCH /api/approval-template-groups/:id': {
     state: rowsOf('approval_template_groups', 'id', 'templateGroup'),
     refusal: 'GROUP_NOT_FOUND',
+    rejectsNamedOrgId: true,
     owner: 'aMember',
     body: () => ({ name: 'renamed-by-owner' }),
     shows: (rows, sent) => rows.some(row => row.name === sent.name),

@@ -16,7 +16,7 @@ import http from 'node:http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import { CROSSINGS, OPEN_WRITE_PROBES } from '../org-isolation/entry-points/probes'
+import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
 import {
   filesWithRoutes, nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan,
@@ -379,6 +379,13 @@ describe('the auth column is what the server does without credentials', () => {
     expect(keysWith('none')).toEqual([...NO_CREDENTIAL].sort())
   })
 
+  // Not HTTP, so nothing asks it here: the value is pinned so that an outside caller is not filed as no caller.
+  it('what an outside platform sends over the application\'s own connection is the card callback', () => {
+    expect(entryRows().filter(row => row.auth === 'app-stream').map(row => row.key)).toEqual([
+      'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
+    ])
+  })
+
   it('a signed-ticket row refuses a caller without a ticket, and says it is the ticket', () => {
     expect(keysWith('signed-ticket')).toEqual(Object.keys(NO_TICKET).sort())
     const wrong = Object.entries(NO_TICKET).flatMap(([key, [status, reason]]) => {
@@ -432,6 +439,34 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     expect(difference(owed, PENDING_OBJECT_CASES), 'write the case, or list the row in pending-object-cases.ts').toEqual([])
     expect(difference(PENDING_OBJECT_CASES, owed), 'listed rows that have a case now, or are gone: delete the lines').toEqual([])
     expect(PENDING_OBJECT_CASES.length).toBe(new Set(PENDING_OBJECT_CASES).size)
+  })
+})
+
+/** ④ for a write: a request that lost its field would still be refused, so what is sent is checked by itself. */
+describe('④: an injected write gives the organization once, under one name, in one place', () => {
+  const plain = { url: '/api/x/1?keep=1', headers: { 'x-keep': '1' }, body: { name: 'kept' } }
+  const sent = [
+    ['headers', 'x-tenant-id', { ...plain, headers: { 'x-keep': '1', 'x-tenant-id': 'org a' } }],
+    ['headers', 'x-org-id', { ...plain, headers: { 'x-keep': '1', 'x-org-id': 'org a' } }],
+    ['query', 'tenantId', { ...plain, url: '/api/x/1?keep=1&tenantId=org%20a' }],
+    ['query', 'orgId', { ...plain, url: '/api/x/1?keep=1&orgId=org%20a' }],
+    ['body', 'tenantId', { ...plain, body: { name: 'kept', tenantId: 'org a' } }],
+    ['body', 'orgId', { ...plain, body: { name: 'kept', orgId: 'org a' } }],
+  ] as const
+
+  it('asks all six', () => {
+    expect(NAMINGS.map(naming => naming.join(' '))).toEqual(sent.map(([place, field]) => `${place} ${field}`))
+  })
+
+  it.each(sent)('%s %s', (place, field, expected) => {
+    const naming = NAMINGS.find(([at, name]) => at === place && name === field)!
+    expect(nameOrg(plain, 'org a', naming)).toEqual(expected)
+  })
+
+  it('a request with no query and no body gets one', () => {
+    const bare = { url: '/api/x/1', headers: {}, body: undefined }
+    expect(nameOrg(bare, 'a', ['query', 'orgId']).url).toBe('/api/x/1?orgId=a')
+    expect(nameOrg(bare, 'a', ['body', 'orgId']).body).toEqual({ orgId: 'a' })
   })
 })
 

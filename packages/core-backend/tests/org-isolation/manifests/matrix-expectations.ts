@@ -2,7 +2,7 @@
  * MO-S2a: what the matrix sees today, row by row (org-entry-points-matrix.db.test.ts asserts exactly this).
  *
  * Each value is [who was asked, who got through]. `b` a member of B on A's objects; `injected` the same with A named in
- * headers and query (a write: in the headers, the query and the body, one at a time); `admin` a platform administrator of A on B's objects; `moved` someone moved from A to B on what
+ * headers and query (a write: under each name in the headers, the query and the body, one at a time); `admin` a platform administrator of A on B's objects; `moved` someone moved from A to B on what
  * they made in A; `token` B's API token on A's objects.
  *
  * A sealed row lets nobody through. A gap row lets someone through: that is the leak, seen. The slice that closes it
