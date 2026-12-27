@@ -29,6 +29,9 @@ const shell = await vi.hoisted(async () => {
   const vue = await import('vue')
   return {
     route: vue.reactive({
+      name: '',
+      params: {} as Record<string, string>,
+      query: {} as Record<string, string>,
       path: '/todo',
       fullPath: '/todo',
       meta: { requiresAuth: true } as Record<string, unknown>,
@@ -265,6 +268,9 @@ function applyMember(): void {
 
 beforeEach(() => {
   localStorage.clear()
+  shell.route.name = 'todo-center'
+  shell.route.params = {}
+  shell.route.query = {}
   shell.route.path = '/todo'
   shell.route.fullPath = '/todo'
   shell.route.meta = { requiresAuth: true }
@@ -541,6 +547,407 @@ describe('最近: rows from live data', () => {
   })
 })
 
+describe('recent history on phone and desktop', () => {
+  const pages = ['attendance', 'stock-prep', 'todo', 'approvals', 'tasks', 'workflows']
+  function seed(user: string, count: number) {
+    const list = [
+      ...BASES.map(({ id }) => ({ kind: 'base', id, sheetId: id + '-s', viewId: 'v' })),
+      ...['plm', 'plugin:plugin-demo-quality/board', 'plugin:plugin-demo-equipment/ledger', 'attendance', 'workflows']
+        .map(id => ({ kind: 'page', id })),
+    ]
+    localStorage.setItem(shellRecentStorageKey(user), JSON.stringify(
+      list.slice(0, count).map((entry, i) => ({ ...entry, openedAt: minutesAgo(i + 1) })),
+    ))
+  }
+  function phone() {
+    vi.stubGlobal('matchMedia', (query: string) =>
+      Object.assign(new EventTarget(), { matches: query === '(max-width: 768px)' }))
+    applyMember()
+    shell.state.features.add('attendance')
+    shell.state.features.add('workflow')
+  }
+  async function toggle(root: HTMLElement) {
+    root.querySelector<HTMLButtonElement>('.nav-burger')!.click()
+    await flush()
+  }
+  async function reopen(root: HTMLElement) {
+    await toggle(root)
+    await toggle(root)
+  }
+  function ids(root: HTMLElement) {
+    return Array.from(root.querySelectorAll('.nav-mobile-recent [data-recent-id]'), el => el.getAttribute('data-recent-id'))
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('preloads once at idle only with recent records and ignores a failed read', async () => {
+    phone()
+    let runIdle!: () => void
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => { runIdle = run })
+    await mountShell()
+    runIdle()
+    await flush()
+    expect(listBases).not.toHaveBeenCalled()
+    expect(catalogReads()).toBe(0)
+    unmountShell()
+    seedPersonA()
+    listBases.mockRejectedValueOnce(new Error('offline'))
+    const root = await mountShell()
+    expect(catalogReads()).toBe(0)
+    runIdle()
+    await flush()
+    expect(listBases).toHaveBeenCalledTimes(1)
+    expect(catalogReads()).toBe(1)
+    await toggle(root)
+    expect(root.querySelector('.nav-mobile-recent, .nav-recent__empty')).toBeNull()
+    await reopen(root)
+    expect(ids(root)).toContain('base-1')
+  })
+
+  it('keeps a successful idle read that finishes during a cold open', async () => {
+    phone()
+    seed(USER_A, 2)
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => run())
+    let finish!: () => void
+    listBases.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ bases: BASES }) }))
+    listBases.mockReturnValue(new Promise(() => {}))
+    const root = await mountShell()
+    expect(listBases).toHaveBeenCalledTimes(1)
+    await toggle(root)
+    finish()
+    await flush()
+    expect(ids(root)).toEqual([])
+    await reopen(root)
+    expect(ids(root)).toEqual(['base-1', 'base-2'])
+  })
+
+  it('keeps All, directory and account usable even when the lists never settle', async () => {
+    phone()
+    seedPersonA()
+    shell.apiGet.mockReturnValue(new Promise(() => {}))
+    listBases.mockReturnValue(new Promise(() => {}))
+    const root = await mountShell()
+    await toggle(root)
+    expect(root.querySelector<HTMLElement>('#nav-links')!.style.display).not.toBe('none')
+    expect(root.querySelector<HTMLElement>('#nav-actions')!.style.display).not.toBe('none')
+    expect(root.querySelector('.nav-mobile-recent, .nav-recent__empty')).toBeNull()
+    expect(root.querySelector('#nav-links h2')?.textContent).toBe('全部')
+    expect(root.querySelector<HTMLButtonElement>('#nav-actions [aria-label="通讯录"]')!.disabled).toBe(false)
+    const account = root.querySelector<HTMLButtonElement>('[data-shell-nav-menu-trigger="account"]')!
+    account.click()
+    await flush()
+    expect(account.getAttribute('aria-expanded')).toBe('true')
+    const link = root.querySelector<HTMLAnchorElement>('#nav-links a[href="/multitable"]')!
+    link.addEventListener('click', event => event.preventDefault())
+    link.click()
+    await flush()
+    expect(root.querySelector('.nav-burger')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('uses the last successful lists immediately and rechecks each even if the other hangs', async () => {
+    phone()
+    seedPersonA()
+    const root = await mountShell()
+    await toggle(root)
+    expect(root.querySelector('.nav-mobile-recent')).toBeNull()
+    await toggle(root)
+    let finish!: () => void
+    shell.apiGet.mockReturnValue(new Promise(resolve => { finish = () => resolve({ list: [] }) }))
+    listBases.mockReturnValue(new Promise(() => {}))
+    await toggle(root)
+    expect(ids(root)).toEqual(['base-1', 'plugin:plugin-demo-equipment/ledger', 'demo-open', 'plm'])
+    expect(catalogReads()).toBe(2)
+    expect(listBases).toHaveBeenCalledTimes(2)
+    finish()
+    await flush()
+    expect(ids(root)).toEqual(['base-1', 'plugin:plugin-demo-equipment/ledger', 'plm'])
+    shell.apiGet.mockRejectedValue(new Error('offline'))
+    listBases.mockRejectedValue(new Error('offline'))
+    await reopen(root)
+    expect(ids(root)).toEqual(['base-1', 'plugin:plugin-demo-equipment/ledger', 'plm'])
+  })
+
+  it('keeps the original slots when the newest base disappears and another becomes available', async () => {
+    phone()
+    seed(USER_A, 7)
+    recordShellRecentBaseOpen('b3', 's3', 'v')
+    const root = await mountShell()
+    await toggle(root)
+    let finish!: () => void
+    listBases.mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ bases: [BASES[1], { id: 'b3', name: 'Third' }] })
+    }))
+    await reopen(root)
+    const before = ids(root)
+    expect(before).toHaveLength(5)
+    expect(before[0]).toBe('base-1')
+    const section = root.querySelector('.nav-mobile-recent')!
+    const slots = Array.from(section.children)
+    finish()
+    await flush()
+    expect(ids(root)).toEqual(before.slice(1))
+    expect(Array.from(section.children)).toEqual(slots)
+    expect(section.textContent).not.toContain(BASES[0].name)
+    expect(section.textContent).not.toContain('刚才')
+    await reopen(root)
+    expect(ids(root)[0]).toBe('b3')
+  })
+
+  it('keeps an allowed page when it gains a catalog alias and rechecks that app on the next open', async () => {
+    phone()
+    seedPersonA()
+    const root = await mountShell()
+    await toggle(root)
+    const page = 'plugin:plugin-demo-equipment/ledger'
+    shell.apiGet.mockResolvedValue({ list: [app({ id: 'equipment', displayName: 'Equipment', entryPath: PLUGINS[1].path })] })
+    await reopen(root)
+    expect(ids(root)).toEqual(['base-1', page, 'plm'])
+    localStorage.setItem(shellRecentStorageKey(USER_A), JSON.stringify([{ kind: 'page', id: page, openedAt: minutesAgo(1) }]))
+    await reopen(root)
+    expect(ids(root)).toEqual(['equipment'])
+    shell.apiGet.mockResolvedValue({ list: [] })
+    await reopen(root)
+    expect(ids(root)).toEqual([])
+    await reopen(root)
+    expect(ids(root)).toEqual([page])
+  })
+
+  it.each([USER_B, USER_A])('drops both lists and late responses on a new session for %s', async user => {
+    phone()
+    seedPersonA()
+    localStorage.setItem(shellRecentStorageKey(USER_B), localStorage.getItem(shellRecentStorageKey(USER_A))!)
+    const root = await mountShell()
+    await toggle(root)
+    let finish!: () => void
+    await reopen(root)
+    expect(ids(root)).toContain('base-1')
+    listBases.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ bases: BASES }) }))
+    await reopen(root)
+    listBases.mockResolvedValue({ bases: [{ id: 'base-1', name: 'New session' }] })
+    localStorage.setItem('auth_token', fakeJwt({ userId: user, exp: 4102444801 }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flush()
+    finish()
+    await flush()
+    expect(ids(root)).toEqual([])
+    await reopen(root)
+    expect(ids(root)).toContain('demo-open')
+    expect(root.querySelector('.nav-mobile-recent')?.textContent).toContain('New session')
+  })
+
+  it('keeps the desktop eight, even with six newer mobile pages and records over a week old', async () => {
+    shell.state.features = new Set(['attendance', 'workflow'])
+    const bases = Array.from({ length: 10 }, (_, i) => ({ id: 'b' + i, name: 'Base ' + i }))
+    listBases.mockResolvedValue({ bases } as never)
+    localStorage.setItem(shellRecentStorageKey(USER_A), JSON.stringify([
+      ...pages.map(id => ({ kind: 'page', id, openedAt: minutesAgo(1) })),
+      ...bases.map(({ id }, i) => ({ kind: 'base', id, sheetId: 's', viewId: 'v', openedAt: minutesAgo(12000 + i) })),
+    ]))
+    const root = await mountShell()
+    await openRecent(root)
+    expect(rows(root).map(row => row.id)).toEqual(bases.slice(0, 8).map(base => base.id))
+    expect(catalogReads()).toBe(0)
+  })
+
+  it('resolves the allowed pages only, excludes the current subpage and hides the entire empty section', async () => {
+    phone()
+    shell.route.name = 'workflow-designer'
+    shell.route.path = '/workflows/designer/1'
+    localStorage.setItem(shellRecentStorageKey(USER_A), JSON.stringify(
+      pages.map(id => ({ kind: 'page', id, openedAt: minutesAgo(1) })),
+    ))
+    const root = await mountShell()
+    expect(catalogReads()).toBe(0)
+    await toggle(root)
+    expect(recentMenu(root)).toBeNull()
+    expect(ids(root)).toEqual(['attendance'])
+    expect(catalogReads()).toBe(0)
+    const section = root.querySelector('.nav-mobile-recent')!
+    expect(section.nextElementSibling).toBe(root.querySelector('#nav-links'))
+    expect(section.querySelector('a')?.getAttribute('href')).toBe('/attendance')
+    expect(section.querySelector('.nav-recent__type')?.textContent).toBe('应用')
+    expect(section.querySelector('.nav-recent__time')?.textContent).toBe('1 分钟前')
+    await toggle(root)
+    localStorage.removeItem(shellRecentStorageKey(USER_A))
+    await toggle(root)
+    expect(root.querySelector('.nav-mobile-recent')).toBeNull()
+  })
+
+  it('applies catalog and base checks, excluding a whole base even from another view', async () => {
+    phone()
+    seedPersonA()
+    shell.route.name = 'multitable'
+    shell.route.path = '/multitable/other/view'
+    shell.route.query = { baseId: 'base-1' }
+    const root = await mountShell()
+    await toggle(root)
+    await reopen(root)
+    expect(ids(root)).toEqual(['plugin:plugin-demo-equipment/ledger', 'demo-open', 'plm'])
+  })
+
+  it('offers all six destinations behind their existing gates and dismisses a recent link', async () => {
+    phone()
+    shell.route.name = 'my-apps-landing'
+    shell.route.path = '/home'
+    shell.state.snapshot.permissions = ['stock-prep:read']
+    shell.state.features.add('tasks')
+    shell.state.permissions = new Set(['approvals:read', 'tasks:read'])
+    localStorage.setItem(shellRecentStorageKey(USER_A), JSON.stringify(
+      pages.map((id, i) => ({ kind: 'page', id, openedAt: minutesAgo(i) })),
+    ))
+    const root = await mountShell()
+    await toggle(root)
+    expect(ids(root)).toEqual(pages)
+    const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('.nav-mobile-recent a'))
+    expect(links.map(link => link.getAttribute('href'))).toEqual(pages.map(id => '/' + id))
+    links[0].addEventListener('click', event => event.preventDefault())
+    links[0].click()
+    await flush()
+    expect(root.querySelector('.nav-burger')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('does not insert late plugin rows above visible destinations or retain a revoked page', async () => {
+    phone()
+    shell.pluginNavItems.value = PLUGINS.slice(0, 1)
+    seed(USER_A, 5)
+    const root = await mountShell()
+    await toggle(root)
+    await reopen(root)
+    expect(ids(root)).toHaveLength(4)
+    shell.pluginNavItems.value = PLUGINS
+    await flush()
+    expect(ids(root)).toHaveLength(4)
+    shell.pluginNavItems.value = []
+    await flush()
+    expect(ids(root)).toEqual(['base-1', 'base-2', 'plm'])
+  })
+
+  it('avoids loading sources when only expired entries and the current page are stored', async () => {
+    phone()
+    localStorage.setItem(shellRecentStorageKey(USER_A), JSON.stringify([
+      { kind: 'page', id: 'todo', openedAt: minutesAgo(5) },
+      { kind: 'app', id: 'demo-open', openedAt: minutesAgo(12000) },
+      { kind: 'base', id: 'base-2', sheetId: 's', viewId: 'v', openedAt: minutesAgo(12000) },
+    ]))
+    const root = await mountShell()
+    await toggle(root)
+    expect(root.querySelector('.nav-mobile-recent')).toBeNull()
+    expect(catalogReads()).toBe(0)
+    expect(listBases).not.toHaveBeenCalled()
+  })
+
+  it('uses the base actually opened inside the workbench when its URL is stale', async () => {
+    phone()
+    seed(USER_A, 2)
+    shell.route.name = 'multitable'
+    shell.route.path = '/multitable/base-1-s/v'
+    shell.route.query = { baseId: 'base-1' }
+    const root = await mountShell()
+    recordShellRecentBaseOpen('base-2', 'another-sheet', 'another-view')
+    await toggle(root)
+    await reopen(root)
+    expect(ids(root)).toEqual(['base-1'])
+  })
+
+  it('excludes the current app even when its entry path resolves to a different route', async () => {
+    phone()
+    seedPersonA()
+    shell.route.name = 'platform-app-shell'
+    shell.route.path = '/apps/demo-open'
+    shell.route.params = { appId: 'demo-open' }
+    const root = await mountShell()
+    await toggle(root)
+    await reopen(root)
+    expect(ids(root)).toEqual(['base-1', 'plugin:plugin-demo-equipment/ledger', 'plm'])
+  })
+
+  it('finishes a cold read after closing and never inserts a new destination during an open', async () => {
+    phone()
+    seed(USER_A, 6)
+    let finish!: () => void
+    listBases.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ bases: BASES })
+    }))
+    const root = await mountShell()
+    await toggle(root)
+    expect(ids(root)).toEqual([])
+    await toggle(root)
+    finish()
+    await flush()
+    await toggle(root)
+    expect(ids(root)).toHaveLength(6)
+    expect(root.querySelector<HTMLElement>('#nav-links')!.style.display).not.toBe('none')
+    listBases.mockResolvedValue({ bases: [...BASES, { id: 'b3', name: 'Third' }] } as never)
+    recordShellRecentBaseOpen('b3', 's3', 'v')
+    await flush()
+    expect(root.querySelector('.nav-mobile-recent')!.textContent).not.toContain('刚才')
+    await reopen(root)
+    expect(ids(root)).not.toContain('b3')
+    await reopen(root)
+    expect(root.querySelector('.nav-mobile-recent')!.textContent).toContain('刚才')
+    expect(ids(root)[0]).toBe('b3')
+    expect(listBases).toHaveBeenCalledTimes(4)
+  })
+
+  it('puts Just now in the newest row and keeps grouped types in the accessible names only', async () => {
+    phone()
+    seed(USER_A, 7)
+    const extra = [{ id: 'b3', name: 'Long name '.repeat(30) }, { id: 'b4', name: '表四' }]
+    listBases.mockResolvedValue({ bases: [...BASES, ...extra] } as never)
+    for (const base of extra) recordShellRecentBaseOpen(base.id, base.id, 'v')
+    const root = await mountShell()
+    await toggle(root)
+    await reopen(root)
+    const section = root.querySelector('.nav-mobile-recent')!
+    const links = Array.from(section.querySelectorAll('a'))
+    expect(links).toHaveLength(7)
+    expect(Array.from(section.querySelectorAll('h3'), h => h.textContent)).toEqual(['多维表', '应用'])
+    expect(links[0].textContent).toContain('刚才')
+    expect(section.querySelector('.nav-recent__type')).toBeNull()
+    for (const link of links) {
+      const label = link.getAttribute('aria-label')
+      expect(label).toContain(link.dataset.recentKind === 'base' ? '多维表' : '应用')
+      expect(label).toContain(link.querySelector('.nav-recent__name')!.textContent)
+      expect(label).toContain(link.querySelector('.nav-recent__time')!.textContent)
+    }
+  })
+
+  it('remembers grouping per user, resets at four and falls back if storage refuses writes', async () => {
+    phone()
+    shell.locale.value = 'en'
+    seed(USER_A, 7)
+    seed(USER_B, 5)
+    const root = await mountShell()
+    const grouped = () => root.querySelector('.nav-mobile-recent')?.textContent?.includes('Just now')
+    await toggle(root)
+    await reopen(root)
+    expect(grouped()).toBe(true)
+    expect(ids(root)).toHaveLength(5)
+    expect(new Set(ids(root)).size).toBe(5)
+    expect(root.querySelector('.nav-mobile-recent a')?.getAttribute('aria-label')).toContain('Multitable')
+    signInAs(USER_B)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flush()
+    expect(ids(root)).toEqual([])
+    await reopen(root)
+    expect(grouped()).toBe(false)
+    expect(ids(root)).toHaveLength(5)
+    expect(root.querySelector('.nav-mobile-recent .nav-recent__type')?.textContent).toBe('Multitable')
+    await toggle(root)
+    signInAs(USER_A)
+    await reopen(root)
+    for (const [count, expected] of [[5, true], [4, false], [6, false], [7, true]] as const) {
+      seed(USER_A, count)
+      await toggle(root)
+      expect(grouped()).toBe(expected)
+      await toggle(root)
+    }
+    seed(USER_A, 5)
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+    await toggle(root)
+    expect(grouped()).toBe(false)
+  })
+})
+
 describe('最近: one person never sees another\'s', () => {
   it('shows person B nothing of person A\'s, in the same tab, without a reload', async () => {
     seedPersonA()
@@ -630,6 +1037,13 @@ describe('最近: the width rule that keeps the bar on one line (stylesheet cont
 
   const media = (style: string, width: number): string => style.match(new RegExp(`@media \\(max-width: ${width}px\\) \\{\\n([\\s\\S]*?)\\n\\}\\n`))?.[1] ?? ''
   const ruleIn = (block: string, selector: string): string => block.match(new RegExp(`(?:^|\\n) {2}${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{\\n([^}]+)\\}`))?.[1] ?? ''
+
+  it('reserves a single 44px slot even after removal and protects the mobile name from long times', async () => {
+    const style = await styleOf('src/components/layout/ShellRecentMenu.vue')
+    expect(style).toMatch(/\.nav-mobile-recent__row\s*\{[^}]*height:\s*44px;/)
+    expect(style).toMatch(/\.nav-mobile-recent \.nav-recent__name\s*\{[^}]*min-width:\s*6em;/)
+    expect(style).toMatch(/\.nav-mobile-recent \.nav-recent__time\s*\{[^}]*text-overflow:\s*ellipsis;/)
+  })
 
   it('shows the clock alone below 1600px, with the word kept as its accessible name', async () => {
     const style = await styleOf('src/components/layout/ShellRecentMenu.vue')

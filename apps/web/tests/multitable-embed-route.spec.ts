@@ -7,6 +7,7 @@ import {
   resolveMultitableRouteProps,
   resolvePublicMultitableFormRouteProps,
 } from '../src/router/multitableRoute'
+import { resolveRouteDocumentTitle } from '../src/router/routeTitles'
 import { AppRouteNames, ROUTE_PATHS } from '../src/router/types'
 
 function resolveMultitableProps(path: string) {
@@ -29,6 +30,12 @@ function resolveMultitableProps(path: string) {
 }
 
 describe('multitable app shell route wiring', () => {
+  it('names the page in both languages', () => {
+    const { meta } = buildMultitableRoute(defineComponent({ template: '<div />' }))
+    expect(resolveRouteDocumentTitle(meta, true)).toBe('多维表 - MetaSheet')
+    expect(resolveRouteDocumentTitle(meta, false)).toBe('Multitable - MetaSheet')
+  })
+
   it.each([
     ['', undefined],
     ['?batchRows=instance-1', 'instance-1'],

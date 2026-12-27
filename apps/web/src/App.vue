@@ -1,6 +1,11 @@
 <template>
   <div id="app">
-    <nav v-if="showNav" class="app-nav" :class="{ 'app-nav--open': mobileNavOpen, 'app-nav--collapsed': mobileNavCollapsed }" @keydown.esc="closeMobileNav">
+    <nav
+      v-if="showNav" class="app-nav"
+      :class="{ 'app-nav--open': mobileNavOpen, 'app-nav--collapsed': mobileNavCollapsed, 'app-nav--mobile-platform': mobilePlatform }"
+      @keydown.esc="!mobilePlatform && closeMobileNav()"
+      @click="onNavClick"
+    >
       <div class="nav-brand">
         <!-- The brand: a small mark and the wordmark, one link. The mark is decoration — hidden
              from assistive technology, and its letter is drawn by the stylesheet, so the link's
@@ -8,14 +13,15 @@
         <router-link :to="brandHomePath" class="brand-text brand-link" data-testid="nav-brand-link"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">{{ brandText }}</span></router-link>
         <div class="nav-current">
           <strong>{{ mobilePageLabel }}</strong>
-          <bdi v-if="mobileOrgLabel">{{ mobileOrgLabel }}</bdi>
+          <bdi v-if="!mobilePlatform && mobileOrgLabel">{{ mobileOrgLabel }}</bdi>
         </div>
+        <span v-if="mobilePlatform" ref="mobileTodoTarget" class="nav-todo-slot" />
         <button
           ref="mobileNavToggle"
           type="button"
           class="nav-burger"
           :aria-expanded="mobileNavOpen"
-          aria-controls="nav-links nav-actions"
+          :aria-controls="mobilePlatform ? 'nav-panel' : 'nav-links nav-actions'"
           :aria-label="mobileNavToggleLabel"
           @click="toggleMobileNav"
         >
@@ -25,6 +31,17 @@
         </button>
       </div>
       <div v-show="mobileNavCollapsed && orgSwitchError" ref="mobileOrgAlert" class="nav-org-alert"></div>
+      <div v-if="mobilePlatform && mobileNavOpen" class="nav-backdrop" aria-hidden="true" @click.stop.prevent="closeMobileNav"></div>
+      <div v-show="!mobilePlatform || mobileNavOpen" id="nav-panel" ref="navPanel" class="nav-panel">
+      <ShellRecentMenu
+        v-if="mobilePlatform && showRecentMenu"
+        :mobile-open="mobileNavOpen"
+        :mobile-route="route"
+        :is-zh="isZh"
+        :close-key="navMenuCloseKey"
+        :pages="recentPageSources"
+        :is-app-visible="isRecentAppVisible"
+      />
       <div id="nav-links" class="nav-links">
         <template v-if="attendanceFocused">
           <!-- Attendance sections (2026-12-05). The attendance page used to draw its own row of
@@ -87,6 +104,12 @@
             >{{ navLabels.managementScope }}</router-link>
           </template>
           <template v-else>
+            <h2 v-if="mobilePlatform">{{ isZh ? '全部' : 'All' }}</h2>
+            <NavOrder
+              :grid="mobilePlatform" :order="mobilePlatform
+              ? ['work', 'attendance', 'stock', 'tables', 'workflows', 'more', 'organization']
+              : ['attendance', 'tables', 'workflows', 'work', 'stock', 'organization', 'more']">
+            <template #attendance="{ tile }">
             <!-- 考勤 is a menu of the attendance sections (see the note on the attendance-focused
                  bar above: same entries, same links, same way of marking the current one). It
                  keeps the gate the single 考勤 link had; 总览 and 报表 are always among its
@@ -94,11 +117,13 @@
             <ShellNavMenu
               v-if="hasFeature('attendance')"
               menu-id="attendance"
+              :tile="tile"
               data-testid="nav-attendance"
               :label="navLabels.attendance"
               :active="currentAttendanceSection !== null"
               :close-key="navMenuCloseKey"
             >
+              <template v-if="tile" #trigger><Clock aria-hidden="true" />{{ navLabels.attendance }}</template>
               <router-link
                 v-for="section in attendanceSections"
                 :key="section.id"
@@ -112,12 +137,22 @@
                 :data-attendance-section="section.id"
               >{{ section.label }}</router-link>
             </ShellNavMenu>
+            </template>
+            <template #tables>
             <!-- 应用 is not on the row any more (owner request, 2026-12-05): the brand goes to 我的应用
                  (/home), which is where a person's own apps are. That page does not link to the
                  catalog itself (`/apps`), and the only other way there is the back link from inside
                  an app the catalog opened, so the catalog's entry lives in the 更多 menu below. -->
-            <router-link to="/multitable" class="nav-link">{{ navLabels.multitable }}</router-link>
-            <router-link v-if="hasFeature('workflow')" to="/workflows" class="nav-link">{{ navLabels.workflows }}</router-link>
+            <router-link to="/multitable" class="nav-link" v-bind="mobileCurrent('/multitable')">
+              <Grid v-if="mobilePlatform" aria-hidden="true" />{{ navLabels.multitable }}
+            </router-link>
+            </template>
+            <template #workflows>
+            <router-link v-if="hasFeature('workflow')" to="/workflows" class="nav-link" v-bind="mobileCurrent('/workflows')">
+              <Share v-if="mobilePlatform" aria-hidden="true" />{{ navLabels.workflows }}
+            </router-link>
+            </template>
+            <template #work="{ tile }">
             <WorkCenterNav
               v-if="canUseApprovals || canUseTasks"
               :key="`${workSession}-${isPublicRoute}`"
@@ -126,15 +161,24 @@
               :tasks="canUseTasks"
               :public-route="isPublicRoute"
               :active="isCurrentRouteUnder(['/todo', '/approvals', '/tasks', '/task-lists']) && !moreMenuActive"
-              :full-path="route.fullPath"
+              :full-path="navMenuCloseKey"
+              :tile="tile"
+              :mobile-target="mobilePlatform ? mobileTodoTarget : null"
+              :mobile-current="mobilePlatform && !moreMenuActive ? mobileCurrent : undefined"
             />
+            </template>
+            <template #stock>
             <!-- O2 / R-11: the nav link is a control like any other — it follows the route's own gate
                  (stock-prep:read), not the Data Factory's integration:write. Left on canUseIntegration
                  it would be a link that renders for a principal the guard immediately redirects: the
                  "visible but not actionable" failure moved from the page into the navigation.
                  Top-bar grouping (2026-12-05): this stays on the always-visible row — it is the
                  stock-preparation users' way in, and they must not have to open a menu to find it. -->
-            <router-link v-if="canUseStockPreparation" to="/stock-prep" class="nav-link">{{ navLabels.stockPreparation }}</router-link>
+            <router-link v-if="canUseStockPreparation" to="/stock-prep" class="nav-link" v-bind="mobileCurrent('/stock-prep')">
+              <Box v-if="mobilePlatform" aria-hidden="true" />{{ mobilePlatform ? (isZh ? '备料' : 'Stock prep') : navLabels.stockPreparation }}
+            </router-link>
+            </template>
+            <template #organization="{ tile }">
             <!-- Top-bar grouping (2026-12-05). Everything from here to the end of `.nav-links` used
                  to be a flat run of up to fifteen more links inside a container that scrolled
                  sideways with its scrollbar hidden, so most of it was cut off with no hint that it
@@ -147,12 +191,15 @@
             <ShellNavMenu
               v-if="showOrganizationNav"
               menu-id="organization"
+              :tile="tile"
               data-testid="nav-org-permissions"
               :label="navLabels.organizationPermissions"
               :active="organizationMenuActive"
               :close-key="navMenuCloseKey"
             >
-              <template #trigger>{{ navLabels.organizationMenu }}</template>
+              <template #trigger>
+                <OfficeBuilding v-if="tile" aria-hidden="true" />{{ tile ? (isZh ? '组织' : 'Org') : navLabels.organizationMenu }}
+              </template>
               <router-link v-if="canManageUsers" to="/admin/users" class="nav-link" role="menuitem">{{ navLabels.membersAuthorization }}</router-link>
               <!-- Same platform-admin gate as 成员与授权. A member of this menu only; 最近 does not record it. -->
               <router-link v-if="canManageUsers" to="/admin/org-profile" class="nav-link" role="menuitem">{{ navLabels.enterpriseProfile }}</router-link>
@@ -160,13 +207,17 @@
               <router-link v-if="canManageScopeEntry" to="/admin/role-delegation" class="nav-link" role="menuitem">{{ navLabels.managementScope }}</router-link>
               <router-link v-if="canManagePermissionSources" to="/admin/permissions" class="nav-link" role="menuitem">{{ navLabels.permissionSources }}</router-link>
             </ShellNavMenu>
+            </template>
+            <template #more="{ tile }">
             <ShellNavMenu
               menu-id="more"
+              :tile="tile"
               data-testid="nav-more"
               :label="navLabels.more"
               :active="moreMenuActive"
               :close-key="navMenuCloseKey"
             >
+              <template v-if="tile" #trigger><MoreFilled aria-hidden="true" />{{ navLabels.more }}</template>
               <!-- Each group carries a small heading instead of a bare divider. The heading is for
                    the eye only (`aria-hidden`); the group's accessible name is its `aria-label`,
                    so the name is announced once, not twice.
@@ -216,6 +267,8 @@
                 <router-link v-if="isAdmin" to="/admin/plugins" class="nav-link" role="menuitem">{{ navLabels.plugins }}</router-link>
               </div>
             </ShellNavMenu>
+            </template>
+            </NavOrder>
           </template>
         </template>
       </div>
@@ -227,12 +280,14 @@
              focused bars keep their own short lists. The menu stores ids per user and resolves
              names and access when it opens (components/layout/ShellRecentMenu.vue). -->
         <ShellRecentMenu
-          v-if="showRecentMenu"
+          v-if="showRecentMenu && !mobilePlatform"
           :is-zh="isZh"
           :close-key="navMenuCloseKey"
           :pages="recentPageSources"
           :is-app-visible="isRecentAppVisible"
         />
+        <NavOrder :order="mobilePlatform ? ['search', 'org'] : ['org', 'search']">
+        <template #org>
         <ShellOrgChip
           v-if="showOrgChip && orgItems.length"
           :items="orgItems"
@@ -245,14 +300,18 @@
           :error="orgSwitchError"
           :locale="locale"
           @request-switch="requestSwitch"
-          @open-settings="canManageUsers && $router.push('/admin/org-profile')"
+          @open-settings="canManageUsers && $router.push('/admin/org-profile'); mobilePlatform && closeMobileNav()"
         />
+        </template>
+        <template #search>
         <DirectoryQuickSearch
           v-if="isLoggedIn && !isPublicRoute"
           :key="route.fullPath"
           :is-zh="isZh"
           :mobile-nav-focus-target="mobileNavFocusTarget"
         />
+        </template>
+        </NavOrder>
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
              trigger showing the person's NAME, with those entries inside. The language select is
@@ -262,6 +321,7 @@
           v-if="isLoggedIn"
           class="nav-account"
           menu-id="account"
+          :inline="mobilePlatform"
           align="end"
           :label="navLabels.account"
           :active="accountMenuActive"
@@ -328,6 +388,7 @@
           </template>
         </ShellNavMenu>
       </div>
+      </div>
     </nav>
     <!-- CI trigger: lockfile update -->
     <main class="app-main">
@@ -338,7 +399,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, provide, ref, watch } from 'vue'
+import { Comment, computed, Fragment, h, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type FunctionalComponent, type VNode } from 'vue'
+import { Box, Clock, Grid, MoreFilled, OfficeBuilding, Share } from '@element-plus/icons-vue'
 import DirectoryQuickSearch from './components/directory/DirectoryQuickSearch.vue'
 import { useRoute } from 'vue-router'
 import { readAuthSessionSignature } from './composables/authPrincipal'
@@ -401,6 +463,11 @@ const showNav = computed(() => {
 useDirectorySearchViewport()
 
 const mobileNavOpen = ref(false)
+const expandedTile = shallowRef<HTMLButtonElement | null>(null)
+const firstRow = shallowRef<HTMLElement | null>(null)
+const lastRow = shallowRef<HTMLElement | null>(null)
+const navPanel = ref<HTMLElement | null>(null)
+const mobileTodoTarget = ref<HTMLElement | null>(null)
 const mobileNavToggle = ref<HTMLButtonElement | null>(null)
 const mobileNavToggleLabel = computed(() => {
   if (isZh.value) return mobileNavOpen.value ? '收起导航菜单' : '打开导航菜单'
@@ -408,7 +475,8 @@ const mobileNavToggleLabel = computed(() => {
 })
 
 function toggleMobileNav() {
-  mobileNavOpen.value = !mobileNavOpen.value
+  if (mobileNavOpen.value) resetMobileNav()
+  else mobileNavOpen.value = true
   // Safari can leave focus on the page after a tap, outside this navigation's Escape handler.
   mobileNavToggle.value?.focus()
 }
@@ -417,7 +485,15 @@ function closeMobileNav() {
   if (mobileNavOpen.value) toggleMobileNav()
 }
 
+function onNavClick(event: MouseEvent) {
+  if (!mobilePlatform.value || !mobileNavOpen.value || !(event.target instanceof Element)) return
+  if (event.target.closest('.nav-burger')) return
+  if (!navPanel.value?.contains(event.target) || event.target.closest('a[href], .nav-link[role="menuitem"]')) closeMobileNav()
+}
+
 function resetMobileNav() {
+  expandedTile.value = null
+  if (mobilePlatform.value && mobileNavOpen.value) mobileMenuRevision.value++
   mobileNavOpen.value = false
 }
 
@@ -432,12 +508,12 @@ function mobileNavFocusTarget(): HTMLButtonElement | null {
   return mobileNavCollapsed.value ? mobileNavToggle.value : null
 }
 function onMobileViewportChange() {
-  isMobileViewport.value = mobileViewport?.matches ?? false
   resetMobileNav()
+  isMobileViewport.value = mobileViewport?.matches ?? false
   if (isMobileViewport.value) {
     // Let Vue hide the menus after focus moves. CSS alone can blur them before this event.
     const toggle = mobileNavToggle.value
-    const folding = document.activeElement?.closest('.nav-links > .shell-nav-menu, .app-nav > .nav-actions')
+    const folding = document.activeElement?.closest(mobilePlatform.value ? '.nav-panel' : '.nav-actions')
     if (folding && toggle?.closest('.app-nav')?.contains(folding) && !document.querySelector('dialog[open]')) {
       toggle.focus({ preventScroll: true })
     }
@@ -470,6 +546,42 @@ provide(shellOrgSwitcherAvailableKey, available)
 provideOrgOptionLabels(orgItems)
 provide(shellOrgProfilesRefreshKey, refreshProfiles)
 const plmWorkbenchFocused = computed(() => isPlmWorkbenchFocused())
+const mobilePlatform = computed(() => isMobileViewport.value && !attendanceFocused.value && !plmWorkbenchFocused.value)
+
+watch(() => mobilePlatform.value && mobileNavOpen.value, (open, _, cleanup) => {
+  if (!open) return
+  if (navPanel.value) navPanel.value.scrollTop = 0
+  function onEscape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]')) return
+    if (!expandedTile.value) return closeMobileNav()
+    expandedTile.value.focus()
+    expandedTile.value = null
+  }
+  document.addEventListener('keydown', onEscape)
+  cleanup(() => document.removeEventListener('keydown', onEscape))
+}, { flush: 'post' })
+
+// Keep keyboard order aligned with the rows without remounting the counters or dialogs.
+const NavOrder: FunctionalComponent<{ order: string[]; grid?: boolean }> = ({ order, grid }, { slots }) => {
+  const entries: VNode[] = []
+  for (const key of order) {
+    const target = entries.length < 4 ? firstRow : lastRow
+    const children = slots[key]?.({ tile: grid ? { target: target.value, expanded: expandedTile } : undefined })
+    if (grid && !children?.some(child => child.type !== Comment)) continue
+    entries.push(h(Fragment, { key }, children))
+  }
+  // The panel follows its row in the DOM, including when a gate moves a tile between rows.
+  if (grid) {
+    entries.splice(4, 0, h('div', { key: 'first', ref: firstRow, class: 'nav-row-end' }))
+    entries.push(h('div', { key: 'last', ref: lastRow, class: 'nav-row-end' }))
+  }
+  return entries
+}
+
+function mobileCurrent(...paths: string[]) {
+  return mobilePlatform.value && isCurrentRouteUnder(paths) ? { 'aria-current': 'page' as const } : {}
+}
+
 const isAdmin = computed(() => hasFeature('attendanceAdmin'))
 const canManageUsers = computed(() => {
   void route.fullPath
@@ -603,6 +715,15 @@ const recentPageSources = computed<ShellRecentPageSource[]>(() => {
   if (canUsePlm.value) {
     pages.push({ id: SHELL_RECENT_PLM_PAGE_ID, label: navLabels.value.plm, path: '/plm' })
   }
+  if (mobilePlatform.value) {
+    const labels = navLabels.value
+    if (hasFeature('attendance')) pages.push({ id: 'attendance', label: labels.attendance, path: '/attendance' })
+    if (canUseStockPreparation.value) pages.push({ id: 'stock-prep', label: labels.stockPreparation, path: '/stock-prep' })
+    if (canUseApprovals.value || canUseTasks.value) pages.push({ id: 'todo', label: labels.todo, path: '/todo' })
+    if (canUseApprovals.value) pages.push({ id: 'approvals', label: labels.approvals, path: '/approvals' })
+    if (canUseTasks.value) pages.push({ id: 'tasks', label: labels.tasks, path: '/tasks' })
+    if (hasFeature('workflow')) pages.push({ id: 'workflows', label: labels.workflows, path: '/workflows' })
+  }
   return pages
 })
 
@@ -632,6 +753,8 @@ const navLabels = computed(() => {
     return {
       attendance: '考勤',
       multitable: '多维表',
+      todo: '我的待办',
+      tasks: '任务中心',
       workflows: '流程',
       approvals: '审批中心',
       // Values-free: names the surface, never the count or any row content.
@@ -674,6 +797,8 @@ const navLabels = computed(() => {
   return {
     attendance: 'Attendance',
     multitable: 'Multitable',
+    todo: 'My to-dos',
+    tasks: 'Tasks',
     workflows: 'Workflows',
     approvals: 'Approvals',
     approvalTodo: 'Pending approvals',
@@ -965,6 +1090,8 @@ html, body {
 }
 
 .nav-assistant-slot { display: contents; }
+.nav-panel,
+.nav-todo-slot { display: contents; }
 
 /* 70px is the trigger around the name: 4px padding, the 28px avatar and an 8px gap before it;
    an 8px gap, the 12px caret and 10px padding after it. `max-width: max-content` is what stops
@@ -1433,8 +1560,8 @@ html, body {
     color: var(--ms-color-primary);
   }
 
-  .app-nav--collapsed > .nav-links > .shell-nav-menu,
-  .app-nav--collapsed > .nav-actions {
+  .app-nav--collapsed .nav-links > .shell-nav-menu,
+  .app-nav--collapsed .nav-actions {
     display: none;
   }
 
@@ -1457,6 +1584,183 @@ html, body {
 
   .nav-link {
     padding: 8px 10px;
+  }
+
+  .app-nav--mobile-platform .nav-brand {
+    gap: 4px;
+  }
+
+  .app-nav--mobile-platform .nav-brand > :is(.brand-link, .nav-burger) {
+    flex: none;
+  }
+
+  .app-nav--mobile-platform.app-nav--open {
+    z-index: 1500;
+  }
+
+  .nav-backdrop {
+    position: fixed;
+    inset: 56px 0 0;
+    background: rgb(17 24 39 / 24%);
+    touch-action: none;
+  }
+
+  .app-nav--mobile-platform .nav-panel {
+    display: block;
+    position: absolute;
+    inset: 100% 0 auto;
+    max-height: calc(100vh - 72px);
+    max-height: calc(100dvh - 72px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px 12px 12px;
+    background: var(--ms-bg-card);
+    border-radius: 0 0 12px 12px;
+    box-shadow: 0 8px 16px rgb(17 24 39 / 10%);
+  }
+
+  .app-nav--mobile-platform :is(.nav-links, .nav-actions, .shell-nav-menu, .shell-org-chip) {
+    flex-flow: column nowrap;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .app-nav--mobile-platform .nav-panel :is(h2, h3) {
+    padding: 4px 6px 2px;
+    color: var(--ms-text-1);
+    font-size: 15px;
+    line-height: 20px;
+  }
+
+  .app-nav--mobile-platform .nav-panel h3 {
+    color: var(--ms-text-2);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .app-nav--mobile-platform .nav-actions,
+  .nav-mobile-recent + .nav-links {
+    border-top: 1px solid var(--ms-border-light);
+    margin-top: 6px;
+    padding-top: 6px;
+  }
+
+  .app-nav--mobile-platform .nav-link,
+  .app-nav--mobile-platform .nav-actions :is(button, .nav-locale, .shell-org-chip__text) {
+    min-height: 44px;
+  }
+
+  .app-nav--mobile-platform .nav-panel .nav-link {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    border-radius: var(--ms-radius-md);
+  }
+
+  .app-nav--mobile-platform .nav-panel .shell-nav-menu__caret {
+    margin-left: auto;
+  }
+
+  .app-nav--mobile-platform .nav-links {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .app-nav--mobile-platform .nav-links :is(.nav-row-end, .work-center-nav, .shell-nav-menu) {
+    display: contents;
+  }
+
+  .app-nav--mobile-platform .nav-links h2,
+  .app-nav--mobile-platform .nav-links .shell-nav-menu__panel {
+    grid-column: 1 / -1;
+  }
+
+  .app-nav--mobile-platform .nav-links > .nav-link,
+  .app-nav--mobile-platform .nav-links .shell-nav-menu__trigger {
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+    min-height: 60px;
+    padding: 6px 0;
+    text-align: center;
+    font-size: 12px;
+    line-height: 14px;
+  }
+
+  .app-nav--mobile-platform .nav-links svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .app-nav--mobile-platform .nav-links .shell-nav-menu__trigger[aria-expanded="true"] {
+    background-color: var(--el-color-info-light-9);
+  }
+
+  @media (max-height: 639px) {
+    .app-nav--mobile-platform .nav-panel :is(h2, h3) {
+      padding-block: 0;
+      line-height: 18px;
+    }
+
+    .nav-mobile-recent + .nav-links {
+      margin-top: 2px;
+      padding-top: 0;
+    }
+
+    .app-nav--mobile-platform .nav-links > .nav-link,
+    .app-nav--mobile-platform .nav-links .shell-nav-menu__trigger {
+      min-height: 44px;
+      padding: 0;
+      gap: 2px;
+    }
+  }
+
+  .app-nav--mobile-platform .nav-panel .nav-link[aria-current="page"] {
+    background-color: var(--el-color-primary-light-9);
+    color: var(--el-color-primary-dark-2);
+    font-weight: 600;
+  }
+
+  .app-nav--mobile-platform .nav-links .nav-link::after,
+  .app-nav--mobile-platform .nav-links .nav-link::before {
+    content: none;
+  }
+
+  .app-nav--mobile-platform .nav-links .nav-link:focus-visible {
+    outline: 2px solid var(--ms-color-primary);
+    outline-offset: -2px;
+  }
+
+  .app-nav--mobile-platform .shell-nav-menu__panel,
+  .app-nav--mobile-platform .shell-org-chip__panel {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    padding: 0 0 0 12px;
+    border: none;
+    box-shadow: none;
+    animation: none;
+  }
+
+  .app-nav--mobile-platform .nav-actions > .nav-account {
+    width: 100%;
+    max-width: none;
+    align-items: stretch;
+  }
+
+  .app-nav--mobile-platform .nav-actions > button {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .app-nav--mobile-platform .nav-actions > .trigger::after {
+    content: attr(aria-label);
   }
 }
 
