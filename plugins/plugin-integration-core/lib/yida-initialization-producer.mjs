@@ -7,6 +7,7 @@ import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransa
 import {
   createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
   createInternalYidaApprovedTargetTransactionReader, createInternalYidaApprovedTargetTransactionWriter,
+  effectiveYidaExecutionIdentity,
 } from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
@@ -114,13 +115,14 @@ export function createYidaInitializationBinding(options) {
         const readTarget = createInternalYidaApprovedTargetTransactionReader(options)
         const readMaterial = credentialMaterials.createInternalYidaCredentialExecutionReader(options)
         async function currentTarget(trx, targetRef) {
-          const { target, envelope, checked } = await readTarget(trx, targetRef)
-          if (target.credential_generation !== 1) fail('UNAVAILABLE')
-          const current = await readMaterial(trx, { credentialRef: target.credential_ref, credentialGeneration: 1 })
+          const approved = await readTarget(trx, targetRef)
+          const { target, envelope, checked } = approved
+          const current = await readMaterial(trx, { credentialRef: target.credential_ref,
+            credentialGeneration: target.credential_generation })
           const reviewed = envelope.attestation
           if (current.tenantId !== context.tenantId || current.workspaceId !== null || current.ownerId !== context.ownerId
-            || current.credentialRef !== target.credential_ref || current.credentialGeneration !== 1
-            || current.userId !== reviewed.executionIdentity) fail('UNAVAILABLE')
+            || current.credentialRef !== target.credential_ref || current.credentialGeneration !== target.credential_generation
+            || current.userId !== effectiveYidaExecutionIdentity(approved)) fail('UNAVAILABLE')
           return { target, checked, current, reviewed, locator: envelope.locator }
         }
         // Y2 (host multi-target switch ON only): additional targets of the anchor owner.

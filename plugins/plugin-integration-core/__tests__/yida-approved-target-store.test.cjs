@@ -31,7 +31,8 @@ async function rejected(promise, code = 'UNAVAILABLE') {
 // exercised in the dedicated whole-file realDB suite without replacing stores.
 async function fixture() {
   const [{ createYidaApprovedTargetStore }, { createYidaDraftPlanStore }] = await modules
-  let state = Object.fromEntries([TARGET, AUDIT, DRAFT_TARGET, OP, ROW, DRAFT_AUDIT, MATERIAL, MATERIAL_AUDIT].map(key => [key, []]))
+  let state = Object.fromEntries([TARGET, AUDIT, DRAFT_TARGET, OP, ROW, DRAFT_AUDIT, MATERIAL, MATERIAL_AUDIT,
+    'integration_yida_target_reanchors'].map(key => [key, []]))
   const calls = [], faults = { audit: false, commit: false }
   const matches = (row, where) => Object.entries(where).every(([key, value]) => row[key] === value)
   const db = { async transaction(callback) {

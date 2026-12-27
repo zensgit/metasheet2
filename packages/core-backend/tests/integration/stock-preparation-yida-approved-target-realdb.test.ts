@@ -8,6 +8,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 
 const root = path.resolve(__dirname, '..', '..', '..', '..')
 const requireCjs = createRequire(import.meta.url)
@@ -229,7 +230,9 @@ databaseSuite('SA05 permanent human-attested target — actual PG and no online 
   beforeEach(async () => {
     schema = 'yida_target_' + randomUUID().replaceAll('-', '')
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
-    await owner.query(ddl); first = await session(); second = await session()
+    await owner.query(ddl)
+    await owner.query(YIDA_TARGET_REANCHORS_UP_SQL)
+    first = await session(); second = await session()
   }, 30000)
   afterEach(async () => {
     for (const active of sessions) { active.release(); await active.client.query('ROLLBACK').catch(() => {}); active.client.release() }

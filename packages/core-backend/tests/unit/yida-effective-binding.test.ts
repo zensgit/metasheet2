@@ -16,7 +16,7 @@ function fixture() {
   const extra = { ...first, slot: 2, command_id: randomUUID(), target_ref: randomUUID(), operation_id: randomUUID(), credential_ref: randomUUID() }
   const receipts = [first, extra]
   const targets = receipts.map(row => ({ ...context, slot: row.slot, targetRef: row.target_ref, draftTargetRef: randomUUID(),
-    operationId: row.operation_id, credentialRef: row.credential_ref, credentialGeneration: 1 as const, evidenceVersion: 1 as const }))
+    operationId: row.operation_id, credentialRef: row.credential_ref, credentialGeneration: 1, evidenceVersion: 1 as const }))
   const state = { admin: true, isolation: 'read committed', anchored: true }
   const sql: string[] = []
   const trx: Queryable = { async query(text, params) {
@@ -38,7 +38,7 @@ function fixture() {
   return { anchor, first, extra, receipts, targets, state, sql, trx, verify, resolve }
 }
 
-describe('private generation-one YiDa binding', () => {
+describe('private effective YiDa binding', () => {
   it('authorizes before the initialization barrier and inspects the anchor without a target', async () => {
     const f = fixture()
     f.receipts.length = 0
@@ -102,6 +102,41 @@ describe('private generation-one YiDa binding', () => {
     await refused(f.resolve(f.trx, actor, { kind: 'first' }, 'use'))
     f.receipts.pop()
     await refused(f.resolve(f.trx, actor, { kind: 'first' }, 'inspect'))
+  })
+
+  it('uses the verified generation for either slot while keeping the registration receipt and identities', async () => {
+    for (const slot of [1, 2]) {
+      const f = fixture(), receipt = f.receipts[slot - 1]
+      const selector = slot === 1 ? { kind: 'first' as const } : { kind: 'target' as const, targetRef: receipt.target_ref }
+      const initial = await f.resolve(f.trx, actor, selector, 'inspect')
+      for (const credentialGeneration of [2, 3]) {
+        const verified = { ...f.targets[slot - 1], credentialGeneration, reanchorCommandId: randomUUID() }
+        f.verify.mockResolvedValueOnce(verified)
+        const result = await f.resolve(f.trx, actor, selector, 'use')
+        expect(result).toEqual({ ...initial, credentialGeneration })
+        expect(result).toMatchObject({ ...identity, evidence: { commandId: receipt.command_id } })
+      }
+      receipt.credential_generation = 2
+      await refused(f.resolve(f.trx, actor, selector, 'use'))
+      expect(f.verify).toHaveBeenCalledTimes(3)
+    }
+  })
+
+  it('requires a valid chain head exactly for later generations and rejects malformed verifier results', async () => {
+    const f = fixture(), selector = { kind: 'target' as const, targetRef: f.extra.target_ref }
+    const head = { ...f.targets[1], credentialGeneration: 3, reanchorCommandId: randomUUID() }
+    for (const patch of [{ reanchorCommandId: undefined }, { reanchorCommandId: 'unknown' }, { ownerId: 'other' },
+      { credentialRef: f.first.credential_ref }, { targetRef: f.first.target_ref }, { unknown: true },
+      ...[0, 1, 1.5, NaN, 2147483648, '2'].map(credentialGeneration => ({ credentialGeneration }))]) {
+      f.verify.mockResolvedValueOnce(Object.assign({ ...head }, patch))
+      await refused(f.resolve(f.trx, actor, selector, 'use'))
+    }
+    let reads = 0
+    f.verify.mockResolvedValueOnce(Object.defineProperty({ ...head }, 'reanchorCommandId', {
+      get() { reads++; return head.reanchorCommandId },
+    }))
+    await refused(f.resolve(f.trx, actor, selector, 'inspect'))
+    expect(reads).toBe(0)
   })
 
   it('checks the receipt tuple against the sealed scope and generation and closes verifier errors', async () => {

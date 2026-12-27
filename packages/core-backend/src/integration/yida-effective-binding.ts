@@ -7,10 +7,10 @@ import type { YidaInitializationActor as YidaActor } from './yida-initialization
 type Selector = { kind: 'anchor' } | { kind: 'first' } | { kind: 'target'; targetRef: string }
 type Scope = Readonly<{ tenantId: string; workspaceId: null; ownerId: string }>
 type Target = Readonly<{
-  slot: number; targetRef: string; draftTargetRef: string; credentialRef: string; credentialGeneration: 1
+  slot: number; targetRef: string; draftTargetRef: string; credentialRef: string; credentialGeneration: number
 }>
 export type YidaBindingVerifier = (trx: Queryable, scope: Scope, targetRef: string) =>
-  Promise<Scope & Target & Readonly<{ operationId: string; evidenceVersion: 1 }>>
+  Promise<Scope & Target & Readonly<{ operationId: string; evidenceVersion: 1; reanchorCommandId?: string }>>
 
 export type YidaBinding = Readonly<{
   tenantId: string; workspaceId: null; fixedOwnerId: string; actingUserId: string
@@ -75,10 +75,19 @@ export function createYidaBindingResolver(verify: YidaBindingVerifier) {
       }
 
       const verified = await verify(trx, scope, selected.targetRef)
+      // The receipt and its command always identify the original registration.
+      // Only the plugin can authenticate the entire chain under the material lock.
+      const fields = ['tenantId', 'workspaceId', 'ownerId', 'slot', 'targetRef', 'draftTargetRef',
+        'operationId', 'credentialRef', 'credentialGeneration', 'evidenceVersion']
+      if (!verified || types.isProxy(verified)) fail()
+      const reanchored = Object.hasOwn(verified, 'reanchorCommandId')
+      if (!exact(verified, reanchored ? [...fields, 'reanchorCommandId'] : fields)) fail()
       const { slot, targetRef, draftTargetRef, operationId, credentialRef, credentialGeneration, evidenceVersion } = verified
       if (verified.tenantId !== tenantId || verified.workspaceId !== null || verified.ownerId !== fixedOwnerId
         || slot !== selected.slot || targetRef !== selected.targetRef || operationId !== selected.operationId
-        || credentialRef !== selected.credentialRef || credentialGeneration !== 1 || evidenceVersion !== 1 || !uuid(draftTargetRef)) fail()
+        || credentialRef !== selected.credentialRef || evidenceVersion !== 1 || !uuid(draftTargetRef)
+        || !Number.isInteger(credentialGeneration) || credentialGeneration < 1 || credentialGeneration > 2147483647
+        || (credentialGeneration === 1 ? reanchored : !reanchored || !uuid(verified.reanchorCommandId))) fail()
       return Object.freeze({ kind: 'target', ...identity, slot, targetRef, draftTargetRef, credentialRef, credentialGeneration,
         evidenceStatus: 'current', evidence: Object.freeze({ version: evidenceVersion, commandId: selected.commandId, operationId }) })
     } catch { fail() }
