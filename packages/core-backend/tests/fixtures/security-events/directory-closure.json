@@ -3986,6 +3986,14 @@
     },
     {
       "file": "packages/core-backend/src/multitable/automation-scheduler.ts",
+      "symbol": "runWithRetry",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "981d79fc4abfdc679fd82b371f1e1c46e2167948b1de42769951d217511ae60f",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-scheduler.ts",
       "symbol": "registerCron",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -4037,7 +4045,23 @@
       "symbol": "<module>",
       "category": "warning-or-error",
       "ordinal": 2,
+      "sha256": "35db6625f76ee44d202c3dbe4026cc73030f9449a97bca239f65a5f251c638f9",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "<module>",
+      "category": "warning-or-error",
+      "ordinal": 3,
       "sha256": "31cd7de88d7b200d761d34773c64ef0279c287ae34cb2cd3d52da990e1c268e8",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "<module>",
+      "category": "warning-or-error",
+      "ordinal": 4,
+      "sha256": "f0c6f317586eb7232e30943a09767334d41a8625b8448cc54d6c43df8671e528",
       "coverage": "pending_other_source"
     },
     {
@@ -4093,7 +4117,7 @@
       "symbol": "sweepDateReminderLedgerIfDue",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "b29cff602f36c919541d99e4ab7c24d5c4dce105536bb468f4c6ea49f449ad13",
+      "sha256": "678461c4d893444dada14b4d6f97b28fef2172f65880a387ba1781ab32615f42",
       "coverage": "pending_other_source"
     },
     {
@@ -4141,7 +4165,7 @@
       "symbol": "evaluateDateReminders",
       "category": "warning-or-error",
       "ordinal": 4,
-      "sha256": "4dd8f4b2bb79800adabbd61b6b85eed88837ab0c3770200f5fecd91e4a618468",
+      "sha256": "15a305b8809615ef88372d50af430c4d395142787deb42faab984537834b128f",
       "coverage": "pending_other_source"
     },
     {

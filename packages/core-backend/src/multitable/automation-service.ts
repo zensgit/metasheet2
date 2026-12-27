@@ -1810,7 +1810,7 @@ export class AutomationService {
     this.approvalBridgeService = new AutomationApprovalBridgeService(this.jobService)
     this.syntheticPreview = createAutomationSyntheticPreviewRuntime(createDefaultSyntheticPreviewDependencies(this.logService))
     this.scheduler = new AutomationScheduler(
-      async (rule) => {
+      async (rule): Promise<void | 'retry'> => {
         // STORED `enabled` — the SCHEDULED lane, checked at fire start.
         //
         // A timer is a per-process snapshot taken at register time, and nothing invalidates it across
@@ -1819,8 +1819,9 @@ export class AutomationService {
         // rule disabled or deleted through ANOTHER instance kept firing here until this process restarted.
         // One indexed primary-key read per fire closes that; a missing row (deleted elsewhere) skips too.
         // Kept a separate read from the liveness check below so `loadSheetLiveness` stays the one definition
-        // of "live" (sheet-liveness.ts). A failed read skips that tick (FAIL-CLOSED: an unconfirmed rule
-        // does not send) and is logged values-free — the error class / SQLSTATE, never the driver text.
+        // of "live" (sheet-liveness.ts). A failed read starts nothing (FAIL-CLOSED: an unconfirmed rule
+        // does not send), asks for a retry and is logged values-free — the error class / SQLSTATE, never
+        // the driver text.
         // The executor is not touched: `simulate` stays DB-free and the other lanes keep their own gates.
         let storedState: 'enabled' | 'disabled' | 'absent' | 'lookup_failed'
         let lookupError: ReturnType<typeof describeLookupError> | undefined
@@ -1837,7 +1838,7 @@ export class AutomationService {
             reason: storedState,
             ...(lookupError ?? {}),
           })
-          return
+          return storedState === 'lookup_failed' ? 'retry' : undefined
         }
         // SHEET LIVENESS (soft delete) — the SCHEDULED lane.
         //
@@ -1850,19 +1851,33 @@ export class AutomationService {
         // Guarded at the two DISPATCH entry points (here and `loadEnabledRules`) rather than inside
         // `AutomationExecutor.execute`: the executor is on the hot path of every action and its
         // `simulate` mode is contractually values-free (it must not touch the DB at all).
-        if ((await loadSheetLiveness(this.queryFn, rule.sheetId)) === 'deleted') {
+        let liveness: SheetLiveness
+        try {
+          liveness = await loadSheetLiveness(this.queryFn, rule.sheetId)
+        } catch (err) {
+          console.warn('[automation] scheduled sheet liveness lookup failed', {
+            ruleId: rule.id, sheetId: rule.sheetId, ...describeLookupError(err),
+          })
+          return 'retry'
+        }
+        if (liveness === 'deleted') {
           console.warn('[automation] skipping a scheduled rule on a sheet that is not live', {
             ruleId: rule.id,
             sheetId: rule.sheetId,
           })
           return
         }
-        // Date-reminder rules scan → claim → fire per due record; other schedule rules execute once.
+        // Date-reminder rules scan → claim → fire per due record, so a second scan sends nothing twice; other schedule
+        // rules execute once, and once started they are never tried again.
         if (rule.trigger.type === 'schedule.date_field') {
-          await this.evaluateDateReminders(rule)
-        } else {
-          await this.executeRule(rule, { _triggeredBy: 'schedule' })
+          try {
+            return await this.evaluateDateReminders(rule)
+          } catch (err) {
+            logger.warn(`Rule ${rule.id}: date-reminder scan failed`, describeLookupError(err))
+            return 'retry'
+          }
         }
+        await this.executeRule(rule, { _triggeredBy: 'schedule' })
       },
       schedulerLeaderOptions,
       schedulerRuntime,
@@ -3018,7 +3033,7 @@ export class AutomationService {
         logger.info(`Date-reminder ledger retention swept ${deleted} old row(s)`)
       }
     } catch (err) {
-      logger.warn('Date-reminder ledger retention sweep failed; continuing reminder scan', err instanceof Error ? err : undefined)
+      logger.warn('Date-reminder ledger retention sweep failed; continuing reminder scan', describeLookupError(err))
     }
   }
 
@@ -3150,7 +3165,7 @@ export class AutomationService {
    * The fire payload mirrors the record.* shape (`{ recordId, data }`) the executor maps to
    * `context.recordData`, so downstream actions (e.g. send_notification) resolve record fields normally.
    */
-  private async evaluateDateReminders(rule: ExecutorRule): Promise<void> {
+  private async evaluateDateReminders(rule: ExecutorRule): Promise<void | 'retry'> {
     const config = rule.trigger.config as Partial<ScheduleDateFieldConfig>
     // TRIM to match validateDateFieldTriggerAtSave (which trims before its field lookup): otherwise a rule
     // saved via direct API with a whitespace-padded dateFieldId passes save but silently no-ops at scan (the
@@ -3197,9 +3212,8 @@ export class AutomationService {
     //   • Field GONE (no row) or NO LONGER date/dateTime (retyped to string/etc.) → SKIP. The record JSONB can
     //     retain the stale key after a field delete/retype, so `data ->> dateFieldId` may still match — we must
     //     NOT rely on "candidates matches nothing" and fire reminders for what is no longer a date trigger.
-    //   • THROWN read (transient DB fault) → SKIP this tick too: degrading to instant would, for a date-type
-    //     field in a negative-offset tz, emit the day-EARLY occurrence as a spurious wrong-day reminder. The
-    //     fixed grace window + next tick re-scan recover it with no wrong-day fire.
+    //   • THROWN read (transient DB fault) → scan nothing and ask for a retry: degrading to instant would, for a
+    //     date-type field in a negative-offset tz, emit the day-EARLY occurrence as a spurious wrong-day reminder.
     let floating = false
     try {
       const ftRes = await this.queryFn('SELECT type FROM meta_fields WHERE sheet_id = $1 AND id = $2', [
@@ -3213,8 +3227,8 @@ export class AutomationService {
       }
       floating = ft === 'date'
     } catch (err) {
-      logger.warn(`Rule ${rule.id}: date-field type read failed — skipping this scan tick (no wrong-day fire): ${String(err)}`)
-      return
+      logger.warn(`Rule ${rule.id}: date-field type read failed`, describeLookupError(err))
+      return 'retry'
     }
 
     // Coarse SQL pre-filter: only records whose date field falls in the window can produce a due occurrence.
@@ -6173,8 +6187,8 @@ export class AutomationService {
    * record lane and the scheduler dispatch closes on the scheduled lane was simply absent here, leaving
    * a soft-deleted sheet's rules armed on the approval channels. `dropRulesOnDeletedSheets` applies the
    * SAME comparison from the same module (batched, since one call spans many sheets) — and deliberately
-   * differs from the siblings on ONE axis, error behaviour: see its own doc for why it catches where
-   * they propagate. It sits in the LOADER rather than in the dispatch loops so that both channels and
+   * differs from the siblings on ONE axis, error behaviour: it keeps the rule (see its own doc for why).
+   * It sits in the LOADER rather than in the dispatch loops so that both channels and
    * every future caller of these loaders inherit it (the task_created lane has no outcome filter to
    * hide behind, and a caller that forgets is how this gap opened in the first place). The price, named:
    * a completion whose outcome the caller would have discarded for free at
@@ -6248,8 +6262,8 @@ export class AutomationService {
    *   (a) ARITY. These loaders select by trigger_type + templateId, so ONE call spans MANY sheets. The
    *       DECISION is therefore per rule, while the LOOKUP is one batched round trip for the whole call
    *       (`loadSheetLivenessBatch`, same module, same comparison). The siblings ask about one sheet.
-   *   (b) ERROR BEHAVIOUR. The siblings do NOT catch: a throw out of `loadSheetLiveness` propagates —
-   *       on the record lane it leaves `loadEnabledRules` and `handleEvent` rejects, so NO rule of that
+   *   (b) ERROR BEHAVIOUR. The siblings do NOT go on: the scheduled lane asks for a retry, and
+   *       on the record lane the throw leaves `loadEnabledRules` and `handleEvent` rejects, so NO rule of that
    *       sheet runs and (under durable delivery) the consumer adapter maps the handler throw to a
    *       retryable `adapter_error` and the dispatch loop redelivers. THIS lane catches instead and
    *       keeps the rule armed. That is a behavioural divergence from the siblings, with reasons below.
@@ -6272,7 +6286,7 @@ export class AutomationService {
    *        deployment-wide SILENT outage: no error reaches any caller, no execution row is written, and
    *        because a dropped rule never reaches its per-rule `runWithEventDedup` claim, nothing marks
    *        the work as owed — the runs simply never happened, with nothing anywhere saying so.
-   *      · PROPAGATE (the siblings' behaviour: no catch, let `handleApprovalCompletionTrigger` reject)
+   *      · PROPAGATE (as the record lane does: no catch, let `handleApprovalCompletionTrigger` reject)
    *        IS repairable under durable delivery — the adapter's retryable `adapter_error` redelivers.
    *        It was not taken because the durable path is default OFF
    *        (`AUTOMATION_DURABLE_DELIVERY_ENABLED`), so on the legacy bus the same throw is an ERROR log
