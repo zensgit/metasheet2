@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { computed, createApp, defineComponent, h, nextTick, ref, triggerRef, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, triggerRef, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
 import AssistantLauncher from '../src/components/AssistantLauncher.vue'
 import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
@@ -735,7 +735,7 @@ describe('top bar: a navigation closes an open menu', () => {
     }
   })
 
-  it.each(['stock', 'brand', 'work center'])('keeps focus on the visible %s control when entering mobile layout', async (id) => {
+  it.each(['stock', 'brand', 'work center'])('keeps focus visible when folding the bar from %s', async (id) => {
     const viewport = Object.assign(new EventTarget(), { matches: false })
     vi.stubGlobal('matchMedia', (query: string) =>
       query === '(max-width: 768px)' ? viewport : Object.assign(new EventTarget(), { matches: false }),
@@ -750,7 +750,7 @@ describe('top bar: a navigation closes an open menu', () => {
       viewport.matches = true
       viewport.dispatchEvent(new Event('change'))
       await flush()
-      expect(document.activeElement).toBe(link)
+      expect(document.activeElement).toBe(id === 'brand' ? link : root.querySelector('.nav-burger'))
       expect(root.querySelector('.nav-burger')?.getAttribute('aria-expanded')).toBe('false')
     } finally {
       vi.unstubAllGlobals()
@@ -773,6 +773,201 @@ describe('top bar: a navigation closes an open menu', () => {
 
     expect(isExpanded(root, 'organization')).toBe(false)
     expect(isExpanded(root, 'account')).toBe(true)
+  })
+})
+
+describe('mobile platform bar', () => {
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) =>
+      Object.assign(new EventTarget(), { matches: query === '(max-width: 768px)' }))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  function tiles(root: ParentNode) {
+    return Array.from(root.querySelectorAll<HTMLElement>('#nav-links a:not([role="menuitem"]), #nav-links [data-shell-nav-menu-trigger]'))
+  }
+
+  function panelFor(root: ParentNode, id: string) {
+    return document.getElementById(trigger(root, id)!.getAttribute('aria-controls')!)!
+  }
+
+  it('folds everything except the brand, title, to-dos and toggle, in one row', async () => {
+    applyFullAdministrator()
+    shell.route.meta.titleZh = '工作台'.repeat(40)
+    const root = await mountShell()
+    const brand = root.querySelector('.nav-brand')!
+    expect(brand.querySelector('.nav-current strong')?.textContent).toBe(shell.route.meta.titleZh)
+    expect(brand.querySelector('bdi')).toBeNull()
+    expect(Array.from(brand.querySelectorAll('a,button'), el => el.getAttribute('href') ?? el.className))
+      .toEqual(['/home', '/todo', 'nav-burger'])
+    const panel = root.querySelector<HTMLElement>('.nav-panel')!
+    expect(panel.style.display).toBe('none')
+    expect(panel.contains(root.querySelector('#nav-links'))).toBe(true)
+    expect(panel.contains(root.querySelector('#nav-actions'))).toBe(true)
+    pointerClick(brand.querySelector('button')!)
+    await flush()
+    expect(panel.style.display).not.toBe('none')
+    expect(panel.querySelector('[data-shell-nav-menu="recent"]')).toBeNull()
+    expect(Array.from(panel.querySelectorAll('.nav-links :is(h2,h3)'), el => el.textContent)).toEqual(['全部'])
+    const entries = tiles(panel)
+    expect(entries.map(el => el.getAttribute('data-shell-nav-menu-trigger') ?? el.getAttribute('href')))
+      .toEqual(['work-center', 'attendance', '/stock-prep', '/multitable', '/workflows', 'more', 'organization'])
+    expect(entries.map(el => el.textContent?.trim())).toEqual(['工作中心', '考勤', '备料', '多维表', '流程', '更多', '组织'])
+    expect(panel.querySelector('.nav-links .shell-nav-menu__caret')).toBeNull()
+    const icons = entries.map(el => el.querySelector('svg[aria-hidden="true"]')?.innerHTML)
+    expect(icons.every(Boolean)).toBe(true)
+    expect(new Set(icons).size).toBe(7)
+    expect(trigger(root, 'more')?.getAttribute('aria-current')).toBe('page')
+    expect(panel.querySelector('.nav-links')?.nextElementSibling).toBe(panel.querySelector('.nav-actions'))
+  })
+
+  it('uses the same gates and leaves the unguarded catalog and base list reachable', async () => {
+    shell.locale.value = 'en'
+    const root = await mountShell()
+    pointerClick(root.querySelector('.nav-burger')!)
+    await flush()
+    expect(root.querySelector('.nav-brand a[href="/todo"],.work-center-nav')).toBeNull()
+    expect(root.querySelector('a[href="/stock-prep"],a[href="/workflows"]')).toBeNull()
+    expect(menu(root, 'organization')).toBeNull()
+    expect(menu(root, 'attendance')).toBeNull()
+    expect(memberHrefs(root, 'more')).toEqual(['/apps'])
+    expect(tiles(root).map(el => el.textContent?.trim())).toEqual(['Multitable', 'More'])
+  })
+
+  it.each([true, false])('puts one expanded panel after its visible row in tab order (full access %s)', async full => {
+    applyFullAdministrator()
+    if (!full) {
+      shell.state.features.delete('attendance')
+      shell.state.snapshot.permissions = []
+      shell.state.snapshot.isAdmin = false
+      shell.state.snapshot.roles = []
+    }
+    const root = await mountShell()
+    pointerClick(root.querySelector('.nav-burger')!)
+    await flush()
+    const entries = tiles(root)
+    expect(entries).toHaveLength(full ? 7 : 5)
+    for (const id of full ? ['work-center', 'attendance', 'more', 'organization'] : ['more', 'organization']) {
+      const button = trigger(root, id)!
+      pointerClick(button)
+      await flush()
+      expect(root.querySelectorAll('#nav-links button[aria-expanded="true"]')).toHaveLength(1)
+      expect(isExpanded(root, id)).toBe(true)
+      const panel = panelFor(root, id)
+      expect(panel.style.display).not.toBe('none')
+      const links = Array.from(panel.querySelectorAll('a'))
+      expect(links.length).toBeGreaterThan(0)
+      const end = entries.indexOf(button) < 4 ? 4 : entries.length
+      const tabStops = Array.from(root.querySelectorAll('#nav-links a, #nav-links button'))
+        .filter(el => !el.closest('[style*="display: none"]'))
+      expect(tabStops).toEqual([...entries.slice(0, end), ...links, ...entries.slice(end)])
+    }
+    pointerClick(trigger(root, 'organization')!)
+    await flush()
+    expect(isExpanded(root, 'organization')).toBe(false)
+    expect(root.querySelector('.nav-burger')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps arrow key navigation in the expanded row and marks the owning tile', async () => {
+    applyFullAdministrator()
+    await goTo('/tasks/42')
+    const root = await mountShell()
+    pointerClick(root.querySelector('.nav-burger')!)
+    await flush()
+    const work = trigger(root, 'work-center')!
+    expect(tiles(root).filter(el => el.hasAttribute('aria-current'))).toEqual([work])
+    work.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await flush()
+    const links = panelFor(root, 'work-center').querySelectorAll('a')
+    expect(Array.from(links, link => link.getAttribute('href'))).toEqual(['/todo', '/approvals', '/tasks'])
+    expect(document.activeElement).toBe(links[0])
+    links[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    expect(document.activeElement).toBe(links[2])
+  })
+
+  it('moves an open panel to the next row when a feature becomes available', async () => {
+    shell.locale.value = 'en'
+    shell.state.features = reactive(new Set(['workflow']))
+    shell.state.snapshot.permissions = ['stock-prep:read']
+    shell.capabilities.canManageScope = true
+    const root = await mountShell()
+    pointerClick(root.querySelector('.nav-burger')!)
+    await flush()
+    const more = trigger(root, 'more')!
+    pointerClick(more)
+    await flush()
+    const panel = panelFor(root, 'more')
+    const org = trigger(root, 'organization')!
+    expect(tiles(root).map(el => el.textContent?.trim())).toEqual(['Stock prep', 'Multitable', 'Workflows', 'More', 'Org'])
+    expect(panel.compareDocumentPosition(org) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    shell.state.features.add('attendance')
+    await flush()
+    expect(tiles(root)[0].textContent?.trim()).toBe('Attendance')
+    expect(isExpanded(root, 'more')).toBe(true)
+    expect(org.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it.each(['attendanceFocused', 'plmFocused'] as const)('keeps the %s bar independent', async mode => {
+    applyFullAdministrator()
+    shell.state[mode] = true
+    const root = await mountShell()
+    expect(root.querySelector('.app-nav--mobile-platform,.nav-mobile-todo,.nav-mobile-recent')).toBeNull()
+    expect(root.querySelector<HTMLElement>('.nav-links')?.style.display).not.toBe('none')
+    expect(root.querySelector('.nav-links > a')).toBeTruthy()
+  })
+
+  it.each(['current', 'link', 'escape', 'outside', 'body escape', 'toggle', 'route'])('closes on %s and resets inline menus', async how => {
+    applyFullAdministrator()
+    const onClick = vi.fn()
+    const root = await mountShell({ render: () => h('button', { onClick }) })
+    const burger = root.querySelector<HTMLButtonElement>('.nav-burger')!
+    burger.click()
+    await flush()
+    pointerClick(trigger(root, 'more')!)
+    await flush()
+    expect(isExpanded(root, 'more')).toBe(true)
+    const link = panelFor(root, 'more').querySelector<HTMLAnchorElement>(how === 'link' ? 'a[href="/plm"]' : 'a[href="/apps"]')!
+    link.focus()
+    if (how === 'escape' || how === 'body escape') {
+      const escape = (target: HTMLElement) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      escape(how === 'escape' ? link : document.body)
+      await flush()
+      expect(isExpanded(root, 'more')).toBe(false)
+      expect(burger.getAttribute('aria-expanded')).toBe('true')
+      expect(document.activeElement).toBe(trigger(root, 'more'))
+      escape(how === 'escape' ? trigger(root, 'more')! : document.body)
+    } else if (how === 'outside') {
+      const backdrop = root.querySelector('.nav-backdrop')!
+      backdrop.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      await flush()
+      expect(backdrop.isConnected).toBe(true)
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+      backdrop.dispatchEvent(click)
+      expect(click.defaultPrevented).toBe(true)
+    } else if (how === 'toggle') burger.click()
+    else if (how === 'route') await goTo('/settings')
+    else {
+      link.addEventListener('click', e => e.preventDefault())
+      pointerClick(link)
+    }
+    await flush()
+    expect(burger.getAttribute('aria-expanded')).toBe('false')
+    expect(isExpanded(root, 'more')).toBe(false)
+    expect(onClick).not.toHaveBeenCalled()
+    if (how !== 'route') expect(document.activeElement).toBe(burger)
+  })
+
+  it.each([
+    ['/task-lists/list-1', '/tasks'],
+    ['/approvals/new/template-1', '/approvals'],
+    ['/workflows/designer/1', '/workflows'],
+  ])('marks the entry for %s on mobile', async (path, entry) => {
+    applyFullAdministrator()
+    await goTo(path)
+    const root = await mountShell()
+    pointerClick(root.querySelector('.nav-burger')!)
+    await flush()
+    expect(root.querySelector(`#nav-links a[href="${entry}"]`)?.getAttribute('aria-current')).toBe('page')
   })
 })
 
@@ -1062,15 +1257,27 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     return lines.slice(start + 1, end < 0 ? undefined : end).join('\n')
   }
 
-  it('keeps direct links visible when the mobile menu is closed', async () => {
+  it('keeps focused links visible and scrolls the mobile platform panel with inline submenus', async () => {
     const style = await shellStyle()
-    const hidden = [...style.matchAll(/([^{}]+)\{[^{}]*display:\s*none\s*;[^{}]*\}/g)]
-      .flatMap(([, selectors]) => selectors.split(',').map((selector) => selector.trim()))
-      .filter((selector) => selector.startsWith('.app-nav'))
-    expect(hidden).toEqual([
-      '.app-nav--collapsed > .nav-links > .shell-nav-menu',
-      '.app-nav--collapsed > .nav-actions',
-    ])
+    expect(style).not.toMatch(/\.app-nav--collapsed[^{}]*> \.nav-links\s*\{[^}]*display:\s*none/)
+    expect(style).toMatch(/\.app-nav--mobile-platform \.nav-panel\s*\{[^}]*overflow-y:\s*auto/)
+    expect(style).toMatch(/\.app-nav--mobile-platform \.shell-nav-menu__panel[^{]*\{[^}]*position:\s*static/)
+    expect(style).toMatch(/\.nav-current > \*\s*\{[^}]*text-overflow:\s*ellipsis/)
+    expect(style).toMatch(/\.app-nav--mobile-platform \.nav-link[^{]*\{[^}]*min-height:\s*44px/)
+    expect(style).toMatch(/\.nav-backdrop\s*\{[^}]*position:\s*fixed/)
+    expect(style).toMatch(/\.nav-current\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0/)
+    const work = await readFile(resolveWebFile('src/todo/WorkCenterNav.vue'), 'utf8')
+    const shortcut = work.match(/\.nav-mobile-todo\s*\{([^}]+)\}/)?.[1]
+    expect(shortcut).toMatch(/min-height:\s*44px/)
+    expect(shortcut).toMatch(/min-width:\s*44px/)
+  })
+
+  it('keeps four equal columns on narrow phones with full-width submenus', async () => {
+    const style = await shellStyle()
+    expect(style).toMatch(/\.app-nav--mobile-platform \.nav-links\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/)
+    expect(style).toMatch(/\.app-nav--mobile-platform \.nav-links \.shell-nav-menu__panel\s*\{[^}]*grid-column:\s*1 \/ -1/)
+    expect(style).toMatch(/\.nav-links \.shell-nav-menu__trigger\s*\{[^}]*flex-direction:\s*column;[^}]*font-size:\s*12px;/)
+    expect(style).toMatch(/@media \(max-height: [^)]+\)[\s\S]*?\.nav-links \.shell-nav-menu__trigger\s*\{[^}]*min-height:\s*44px;/)
   })
 
   it('reserves the account trigger at a 14ch name and lets it take the free space first', async () => {
