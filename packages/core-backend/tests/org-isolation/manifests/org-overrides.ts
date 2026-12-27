@@ -92,6 +92,8 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)': 'none',
   // MX-11
   'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)': 'none',
+  'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))': 'none',
+  'delay src/routes/admin-routes.ts (module) setImmediate((function))': 'none',
   // MX-18
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',
@@ -187,6 +189,8 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm later((function)) #2': 'object',
   'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm.later setTimer((function))': 'object',
   'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.load setTimer((function))': 'object',
+  'delay plugins/plugin-attendance/index.cjs activate setImmediate((function))': 'object',
+  'delay plugins/plugin-attendance/index.cjs activate.enqueueImportJob setImmediate((function))': 'object',
   // MX-42
   'plugin-api after-sales-approval-bridge.getRefundApproval': 'object',
   'plugin-api after-sales-approval-bridge.submitRefundApproval': 'object',

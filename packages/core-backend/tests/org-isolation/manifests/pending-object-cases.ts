@@ -96,6 +96,8 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'GET /api/admin/audit-activity/export.csv',
   'GET /api/audit-logs',
   'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)',
+  'delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))',
+  'delay src/routes/admin-routes.ts (module) setImmediate((function))',
   // MX-12
   'DELETE /api/approvals/:id/comments/:commentId',
   'GET /api/approval-card-deliveries/:deliveryId',

@@ -554,6 +554,21 @@ describe('the static scan sees an entry however it is written', () => {
     expect(calls('timers.set(sweep, ms); byName.set(name, channel)')).toEqual(['timers.set(sweep)'])
   })
 
+  it('a direct setImmediate is listed at each call; only a promise\'s own yield is not one', () => {
+    const calls = (body: string): string[] => scanText('packages/core-backend/src/snippet.ts', `
+      class Pump {
+        async run() { ${body} }
+      }
+    `).nonHttp.map(site => `${site.kind} ${site.within} ${site.callee}(${site.arg})`)
+    const next = 'delay Pump.run setImmediate((function))'
+    expect(calls('')).toEqual([])
+    expect(calls('setImmediate(() => this.next())')).toEqual([next])
+    expect(calls('setImmediate(() => this.next()); setImmediate(async () => this.audit())')).toEqual([next, next])
+    expect(calls('globalThis.setImmediate(flush)')).toEqual(['delay Pump.run globalThis.setImmediate(flush)'])
+    expect(calls('await new Promise((done) => setImmediate(done))')).toEqual([])
+    expect(calls('await new Promise((done) => setImmediate(() => { this.write(); done() }))')).toEqual([next])
+  })
+
   it('not a query builder\'s on, not a timer type, not a cache read', () => {
     const quiet = scanText('packages/core-backend/src/snippet.ts', `
       join.on('r.user_id', '=', userId)

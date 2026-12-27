@@ -364,6 +364,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/audit-activity/export.csv',
     'GET /api/audit-logs',
     ['listener src/audit/AuditService.ts AuditService.middleware res.on(finish)', { auth: 'server', org: 'none' }],
+    ['delay src/guards/audit-integration.ts auditSafetyOperation setImmediate((function))', { auth: 'server', org: 'none' }],
+    ['delay src/routes/admin-routes.ts (module) setImmediate((function))', { auth: 'server', org: 'none' }],
   ],
   // MX-12 审批读取面
   'MX-12': [
@@ -1996,6 +1998,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm later((function)) #2', { auth: 'server', org: 'object' }],
     ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm.later setTimer((function))', { auth: 'server', org: 'object' }],
     ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.load setTimer((function))', { auth: 'server', org: 'object' }],
+    ['delay plugins/plugin-attendance/index.cjs activate setImmediate((function))', { auth: 'server', org: 'object' }],
+    ['delay plugins/plugin-attendance/index.cjs activate.enqueueImportJob setImmediate((function))', { auth: 'server', org: 'object' }],
   ],
   // MX-42 售后插件
   'MX-42': [
@@ -2486,6 +2490,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'subscription src/integration/events/event-bus.ts EventBus.subscribeForPlugin this.subscribe(pattern)',
     'subscription src/integration/messaging/message-bus.ts MessageBus.subscribePattern this.patternManager.subscribe(pattern)',
     'subscription src/integration/messaging/message-bus.ts MessageBus.subscribeWithPlugin this.subscribe(topic)',
+    'delay src/services/QueueService.ts MemoryQueue.constructor setImmediate((function))',
+    'delay src/services/QueueService.ts MemoryQueue.processNext setImmediate((function))',
+    'delay src/services/SchedulerService.ts SchedulerServiceImpl.schedule setImmediate((function))',
   ],
 }
 

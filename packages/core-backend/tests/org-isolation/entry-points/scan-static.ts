@@ -382,6 +382,22 @@ function onlyWaits(node: ts.CallExpression, source: ts.SourceFile): boolean {
   return /\b(resolve|reject|abort)\(/.test(node.arguments[0]?.getText(source) ?? '')
 }
 
+/**
+ * `new Promise(resolve => setImmediate(resolve))` only yields: what is put off is that promise's own settling. A
+ * `setImmediate` with anything else is work put off, inside a promise or not.
+ */
+function onlyYields(node: ts.CallExpression, source: ts.SourceFile): boolean {
+  const first = bare(node.arguments[0])
+  if (!first || !ts.isIdentifier(first)) return false
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    if (!ts.isNewExpression(parent) || parent.expression.getText(source) !== 'Promise') continue
+    const executor = bare(parent.arguments?.[0])
+    return !!executor && (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor))
+      && executor.parameters.some(parameter => parameter.name.getText(source) === first.text)
+  }
+  return false
+}
+
 type JobShape = ts.ObjectLiteralExpression | ts.ClassLikeDeclaration
 
 /** The `name` of an object or class that also has a runnable `run`: what a scheduler takes as a job. */
@@ -530,6 +546,7 @@ export function scanText(
         }
         if (name === 'setInterval') result.nonHttp.push({ kind: 'timer', ...site(target, name, first) })
         else if (name === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...site(target, name, first) }) }
+        else if (name === 'setImmediate') { if (!onlyYields(node, source)) result.nonHttp.push({ kind: 'delay', ...site(target, name, first) }) }
         else if (name === 'addRoute') result.routeSites.push(site(target, name, first))
         else if (PORT_NAME.test(name)) result.nonHttp.push({ kind: 'port', ...site(target, name, first) })
         else if (START_NAME.test(name) && file === 'packages/core-backend/src/index.ts') result.nonHttp.push({ kind: 'start', ...site(target, name, first) })
@@ -540,6 +557,7 @@ export function scanText(
         const here = () => site(target.name, callee, first)
         if (method === 'setInterval') result.nonHttp.push({ kind: 'timer', ...here() })
         else if (method === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...here() }) }
+        else if (method === 'setImmediate') { if (!onlyYields(node, source)) result.nonHttp.push({ kind: 'delay', ...here() }) }
         else if (method === 'process' && (QUEUE_RECEIVER.test(receiver) || node.arguments.some(isFunction)
           || (!!head && ts.isStringLiteralLike(head) && node.arguments.length >= 2))) result.nonHttp.push({ kind: 'queue', ...here() })
         else if (method === 'schedule' && (SCHEDULE_RECEIVER.test(receiver) || node.arguments.some(isFunction))) {
