@@ -395,7 +395,7 @@ describe('MultitableWorkbench manager-driven config flow', () => {
     await flushUi()
 
     expect(workbenchMock.client.updateView).toHaveBeenCalledWith('view_timeline', {
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         labelFieldId: 'fld_owner',

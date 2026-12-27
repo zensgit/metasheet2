@@ -174,7 +174,7 @@ describe('MetaGalleryView', () => {
     await nextTick()
 
     expect(updateSpy.mock.calls[0]?.[0]).toEqual({
-      config: {
+      configPatch: {
         titleFieldId: 'fld_title',
         coverFieldId: 'fld_cover',
         fieldIds: ['fld_status', 'fld_notes'],
@@ -292,7 +292,7 @@ describe('MetaGalleryView: in-place settings belong to one view and to a write t
     expect(selects(view.container).map((select) => select.value)).toEqual(['fld_name', '', '4', 'small'])
     expect(columnsOf(view.container)).toBe('repeat(4, minmax(0, 1fr))')
     await changeControl(selects(view.container)[3], 'medium')
-    expect(view.emitted[1]).toEqual({ config: { ...viewB(), cardSize: 'medium' } })
+    expect(view.emitted[1]).toEqual({ configPatch: { ...viewB(), cardSize: 'medium' } })
     view.unmount()
   })
 
@@ -301,7 +301,7 @@ describe('MetaGalleryView: in-place settings belong to one view and to a write t
     await nextTick()
     expect(view.container.querySelectorAll(':disabled, [title]')).toHaveLength(0)
     await changeControl(selects(view.container)[2], '3')
-    expect(view.emitted).toEqual([{ config: { ...viewA(), columns: 3 } }])
+    expect(view.emitted).toEqual([{ configPatch: { ...viewA(), columns: 3 } }])
     view.state.viewConfig = { ...viewA(), columns: 3 } // accepted
     await nextTick()
     expect(columnsOf(view.container)).toBe('repeat(3, minmax(0, 1fr))')

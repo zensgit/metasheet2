@@ -61,7 +61,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith('view_timeline', {
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         labelFieldId: 'fld_owner',
@@ -179,7 +179,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith('view_gantt', {
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         titleFieldId: 'fld_name',
@@ -245,7 +245,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith('view_hierarchy', {
-      config: {
+      configPatch: {
         parentFieldId: 'fld_alt_parent',
         titleFieldId: 'fld_name',
         defaultExpandDepth: 3,
@@ -357,7 +357,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith('view_hierarchy', {
-      config: {
+      configPatch: {
         parentFieldId: 'fld_parent_single',
         titleFieldId: 'fld_name',
         defaultExpandDepth: 2,
@@ -425,12 +425,11 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith('view_timeline', {
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         labelFieldId: 'fld_name',
         zoom: 'week',
-        conditionalFormattingRules: rules,
       },
     })
 
@@ -499,7 +498,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenLastCalledWith('view_timeline', {
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         labelFieldId: 'fld_owner',
@@ -541,7 +540,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenLastCalledWith('view_timeline', {
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         labelFieldId: 'fld_name',
@@ -883,7 +882,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenLastCalledWith('view_gallery', {
-      config: {
+      configPatch: {
         titleFieldId: 'fld_name',
         coverFieldId: 'fld_files',
         fieldIds: [],
@@ -966,7 +965,7 @@ describe('MetaViewManager', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenLastCalledWith('view_gallery', {
-      config: {
+      configPatch: {
         titleFieldId: 'fld_name',
         coverFieldId: null,
         fieldIds: [],

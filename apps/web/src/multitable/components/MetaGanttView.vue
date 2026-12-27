@@ -182,7 +182,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'select-record', recordId: string): void
   (e: 'create-record', data: Record<string, unknown>): void
-  (e: 'update-view-config', input: { config: Record<string, unknown>; groupInfo?: Record<string, unknown> }): void
+  (e: 'update-view-config', input: { configPatch: Record<string, unknown>; groupInfo?: Record<string, unknown> }): void
   (e: 'patch-dates', payload: {
     recordId: string
     version: number
@@ -530,7 +530,7 @@ function onConfigChange(key: keyof Required<MetaGanttViewConfig>, value: unknown
   showGanttConfig(next)
   pendingConfigKey.value = JSON.stringify(next)
   emit('update-view-config', {
-    config: next,
+    configPatch: next,
     groupInfo: next.groupFieldId ? { fieldId: next.groupFieldId } : {},
   })
 }

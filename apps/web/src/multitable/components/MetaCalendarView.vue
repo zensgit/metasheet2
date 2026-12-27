@@ -432,7 +432,7 @@ const emit = defineEmits<{
   (e: 'open-comments', recordId: string): void
   (e: 'open-field-comments', payload: { recordId: string; fieldId: string }): void
   (e: 'create-record', data: Record<string, unknown>): void
-  (e: 'update-view-config', input: { config: Record<string, unknown> }): void
+  (e: 'update-view-config', input: { configPatch: Record<string, unknown> }): void
   (e: 'visible-range-change', range: CalendarVisibleRange): void
   // Drag-to-reschedule rewrites the configured date field via the SAME single-
   // cell patch path Kanban uses (recordId, fieldId, value, version). Optimistic
@@ -789,7 +789,7 @@ function emitConfigUpdate(next: Partial<Required<MetaCalendarViewConfig>>) {
     ? normalizeCalendarConfig(resolveCalendarViewConfig(props.fields, normalized))
     : normalized)
   emit('update-view-config', {
-    config: normalized,
+    configPatch: normalized,
   })
 }
 

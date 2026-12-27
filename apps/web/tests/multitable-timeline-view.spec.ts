@@ -107,7 +107,7 @@ describe('MetaTimelineView', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith({
-      config: {
+      configPatch: {
         startFieldId: 'fld_start',
         endFieldId: 'fld_end',
         labelFieldId: 'fld_name',
@@ -298,7 +298,7 @@ describe('MetaTimelineView: in-place settings belong to one view and to a write 
     await nextTick()
     expect(selects(view.container).some((control) => control.disabled || control.hasAttribute('title'))).toBe(false)
     await changeControl(selects(view.container)[3], 'week')
-    expect(view.emitted).toEqual([{ config: { ...viewA(), zoom: 'week' } }])
+    expect(view.emitted).toEqual([{ configPatch: { ...viewA(), zoom: 'week' } }])
     expect(zoomBadge(view.container)).toBe('Zoom: Week')
     view.state.viewConfigRefusals += 1
     await nextTick()
@@ -310,7 +310,7 @@ describe('MetaTimelineView: in-place settings belong to one view and to a write 
     await nextTick()
     expect(zoomBadge(view.container)).toBe('Zoom: Day')
     await changeControl(selects(view.container)[2], 'fld_name')
-    expect(view.emitted[2]).toEqual({ config: { ...viewB(), labelFieldId: 'fld_name' } })
+    expect(view.emitted[2]).toEqual({ configPatch: { ...viewB(), labelFieldId: 'fld_name' } })
     view.unmount()
   })
 })

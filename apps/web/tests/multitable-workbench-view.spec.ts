@@ -58,6 +58,7 @@ const { inspectorStubSeen, gridStubSeen, formStubSeen } = vi.hoisted(() => ({
     // What the grid stub answers when the workbench asks whether its cell editor holds an attachment change that is
     // not in the cell yet (the real grid's exposed query). Reset per test in `beforeEach`.
     attachmentEditPending: false,
+    emit: undefined as ((event: string, ...args: unknown[]) => void) | undefined,
   },
   // The record object and the attachment delete the MetaFormView stub was last rendered with, kept by identity: the
   // real form re-seeds its whole draft whenever it is given a new record object. Reset per test in `beforeEach`.
@@ -472,8 +473,9 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['patch-cell', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'open-link-picker', 'open-person-picker'],
     render() {
+      gridStubSeen.emit = this.$emit as typeof gridStubSeen.emit
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
       return h('div', {
@@ -6626,9 +6628,8 @@ describe('MultitableWorkbench view wiring', () => {
 
   // ----------------------------------------------------------------------------
   // persist-display-prefs (2026-06-16): column width / row density / group
-  // collapse now persist into view.config via client.updateView. KEYSTONE: every
-  // write must spread the FULL existing config (backend whole-replaces config), so
-  // these tests seed sibling keys (frozen + aggregations) and assert they SURVIVE.
+  // collapse now persist into view.config via client.updateView. KEYSTONE: a write carries ONLY the
+  // changed setting (configPatch). This page's copy of the other settings may be out of date.
   // ----------------------------------------------------------------------------
   describe('display-prefs persistence (view.config)', () => {
     function seedGridConfig(config: Record<string, unknown>) {
@@ -6639,7 +6640,7 @@ describe('MultitableWorkbench view wiring', () => {
     }
     const SIBLINGS = { frozenLeftColumnIds: ['fld_title'], aggregations: { fld_qty: 'sum' } }
 
-    it('row density: persists rowDensity AND preserves sibling config keys', async () => {
+    it('row density: persists rowDensity and sends no sibling setting', async () => {
       seedGridConfig({ ...SIBLINGS })
       mountWorkbench()
       await flushUi()
@@ -6649,7 +6650,7 @@ describe('MultitableWorkbench view wiring', () => {
       expect(workbenchMock.client.updateView).toHaveBeenCalledTimes(1)
       const [viewId, body] = workbenchMock.client.updateView.mock.calls[0]
       expect(viewId).toBe('view_grid')
-      expect(body.config).toEqual({ ...SIBLINGS, rowDensity: 'compact' })
+      expect(body).toEqual({ configPatch: { rowDensity: 'compact' } })
       // pure-display path: no row refetch
       expect(gridMock.loadViewData).not.toHaveBeenCalled()
       // background refresh so the next merge sees this write
@@ -6658,7 +6659,7 @@ describe('MultitableWorkbench view wiring', () => {
       expect(container!.querySelector('[data-toolbar-row-density]')?.getAttribute('data-toolbar-row-density')).toBe('compact')
     })
 
-    it('#5863c set-frozen-rows: persists frozenTopRowCount AND preserves sibling config keys', async () => {
+    it('#5863c set-frozen-rows: persists frozenTopRowCount and sends no sibling setting', async () => {
       seedGridConfig({ ...SIBLINGS })
       mountWorkbench()
       await flushUi()
@@ -6668,10 +6669,10 @@ describe('MultitableWorkbench view wiring', () => {
       expect(workbenchMock.client.updateView).toHaveBeenCalledTimes(1)
       const [viewId, body] = workbenchMock.client.updateView.mock.calls[0]
       expect(viewId).toBe('view_grid')
-      expect(body.config).toEqual({ ...SIBLINGS, frozenTopRowCount: 2 })
+      expect(body).toEqual({ configPatch: { frozenTopRowCount: 2 } })
     })
 
-    it('group collapse: persists scoped {fieldId, fieldIds, collapsedKeys} AND preserves siblings', async () => {
+    it('group collapse: persists scoped {fieldId, fieldIds, collapsedKeys} and sends no sibling setting', async () => {
       seedGridConfig({ ...SIBLINGS })
       // nested grouping: collapse is scoped to the ORDERED group field ids (single-level here)
       gridMock.groupFieldId.value = 'fld_status'
@@ -6684,12 +6685,12 @@ describe('MultitableWorkbench view wiring', () => {
       expect(workbenchMock.client.updateView).toHaveBeenCalledTimes(1)
       const body = workbenchMock.client.updateView.mock.calls[0][1]
       // persists the ordered fieldIds[] (new, scope guard) + legacy fieldId (level-1, back-compat)
-      expect(body.config).toEqual({ ...SIBLINGS, groupCollapse: { fieldId: 'fld_status', fieldIds: ['fld_status'], collapsedKeys: ['todo'] } })
+      expect(body).toEqual({ configPatch: { groupCollapse: { fieldId: 'fld_status', fieldIds: ['fld_status'], collapsedKeys: ['todo'] } } })
       // optimistic-local: the controlled prop fed back to the grid reflects the collapse
       expect(container!.querySelector('[data-grid-collapsed-keys]')?.getAttribute('data-grid-collapsed-keys')).toBe('["todo"]')
     })
 
-    it('column width: ONE debounced server write per drag, preserving siblings', async () => {
+    it('column width: ONE debounced server write per drag, with no sibling setting', async () => {
       vi.useFakeTimers()
       seedGridConfig({ ...SIBLINGS })
       mountWorkbench()
@@ -6706,8 +6707,46 @@ describe('MultitableWorkbench view wiring', () => {
       await flushUi()
       expect(workbenchMock.client.updateView).toHaveBeenCalledTimes(1)
       const body = workbenchMock.client.updateView.mock.calls[0][1]
-      expect(body.config).toEqual({ ...SIBLINGS, columnWidths: { fld_title: 222 } })
+      expect(body).toEqual({ configPatch: { columnWidths: { fld_title: 222 } } })
       vi.useRealTimers()
+    })
+
+    it('column width: sends again only what the server has not taken', async () => {
+      vi.useFakeTimers()
+      try {
+        seedGridConfig({ columnWidths: { fld_other: 90 } })
+        workbenchMock.client.updateView.mockRejectedValueOnce(new Error('offline'))
+        mountWorkbench()
+        await flushUi()
+        const resize = async (fieldId: string, width: number) => {
+          gridStubSeen.emit!('resize-column', fieldId, width)
+          vi.advanceTimersByTime(500)
+          await flushUi()
+        }
+        await resize('fld_title', 150)
+        await resize('fld_qty', 160)
+        await resize('fld_status', 170)
+        expect(workbenchMock.client.updateView.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+          { configPatch: { columnWidths: { fld_title: 150 } } },
+          { configPatch: { columnWidths: { fld_title: 150, fld_qty: 160 } } },
+          { configPatch: { columnWidths: { fld_status: 170 } } },
+        ])
+      } finally { vi.useRealTimers() }
+    })
+
+    it('frozen columns and totals: send only the changed setting, null when a total is removed', async () => {
+      seedGridConfig({ ...SIBLINGS, conditionalFormattingRules: [{ id: 'stale' }] })
+      mountWorkbench()
+      await flushUi()
+      gridStubSeen.emit!('set-frozen', ['fld_title', 'fld_qty'])
+      gridStubSeen.emit!('set-aggregation', { fieldId: 'fld_price', fn: 'avg' })
+      gridStubSeen.emit!('set-aggregation', { fieldId: 'fld_qty', fn: null })
+      await flushUi()
+      expect(workbenchMock.client.updateView.mock.calls.map((call: unknown[]) => call[1])).toEqual([
+        { configPatch: { frozenLeftColumnIds: ['fld_title', 'fld_qty'] } },
+        { configPatch: { aggregations: { fld_price: 'avg' } } },
+        { configPatch: { aggregations: { fld_qty: null } } },
+      ])
     })
 
     it('column width: a pending drag does NOT persist after switching views (no cross-view write)', async () => {

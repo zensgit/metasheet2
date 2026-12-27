@@ -116,7 +116,7 @@ describe('MetaKanbanView', () => {
     await nextTick()
 
     expect(updateSpy.mock.calls[0]?.[0]).toEqual({
-      config: {
+      configPatch: {
         groupFieldId: 'fld_status',
         cardFieldIds: [],
       },
@@ -331,7 +331,7 @@ describe('MetaKanbanView: in-place settings belong to one view and to a write th
     await nextTick()
     expect(view.container.querySelectorAll('.meta-kanban__header :disabled, .meta-kanban__header [title]')).toHaveLength(0)
     await changeControl(selects(view.container)[0], 'fld_prio')
-    expect(view.emitted).toEqual([{ config: { groupFieldId: 'fld_prio', cardFieldIds: [] }, groupInfo: { fieldId: 'fld_prio' } }])
+    expect(view.emitted).toEqual([{ configPatch: { groupFieldId: 'fld_prio', cardFieldIds: [] }, groupInfo: { fieldId: 'fld_prio' } }])
     expect(groupedBy(view.container)).toBe('Priority')
     view.state.viewConfigRefusals += 1
     await nextTick()
@@ -349,8 +349,12 @@ describe('MetaKanbanView: in-place settings belong to one view and to a write th
     expect(groupedBy(view.container)).toBe('Priority')
     await changeControl(selects(view.container)[1], 'fld_status')
     expect(view.emitted[1]).toEqual({
-      config: { ...viewB(), swimlaneFieldId: 'fld_status' }, groupInfo: { fieldId: 'fld_prio' },
+      configPatch: { ...viewB(), swimlaneFieldId: 'fld_status' }, groupInfo: { fieldId: 'fld_prio' },
     })
+    view.state.viewConfig = { ...viewB(), swimlaneFieldId: 'fld_status' }
+    await nextTick()
+    await changeControl(selects(view.container)[1], '')
+    expect(view.emitted[2]).toEqual({ configPatch: { ...viewB(), swimlaneFieldId: null }, groupInfo: { fieldId: 'fld_prio' } })
     view.unmount()
   })
 })

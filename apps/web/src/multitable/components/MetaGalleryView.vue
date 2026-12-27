@@ -180,7 +180,7 @@ const emit = defineEmits<{
   (e: 'open-field-comments', payload: { recordId: string; fieldId: string }): void
   (e: 'go-to-page', page: number): void
   (e: 'create-record', data: Record<string, unknown>): void
-  (e: 'update-view-config', input: { config: Record<string, unknown> }): void
+  (e: 'update-view-config', input: { configPatch: Record<string, unknown> }): void
 }>()
 
 const galleryConfig = computed<Required<MetaGalleryViewConfig>>(() =>
@@ -379,7 +379,7 @@ function emitConfigUpdate(next: Partial<Required<MetaGalleryViewConfig>>) {
   galleryDraft.cardSize = normalized.cardSize
   pendingConfigKey.value = JSON.stringify(normalized)
   emit('update-view-config', {
-    config: normalized,
+    configPatch: normalized,
   })
 }
 

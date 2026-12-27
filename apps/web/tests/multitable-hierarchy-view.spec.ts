@@ -25,7 +25,7 @@ function mountHierarchy(props: {
   onSelectRecord?: (recordId: string) => void
   onOpenComments?: (recordId: string) => void
   onCreateRecord?: (data: Record<string, unknown>) => void
-  onUpdateViewConfig?: (input: { config: Record<string, unknown> }) => void
+  onUpdateViewConfig?: (input: { configPatch: Record<string, unknown> }) => void
   onReparentRecord?: (payload: { recordId: string; version: number; parentFieldId: string; parentRecordId: string | null }) => void
 }) {
   const container = document.createElement('div')
@@ -124,7 +124,7 @@ describe('MetaHierarchyView', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledWith({
-      config: {
+      configPatch: {
         parentFieldId: 'fld_parent',
         titleFieldId: 'fld_title',
         defaultExpandDepth: 2,
@@ -468,7 +468,7 @@ describe('MetaHierarchyView: in-place settings belong to one view and to a write
     await nextTick()
     expect(view.container.querySelectorAll('.meta-hierarchy__toolbar :disabled:not(option), .meta-hierarchy__toolbar [title]')).toHaveLength(0)
     await changeControl(controls(view.container)[2], '6')
-    expect(view.emitted).toEqual([{ config: { ...viewA(), defaultExpandDepth: 6 } }])
+    expect(view.emitted).toEqual([{ configPatch: { ...viewA(), defaultExpandDepth: 6 } }])
     view.state.viewConfigRefusals += 1
     await nextTick()
     expect(controls(view.container)[2].value).toBe('1')
@@ -479,7 +479,7 @@ describe('MetaHierarchyView: in-place settings belong to one view and to a write
     await nextTick()
     expect(controls(view.container).slice(2).map((control) => control.value)).toEqual(['3', 'hidden'])
     await changeControl(controls(view.container)[3], 'root')
-    expect(view.emitted[2]).toEqual({ config: { ...viewB(), orphanMode: 'root' } })
+    expect(view.emitted[2]).toEqual({ configPatch: { ...viewB(), orphanMode: 'root' } })
     view.unmount()
   })
 })
