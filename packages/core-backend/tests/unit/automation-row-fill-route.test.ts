@@ -9,6 +9,8 @@ import { usePinnedServer } from '../utils/pinned-server'
 
 const resolveSheetCapabilities = vi.hoisted(() => vi.fn())
 const readPickedRow = vi.hoisted(() => vi.fn())
+const createRowFillService = vi.hoisted(() => vi.fn())
+vi.mock('../../src/integration/automation-row-fill', async (original) => ({ ...await original<object>(), createRowFillService }))
 vi.mock('../../src/multitable/permission-service', async (original) => ({ ...await original<object>(), resolveSheetCapabilities }))
 vi.mock('../../src/integration/automation-picked-row', () => ({ readPickedRow }))
 vi.mock('../../src/routes/univer-meta', () => ({ buildRecordPatchContext: vi.fn(), createManualRecordWriter: vi.fn() }))
@@ -48,10 +50,11 @@ beforeEach(() => {
     ? { written: { recordVersion: 4 } }
     : { fill: offer })
   previewSteps.mockReset().mockResolvedValue({ outcome: 'completed', reason: 'ok', steps: [] })
+  createRowFillService.mockReset().mockReturnValue({ listRowFills, runRowFill })
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => { Object.assign(req, { user: { id: actorId }, authenticatedTenantId: tenantId }); next() })
-  app.use('/api/multitable', createAutomationRoutes({ listRowFills, runRowFill, previewSteps } as never))
+  app.use('/api/multitable', createAutomationRoutes({ previewSteps } as never))
   pinned.setApp(app)
 })
 afterEach(() => { vi.unstubAllEnvs() })
@@ -75,6 +78,7 @@ describe('row fills', () => {
     const options = expect.objectContaining({
       req: expect.objectContaining({ user: { id: 'editor_1' } }), clientSignal: expect.any(AbortSignal),
     })
+    expect(createRowFillService).toHaveBeenCalledWith({ previewSteps }, expect.any(Function))
     expect(listRowFills).toHaveBeenCalledWith(scope, options)
     expect(runRowFill).toHaveBeenNthCalledWith(1, { ...scope, ruleId: 'rule_a' }, picked, options)
     expect(runRowFill).toHaveBeenNthCalledWith(2, { ...scope, ruleId: 'rule_a' }, confirmation, options)
@@ -95,6 +99,7 @@ describe('row fills', () => {
   ])('refuses all three routes before the service for %s', async (_name, arrange, status, code) => {
     arrange()
     for (const route of [list, fill, confirm]) expectRefusal(await route(), status, `ROW_FILL_${code}`)
+    expect(createRowFillService).not.toHaveBeenCalled()
     expect(listRowFills).not.toHaveBeenCalled()
     expect(runRowFill).not.toHaveBeenCalled()
   })
