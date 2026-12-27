@@ -132,6 +132,27 @@ describe('recycle review against a fresh migrated synthetic PostgreSQL database'
     }])
   })
 
+  it('scrubs a local member profile without treating it as a login binding', async () => {
+    const userId = await seedUser()
+    const integrationId = randomUUID()
+    const accountId = randomUUID()
+    await query("INSERT INTO directory_integrations(id, org_id, provider, name, corp_id, sync_enabled) VALUES ($1::uuid, $1::text, 'local', $1::text, 'local:' || $1::text, FALSE)", [integrationId])
+    await query(`INSERT INTO directory_accounts(id, integration_id, provider, external_user_id, external_key, name, is_active)
+      VALUES ($1, $2::uuid, 'local', $3, $2::text || ':' || $3, 'Synthetic', FALSE)`, [accountId, integrationId, userId])
+    await query(`INSERT INTO directory_account_links(directory_account_id, local_user_id, link_status, match_strategy)
+      VALUES ($1, $2, 'profile', 'local_member_profile')`, [accountId, userId])
+    expect((await move(userId)).ok).toBe(true)
+    const purged = await transaction(client => applyRecyclePurge(client, {
+      userId, actorId: 'synthetic-operator', index: 0, passwordHash: 'synthetic-unusable',
+    }))
+    expect(purged.ok).toBe(true)
+    expect((await query(`SELECT a.name, a.is_active, l.link_status, l.local_user_id
+      FROM directory_accounts a JOIN directory_account_links l ON l.directory_account_id = a.id
+      WHERE a.id = $1`, [accountId])).rows).toEqual([{
+      name: '已清除用户', is_active: false, link_status: 'unlinked', local_user_id: null,
+    }])
+  })
+
   it('retains published work emails on restore and removes only the purged user’s contacts across organizations', async () => {
     const userId = await seedUser()
     const otherId = await seedUser()

@@ -95,6 +95,8 @@ import {
 } from '../directory/access-graph-mutex'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { readOrgMembershipHistory } from '../directory/org-membership-history'
+import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
+import { isLocalMemberProfileTenant, listLocalProfileDepartments } from '../directory/local-member-profile'
 import {
   classifyRecoveryConflict,
   RECOVERY_CONFLICT_HTTP_CODE,
@@ -5562,9 +5564,13 @@ export function adminUsersRouter(): Router {
       const snapshot = await fetchMemberAdmissionSnapshot(userId)
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
+      const departments = localMemberProfileEnabled() && isLocalMemberProfileTenant(req)
+        ? await listLocalProfileDepartments(adminUserId, userId)
+        : []
       return jsonOk(res, {
         actorId: adminUserId,
         ...snapshot,
+        ...(departments.length ? { localProfileDepartments: departments } : {}),
       })
     } catch (error) {
       return sendAdminUsersServerFailure(req, res, 'MEMBER_ADMISSION_FAILED', 'Failed to load member admission snapshot', error)
