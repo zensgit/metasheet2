@@ -262,6 +262,7 @@ DirectoryIntegrationIdentityPanel.spec.ts
 directoryManagementView
 directoryMemberComparison
 employeeCardOAuthFlow
+EmployeeDirectoryView.spec.ts
 executionHistory.spec.ts
 featureFlags.plm.spec.ts
 featureFlagsApprovalAttachments

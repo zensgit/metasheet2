@@ -295,7 +295,9 @@ describe('the enterprise switcher in the application shell', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
     const chip = root.querySelector('[data-testid="shell-org-chip"]')
     expect(chip?.previousElementSibling?.getAttribute('data-shell-nav-menu')).toBe('recent')
-    expect(chip?.nextElementSibling?.getAttribute('data-shell-nav-menu')).toBe('account')
+    const directory = chip?.nextElementSibling
+    expect(directory?.getAttribute('aria-label')).toBe('通讯录')
+    expect(directory?.nextElementSibling?.getAttribute('data-shell-nav-menu')).toBe('account')
     await click(root, '[data-testid="org-chip-trigger"]')
     expect(root.querySelector('[data-testid="org-chip-settings"]')).toBeNull()
     shell.capabilities.isPlatformAdmin = true
@@ -418,6 +420,17 @@ const CURRENT_BY_LOCATION: Array<[string, string]> = [
 ]
 
 describe('attendance sections on the platform top bar', () => {
+  it('places directory search beside the account and hides it on login', async () => {
+    const root = await mountShell()
+    const trigger = root.querySelector('.nav-actions button[aria-haspopup="dialog"]')
+    expect(trigger?.textContent?.trim()).toBe('')
+    expect(trigger?.getAttribute('aria-label')).toBe('通讯录')
+    expect(trigger?.getAttribute('title')).toBe('通讯录')
+    expect(trigger?.nextElementSibling).toBe(root.querySelector('.nav-account'))
+    await goTo('/login')
+    expect(root.querySelector('.nav-actions button[aria-haspopup="dialog"]')).toBeNull()
+  })
+
   it('offers 考勤 as a menu, first on the row, where the single link to /attendance used to be', async () => {
     applyFlags({ attendanceAdmin: true, workflow: true })
     const root = await mountShell()

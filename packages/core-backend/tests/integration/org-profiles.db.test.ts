@@ -14,6 +14,8 @@ import { db } from '../../src/db/db'
 import { runPackageMigration } from '../../src/db/package-migration-plan'
 import * as orgProfilesMigration from '../../src/db/migrations/zzzz20261205140000_create_org_profiles'
 import * as logosMigration from '../../src/db/migrations/zzzz20261208120000_create_org_profile_logos'
+import { employeeDirectoryRouter } from '../../src/routes/employee-directory'
+import { adminUsersRouter } from '../../src/routes/admin-users'
 import { orgProfileRouter } from '../../src/routes/org-profile'
 import { LOGO_PNG, LOGO_JPEG } from '../fixtures/org-profile-logo'
 import { usePinnedServer } from '../utils/pinned-server'
@@ -98,7 +100,7 @@ function tokenFor(userId: string, role: string, tenantId?: string): string {
 }
 
 /** `prefix` '' reaches the router directly; '/gated' reaches it behind the global session gate. */
-function call(method: 'get' | 'put' | 'delete', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
+function call(method: 'get' | 'put' | 'post' | 'delete', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
   let pending = request(pinned.url())[method](`${options.prefix ?? ''}${path}`).set('Authorization', `Bearer ${token}`)
   for (const [name, value] of Object.entries(options.headers ?? {})) pending = pending.set(name, value)
   return options.body === undefined ? pending : pending.send(options.body as object)
@@ -243,7 +245,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     app.use(express.json())
     // As in src/index.ts: the global session gate runs first, then the router's own authentication.
     app.use('/gated', jwtAuthMiddleware, orgProfileRouter())
-    app.use(orgProfileRouter())
+    app.use(employeeDirectoryRouter(), adminUsersRouter(), orgProfileRouter())
     pinned.setApp(app)
   })
 
@@ -256,6 +258,70 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     await raw.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [USERS])
     await raw.query('DELETE FROM users WHERE id = ANY($1::text[])', [USERS])
     await raw.end()
+  })
+
+  it('lists a newly provisioned colleague only for active members of their organization', async () => {
+    const dir = '/api/employee-directory'
+    const admin = tokenFor(ADMIN, 'admin', ORG_A)
+    const member = tokenFor(MEMBER, 'user', ORG_A)
+    const outsider = tokenFor(OTHER, 'user', ORG_G)
+    const label = '装配-' + RUN
+    const created = await call('post', '/api/admin/users', admin, { body: {
+      name: '测试同事', username: 'worker-' + RUN, position: '质检', department: label,
+      attendanceOrgId: ORG_A, admissionNamespaces: [],
+    } })
+    expect(created.status).toBe(200)
+    const id = created.body.data.user.id
+    try {
+      const read = (token: string) => call('get', dir + '?q=' + encodeURIComponent('质检') + '&department=' + encodeURIComponent(label), token)
+      const card = { id, name: '测试同事', department: label, position: '质检', workEmail: null }
+      const found = await read(member)
+      expect(found.status).toBe(200)
+      expect(found.headers['cache-control']).toContain('no-store')
+      expect(found.body.data.items).toEqual([card])
+      expect(found.body.data.canPublish).toBe(false)
+      const foreign = await read(outsider)
+      expect(foreign.body.data.items).toEqual([])
+      expect(foreign.body.data.departments).not.toContain(label)
+      const write = (token: string, expected: string | null, workEmail: string | null) =>
+        call('put', dir + '/' + id + '/work-email', token, { body: { expected, workEmail } })
+      const address = 'work@example.test'
+      expect((await write(admin, null, 'invalid')).status).toBe(400)
+      expect((await write(admin, address, 'work\u001f@example.test')).status).toBe(400)
+      expect((await write(member, null, address)).status).toBe(403)
+      expect((await write(tokenFor(ADMIN, 'admin', ORG_B), null, address)).status).toBe(404)
+      expect((await write(admin, null, address)).status).toBe(200)
+      expect((await read(member)).body.data.items).toEqual([{ ...card, workEmail: address }])
+      // Membership in a second organization does not publish the first organization's address there.
+      await raw.query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES ($1,$2,true)', [id, ORG_B])
+      expect((await read(tokenFor(ADMIN, 'admin', ORG_B))).body.data.items).toEqual([card])
+      expect((await write(admin, null, 'other@example.test')).status).toBe(409)
+      await raw.query("UPDATE users SET role='disabled' WHERE id=$1", [id])
+      const hidden = await read(member)
+      expect(hidden.body.data.items).toEqual([])
+      expect(hidden.body.data.departments).not.toContain(label)
+      expect((await write(admin, address, null)).status).toBe(404)
+      await raw.query("UPDATE users SET role='user' WHERE id=$1", [id])
+      expect((await write(admin, address, null)).status).toBe(200)
+      const audit = await raw.query(
+        "SELECT action_details FROM audit_logs WHERE resource_type='directory-work-email' AND resource_id=$1 ORDER BY id",
+        [id],
+      )
+      expect(audit.rows).toEqual([
+        { action_details: { adminUserId: ADMIN, orgId: ORG_A, published: true } },
+        { action_details: { adminUserId: ADMIN, orgId: ORG_A, published: false } },
+      ])
+      expect((await read(member)).body.data.items).toEqual([card])
+      await raw.query('UPDATE users SET is_active=false WHERE id=$1', [id])
+      expect((await read(member)).body.data.items).toEqual([])
+      await raw.query('UPDATE users SET is_active=true WHERE id=$1', [id])
+      await raw.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [id, ORG_A])
+      expect((await read(member)).body.data.items).toEqual([])
+      expect((await call('get', dir + '?orgId=other', member)).status).toBe(400)
+    } finally {
+      await raw.query('DELETE FROM user_orgs WHERE user_id=$1', [id])
+      await raw.query('DELETE FROM users WHERE id=$1', [id])
+    }
   })
 
   it('the migrated table: up is a no-op on it, and the CHECK constraints count characters, as the application does', async () => {

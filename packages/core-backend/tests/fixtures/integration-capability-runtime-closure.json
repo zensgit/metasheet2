@@ -67,6 +67,7 @@
     "packages/core-backend/src/routes/elearning-portal.ts",
     "packages/core-backend/src/routes/elearning-profile.ts",
     "packages/core-backend/src/routes/elearning-question-practice.ts",
+    "packages/core-backend/src/routes/employee-directory.ts",
     "packages/core-backend/src/routes/events.ts",
     "packages/core-backend/src/routes/fallback-test.ts",
     "packages/core-backend/src/routes/federation.ts",
