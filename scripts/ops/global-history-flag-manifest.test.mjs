@@ -1769,6 +1769,7 @@ test('automation flags: the read-site scan finds every registered automation key
   assert.deepEqual(automationFlagsInSource(), [
     'AUTOMATION_CLASSA_CLAIM_ENABLED',
     'AUTOMATION_DURABLE_DELIVERY_ENABLED',
+    'AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED',
     'AUTOMATION_STEP_OUTPUTS_ENABLED',
     'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
     'AUTOMATION_WEBHOOK_MAX_RETRIES',
@@ -1822,6 +1823,19 @@ test('AUTOMATION_CLASSA_CLAIM_ENABLED: exact true, danger high, predicate source
   assert.ok(spec.purpose.includes(migrationOnDisk(/^zzzz\d{14}_create_automation_action_applied\.ts$/)), 'purpose names the claim-table migration on disk')
   assert.equal(isActivated(spec, 'true'), true)
   for (const value of [undefined, '', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false, String(value))
+})
+
+test('automation failure notices are independent and require exact true', () => {
+  const key = 'AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.type, 'boolean')
+  assert.equal(flag.danger, 'medium')
+  assert.deepEqual(flag.dependsOn, [])
+  assert.deepEqual(flag.conflictsWith, [])
+  assert.equal(flag.source, 'packages/core-backend/src/multitable/automation-service.ts#notifyRuleFailure')
+  assert.equal(isActivated(flag, 'true'), true)
+  for (const value of [undefined, '', 'false', '1', 'TRUE', ' true', 'true ']) assert.equal(isActivated(flag, value), false, String(value))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
 })
 
 test('AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED: exact true, danger low, single predicate, no coupling to any other flag', () => {

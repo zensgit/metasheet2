@@ -1352,6 +1352,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-execution-ledger.ts#isClassAExecutionClaimEnabled',
   },
   {
+    key: 'AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Default OFF, exact literal 'true' only. After logging a final failure of a live automation run, notify the rule creator in the app if they are still an active sheet member. At most one notice per rule per fixed six-hour window, with no external delivery. When OFF, this check adds no queries.",
+    source: 'packages/core-backend/src/multitable/automation-service.ts#notifyRuleFailure',
+  },
+  {
     key: 'AUTOMATION_WEBHOOK_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; clamped to [1000, 30000]; unset or non-integer = default)',

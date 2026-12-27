@@ -67,7 +67,7 @@ SET default_transaction_read_only = on;
 | 4 | `INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED` | 含读取步骤的规则可以启用，到点自己读 |
 | 5 | `INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED` | 条件分支可以看读到了几行，或读到的那一行是什么值 |
 | 6 | `INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED` | 分支里面也可以读取和转换 |
-| 7 | `INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED` | 一次读取失败后，后面的读取继续。这次运行仍算失败，不会再写入或发送 |
+| 7 | `INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED` | 一次读取失败后，后面的读取继续。这次运行仍算失败，规则里的写入和发送步骤不会再执行 |
 | 8 | `INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED` | 人看过预览并点确认后，结果写回点选的那一行。**会改业务数据** |
 | 9 | `INTEGRATION_AUTOMATION_ROW_FILL_ENABLED` | 建规则的人勾选之后，同事也能从外部读取，填进自己能改的那一行。**读取用的是建规则的人的账号，也会改业务数据** |
 
@@ -453,7 +453,7 @@ $src = "$root\plugins\plugin-integration-core\fixtures\stock-preparation-synthet
 - 几条规则用同一个连接时，把时间错开几分钟。一个连接一次只给一条规则读，后来的会等，等太久就算失败。要错开，触发器用「定时计划（cron）」，「预设」选「自定义」，每条规则填不同的分钟，例如 `5 * * * *` 和 `20 * * * *`（每小时的第 5 分和第 20 分）。现成的预设都在整点跑，错不开；间隔相同的「定时计划（间隔）」规则，后端重新启动之后会一起跑。
 - 用「定时计划（cron）」的规则，到点时平台自己的数据库（PostgreSQL）刚好断着，会过一会儿再试，最多试七次，前后约两小时；还没试成就到了下一次的时间，就按下一次跑。一次也没试成的，日志里没有记录。「定时计划（间隔）」的规则不补，等下一次。对方的数据库连不上不会再试：记一条失败，等下一次。
 - 后端停着的时候错过的，不会补跑。
-- 读取失败不会通知任何人，要自己看日志。
+- 读取失败默认不发通知。在后端把 `AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED` 设为 `true`（全小写），规则正式运行失败时就会尝试给建规则的人发站内通知。只有账号仍在用、还有多维表权限的人才能收到。同一条规则在每个固定的 6 小时时段内最多通知一次。测试、预览、「从外部填入」和手动重试不发通知。要查失败原因，点「更多」→「自动化运行」。
 - 建规则的人账号被停用，或者离开组织后，规则会停下。连接不能转给别人，由接手的人重新建，步骤见 [ADR §15.5](./adr-ipaas-steps-s1-s4-20261116.md)。
 
 ### 8.4 开关 8：写回点选的那一行
