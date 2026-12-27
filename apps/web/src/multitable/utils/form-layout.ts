@@ -120,6 +120,11 @@ export function parsePrefillQuery(
   return out
 }
 
+/** The public form has no way to pick records or people, nor to upload a file: those need a signed-in member. */
+export function isPublicFormUnsupported(field: Pick<MetaField, 'type'>): boolean {
+  return field.type === 'link' || field.type === 'person' || field.type === 'attachment'
+}
+
 /**
  * Re-validate an author-configured post-submit redirect URL before navigation.
  * Returns the safe same-origin relative path, or `null` when unsafe / absent.

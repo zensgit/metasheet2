@@ -42,6 +42,7 @@
         :attachment-summaries-by-field="context.attachmentSummaries ?? null"
         :form-layout="context.formLayout ?? null"
         :initial-values="prefillValues"
+        :unsupported-field-ids="unsupportedFieldIds"
         @submit="onSubmit"
       />
     </section>
@@ -58,6 +59,7 @@ import MetaFormView from '../multitable/components/MetaFormView.vue'
 import { apiFetch } from '../utils/api'
 import { parsePrefillQuery, safeRedirectPath } from '../multitable/utils/form-layout'
 import { isSystemField } from '../multitable/utils/system-fields'
+import { isPublicFormUnsupported } from '../multitable/utils/form-layout'
 import { MtButton } from '../multitable/ui'
 
 const props = defineProps<{
@@ -85,6 +87,8 @@ const submitted = ref(false)
 const submissionResult = ref<FormSubmitResult | null>(null)
 const formKey = ref(0)
 const redirectingToDingTalk = ref(false)
+
+const unsupportedFieldIds = computed(() => (context.value?.fields ?? []).filter(isPublicFormUnsupported).map((field) => field.id))
 
 const title = computed(() => context.value?.view?.name || context.value?.sheet?.name || label('public.multitableForm'))
 const subtitle = computed(() => {

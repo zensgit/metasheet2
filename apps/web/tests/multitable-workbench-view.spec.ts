@@ -62,6 +62,7 @@ const { inspectorStubSeen, gridStubSeen, formStubSeen } = vi.hoisted(() => ({
   // The record object and the attachment delete the MetaFormView stub was last rendered with, kept by identity: the
   // real form re-seeds its whole draft whenever it is given a new record object. Reset per test in `beforeEach`.
   formStubSeen: {
+    draft: {} as Record<string, string[]>,
     record: null as { id: string; version: number; data: Record<string, unknown> } | null,
     deleteAttachmentFn: undefined as ((attachmentId: string, context?: { recordId?: string; fieldId?: string }) => Promise<unknown>) | undefined,
   },
@@ -621,6 +622,12 @@ vi.mock('../src/multitable/components/MetaFormView.vue', () => ({
       deleteAttachmentFn: { type: Function, default: undefined },
     },
     emits: ['submit', 'update:dirty', 'open-link-picker', 'open-person-picker'],
+    methods: {
+      // As the real form: only a form with no record takes a pick into its draft.
+      setDraftValue(fieldId: string, ids: string[]) { formStubSeen.draft = { ...formStubSeen.draft, [fieldId]: ids } },
+      draftValue(fieldId: string) { return formStubSeen.draft[fieldId] },
+      draftSummaries() { return undefined },
+    },
     render() {
       formStubSeen.record = (this.$props.record as typeof formStubSeen.record) ?? null
       formStubSeen.deleteAttachmentFn = this.$props.deleteAttachmentFn as typeof formStubSeen.deleteAttachmentFn
@@ -5012,6 +5019,27 @@ describe('MultitableWorkbench view wiring', () => {
       confirm.click()
       await flushUi()
     }
+
+    it('a pick for a new record goes into the form it was opened from, not into a save', async () => {
+      formStubSeen.draft = {}
+      workbenchMock.views.value = [
+        { id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' },
+        { id: 'view_form_2', sheetId: 'sheet_orders', name: 'Form 2', type: 'form' },
+      ]
+      workbenchMock.client.loadFormContext.mockResolvedValue({ record: null })
+      mountWorkbench({ viewId: 'view_form' })
+      await flushUi(8)
+      await confirmPick('form', 'link')
+      await confirmPick('form', 'person')
+      expect(formStubSeen.draft).toEqual({ fld_parts: [picked.link], fld_owner: [picked.person] })
+      const late = await openPick('form', 'link')
+      formStubSeen.draft = {}
+      workbenchMock.activeViewId.value = 'view_form_2'
+      late.click()
+      await flushUi()
+      expect(formStubSeen.draft).toEqual({})
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+    })
 
     it('reports the second form picker save conflict after the first save advances the same record', async () => {
       workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]

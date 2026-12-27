@@ -12,6 +12,7 @@
 
         <template v-else>
           <p v-if="lockedHint" class="meta-form-share__hint" data-form-share-locked="true">{{ lockedHint }}</p>
+          <p v-if="unsupportedFieldNames?.length" class="meta-form-share__hint" data-form-share-unsupported>{{ f('unsupportedFields') }}{{ unsupportedFieldNames.join(isZh ? '、' : ', ') }}</p>
           <div class="meta-form-share__toggle-row">
             <label class="meta-form-share__toggle">
               <input
@@ -303,6 +304,8 @@ const props = defineProps<{
   // Owner decision 2026-12-24, non-empty: this member may not change the view's shared settings, so enabling the
   // share, its audience, expiry and token are read-only under this text. Reading and copying the link stay.
   lockedHint?: string | null
+  /** Fields of this view that the public form has no control for. */
+  unsupportedFieldNames?: string[]
 }>()
 
 const emit = defineEmits<{
