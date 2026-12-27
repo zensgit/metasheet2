@@ -8,7 +8,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../src/multitable/recovery-archive-contract'
+import { PROOF_KINDS } from '../../src/notifications/provider-notification-registry'
 import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec-generated'
+import { ELEARNING_AUDIENCE_SUBJECT_TYPES } from '../../src/services/elearning-audience-resolver'
+import { TASK_NOTIFICATION_SOURCE_TYPES } from '../../src/tasks/task-notifications'
 import { buildHardRuleSpec, covers, renderHardRuleSpec, SPEC_FILE, SPEC_INPUTS, type SpecInputs } from '../org-isolation/generate-hard-rule-spec'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
@@ -26,6 +30,19 @@ describe('MO-H0 hard-rule scan specification', () => {
     expect(answered.filter(item => !scanItems.includes(item))).toEqual([])
     expect(new Set(answered).size).toBe(answered.length)
     expect(scanItems.length).toBeGreaterThan(1100)
+  })
+
+  // A case under a value the product never writes counts nothing for ever and looks like a clean result.
+  it('keys every polymorphic check by exactly the values the product writes', () => {
+    const product: Record<string, readonly string[]> = {
+      'x:elearning_scope_revision_rules.subject_ref': ELEARNING_AUDIENCE_SUBJECT_TYPES,
+      'x:meta_recovery_archive_coverage_items.source_id': RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS,
+      'x:task_notification_deliveries.source_id': TASK_NOTIFICATION_SOURCE_TYPES,
+      'x:user_notification_endpoints.proof_id': PROOF_KINDS,
+    }
+    const declared = Object.fromEntries(HARD_RULE_SPEC.checks.flatMap(check =>
+      check.kind === 'x' && check.target.kind === 'polymorphic' ? [[check.id, Object.keys(check.target.cases).sort()]] : []))
+    expect(declared).toEqual(Object.fromEntries(Object.entries(product).map(([id, values]) => [id, [...values].sort()])))
   })
 
   it('gives a reason wherever there is nothing to compare', () => {

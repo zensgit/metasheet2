@@ -379,7 +379,7 @@ class Builder {
         FROM (SELECT ${text} AS handle, count(*) AS rows, count(DISTINCT ${rowOrg}) AS orgs, count(*) FILTER (WHERE ${rowOrg} IS NULL) AS unknown
           FROM ${source}${many.from} WHERE ${present} GROUP BY 1) g`
     }
-    // Polymorphic: one count per case, then the values of no declared case (a `null` case is not organization data).
+    // Polymorphic: one count per case (a `null` case is not organization data), then the values no case declares.
     const by = `${alias}.${ident(target.by)}::text`
     this.type(table, target.by)
     const parts: string[] = []
@@ -388,8 +388,11 @@ class Builder {
       const restricted = `public.${ident(table)} ${alias}`
       const when = `${present} AND ${by} = ${literal(value)}`
       try {
-        if (one.kind === 'person') parts.push(this.people(restricted + many.from, rowOrg, when, text))
-        else if (one.kind === 'table') {
+        if (one.kind === 'person') {
+          const ended = one.retired?.length ? this.retired(table, alias, one.retired) : null
+          parts.push(this.people(restricted + many.from, rowOrg, ended ? `${when} AND NOT ${ended}` : when, text))
+          if (ended) parts.push(this.history(restricted + many.from, rowOrg, `${when} AND ${ended}`, text))
+        } else if (one.kind === 'table') {
           const key = one.on[0][1] ?? this.keyOf(one.table, column)
           const lookup = this.lookup([{ table: one.table, key }], text, 'text', true)
           parts.push(this.countObjects(restricted + many.from, rowOrg, when, lookup, siblings))
@@ -399,6 +402,10 @@ class Builder {
         this.partial = true
       }
     }
+    // A kind the specification does not know cannot be attributed: counted, never passed over.
+    const declared = Object.keys(target.cases).map(literal).join(', ')
+    parts.push(`SELECT 0 AS violations, 0 AS dangling, count(*) AS unresolved, 0 AS listed
+      FROM public.${ident(table)} ${alias}${many.from} WHERE ${present} AND (${by} IS NULL OR ${by} NOT IN (${declared}))`)
     return sum(parts)
   }
 
@@ -454,7 +461,8 @@ class Builder {
     const ended = conditions.map(condition => {
       this.type(table, condition.column)
       const at = `${alias}.${ident(condition.column)}`
-      const is: Record<ScanRetired['is'], string> = {
+      if (condition.is === 'superseded') return this.superseded(at, condition)
+      const is: Record<Exclude<ScanRetired['is'], 'superseded'>, string> = {
         set: `${at} IS NOT NULL`,
         true: `${at} IS TRUE`,
         false: `${at} IS FALSE`,
@@ -468,6 +476,17 @@ class Builder {
       return `(${is[condition.is]} AND (${waiting}) IS DISTINCT FROM ${literal(condition.unless.equals)})`
     })
     return `COALESCE((${ended.join(' OR ')}), false)`
+  }
+
+  /** True when the revision `at` names is no longer the current one of its head (unknown revisions stay live). */
+  private superseded(at: string, condition: ScanRetired): string {
+    const { table, parent, head, current } = condition.revision!
+    this.type(table, parent)
+    this.type(head, current)
+    const v = this.next('v')
+    const h = this.next('h')
+    return `EXISTS (SELECT 1 FROM public.${ident(table)} ${v} JOIN public.${ident(head)} ${h} ON ${h}.id = ${v}.${ident(parent)}
+      WHERE ${v}.id = ${at} AND ${h}.${ident(current)} IS DISTINCT FROM ${v}.id)`
   }
 
   /** The single active membership of a person, or NULL. */

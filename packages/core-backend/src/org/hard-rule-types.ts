@@ -16,8 +16,8 @@ export type ScanTableOrg =
 export type ScanTarget =
   /** Rows of one table, joined on every column of the foreign key (null: the table's key, resolved at run time). */
   | { kind: 'table'; table: string; on: ReadonlyArray<readonly [column: string, targetColumn: string | null]> }
-  /** A sibling column says which. `null` is a target without organization data (a role of the global catalog). */
-  | { kind: 'polymorphic'; by: string; cases: Readonly<Record<string, ScanTarget | { kind: 'person' } | null>> }
+  /** A sibling column says which; a value no case names counts as unresolved. */
+  | { kind: 'polymorphic'; by: string; cases: Readonly<Record<string, ScanCase>> }
   /** Any organization-owned object (ids whose kind the row does not say). */
   | { kind: 'object' }
   /** A plugin project handle, `<organization>:<plugin>`. */
@@ -29,16 +29,23 @@ export type ScanTarget =
   /** A string handle with no table: the rows of one table that share it must be of one organization. */
   | { kind: 'shared-handle' }
 
+/** One value of a polymorphic column's sibling. `null` is a target without organization data (a role of the global
+ *  catalog, a free-text job title). A person in a row `retired` ends is history, like a signature. */
+export type ScanCase = ScanTarget | { kind: 'person'; retired?: ReadonlyArray<ScanRetired> } | null
+
 /**
  * A row that no longer grants anything and that nothing turns back on: a completed seat, a revoked, used or expired
  * row. Its person is listed like a historical signature, never a violation. `set`: the column is filled; `true` /
- * `false`: the boolean says so; `past` / `past-ms`: the timestamp (or epoch milliseconds) has passed. `unless` keeps a
- * row live whose JSON column says it is still waiting for its turn.
+ * `false`: the boolean says so; `past` / `past-ms`: the timestamp (or epoch milliseconds) has passed; `superseded`:
+ * the column names a revision that its head row has moved past. `unless` keeps a row live whose JSON column says it is
+ * still waiting for its turn.
  */
 export interface ScanRetired {
   column: string
-  is: 'set' | 'true' | 'false' | 'past' | 'past-ms'
+  is: 'set' | 'true' | 'false' | 'past' | 'past-ms' | 'superseded'
   unless?: { column: string; path: readonly [string, string]; equals: string }
+  /** For `superseded`: the revision table, its column naming the head row, and the head's column naming the current revision. */
+  revision?: { table: string; parent: string; head: string; current: string }
 }
 
 /** How a person column names the person: the user id itself, or a row that belongs to one. */

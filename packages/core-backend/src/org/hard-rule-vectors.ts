@@ -169,7 +169,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-31': of('x:approval_instances.template_id', 'org:approval_instances.org_id'),
   'V-32': of('p-live:approval_assignments.assignee_id', 'p-live:approval_delegations.delegatee_user_id', 'p-live:approval_form_drafts.user_id',
     'json:approval_comments.mentions'),
-  'V-33': of(groups, 'x:approval_template_group_links.template_id'),
+  'V-33': of(groups, 'x:approval_template_group_links.template_id', 'x:approval_usable_member_groups.group_id'),
   'V-34': of('json:approval_template_versions.form_schema'),
   'V-35': of('x:approval_attachments.instance_id', 'x:multitable_attachments.storage_file_id', 'v:V-35.file-without-organization'),
   'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization'),

@@ -3,16 +3,56 @@
  * column picks the target, or the value is a string handle. Every `polymorphic:` and `handle:` row that carries a
  * scan item is listed here (the generator refuses one that is not).
  */
-import type { ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
+import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../../src/multitable/recovery-archive-contract'
+import type { ProofKind } from '../../../src/notifications/provider-notification-registry'
+import type { ScanCase, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
+import type { ElearningAudienceSubjectType } from '../../../src/services/elearning-audience-resolver'
+import type { TaskNotificationSourceType } from '../../../src/tasks/task-notifications'
 
 const table = (name: string, key: string | null = null): ScanTarget => ({ kind: 'table', table: name, on: [['', key]] })
 const object: ScanTarget = { kind: 'object' }
 
-const grantSubject = (by: string): ScanTarget => ({
-  kind: 'polymorphic',
-  by,
-  cases: { user: { kind: 'person' }, 'member-group': table('platform_member_groups'), role: null },
-})
+// The cases of a polymorphic column are keyed by the product's own value types, so the scan cannot name a value the
+// product never writes (the unit guard compares the keys with the product's runtime lists as well).
+const taskSources: Record<TaskNotificationSourceType, ScanCase> = {
+  task_event: table('tasks'),
+  task_reminder: table('tasks'),
+  // The daily digest is about the recipient: its source is their own user id.
+  task_daily: { kind: 'person' },
+  task_list_event: table('task_lists'),
+}
+
+const coverageSources: Record<(typeof RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS)[number], ScanCase> = {
+  record_revision: table('meta_record_revisions'),
+  marker: table('meta_record_version_markers'),
+  section_revision: table('meta_sheet_section_revisions'),
+  config_revision: table('meta_config_revisions'),
+  field_tombstone: table('meta_field_value_tombstones'),
+  link_tombstone: table('meta_link_tombstones'),
+  checkpoint_baseline: table('meta_history_baselines'),
+  sealed_operation_endpoint: table('meta_record_history_operations'),
+  snapshot_membership: table('meta_record_history_operations'),
+  aggregate_membership: table('meta_record_history_operations'),
+}
+
+// An external identity is not organization data; the endpoint's own user_id is scanned as a person.
+const proofKinds: Record<ProofKind, ScanCase> = { directory_link: table('directory_account_links'), external_identity: null }
+
+/** Publishing a new revision of an elearning scope ends the rules of the earlier ones. */
+const supersededRevision: ScanRetired = {
+  column: 'scope_revision_id',
+  is: 'superseded',
+  revision: { table: 'elearning_scope_revisions', parent: 'scope_id', head: 'elearning_scopes', current: 'active_revision_id' },
+}
+
+const audienceSubjects: Record<ElearningAudienceSubjectType, ScanCase> = {
+  all: null,
+  department: table('directory_departments'),
+  // A position is a job title, matched as text; a role belongs to the global catalog.
+  position: null,
+  role: null,
+  user: { kind: 'person', retired: [supersededRevision] },
+}
 
 /** `table.column` -> target. In a `table` case the empty column name stands for the polymorphic column itself. */
 export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
@@ -21,31 +61,10 @@ export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
   'audit_logs_archive.resource_id': object,
   'integration_stock_prep_audit.subject_id': object,
   'meta_config_revisions.entity_id': object,
-  'meta_recovery_archive_coverage_items.source_id': {
-    kind: 'polymorphic',
-    by: 'source_kind',
-    cases: {
-      record_revision: table('meta_record_revisions'),
-      marker: table('meta_record_version_markers'),
-      section_revision: table('meta_sheet_section_revisions'),
-      config_revision: table('meta_config_revisions'),
-      field_tombstone: table('meta_field_value_tombstones'),
-      link_tombstone: table('meta_link_tombstones'),
-      checkpoint_baseline: table('meta_history_baselines'),
-      sealed_operation_endpoint: table('meta_record_history_operations'),
-      snapshot_membership: table('meta_record_history_operations'),
-      aggregate_membership: table('meta_record_history_operations'),
-    },
-  },
-  'task_notification_deliveries.source_id': {
-    kind: 'polymorphic', by: 'source_type', cases: { task: table('tasks'), list: table('task_lists') },
-  },
-  'user_notification_endpoints.proof_id': {
-    kind: 'polymorphic',
-    by: 'proof_kind',
-    // An external identity is not organization data; the endpoint's own user_id is scanned as a person.
-    cases: { directory_link: table('directory_account_links'), external_identity: null },
-  },
+  'meta_recovery_archive_coverage_items.source_id': { kind: 'polymorphic', by: 'source_kind', cases: coverageSources },
+  'task_notification_deliveries.source_id': { kind: 'polymorphic', by: 'source_type', cases: taskSources },
+  'user_notification_endpoints.proof_id': { kind: 'polymorphic', by: 'proof_kind', cases: proofKinds },
+  'elearning_scope_revision_rules.subject_ref': { kind: 'polymorphic', by: 'subject_type', cases: audienceSubjects },
   'integration_external_systems.project_id': { kind: 'project-handle' },
   'integration_pipelines.project_id': { kind: 'project-handle' },
   'integration_stock_prep_audit.project_id': { kind: 'project-handle' },
@@ -116,6 +135,7 @@ export const SCAN_RETIRED: Readonly<Record<string, ReadonlyArray<ScanRetired>>> 
   business_assistant_empty_table_drafts: [expired],
   business_assistant_follow_up_drafts: [expired],
   business_assistant_shared_view_drafts: [expired],
+  elearning_admin_scopes: [revoked],
   elearning_assignment_members: [revoked],
   elearning_object_acl: [revoked],
   integration_connection_shares: [revoked],

@@ -626,6 +626,30 @@ suite('MO-H0 hard-rule scan', () => {
       }
     })
 
+    it('counts a kind that no case declares as unresolved, never as nothing', async () => {
+      const polymorphic = referenceChecks.filter(check => check.target.kind === 'polymorphic')
+      expect(polymorphic.map(check => check.id)).toContain('x:task_notification_deliveries.source_id')
+      for (const check of polymorphic) {
+        const by = (check.target as Extract<ScanTarget, { kind: 'polymorphic' }>).by
+        const found = await planted(check, () => source(check, {
+          [by]: 'mo-h0-kind', [check.column]: seeder.value(catalog.get(check.table)!.get(check.column)!),
+        }))
+        expect(found, check.id).toEqual({ violations: 0, dangling: 0, unresolved: 1, listed: 0 })
+      }
+    })
+
+    it('reads the people of a replaced scope revision as history, and of the current one as live', async () => {
+      const check = referenceChecks.find(one => one.id === 'x:elearning_scope_revision_rules.subject_ref')!
+      const rule = (current: boolean): Promise<HardRuleCounts> => planted(check, async () => {
+        const [scope, revision, newer] = [randomUUID(), randomUUID(), randomUUID()]
+        await seeder.row('elearning_scope_revisions', A, { id: revision, scope_id: scope })
+        await seeder.row('elearning_scopes', A, { id: scope, active_revision_id: current ? revision : newer })
+        await source(check, { subject_type: 'user', subject_ref: await seeder.person([B]), scope_revision_id: revision })
+      })
+      expect(await rule(true)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
+      expect(await rule(false)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 1 })
+    })
+
     const personChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'p-live' }> => c.kind === 'p-live')
     it.each(personChecks.map(c => [c.id, c] as const))('%s', async (_id, check) => {
       const anchor = HARD_RULE_SPEC.anchors[check.table]
