@@ -6877,6 +6877,14 @@ async function requestReimportWrite(): Promise<void> {
   await submitReimport(false)
 }
 
+function setRecycleStatus(action: 'moved' | 'purged', report: StoredBatchReport): void {
+  const summary = recycleText(action, { ok: report.successCount, fail: report.failureCount })
+  const reason = report.results.some((item) => item?.code === 'YIDA_OWNER_PROTECTED')
+    ? (isZh.value ? '。' : '. ') + recycleText('yidaOwnerProtected')
+    : ''
+  setStatus(summary + reason, report.failureCount > 0 ? 'error' : 'info')
+}
+
 async function submitHardDelete(): Promise<void> {
   bulkBusy.value = true
   try {
@@ -6893,7 +6901,7 @@ async function submitHardDelete(): Promise<void> {
     selectedUserIds.value = []
     await loadUsers()
     await refreshRecycleTotal()
-    setStatus(recycleText('moved', { ok: report.successCount, fail: report.failureCount }), report.failureCount > 0 ? 'error' : 'info')
+    setRecycleStatus('moved', report)
   } catch (error) {
     setStatus(error instanceof Error ? error.message : recycleText('moved', { ok: 0, fail: selectedUserIds.value.length }), 'error')
   } finally {
@@ -7005,7 +7013,7 @@ async function purgeRecycleUsers(): Promise<void> {
     const report = await readBatchPayload(response)
     purgePhrase.value = ''
     await loadRecycleBin()
-    setStatus(recycleText('purged', { ok: report.successCount, fail: report.failureCount }), report.failureCount > 0 ? 'error' : 'info')
+    setRecycleStatus('purged', report)
   } catch (error) {
     setStatus(error instanceof Error ? error.message : recycleText('purged', { ok: 0, fail: recycleSelectedIds.value.length }), 'error')
   } finally {

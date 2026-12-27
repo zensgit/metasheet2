@@ -3,13 +3,14 @@ import express from 'express'
 import request from 'supertest'
 import { Client } from 'pg'
 import { sql, type Kysely } from 'kysely'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { query, transaction } from '../../src/db/pg'
 import { db } from '../../src/db/db'
 import { ApiTokenService } from '../../src/multitable/api-token-service'
 import { fixtureIssuanceCredential } from '../helpers/api-token-issuance-credential'
 import { authService } from '../../src/auth/AuthService'
 import { restoreDeprovisionEvent } from '../../src/directory/deprovision-evidence-api'
+import { provisionYidaInitializationAnchor } from '../../src/integration/yida-initialization-bootstrap'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { applyRecycleMove, applyRecycleRestore, applyRecyclePurge, applyRecycleRescrub, listDueRecycleUsers, purgeDueRecycleUsers } from '../../src/admin/user-recycle'
 import { up, down } from '../../src/db/migrations/zzzz20261031120000_add_users_recycle_bin'
@@ -85,6 +86,42 @@ describe('recycle review against a fresh migrated synthetic PostgreSQL database'
       await first.end()
       await second.end()
     }
+  })
+
+  it('waits for YiDa registration to commit and protects the owner even in a legacy recycle bin', async () => {
+    const userId = await seedUser(true)
+    const tenantId = randomUUID()
+    await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [userId, tenantId])
+    const registrar = new Client({ connectionString: process.env.DATABASE_URL })
+    await registrar.connect()
+    await registrar.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    try {
+      await provisionYidaInitializationAnchor({ database: { transaction: work => work(registrar) } }, { ownerId: userId, tenantId })
+      const pending = move(userId)
+      await vi.waitFor(async () => {
+        const blocked = await registrar.query(`SELECT 1 FROM pg_locks
+          WHERE NOT granted AND locktype = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+        expect(blocked.rows).toHaveLength(1)
+      }, { timeout: 5000 })
+      await registrar.query('COMMIT')
+      expect(await pending).toMatchObject({ ok: false, code: 'YIDA_OWNER_PROTECTED' })
+    } finally {
+      await registrar.query('ROLLBACK')
+      await registrar.end()
+    }
+
+    const input = { userId, actorId: 'synthetic-operator', index: 0 }
+    const legacy = await query(`UPDATE users SET deleted_at = NOW() - INTERVAL '40 days', purge_after = NOW() - INTERVAL '10 days',
+      active_before_delete = TRUE, is_active = FALSE WHERE id = $1 AND deleted_at IS NULL AND is_active`, [userId])
+    expect(legacy.rowCount).toBe(1)
+    expect(await transaction(client => applyRecyclePurge(client, input))).toMatchObject({ ok: false, code: 'YIDA_OWNER_PROTECTED' })
+    const other = await seedUser()
+    expect((await move(other, new Date(Date.now() - 40 * 86400000))).ok).toBe(true)
+    await purgeDueRecycleUsers()
+    expect((await query('SELECT purged_at IS NOT NULL AS purged FROM users WHERE id = $1', [other])).rows[0].purged).toBe(true)
+    expect((await transaction(client => applyRecycleRestore(client, input))).ok).toBe(true)
+    expect((await query('SELECT email, is_active, deleted_at, purged_at FROM users WHERE id = $1', [userId])).rows)
+      .toEqual([{ email: `${userId}@example.test`, is_active: true, deleted_at: null, purged_at: null }])
   })
 
   it('supersedes old recovery evidence and advances generation for move, restore and purge', async () => {

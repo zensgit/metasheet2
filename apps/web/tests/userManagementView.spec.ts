@@ -7059,6 +7059,38 @@ describe('UserManagementView', () => {
     useLocale().setLocale('en')
   })
 
+  it.each(['move', 'purge'] as const)('explains the YiDa owner refusal on %s in the current locale', async (action) => {
+    const move = action === 'move'
+    useLocale().setLocale(move ? 'zh-CN' : 'en')
+    const endpoint = move ? '/api/admin/users/batch/delete' : '/api/admin/users/recycle/purge'
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (String(input) !== endpoint) return base(input, init)
+      const refused = { ok: false, code: 'YIDA_OWNER_PROTECTED', message: 'server text' }
+      const results = move ? [{ ok: true }, refused] : [refused]
+      return createJsonResponse({ ok: true, data: { successCount: results.length - 1, failureCount: 1, results } })
+    })
+    await mountMembers()
+    if (move) {
+      setUserChecked('Alpha', true)
+      setUserChecked('Bravo', true)
+    } else {
+      findButtonByText(container!, 'Recycle bin').click()
+      await waitForCondition(() => Boolean(container!.querySelector('[data-testid="recycle-row"]')))
+      setUserChecked('已删除同事', true)
+    }
+    const phrase = container!.querySelector<HTMLInputElement>(`[data-testid="recycle-${action}-phrase"]`)!
+    phrase.value = move ? '移入回收站' : 'Purge now'
+    phrase.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(container!, move ? '确认移入回收站' : 'Purge selected now').click()
+    const status = () => container!.querySelector('.user-admin__status--error')?.textContent?.trim()
+    await waitForCondition(() => Boolean(status()))
+    expect(status()).toBe(move
+      ? '已移入回收站：成功 1，失败 1。此账号已登记为宜搭负责人，请通过重置密码交接账号，不要删除。已在回收站的请先恢复。'
+      : 'Purged: 0 succeeded, 1 failed. This account is registered as the YiDa owner, so reset its password to hand it over instead of deleting it. If it is in the recycle bin, restore it first.')
+  })
+
   it.each(['restore', 'purge'] as const)('reloads the previous recycle page after the last %s on the last page', async (action) => {
     useLocale().setLocale('zh-CN')
     let finished = false
