@@ -3,7 +3,8 @@
  *
  * The scan lists every listener, whatever it is called on and whatever the event: a `finish` or an `end` can write a
  * table or change what a session may see. A callback is named here only when all it does is look after the
- * connection or stream it sits on, or settle the wait of the call that opened it: it writes no table, publishes no
+ * connection or stream it sits on, or end the wait or the run of the call that added it (an `abort` listener that
+ * settles that call's own promise, forwards to its own controller or drops its own connection): it writes no table, publishes no
  * event and changes no session or scheduling state. One line per callback, never per event name or per receiver;
  * a new listener, lifecycle name or not, reds the guard until it has a row or a line here.
  */
@@ -70,4 +71,30 @@ export const TRANSPORT_CLEANUP: Readonly<Record<string, string>> = {
   'listener plugins/plugin-attendance/index.cjs sha256HexOfFile stream.on(data)': 'Reads a file or keeps a copy stream\'s error for the import that is running; the import\'s own entry covers it.',
   'listener plugins/plugin-attendance/index.cjs sha256HexOfFile stream.on(end)': 'Reads a file or keeps a copy stream\'s error for the import that is running; the import\'s own entry covers it.',
   'listener plugins/plugin-attendance/index.cjs attachAttendanceImportCopyStreamErrorSink copyStream.on(error)': 'Reads a file or keeps a copy stream\'s error for the import that is running; the import\'s own entry covers it.',
+  'listener src/admin/authorization-operation-service.ts consistentRead signal.addEventListener(abort)': 'Aborting drops this call\'s own database connection, so its transaction ends.',
+  'listener src/rbac/authorization-input-lock.ts runSelfBuilt options?.signal.addEventListener(abort)': 'Aborting drops this call\'s own database connection, so its transaction ends.',
+  'listener src/rbac/authorization-input-lock.ts runSelfBuilt options?.signal.addEventListener(abort) #2': 'Aborting drops this call\'s own database connection, so its transaction ends.',
+  'listener src/integration/automation-synthetic-preview.ts createAutomationSyntheticPreviewRuntime.execute caller.addEventListener(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/integrations/dingtalk/transport.ts composePerAttemptSignal callerSignal.addEventListener(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/integrations/dingtalk/transport.ts composePerAttemptSignal timeoutSignal.addEventListener(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/multitable/automation-call-connection-run.ts withinTimeLimit shutdownSignal.addEventListener(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/multitable/automation-durable-dispatch-loop.ts processClaimedRow cfg.stopSignal.addEventListener(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/multitable/automation-job-lease.ts anyAbortSignal signal.addEventListener(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/integration/automation-steps-preview.ts runStepsPreview.untilStopped signal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/integrations/dingtalk/transport.ts sleepUnlessAborted signal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/multitable/automation-call-connection-run.ts withinTimeLimit.untilStopped signal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/multitable/automation-executor.ts whenAborted signal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/multitable/dingtalk-group-destination-service.ts readJsonSafely signal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt stopSignal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/services/task-notification-dingtalk.ts withinBudget budget.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener plugins/plugin-integration-core/lib/yida-reconciliation-port.mjs defaultSleep signal.addEventListener(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener plugins/plugin-integration-core/lib/yida-form-readback.cjs createYidaFormReadback.read EventTarget.prototype.addEventListener.call(abort)': 'Aborting cancels the reader of this call\'s own outgoing request.',
+  'listener plugins/plugin-integration-core/lib/yida-form-readback.cjs createYidaFormSearchReadback.search EventTarget.prototype.addEventListener.call(abort)': 'Aborting cancels the reader of this call\'s own outgoing request.',
+  'listener plugins/plugin-integration-core/lib/yida-token-exchange.cjs createDingTalkAppTokenExchange EventTarget.prototype.addEventListener.call(abort)': 'Aborting cancels the reader of this call\'s own outgoing request.',
+  'listener plugins/plugin-integration-core/lib/yida-delivery-runner.mjs createYidaDeliveryRunner.run addListener.call(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener plugins/plugin-integration-core/lib/yida-form-transport.cjs createYidaFormTransport.send addListener.call(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener plugins/plugin-integration-core/lib/yida-token-client.cjs createYidaTokenClient.getAccessToken addListener.call(abort)': 'Ends this call\'s own wait; what follows belongs to the entry that was waiting.',
+  'listener src/integration/yida-connection-test-runtime.ts createYidaConnectionTestRuntime.execute addListener.call(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/integration/yida-connection-test-runtime.ts createYidaConnectionTestRuntime.execute addListener.call(abort) #2': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/integration/yida-initialization-runtime.ts createYidaInitializationRuntime.execute addListener.call(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
 }

@@ -499,6 +499,61 @@ describe('the static scan sees an entry however it is written', () => {
     expect(scheduler('')).toEqual([wrapper])
   })
 
+  it('a cast or brackets around a callback, a callee or an argument hide nothing', () => {
+    const cast = scanText('packages/core-backend/src/snippet.ts', `
+      pool.on('connect', onConnect as never)
+      pool.on('release', <any>onRelease)
+      signal.addEventListener('abort', (onAbort satisfies Handler)!)
+      ;(emitter.on as Listen)('record', record)
+      emitter.on('made', makeHandler(options))
+      bus.subscribe(topic, handler as Handler)
+      ;(setInterval as Every)(sweep, 10)
+      ;(router.post as Verb)('/cast', handler)
+      router.get(ENDPOINTS.users as string, handler)
+    `)
+    expect(cast.nonHttp.map(site => `${site.kind} ${site.callee}`)).toEqual([
+      'listener pool.on', 'listener pool.on', 'listener signal.addEventListener', 'listener emitter.on', 'listener emitter.on',
+      'subscription bus.subscribe', 'timer setInterval',
+    ])
+    expect(cast.routeSites.map(site => site.callee)).toEqual(['router.post', 'router.get'])
+  })
+
+  it('a callback registered through an onSomething, or through a listener method taken off its object', () => {
+    const found = scanText('packages/core-backend/src/snippet.ts', `
+      const add = EventTarget.prototype.addEventListener
+      const bound = emitter.on.bind(emitter)
+      add.call(signal, 'abort', stop)
+      EventTarget.prototype.addEventListener.call(signal, 'abort', stop)
+      bound('record', record)
+      listener.onStateChange((state) => apply(state))
+      collab.onConnection(handler)
+      hooks.onSettled(index, action, result)
+      insert.onConflict((clause) => clause.column('id'))
+      Object.prototype.hasOwnProperty.call(value, 'on')
+    `)
+    expect(found.nonHttp.map(site => `${site.kind} ${site.callee}(${site.arg})`)).toEqual([
+      'listener add.call(abort)', 'listener EventTarget.prototype.addEventListener.call(abort)', 'listener bound(record)',
+      'subscription listener.onStateChange((function))', 'subscription collab.onConnection(handler)',
+    ])
+  })
+
+  it('a timer kept under another name is listed at each call, whatever the name and whatever it is handed', () => {
+    const calls = (body: string): string[] => scanText('packages/core-backend/src/snippet.ts', `
+      import { setInterval as every } from 'node:timers'
+      const tick = setInterval
+      const { setTimeout: soon } = globalThis
+      const byName = new Map()
+      const timers = { set: (callback, ms) => setTimeout(callback, ms) }
+      function arm(handed: typeof setTimeout) { ${body} }
+    `).nonHttp.filter(site => site.kind === 'timer-call').map(site => `${site.callee}(${site.arg})`)
+    expect(calls('')).toEqual([])
+    expect(calls('tick(fn, ms)')).toEqual(['tick(fn)'])
+    expect(calls('tick(fn, ms); tick(other, ms)')).toEqual(['tick(fn)', 'tick(other)'])
+    expect(calls('soon(handlers.sweep, ms); every(makeSweep(), ms)')).toEqual(['soon(handlers.sweep)', 'every(makeSweep())'])
+    expect(calls('handed(fn, ms); tick.call(null, fn, ms)')).toEqual(['handed(fn)', 'tick.call(null)'])
+    expect(calls('timers.set(sweep, ms); byName.set(name, channel)')).toEqual(['timers.set(sweep)'])
+  })
+
   it('not a query builder\'s on, not a timer type, not a cache read', () => {
     const quiet = scanText('packages/core-backend/src/snippet.ts', `
       join.on('r.user_id', '=', userId)

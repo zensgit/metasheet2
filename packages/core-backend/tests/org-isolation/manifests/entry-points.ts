@@ -2116,6 +2116,10 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer this.setTimer(tick)', { auth: 'server' }],
     ['timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer.tick this.setTimer(tick)', { auth: 'server' }],
     ['timer-call src/realtime-authz/protection.ts createRealtimeProtection.schedule setTimer((function))', { auth: 'server' }],
+    ['listener src/realtime-authz/production.ts createProductionInvalidationListener.onPoolConnection pool.on(connect)', { auth: 'server' }],
+    ['subscription src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.start this.deps.onPoolConnection((function))', { auth: 'server' }],
+    ['subscription src/realtime-authz/protection.ts createRealtimeProtection listener.onStateChange((function))', { auth: 'server' }],
+    ['subscription src/realtime-authz/protection.ts createRealtimeProtection listener.onNotice((function))', { auth: 'server' }],
   ],
   // MX-51 表房间与评论房间
   'MX-51': [
@@ -2128,6 +2132,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-comment-sheet)',
     'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-sheet)',
     'socket src/services/CollabService.ts CollabService.initialize socket.on(sheet:cursor)',
+    ['subscription src/services/CollabService.ts CollabService.setRealtimeProtection connections.onSweep((function))', { auth: 'server' }],
   ],
   // MX-52 服务端按用户推送
   'MX-52': [
@@ -2172,6 +2177,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['listener src/collab/yjs-sync-service.ts YjsSyncService.publish doc.on(update)', { auth: 'server' }],
     ['listener src/collab/yjs-websocket-adapter.ts stageYjsUpdate staging.on(afterTransaction)', { auth: 'server' }],
     ['subscription src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.setRealtimeProtection protection.subscribe((function))', { auth: 'server' }],
+    ['subscription src/collab/yjs-websocket-adapter.ts YjsWebSocketAdapter.setRealtimeProtection connections.onSweep((function))', { auth: 'server' }],
   ],
   // MX-54 不受保护的全局广播
   'MX-54': [
@@ -2192,6 +2198,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'push src/index.ts MetaSheetServer.createCoreAPI.broadcastTo this.injector.get(ICollabService).broadcastTo(room)',
     'push src/index.ts MetaSheetServer.createCoreAPI.sendTo this.injector.get(ICollabService).sendTo(userId)',
     ['listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)', { auth: 'session', org: 'session' }],
+    'subscription src/index.ts MetaSheetServer.createCoreAPI.onConnection this.injector.get(ICollabService).onConnection(handler)',
   ],
   // MX-60 目录同步调度
   'MX-60': [
@@ -2473,6 +2480,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'listener src/services/SchedulerService.ts SchedulerServiceImpl.onScheduleEvent super.on(event)',
     'subscription src/integration/messaging/message-bus.ts MessageBus.createRpcHandler this.subscribe(topic)',
     'subscription src/integration/messaging/message-bus.ts MessageBus.request this.subscribe(replyTopic)',
+    'subscription src/integration/events/event-bus.ts EventBus.subscribeForPlugin this.subscribe(pattern)',
+    'subscription src/integration/messaging/message-bus.ts MessageBus.subscribePattern this.patternManager.subscribe(pattern)',
+    'subscription src/integration/messaging/message-bus.ts MessageBus.subscribeWithPlugin this.subscribe(topic)',
   ],
 }
 

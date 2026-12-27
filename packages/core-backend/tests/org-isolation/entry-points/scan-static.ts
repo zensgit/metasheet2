@@ -16,9 +16,13 @@
  * held in a variable) has to show up, and what turns out not to be an entry is named with its reason by the guard. A
  * timer behind another name or a wrapper is listed at each place it is set, not once at the wrapper.
  *
- * What it still does not see: a loop written as `while (…) { await sleep() }`; a method name computed at run time on a
- * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and calls of
- * a timer wrapper from another file than the one that wraps it.
+ * What it still does not see: a loop written as `while (…) { await sleep() }`; a `setTimeout` written inside a Promise,
+ * which is read as a sleep or a time limit whatever its callback does; a callback assigned to a property
+ * (`x.onmessage = handle`) or handed to a method of any other name (`run(onDone)`, `new Thing({ onDone })`); an
+ * `onSomething` handed a function under a name that does not say it is one; a method name computed at run time on a
+ * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and a timer
+ * handed to another file (a wrapper called from outside the file that wraps it, or a timer function passed as an
+ * argument and called there).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -145,11 +149,11 @@ const QUEUE_RECEIVER = /([Qq]ueue|(^|\.)provider)$/
 const SCHEDULE_RECEIVER = /(cron|[Ss]cheduler|delayService|^this)$/
 const ROUTER_FACTORY = /^(express\.)?Router$|^express$/
 const ROUTER_TYPE = /^(express\.)?(Router|IRouter|Express|Application)$/
-const LISTEN_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
+const LISTEN_METHODS = new Set(['on', 'once', 'addListener', 'prependListener', 'prependOnceListener', 'addEventListener'])
 const SUBSCRIBE_METHODS = new Set(['subscribe', 'subscribePattern', 'createRpcHandler'])
+/** A query builder's `on…` takes a function too, and registers nothing. */
+const QUERY_CLAUSE = /^on(Conflict|DuplicateKeyUpdate|Ref)$/
 const TIMER_NAME = /^(setInterval|setTimeout|setImmediate)$/
-/** A wrapper so named is a timer wherever it is called; one named `set` or `run` only when it is handed a function. */
-const TIMER_WORD = /timer|timeout|interval|later|delay|schedule/i
 const SCHEDULER_LIBRARY = /^(cron|node-cron|croner|node-schedule|bull|bullmq|agenda|bree|toad-scheduler)$/
 const START_NAME = /^(start|boot|subscribe|resume|recover|reconcile|requeue|schedule)([A-Z]|$)|^initialize$/
 const PORT_NAME = /^(register[A-Z]\w*(Port|Provider|Resolver|Source|Handler|Sink)|set[A-Z]\w*(Checker|Broadcaster|Resolver|Provider|Port|Interceptor))$/
@@ -158,7 +162,7 @@ const PORT_NAME = /^(register[A-Z]\w*(Port|Provider|Resolver|Source|Handler|Sink
 function routerNames(source: ts.SourceFile): Set<string> {
   const names = new Set<string>()
   const isFactory = (node: ts.Expression | undefined): boolean =>
-    !!node && ts.isCallExpression(node) && ROUTER_FACTORY.test(node.expression.getText(source))
+    !!node && ts.isCallExpression(bare(node)) && ROUTER_FACTORY.test((bare(node) as ts.CallExpression).expression.getText(source))
   const visit = (node: ts.Node): void => {
     if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && isFactory(node.initializer)) names.add(node.name.getText(source))
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isFactory(node.right)) names.add(node.left.getText(source))
@@ -169,7 +173,29 @@ function routerNames(source: ts.SourceFile): Set<string> {
   return names
 }
 
-const isFunction = (node: ts.Node): boolean => ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+/** What only tells the compiler something: brackets, `as`, `<T>`, `satisfies`, `!`. None changes what runs. */
+const isShell = (node: ts.Node): node is ts.ParenthesizedExpression | ts.AsExpression | ts.TypeAssertion
+  | ts.SatisfiesExpression | ts.NonNullExpression => ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
+  || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)
+
+/** The expression inside its shells. Every rule that asks what something is asks this one; ids keep the text as written. */
+function bare(node: ts.Expression): ts.Expression
+function bare(node: ts.Expression | undefined): ts.Expression | undefined
+function bare(node: ts.Expression | undefined): ts.Expression | undefined {
+  let inner = node
+  while (inner && isShell(inner)) inner = inner.expression
+  return inner
+}
+
+const isFunction = (node: ts.Node): boolean => {
+  const inner = bare(node as ts.Expression)
+  return ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)
+}
+
+/** A value that is plainly data, so it cannot be what gets called back. */
+const isData = (node: ts.Expression): boolean => ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)
+  || ts.isNumericLiteral(node) || ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node)
+  || node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword
 
 /** A path held somewhere else, whatever its name is. A literal that does not look like a path is not one. */
 const isHeldElsewhere = (node: ts.Node | undefined): boolean => !!node
@@ -180,24 +206,30 @@ const startsWithSlash = (node: ts.Node | undefined): boolean => !!node
 
 /**
  * `emitter.on(event, handler)`: the handler second, so a query builder's `.on(column, '=', value)` is not one. Every
- * event counts, the ones any stream has among them: a `finish` can write an audit row. Which callbacks only look after
- * their own connection is said one by one, by the guard.
+ * event counts, the ones any stream has among them: a `finish` can write an audit row. The handler may be written any
+ * way (a name, a cast, a `.bind`, a factory's result): only plain data is not one. Which callbacks only look after their
+ * own connection is said one by one, by the guard.
  */
 function isListener(call: ts.CallExpression): boolean {
   const [event, handler] = call.arguments
-  return !!event && !!handler && (isFunction(handler) || ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler))
+  return !!event && !!handler && !isData(bare(handler))
 }
 
-/** The last name of `a`, `a.b` or `a.b!`. */
-const lastName = (node: ts.Node): string | undefined => {
-  if (ts.isIdentifier(node)) return node.text
-  if (ts.isPropertyAccessExpression(node)) return node.name.text
-  return ts.isNonNullExpression(node) ? lastName(node.expression) : undefined
+/** `bus.subscribe(…, handler, …)`: something handed over that can be called, after a topic or on its own. */
+function isSubscription(call: ts.CallExpression): boolean {
+  return call.arguments.some(isFunction) || call.arguments.slice(1).some(argument => !isData(bare(argument)))
+}
+
+/** The last name of `a` or `a.b`. */
+const lastName = (node: ts.Expression): string | undefined => {
+  const inner = bare(node)
+  if (ts.isIdentifier(inner)) return inner.text
+  return ts.isPropertyAccessExpression(inner) ? inner.name.text : undefined
 }
 
 /** What a binding can end up holding: each side of `??` and `||`, each branch of `?:`. */
 function heldValues(node: ts.Expression): ts.Expression[] {
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return heldValues(node.expression)
+  if (isShell(node)) return heldValues(node.expression)
   if (ts.isConditionalExpression(node)) return [...heldValues(node.whenTrue), ...heldValues(node.whenFalse)]
   if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
     || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return [...heldValues(node.left), ...heldValues(node.right)]
@@ -215,12 +247,57 @@ function timesItsArgument(node: ts.Node, timers: ReadonlySet<string>): boolean {
   return some(body, (child) => {
     if (!ts.isCallExpression(child)) return false
     const callee = lastName(child.expression)
-    const [first] = child.arguments
+    const first = bare(child.arguments[0])
     if (!callee || !first || !(TIMER_NAME.test(callee) || timers.has(callee))) return false
     if (ts.isIdentifier(first)) return parameters.has(first.text)
-    return isFunction(first) && some(first, inner =>
-      ts.isCallExpression(inner) && ts.isIdentifier(inner.expression) && parameters.has(inner.expression.text))
+    return isFunction(first) && some(first, (inner) => {
+      if (!ts.isCallExpression(inner)) return false
+      const called = bare(inner.expression)
+      return ts.isIdentifier(called) && parameters.has(called.text)
+    })
   })
+}
+
+/** The names that hold a `Map` or a `Set` here: their `set` is not a timer's, even where a timer's is called `set`. */
+function collectionNames(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>()
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node)) {
+      const made = node.initializer && bare(node.initializer)
+      if ((made && ts.isNewExpression(made) && /^(Weak)?(Map|Set)$/.test(made.expression.getText(source)))
+        || (node.type && /^(Readonly|Weak)?(Map|Set)</.test(node.type.getText(source)))) names.add(node.name.getText(source))
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return names
+}
+
+/** The names that hold a listener method taken off its object: `const add = EventTarget.prototype.addEventListener`. */
+function listenerNames(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>(LISTEN_METHODS)
+  const isMethod = (value: ts.Expression): boolean => {
+    const inner = bare(value)
+    if (ts.isPropertyAccessExpression(inner)) return LISTEN_METHODS.has(inner.name.text)
+    if (!ts.isCallExpression(inner)) return false
+    const called = bare(inner.expression)
+    return ts.isPropertyAccessExpression(called) && called.name.text === 'bind' && isMethod(called.expression)
+  }
+  const visit = (node: ts.Node): void => {
+    if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node))
+      && node.initializer && isMethod(node.initializer)) names.add(node.name.getText(source))
+    if (ts.isBindingElement(node) && node.propertyName && ts.isIdentifier(node.name)
+      && LISTEN_METHODS.has(node.propertyName.getText(source))) names.add(node.name.text)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return names
+}
+
+/** A function handed to an `onSomething`: written there, or named as what it is. */
+function isHandedCallback(argument: ts.Expression): boolean {
+  const inner = bare(argument)
+  return isFunction(inner) || (ts.isIdentifier(inner) && /handler|callback|listener/i.test(inner.text))
 }
 
 /**
@@ -232,15 +309,29 @@ function timerNames(source: ts.SourceFile): Set<string> {
   const add = (name: string | undefined): void => {
     if (name && !TIMER_NAME.test(name)) names.add(name)
   }
+  const isTimerName = (name: string): boolean => TIMER_NAME.test(name) || names.has(name)
   const isTimer = (value: ts.Expression): boolean => {
     const name = lastName(value)
-    if (name) return TIMER_NAME.test(name) || names.has(name)
-    if (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) && value.expression.name.text === 'bind') {
-      return isTimer(value.expression.expression)
+    if (name) return isTimerName(name)
+    const inner = bare(value)
+    if (ts.isCallExpression(inner)) {
+      const called = bare(inner.expression)
+      if (ts.isPropertyAccessExpression(called) && called.name.text === 'bind') return isTimer(called.expression)
     }
-    return timesItsArgument(value, names)
+    return timesItsArgument(inner, names)
   }
   const visit = (node: ts.Node): void => {
+    // `const { setTimeout: later } = globalThis` and `import { setInterval as every } from 'node:timers'`.
+    if ((ts.isBindingElement(node) || ts.isImportSpecifier(node)) && node.propertyName && ts.isIdentifier(node.name)
+      && isTimerName(node.propertyName.getText(source))
+      && !(ts.isImportSpecifier(node) && /promises/.test(node.parent.parent.parent.moduleSpecifier.getText(source)))) {
+      add(node.name.text)
+    }
+    // Handed in from outside, and said to be a timer by its type.
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isPropertySignature(node))
+      && node.type && /^typeof (globalThis\.)?set(Timeout|Interval|Immediate)$/.test(node.type.getText(source))) {
+      add(node.name.getText(source))
+    }
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isBindingElement(node)
       || ts.isPropertyAssignment(node)) && node.initializer && heldValues(node.initializer).some(isTimer)) {
       add(node.name.getText(source))
@@ -261,6 +352,13 @@ function timerNames(source: ts.SourceFile): Set<string> {
   return names
 }
 
+/** Called right here, whatever shells are around it. */
+function isCalled(value: ts.Node): boolean {
+  let outer = value
+  while (isShell(outer.parent)) outer = outer.parent
+  return ts.isCallExpression(outer.parent) && outer.parent.expression === outer
+}
+
 /**
  * A timer function named without being called there: kept, passed on or renamed, to be called under a name no other
  * rule knows. Not a member of a type and not a property being named.
@@ -268,9 +366,8 @@ function timerNames(source: ts.SourceFile): Set<string> {
 function isTimerAlias(node: ts.Identifier): boolean {
   if (!TIMER_NAME.test(node.text)) return false
   const parent = node.parent
-  if (ts.isCallExpression(parent) && parent.expression === node) return false
-  if (ts.isPropertyAccessExpression(parent) && parent.name === node
-    && ts.isCallExpression(parent.parent) && parent.parent.expression === parent) return false
+  if (isCalled(node)) return false
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node && isCalled(parent)) return false
   if (ts.isImportSpecifier(parent)) return parent.propertyName === node
   if ((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent)
     || ts.isMethodSignature(parent) || ts.isPropertySignature(parent)) && parent.name === node) return false
@@ -367,6 +464,8 @@ export function scanText(
   const usesSockets = /socket\.io|from 'ws'|require\('ws'\)|WebSocketServer/.test(text)
   const routers = routerNames(source)
   const timers = timerNames(source)
+  const collections = collectionNames(source)
+  const listeners = listenerNames(source)
   const isRouter = (receiver: string): boolean => routers.has(receiver) || ROUTER_RECEIVER.test(receiver)
   const scope: string[] = []
 
@@ -408,7 +507,7 @@ export function scanText(
     }
     // A verb taken off a router without being called there: bound, kept, passed on or destructured.
     if (ts.isPropertyAccessExpression(node) && (VERBS.has(node.name.text) || node.name.text === 'route')
-      && isRouter(textOf(node.expression, source)) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+      && isRouter(textOf(node.expression, source)) && !isCalled(node)) {
       result.routeSites.push(site(node.name, `${textOf(node.expression, source)}.${node.name.text}`, undefined))
     }
     if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer
@@ -417,14 +516,16 @@ export function scanText(
       result.routeSites.push(site(node.name, `${textOf(node.initializer, source)} destructured`, node.name))
     }
     if (ts.isCallExpression(node)) {
-      const target = node.expression
+      const target = bare(node.expression)
       const [first] = node.arguments
+      /** The first argument as what it is; `first` stays as written, for the id. */
+      const head = bare(first)
       const listedBefore = result.nonHttp.length
       if (ts.isIdentifier(target)) {
         const name = target.text
         const position = jobMakers.get(name)
         if (position !== undefined) job(node, node.arguments[position])
-        if (name === 'require' && first && ts.isStringLiteralLike(first) && SCHEDULER_LIBRARY.test(first.text)) {
+        if (name === 'require' && head && ts.isStringLiteralLike(head) && SCHEDULER_LIBRARY.test(head.text)) {
           result.nonHttp.push({ kind: 'scheduler-lib', ...site(target, name, first) })
         }
         if (name === 'setInterval') result.nonHttp.push({ kind: 'timer', ...site(target, name, first) })
@@ -440,18 +541,18 @@ export function scanText(
         if (method === 'setInterval') result.nonHttp.push({ kind: 'timer', ...here() })
         else if (method === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...here() }) }
         else if (method === 'process' && (QUEUE_RECEIVER.test(receiver) || node.arguments.some(isFunction)
-          || (!!first && ts.isStringLiteralLike(first) && node.arguments.length >= 2))) result.nonHttp.push({ kind: 'queue', ...here() })
+          || (!!head && ts.isStringLiteralLike(head) && node.arguments.length >= 2))) result.nonHttp.push({ kind: 'queue', ...here() })
         else if (method === 'schedule' && (SCHEDULE_RECEIVER.test(receiver) || node.arguments.some(isFunction))) {
           result.nonHttp.push({ kind: 'schedule', ...here() })
         } else if (method === 'job' && /cron/i.test(receiver)) result.nonHttp.push({ kind: 'schedule', ...here() })
         else if (method === 'addRoute') result.routeSites.push(here())
         else if (method === 'registerJob') result.nonHttp.push({ kind: 'job', ...here() })
         else if (VERBS.has(method) && node.arguments.length >= 2
-          && (isRouter(receiver) ? looksLikePath(first) || isHeldElsewhere(first) : startsWithSlash(first))) result.routeSites.push(here())
-        else if (method === 'route' && isRouter(receiver) && (looksLikePath(first) || isHeldElsewhere(first))) result.routeSites.push(here())
+          && (isRouter(receiver) ? looksLikePath(head) || isHeldElsewhere(head) : startsWithSlash(head))) result.routeSites.push(here())
+        else if (method === 'route' && isRouter(receiver) && (looksLikePath(head) || isHeldElsewhere(head))) result.routeSites.push(here())
         else if (method === 'use' && isRouter(receiver)) result.useSites.push(here())
         if (PORT_NAME.test(method)) result.nonHttp.push({ kind: 'port', ...here() })
-        if (usesSockets && (method === 'on' || method === 'of') && SOCKET_RECEIVER.test(receiver) && first && ts.isStringLiteralLike(first)) {
+        if (usesSockets && (method === 'on' || method === 'of') && SOCKET_RECEIVER.test(receiver) && head && ts.isStringLiteralLike(head)) {
           result.nonHttp.push({ kind: 'socket', ...here() })
         } else if (BUS_METHODS.has(method) && BUS_RECEIVER.test(receiver)) {
           result.nonHttp.push({ kind: 'subscription', ...here() })
@@ -459,7 +560,10 @@ export function scanText(
           result.nonHttp.push({ kind: 'start', ...here() })
         } else if (LISTEN_METHODS.has(method) && isListener(node)) {
           result.nonHttp.push({ kind: 'listener', ...here() })
-        } else if (SUBSCRIBE_METHODS.has(method) && node.arguments.some(isFunction)) {
+        } else if (SUBSCRIBE_METHODS.has(method) && isSubscription(node)) {
+          result.nonHttp.push({ kind: 'subscription', ...here() })
+        } else if (/^on[A-Z]/.test(method) && !QUERY_CLAUSE.test(method) && node.arguments.some(isHandedCallback)) {
+          // `listener.onStateChange(…)`, `connections.onSweep(…)`: registered under the method's own name.
           result.nonHttp.push({ kind: 'subscription', ...here() })
         }
         // Where something is sent to a user or a room: the outbound side of the realtime surface.
@@ -470,9 +574,18 @@ export function scanText(
           result.routeSites.push(site(target.argumentExpression, `${receiver}[${textOf(target.argumentExpression, source)}]`, first))
         }
       }
-      const called = lastName(target)
-      if (result.nonHttp.length === listedBefore && called && timers.has(called) && first
-        && (TIMER_WORD.test(called) || isFunction(first))) {
+      // `tick(…)`, `this.tick(…)` and `tick.call(…)`, where `tick` was resolved to a timer or a wrapper of one.
+      const applied = ts.isPropertyAccessExpression(target) && /^(call|apply)$/.test(target.name.text)
+      const called = lastName(applied ? target.expression : target)
+      // A listener method kept under a name, or called through `.call`: `add.call(signal, 'abort', stop)`.
+      if (result.nonHttp.length === listedBefore && called && listeners.has(called)
+        && (applied ? node.arguments.length >= 2 : ts.isIdentifier(target) && isListener(node))) {
+        result.nonHttp.push({ kind: 'listener', ...site(target, textOf(target, source), node.arguments[applied ? 1 : 0]) })
+      }
+      const onCollection = ts.isPropertyAccessExpression(target) && /^(set|add|get|has|delete)$/.test(target.name.text)
+        && collections.has(lastName(target.expression) ?? '')
+      if (result.nonHttp.length === listedBefore && first && called && !onCollection
+        && (timers.has(called) || (applied && TIMER_NAME.test(called)))) {
         result.nonHttp.push({ kind: 'timer-call', ...site(target, textOf(target, source), first) })
       }
     }
