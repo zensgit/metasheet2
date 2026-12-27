@@ -295,6 +295,27 @@ afterEach(() => {
 })
 
 describe('RoleMembersPanel atomic authorization', () => {
+  it.each([false, true])('reveals the member action after Escape unless focus moved (moved: %s)', async moved => {
+    accessRoles = ['role-a']
+    await mountPanel()
+    await selectMember('user-1')
+    const trigger = button('[data-role-member-remove]')
+    const scroll = vi.fn()
+    trigger.scrollIntoView = scroll
+    trigger.click()
+    await freeze()
+    expect(document.activeElement).toBe(byTestId('admin-authorization-dialog'))
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await freeze()
+    expect(document.activeElement).toBe(trigger)
+    if (moved) memberButton('user-2').focus()
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    expect(document.activeElement).toBe(moved ? memberButton('user-2') : trigger)
+    expect(scroll.mock.calls).toEqual(moved ? [] : [[{ block: 'nearest', inline: 'nearest' }]])
+    expect(authorizationPosts().map(call => call.url)).toEqual([PREVIEW_PATH])
+  })
+
   it('sends the role request once and does not post the old role routes', async () => {
     await mountPanel()
     await selectMember('user-1')
@@ -384,6 +405,10 @@ describe('RoleMembersPanel atomic authorization', () => {
       '/api/admin/users/user-1/access',
     ])
     expect(authorizationPosts().map((call) => call.url)).toEqual([PREVIEW_PATH, COMMIT_PATH])
+    byTestId('admin-authorization-close').click()
+    await freeze()
+    expect(document.activeElement).toBe(button('[data-role-member-add]'))
+    expect(phaseText()).toBe('已核对同一用户的角色成员状态。')
 
     resetHarness()
     accessRoles = []
@@ -397,6 +422,9 @@ describe('RoleMembersPanel atomic authorization', () => {
     expect(phaseText()).toBe('提交结果还不能确认。请重新读取。不会再次提交。')
     expect(authorizationPosts().map((call) => call.url)).toEqual([PREVIEW_PATH, COMMIT_PATH])
     const failedId = authorizationPosts()[1]?.body?.clientOperationId
+    byTestId('admin-authorization-close').click()
+    await freeze()
+    expect(operationGets()).toEqual([])
     button('[data-testid="role-member-authorization-reread"]').click()
     await freeze()
     expect(operationGets()).toEqual([`${COMMIT_PATH}/${failedId}`])
@@ -490,7 +518,10 @@ describe('RoleMembersPanel atomic authorization', () => {
     ])
   })
 
-  it('reads the stored receipt with GET when the same member is selected again', async () => {
+  it.each([
+    'admin-authorization-close',
+    'role-member-authorization-dismiss',
+  ])('keeps the pending receipt with its member after %s', async (dismiss) => {
     commitResult = { status: 500, body: {} }
     await mountPanel()
     await selectMember('user-1')
@@ -500,10 +531,20 @@ describe('RoleMembersPanel atomic authorization', () => {
     await freeze()
     expect(phaseText()).toBe('提交结果还不能确认。请重新读取。不会再次提交。')
     const operationId = authorizationPosts()[1]?.body?.clientOperationId
+    expect(operationId).toEqual(expect.any(String))
+    expect(operationId).not.toBe('')
     expect(authorizationPosts().map((call) => call.url)).toEqual([PREVIEW_PATH, COMMIT_PATH])
-    button('[data-testid="role-member-authorization-dismiss"]').click()
+    button(`[data-testid="${dismiss}"]`).click()
     await freeze()
+    expect(container?.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(byTestId('role-member-authorization-reread'))
+    expect(container?.textContent?.match(/提交结果还不能确认。请重新读取。不会再次提交。/g)).toEqual([phaseText()])
+    expect(button('[data-role-member-add]').disabled).toBe(true)
+    expect(button('[data-role-member-remove]').disabled).toBe(true)
     await selectMember('user-2')
+    expect(container?.querySelector('.role-members__feedback')).toBeNull()
+    expect(container?.querySelector('[data-testid="role-member-authorization-status"]')).toBeNull()
+    expect(operationGets()).toEqual([])
     await selectMember('user-1')
     expect(operationGets()).toEqual([`${COMMIT_PATH}/${operationId}`])
     expect(authorizationPosts().map((call) => call.url)).toEqual([PREVIEW_PATH, COMMIT_PATH])
@@ -563,6 +604,7 @@ describe('RoleMembersPanel refusal stays with the request that produced it', () 
     expect(phaseText()).toBe('提交结果还不能确认。请重新读取。不会再次提交。')
 
     await selectMember('user-1')
+    expect(container?.querySelector('.role-members__feedback')).toBeNull()
     button('[data-role-member-add]').click()
     await freeze()
     expect(phaseText()).toBe('这次操作涉及的账号数超过单次允许的上限，重试不会成功。请拆分成较小的批次，或联系系统管理员。')

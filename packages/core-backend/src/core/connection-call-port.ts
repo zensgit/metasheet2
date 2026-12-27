@@ -66,6 +66,8 @@ export interface ConnectionCallReadInput {
   operation: ConnectionCallOperation
   acceptShared?: boolean
   grantId?: string
+  /** The governed read still checks whether its approved configuration qualifies. */
+  largeRead?: true
   inputs: ConnectionCallInputs
   rowSource: ConnectionCallRowSource
   signal: AbortSignal

@@ -9,11 +9,7 @@
  * Runs only with DATABASE_URL (plugin-tests.yml real-DB job).
  */
 /**
- * G05 note: the rule-driven `send_webhook` action is now SSRF-gated, and the gate RESOLVES a target name.
- * These specs use a TEST-NET-3 literal (RFC 5737, documentation-only and not routable) because the gate
- * accepts a public IP literal WITHOUT any DNS lookup — so the run stays deterministic offline. The previous
- * `example.test` host is RFC 6761 guaranteed-NXDOMAIN: the gate would fail closed on it (and stall for the
- * resolver timeout first). The stubbed fetchFn still means no packet is ever sent.
+ * The webhook uses a public IP literal to skip DNS. The injected fetchFn handles every send.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
@@ -156,11 +152,13 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
   // what fails it; `onStart` writes a job BEFORE the action, so ≥1 job persists regardless of the
   // action outcome.
   test('acceptance seam: executeRule opt-in writes per-action jobs (C1); opt-out writes none', async () => {
+    let fetchCalls = 0
     const svc = new AutomationService(
       new EventBus(),
       db as never,
       (async () => ({ rows: [], rowCount: 0 })) as never,
       (async () => {
+        fetchCalls += 1
         throw new Error('network blocked in acceptance seam test')
       }) as never,
     )
@@ -173,7 +171,7 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
       // gate, so the step would fail without the fetchFn ever being called and the catch branch in
       // `executeSendWebhook`'s retry loop would lose its only coverage. The gate's own coverage lives in
       // the dedicated case below, not here.
-      actions: [{ type: 'send_webhook', config: { url: 'https://203.0.113.10/blocked' } }],
+      actions: [{ type: 'send_webhook', config: { url: 'https://198.20.0.0/blocked' } }],
       enabled: true,
       createdBy: '',
       createdAt: new Date(TS).toISOString(),
@@ -186,6 +184,7 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
         event,
       )
       execIds.push(optIn.id)
+      expect(fetchCalls).toBeGreaterThan(0)
       // Deterministic: one send_webhook action + a throwing fetchFn → the action FAILS, so the
       // execution and its single job must both SETTLE to `failed` (onStart → action → onSettled).
       // Asserting the exact failed shape — not ">=1 job / any status" — is the point: a stuck
@@ -204,8 +203,10 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
       expect(views).toHaveLength(1)
       expect(views[0].status).toBe('failed') // C1 view agrees: failed
 
+      fetchCalls = 0
       const legacy = await svc.executeRule({ ...baseRule, id: `atr_seam_out_${TS}` } as never, event)
       execIds.push(legacy.id)
+      expect(fetchCalls).toBeGreaterThan(0)
       const none = await q(
         'SELECT count(*)::int AS n FROM multitable_automation_jobs WHERE execution_id = $1',
         [legacy.id],
@@ -288,12 +289,12 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
             key: 'vip',
             label: 'VIP',
             conditions: { logic: 'and', conditions: [{ fieldId: 'tier', operator: 'equals', value: 'vip' }] },
-            actions: [{ type: 'send_webhook', config: { url: 'https://203.0.113.10/vip' } }],
+            actions: [{ type: 'send_webhook', config: { url: 'https://198.20.0.0/vip' } }],
           },
           {
             key: 'standard',
             conditions: { logic: 'and', conditions: [{ fieldId: 'tier', operator: 'equals', value: 'standard' }] },
-            actions: [{ type: 'send_webhook', config: { url: 'https://203.0.113.10/standard' } }],
+            actions: [{ type: 'send_webhook', config: { url: 'https://198.20.0.0/standard' } }],
           },
         ],
       },
@@ -323,7 +324,7 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
           trigger: { type: 'record.created', config: {} },
           actions: [
             branchAction,
-            { type: 'send_webhook', config: { url: 'https://203.0.113.10/after' } },
+            { type: 'send_webhook', config: { url: 'https://198.20.0.0/after' } },
           ],
           enabled: true,
           createdBy: 'u1',
@@ -339,7 +340,7 @@ describeIfDatabase('multitable automation jobs (A6-1, real DB)', () => {
         status: 'success',
         output: { selectedBranchKey: 'vip', selectedBranchLabel: 'VIP', matched: true },
       })
-      expect(urls).toEqual(['https://203.0.113.10/vip', 'https://203.0.113.10/after'])
+      expect(urls).toEqual(['https://198.20.0.0/vip', 'https://198.20.0.0/after'])
 
       const raw = await q(
         `SELECT id, step_index, step_key, action_type, status, upstream_job_id

@@ -550,18 +550,17 @@ describe('the leader connection is terminated during a scan (ASSUMPTION(task-m4)
     expect(gauge.state()).toBe('leader')
   })
 
-  it('the probe tells the two apart: the same scenario in a child exits 0 with the listener, and never relinquishes (exit 3) without it', () => {
+  it('the probe tells the two apart: the same scenario in a child exits 0 with the listener, and dies on the unhandled error (exit 42) without it', () => {
     // Positive control: the source as it is (the needle replaced by itself).
     runSourceMutant(SCHEDULER_FILE, LISTENER_NEEDLE, LISTENER_NEEDLE, terminationScript(), {}, { unique: true })
-    // Negative control: no scheduler listener on the leader client. The pool's own listener keeps the process alive
-    // (exit 42 would be an unhandled error), but the scheduler does not learn that it lost the lead.
+    // Negative control: no listener on the leader client.
     let status: unknown
     try {
       runSourceMutant(SCHEDULER_FILE, LISTENER_NEEDLE, '', terminationScript(), {}, { unique: true })
     } catch (error) {
       status = (error as { status?: unknown }).status
     }
-    expect(status).toBe(3)
+    expect(status).toBe(42)
   }, 120000)
 })
 

@@ -299,7 +299,7 @@ function zoneOptionsFor(browserZone: string): TimezoneOption[] {
  *   - "discard my changes" takes its own button away (the draft is clean after it), so focus
  *     moves to the editor's heading (`[fe-50]`).
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { calendarDay } from '../../tasks/useOverdueTaskRows'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
@@ -354,7 +354,7 @@ type EntryField = DateField | TimeField | 'remindAt'
 const pinnedModels = ref<Partial<Record<EntryField, string>>>({})
 const entryInvalid = computed(() => Object.keys(pinnedModels.value).length > 0)
 
-defineExpose({ entryInvalid })
+defineExpose({ entryInvalid, resetEntries, focusError })
 
 const DATE_PAIRS: ReadonlyArray<{
   date: DateField
@@ -525,9 +525,13 @@ function onReminderAt(value: string): void {
   update({ remindAt: value, remindTouched: true })
 }
 
-function onDiscard(): void {
+function resetEntries(): void {
   pinnedModels.value = {}
   pickerEpoch.value += 1
+}
+
+function onDiscard(): void {
+  resetEntries()
   emit('discard')
   void focusAfterSwap(() => root.value, 'tasks-detail-editor-heading')
 }
@@ -541,17 +545,10 @@ function onSubmit(): void {
   emit('submit', changes)
 }
 
-// An inline error moves focus to its control (design §7.2: a date without a zone focuses the zone
-// input). Runs after the DOM update, so the error node and `aria-invalid` are already in place.
-watch(
-  () => props.fieldErrors,
-  (errors) => {
-    const target = FOCUS_TARGETS.find(([slot]) => errors[slot])
-    if (!target) return
-    root.value?.querySelector<HTMLElement>(`[data-testid="${target[1]}"]`)?.focus()
-  },
-  { flush: 'post' },
-)
+function focusError(): void {
+  const target = FOCUS_TARGETS.find(([slot]) => props.fieldErrors[slot])
+  root.value?.querySelector<HTMLElement>(`[data-testid="${target?.[1] ?? 'tasks-detail-editor-heading'}"]`)?.focus()
+}
 </script>
 
 <style scoped>

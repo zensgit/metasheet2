@@ -5,9 +5,9 @@
  *
  * Policy (all required):
  *  - https-only (no http/file/other schemes).
- *  - Block private / loopback / link-local / metadata / "this-host" targets, IPv4 AND IPv6
- *    (incl. IPv4-mapped IPv6, so a private v4 can't be smuggled in mapped form).
- *  - Resolve the name and reject if ANY resolved address is internal (multi-record names included).
+ *  - Reject malformed addresses, internal addresses and all ranges blocked by the shared egress
+ *    classifier, including IPv4 embedded in IPv6.
+ *  - Reject a name if any resolved address fails the same check.
  *  - Resolve-then-pin: callers connect to the returned pinned addresses, not the name, to defeat
  *    DNS-rebinding between check and use.
  *
@@ -15,6 +15,7 @@
  */
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { isBlockedEgressIp } from '../guards/egress-guard'
 
 export type SsrfLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>
 
@@ -71,7 +72,10 @@ export function isInternalIpv6(ip: string): boolean {
 
 /** Is a resolved IP literal internal/unsafe (either family)? */
 export function isInternalAddress(ip: string): boolean {
-  return ip.includes(':') ? isInternalIpv6(ip) : isInternalIpv4(ip)
+  // Keep the original checks on the input. The shared classifier ignores unparseable text and zones.
+  const internal = ip.includes(':') ? isInternalIpv6(ip) : isInternalIpv4(ip)
+  const bare = ip.trim().replace(/^\[/, '').replace(/\]$/, '').split('%', 1)[0]
+  return internal || isBlockedEgressIp(bare)
 }
 
 /** Name-based block: never resolve obviously-internal names (defence-in-depth alongside the IP check). */

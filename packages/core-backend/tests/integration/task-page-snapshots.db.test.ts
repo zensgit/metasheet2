@@ -41,15 +41,23 @@ describe('task page snapshots across two PostgreSQL sessions', () => {
     })
   })
 
+  it('the personal page with due and sort agrees with its total across the same deletion', async () => {
+    expect(await observeTaskPage('personal', { withSort: true })).toEqual({
+      rows: 100, total: 101, currentCount: 100, containsOriginal: true, membershipInTransaction: false, unavailableAfterRemoval: false,
+    })
+  })
+
   it('detects statement-level snapshots on list, personal, group and placement pages', () => {
     runSourceMutant(records, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
       'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY', `
         const { assertChangedGroupPages, observeTaskPage } = await import(${JSON.stringify(probe)})
         const named = await observeTaskPage('named')
         const personal = await observeTaskPage('personal')
+        const sorted = await observeTaskPage('personal', { withSort: true })
         // The blocked SELECT may already have its statement snapshot. Its following count starts after commit.
         if (named.total !== 2 || !named.containsOriginal || !named.membershipInTransaction ||
-            personal.rows !== 100 || personal.total !== 100 || !personal.containsOriginal) {
+            personal.rows !== 100 || personal.total !== 100 || !personal.containsOriginal ||
+            sorted.total !== 100) {
           throw Error('SNAPSHOT_ISOLATION_CONTROL_INCONCLUSIVE')
         }
         await assertChangedGroupPages(true)

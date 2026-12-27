@@ -46,6 +46,7 @@ interface AdapterStubOptions {
 function adapterStub(opts: AdapterStubOptions = {}) {
   return {
     isConnected: () => opts.connected ?? true,
+    isSqlDialect: () => opts.type !== 'other',
     testConnection: vi.fn(async () => opts.healthy ?? true),
     isReadOnly: () => opts.readOnly ?? true,
     getName: () => opts.name ?? 'pg',
@@ -110,7 +111,7 @@ function managerStub(opts: ManagerStubOptions = {}) {
       return adapter
     }),
     connectDataSource: vi.fn(async () => undefined),
-    select: vi.fn(async () => ({ data: [{ id: 1 }], metadata: {} })),
+    select: vi.fn(async (_id: string, _table: string, _options: object) => ({ data: [{ id: 1 }], metadata: {} })),
     insert: vi.fn(async (_id: string, _table: string, rows: unknown[]) => ({ data: rows, metadata: {} })),
     update: vi.fn(async (_id: string, _table: string, data: unknown, where: unknown) => ({ data: [{ data, where }], metadata: {} })),
   }
@@ -366,6 +367,51 @@ describe('createDataSourcePluginFacade', () => {
     expect(m.stub.assertAccess).toHaveBeenCalledWith('pg', 'owner-1')
     expect(m.stub.select).toHaveBeenCalledWith('pg', 'public.items', { limit: 50, offset: 10 })
     expect(res.data).toEqual([{ id: 1 }])
+    expect(m.stub.select.mock.calls[0][2]).toStrictEqual({ limit: 50, offset: 10 })
+  })
+
+  it('deducts connection time from the SQL read and forwards only the named columns', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const status = { connected: false }
+      const m = managerStub({ adapter: adapterStub(status) })
+      const facade = createDataSourcePluginFacade(() => m.manager)
+      m.stub.connectDataSource.mockImplementation(async () => {
+        vi.advanceTimersByTime(35)
+        status.connected = true
+        return undefined
+      })
+      await facade.select('pg', 'items', { deadlineMs: 80, limit: 1001, select: ['id'], offset: 0 }, 'owner')
+      expect(m.stub.select).toHaveBeenCalledWith('pg', 'items', { deadlineMs: 45, limit: 1001, select: ['id'], offset: 0 })
+      status.connected = false
+      const expired = await facade.select('pg', 'items', { deadlineMs: 35 }, 'owner')
+      expect(expired).toMatchObject({ data: [], error: { name: 'TimeoutError' } })
+      expect(m.stub.select).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a changed source instead of reconnecting after the budget check', async () => {
+    const m = managerStub()
+    const facade = createDataSourcePluginFacade(() => m.manager)
+    m.stub.getDataSource.mockReturnValueOnce(m.adapter).mockReturnValueOnce(adapterStub())
+    await expect(facade.select('pg', 'items', { deadlineMs: 8000 }, 'owner')).rejects.toThrow(/connection changed/)
+    expect(m.stub.select).not.toHaveBeenCalled()
+  })
+
+  it('refuses invalid projections and deadlines and refuses a deadline before connecting a non-SQL source', async () => {
+    const m = managerStub({ adapter: adapterStub({ type: 'other', connected: false }) })
+    const facade = createDataSourcePluginFacade(() => m.manager)
+    await expect(facade.select('ds', 'items', { deadlineMs: 10 }, 'owner')).rejects.toThrow(/SQL adapter/)
+    expect(m.stub.connectDataSource).not.toHaveBeenCalled()
+    for (const deadlineMs of [0, -1, 0.1, Infinity, '80' as unknown as number]) {
+      await expect(facade.select('ds', 'items', { deadlineMs }, 'owner')).rejects.toThrow(/deadline/)
+    }
+    for (const select of [[], ['*'], ['id', ''], ['t.name'], new Array<string>(1)]) {
+      await expect(facade.select('ds', 'items', { select }, 'owner')).rejects.toThrow(/columns/)
+    }
+    expect(m.stub.select).not.toHaveBeenCalled()
   })
 
   it('select forwards where filters to DataSourceManager for parameterized readonly reads', async () => {

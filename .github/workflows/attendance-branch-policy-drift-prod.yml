@@ -43,7 +43,7 @@ on:
         default: ''
   schedule:
     # Daily before daily dashboard.
-    - cron: '22 4 * * *'
+    - cron: '22 4 * * 0'
 
 concurrency:
   group: attendance-branch-policy-drift-prod

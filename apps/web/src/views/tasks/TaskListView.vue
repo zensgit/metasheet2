@@ -1,7 +1,7 @@
 <template>
-  <section ref="pageRef" class="tasks-list-page" aria-labelledby="tasks-list-detail-title">
+  <section ref="pageRef" class="tasks-list-page" :class="{ 'tasks-list-page--compact': narrow }" aria-labelledby="tasks-list-detail-title">
     <header class="tasks-list-page__header">
-      <h1 id="tasks-list-detail-title" data-testid="tasks-list-detail-title">{{ headerTitle }}</h1>
+      <h1 id="tasks-list-detail-title" ref="titleRef" tabindex="-1" data-testid="tasks-list-detail-title">{{ headerTitle }}</h1>
       <router-link class="tasks-list-page__back-link" to="/tasks" data-testid="tasks-list-detail-back-link">
         &larr; {{ t.backToList }}
       </router-link>
@@ -28,7 +28,13 @@
         {{ t.listPageLoadFailed }}
       </p>
 
-      <div v-else class="tasks-list-page__body" data-testid="tasks-list-detail" :aria-busy="pending ? 'true' : 'false'">
+      <div
+        v-else
+        class="tasks-list-page__body"
+        data-testid="tasks-list-detail"
+        :aria-busy="pending ? 'true' : 'false'"
+        @focusin="pending && noteHostInteraction()"
+      >
         <p v-if="bannerMessage" class="tasks-list-page__message" data-testid="tasks-list-detail-banner" role="alert">{{ bannerMessage }}</p>
 
         <div class="tasks-list-page__meta">
@@ -58,7 +64,7 @@
                 :disabled="pending"
                 :aria-invalid="renameError ? 'true' : undefined"
                 :aria-describedby="renameError ? 'tasks-list-detail-rename-error' : undefined"
-                @input="renameError = null; noteHostInteraction()"
+                @input="onRenameInput"
               />
               <button type="submit" data-testid="tasks-list-detail-rename-submit" :disabled="pending || renameDraft.trim().length === 0">
                 {{ t.save }}
@@ -105,27 +111,104 @@
           <p v-if="itemsResult.kind === 'loading'" class="tasks-list-page__message" data-testid="tasks-list-detail-items-loading">
             {{ t.loading }}
           </p>
-          <p
-            v-else-if="itemsResult.kind === 'unavailable'"
-            class="tasks-list-page__message"
-            data-testid="tasks-list-detail-items-unavailable"
-            role="status"
-          >{{ t.listItemsUnavailable }}</p>
+          <template v-else-if="itemsResult.kind === 'unavailable'">
+            <p class="tasks-list-page__message" data-testid="tasks-list-detail-items-unavailable" role="status">{{ t.listItemsUnavailable }}</p>
+            <button type="button" data-testid="tasks-list-detail-items-retry" :disabled="pending" @click="retryItems">{{ t.listItemsRetry }}</button>
+          </template>
           <template v-else>
+            <button v-if="narrow" v-bind="filtersPanel.button">{{ filterCount ? `${t.filters} (${filterCount})` : t.filters }}</button>
+            <div v-bind="filtersPanel.panel" class="tasks-list-page__filters">
+              <div>
+                <label for="tasks-list-detail-search">{{ t.searchLabel }}</label>
+                <input
+                  id="tasks-list-detail-search"
+                  ref="searchField"
+                  v-model="searchInput"
+                  type="search"
+                  autocomplete="off"
+                  data-testid="tasks-list-detail-search"
+                  :maxlength="TASK_SEARCH_MAX_LENGTH"
+                  :placeholder="t.searchPlaceholder"
+                  :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
+                />
+              </div>
+              <div>
+                <label for="tasks-list-detail-status">{{ t.statusFilterLabel }}</label>
+                <select
+                  id="tasks-list-detail-status"
+                  v-model="statusFilter"
+                  data-testid="tasks-list-detail-status"
+                  :aria-describedby="itemsResult.truncated ? 'tasks-list-detail-filter-scope' : undefined"
+                >
+                  <option value="open">{{ t.statusFilterOpen }}</option>
+                  <option value="done">{{ t.statusFilterDone }}</option>
+                  <option value="all">{{ t.statusFilterAll }}</option>
+                </select>
+              </div>
+              <div>
+                <span>
+                  <label for="tasks-list-detail-sort">{{ t.listSortLabel }}</label>
+                  <small id="tasks-list-detail-sort-note" class="tasks-list-page__message">{{ t.listSortNote }}</small>
+                </span>
+                <select
+                  id="tasks-list-detail-sort"
+                  v-model="sortOrder"
+                  data-testid="tasks-list-detail-sort"
+                  :disabled="pending"
+                  :aria-describedby="itemsResult.truncated && byDue
+                    ? 'tasks-list-detail-sort-note tasks-list-detail-filter-scope'
+                    : 'tasks-list-detail-sort-note'"
+                  @change="actorNames.identityHolds()"
+                >
+                  <option value="list">{{ t.listSortDefault }}</option>
+                  <option value="due">{{ t.listSortDue }}</option>
+                </select>
+              </div>
+              <button
+                v-if="filtering"
+                type="button"
+                data-testid="tasks-list-detail-clear-filters"
+                @keydown.enter="$event.repeat && $event.preventDefault()"
+                @click="$event.detail < 2 && clearFilters()"
+              >{{ t.listClearFilters }}</button>
+            </div>
+            <p
+              v-if="itemsResult.truncated"
+              id="tasks-list-detail-filter-scope"
+              class="tasks-list-page__message"
+              data-testid="tasks-list-detail-filter-scope"
+            >{{ byDue ? t.listFilterSortLoadedOnly : t.listFilterLoadedOnly }}</p>
+            <p v-if="hiddenCount" class="tasks-list-page__message" data-testid="tasks-groups-hidden-by-filter" role="status">
+              {{ fmt.listItemsHiddenByFilter(hiddenCount) }}
+            </p>
+            <p v-if="hiddenReopenId" class="tasks-list-page__message" data-testid="tasks-list-detail-reopened-hidden" role="status">
+              {{ t.listReopenedHidden }}
+            </p>
             <p v-if="itemsResult.items.length === 0" class="tasks-list-page__message" data-testid="tasks-list-detail-items-empty">
               {{ t.listItemsEmpty }}
             </p>
-            <!-- The grouping board (design §4.4, §6): flat rows until the groups and the placements are
-                 in, grouped rows after. Each row's content is this page's. The board shows for an empty
-                 list too, under the empty-state copy ([fe-42]). -->
+            <p v-else-if="visibleItems.length === 0" class="tasks-list-page__message" data-testid="tasks-list-detail-items-filtered-empty" role="status">
+              {{ t.listItemsFilteredEmpty }}
+            </p>
+            <!-- The board only offers refresh on flat rows when a group read failed. -->
+            <button
+              v-if="byDue"
+              type="button"
+              data-testid="tasks-groups-refresh"
+              :disabled="pending"
+              @keydown.enter="$event.repeat && $event.preventDefault()"
+              @click="refreshDueOrder"
+            >{{ t.groupsRefresh }}</button>
             <TaskGroupBoard
               v-model:pending="pending"
               scope="list"
+              :narrow="narrow"
               :list-id="listId"
-              :items="itemsResult.items"
-              :groups="groupsResult.kind === 'ok' ? groupsResult.groups : null"
-              :placements="placementsResult.kind === 'ok' ? placementsResult.placements : null"
-              :unavailable="groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable'"
+              :items="displayedItems"
+              :rows-filtered="rowsFiltered"
+              :groups="!byDue && groupsResult.kind === 'ok' ? groupsResult.groups : null"
+              :placements="!byDue && placementsResult.kind === 'ok' ? placementsResult.placements : null"
+              :unavailable="!byDue && (groupsResult.kind === 'unavailable' || placementsResult.kind === 'unavailable')"
               :truncated="boardTruncated"
               :can-manage="canManage"
               :identity-holds="actorNames.identityHolds"
@@ -134,13 +217,18 @@
               flat-testid="tasks-list-detail-items"
               row-testid="tasks-list-detail-item"
               @org-missing="orgMissing = true"
+              @refresh-unmount="focusAfterBoardRefresh"
             >
-              <template #row="{ item }">
-                <router-link :to="`/tasks/${encodeURIComponent(item.id)}`" data-testid="tasks-list-detail-item-link">{{ item.title }}</router-link>
+              <template #row="{ item, collapsed }">
+                <router-link
+                  :to="`/tasks/${encodeURIComponent(item.id)}`"
+                  data-testid="tasks-list-detail-item-link"
+                  @click.capture="rememberOrigin($event, item.id)"
+                >{{ item.title }}</router-link>
                 <span data-testid="tasks-list-detail-item-status">{{ item.status === 'done' ? t.statusDone : t.statusOpen }}</span>
-                <TaskSubtaskProgress :progress="item.subtask_progress" />
+                <TaskSubtaskProgress v-if="!collapsed" :progress="item.subtask_progress" />
                 <TaskRowDue :row="item" :overdue="overdueIds.has(item.id)" prefix="tasks-list-detail-item" />
-                <template v-if="canManage">
+                <template v-if="canManage && !collapsed">
                   <button
                     v-if="confirmingRemoveId !== item.id"
                     type="button"
@@ -178,16 +266,25 @@
             role="status"
           >{{ t.listItemsTruncated }}</p>
 
-          <TaskListCreateForm
-            v-if="canCreateInList"
-            :key="listId"
-            ref="createForm"
-            :pending="pending"
-            :run-write="runListTaskCreation"
-            @add-failed="showCreateRetryBanner"
-            @retry-cancelled="clearCreateRetryBanner"
-            @org-missing="orgMissing = true"
-          />
+          <!-- Hidden, not removed, while the items cannot be read: it holds the draft and its create key. -->
+          <div v-if="canManage && !orgMissing && itemsReadFor === listId" v-show="canCreateInList">
+            <TaskListCreateForm
+              :key="listId"
+              ref="createForm"
+              :current-user-id="currentUserId"
+              :current-user-status="currentUserStatus"
+              :identity-holds="actorNames.identityHolds"
+              :pending="pending || retryingItems"
+              :run-write="runListTaskCreation"
+              @add-failed="showCreateRetryBanner"
+              @reload-list="retryItems"
+              @retry-cancelled="clearCreateRetryBanner"
+              @org-missing="orgMissing = true"
+            />
+          </div>
+          <p v-if="hiddenCreatedId" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
+            {{ t.listCreatedHidden }}
+          </p>
 
           <!-- A task is picked by title; the task-id form stays as the secondary entry, folded until it
                is asked for. The add error sits below both, so a failed pick shows too. -->
@@ -249,7 +346,7 @@
           />
         </section>
 
-        <section class="tasks-list-page__events" data-testid="tasks-list-detail-events-section">
+        <section class="tasks-list-page__events" data-testid="tasks-list-detail-events-section" @click="pending && noteHostInteraction()">
           <button
             type="button"
             data-testid="tasks-list-detail-events-toggle"
@@ -343,7 +440,7 @@
  * error — comes from the list read ALONE: an items read that fails (a 404 included) leaves the
  * header and its controls in place and says the items are unavailable. The items render through
  * the grouping board: flat until the groups and the placements are in, flat with a notice when
- * either read failed, grouped after. A board write answered 404, and the board's refresh, re-read
+ * either read failed, grouped after unless sorted by due date. A 404 on a board write and a refresh re-read
  * the list quietly as well as the items, the groups and the placements.
  *
  * Abilities. The list body carries `myRole`, `createdBy` and `ownerId` and no ability flags, so
@@ -385,6 +482,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TaskGroupBoard from './TaskGroupBoard.vue'
+import { useTaskPanels } from '../../tasks/useTaskPanels'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import TaskListCreateForm from './TaskListCreateForm.vue'
 import TaskListMembersDialog from './TaskListMembersDialog.vue'
@@ -419,15 +517,19 @@ import {
   type TaskListItem,
   type TaskListRole,
   type TaskPlacement,
+  type TaskStatusFilter,
   type WriteFailure,
 } from '../../tasks/tasksApi'
 import { formatViewerInstant } from '../../tasks/tasksDateDisplay'
+import { sortTasksByDue } from '../../tasks/tasksDueOrder'
 import { useOverdueTaskRows } from '../../tasks/useOverdueTaskRows'
 import TaskRowDue from './TaskRowDue.vue'
 import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
+import { TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../../tasks/tasksSearch'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { readTaskListBoardSnapshot } from '../../tasks/taskGroupBoardSnapshot'
+import { rememberTaskListOrigin, takeTaskListSort } from '../../tasks/taskListReturn'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
 import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
@@ -441,6 +543,13 @@ const listId = computed<string>(() => {
   if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0]
   return ''
 })
+
+function rememberOrigin(event: MouseEvent, taskId: string): void {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const href = `/tasks/${encodeURIComponent(taskId)}`
+  if (byDue.value) rememberTaskListOrigin(href, listId.value, 'due')
+  else rememberTaskListOrigin(href, listId.value)
+}
 
 const { isZh } = useLocale()
 const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
@@ -491,6 +600,7 @@ const banner = ref<Banner | null>(null)
 
 const renameOpen = ref(false)
 const renameDraft = ref('')
+let renameTyped = false
 const renameError = ref<string | null>(null)
 
 const addTaskId = ref('')
@@ -512,6 +622,8 @@ const eventsTotal = ref(0)
 const eventsLastPageEmpty = ref(false)
 const eventsLoadingMore = ref(false)
 const eventsMoreFailed = ref(false)
+/** The list whose items have been read at least once. */
+const itemsReadFor = ref<string | null>(null)
 const createForm = ref<InstanceType<typeof TaskListCreateForm> | null>(null)
 // List actor names from the paged activity, keyed by event id. A row that omits actorName stays on
 // the directory lookup below. Dropped on a route edge and when another account or org is seen.
@@ -554,6 +666,9 @@ function acceptActorNames(items: readonly TaskListEvent[], switches: number, mod
 const membersOpen = ref(false)
 const membersButton = ref<HTMLButtonElement | null>(null)
 const pageRef = ref<HTMLElement | null>(null)
+const { narrow, useDisclosure } = useTaskPanels(pageRef)
+const filtersPanel = useDisclosure('tasks-list-detail-filters')
+const titleRef = ref<HTMLElement | null>(null)
 
 // Late-result guards: each read compares its generation, each write the token; a route edge and
 // leaving the page advance all of them.
@@ -572,6 +687,62 @@ function hostInteractionGeneration(): number {
 function noteHostInteraction(): void {
   hostInteractions += 1
 }
+
+const searchField = ref<HTMLInputElement | null>(null)
+const searchInput = ref('')
+const searchTerm = computed(() => taskSearchTerm(searchInput.value))
+const statusFilter = ref<TaskStatusFilter>('all')
+const sortOrder = ref<'list' | 'due'>('list')
+const byDue = computed(() => sortOrder.value === 'due')
+const filtering = computed(() => statusFilter.value !== 'all' || searchTerm.value !== '')
+const filterCount = computed(() => [searchTerm.value !== '', statusFilter.value !== 'all', byDue.value].filter(Boolean).length)
+const hiddenCreatedId = ref<string | null>(null)
+const hiddenReopenId = ref<string | null>(null)
+
+function matchesFilters(item: Pick<TaskListItem, 'title' | 'status'>): boolean {
+  return (statusFilter.value === 'all' || item.status === statusFilter.value)
+    && (!searchTerm.value || titleHoldsTaskSearch(item.title, searchTerm.value))
+}
+
+const loadedItems = computed(() => itemsResult.value.kind === 'ok' ? itemsResult.value.items : [])
+const visibleItems = computed(() => filtering.value ? loadedItems.value.filter(matchesFilters) : loadedItems.value)
+const displayedItems = computed(() => byDue.value ? sortTasksByDue(visibleItems.value) : visibleItems.value)
+const hiddenCount = computed(() => loadedItems.value.length - visibleItems.value.length)
+const rowsFiltered = computed(() => {
+  if (!hiddenCount.value || placementsResult.value.kind !== 'ok') return false
+  // A placement missing even from the unfiltered read must still block moves.
+  const loaded = new Set(loadedItems.value.map(item => item.id))
+  return placementsResult.value.placements.every(placement => loaded.has(placement.taskId))
+})
+
+function resetFilters(): void {
+  searchInput.value = ''
+  statusFilter.value = 'all'
+}
+
+function clearFilters(): void {
+  resetFilters()
+  searchField.value?.focus()
+}
+
+watch([searchTerm, statusFilter], () => {
+  if (!actorNames.identityHolds()) return
+  hiddenCreatedId.value = null
+  hiddenReopenId.value = null
+})
+
+watch(visibleItems, async (rows) => {
+  if (!filtering.value) return
+  if (hiddenCreatedId.value && rows.some(item => item.id === hiddenCreatedId.value)) hiddenCreatedId.value = null
+  const isHidden = (id: string) => !rows.some(item => item.id === id) && loadedItems.value.some(item => item.id === id)
+  if (confirmingRemoveId.value && isHidden(confirmingRemoveId.value)) confirmingRemoveId.value = null
+  const row = document.activeElement?.closest<HTMLElement>('[data-task-id]')
+  if (!row?.dataset.taskId || !pageRef.value?.contains(row) || !isHidden(row.dataset.taskId)) return
+  await nextTick()
+  if (document.activeElement !== document.body) return
+  if (filtersPanel.collapsed) filtersPanel.reveal('tasks-list-detail-search')
+  else searchField.value?.focus()
+})
 
 // The viewer's own id, resolved once per account, for the creator half of the archive rule.
 const currentUserId = ref<string | null>(null)
@@ -677,15 +848,18 @@ const eventsHasMore = computed(
 // ---- reads -----------------------------------------------------------------------------------
 
 /** The list itself. `quiet` (after a write) keeps the page as it is until the answer lands. */
-async function loadList(options: { quiet?: boolean } = {}): Promise<void> {
+/** `keepOnError` leaves the page alone when the read gives no answer. True when an answer was applied. */
+async function loadList(options: { quiet?: boolean; keepOnError?: boolean } = {}): Promise<boolean> {
   listGeneration += 1
   const mine = listGeneration
   if (!options.quiet) listResult.value = { kind: 'loading' }
   const result = await getTaskList(listId.value)
-  if (mine !== listGeneration || !actorNames.identityHolds()) return
+  if (mine !== listGeneration || !actorNames.identityHolds()) return false
+  if (options.keepOnError && result.kind === 'error') return false
   listResult.value = result.kind === 'ok' ? { kind: 'ok', list: result.list } : { kind: result.kind }
   if (result.kind === 'ok' && result.list.myRole === 'read') clearCreateRetryBanner()
   if (!options.quiet && result.kind === 'ok' && eventsOpen.value) void loadEventsFirstPage()
+  return true
 }
 
 // RULED(2026-10-07): [R04] — the rows link to the task's own page; nothing assumes a list
@@ -706,7 +880,14 @@ function acceptItems(page: Extract<CollectionResult<TaskListItem>, { kind: 'ok' 
     itemsResult.value = { kind: 'ok', items: retained, truncated: retained.length < page.items.length }
     return
   }
+  if (filtering.value) {
+    // The list learns about a reopen when it next reads the same task.
+    const done = new Set(loadedItems.value.filter(item => item.status === 'done').map(item => item.id))
+    hiddenReopenId.value = page.items.find(item => item.status === 'open'
+      && (done.has(item.id) || item.id === hiddenReopenId.value) && !matchesFilters(item))?.id ?? null
+  }
   itemsResult.value = { kind: 'ok', items: page.items, truncated }
+  itemsReadFor.value = listId.value
 }
 
 async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
@@ -770,16 +951,21 @@ async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void>
   const snapshot = await readTaskListBoardSnapshot(listId.value, isCurrent)
   if (!isCurrent()) return
   const results = [snapshot.list, snapshot.items, snapshot.groups, snapshot.placements]
+  const deny = (kind: 'forbidden' | 'not_found') => {
+    // An older read still in flight must not bring the list back.
+    listGeneration += 1
+    listResult.value = { kind }
+  }
   if (results.some((result) => result.kind === 'org_missing')) {
     orgMissing.value = true
     return
   }
   if (results.some(result => result.kind === 'forbidden' || (result.kind === 'error' && result.status === 401))) {
-    listResult.value = { kind: 'forbidden' }
+    deny('forbidden')
     return
   }
   if (results.some(result => result.kind === 'not_found')) {
-    listResult.value = { kind: 'not_found' }
+    deny('not_found')
     return
   }
   if (snapshot.list.kind !== 'ok' || snapshot.items.kind !== 'ok' || snapshot.groups.kind !== 'ok' || snapshot.placements.kind !== 'ok') {
@@ -809,6 +995,15 @@ async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void>
   }
 }
 
+async function focusAfterBoardRefresh(): Promise<void> {
+  await nextTick()
+  // Switching accounts or lists also unmounts the board while the new list loads.
+  const listFailed = listResult.value.kind !== 'ok' && listResult.value.kind !== 'loading'
+  if ((listFailed || itemsResult.value.kind === 'unavailable') && document.activeElement === document.body) {
+    titleRef.value?.focus()
+  }
+}
+
 /** The board's quiet re-read: the groups and the placements; with `items` (a 404, the refresh
  *  button) also the items and the list itself. Automatic responses commit as one snapshot, so any
  *  denial retires the whole stale page and transient failures retain the last good state. */
@@ -823,6 +1018,28 @@ async function reloadBoard(options: { items?: boolean; isCurrent?: () => boolean
     loadGroups({ quiet: true }),
     loadPlacements({ quiet: true }),
   ])
+}
+
+async function refreshDueOrder(event: MouseEvent): Promise<void> {
+  if (pending.value || !actorNames.identityHolds()) return
+  const button = event.currentTarget as HTMLButtonElement
+  // A row the user moved to can disappear along with the refresh button.
+  let restoreFocus = button === document.activeElement
+  const cancelRestore = () => { restoreFocus = false }
+  if (restoreFocus) document.addEventListener('focusin', cancelRestore, true)
+  const token = ++writeToken
+  pending.value = true
+  try {
+    await reloadBoard({ items: true })
+  } finally {
+    document.removeEventListener('focusin', cancelRestore, true)
+    if (token === writeToken) pending.value = false
+  }
+  await nextTick()
+  if (token === writeToken && restoreFocus && document.activeElement === document.body) {
+    if (button.isConnected) button.focus()
+    else titleRef.value?.focus()
+  }
 }
 
 function enterList(): void {
@@ -930,10 +1147,17 @@ function openRename(): void {
   const state = listResult.value
   if (state.kind !== 'ok' || pending.value) return
   renameDraft.value = state.list.name
+  renameTyped = false
   renameError.value = null
   noteHostInteraction()
   renameOpen.value = true
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-rename-input')
+}
+
+function onRenameInput(): void {
+  renameTyped = true
+  renameError.value = null
+  noteHostInteraction()
 }
 
 function closeRename(): void {
@@ -969,6 +1193,11 @@ function cancelRemoveConfirm(taskId: string): void {
 async function onRename(): Promise<void> {
   const id = listId.value
   if (!actorNames.identityHolds() || pending.value || listResult.value.kind !== 'ok') return
+  // Nothing was typed. Sending the old name could undo a rename someone else made meanwhile.
+  if (!renameTyped) {
+    cancelRename()
+    return
+  }
   renameError.value = null
   banner.value = null
   const check = checkListName(renameDraft.value)
@@ -1068,15 +1297,40 @@ function onTaskPicked(picked: TaskPicked): void {
   void addTaskById(picked.id, { clearInput: false })
 }
 
+// A create sent while the list is read again would be answered after its form had been given up.
+const retryingList = ref<string | null>(null)
+const retryingItems = computed(() => retryingList.value === listId.value)
+
+async function retryItems(): Promise<void> {
+  if (pending.value || retryingItems.value || !actorNames.identityHolds()) return
+  const id = listId.value
+  retryingList.value = id
+  try {
+    await rereadItems()
+  } finally {
+    if (retryingList.value === id) retryingList.value = null
+  }
+}
+
+async function rereadItems(): Promise<void> {
+  titleRef.value?.focus()
+  const id = listId.value
+  // The role first: a member who can only read now must not get the kept form back.
+  if (!await loadList({ quiet: true, keepOnError: true })) return
+  if (id !== listId.value || listResult.value.kind !== 'ok' || !actorNames.identityHolds()) return
+  await Promise.all([loadItems(), loadPlacements({ quiet: true })])
+}
+
 async function refreshListItems(): Promise<void> {
   await Promise.all([loadItems({ quiet: true }), loadPlacements({ quiet: true })])
 }
 
 async function runListTaskCreation(
-  action: (id: string, isCurrent: () => boolean) => Promise<boolean>,
+  action: (id: string, isCurrent: () => boolean) => Promise<string | null>,
 ): Promise<void> {
-  if (pending.value || !canCreateInList.value || !actorNames.identityHolds()) return
+  if (pending.value || retryingItems.value || !canCreateInList.value || !actorNames.identityHolds()) return
   const id = listId.value
+  hiddenCreatedId.value = null
   banner.value = null
   addTaskError.value = null
   const identity = actorNames.identitySwitches()
@@ -1085,8 +1339,12 @@ async function runListTaskCreation(
     && actorNames.identityHolds() && identity === actorNames.identitySwitches()
   pending.value = true
   try {
-    const added = await action(id, isCurrent)
-    if (added && isCurrent()) await refreshListItems()
+    const taskId = await action(id, isCurrent)
+    if (!taskId || !isCurrent()) return
+    await refreshListItems()
+    if (!isCurrent()) return
+    const added = loadedItems.value.find(item => item.id === taskId)
+    if (added && !matchesFilters(added)) hiddenCreatedId.value = taskId
   } finally {
     if (token === writeToken) pending.value = false
   }
@@ -1095,23 +1353,37 @@ async function runListTaskCreation(
 async function onRemoveTask(taskId: string): Promise<void> {
   const id = listId.value
   if (!actorNames.identityHolds() || pending.value) return
+  const interaction = hostInteractionGeneration()
+  let group: Element | null = null
   banner.value = null
   const token = ++writeToken
   pending.value = true
   try {
     const result = await removeTaskFromList(id, taskId)
     if (token !== writeToken || !actorNames.identityHolds()) return
+    // The flat list may have been replaced by groups while the request was in flight.
+    group = pageRef.value?.querySelector('[data-testid="tasks-list-detail-item-remove-confirm"]')?.closest('.tasks-group') ?? null
     confirmingRemoveId.value = null
     if (result.kind === 'ok') {
       await refreshListItems()
-      return
+    } else {
+      applyWriteFailure(result, (code) => {
+        banner.value = { kind: 'code', code }
+      })
     }
-    applyWriteFailure(result, (code) => {
-      banner.value = { kind: 'code', code }
-    })
   } finally {
     if (token === writeToken) pending.value = false
   }
+  await nextTick()
+  if (token !== writeToken || interaction !== hostInteractionGeneration() || document.activeElement !== document.body) return
+  const row = Array.from(pageRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? []).find(
+    element => element.dataset.taskId === taskId,
+  )
+  const organize = group?.isConnected
+    ? group.querySelector<HTMLElement>('[data-testid="tasks-group-organize"]:enabled')
+    : pageRef.value?.querySelector<HTMLElement>('[aria-controls="tasks-group-flat"]:enabled')
+  const target = row?.querySelector<HTMLElement>('[data-testid="tasks-list-detail-item-remove"]:enabled') ?? organize ?? titleRef.value
+  target?.focus()
 }
 
 // ---- the members dialog ----------------------------------------------------------------------
@@ -1137,8 +1409,8 @@ function onLeftList(): void {
 }
 
 /** The dialog's re-read of the list after a transfer or a 404: quiet, the page keeps its content. */
-function reloadListQuietly(): Promise<void> {
-  return loadList({ quiet: true })
+async function reloadListQuietly(): Promise<void> {
+  await loadList({ quiet: true })
 }
 
 // ---- lifecycle -------------------------------------------------------------------------------
@@ -1146,6 +1418,9 @@ function reloadListQuietly(): Promise<void> {
 /** Everything that belongs to the list that was showing. */
 function resetPage(): void {
   hostInteractions += 1
+  filtersPanel.expanded = false
+  resetFilters()
+  sortOrder.value = 'list'
   listGeneration += 1
   itemsGeneration += 1
   groupsGeneration += 1
@@ -1180,6 +1455,7 @@ let left = false
 function reloadForAccount(): void {
   if (left) return
   createForm.value?.reset()
+  itemsReadFor.value = null
   resetPage()
   contextState.value = null
   orgMissing.value = false
@@ -1199,6 +1475,7 @@ async function loadPageContext(): Promise<void> {
   if (left || !actorNames.identityHolds() || identity !== actorNames.identitySwitches()) return
   contextState.value = context
   if (context.state !== 'ready') return
+  sortOrder.value = takeTaskListSort(listId.value)
   void ensureCurrentUser()
   enterList()
 }
@@ -1250,6 +1527,30 @@ onBeforeUnmount(() => {
   padding: 0;
   color: var(--ms-color-primary, #409eff);
   cursor: pointer;
+}
+
+.tasks-list-page__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.tasks-list-page__filters > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tasks-list-page__filters small {
+  margin-inline-start: 6px;
+}
+
+.tasks-list-page__filters input,
+.tasks-list-page__filters select {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tasks-list-page__event-list {
@@ -1311,6 +1612,45 @@ onBeforeUnmount(() => {
     flex: 1 1 10em;
     min-width: 0;
     max-width: max-content;
+  }
+}
+
+@media (max-width: 640px) {
+  .tasks-list-page--compact {
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-list-page--compact .tasks-list-page__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+    margin-bottom: 4px;
+  }
+
+  .tasks-list-page--compact h1 {
+    margin: 0;
+    font-size: 1.4rem;
+  }
+
+  .tasks-list-page--compact .tasks-list-page__body {
+    gap: 8px;
+  }
+
+  .tasks-list-page--compact :deep(:is(button, select, input, a)) {
+    min-height: 32px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .tasks-list-page--compact :deep(a) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tasks-list-page__filters[hidden] {
+    display: none;
   }
 }
 </style>

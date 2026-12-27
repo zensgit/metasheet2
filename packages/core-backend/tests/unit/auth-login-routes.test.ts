@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Request, Response } from 'express'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { expectedExclusiveDeclaration, isUserAccessTimeoutStatement } from '../helpers/user-access-declaration'
@@ -195,6 +196,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { DingTalkBusinessError, DingTalkRequestError } from '../../src/integrations/dingtalk/transport'
 import { ACCOUNT_ACTIVATION_INVALID_CODE, ACCOUNT_PENDING_ACTIVATION_CODE } from '../../src/auth/user-activation'
+import { markRequestStrict } from '../../src/org/multi-org-mode'
 import { authRouter } from '../../src/routes/auth'
 import express from 'express'
 import request from 'supertest'
@@ -222,6 +224,7 @@ function createMockResponse() {
     statusCode: 200,
     body: undefined as unknown,
     headersSent: false,
+    set: vi.fn().mockReturnThis(),
     status(code: number) {
       this.statusCode = code
       return this
@@ -242,6 +245,7 @@ async function invokeRoute(
   method: 'get' | 'post',
   path: string,
   options: {
+    strict?: boolean
     headers?: Record<string, string>
     query?: Record<string, unknown>
     params?: Record<string, string>
@@ -262,6 +266,7 @@ async function invokeRoute(
     ip: '127.0.0.1',
     socket: { remoteAddress: '127.0.0.1' },
   } as unknown as Request
+  if (options.strict) markRequestStrict(req, true)
 
   const res = createMockResponse()
 
@@ -406,6 +411,36 @@ describe('auth login routes', () => {
       autoProvision: false,
       unavailableReason: null,
     })
+  })
+
+  const unavailable = { success: false, error: 'Authentication is temporarily unavailable.', code: 'AUTH_UNAVAILABLE' }
+
+  it.each([
+    ['get', '/me'], ['get', '/verify'], ['post', '/logout'], ['get', '/session-orgs'], ['get', '/users'],
+  ] as const)('answers 503 when %s %s cannot check the session', async (method, path) => {
+    authServiceMocks.verifyToken.mockRejectedValueOnce(new Error('Connection lost'))
+    const response = await invokeRoute(method, path, { headers: { authorization: 'Bearer token' } })
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('token', { throwOnReadFailure: true })
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual(unavailable)
+    expect(sessionRegistryMocks.revokeUserSession).not.toHaveBeenCalled()
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
+  })
+
+  it('keeps strict organization checks when /me cannot read the session', async () => {
+    authServiceMocks.verifyToken.mockRejectedValueOnce(new Error('Connection lost'))
+    const response = await invokeRoute('get', '/me', { strict: true, headers: { authorization: 'Bearer token' } })
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('token', { multiOrgStrict: true, throwOnReadFailure: true })
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual(unavailable)
+  })
+
+  it('uses the busy refresh response for a lost database connection', async () => {
+    authServiceMocks.refreshToken.mockRejectedValueOnce(Object.assign(new Error(), { code: 'AUTH_UNAVAILABLE' }))
+    const response = await invokeRoute('post', '/refresh-token', { body: { token: 'token' } })
+    expect(response.statusCode).toBe(503)
+    expect(response.set).toHaveBeenCalledWith('Retry-After', '1')
+    expect(response.body).toEqual({ success: false, error: 'Token refresh unavailable', code: 'SESSION_REFRESH_UNAVAILABLE' })
   })
 
   it('returns feature payload on successful login', async () => {
@@ -638,6 +673,7 @@ describe('auth login routes', () => {
     ['AUTOMATION_STEP_OUTPUTS_ENABLED', 'automationStepOutputs', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'integrationAutomationRowWriteBack', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', 'integrationAutomationRowFill', 'integrationAutomationRowWriteBack'],
     ['INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'integrationAutomationStepOnError', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'integrationAutomationStepConditions', 'integrationAutomationStepOnError'],
     ['INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'integrationAutomationBranchSteps', 'integrationAutomationStepConditions'],
@@ -886,7 +922,7 @@ describe('auth login routes', () => {
     })
 
     expect(response.statusCode).toBe(200)
-    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('live-token')
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('live-token', { throwOnReadFailure: true })
     expect((response.body as Record<string, any>).data.features.attendance).toBe(true)
   })
 
@@ -1357,6 +1393,16 @@ describe('auth login routes', () => {
     expect((response.body as Record<string, any>).data.lastSeenAt).toBe('2026-03-13T09:00:00.000Z')
   })
 
+  it('reports a failed current-session write without attempting a wider logout', async () => {
+    authServiceMocks.verifyToken.mockResolvedValue({ id: randomUUID() })
+    authServiceMocks.readTokenPayload.mockReturnValue({ sid: randomUUID() })
+    sessionRegistryMocks.revokeUserSession.mockRejectedValueOnce(new Error('Connection lost'))
+    const response = await invokeRoute('post', '/logout', { headers: { authorization: 'Bearer token' } })
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual(unavailable)
+    expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
+  })
+
   it('falls back from a missing session row and reports failure if the all-session watermark is unconfirmed', async () => {
     authServiceMocks.verifyToken.mockResolvedValue({ id: 'user-1' })
     authServiceMocks.readTokenPayload.mockReturnValue({ sub: 'user-1', sid: 'gone' })
@@ -1365,8 +1411,8 @@ describe('auth login routes', () => {
     const response = await invokeRoute('post', '/logout', { headers: { authorization: 'Bearer token' } })
     expect(sessionRegistryMocks.revokeUserSession).toHaveBeenCalledWith('gone', { revokedBy: 'user-1', reason: 'self-logout' })
     expect(sessionMocks.revokeUserSessions).toHaveBeenCalledWith('user-1', { updatedBy: 'user-1', reason: 'self-logout' })
-    expect(response.statusCode).toBe(500)
-    expect(response.body).toEqual({ success: false, error: 'Internal server error' })
+    expect(response.statusCode).toBe(503)
+    expect(response.body).toEqual(unavailable)
   })
 
   it('prefers current-session revocation on logout when sid is present', async () => {
@@ -1549,7 +1595,7 @@ describe('auth login routes', () => {
         error: 'Self-service DingTalk identity changes are unavailable. Please contact an administrator.',
         code: 'self_service_disabled',
       })
-      expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('live-token')
+      expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('live-token', { throwOnReadFailure: true })
       if (endpoint === 'callback') {
         expect(dingtalkOauthMocks.validateState).toHaveBeenCalledTimes(1)
         expect(dingtalkOauthMocks.validateState).toHaveBeenCalledWith('old-valid-bind-state')
@@ -3103,7 +3149,7 @@ describe('GET /api/auth/users', () => {
     })
 
     expect(response.statusCode).toBe(200)
-    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('signed-token')
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('signed-token', { throwOnReadFailure: true })
     const sql = String(pgMocks.query.mock.calls[0]?.[0])
     expect(sql).toContain('deleted_at IS NULL')
     expect(sql).toContain('purged_at IS NULL')

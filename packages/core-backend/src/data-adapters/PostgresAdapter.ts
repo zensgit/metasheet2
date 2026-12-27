@@ -23,6 +23,7 @@ import type { Transaction } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
 import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
 import { withoutPadding } from './shown-cells'
+import { readDeadline, remainingReadMs, SqlReadTimeout, waitForRead } from './sql-read-deadline'
 
 // Dynamic pg import
 let pg: typeof import('pg') | null = null
@@ -197,14 +198,66 @@ export class PostgresAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[], types?: typeof externalPgTypes): Promise<QueryResult<T>> {
+  private async boundedRead(pool: PgPool, deadline: number, sql: string, values?: DbValue[], types?: typeof externalPgTypes) {
+    const client = await waitForRead(pool.connect(), deadline, late => late.release())
+    let clean = false
+    let discarded = false
+    // A dropped socket can emit an error between statements while the pool's listener is detached.
+    const onError = () => { discarded = true }
+    client.on('error', onError)
+    const run = async () => {
+      remainingReadMs(deadline)
+      await client.query('BEGIN READ ONLY')
+      try {
+        await client.query(
+          `SELECT set_config('statement_timeout', LEAST($1::int, NULLIF(setting::int, 0))::text, true)
+           FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'`,
+          [remainingReadMs(deadline)],
+        )
+        remainingReadMs(deadline)
+        const result = await (types ? client.query({ text: sql, values, types }) : client.query(sql, values))
+        remainingReadMs(deadline)
+        await client.query('COMMIT')
+        clean = true
+        remainingReadMs(deadline)
+        return result
+      } catch (error) {
+        if (!clean && !discarded) {
+          try {
+            await client.query('ROLLBACK')
+            clean = true
+          } catch { /* discard below */ }
+        }
+        throw error
+      }
+    }
+    try {
+      // Allow the server to report the cancellation and finish ROLLBACK. A stalled
+      // driver or cleanup must lose the socket, never leave a transaction in the pool.
+      return await waitForRead(run(), deadline + 250)
+    } catch (error) {
+      if ((error as { code?: string })?.code === '57014') throw new SqlReadTimeout()
+      throw error
+    } finally {
+      client.removeListener('error', onError)
+      if (clean && !discarded) client.release()
+      else {
+        discarded = true
+        client.release(true)
+      }
+    }
+  }
+
+  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[], types?: typeof externalPgTypes, deadline?: number): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
       const values = bindCalendarDates(params)
-      const result = await (types ? this.pool.query({ text: sql, values, types }) : this.pool.query(sql, values))
+      const result = deadline === undefined
+        ? await (types ? this.pool.query({ text: sql, values, types }) : this.pool.query(sql, values))
+        : await this.boundedRead(this.pool, deadline, sql, values, types)
 
       return {
         data: result.rows as T[],
@@ -226,6 +279,7 @@ export class PostgresAdapter extends BaseDataAdapter {
   }
 
   async select<T = Record<string, DbValue>>(table: string, options: QueryOptions = {}): Promise<QueryResult<T>> {
+    const deadline = options.deadlineMs === undefined ? undefined : readDeadline(options.deadlineMs)
     const name = (identifier: string): string => (options.exactNames
       ? this.sanitizeIdentifier(identifier).split('.').map(segment => `"${segment}"`).join('.')
       : this.sanitizeIdentifier(identifier))
@@ -267,7 +321,8 @@ export class PostgresAdapter extends BaseDataAdapter {
       sql += ` OFFSET ${options.offset}`
     }
 
-    return this.query<T>(sql, params, options.cellsAsShown ? pgTypesAsShown : undefined)
+    const types = options.cellsAsShown ? pgTypesAsShown : undefined
+    return deadline === undefined ? this.query<T>(sql, params, types) : this.query<T>(sql, params, types, deadline)
   }
 
   async insert<T = Record<string, DbValue>>(table: string, data: Record<string, DbValue> | Record<string, DbValue>[]): Promise<QueryResult<T>> {

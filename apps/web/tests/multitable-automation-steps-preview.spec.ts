@@ -67,6 +67,19 @@ async function offered(writeBack: object = OFFER) {
   await previewed()
 }
 
+it('shows the first 100 of 1000 rows and keeps the full count', async () => {
+  const rows = Array.from({ length: 1000 }, (_, index) => ({ code: `item-${index + 1}`, qty: null }))
+  const steps = [{ ...OK.steps[0], output: output({ counts: { rows: 1000, columns: 2, bytes: 40000 } }) }]
+  answer = () => json(200, { ok: true, preview: { ...OK, rows, steps } })
+  await mount([rules[1]])
+  await click('run')
+  const rendered = el('rows')!.querySelectorAll('tbody tr')
+  expect(rendered).toHaveLength(100)
+  expect(rendered[99].textContent).toContain('item-100')
+  expect(el('total')!.textContent).toBe('共 1000 行，仅显示前 100 行。')
+  expect(el('step')!.textContent).toContain('1000 行')
+})
+
 it('says which way a branch would go', async () => {
   answer = () => json(200, { ok: true, preview: { ...OK, branches: [{ index: 1, key: 'some' }, { index: 2, key: null }] } })
   await previewed()

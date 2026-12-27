@@ -6,6 +6,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import { completeTask, countPendingList, createTask, listTasksPage } from '../../src/services/task-records'
 import { addFollower } from '../../src/services/task-structure'
 import { TASK_VIEWS, taskMatchesView, type TaskView, type TaskViewRow } from '../../src/tasks/task-access'
+import { TASK_DUE_FILTERS, type TaskDueFilter } from '../../src/tasks/task-list-query'
 import { dropTaskM4Fixtures, runSourceMutant, seedTaskActor, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
 
@@ -25,7 +26,8 @@ import { startTasksListener, tasksClient, type TasksClient, type TasksListener }
  * HTTP goes through `tasksRouter()` on one express listener (tests/helpers/tasks-http-harness.ts).
  *
  * The `search|` cells at the end cover `GET /api/tasks?q=` on a fixture of their own, in an org of
- * its own, so the row sets above do not move.
+ * its own, so the row sets above do not move. The `due|` cells after them do the same for
+ * `GET /api/tasks?due=`.
  */
 
 if (process.env.EXPECT_DB !== '1') {
@@ -184,12 +186,37 @@ describe('G2-core status filter on GET /api/tasks', () => {
     const done = await app().get('/api/tasks').query({ view: 'assigned', status: 'done' }).set(auth(me))
     expect(idsOf(open.body)).toContain(self?.id)
     expect(idsOf(done.body)).not.toContain(self?.id)
+    expect(open.body.items).toContainEqual(expect.objectContaining({ id: self?.id, status: 'open', viewerCompleted: true }))
+    const peer = await app().get('/api/tasks').query({ view: 'assigned', status: 'open' }).set(auth(other))
+    expect(peer.body.items).toContainEqual(expect.objectContaining({ id: self?.id, status: 'open', viewerCompleted: false }))
     const pending = await app().get('/api/tasks/pending').set(auth(me))
     expect(idsOf(pending.body)).not.toContain(self?.id)
     // /pending is not changed by G2-core: only the open assignee row I have not completed.
     const assigneeOpen = rows.find((row) => row.label === 'assignee-open')
     expect(idsOf(pending.body)).toEqual([assigneeOpen?.id])
     expect(await countPendingList({ orgId, actorId: me.userId })).toBe(1)
+  })
+
+  it.each([
+    ['default', {}],
+    ['sorted', { sort: 'created_desc', due: 'any' }],
+  ] as const)('viewerCompleted|%s: mixed assignments, follower and creator rows reflect only my completion', async (_label, query) => {
+    const res = await app().get('/api/tasks').query({ view: 'any_role', ...query }).set(auth(me))
+    const want = expected('any_role', 'all')
+    const assigned = expected('assigned', 'all')
+    expect(res.status).toBe(200)
+    expect(idsOf(res.body)).toEqual(want)
+    expect(res.body.total).toBe(want.length)
+    for (const { id, label, status, createdBy, assigneeIds } of rows.filter((row) => want.includes(row.id))) {
+      const done = label === 'self-completed' ? 1 : status === 'done' ? assigneeIds.length : 0
+      expect(res.body.items, label).toContainEqual({
+        id, title: `g2 ${label}`, status, created_by: createdBy, completion_mode: 'all',
+        due_at: null, due_date: null, due_time: null, time_zone: null, subtask_progress: { done: 0, total: 0 },
+        assignee_progress: { done, total: assigneeIds.length },
+        completed_at: status === 'done' ? expect.any(String) : null,
+        viewerCompleted: label === 'self-completed' || label === 'assignee-done', viewerAssigned: assigned.includes(id),
+      })
+    }
   })
 
   it('g2core|invalid: an unknown, empty, repeated or wrongly cased status is answered like an unknown view', async () => {
@@ -616,4 +643,135 @@ describe('search on GET /api/tasks', () => {
       { unique: true },
     )
   }, 180000)
+})
+
+// ---------------------------------------------------------------------------------------------
+// Due filter: `due` narrows the view and status rows, and never adds one. `dueOrg` holds one task per
+// role relation of `viewer`, status and kind of due date, with a peer's tasks the viewer has no role on
+// next to them; the other org holds the viewer's own tasks of every kind. The to-the-microsecond
+// boundaries of each filter are in task-m4-dates.db.test.ts.
+// ---------------------------------------------------------------------------------------------
+
+describe('due filter on GET /api/tasks', () => {
+  const dueOrg = `${ORG_PREFIX}${stamp}d`
+  const dueElsewhereOrg = `${ORG_PREFIX}${stamp}e`
+  interface DueRow extends FixtureRow { day: string | null; overdue: boolean }
+  const dueRows: DueRow[] = []
+  let viewer: SeededTaskActor
+  let dueOutsider: SeededTaskActor
+  let outsiderIds: string[] = []
+  let zone = ''
+  let today = ''
+
+  const DAY_MS = 24 * 3600 * 1000
+  const addDays = (day: string, n: number): string => new Date(Date.parse(day) + n * DAY_MS).toISOString().slice(0, 10)
+  const monday = (day: string): string => addDays(day, -((new Date(day).getUTCDay() + 6) % 7))
+
+  function dueExpected(view: TaskView, status: Status | 'all', due: TaskDueFilter): string[] {
+    const holds = ({ day, overdue, status: rowStatus }: DueRow): boolean => {
+      if (due === 'any') return true
+      if (due === 'done_week') return rowStatus === 'done'
+      if (due === 'none' || day === null) return due === 'none' && day === null
+      if (due === 'overdue') return overdue && rowStatus === 'open'
+      if (due === 'week') return monday(day) === monday(today)
+      return day === (due === 'today' ? today : addDays(today, 1))
+    }
+    return dueRows
+      .filter((row) => taskMatchesView(row, viewer.userId, view) && (status === 'all' || row.status === status) && holds(row))
+      .map((row) => row.id)
+      .sort()
+  }
+
+  beforeAll(async () => {
+    // A zone where it is now between 12:00 and 13:00, so that no day ends while the cells run.
+    const now = new Date((await poolManager.get().query('SELECT now() AS now')).rows[0].now)
+    const offset = 12 - now.getUTCHours()
+    zone = offset === 0 ? 'UTC' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`
+    today = new Date(now.getTime() + offset * 3600 * 1000).toISOString().slice(0, 10)
+    const kinds = [
+      { dueDate: addDays(today, -1), overdue: true },
+      { dueDate: today, dueTime: '06:00', overdue: true },
+      { dueDate: today, overdue: false },
+      { dueDate: addDays(today, 1), dueTime: '09:00', overdue: false },
+      { dueDate: addDays(today, 7), overdue: false },
+      { overdue: false },
+    ]
+    viewer = await seedTaskActor({ label: 'dueme', stamp, orgId: dueOrg, codes: ['tasks:read', 'tasks:write'], admission: true })
+    const peer = await seedTaskActor({ label: 'duepeer', stamp, orgId: dueOrg, codes: ['tasks:read', 'tasks:write'], admission: true })
+    dueOutsider = await seedTaskActor({ label: 'dueout', stamp, orgId: dueElsewhereOrg, codes: ['tasks:read', 'tasks:write'], admission: true })
+    seededUsers.push(viewer.userId, peer.userId, dueOutsider.userId)
+    seededRoles.push(viewer.roleId, peer.roleId, dueOutsider.roleId)
+    const relations = [
+      { label: 'assignee', creator: peer, assignee: viewer },
+      { label: 'follower', creator: peer, assignee: peer, follower: viewer },
+      { label: 'creator', creator: viewer, assignee: null },
+      { label: 'delegated', creator: viewer, assignee: peer },
+      { label: 'unrelated', creator: peer, assignee: peer },
+    ]
+    for (const { overdue, ...due } of kinds) {
+      const dates = due.dueDate ? { ...due, timeZone: zone } : {}
+      for (const { label, creator, assignee, follower } of relations) {
+        for (const status of ['open', 'done'] as const) {
+          const assigneeIds = assignee ? [assignee.userId] : []
+          const { id } = await createTask({ orgId: dueOrg, creatorId: creator.userId, title: label, assignees: assigneeIds, completionMode: 'all', ...dates })
+          if (follower) await addFollower({ orgId: dueOrg, actorId: creator.userId, taskId: id, body: { userId: follower.userId } })
+          if (status === 'done') await completeTask({ orgId: dueOrg, actorId: (assignee ?? creator).userId, taskId: id })
+          dueRows.push({
+            id, label, status, day: due.dueDate ?? null, overdue,
+            createdBy: creator.userId, assigneeIds, followerIds: follower ? [follower.userId] : [],
+          })
+        }
+      }
+      await createTask({ orgId: dueElsewhereOrg, creatorId: viewer.userId, title: 'elsewhere', assignees: undefined, ...dates })
+      outsiderIds.push((await createTask({ orgId: dueElsewhereOrg, creatorId: dueOutsider.userId, title: 'elsewhere', assignees: undefined, ...dates })).id)
+    }
+    outsiderIds = outsiderIds.sort()
+  }, 180000)
+
+  function dueList(query: Record<string, string>, who: SeededTaskActor = viewer) {
+    return app().get('/api/tasks').query(query).set(auth(who)).set('x-viewer-time-zone', zone)
+  }
+
+  it.each(TASK_VIEWS.flatMap((view) => TASK_DUE_FILTERS.map((due) => [view, due] as const)))(
+    'due|%s|%s: rows = view rows ∩ status ∩ due, total = the row-set size, on one page and through the cursors',
+    async (view, due) => {
+      for (const status of ['open', 'done', 'all'] as const) {
+        const want = dueExpected(view, status, due)
+        if (status === (due === 'done_week' ? 'done' : 'open')) expect(want.length).toBeGreaterThan(0)
+        const whole = await dueList({ view, status, due })
+        expect(whole.status).toBe(200)
+        expect(idsOf(whole.body), status).toEqual(want)
+        expect(whole.body.total).toBe(want.length)
+        expect(whole.body.applied).toEqual({ sort: null, due })
+        const walked: string[] = []
+        let cursor: string | null = null
+        do {
+          const page = await dueList({ view, status, due, sort: 'due_asc', limit: '4', ...(cursor ? { cursor } : {}) })
+          expect(page.status).toBe(200)
+          expect(page.body.total).toBe(want.length)
+          walked.push(...page.body.items.map((row: { id: string }) => row.id))
+          cursor = page.body.nextCursor
+        } while (cursor && walked.length <= want.length)
+        expect(walked.sort(), status).toEqual(want)
+      }
+    },
+  )
+
+  it('due|the title search still applies next to the filter', async () => {
+    const want = dueExpected('any_role', 'all', 'today').filter((id) => dueRows.find((row) => row.id === id)?.label === 'delegated')
+    expect(want).toHaveLength(4)
+    const res = await dueList({ view: 'any_role', due: 'today', q: 'delegated' })
+    expect(idsOf(res.body)).toEqual(want)
+    expect(res.body.total).toBe(want.length)
+  })
+
+  it('due|a member of the other org sees only their own tasks there', async () => {
+    const res = await dueList({ view: 'any_role', due: 'any', sort: 'due_asc' }, dueOutsider)
+    expect(idsOf(res.body)).toEqual(outsiderIds)
+    for (const due of TASK_DUE_FILTERS) {
+      const narrowed = await dueList({ view: 'any_role', due }, dueOutsider)
+      expect(idsOf(narrowed.body).filter((id) => !outsiderIds.includes(id)), due).toEqual([])
+      expect(narrowed.body.total, due).toBe(narrowed.body.items.length)
+    }
+  })
 })

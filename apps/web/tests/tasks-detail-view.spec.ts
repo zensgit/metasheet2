@@ -472,6 +472,87 @@ describe('tasksDateDisplay — viewer-local formatting for a fixed instant under
   })
 })
 
+describe('TasksView detail — completing for everyone', () => {
+  const assignees = ['u1', 'u2'].map((userId) => ({ userId, completedAt: null }))
+  const shared = taskDetail({ completionMode: 'any', version: 7, assignees })
+
+  beforeEach(() => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: shared })
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+  })
+
+  it('asks before completing for everyone and returns focus on cancel', async () => {
+    const el = await mountAt('/tasks/t1')
+    const open = shown(el, 'tasks-detail-complete-button')!
+    expect(open.textContent).toBe('完成整项')
+    open.focus()
+    open.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flush()
+    const yes = shown(el, 'tasks-detail-complete-confirm-yes')!
+    expect(document.activeElement).toBe(yes)
+    expect(yes.textContent).toBe('确认完成')
+    expect(yes.getAttribute('aria-describedby')).toBe('tasks-detail-complete-prompt')
+    expect(document.getElementById('tasks-detail-complete-prompt')?.textContent).toBe('这会完成所有负责人的部分。确认完成吗？')
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    yes.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+    const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    yes.dispatchEvent(held)
+    expect(held.defaultPrevented).toBe(true)
+    await flush()
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    shown(el, 'tasks-detail-complete-confirm-cancel')!.click()
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(document.activeElement).toBe(shown(el, 'tasks-detail-complete-button'))
+    expect(h_.completeTask).not.toHaveBeenCalled()
+  })
+
+  it('confirms once with the displayed version and mode and keeps the 409 warning', async () => {
+    const el = await mountAt('/tasks/t1')
+    h_.completeTask.mockResolvedValueOnce({ kind: 'error', status: 409 })
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...shared, version: 8 } })
+    shown(el, 'tasks-detail-complete-button')!.click()
+    await flush()
+    expect(h_.completeTask).not.toHaveBeenCalled()
+    const yes = shown(el, 'tasks-detail-complete-confirm-yes')!
+    yes.click()
+    yes.click()
+    await flush()
+    expect(h_.completeTask.mock.calls).toEqual([['t1', {
+      pending: { version: 7, completionMode: 'any' }, assertSession: expect.any(Function),
+    }]])
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, 'tasks-action-error')?.textContent?.trim()).toBe('任务刚刚有变化，这次没有执行完成操作。请核对最新内容')
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-detail-complete-button')?.textContent).toBe('完成整项')
+  })
+
+  it('drops the confirmation when navigating to another shared task', async () => {
+    const el = await mountAt('/tasks/t1')
+    shown(el, 'tasks-detail-complete-button')!.click()
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeTruthy()
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: { ...shared, id: 't2' } })
+    await router!.push('/tasks/t2')
+    await flush()
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+    expect(shown(el, 'tasks-detail-complete-button')?.textContent).toBe('完成整项')
+    expect(h_.completeTask).not.toHaveBeenCalled()
+  })
+
+  it.each([['any', 0], ['any', 1], ['all', 2]] as const)('completes directly for %s with %i assignees', async (completionMode, count) => {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ completionMode, assignees: assignees.slice(0, count) }) })
+    const el = await mountAt('/tasks/t1')
+    const open = shown(el, 'tasks-detail-complete-button')!
+    expect(open.textContent).toBe('完成')
+    open.click()
+    await flush()
+    expect(h_.completeTask.mock.calls).toEqual([['t1']])
+    expect(shown(el, 'tasks-detail-complete-confirm')).toBeNull()
+  })
+})
+
 describe('TasksView detail — complete/reopen actions', () => {
   it('a successful complete reloads the detail (getTask called again) and notifies the badge bus', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'open', canComplete: true }) })
@@ -501,6 +582,31 @@ describe('TasksView detail — complete/reopen actions', () => {
     expect(h_.reopenTask).toHaveBeenCalledWith('t1', 'self')
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { from: 'open', first: 'complete', second: 'reopen' },
+    { from: 'done', first: 'reopen', second: 'complete' },
+  ] as const)('the second click of a double click on $first does not $second', async ({ from, first, second }) => {
+    const both = { canComplete: true, canReopen: true, assignees: [{ userId: 'u1', completedAt: from === 'done' ? '2026-12-01T00:00:00Z' : null }] }
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ ...both, completionMode: 'any', status: from }) })
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ ...both, completionMode: 'any', status: from === 'open' ? 'done' : 'open' }) })
+    const click = async (action: string, detail: number) => {
+      const button = shown(el, `tasks-detail-${action}-button`) as HTMLButtonElement
+      expect(button.disabled).toBe(false)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+      await flush()
+    }
+    const sent = () => [h_.completeTask.mock.calls.length, h_.reopenTask.mock.calls.length]
+    await click(first, 1)
+    const once = sent()
+    await click(second, 2)
+    expect(sent()).toEqual(once)
+    await click(second, 0)
+    expect(sent()).toEqual([1, 1])
   })
 
   it('a forbidden action result shows tasks-action-error with the permission message and does NOT reload', async () => {
@@ -793,6 +899,191 @@ describe('TasksView detail — action buttons disabled while a request is in fli
     pendingReopen.resolve({ kind: 'ok' })
     await flush()
     expect((shown(el, 'tasks-detail-reopen-button') as HTMLButtonElement | null)?.disabled).toBe(false)
+  })
+})
+
+describe('TasksView detail — subtask actions across visits', () => {
+  const row = { id: 'child', title: 'Pack', status: 'open', completionMode: 'any', depth: 1 } as const
+  const child = { kind: 'ok', task: { ...taskDetail(row), parentId: 't1' } }
+  const written = { kind: 'ok', done: true }
+  const toggle = (el: HTMLElement) => shown(el, 'tasks-detail-child-toggle') as HTMLInputElement
+  const complete = (el: HTMLElement) => shown(el, 'tasks-detail-complete-button') as HTMLButtonElement
+
+  function signIn(sub: string, tenantId: string): void {
+    const payload = Buffer.from(JSON.stringify({ sub, tenantId })).toString('base64url')
+    localStorage.setItem('auth_token', `e30.${payload}.signature`)
+  }
+
+  beforeEach(() => {
+    signIn('u1', 'org1')
+    // Reuse the row id so a stale message or focus request has a target on the next visit.
+    h_.getTask.mockImplementation(async (id: string) => ({
+      kind: 'ok', task: { ...taskDetail({ id, title: id }), children: [row] },
+    }))
+    h_.completeTask.mockResolvedValue(written)
+  })
+
+  it('shares the parent lock from the first click and writes only once on a double click', async () => {
+    const read = deferred<unknown>()
+    const write = deferred<unknown>()
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockReturnValueOnce(read.promise)
+    h_.completeTask.mockReturnValueOnce(write.promise)
+    toggle(el).click()
+    toggle(el).click()
+    await flush()
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(toggle(el).disabled).toBe(true)
+    expect(complete(el).disabled).toBe(true)
+    expect(h_.completeTask).not.toHaveBeenCalled()
+
+    read.resolve(child)
+    await flush()
+    expect(toggle(el).disabled).toBe(true)
+    expect(complete(el).disabled).toBe(true)
+    write.resolve(written)
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(toggle(el).disabled).toBe(false)
+    expect(complete(el).disabled).toBe(false)
+  })
+
+  it.each([[2, 0], [0, 1]])('a second click with detail %s after the first has finished reopens %s times', async (detail, reopened) => {
+    const done = { ...row, status: 'done' } as const
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child)
+      .mockResolvedValueOnce({ kind: 'ok', task: { ...taskDetail(), children: [done] } })
+      .mockResolvedValueOnce({ kind: 'ok', task: { ...child.task, status: 'done' } })
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const click = (count: number) => toggle(el).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: count }))
+    click(detail === 0 ? 0 : 1)
+    await flush()
+    expect(toggle(el).checked).toBe(true)
+    expect(toggle(el).disabled).toBe(false)
+    expect(click(detail)).toBe(false)
+    await flush()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(h_.reopenTask).toHaveBeenCalledTimes(reopened)
+  })
+
+  for (const phase of ['preflight', 'write', 'parent reload']) {
+    it.each(['task change', 'A → B → A', 'silent account change', 'organization change', 'unmount'])(
+      `ignores a late ${phase} after %s and notifies once per successful write`,
+      async (change) => {
+        const late = deferred<unknown>()
+        const el = await mountAt('/tasks/t1')
+        h_.getTask.mockReturnValueOnce(phase === 'preflight' ? late.promise : Promise.resolve(child))
+        if (phase === 'write') h_.completeTask.mockReturnValueOnce(late.promise)
+        if (phase === 'parent reload') h_.getTask.mockReturnValueOnce(late.promise)
+        toggle(el).click()
+        await flush()
+        const reads = phase === 'parent reload' ? ['t1', 'child', 't1'] : ['t1', 'child']
+        expect(h_.getTask.mock.calls.map(([id]) => id)).toEqual(reads)
+        expect(h_.completeTask).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
+
+        if (change === 'unmount') {
+          app!.unmount()
+          app = null
+        } else if (change === 'silent account change') {
+          const assertSession = h_.getTask.mock.calls[1][1]
+          expect(assertSession).not.toThrow()
+          signIn('u2', 'org1')
+          expect(assertSession).toThrow('TODO_SESSION_CHANGED')
+          reads.push('t1')
+        } else if (change === 'organization change') {
+          signIn('u1', 'org2')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+          reads.push('t1')
+        } else {
+          await router!.push('/tasks/t2')
+          reads.push('t2')
+          if (change === 'A → B → A') {
+            await router!.push('/tasks/t1')
+            reads.push('t1')
+          }
+        }
+        await flush()
+        late.resolve(phase === 'preflight' ? child : phase === 'write' ? written : { kind: 'error' })
+        await flush()
+        expect(h_.completeTask).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
+        expect(h_.reopenTask).not.toHaveBeenCalled()
+        expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
+        expect(h_.getTask.mock.calls.map(([id]) => id)).toEqual(reads)
+        if (change === 'unmount') return
+        expect(shown(el, 'tasks-detail-title')?.textContent).toBe(change === 'task change' ? 't2' : 't1')
+        expect(shown(el, 'tasks-detail-child-message')).toBeNull()
+        expect(toggle(el).disabled).toBe(false)
+        expect(document.activeElement).toBe(document.body)
+      },
+    )
+  }
+
+  it('a late refusal cannot show guidance or release a newer parent action', async () => {
+    const first = deferred<unknown>()
+    const next = deferred<unknown>()
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child)
+    h_.completeTask.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise)
+    toggle(el).click()
+    await flush()
+    await router!.push('/tasks/t2')
+    await flush()
+    complete(el).click()
+    await flush()
+    expect(toggle(el).disabled).toBe(true)
+    first.resolve({ kind: 'org_missing' })
+    await flush()
+    expect(shown(el, 'tasks-view-org-missing')).toBeNull()
+    expect(toggle(el).disabled).toBe(true)
+    expect(complete(el).disabled).toBe(true)
+    next.resolve(written)
+    await flush()
+    expect(toggle(el).disabled).toBe(false)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the retry and its focus request when leaving a failed parent refresh', async () => {
+    const retry = deferred<unknown>()
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValueOnce(child).mockResolvedValueOnce({ kind: 'error' }).mockReturnValueOnce(retry.promise)
+    toggle(el).click()
+    await flush()
+    const button = shown(el, 'tasks-detail-child-retry') as HTMLButtonElement
+    button.click()
+    await flush()
+    expect(button.disabled).toBe(true)
+    await router!.push('/tasks/t2')
+    await flush()
+    expect(shown(el, 'tasks-detail-child-retry')).toBeNull()
+    retry.resolve({ kind: 'error' })
+    await flush()
+    expect(shown(el, 'tasks-detail-title')?.textContent).toBe('t2')
+    expect(shown(el, 'tasks-detail-child-refresh-error')).toBeNull()
+    expect(document.activeElement).toBe(document.body)
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['confirm', 'message'])('clears a visible child %s on task and organization changes', async (state) => {
+    const el = await mountAt('/tasks/t1')
+    const target = `tasks-detail-child-${state}`
+    for (const change of ['organization', 'task']) {
+      h_.getTask.mockResolvedValueOnce(state === 'confirm'
+        ? { kind: 'ok', task: { ...child.task, assignees: [{ userId: 'other', completedAt: null }] } }
+        : { kind: 'forbidden' })
+      toggle(el).click()
+      await flush()
+      expect(shown(el, target)).toBeTruthy()
+      if (change === 'organization') {
+        signIn('u1', 'org2')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      } else {
+        await router!.push('/tasks/t2')
+      }
+      await flush()
+      expect(toggle(el).disabled).toBe(false)
+      expect(shown(el, target)).toBeNull()
+    }
+    expect(h_.completeTask).not.toHaveBeenCalled()
   })
 })
 
@@ -1293,6 +1584,27 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeTruthy()
   })
 
+  it.each([
+    ['reopen-all-button', 'reopen-all-confirm-yes', true], ['delete', 'delete-confirm-yes', true],
+    ['reopen-all-button', 'reopen-all-confirm-yes', false], ['delete', 'delete-confirm-yes', false],
+  ])('%s: a reread takes the question back only if the task changed (%s, changed %s)', async (open, yes, changed) => {
+    const child = { id: 't2', title: 'Child', status: 'open' as const, completionMode: 'all' as const, dueAt: null, canComplete: true }
+    const task = { ...DONE_ALL, children: [child] }
+    const el = await mountAsViewer(task, 'u1')
+    ;(shown(el, `tasks-detail-${open}`) as HTMLButtonElement).click()
+    await flush()
+    expect(shown(el, `tasks-detail-${yes}`)).toBeTruthy()
+    const reads = h_.getTask.mock.calls.length
+    const base = taskDetail(task)
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: changed
+      ? { ...base, assignees: [...base.assignees, { userId: 'u9', completedAt: null }] } : base })
+    ;(shown(el, 'tasks-detail-child-toggle') as HTMLInputElement).click()
+    await flush(30)
+    expect(h_.getTask.mock.calls.length).toBeGreaterThan(reads)
+    expect(!!shown(el, `tasks-detail-${yes}`)).toBe(!changed)
+    expect(shown(el, `tasks-detail-${open}`) !== null).toBe(changed)
+  })
+
   it('重启全部 asks first: the click alone sends nothing, and cancelling sends nothing and brings the button back', async () => {
     const el = await mountAsViewer(DONE_ALL, 'u1')
     ;(shown(el, 'tasks-detail-reopen-all-button') as HTMLButtonElement).click()
@@ -1313,6 +1625,29 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(h_.getTask).toHaveBeenCalledTimes(1)
   })
 
+  it('reopen all blocks held Enter and accepts a fresh press', async () => {
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const el = await mountAsViewer(DONE_ALL, 'u1')
+    const open = shown(el, 'tasks-detail-reopen-all-button')!
+    open.focus()
+    // jsdom leaves the native button click to the test.
+    const enter = (button: HTMLElement, repeat: boolean) => {
+      const key = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      if (button.dispatchEvent(key)) button.click()
+      return key.defaultPrevented
+    }
+    expect(enter(open, false)).toBe(false)
+    await flush()
+    const yes = shown(el, 'tasks-detail-reopen-all-confirm-yes')!
+    expect(document.activeElement).toBe(yes)
+    expect(enter(yes, true)).toBe(true)
+    expect(h_.reopenTask).not.toHaveBeenCalled()
+    yes.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    expect(enter(yes, false)).toBe(false)
+    await flush()
+    expect(h_.reopenTask.mock.calls).toEqual([['t1', 'all']])
+  })
+
   it('an open confirmation does not outlive its task: another task\'s detail starts from the button', async () => {
     const el = await mountAsViewer(DONE_ALL, 'u1')
     ;(shown(el, 'tasks-detail-reopen-all-button') as HTMLButtonElement).click()
@@ -1328,7 +1663,7 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(h_.reopenTask).not.toHaveBeenCalled()
   })
 
-  it('a reload of the same task closes an open confirmation: an editor save brings the button back and sends no reopen', async () => {
+  it.each([3, 4])('an editor save closes reopen all and starts activity afresh (read v%s)', async (version) => {
     const editable = taskDetail({
       ...DONE_ALL,
       version: 3,
@@ -1339,6 +1674,12 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     })
     h_.patchTask.mockResolvedValue({ kind: 'ok', id: 't1', version: 4 })
     const el = await mountAsViewer(editable, 'u1')
+    const created = { eventType: 'created', occurredAt: '2026-12-18T00:00:00Z', actorName: '备料员' }
+    h_.listTaskActivity.mockResolvedValueOnce({ kind: 'ok', items: [created], nextCursor: null })
+    const activity = shown(el, 'tasks-detail-activity-toggle')!
+    activity.click()
+    await flush()
+    expect(shown(el, 'tasks-detail-activity-event')).toBeTruthy()
     ;(shown(el, 'tasks-detail-reopen-all-button') as HTMLButtonElement).click()
     await flush()
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeTruthy()
@@ -1347,10 +1688,17 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     title.value = 'Task One renamed'
     title.dispatchEvent(new Event('input'))
     await flush()
+    if (version === 4) h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...editable, title: title.value, version } })
     ;(shown(el, 'tasks-detail-editor-submit') as HTMLButtonElement).click()
     await flush()
     expect(h_.patchTask).toHaveBeenCalledTimes(1)
     expect(h_.getTask).toHaveBeenCalledTimes(2)
+    expect(shown(el, 'tasks-detail-title')?.textContent).toBe(version === 4 ? 'Task One renamed' : editable.title)
+    const toggle = shown(el, 'tasks-detail-activity-toggle')
+    expect(toggle).toBeTruthy()
+    expect(toggle).not.toBe(activity)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(shown(el, 'tasks-detail-activity-event')).toBeNull()
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeNull()
     expect(shown(el, 'tasks-detail-reopen-all-button')).toBeTruthy()
     expect(h_.reopenTask).not.toHaveBeenCalled()

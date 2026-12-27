@@ -9,7 +9,7 @@
  * the transaction would sit before COMMIT in the log, or appear although COMMIT failed.
  *
  * The census cell at the end reads the service sources: every function that writes a column the
- * pending predicate reads is one of the eight (or a write helper only they call), and each of the
+ * pending predicate reads is one of the nine (or a write helper only they call), and each of the
  * eight takes a signal collector and publishes it.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -19,7 +19,7 @@ import { buildAuthenticatedUserRoom } from '../../src/services/CollabService'
 import { resetTaskCountsBroadcasterForTests, setTaskCountsBroadcaster } from '../../src/services/task-counts-realtime'
 import { patchTask } from '../../src/services/task-patch'
 import { completeTask, createTask, reopenTask } from '../../src/services/task-records'
-import { addAssignee, deleteTaskById, removeAssignee, switchCompletionMode } from '../../src/services/task-structure'
+import { addAssignee, deleteTaskById, removeAssignee, replaceAssignee, switchCompletionMode } from '../../src/services/task-structure'
 import { patchChangesPendingInputs } from '../../src/tasks/task-realtime'
 
 type MockRows = { rows: Record<string, unknown>[] }
@@ -222,6 +222,22 @@ const TOUCHPOINTS: Touchpoint[] = [
     },
   },
   {
+    name: 'replaceAssignee',
+    seed: { createdBy: C, assignees: [{ userId: A }], followers: [F], active: [B], admins: [B] },
+    run: () => replaceAssignee({ orgId: ORG, actorId: C, taskId: TASK, userId: A, body: { userId: B } }),
+    recipients: [A, B],
+    failing: {
+      seed: { createdBy: C, assignees: [{ userId: A }], followers: [F], active: [] },
+      run: () => replaceAssignee({ orgId: ORG, actorId: C, taskId: TASK, userId: A, body: { userId: B } }),
+      status: 422,
+      code: 'INACTIVE_ORG_MEMBER',
+    },
+    noop: {
+      seed: { createdBy: C, assignees: [{ userId: B }], followers: [F] },
+      run: () => replaceAssignee({ orgId: ORG, actorId: C, taskId: TASK, userId: A, body: { userId: B } }),
+    },
+  },
+  {
     name: 'switchCompletionMode',
     seed: { createdBy: C, assignees: [{ userId: A }, { userId: B }], followers: [F] },
     run: () => switchCompletionMode({ orgId: ORG, actorId: C, taskId: TASK, body: { completionMode: 'any' } }),
@@ -270,9 +286,9 @@ const TOUCHPOINTS: Touchpoint[] = [
 ]
 
 describe('tasks:counts-updated touchpoints (M4 PR-3c)', () => {
-  it('the table names the eight functions of design §3, once each', () => {
+  it('the table names the nine functions of design §3, once each', () => {
     expect(TOUCHPOINTS.map((touchpoint) => touchpoint.name).sort()).toEqual([
-      'addAssignee', 'completeTask', 'createTask', 'deleteTaskById', 'patchTask', 'removeAssignee', 'reopenTask', 'switchCompletionMode',
+      'addAssignee', 'completeTask', 'createTask', 'deleteTaskById', 'patchTask', 'removeAssignee', 'reopenTask', 'replaceAssignee', 'switchCompletionMode',
     ])
   })
 
@@ -509,7 +525,7 @@ const INPUT_COLUMN = String.raw`(?:status|completed_at|deleted_at|due_date|due_t
 const INPUT_COLUMNS = new RegExp(String.raw`\b${INPUT_COLUMN}"?\s*=|\([^()]*\b${INPUT_COLUMN}\b[^()]*\)\s*=`)
 
 const TOUCHPOINT_NAMES = [
-  'createTask', 'completeTask', 'reopenTask', 'addAssignee', 'removeAssignee', 'switchCompletionMode', 'deleteTaskById', 'patchTask',
+  'createTask', 'completeTask', 'reopenTask', 'addAssignee', 'removeAssignee', 'replaceAssignee', 'switchCompletionMode', 'deleteTaskById', 'patchTask',
 ]
 const WRITE_HELPERS = ['writeChangedAssignees', 'writeTaskDoneState', 'writeCompletionModeState']
 
@@ -658,11 +674,11 @@ describe('census of the pending-predicate writers (design §2.3)', () => {
     expect(writers).toEqual(['services/task-patch.ts', 'services/task-records.ts', 'services/task-structure.ts'])
   })
 
-  it('every writer of an input is one of the eight touchpoints or a write helper; every helper is called only from touchpoints', () => {
+  it('every writer of an input is one of the nine touchpoints or a write helper; every helper is called only from touchpoints', () => {
     const writers = new Set<string>()
     for (const { text } of serviceSources()) for (const name of inputWriters(text)) writers.add(name)
     expect([...writers].sort()).toEqual([
-      'addAssignee', 'createTask', 'deleteTaskById', 'patchTask', 'removeAssignee',
+      'addAssignee', 'createTask', 'deleteTaskById', 'patchTask', 'removeAssignee', 'replaceAssignee',
       'writeChangedAssignees', 'writeCompletionModeState', 'writeTaskDoneState',
     ])
     for (const helper of WRITE_HELPERS) {
@@ -679,7 +695,7 @@ describe('census of the pending-predicate writers (design §2.3)', () => {
     }
   })
 
-  it('each of the eight takes a collector, notes inside its transaction and publishes after it at the top level of the function', () => {
+  it('each of the nine takes a collector, notes inside its transaction and publishes after it at the top level of the function', () => {
     const bodies = new Map<string, string>()
     for (const { text } of serviceSources()) {
       for (const span of functionSpans(text)) {

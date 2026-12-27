@@ -5,7 +5,7 @@ import pg from 'pg'
 import { ConnectionPool, poolManager } from '../../src/integration/db/connection-pool'
 import { listTaskListGroups, listTaskListGroupItems } from '../../src/services/task-group-records'
 import { listTaskListItems } from '../../src/services/task-list-records'
-import { listTasksPage } from '../../src/services/task-records'
+import { listTaskQueryPage, listTasksPage } from '../../src/services/task-records'
 
 type PageKind = 'named' | 'personal' | 'groups' | 'placements'
 const actorId = 'snapshot_reader'
@@ -28,7 +28,7 @@ async function waitForReader(writer: pg.Client, readerPid: number) {
  * The participating reader owns both synthetic tasks independently of list membership. Only the
  * positive, verified read-only snapshot case changes the reader's membership during the page.
  * The isolation and connection controls operate on fully authorized fixture rows. */
-export async function observeTaskPage(kind: PageKind, { changeMembership = false, afterMembership = false } = {}) {
+export async function observeTaskPage(kind: PageKind, { changeMembership = false, afterMembership = false, withSort = false } = {}) {
   if (changeMembership && kind !== 'named') throw new Error('SNAPSHOT_FIXTURE_EXPECTED_NAMED_LIST')
   if (process.env.EXPECT_DB !== '1' || process.env.NODE_ENV !== 'test' || !process.env.DATABASE_URL) {
     throw new Error('SNAPSHOT_FIXTURE_REQUIRES_TEST_DB')
@@ -166,9 +166,10 @@ export async function observeTaskPage(kind: PageKind, { changeMembership = false
     poolManager.get = () => reader
     const input = { orgId, actorId, listId, query: {} }
     const listPages = { named: listTaskListItems, groups: listTaskListGroups, placements: listTaskListGroupItems }
-    const response = kind === 'personal'
-      ? await listTasksPage({ orgId, actorId, view: 'created' })
-      : await listPages[kind](input)
+    const personalPage = () => (withSort
+      ? listTaskQueryPage({ orgId, actorId, view: 'created', sort: 'updated_desc', due: 'none', viewerTz: null, page: {} })
+      : listTasksPage({ orgId, actorId, view: 'created' }))
+    const response = kind === 'personal' ? await personalPage() : await listPages[kind](input)
     if (!barrierReached) throw new Error('SNAPSHOT_FIXTURE_MISSED_READ_BOUNDARY')
     const countSql = {
       named: 'SELECT count(*)::int AS n FROM task_list_items',

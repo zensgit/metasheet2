@@ -2,7 +2,7 @@ import type { PendingItem } from './api'
 
 // All-day due dates are calendar days in the viewer's zone. A derived UTC
 // timestamp can land on a different local day, so compare at local end of day.
-function dueValue(item: PendingItem): number {
+export function dueValue(item: Pick<PendingItem, 'source' | 'dueAt' | 'dueDate' | 'dueTime'>): number {
   if (item.source === 'task' && item.dueDate && !item.dueTime) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(item.dueDate)
     if (!match) return Infinity

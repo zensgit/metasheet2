@@ -127,6 +127,8 @@ export function sheetMemberRosterRows(
   return null
 }
 
+const PUBLIC_WEBHOOK_ADDRESS = '198.20.0.0'
+
 function createMockDeps(overrides: Partial<AutomationDeps> = {}): AutomationDeps {
   return {
     eventBus: new EventBus(),
@@ -147,10 +149,7 @@ function createMockDeps(overrides: Partial<AutomationDeps> = {}): AutomationDeps
       return { rows: [], rowCount: 0 }
     }),
     fetchFn: vi.fn(async () => new Response('OK', { status: 200 })) as unknown as typeof fetch,
-    // G05: `send_webhook` is SSRF-gated and the gate resolves the target name. Inject a deterministic
-    // PUBLIC resolution (TEST-NET-3, RFC 5737 — documentation-only, not routable) so these specs never
-    // touch real DNS. The seam supplies ADDRESSES only; the gate still judges them.
-    ssrfLookupFn: async () => [{ address: '203.0.113.10', family: 4 }],
+    ssrfLookupFn: async () => [{ address: PUBLIC_WEBHOOK_ADDRESS, family: 4 }],
     ...overrides,
   }
 }
@@ -6650,7 +6649,7 @@ describe('AutomationService — A6-1 opt-in path choice', () => {
 
     const execution = await service.executeRule(execRule({
       executionMode: 'workflow_job_v1',
-      actions: [{ type: 'send_webhook', config: { url: 'https://example.com/hook' } }],
+      actions: [{ type: 'send_webhook', config: { url: `https://${PUBLIC_WEBHOOK_ADDRESS}/hook` } }],
     }), { recordId: 'r1', data: {} })
 
     expect(execution.status).toBe('success')
@@ -6669,7 +6668,7 @@ describe('AutomationService — A6-1 opt-in path choice', () => {
 
     await expect(service.executeRule(execRule({
       executionMode: 'workflow_job_v1',
-      actions: [{ type: 'send_webhook', config: { url: 'https://example.com/hook' } }],
+      actions: [{ type: 'send_webhook', config: { url: `https://${PUBLIC_WEBHOOK_ADDRESS}/hook` } }],
     }), { recordId: 'r1', data: {} })).rejects.toThrow('parent execution insert failed')
     expect(fetchFn).not.toHaveBeenCalled()
   })

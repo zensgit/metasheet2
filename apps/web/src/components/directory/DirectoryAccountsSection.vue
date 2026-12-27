@@ -34,7 +34,10 @@
               </button>
             </div>
           </div>
-          <p class="directory-admin__hint" data-testid="directory-account-filter-scope">
+          <p v-if="showingIntakeDetail && accounts.length" class="directory-admin__hint" data-testid="directory-account-filter-scope">
+            仅显示本次接入的成员。应用筛选可返回成员列表。
+          </p>
+          <p v-else class="directory-admin__hint" data-testid="directory-account-filter-scope">
             姓名搜索使用全量成员接口；状态只筛选当前页，显示 {{ visibleAccounts.length }} / {{ accounts.length }} 条，不改变分页总数或待处理批量选择。
           </p>
           <article v-if="routeNavigationFailureNotice" class="directory-admin__route-banner">
@@ -115,12 +118,27 @@
             </div>
           </article>
 
-          <div v-if="loadingAccounts" class="directory-admin__empty">成员加载中...</div>
-          <div v-else-if="visibleAccounts.length === 0" class="directory-admin__empty">{{ accounts.length === 0 ? '暂无同步成员' : '当前页没有符合状态的成员，可切换状态或翻页查看' }}</div>
+          <div v-if="loadingAccounts" class="directory-admin__empty" role="status">
+            {{ visibleAccounts.length > 0 ? '成员加载中...（暂时显示上次结果，加载完成后可操作）' : '成员加载中...' }}
+          </div>
+          <p v-else-if="accountsLoadFailed" class="directory-admin__status directory-admin__status--error">成员加载失败</p>
+          <div v-else-if="accounts.length === 0 && accountTotal > 0" class="directory-admin__empty">
+            当前页暂无成员，请刷新或切换页码
+            <button
+              type="button"
+              class="directory-admin__button directory-admin__button--secondary"
+              @click="!loadingAccounts && void loadAccounts(selectedIntegration.id)"
+            >刷新本页</button>
+          </div>
+          <div v-else-if="accounts.length === 0" class="directory-admin__empty">
+            {{ accountSnapshotHasQuery ? '没有匹配的成员，请修改或清除搜索词' : '暂无同步成员' }}
+          </div>
+          <div v-else-if="visibleAccounts.length === 0" class="directory-admin__empty">当前页没有符合状态的成员，可切换状态或翻页查看</div>
           <article
             v-for="account in visibleAccounts"
             :key="account.id"
             class="directory-admin__account"
+            :inert="loadingAccounts || undefined"
             :class="{ 'directory-admin__account--focused': focusedAccountId === account.id }"
           >
             <div class="directory-admin__account-head">
@@ -139,6 +157,15 @@
                 </span>
               </div>
             </div>
+
+            <p
+              v-if="unconfirmedBindingIds.has(account.id)"
+              class="directory-admin__status directory-admin__status--error"
+              role="alert"
+              data-testid="directory-account-bind-error"
+            >
+              上次绑定未确认，请核对当前成员。
+            </p>
 
             <div class="directory-admin__account-grid">
               <p class="directory-admin__hint"><strong>用户 ID：</strong>{{ account.externalUserId }}</p>
@@ -179,7 +206,7 @@
                 class="directory-admin__button"
                 type="button"
                 data-testid="directory-focused-bind"
-                :disabled="bindingAccountId === account.id"
+                :disabled="isDirectoryRowBusy(account.id)"
                 @click="void bindAccount(account)"
               >
                 {{ focusedVisibleAccountBindLabel }}
@@ -194,7 +221,7 @@
                 已绑定、升级前用钉钉登录过的成员：升级后请让成员再用钉钉扫码登录一次，点「刷新当前成员」后在本页开通（这类成员不要到用户管理开通）。
               </p>
               <div v-if="shouldWarnMissingOpenIdForGrant(account)" class="directory-admin__actions">
-                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="bindingAccountId === account.id || readMemberRefreshPending('accounts', account.id)" @click="void refreshMember('accounts', account.id)">
+                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="isDirectoryRowBusy(account.id) || readMemberRefreshPending('accounts', account.id)" @click="void refreshMember('accounts', account.id)">
                   刷新当前成员
                 </button>
                 <p v-if="readMemberRefreshError('accounts', account.id)" class="directory-admin__status directory-admin__status--error" data-testid="directory-account-refresh-error">
@@ -233,7 +260,7 @@
                 v-if="!account.localUser"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="bindingAccountId === account.id"
+                :disabled="isDirectoryRowBusy(account.id)"
                 @click="toggleManualAdmission(account)"
               >
                 {{ isManualAdmissionExpanded(account.id) ? '收起手动创建' : '手动创建用户' }}
@@ -241,16 +268,16 @@
               <button
                 class="directory-admin__button"
                 type="button"
-                :disabled="bindingAccountId === account.id || readBindingDraft(account).trim().length === 0"
+                :disabled="isDirectoryRowBusy(account.id) || readBindingDraft(account).trim().length === 0"
                 @click="void bindAccount(account)"
               >
-                {{ bindingAccountId === account.id ? '绑定中...' : account.localUser ? '更新绑定' : '绑定用户' }}
+                {{ isAccountBinding(account.id) ? '绑定中...' : account.localUser ? '更新绑定' : '绑定用户' }}
               </button>
               <button
                 v-if="account.localUser"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="unbindingAccountId === account.id"
+                :disabled="isDirectoryRowBusy(account.id)"
                 @click="void unbindAccount(account)"
               >
                 {{ unbindingAccountId === account.id ? '解绑中...' : '解除绑定' }}
@@ -310,16 +337,19 @@
                 <button
                   class="directory-admin__button"
                   type="button"
-                  :disabled="bindingAccountId === account.id || !canSubmitManualAdmission(account)"
+                  :disabled="isDirectoryRowBusy(account.id) || !canSubmitManualAdmission(account)"
                   @click="void createAndBindAccountUser(account)"
                 >
-                  {{ bindingAccountId === account.id ? '处理中...' : '创建用户并绑定' }}
+                  {{ isAccountBinding(account.id) ? '处理中...' : '创建用户并绑定' }}
                 </button>
               </div>
             </div>
 
             <p v-if="readBindingSearchError(account.id)" class="directory-admin__status directory-admin__status--error">
               {{ readBindingSearchError(account.id) }}
+            </p>
+            <p v-if="readBindingSearchEmpty(account.id)" class="directory-admin__status" role="status">
+              未找到匹配的本地用户
             </p>
             <div v-if="readBindingSearchResults(account.id).length > 0" class="directory-admin__search-results">
               <button
@@ -339,7 +369,9 @@
 
           <footer v-if="accountTotal > 0" class="directory-admin__pagination">
             <p class="directory-admin__hint">
-              第 {{ accountPage }} / {{ accountPageCount }} 页 · 显示 {{ accountRangeStart }}-{{ accountRangeEnd }} / {{ accountTotal }}
+              第 {{ accountPage }} / {{ accountPageCount }} 页 ·
+              <template v-if="accounts.length === 0">当前页 0 条 / {{ accountTotal }}</template>
+              <template v-else>显示 {{ accountRangeStart }}-{{ accountRangeEnd }} / {{ accountTotal }}</template>
             </p>
             <div class="directory-admin__actions">
               <button
@@ -378,9 +410,14 @@ const {
   accountRangeEnd,
   accountRangeStart,
   accountTotal,
+  accountsLoadFailed,
   accounts,
+  accountSnapshotHasQuery,
+  showingIntakeDetail,
   bindAccount,
-  bindingAccountId,
+  isAccountBinding,
+  isDirectoryRowBusy,
+  unconfirmedBindingIds,
   buildUserManagementLocation,
   canEnableDingTalkGrant,
   canSubmitManualAdmission,
@@ -398,6 +435,7 @@ const {
   focusedVisibleAccountBindLabel,
   formatDateTime,
   isManualAdmissionExpanded,
+  loadAccounts,
   loadingAccounts,
   onBindingDraftInput,
   onGrantToggleChange,
@@ -405,6 +443,7 @@ const {
   readAccountGrantToggle,
   readBindingDraft,
   readBindingSearchError,
+  readBindingSearchEmpty,
   readBindingSearchLoading,
   readBindingSearchResults,
   readManualAdmissionDraft,

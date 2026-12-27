@@ -186,13 +186,10 @@ export const OLD_WIDE_HTTP_PREDICATE_SQL = schema => `
 // ── F7 (2026-09-27): Q7's internal-target host set ──────────────────────────
 // 02-trg04's three Q7 predicates used to carry a PREFIX literal narrower than
 // the runtime guard (packages/core-backend/src/multitable/webhook-ssrf-guard.ts).
-// They now share ONE \gset'd pattern, transcribed class by class from the
-// guard. The case table below is that transcription as data; the harness runs
-// the real file and then matches every case in the SAME psql session, so the
-// pattern under test is the file's own, not a copy. Every non-'floor' `want`
-// is the guard's own verdict on the URL (internal literal / internal name);
-// 'floor' rows are ones the guard refuses but the pack deliberately does not
-// count (spellings the URL parser normalises) — misses, never extras.
+// The harness runs the file and matches every case against its shared \gset
+// pattern in the same psql session. The expected counts describe the original
+// host set. 'floor' marks refusals the pack misses due to URL normalisation
+// or additional ranges covered by the runtime guard's shared IP classifier.
 
 /** F7 evidence: the pre-repair Q7 literal (prefix test, narrow host list). */
 export const OLD_Q7_HOST_RE =
@@ -204,7 +201,7 @@ export const OLD_Q7_WEBHOOK_SQL = schema => `
 
 /** [url, counted by Q7?, 'floor' when the guard refuses it but Q7 does not count it] */
 export const INTERNAL_TARGET_CASES = [
-  // IPv4 literal — guard :32-37 (0/8, 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16)
+  // IPv4 literal (0/8, 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16)
   ['https://0.0.0.0/', true],
   ['https://0.1.2.3/', true],
   ['http://127.0.0.1:9999/hook', true],
@@ -236,7 +233,7 @@ export const INTERNAL_TARGET_CASES = [
   ['https://192.168.fake.invalid/', false],
   ['https://localhost.fake.invalid/', false],
   ['https://localhostfake.invalid/', false],
-  // name — guard :78-83 (localhost, *.localhost, *.internal, *.local; one trailing dot)
+  // name (localhost, *.localhost, *.internal, *.local; one trailing dot)
   ['https://localhost/', true],
   ['https://LOCALHOST:8080/', true],
   ['https://localhost./', true],
@@ -251,7 +248,7 @@ export const INTERNAL_TARGET_CASES = [
   ['https://fake-local.invalid/', false],
   ['https://fake-svc.internal.fake.invalid/', false],
   ['https://fake-svc.locals/', false],
-  // IPv6 literal — guard :43-69 (::1, ::, ::ffff:<internal v4>, fc00::/7, fe80::/10)
+  // IPv6 literal (::1, ::, ::ffff:<internal v4>, fc00::/7, fe80::/10)
   ['https://[::1]/', true],
   ['https://[::1]:8443/x', true],
   ['https://[0:0:0:0:0:0:0:1]/', true],
@@ -269,16 +266,16 @@ export const INTERNAL_TARGET_CASES = [
   ['https://[FDFF:FFFF::]/', true],
   ['https://[fe80::1]/', true],
   ['https://[febf:ffff::1]/', true],
-  ['https://[::2]/', false],
+  ['https://[::2]/', false, 'floor'],
   ['https://[::ffff:ac0f:ffff]/', false], // 172.15.255.255
   ['https://[::ffff:ac20:0]/', false], // 172.32.0.0
   ['https://[::ffff:1.2.3.4]/', false],
-  ['https://[::7f00:1]/', false], // IPv4-compatible, not mapped: the guard lets it through
+  ['https://[::7f00:1]/', false, 'floor'],
   ['https://[fbff::1]/', false],
   ['https://[fe00::1]/', false],
   ['https://[fe7f::1]/', false],
-  ['https://[fec0::1]/', false],
-  ['https://[2001:db8::1]/', false],
+  ['https://[fec0::1]/', false, 'floor'],
+  ['https://[2001:db8::1]/', false, 'floor'],
   ['https://[fc0::1]/', false], // first piece 0x0fc0
   ['https://[fd00:::1]/', false], // not an IPv6
   ['https://[fd00:1:2:3:4:5:6:7:8]/', false], // nine pieces

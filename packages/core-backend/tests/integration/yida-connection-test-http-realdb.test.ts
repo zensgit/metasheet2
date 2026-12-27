@@ -27,6 +27,7 @@ import { YIDA_GENERATED_LAYOUT_UP_SQL } from '../../src/db/migrations/zzzz202611
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_TARGET_SETTINGS_UP_SQL } from '../../src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings'
 import { YIDA_MATERIAL_REVIEWS_DOWN_SQL, YIDA_MATERIAL_REVIEWS_UP_SQL } from '../../src/db/migrations/zzzz20261217120000_create_integration_yida_material_reviews'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
@@ -318,6 +319,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       CREATE TABLE user_home_org(user_id text,org_id text);
       CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean)`)
     await admin.query(ddl)
+    await admin.query(YIDA_TARGET_REANCHORS_UP_SQL)
     for (const actor of [owner, secondAdmin]) {
       await admin.query("INSERT INTO users VALUES($1,'admin',true,'activated','[]')", [actor.actorId])
       await admin.query("INSERT INTO user_roles VALUES($1,'admin')", [actor.actorId])

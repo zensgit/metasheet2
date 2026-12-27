@@ -29,7 +29,7 @@ export function admitCommercialEdition(
 }
 
 function requireEdition(edition: CommercialLicenseEdition): RequestHandler {
-  return (_req, res, next) => {
+  return function requireCommercialEdition(_req, res, next) {
     if (admitCommercialEdition(res, edition)) next()
   }
 }

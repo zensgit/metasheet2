@@ -2181,12 +2181,12 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
     expect(nonLiteralSentenceSites(readRoute(ADMIN_USERS))).toEqual([])
   })
 
-  it('is not vacuous: 48 helper calls, each inside a catch and handing it the caught value', () => {
+  it('is not vacuous: 49 helper calls, each inside a catch and handing it the caught value', () => {
     const source = readRoute(ADMIN_USERS)
     const sf = parseSource(ADMIN_USERS, source)
     const calls = failureHelperCalls(sf)
     // Existing sinks plus the delegation activation route's fixed failure response.
-    expect(calls).toHaveLength(48)
+    expect(calls).toHaveLength(49)
     for (const { call, errorText } of calls) {
       let clause: ts.CatchClause | undefined
       for (let p: ts.Node | undefined = call.parent; p && !clause; p = p.parent) if (ts.isCatchClause(p)) clause = p
@@ -2270,8 +2270,8 @@ describe('structural guard: routes/admin-users.ts (mounted at the root, outside 
     }
 
     expect(missed).toEqual([])
-    // 48 calls × the 4 raw echo shapes above.
-    expect(calls.length * rawShapes.length).toBe(192)
+    // 49 calls × the 4 raw echo shapes above.
+    expect(calls.length * rawShapes.length).toBe(196)
   })
 })
 

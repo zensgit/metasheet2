@@ -2227,13 +2227,17 @@ function requestOfGovernedPrincipalContext(principalContext) {
 // `transport`) is an explicit widening of this list with its own refusal test.
 const {
   CONFIGURED_READ_AUTOMATION_ROW_CAP,
+  CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP,
+  LARGE_READ_DATABASE_DEADLINE_MS,
+  LARGE_READ_TIMEOUT_MS,
   admitConfiguredRead,
   isAdmittedKind: isAutomationCallableKind,
   isCallConnectionEnabled,
+  isLargeReadPlan,
 } = require('./connection-call-admission.cjs')
 const { connectionOwnerIdFor, resolveReadPrincipal } = require('./connection-read-principal.cjs')
 const CONFIGURED_READ_SLOTS = Symbol.for('metasheet.integration-core.configured-read-slots')
-const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap', 'grantId'])
+const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap', 'grantId', 'largeRead'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
 /**
@@ -2268,6 +2272,11 @@ function normalizeAutomationReadOptions(options) {
   if (rowCap !== undefined && rowCap !== CONFIGURED_READ_AUTOMATION_ROW_CAP) {
     throw new TypeError('configured read rowCap accepts only the automation row cap')
   }
+  const largeRead = options && Object.hasOwn(options, 'largeRead')
+  if (largeRead && (options.largeRead !== true || !rowCap || !readRun
+    || readPurpose !== B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ)) {
+    throw new TypeError('configured read largeRead requires a capped automation read')
+  }
   if (grantId !== undefined && (!readRun || !rowCap || typeof grantId !== 'string' || !grantId.trim())) {
     throw new TypeError('configured read grantId requires a capped automation read')
   }
@@ -2284,7 +2293,7 @@ function normalizeAutomationReadOptions(options) {
   ) {
     throw new TypeError('configured read readRun is invalid')
   }
-  return Object.freeze({ rowCap, readRun, grantId })
+  return Object.freeze({ rowCap, readRun, grantId, ...(largeRead ? { largeRead: true } : {}) })
 }
 
 const MAX_LIST_LIMIT = 500
@@ -9612,11 +9621,14 @@ function requireStockPreparationAudit() {
         if (current.input.principal !== adapterInput.principal) throw shareUnavailable()
         if (governedEntry?.signal) await passGovernedCheckpoint({ signal: governedEntry.signal }, 'read')
       }
+      const largeRead = automation && Object.hasOwn(automation, 'largeRead') && isLargeReadPlan(prepared.plan)
+      const rowCap = largeRead ? CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP : automation?.rowCap
       try {
         return await executeConfiguredRead(
           prepared,
           {
             system,
+            ...(largeRead ? { timeoutMs: LARGE_READ_TIMEOUT_MS } : {}),
             createAdapter: (adapterSystem) => {
               if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: adapterInput.principal })
               let adapter
@@ -9625,6 +9637,10 @@ function requireStockPreparationAudit() {
                   principal: adapterInput.principal,
                   ...(b2aAuthorization ? { b2aAuthorization } : {}),
                   cellsAsShown: true,
+                  ...(largeRead ? {
+                    deadlineMs: LARGE_READ_DATABASE_DEADLINE_MS,
+                    columns: [...new Set(prepared.fieldMap.map(({ source }) => source))],
+                  } : {}),
                 })
               } catch {
                 throw new HttpRouteError(409, 'CONFIGURED_READ_ADAPTER_REFUSED', 'the adapter refused this configuration')
@@ -9632,9 +9648,10 @@ function requireStockPreparationAudit() {
               return trackAdapter(adapter)
             },
           },
-          rowSource === undefined && !(automation && automation.rowCap) ? undefined : {
+          rowSource === undefined && !rowCap ? undefined : {
             ...(rowSource === undefined ? {} : { rowSource }),
-            ...(automation && automation.rowCap ? { rowCap: automation.rowCap } : {}),
+            ...(rowCap ? { rowCap } : {}),
+            ...(largeRead ? { automationLargeRead: true } : {}),
           },
         )
       } catch (error) {

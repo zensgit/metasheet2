@@ -43,7 +43,7 @@
       </router-link>
       <template v-if="tasks && !publicRoute" #footer>
         <div v-show="!!reminder" class="work-center-nav__footer" data-testid="nav-work-center-reminder">
-          <span>{{ reminder }}</span>
+          <router-link v-if="reminder" class="work-center-nav__reminder" data-testid="nav-work-center-reminder-link" :to="reminderHref">{{ reminder }}</router-link>
           <ShellChromeBoundary>
             <TasksTodoBadge ref="badge" :label="reminder || taskLabel" :show-reminder="open" />
           </ShellChromeBoundary>
@@ -81,6 +81,8 @@ const reminder = computed(() => {
   if (badge.value?.reminderScope === 'overdue_or_today') return label('逾期与今天到期', 'Overdue or due today')
   return null
 })
+
+const reminderHref = computed(() => badge.value?.reminderScope === 'overdue' ? '/todo?due=overdue' : '/todo?due=due_now')
 
 function label(zh: string, en: string) {
   if (props.isZh) return zh
@@ -173,6 +175,10 @@ const totalAria = computed(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+.work-center-nav__reminder {
+  color: var(--ms-primary, #2563eb);
 }
 
 .work-center-nav__note,

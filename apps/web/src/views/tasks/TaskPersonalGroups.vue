@@ -9,6 +9,7 @@
     :truncated="truncated"
     :rows-filtered="rowsFiltered === true && rowsTruncated !== true"
     :rows-searched="rowsSearched"
+    :rows-due-filtered="rowsDueFiltered"
     :can-manage="true"
     :identity-holds="identityHolds"
     :reload="reload"
@@ -52,6 +53,8 @@ const props = defineProps<{
   rowsFiltered?: boolean
   /** Title search narrows the rows as well (the status filter may be 全部 meanwhile). */
   rowsSearched?: boolean
+  /** The due filter narrows the rows as well. */
+  rowsDueFiltered?: boolean
   /** More task pages remain. Keep all moves off until those rows have loaded. */
   rowsTruncated?: boolean
 }>()
