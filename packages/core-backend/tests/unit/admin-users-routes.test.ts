@@ -4938,7 +4938,116 @@ describe('admin-users routes', () => {
     expect(pgMocks.query.mock.calls.some((call) => String(call[0]).includes('SET is_active'))).toBe(false)
   })
 
-  it('creates a user with preset-driven onboarding metadata', async () => {
+  it('returns profile choices from nondeleted members for a platform administrator', async () => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true)
+    pgMocks.query.mockResolvedValueOnce({ rows: [{ departments: ['装配'], positions: ['检验'] }] })
+    const response = await invokeRoute('get', '/api/admin/users/profile-options')
+    expect(response.statusCode).toBe(200)
+    expect(response.body).toEqual({ ok: true, data: { departments: ['装配'], positions: ['检验'] } })
+    expect(pgMocks.query.mock.calls.some(([sql]) => String(sql).includes('WHERE deleted_at IS NULL'))).toBe(true)
+  })
+
+  it('does not query profile choices for an ordinary account', async () => {
+    const response = await invokeRoute('get', '/api/admin/users/profile-options')
+    expect(response.statusCode).toBe(403)
+    expect(response.body).toEqual({ ok: false, error: { code: 'FORBIDDEN', message: 'Admin access required' } })
+    expect(pgMocks.query).not.toHaveBeenCalled()
+  })
+
+  it('keeps the profile choices response shape when no values exist', async () => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true)
+    pgMocks.query.mockResolvedValueOnce({ rows: [{ departments: null, positions: null }] })
+    const response = await invokeRoute('get', '/api/admin/users/profile-options')
+    expect(response.statusCode).toBe(200)
+    expect(response.body).toEqual({ ok: true, data: { departments: [], positions: [] } })
+  })
+
+  it.each(['signing', 'missing entry', 'ledger failure'])('keeps the created account receipt without a link on invite %s', async failure => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true)
+    bcryptMocks.hash.mockResolvedValue('hashed-initial-password')
+    if (failure === 'signing') inviteMocks.issueInviteToken.mockImplementationOnce(() => { throw new Error('signing failed') })
+    pgMocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM users') && sql.includes('WHERE id = $1')) {
+        return { rows: [{ id: 'user-new', email: 'new@example.com', name: 'New User', role: 'user', is_active: true }] }
+      }
+      if (sql.includes('INSERT INTO user_invites') && failure === 'ledger failure') throw new Error('ledger failed')
+      return { rows: [] }
+    })
+
+    const response = await invokeRoute('post', '/api/admin/users', {
+      body: { name: 'New User', email: 'new@example.com', onboardingMode: 'invite' },
+    })
+    expect(pgMocks.query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO users ('))).toHaveLength(1)
+    expect(inviteMocks.issueInviteToken).toHaveBeenCalledTimes(1)
+    expect(pgMocks.query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO user_invites'))).toHaveLength(failure === 'signing' ? 0 : 1)
+    expect(response.statusCode).toBe(200)
+    expect(response.body).toMatchObject({ ok: true, data: {
+      user: { id: 'user-new' }, temporaryPassword: expect.any(String), inviteToken: null,
+      onboarding: { acceptInviteUrl: '', inviteMessage: expect.not.stringContaining('首次设置密码') },
+    } })
+    expect(JSON.stringify(response.body)).not.toContain('invite-token-fixed')
+  })
+
+  it('keeps the legacy user role and leaves attendance disabled on expanded imports with a business role', async () => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true)
+    bcryptMocks.hash.mockResolvedValue('hashed-initial-password')
+    pgMocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM roles r')) return { rows: [{ id: 'attendance_employee', permissions: ['attendance:read'] }] }
+      if (sql.includes('FROM role_permissions')) return { rows: [{ permission_code: 'attendance:read' }] }
+      if (sql.includes('FROM users') && sql.includes('WHERE id = $1')) {
+        return { rows: [{ id: 'user-new', email: 'new@example.com', name: 'New User', role: 'user', is_active: true }] }
+      }
+      return { rows: [] }
+    })
+    const response = await invokeRoute('post', '/api/admin/users', {
+      body: {
+        name: 'New User', email: 'new@example.com', position: '质检', onboardingMode: 'create',
+        role: 'user', roleId: 'attendance_employee', admissionNamespaces: [],
+      },
+    })
+    expect(response.statusCode).toBe(200)
+    const [sql, values] = pgMocks.query.mock.calls.find(([statement]) => String(statement).includes('INSERT INTO users ('))!
+    const columns = String(sql).split('(')[1].split(')')[0].split(', ')
+    expect(values[columns.indexOf('role')]).toBe('user')
+    expect(values[columns.indexOf('is_admin')]).toBe(false)
+    expect(pgMocks.query.mock.calls.find(([statement]) => String(statement).includes('INSERT INTO user_roles'))?.[1])
+      .toContain('attendance_employee')
+    expect(namespaceAdmissionMocks.grantNamespaceAdmissions).not.toHaveBeenCalled()
+    expect(namespaceAdmissionMocks.writeUserNamespaceAdmission).toHaveBeenCalledWith(expect.objectContaining({
+      namespace: 'attendance', enabled: false, source: 'admin_create',
+    }), expect.anything())
+    expect(inviteMocks.issueInviteToken).not.toHaveBeenCalled()
+  })
+
+  it.each(['create', 'invite'])('rejects conflicting membership and shift organizations before %s', async onboardingMode => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true)
+    pgMocks.query.mockImplementation(async (sql: string, binds?: unknown[]) => ({
+      rows: sql.includes('FROM orgs') && binds?.[0] === 'org-b' ? [{ found: 1 }] : [],
+    }))
+    const response = await invokeRoute('post', '/api/admin/users', {
+      body: {
+        name: 'New User', email: 'new@example.com', onboardingMode,
+        orgId: 'org-a', attendanceOrgId: 'org-b', defaultShiftId: '22222222-2222-4222-8222-222222222222',
+      },
+    })
+    expect(response.statusCode).toBe(400)
+    expect(response.body).toEqual({ ok: false, error: {
+      code: 'ATTENDANCE_ORG_CONFLICT',
+      message: 'attendanceOrgId conflicts with the org resolved from attendanceGroupId/defaultShiftId',
+    } })
+    expect(bcryptMocks.hash).not.toHaveBeenCalled()
+    expect(inviteMocks.issueInviteToken).not.toHaveBeenCalled()
+  })
+
+  it.each([['invite', 'INVITE_EMAIL_REQUIRED'], ['other', 'INVALID_ONBOARDING_MODE']])('rejects invalid %s before creating an account', async (onboardingMode, code) => {
+    rbacMocks.isAdmin.mockResolvedValueOnce(true)
+    const response = await invokeRoute('post', '/api/admin/users', { body: { name: 'Local User', username: 'local', onboardingMode } })
+    expect(response.statusCode).toBe(400)
+    expect(response.body).toMatchObject({ error: { code } })
+    expect(bcryptMocks.hash).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'invite', 'create'])('creates with preset-driven onboarding metadata in %s mode', async (onboardingMode) => {
     rbacMocks.isAdmin
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
@@ -4992,6 +5101,7 @@ describe('admin-users routes', () => {
 
     const response = await invokeRoute('post', '/api/admin/users', {
       body: {
+        onboardingMode,
         email: 'new@example.com',
         name: 'New User',
         employeeNo: ' E-2026-010 ',
@@ -5014,8 +5124,11 @@ describe('admin-users routes', () => {
     })
     expect((response.body as Record<string, any>).data.roles).toEqual(['attendance_employee'])
     expect((response.body as Record<string, any>).data.onboarding.productMode).toBe('attendance')
-    expect((response.body as Record<string, any>).data.inviteToken).toBe('invite-token-fixed')
-    expect(String((response.body as Record<string, any>).data.onboarding.acceptInviteUrl)).toContain('invite-token-fixed')
+    const data = (response.body as Record<string, any>).data
+    expect(data.inviteToken).toBe(onboardingMode === 'create' ? null : 'invite-token-fixed')
+    expect(inviteMocks.issueInviteToken).toHaveBeenCalledTimes(onboardingMode === 'create' ? 0 : 1)
+    expect(data.onboarding.acceptInviteUrl).toEqual(onboardingMode === 'create' ? '' : expect.stringContaining('invite-token-fixed'))
+    expect(pgMocks.query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO user_invites'))).toBe(onboardingMode !== 'create')
     expect(String((response.body as Record<string, any>).data.onboarding.inviteMessage)).toContain('推荐入口：/attendance')
     expect(bcryptMocks.hash).toHaveBeenCalledWith('WelcomePass9A', 10)
     const insertCall = pgMocks.query.mock.calls.find((args) => String(args[0]).includes('INSERT INTO users ('))
@@ -5360,7 +5473,8 @@ describe('admin-users routes', () => {
     })
 
     // Hash the ordered pool/client SQL (including whitespace), binds, status and JSON body
-    // from main a78ec4822. Only the two independently generated UUIDs are substituted.
+    // from main a78ec4822. Check the calendar projection explicitly, then compare
+    // with the original column expression and the two generated UUIDs substituted.
     const selectorDigest = '4bead85625666c20d932359c505e483ff90073116e9130692c1cc05f155d8852'
     const defaultDigest = 'c59377f55e6ba658f6c89cc7de672b096cba8c076b3b68d0564213781e173e69'
     // MO-A2b: the explicit organization is checked against the registry (orgs) instead of a directory integration row.
@@ -5389,7 +5503,12 @@ describe('admin-users routes', () => {
       expect(data.attendanceOnboarding?.orgId ?? null).toBe(org)
       const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
       expect(data.user.id).toMatch(uuid)
-      let bytes = JSON.stringify([pgMocks.capture, res.statusCode, res.body]).replaceAll(data.user.id, '<user-id>')
+      const calendar = `to_char(hire_date, 'YYYY-MM-DD') AS "hireDate"`
+      expect(pgMocks.capture?.filter(([, sql]) => sql.includes(calendar))).toHaveLength(1)
+      const baseline = pgMocks.capture?.map(([source, sql, binds]) => [
+        source, sql.replace(calendar, 'hire_date AS "hireDate"'), binds,
+      ])
+      let bytes = JSON.stringify([baseline, res.statusCode, res.body]).replaceAll(data.user.id, '<user-id>')
       const assignmentId = data.attendanceOnboarding?.defaultShift?.assignmentId
       if ('defaultShiftId' in fields) {
         expect(assignmentId).toMatch(uuid)
