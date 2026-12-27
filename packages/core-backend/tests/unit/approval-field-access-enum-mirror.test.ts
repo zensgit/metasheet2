@@ -1405,6 +1405,13 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
         "own JSON-Schema `required:` keyword (its required-PROPERTIES list) landing near its " +
         "`editable: type: boolean` field flag — not a NodeFieldAccess wire enum.",
     },
+    {
+      file: 'packages/openapi/src/paths/employee-directory.yml',
+      members: ['hidden', 'required'],
+      nearSymbol: 'required: [proof, expanded, reduced, full, masked, hidden',
+      symbolWindow: 0,
+      reason: 'The phone visibility preview requires a count of hidden numbers in the response.',
+    },
   ]
   const allowlistHits = new Set<number>()
 
@@ -1489,6 +1496,7 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       'packages/core-backend/src/types/plugin.ts',
       'packages/openapi/src/paths/attendance-roster.yml',
       'packages/openapi/src/base.yml',
+      'packages/openapi/src/paths/employee-directory.yml',
     ].sort()
     expect([...carrierFiles].sort()).toEqual(expectedFiles)
     // Floor, so a regression that narrows the literal/delimiter patterns back down to "match
