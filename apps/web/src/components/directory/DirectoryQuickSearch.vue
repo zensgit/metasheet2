@@ -8,7 +8,7 @@
     </svg>
   </button>
   <Teleport to="body">
-    <dialog ref="dialog" aria-labelledby="directory-dialog-title" @keydown.esc.capture.prevent="!isInputMethodKey($event) && dialog?.close()" @close="opened = false">
+    <dialog ref="dialog" aria-labelledby="directory-dialog-title" @keydown.esc.capture.prevent="!isInputMethodKey($event) && dialog?.close()" @close="onDialogClose">
       <header>
         <h2 id="directory-dialog-title">{{ isZh ? '内部通讯录' : 'Employee directory' }}</h2>
         <button type="button" @click="dialog?.close()">{{ isZh ? '关闭' : 'Close' }}</button>
@@ -25,10 +25,25 @@ import { computed, nextTick, ref } from 'vue'
 import { isInputMethodKey } from '../../tasks/focusTrap'
 import EmployeeDirectoryView from '../../views/EmployeeDirectoryView.vue'
 
-const props = defineProps<{ isZh: boolean }>()
+const props = defineProps<{
+  isZh: boolean
+  mobileNavFocusTarget?: () => HTMLButtonElement | null
+}>()
 const label = computed(() => props.isZh ? '通讯录' : 'Directory')
 const dialog = ref<HTMLDialogElement | null>(null)
 const opened = ref(false)
+
+async function onDialogClose() {
+  // Native close events may arrive after the dialog has reopened or unmounted.
+  const el = dialog.value
+  if (!opened.value || !el?.isConnected || el.open) return
+  opened.value = false
+  // The search field can retain focus until the results are removed.
+  await nextTick()
+  if (opened.value || !el.isConnected || el.open) return
+  const active = document.activeElement
+  if (active === document.body || el.contains(active)) props.mobileNavFocusTarget?.()?.focus()
+}
 
 async function openDialog(event: Event) {
   const invoker = event.currentTarget

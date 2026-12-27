@@ -72,7 +72,9 @@ describe('MO-S1 session gate: the header fills no organization in strict mode', 
       expect((req.user as { tenantId?: string }).tenantId).toBe(filled)
       expect(req.authenticatedTenantId).toBeUndefined()
       expect(isSessionJwtRequest(req)).toBe(true)
-      expect(authMocks.verifyToken.mock.calls[0]).toEqual(strict ? ['t', { multiOrgStrict: true }] : ['t'])
+      expect(authMocks.verifyToken.mock.calls[0]).toEqual(strict
+        ? ['t', { multiOrgStrict: true, throwOnReadFailure: true }]
+        : ['t', { throwOnReadFailure: true }])
     })
   }
 

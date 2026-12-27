@@ -5,7 +5,16 @@
       <button class="role-members__refresh" type="button" :disabled="actionsLocked" @click="reload()">刷新</button>
     </div>
 
-    <form class="role-members__search" @submit.prevent="submitSearch()">
+    <button
+      class="role-members__toggle"
+      type="button"
+      :aria-expanded="searchOpen"
+      aria-controls="role-member-search"
+      @click="searchOpen = !searchOpen"
+    >
+      查找用户
+    </button>
+    <form id="role-member-search" class="role-members__search role-members__finder" @submit.prevent="submitSearch()">
       <input
         v-model="queryDraft"
         class="role-members__query"
@@ -17,10 +26,10 @@
       <button class="role-members__search-button" data-role-member-search type="submit" :disabled="actionsLocked">搜索用户</button>
     </form>
 
-    <p v-if="searchLoading" class="role-members__status">正在搜索用户...</p>
-    <p v-else-if="searchFailed" class="role-members__status">用户搜索暂时不可用</p>
-    <p v-else-if="searchSubmitted && searchItems.length === 0" class="role-members__status">没有匹配的用户</p>
-    <ul v-else-if="searchItems.length > 0" class="role-members__list">
+    <p v-if="searchLoading" class="role-members__status role-members__finder">正在搜索用户...</p>
+    <p v-else-if="searchFailed" class="role-members__status role-members__finder">用户搜索暂时不可用</p>
+    <p v-else-if="searchSubmitted && searchItems.length === 0" class="role-members__status role-members__finder">没有匹配的用户</p>
+    <ul v-else-if="searchItems.length > 0" class="role-members__list role-members__finder">
       <li v-for="candidate in searchItems" :key="`search-${candidate.id}`">
         <button
           class="role-members__pick"
@@ -36,7 +45,7 @@
         </button>
       </li>
     </ul>
-    <div v-if="searchSubmitted && !searchFailed" class="role-members__pager">
+    <div v-if="searchSubmitted && !searchFailed" class="role-members__pager role-members__finder">
       <button class="role-members__search-prev" type="button" :disabled="actionsLocked || searchPage <= 1" @click="searchPrev()">上一页</button>
       <span>搜索第 {{ searchPage }} 页</span>
       <button class="role-members__search-next" type="button" :disabled="actionsLocked || !canSearchNext" @click="searchNext()">下一页</button>
@@ -106,6 +115,7 @@
 
     <p v-if="feedback && !feedbackInStatus" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
 
+    <h4 class="role-members__roster">当前成员</h4>
     <p v-if="loading" class="role-members__status">正在加载成员...</p>
     <p v-else-if="failed" class="role-members__status">成员名单暂时不可用</p>
     <p v-else-if="total === 0" class="role-members__status">暂无成员</p>
@@ -206,6 +216,7 @@ const failed = ref(false)
 const loading = ref(false)
 const page = ref(1)
 
+const searchOpen = ref(false)
 const queryDraft = ref('')
 const submittedQuery = ref('')
 const searchItems = ref<RoleMember[]>([])
@@ -634,6 +645,17 @@ async function loadSearch(query: string, nextPage: number): Promise<void> {
   }
 }
 
+watch(() => queryDraft.value.trim(), (value) => {
+  if (!searchSubmitted.value || value === submittedQuery.value) return
+  searchGeneration.value += 1
+  searchItems.value = []
+  searchTotal.value = null
+  searchPage.value = 1
+  searchLoading.value = false
+  searchFailed.value = false
+  searchSubmitted.value = false
+}, { flush: 'sync' })
+
 function submitSearch(): void {
   if (props.actionsLocked) return
   submittedQuery.value = queryDraft.value.trim()
@@ -846,6 +868,7 @@ watch(() => props.roleId, (roleId, previous) => {
     searchFailed.value = false
     searchSubmitted.value = false
     searchLoading.value = false
+    searchOpen.value = false
     queryDraft.value = ''
     submittedQuery.value = ''
   }
@@ -1048,5 +1071,117 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
 .role-members__pick:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+.role-members__toggle,
+.role-members__roster {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .role-members {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .role-members button,
+  .role-members__query {
+    min-height: 44px;
+  }
+
+  .role-members__toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #1d4ed8;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .role-members__toggle::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+
+  .role-members__toggle[aria-expanded='true']::after {
+    transform: translateY(2px) rotate(225deg);
+  }
+
+  .role-members__toggle[aria-expanded='false'] ~ .role-members__finder {
+    display: none;
+  }
+
+  .role-members__roster {
+    display: block;
+    margin: 4px 0 0;
+    font-size: 14px;
+  }
+
+  .role-members__list {
+    list-style: none;
+    padding: 0;
+    gap: 8px;
+  }
+
+  .role-members__pick {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #dbe3ee;
+    border-radius: 10px;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+
+  .role-members__pick small {
+    text-wrap: balance;
+  }
+
+  .role-members__id {
+    word-break: break-all;
+  }
+
+  .role-members__finder .role-members__pick {
+    background: #f5f8ff;
+  }
+
+  .role-members .role-members__pick[aria-pressed='true'] {
+    background: #eff6ff;
+    border-color: #2563eb;
+  }
+
+  .role-members__write {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .role-members .role-members__operation {
+    flex: auto;
+    min-width: 0;
+  }
+
+  .role-members__actions button {
+    flex: 1;
+  }
+
+  .role-members__pager,
+  .role-members__actions,
+  .role-members__search {
+    gap: 6px;
+    font-size: 14px;
+  }
+
+  .role-members__query {
+    width: 0;
+    font-size: 16px;
+  }
 }
 </style>

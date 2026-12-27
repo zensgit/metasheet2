@@ -1,0 +1,294 @@
+/* Shared by the members page and the directory dialogs, including those mounted on body. */
+.user-admin__mobile-links,
+.user-admin__mobile-counts {
+  display: none;
+}
+
+@media (max-width: 768px), (max-width: 1024px) and (max-height: 500px) {
+  .mt-workbench > .mt-workbench__capability-banner[data-capability-origin-banner] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 6px;
+    border-radius: 8px;
+    padding-block: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .mt-workbench > .mt-workbench__capability-banner[data-capability-origin-banner] > span {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
+@media (max-width: 768px) {
+  .app-main section.user-admin {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .user-admin > header.user-admin__header {
+    gap: 10px;
+  }
+
+  /* The narrow shell already shows the route title. Keep the page heading in the outline. */
+  .app-main .user-admin .user-admin__header h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .user-admin .user-admin__header p {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .user-admin .user-admin__header .user-admin__actions {
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  .user-admin .user-admin__header .user-admin__actions > * {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    padding: 0 6px;
+    min-height: 44px;
+    border-radius: 8px;
+    font-size: 14px;
+  }
+
+  .user-admin .user-admin__header .user-admin__link,
+  .user-admin__mobile-links,
+  .user-admin__mobile-counts {
+    background: var(--ms-bg-card);
+    border: 1px solid var(--ms-border-light);
+  }
+
+  .user-admin .user-admin__header .user-admin__mobile-links[aria-expanded='true'] {
+    flex-basis: 100%;
+  }
+
+  .user-admin .user-admin__header .user-admin__actions > .user-admin__link {
+    flex-basis: 42%;
+  }
+
+  .user-admin .user-admin__header .user-admin__actions > .user-admin__link:last-of-type {
+    flex-basis: 100%;
+  }
+
+  .user-admin .user-admin__layout .user-admin__summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .user-admin__mobile-counts {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font: inherit;
+  }
+
+  .user-admin__mobile-links,
+  .user-admin__mobile-counts {
+    color: var(--ms-text-1);
+    cursor: pointer;
+  }
+
+  .user-admin__mobile-links::after,
+  .user-admin__mobile-counts::after {
+    content: '';
+    width: 6px;
+    height: 6px;
+    margin-left: 8px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+
+  .user-admin :is(.user-admin__mobile-links, .user-admin__mobile-counts)[aria-expanded='true']::after {
+    transform: translateY(1px) rotate(225deg);
+  }
+
+  .user-admin .user-admin__header .user-admin__mobile-links[aria-expanded='false'] ~ .user-admin__link,
+  .user-admin .user-admin__mobile-counts[aria-expanded='false'] + .user-admin__summary {
+    display: none;
+  }
+
+  .user-admin > .user-admin__tabs .user-admin__tab {
+    padding-inline: 6px;
+    min-height: 44px;
+  }
+
+  .user-admin > .user-admin__status,
+  .user-admin .user-admin__invite-list .user-admin__role-card :is(strong, span) {
+    overflow-wrap: anywhere;
+  }
+
+  .user-admin .user-admin__layout > aside.user-admin__panel {
+    padding: 12px;
+  }
+
+  .user-admin .user-admin__panel .user-admin__toolbar > :is(input, select) {
+    min-width: 0;
+    flex: 1 1 40%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .user-admin .user-admin__panel .user-admin__toolbar > input.user-admin__search {
+    flex-basis: calc(100% - 76px);
+    text-overflow: ellipsis;
+  }
+
+  .user-admin .user-admin__toolbar > .user-admin__button { min-height: 44px; }
+
+  .user-admin .user-admin__table .user-admin__table-head::before {
+    content: '排序';
+    align-self: center;
+    color: var(--ms-text-2);
+  }
+
+  .user-admin .user-admin__table .user-admin__table-head {
+    grid-template-columns: auto repeat(3, 1fr) 1.6fr;
+    gap: 4px;
+    padding: 0 0 8px;
+  }
+
+  .user-admin .user-admin__table-head > span { display: none; }
+
+  .user-admin .user-admin__table .user-admin__table-head > button {
+    min-height: 44px;
+    text-align: center;
+    border-radius: 8px;
+    color: var(--ms-text-2);
+    background: var(--ms-bg-page);
+  }
+
+  .user-admin .user-admin__table .user-admin__user + .user-admin__user {
+    margin-top: 10px;
+  }
+
+  .user-admin .user-admin__table .user-admin__user {
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: start;
+    padding: 10px 8px;
+    gap: 6px;
+  }
+
+  .user-admin .user-admin__table .user-admin__user-select {
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .user-admin .user-admin__table .user-admin__user-body {
+    grid-column: 2;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+    gap: 8px;
+  }
+
+  .user-admin .user-admin__table .user-admin__identity-text > span {
+    color: var(--ms-text-2);
+  }
+
+  .user-admin .user-admin__table .user-admin__row-menu button { min-height: 44px; }
+  .user-admin .user-admin__table .user-admin__row-menu-panel { top: 100%; }
+
+  .user-admin .user-admin__table .user-admin__user > .user-admin__hint {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+
+  /* Keep the complete, disambiguating identity on its own line above the actions. */
+  dialog[aria-labelledby='phone-title'] .content .entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px;
+    border-radius: 10px;
+    background: #f4f7fc;
+  }
+
+  dialog[aria-labelledby='phone-title'] .entry > span { grid-column: 1 / -1; }
+
+  dialog[aria-labelledby='phone-title'] .groups article { padding: 8px; }
+
+  dialog[aria-labelledby='phone-title'] .groups .scope-identity {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #eef4ff;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  /* Keep the heading in the outline when the app bar shows the same title. */
+  .app-nav + .app-main main.directory > h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  main.directory { padding-top: 4px; }
+
+  main.directory > a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 14px;
+    text-decoration: none;
+  }
+
+  main.directory > a::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-left: 2px solid;
+    border-bottom: 2px solid;
+    transform: rotate(45deg);
+  }
+
+  main.directory .filters :is(input, select, button) { min-height: 44px; }
+  main.directory .filters :is(input, select) { font-size: 16px; }
+  main.directory .filters select { height: max(44px, calc(1.5em + 18px)); }
+}
+
+@media (min-width: 561px) and (max-width: 768px) {
+  main.directory .filters:has(> button.secondary) > label {
+    flex-basis: min(12rem, 39%);
+  }
+
+  main.directory .filters button.secondary {
+    flex: 1 1 calc(50% - 6px);
+  }
+}
+
+@media (max-width: 560px) {
+  main.directory .filters label:nth-child(2) { flex: 1 1 calc(100% - 80px); }
+
+  main.directory .filters button.secondary {
+    flex: 1 1 42%;
+    padding-inline: 6px;
+  }
+
+  main.directory .members .link { min-height: 44px; }
+  main.directory .editor input { font-size: 16px; }
+}
+
+@media (max-width: 360px) {
+  dialog[aria-labelledby='phone-title'] .content .row > select.viewer-choice:first-child:not(:only-child) {
+    flex: 1 1 100%;
+  }
+}

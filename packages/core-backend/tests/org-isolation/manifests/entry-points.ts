@@ -2348,6 +2348,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'delay src/routes/business-assistant.ts BoardChatTickets.start setTimeout((function))',
     'delay src/routes/fallback-test.ts (module) setTimeout((function))',
     'delay src/routes/fallback-test.ts (module) setTimeout((function)) #2',
+    'delay src/services/CollabService.ts CollabService.resolveTrustedUserId setTimeout((function))',
     ['socket src/services/CollabService.ts CollabService.initialize socket.on(disconnect)', { auth: 'session' }],
     ['socket src/services/CollabService.ts CollabService.initialize socket.on(ping)', { auth: 'session' }],
     'start src/index.ts (module) server.start()',

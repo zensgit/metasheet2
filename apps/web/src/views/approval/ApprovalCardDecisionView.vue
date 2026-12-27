@@ -358,19 +358,23 @@ async function load(reason: 'open' | 'retry' | 'return' = 'open') {
   // directly (never the generic /login page).
   const visit = cardVisit
   const initialToken = auth.getToken()
-  const userId = await auth.getCurrentUserId(reason !== 'open').catch(() => null)
+  const refreshIdentity = reason !== 'open'
+  const cachedUserId = () => auth.getCurrentUserId(false, { cacheOnly: true }).catch(() => null)
+  // A retry or a return from sign-in asks the server again, even when an identity is cached.
+  let userId = refreshIdentity ? null : await cachedUserId()
   if (visit !== cardVisit) return
-  if (!userId) {
-    if (initialToken && auth.getToken() === initialToken && !auth.getCurrentUser()) {
-      // getCurrentUserId uses this cached bootstrap result. An explicit retry refreshes it.
-      const { ok, status } = await auth.bootstrapSession().catch(() => ({ ok: false, status: 0 }))
-      if (visit !== cardVisit) return
-      if (auth.getToken() === initialToken && !ok && (status === 0 || status === 408 || status === 429 || status >= 500)) {
-        loadErrorKey.value = 'identityUnavailable'
-        loading.value = false
-        return
-      }
+  if (!userId && initialToken && auth.getToken() === initialToken && (refreshIdentity || !auth.getCurrentUser())) {
+    // Read the status and identity from one session check, even when the failure isn't cached.
+    const { ok, status } = await auth.bootstrapSession(refreshIdentity).catch(() => ({ ok: false, status: 0 }))
+    if (ok && auth.getToken() === initialToken) userId = await cachedUserId()
+    if (visit !== cardVisit) return
+    if (auth.getToken() === initialToken && !ok && (status === 0 || status === 408 || status === 429 || status >= 500)) {
+      loadErrorKey.value = 'identityUnavailable'
+      loading.value = false
+      return
     }
+  }
+  if (!userId) {
     loading.value = false
     const currentToken = auth.getToken()
     if (currentToken && (initialToken !== currentToken || auth.getCurrentUser())) {
