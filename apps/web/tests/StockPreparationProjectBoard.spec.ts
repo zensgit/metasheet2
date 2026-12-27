@@ -1807,6 +1807,36 @@ describe('项目备料页 — the operator project board', () => {
     expect(updateProjectFields).not.toHaveBeenCalled()
   })
 
+  it('keeps an edited project note when leaving is declined and returns home silently after reverting it', async () => {
+    const getProjectFields = vi.fn().mockResolvedValue({
+      status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true },
+    })
+    const select = vi.fn()
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), getProjectFields }, onSelectProjectNo: select,
+    })
+    const note = '[data-testid="stock-prep-project-fields-note"]'
+    const back = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const input = root.querySelector<HTMLInputElement>(note)!
+      input.value = 'edited draft'
+      input.dispatchEvent(new Event('input'))
+      back.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(select).not.toHaveBeenCalled()
+      expect(root.querySelector<HTMLInputElement>(note)?.value).toBe('edited draft')
+      input.value = 'saved'
+      input.dispatchEvent(new Event('input'))
+      back.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(select).toHaveBeenCalledWith('')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    } finally { confirm.mockRestore() }
+  })
+
   it('opens the rules on this page without dropping unsaved project fields', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
     const state = { status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true } }

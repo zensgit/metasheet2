@@ -1864,7 +1864,7 @@ async function exportCard(projectNo: string): Promise<void> {
   font-size: 14px;
 }
 .sp-home__quick:hover { filter: brightness(.93); }
-.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger) 9%, var(--paper)); color: var(--sp-danger); }
+.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger) 6%, var(--paper)); color: var(--sp-danger); }
 .sp-home .sp-home__card-pull { font-weight: 600; }
 .sp-home .sp-home__quick:disabled, .sp-home .sp-home__card-pull:disabled { opacity: .65; cursor: wait; }
 .sp-home__more-filters {

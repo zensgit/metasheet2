@@ -129,6 +129,7 @@
            be written, confirmed or ended until the unfinished execution is closed. -->
       <StockPreparationRefreshRecoveryCard
         v-if="recoveryShown"
+        ref="recoveryCard"
         :project-no="openedProjectNo"
         :api="api"
         :generation="recoveryGeneration"
@@ -420,6 +421,7 @@
            RA-03 is the dormancy tripwire). -->
       <StockPreparationRefreshChangePlan
         v-if="changePlanShown"
+        ref="changePlan"
         v-show="!deferredView && !staleDispatchReload"
         :project-no="openedProjectNo"
         :api="api"
@@ -740,12 +742,15 @@ const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessi
 const drafts = createRuleDraftSession(sessionCurrent)
 const draftSuspended = drafts.suspended
 provide(ruleDraftKey, drafts)
-const unsaved = computed(() => drafts.dirty.value || rulesSaving.value)
+const changePlan = ref<InstanceType<typeof StockPreparationRefreshChangePlan> | null>(null)
+const recoveryCard = ref<InstanceType<typeof StockPreparationRefreshRecoveryCard> | null>(null)
+const unsaved = computed(() => drafts.dirty.value || rulesSaving.value || changePlan.value?.hasDecisionDraft
+  || recoveryCard.value?.hasRunbookDraft || Object.values(endOutcome).some(Boolean))
 function confirmRuleLeave(): boolean {
   if (!sessionCurrent() || !unsaved.value) return true
   return window.confirm(rulesSaving.value
     ? bi('正在保存本单方案，离开后将无法核对保存结果。仍要离开吗？', 'The plan is being saved. Leave without verifying the result?')
-    : bi('本单还有未保存的方案修改。离开将丢弃这些修改，仍要离开吗？', 'Leave this order and discard your unsaved plan changes?'))
+    : bi('本单还有未保存的修改。离开将丢弃这些修改，仍要离开吗？', 'Leave this order and discard your unsaved changes?'))
 }
 defineExpose({ confirmRuleLeave })
 function warnBeforeUnload(event: BeforeUnloadEvent) {

@@ -910,6 +910,11 @@ const candidateChoices = reactive<Record<string, StockPrepChangePlanCandidateCho
 const conclusion = ref('')
 const notes = ref('')
 const reviewTypedNo = ref('')
+// Only decisions that can be submitted, excluding filters, previews and identity checks.
+const hasDecisionDraft = computed(() => Boolean(conclusion.value || notes.value.trim() || dispatchChoice.value)
+  || reductionKeep.value || reductionAmounts.value.some(amount => amount.trim())
+  || Object.values(candidateChoices).some(choice => choice.note?.trim()))
+defineExpose({ hasDecisionDraft })
 const proposalSeen = reactive(new Map<number, string[]>())
 let readingKey: string | null = null
 let readingSheet: string | null = null

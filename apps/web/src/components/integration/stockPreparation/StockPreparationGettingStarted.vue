@@ -1051,14 +1051,9 @@ function copyInstallTodo(): void {
     const plain = blockerPlain(blocker.code)
     return plain ? `· ${blocker.code} — ${bi(plain.zh, plain.en)}` : `· ${blocker.code}`
   })
-  // THE ROUTE IN THIS SENTENCE IS A PLACE ON A SCREEN, so it moves when the screen does. P1-1 gave
-  // 「部署」 its own rail item, which means it is no longer 「『数据来源与体检』最上面的那一段」 — an
-  // administrator following the old wording would land on a page with no wizard on it. Asserted in
-  // StockPreparationGettingStarted.spec.ts so the next move of this view reddens a test rather than
-  // a chat message somebody already pasted.
   const head = bi(
-    '备料工作台第 4 步(建表)还没过。请平台管理员打开备料工作台 → 左栏「部署」→ 第④步 → 点「开始安装」。重复运行是安全的。',
-    'Stock-prep step 4 (create the tables) has not passed. Please have a platform administrator open the stock-preparation workbench → "Deployment" in the left rail → step ④ → press "Start install". Running it again is safe.',
+    '备料工作台第 4 步(建表)还没过。请平台管理员打开备料工作台 → 顶部菜单 → 部署与接入 → 部署 → 第④步 → 点「开始安装」。重复运行是安全的。',
+    'Stock-prep step 4 (create the tables) has not passed. Please have a platform administrator open the stock-preparation workbench → top menu → Deployment & Access → Deployment → step ④ → press "Start install". Running it again is safe.',
   )
   const detail = lines.length > 0
     ? `\n${bi('还差这些:', 'Outstanding:')}\n${lines.join('\n')}`
@@ -1333,7 +1328,7 @@ summary.stock-prep-gs__head::after {
 .stock-prep-gs__badge--warning,
 .stock-prep-gs__glyph--warning { color: var(--sp-warning); }
 .stock-prep-gs__badge--danger,
-.stock-prep-gs__glyph--danger { color: var(--ms-color-danger); }
+.stock-prep-gs__glyph--danger { color: var(--sp-danger); }
 
 /* Body and note start under the label, not under the glyph. */
 .stock-prep-gs__body,

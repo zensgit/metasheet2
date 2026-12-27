@@ -1256,8 +1256,8 @@ describe('BOM备料 接入向导「部署」(P0-4)', () => {
   })
 
   it.each([
-    ['zh-CN', '左栏「部署」→ 第④步 → 点「开始安装」'],
-    ['en', '"Deployment" in the left rail → step ④ → press "Start install"'],
+    ['zh-CN', '顶部菜单 → 部署与接入 → 部署 → 第④步 → 点「开始安装」'],
+    ['en', 'top menu → Deployment & Access → Deployment → step ④ → press "Start install"'],
   ])('the copied task directs the administrator to step ④ of the wizard in %s', async (locale, path) => {
     h.locale = locale
     const root = await mount({ canRunInstall: false, preflight: preflight({ blockers: [httpBlocker()] }) })

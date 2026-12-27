@@ -186,6 +186,7 @@ import {
   type StockPreparationSourceBindingView,
   type StockPreparationSourceCandidate,
 } from '../../../services/integration/stockPreparation/sourceBinding'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = defineProps<{
   scope: IntegrationScope
@@ -222,6 +223,7 @@ const errorStatus = ref<number | null>(null)
 const refusalReason = ref<string | null>(null)
 const view = ref<StockPreparationSourceBindingView | null>(null)
 const selected = ref('')
+useWorkbenchDraft(() => !!selected.value && selected.value !== view.value?.effectiveExternalSystemId)
 const pending = ref<StockPreparationSourceCandidate | null>(null)
 const saved = ref(false)
 

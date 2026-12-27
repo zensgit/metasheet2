@@ -710,6 +710,7 @@
 //     read. Errors surface as the CLAMPED enum-shaped code from confirmApi.ts — never a server
 //     message, which could carry a value.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1015,6 +1016,14 @@ const resolutionAction = ref<StockPreparationResolutionAction>('keep_multiple_ro
 const resolvedValue = ref('')
 const resolvedAuxValue = ref('')
 const notes = ref('')
+const editingDecision = () => !!selected.value && Boolean(resolvedValue.value.trim() || resolvedAuxValue.value.trim()
+  || notes.value.trim() || resolutionAction.value !== 'keep_multiple_rows')
+const hasDraft = () => !!unsavedDraft.value || editingDecision()
+useWorkbenchDraft(hasDraft)
+
+function confirmDiscard(): boolean {
+  return window.confirm(bi('放弃未保存的冲突处理决定？', 'Discard the unsaved conflict decision?'))
+}
 /** Set after a successful export whose project had zero ACTIVE material rows — the download still
  *  happened (a valid, headers-only workbook), this is purely the plain-language notice for it. */
 const exportEmptyNotice = ref(false)
@@ -1702,10 +1711,12 @@ function readerHint(row: StockPreparationDecisionRow): string {
 
 function selectRow(row: StockPreparationDecisionRow): void {
   if (row.status !== 'pending' || !isConfirmableConflictType(row.conflictType)) return
+  if (editingDecision() && !confirmDiscard()) return
   // The answer about the row before must not stand beside this one.
   refusedDecisionId.value = null
   if (failure.value && ROW_CHANGED_CODES.includes(failure.value.code)) failure.value = null
   selected.value = row
+  resolutionAction.value = 'keep_multiple_rows'
   resolvedValue.value = ''
   resolvedAuxValue.value = ''
   notes.value = ''
@@ -1780,7 +1791,7 @@ async function submitConfirm(): Promise<void> {
 // fact lives in the DIRECTORY payload, not the queue. Without this the admin who just created the
 // ledger kept staring at 「记录确认结果的表还没建好」 and its 去「部署」 button until they refreshed by hand:
 // the dead end this wave closed, re-opened one action later. The shell calls it; nothing else does.
-defineExpose({ can, loadQueue, loadDirectory })
+defineExpose({ can, loadQueue, loadDirectory, mayLeave: () => !hasDraft() || confirmDiscard() })
 </script>
 
 <style scoped>
