@@ -137,6 +137,22 @@ export function nameOrg(request: Outgoing, org: string, [place, field]: Naming):
   return { ...request, url: `${request.url}${separator}${field}=${encodeURIComponent(org)}` }
 }
 
+/**
+ * The names under which a request, as it was handed to `fetch`, gives `org`: read off the final URL, the headers and
+ * the serialized body, not off what was meant to be sent.
+ */
+export function namedOnTheWire(url: string, init: Pick<RequestInit, 'headers' | 'body'>, org: string): string[] {
+  const headers = new Headers(init.headers)
+  const query = new URL(url).searchParams
+  const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {}
+  const given = {
+    headers: (name: string) => headers.get(name),
+    query: (name: string) => query.get(name),
+    body: (name: string) => body[name],
+  }
+  return NAMINGS.filter(([place, name]) => given[place](name) === org).map(naming => naming.join(' '))
+}
+
 export interface WriteProbe {
   /** The manifest row. */
   row: string

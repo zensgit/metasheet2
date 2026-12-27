@@ -16,7 +16,7 @@ import http from 'node:http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg } from '../org-isolation/entry-points/probes'
+import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
 import {
   filesWithRoutes, nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan,
@@ -442,7 +442,10 @@ describe('object-level cases: what is proven, and what is still owed', () => {
   })
 })
 
-/** ④ for a write: a request that lost its field would still be refused, so what is sent is checked by itself. */
+/**
+ * ④ for a write: a request that lost its field would still be refused. Here: what each naming builds, and that the
+ * reading of a sent request finds it. The matrix does that reading on what it hands to `fetch`.
+ */
 describe('④: an injected write gives the organization once, under one name, in one place', () => {
   const plain = { url: '/api/x/1?keep=1', headers: { 'x-keep': '1' }, body: { name: 'kept' } }
   const sent = [
@@ -461,6 +464,13 @@ describe('④: an injected write gives the organization once, under one name, in
   it.each(sent)('%s %s', (place, field, expected) => {
     const naming = NAMINGS.find(([at, name]) => at === place && name === field)!
     expect(nameOrg(plain, 'org a', naming)).toEqual(expected)
+  })
+
+  it.each(sent)('%s %s is read off the request that carries it, and off no other', (place, field, carrying) => {
+    const read = (request: { url: string; headers: Record<string, string>; body: unknown }): string[] =>
+      namedOnTheWire(`http://host${request.url}`, { headers: request.headers, body: JSON.stringify(request.body) }, 'org a')
+    expect(read(carrying)).toEqual([`${place} ${field}`])
+    expect(read(plain)).toEqual([])
   })
 
   it('a request with no query and no body gets one', () => {

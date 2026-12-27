@@ -21,7 +21,8 @@ import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type Object
 import { CREDENTIAL_CASES, DINGTALK_ENV, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import {
-  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, nameOrg, probeUrl, writeRequest, type Leak, type Naming,
+  ACTOR_TARGET, CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, nameOrg, namedOnTheWire, probeUrl, writeRequest,
+  type Leak, type Naming,
 } from '../org-isolation/entry-points/probes'
 import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { SEALED_WRITES } from '../org-isolation/entry-points/sealed-writes'
@@ -293,7 +294,19 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     const { method, headers } = writeRequest(row)
     const plain = { url: target.url, headers, body: row.method === 'DELETE' && row.kind !== 'override' ? undefined : body }
     const sent = naming ? nameOrg(plain, fx.orgs.a, naming) : plain
-    return fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
+    const call = (): Promise<Reply> => fx.call(actor, method, sent.url, { headers: sent.headers, body: sent.body })
+    if (!naming) return call()
+    // A request that lost the name on its way out is refused just the same, so what reached `fetch` is read too.
+    const wire = vi.spyOn(globalThis, 'fetch')
+    try {
+      const reply = call()
+      // `fx.call` hands its request to `fetch` before it first yields: the first call seen is this one.
+      const [url, init] = wire.mock.calls[0] as [string, RequestInit]
+      expect(namedOnTheWire(url, init, fx.orgs.a), `what was sent to ${url}`).toEqual([naming.join(' ')])
+      return await reply
+    } finally {
+      wire.mockRestore()
+    }
   }
 
   describe('writes against gap rows: another organization really changes the object', () => {
