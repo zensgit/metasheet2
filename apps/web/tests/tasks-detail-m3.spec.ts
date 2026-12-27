@@ -2129,6 +2129,118 @@ describe('TasksView detail — assignees and completion mode', () => {
 // Followers / leave (§3.5)
 // ---------------------------------------------------------------------------------------------
 
+describe('TasksView detail — reopen all during a refresh', () => {
+  const task = {
+    ...taskDetail({ status: 'done', assignees: [{ userId: 'u2', completedAt: '2026-10-10T10:00:00Z' }] }),
+    version: 3, followers: ['u5'],
+  }
+  const prompt = 'tasks-detail-reopen-all-confirm'
+  const opener = 'tasks-detail-reopen-all-button'
+
+  async function openConfirm(button = opener) {
+    h_.getTask.mockResolvedValue({ kind: 'ok', task })
+    h_.addFollower.mockResolvedValue({ kind: 'ok', task: { followers: task.followers } })
+    const el = await mountAt('/tasks/t1')
+    clickOn(el, button)
+    await flush()
+    return el
+  }
+
+  async function addAgain(el: HTMLElement) {
+    typeInto(el, 'tasks-detail-add-follower-input', 'u5')
+    submitForm(el, 'tasks-detail-add-follower-form')
+    await flush()
+  }
+
+  it('keeps reopen all open when adding an existing follower returns the same task', async () => {
+    const el = await openConfirm()
+    const read = deferred<unknown>()
+    h_.getTask.mockReturnValueOnce(read.promise)
+    await addAgain(el)
+    expect(h_.getTask).toHaveBeenCalledTimes(2)
+    const pending = shown(el, prompt)
+    read.resolve({ kind: 'ok', task: { ...task, assignees: task.assignees.map(row => ({ ...row })) } })
+    await flush()
+    expect(shown(el, prompt)).toBeTruthy()
+    expect(shown(el, prompt)).toBe(pending)
+    expect(shown(el, opener)).toBeNull()
+  })
+
+  it.each([
+    ['version', { version: 4 }], ['status', { status: 'open' }],
+    ['assignee', { assignees: [{ ...task.assignees[0], userId: 'u3' }] }], ['permission', { canReopen: false }],
+  ] as const)('drops reopen all after a change in %s, even if the original task returns', async (_, change) => {
+    const el = await openConfirm()
+    expect(shown(el, prompt)).toBeTruthy()
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...task, ...change } })
+    await addAgain(el)
+    expect(shown(el, prompt)).toBeNull()
+    await addAgain(el)
+    expect(shown(el, opener)).toBeTruthy()
+  })
+
+  it.each(['error', 'forbidden', 'not_found'])('drops reopen all when the read returns %s and the user retries', async kind => {
+    const el = await openConfirm()
+    typeInto(el, 'tasks-detail-comment-input', 'draft')
+    h_.getTask.mockResolvedValueOnce({ kind })
+    await addAgain(el)
+    expect(shown(el, prompt)).toBeNull()
+    clickOn(el, 'tasks-detail-retry')
+    await flush()
+    expect(shown(el, opener)).toBeTruthy()
+  })
+
+  it('drops reopen all when a failed subtask refresh keeps the old detail mounted', async () => {
+    const child = { id: 'c1', title: 'Child', status: 'open', completionMode: 'all', depth: 1 }
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...task, children: [child] } })
+    const el = await openConfirm()
+    h_.getTask.mockResolvedValueOnce({ kind: 'not_found' }).mockResolvedValueOnce({ kind: 'error' })
+    clickOn(el, 'tasks-detail-child-toggle')
+    await flush()
+    clickOn(el, 'tasks-detail-child-retry')
+    await flush()
+    expect(shown(el, opener)).toBeTruthy()
+  })
+
+  it.each([opener, 'tasks-detail-delete'])('returns focus to %s once a stale confirmation closes and the button is enabled', async button => {
+    const el = await openConfirm(button)
+    const yes = button === opener ? 'tasks-detail-reopen-all-confirm-yes' : 'tasks-detail-delete-confirm-yes'
+    expect(document.activeElement).toBe(shown(el, yes))
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...task, version: 4 } })
+    await addAgain(el)
+    expect(shown(el, yes)).toBeNull()
+    expect(document.activeElement).toBe(shown(el, button))
+  })
+
+  it('does not focus the opener when focus was outside the stale confirmation', async () => {
+    const el = await openConfirm()
+    shown(el, 'tasks-detail-reopen-all-confirm-yes')!.blur()
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...task, version: 4 } })
+    await addAgain(el)
+    expect(shown(el, opener)).toBeTruthy()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves focus alone if the viewer moved while the restored button was disabled', async () => {
+    const el = await openConfirm()
+    const back = shown(el, 'tasks-detail-back-link')!
+    let moved = false
+    const observer = new MutationObserver(() => {
+      if (!shown(el, opener)?.matches(':disabled')) return
+      back.focus()
+      back.blur()
+      moved = true
+    })
+    observer.observe(el, { childList: true, subtree: true })
+    h_.getTask.mockResolvedValueOnce({ kind: 'ok', task: { ...task, version: 4 } })
+    await addAgain(el)
+    observer.disconnect()
+    expect(moved).toBe(true)
+    expect(shown(el, opener)?.matches(':enabled')).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
 describe('TasksView detail — followers and leave', () => {
   it('shows "关注人列表在有变更后才会显示" (not a list) until a follower response has been seen', async () => {
     const el = await mountAt('/tasks/t1')

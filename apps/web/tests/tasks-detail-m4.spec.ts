@@ -808,6 +808,40 @@ describe('phone task editor', () => {
     expect(phone).toMatch(/\.tasks-view--detail-compact \.tasks-view__comments > ul\s*\{[^}]*order: 1;/)
   })
 
+  it.each([390, 1280])('keeps the comment editable while long names arrive at %s px', async (width) => {
+    viewport(width)
+    const late = deferred<Response>()
+    const name = '长名字'.repeat(30)
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ followers: ['u5'] })))
+    h_.peopleReply.mockReturnValueOnce(late.promise)
+    h_.commentsReply.mockReturnValueOnce(jsonResponse(200, {
+      items: [{ id: 'c1', taskId: 't1', authorId: 'u1', body: '已检查', deleted: false, createdAt: '2031-03-15T02:00:00Z' }], total: 1,
+    }))
+    const el = await mountAt('/tasks/t1')
+    const edit = must(el, 'tasks-detail-comment-edit')
+    expect(text(el, 'tasks-detail-comment-body')).toBe('已检查')
+    expect(text(el, 'tasks-detail-comment-author')).toBe('u1')
+    const names = () => Array.from(el.querySelectorAll<HTMLElement>(':is(.tasks-view__detail-creator, .tasks-view__person) > .tasks-view__person-name'), node => node.title)
+    expect(names()).toEqual(['u1', 'u1', 'u5', 'u1'])
+    late.resolve(jsonResponse(200, { people: {
+      u1: { name, status: 'inactive' }, u5: { name: '关注人' + name, status: 'active' },
+    } }))
+    await flush()
+    expect(names()).toEqual([name, name, '关注人' + name, name])
+    expect(must(el, 'tasks-detail-comment-author-inactive').parentElement).toBe(must(el, 'tasks-detail-comment-author').parentElement)
+    expect(must(el, 'tasks-detail-comment-edit')).toBe(edit)
+    edit.click()
+    await flush()
+    expect((must(el, 'tasks-detail-comment-edit-input') as HTMLTextAreaElement).value).toBe('已检查')
+  })
+
+  it('reserves one line for names and marks before the action buttons at all widths', async () => {
+    const css = (await import('../src/views/tasks/TasksView.vue?raw')).default.split('<style scoped>')[1].split('@media')[0]
+    expect(css).toMatch(/\.tasks-view__detail-creator,\s*\.tasks-view__person\s*\{[^}]*display: inline-flex;[^}]*height: 1.5em;[^}]*white-space: nowrap;/)
+    expect(css).toMatch(/\.tasks-view__person\s*\{[^}]*width: min\(16rem, 100%\);/)
+    expect(css).toMatch(/\.tasks-view__person-name\s*\{[^}]*line-height: 1.5;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/)
+  })
+
   it('sizes detail controls and wraps long text on phones', async () => {
     const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
     const phone = source.split('@media (max-width: 640px)')[1]
@@ -4889,6 +4923,17 @@ describe('package 1b — account switches on the detail page', () => {
     signIn(token)
     notifyAuthPrincipalChange()
   }
+
+  it('drops reopen all on an account switch even for identical task data', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({}, { status: 'done' })))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-reopen-all-button')
+    must(el, 'tasks-detail-reopen-all-confirm')
+    signInHere(TOKEN_B)
+    await flush()
+    must(el, 'tasks-detail-reopen-all-button')
+    expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeNull()
+  })
 
   const NAMES = { people: {
     u1: { name: '张三', status: 'active' },

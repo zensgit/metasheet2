@@ -84,7 +84,7 @@
           >
             <h2 class="tasks-view__detail-title" data-testid="tasks-detail-title">{{ detailResult.task.title }}</h2>
             <p class="tasks-view__detail-creator" data-testid="tasks-detail-creator">
-              {{ t.detailCreatorLabel }}{{ personName(detailResult.task.createdBy) }}
+              <span class="tasks-view__person-name" :title="personName(detailResult.task.createdBy)">{{ t.detailCreatorLabel }}{{ personName(detailResult.task.createdBy) }}</span>
               <span
                 v-if="isDeactivatedPerson(detailResult.task.createdBy)"
                 class="tasks-view__person-inactive"
@@ -146,17 +146,19 @@
                 class="tasks-view__detail-assignee"
                 data-testid="tasks-detail-assignee"
               >
-                <span class="tasks-view__detail-assignee-id">{{ personName(assignee.userId) }}</span>
-                <span
-                  v-if="isDeactivatedPerson(assignee.userId)"
-                  class="tasks-view__person-inactive"
-                  data-testid="tasks-detail-person-inactive"
-                >{{ t.memberInactiveMark }}</span>
-                <span
-                  v-if="cannotUseTasks(assignee.userId)"
-                  class="tasks-view__person-no-access"
-                  data-testid="tasks-detail-person-no-access"
-                >{{ t.peopleCannotUseTasks }}</span>
+                <span class="tasks-view__person">
+                  <span class="tasks-view__detail-assignee-id tasks-view__person-name" :title="personName(assignee.userId)">{{ personName(assignee.userId) }}</span>
+                  <span
+                    v-if="isDeactivatedPerson(assignee.userId)"
+                    class="tasks-view__person-inactive"
+                    data-testid="tasks-detail-person-inactive"
+                  >{{ t.memberInactiveMark }}</span>
+                  <span
+                    v-if="cannotUseTasks(assignee.userId)"
+                    class="tasks-view__person-no-access"
+                    data-testid="tasks-detail-person-no-access"
+                  >{{ t.peopleCannotUseTasks }}</span>
+                </span>
                 <span class="tasks-view__detail-assignee-status" data-testid="tasks-detail-assignee-status">
                   {{ assignee.completedAt ? fmt.completedAt(formatViewerInstant(assignee.completedAt, undefined, viewerLocale)) : t.assigneeNotDone }}
                 </span>
@@ -481,17 +483,19 @@
               <h3 ref="followersHeadingRef" tabindex="-1">{{ t.followersHeading }}</h3>
               <ul v-if="followersState !== null" data-testid="tasks-detail-followers">
                 <li v-for="followerId in followersState" :key="followerId" data-testid="tasks-detail-follower">
-                  <span>{{ personName(followerId) }}</span>
-                  <span
-                    v-if="isDeactivatedPerson(followerId)"
-                    class="tasks-view__person-inactive"
-                    data-testid="tasks-detail-person-inactive"
-                  >{{ t.memberInactiveMark }}</span>
-                  <span
-                    v-if="cannotUseTasks(followerId)"
-                    class="tasks-view__person-no-access"
-                    data-testid="tasks-detail-person-no-access"
-                  >{{ t.peopleCannotUseTasks }}</span>
+                  <div class="tasks-view__person">
+                    <span class="tasks-view__person-name" :title="personName(followerId)">{{ personName(followerId) }}</span>
+                    <span
+                      v-if="isDeactivatedPerson(followerId)"
+                      class="tasks-view__person-inactive"
+                      data-testid="tasks-detail-person-inactive"
+                    >{{ t.memberInactiveMark }}</span>
+                    <span
+                      v-if="cannotUseTasks(followerId)"
+                      class="tasks-view__person-no-access"
+                      data-testid="tasks-detail-person-no-access"
+                    >{{ t.peopleCannotUseTasks }}</span>
+                  </div>
                   <button
                     v-if="canManageTaskMembers"
                     type="button"
@@ -605,12 +609,14 @@
                   <template v-else>
                     <span class="tasks-view__comment-body" data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
                     <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
-                    <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
-                    <span
-                      v-if="isDeactivatedPerson(comment.authorId)"
-                      class="tasks-view__person-inactive"
-                      data-testid="tasks-detail-comment-author-inactive"
-                    >{{ t.memberInactiveMark }}</span>
+                    <span class="tasks-view__person">
+                      <span class="tasks-view__person-name" data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId" :title="personName(comment.authorId)">{{ personName(comment.authorId) }}</span>
+                      <span
+                        v-if="isDeactivatedPerson(comment.authorId)"
+                        class="tasks-view__person-inactive"
+                        data-testid="tasks-detail-comment-author-inactive"
+                      >{{ t.memberInactiveMark }}</span>
+                    </span>
                     <time data-testid="tasks-detail-comment-time" :datetime="comment.createdAt">{{ formatViewerInstant(comment.createdAt, undefined, viewerLocale) }}</time>
                     <template v-if="canEditOwnComment(comment)">
                       <template v-if="confirmingCommentDeleteId === comment.id">
@@ -1951,14 +1957,9 @@ function taskFingerprint(): string {
 /** A read that shows a different task than the one asked about takes the question back. */
 function closeStaleConfirms(): void {
   if (taskFingerprint() === confirmedTask) return
-  if (reopenAllConfirmVisible.value) {
-    if (reopenAllRef.value?.contains(document.activeElement)) cancelReopenAllConfirm()
-    else reopenAllConfirmVisible.value = false
-  }
-  if (deleteConfirmVisible.value) {
-    if (deleteTaskRef.value?.contains(document.activeElement)) onDeleteCancel()
-    else deleteConfirmVisible.value = false
-  }
+  reopenAllConfirmVisible.value = false
+  if (deleteConfirmVisible.value && deleteTaskRef.value?.contains(document.activeElement)) deleteError.value = null
+  deleteConfirmVisible.value = false
 }
 
 const reopenAllRef = ref<HTMLElement | null>(null)
@@ -2233,7 +2234,8 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
   if (!childAction) childMessage.value = null
   // A secondary action can refresh this same task while the editor still has invalid text, and a
   // subtask action while the viewer types elsewhere on the page. Keep it mounted for that read.
-  const keep = keepVisible || childAction !== undefined || detailEditor.value?.entryInvalid
+  // Loading would withdraw the reopen offer before we know whether the task changed.
+  const keep = keepVisible || childAction !== undefined || detailEditor.value?.entryInvalid || reopenAllConfirmVisible.value
   if (!keep || detailResult.value.kind !== 'ok' || detailResult.value.task.id !== id) {
     detailResult.value = { kind: 'loading' }
   }
@@ -2242,7 +2244,10 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
   if (childAction) {
     if (!detailActionHolds(childAction.token)) return false
     // Hide unfinished text until the retry, but still drop it on lost access.
-    if (result.kind === 'error' && detailResult.value.kind === 'ok') return false
+    if (result.kind === 'error' && detailResult.value.kind === 'ok') {
+      reopenAllConfirmVisible.value = false
+      return false
+    }
   }
   childReload = childAction !== undefined
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
@@ -2803,6 +2808,21 @@ async function onReopen(id: string): Promise<void> {
 // pending flag out from under it.
 const detailActionPending = ref(false)
 let detailActionToken = 0
+
+// Disabling the confirmation can drop focus before the read tells us whether to close it.
+watch(detailActionPending, (pending) => {
+  if (!pending) return
+  const active = document.activeElement
+  const button = reopenAllConfirmVisible.value && reopenAllRef.value?.contains(active) ? 'reopen-all-button'
+    : deleteConfirmVisible.value && deleteTaskRef.value?.contains(active) ? 'delete' : null
+  if (!button) return
+  const revision = focusRevision
+  const token = detailActionToken
+  watch(detailActionPending, () => {
+    if (token !== detailActionToken || revision !== focusRevision || document.activeElement !== document.body) return
+    viewRef.value?.querySelector<HTMLElement>(`[data-testid="tasks-detail-${button}"]`)?.focus()
+  }, { once: true, flush: 'post' })
+})
 
 function currentActionTask(): string | undefined {
   if (!peopleIdentityHolds() || detailResult.value.kind !== 'ok' || childRefreshFailed.value) return undefined
@@ -4475,6 +4495,8 @@ async function onPatchTask(patch: TaskPatch): Promise<void> {
       orgMissingFromAction.value = false
       if (!commentDirty.value) settleDescriptionLeave(true)
       editorState.value = createDetailEditorState()
+      // The save may report a new version before the next read sees it.
+      if (result.version !== detail.task.version) confirmedTask = ''
       if (touchesBadge) notifyTasksChanged()
       await loadDetail(id)
       return
@@ -4775,6 +4797,27 @@ onMounted(loadPageForReader)
   padding: 0;
   color: var(--ms-color-primary, #409eff);
   cursor: pointer;
+}
+
+.tasks-view__detail-creator,
+.tasks-view__person {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5em;
+  white-space: nowrap;
+}
+
+.tasks-view__person {
+  width: min(16rem, 100%);
+  min-width: 0;
+  align-self: center;
+  vertical-align: middle;
+}
+
+.tasks-view__person-name {
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tasks-view__person-inactive {
