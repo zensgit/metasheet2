@@ -50,7 +50,8 @@ export const FIXED_NAME = named('security-events-directory.db.test.ts', 'securit
  * builds itself. Not run here: nothing they write can reach a counted database.
  */
 export const SANDBOXED = named(
-  'yida-initialization-runtime-realdb.test.ts', 'stock-preparation-yida-owner-http-realdb.test.ts',
+  'yida-effective-binding-realdb.test.ts', 'yida-initialization-runtime-realdb.test.ts',
+  'stock-preparation-yida-owner-http-realdb.test.ts',
   'stock-preparation-yida-owner-browser-realdb.test.ts', 'stock-preparation-yida-initialization-http-realdb.test.ts',
   'stock-preparation-yida-initialization-browser-realdb.test.ts', 'automation-synthetic-preview-browser-realdb.test.ts',
 )
