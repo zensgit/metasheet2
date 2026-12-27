@@ -595,6 +595,9 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/data-sources/:id/select',
   'POST /api/data-sources/test',
   'PUT /api/data-sources/:id/credentials',
+  'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(connected)',
+  'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(disconnected)',
+  'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(error)',
   // MX-26
   'GET /api/integration/yida-owner-send/approvals/:grantId',
   'GET /api/integration/yida-owner-send/connections',
@@ -803,7 +806,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)',
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)',
   'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()',
-  'scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)',
   // MX-33
   'DELETE /api/plm-embed/discussion/threads/:threadId/comments/:commentId',
   'DELETE /api/plm-workbench/filter-presets/team/:id',
@@ -1223,7 +1225,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)',
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()',
   'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))',
-  'listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)',
+  'subscription src/realtime-authz/protected-connections.ts ProtectedConnections.constructor this.protection.subscribe((function))',
   // MX-51
   'port src/index.ts MetaSheetServer.startOnce collabService.setCommentRoomAuthChecker((function))',
   'port src/index.ts MetaSheetServer.startOnce collabService.setSheetRoomAuthChecker((function))',
@@ -1287,7 +1289,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-56
   'push src/index.ts MetaSheetServer.createCoreAPI.broadcastTo this.injector.get(ICollabService).broadcastTo(room)',
   'push src/index.ts MetaSheetServer.createCoreAPI.sendTo this.injector.get(ICollabService).sendTo(userId)',
-  'listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)',
   'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)',
   // MX-60
   'schedule src/directory/directory-sync-scheduler.ts applySchedule scheduler.schedule(jobName)',

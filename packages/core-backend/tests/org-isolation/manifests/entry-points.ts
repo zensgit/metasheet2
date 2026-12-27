@@ -1036,6 +1036,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/data-sources/:id/test',
     'GET /api/data-sources/health',
     'POST /api/data-sources/test',
+    ['listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(connected)', { auth: 'server', org: 'object' }],
+    ['listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(disconnected)', { auth: 'server', org: 'object' }],
+    ['listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(error)', { auth: 'server', org: 'object' }],
   ],
   // MX-26 宜搭 owner 发送栈
   'MX-26': [
@@ -1262,7 +1265,6 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)', { auth: 'server', org: 'object' }],
     ['schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)', { auth: 'server', org: 'object' }],
     ['start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()', { auth: 'server', org: 'object' }],
-    ['scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)', { auth: 'server', org: 'object' }],
   ],
   // MX-33 PLM 与联邦
   'MX-33': [
@@ -2092,8 +2094,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'socket src/services/CollabService.ts CollabService.onConnection this.io.on(connection)',
     ['start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)', { auth: 'server', org: 'object' }],
     ['start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()', { auth: 'server', org: 'object' }],
-    ['listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)', { auth: 'session' }],
     ['subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))', { auth: 'server', org: 'object' }],
+    ['subscription src/realtime-authz/protected-connections.ts ProtectedConnections.constructor this.protection.subscribe((function))', { auth: 'server' }],
   ],
   // MX-51 表房间与评论房间
   'MX-51': [
@@ -2169,8 +2171,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   'MX-56': [
     'push src/index.ts MetaSheetServer.createCoreAPI.broadcastTo this.injector.get(ICollabService).broadcastTo(room)',
     'push src/index.ts MetaSheetServer.createCoreAPI.sendTo this.injector.get(ICollabService).sendTo(userId)',
-    'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)',
-    'listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)',
+    ['listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)', { auth: 'session', org: 'session' }],
   ],
   // MX-60 目录同步调度
   'MX-60': [
@@ -2328,14 +2329,15 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'timer src/services/WebhookRetryScheduler.ts WebhookRetryScheduler.startAcquisitionRetryLoop setInterval((function))',
     'timer src/services/WebhookRetryScheduler.ts WebhookRetryScheduler.startRenewalLoop setInterval((function))',
     'timer src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startHealthCheck setInterval((function))',
-    'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(connected)',
-    'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(disconnected)',
     'listener src/lifecycle/client-connection-shutdown.ts createClientConnectionShutdown.arm server.on(upgrade)',
     'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(notification)',
     'listener src/services/qian-endpoints.ts qianFetch req.on(upgrade)',
-    'subscription src/realtime-authz/protected-connections.ts ProtectedConnections.constructor this.protection.subscribe((function))',
     'timer-alias plugins/plugin-integration-core/lib/stock-preparation-project-write-lock.cjs createStockPreparationProjectWriteLock setInterval(setInterval)',
     'timer-alias plugins/plugin-integration-core/lib/stock-preparation-project-write-lock.cjs createStockPreparationProjectWriteLock setInterval(timers.setInterval)',
+    'listener src/data-adapters/DataSourceManager.ts DataSourceManager.testEphemeralConnection adapter.on(error)',
+    ['listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)', { auth: 'session' }],
+    ['listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)', { auth: 'session' }],
+    'scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)',
   ],
   // MX-71 进程内总线与宿主服务对象（组织由调用它的入口决定）
   'MX-71': [

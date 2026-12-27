@@ -91,6 +91,10 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   // MX-18
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',
+  // MX-25
+  'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(connected)': 'object',
+  'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(disconnected)': 'object',
+  'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(error)': 'object',
   // MX-28
   'GET /api/elearning/media/playback': 'ticket',
   'port plugins/plugin-elearning/lib/analytics-export-worker.cjs registerAnalyticsExportWorker registerJobHandler(ANALYTICS_EXPORT_CLEANUP_JOB_KIND)': 'object',
@@ -108,7 +112,6 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.scheduleRecurringTimer cron.schedule(cronExpression)': 'object',
   'schedule src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startTimerProcessor cron.schedule(* * * * *)': 'object',
   'start src/index.ts MetaSheetServer.startOnce startWorkflowEngine()': 'object',
-  'scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)': 'object',
   // MX-33
   'GET /api/plm-embed/bom-review/context': 'ticket',
   'GET /api/plm-embed/config': 'none',
@@ -219,4 +222,6 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)': 'object',
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()': 'object',
   'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))': 'object',
+  // MX-56
+  'listener src/services/CollabService.ts CollabService.constrainedPluginSocket.on socket.on(event)': 'session',
 }

@@ -468,6 +468,11 @@ describe('the static scan sees an entry however it is written', () => {
       ['queue jobs.process', 'listener emitter.on', 'subscription emitter.subscribe', 'listener socket.on'])
   })
 
+  it('a lifecycle event name on something that is not a stream, connection or process', () => {
+    const own = scanText('packages/core-backend/src/snippet.ts', `adapter.on('error', persist)`)
+    expect(own.nonHttp.map(site => `${site.kind} ${site.callee}`)).toEqual(['listener adapter.on'])
+  })
+
   it('not a stream\'s lifecycle, not a query builder\'s on, not a timer type', () => {
     const quiet = scanText('packages/core-backend/src/snippet.ts', `
       stream.on('error', reject)

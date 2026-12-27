@@ -17,7 +17,8 @@
  *
  * What it still does not see: a loop written as `while (…) { await sleep() }`; a method name computed at run time on a
  * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and a listener
- * for a stream or process lifecycle event (`LIFECYCLE_EVENT`) in a file that has no socket library.
+ * for a lifecycle event (`LIFECYCLE_EVENT`) on a stream, connection or process (`TRANSPORT_RECEIVER`), outside the files
+ * that have a socket library.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -145,8 +146,10 @@ const SCHEDULE_RECEIVER = /(cron|[Ss]cheduler|delayService|^this)$/
 const ROUTER_FACTORY = /^(express\.)?Router$|^express$/
 const ROUTER_TYPE = /^(express\.)?(Router|IRouter|Express|Application)$/
 const LISTEN_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
-/** Events every stream, connection and process has: nothing enters the server through them. */
+/** Events every stream, connection and process has: on one of those, nothing enters the server through them. */
 const LIFECYCLE_EVENT = /^(error|data|end|close|finish|drain|open|timeout|aborted|connect|ready|SIG[A-Z]+)$/
+/** Only for these: the same event names on anything else (a data source adapter's `error`) run code of our own. */
+const TRANSPORT_RECEIVER = /^(this\.)?(res|req|socket|client|server|httpServer|process|pool|redis|connection|conn|raw|target|listening)$|[Ss]tream!?$/
 const SUBSCRIBE_METHODS = new Set(['subscribe', 'subscribePattern', 'createRpcHandler'])
 const TIMER_NAME = /^(setInterval|setTimeout|setImmediate)$/
 const SCHEDULER_LIBRARY = /^(cron|node-cron|croner|node-schedule|bull|bullmq|agenda|bree|toad-scheduler)$/
@@ -178,11 +181,11 @@ const startsWithSlash = (node: ts.Node | undefined): boolean => !!node
   && ((ts.isStringLiteralLike(node) && node.text.startsWith('/')) || (ts.isTemplateExpression(node) && node.head.text.startsWith('/')))
 
 /** `emitter.on(event, handler)`: the handler second, so a query builder's `.on(column, '=', value)` is not one. */
-function isListener(call: ts.CallExpression): boolean {
+function isListener(call: ts.CallExpression, receiver: string): boolean {
   const [event, handler] = call.arguments
   if (!event || !handler) return false
   if (!(isFunction(handler) || ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler))) return false
-  return !(ts.isStringLiteralLike(event) && LIFECYCLE_EVENT.test(event.text))
+  return !(ts.isStringLiteralLike(event) && LIFECYCLE_EVENT.test(event.text) && TRANSPORT_RECEIVER.test(receiver))
 }
 
 /**
@@ -379,7 +382,7 @@ export function scanText(
           result.nonHttp.push({ kind: 'subscription', ...here() })
         } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
           result.nonHttp.push({ kind: 'start', ...here() })
-        } else if (LISTEN_METHODS.has(method) && isListener(node)) {
+        } else if (LISTEN_METHODS.has(method) && isListener(node, receiver)) {
           result.nonHttp.push({ kind: 'listener', ...here() })
         } else if (SUBSCRIBE_METHODS.has(method) && node.arguments.some(isFunction)) {
           result.nonHttp.push({ kind: 'subscription', ...here() })
