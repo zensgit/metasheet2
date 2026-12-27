@@ -1193,6 +1193,11 @@ function cancelRemoveConfirm(taskId: string): void {
 async function onRename(): Promise<void> {
   const id = listId.value
   if (!actorNames.identityHolds() || pending.value || listResult.value.kind !== 'ok') return
+  // Nothing was typed. Sending the old name could undo a rename someone else made meanwhile.
+  if (!renameTyped) {
+    cancelRename()
+    return
+  }
   renameError.value = null
   banner.value = null
   const check = checkListName(renameDraft.value)
@@ -1201,11 +1206,6 @@ async function onRename(): Promise<void> {
     return
   }
   const name = normalizeUserText(renameDraft.value) ?? ''
-  // Nothing was typed. Sending the old name could undo a rename someone else made meanwhile.
-  if (!renameTyped) {
-    cancelRename()
-    return
-  }
   const token = ++writeToken
   pending.value = true
   try {
