@@ -1941,12 +1941,33 @@ const detailOffersReopenAll = computed(() => {
 // The open "reopen for everyone" confirmation. Held here, not in the detail block (re-created on
 // every `loadDetail`); closed when the offer goes away, so a later offer starts from the button.
 const reopenAllConfirmVisible = ref(false)
+// What an open confirmation was asked about. Adding a person does not change the task's version.
+let confirmedTask = ''
+function taskFingerprint(): string {
+  const state = detailResult.value
+  return state.kind === 'ok' ? JSON.stringify([state.task.id, state.task.version, state.task.status, state.task.assignees]) : ''
+}
+
+/** A read that shows a different task than the one asked about takes the question back. */
+function closeStaleConfirms(): void {
+  if (taskFingerprint() === confirmedTask) return
+  if (reopenAllConfirmVisible.value) {
+    if (reopenAllRef.value?.contains(document.activeElement)) cancelReopenAllConfirm()
+    else reopenAllConfirmVisible.value = false
+  }
+  if (deleteConfirmVisible.value) {
+    if (deleteTaskRef.value?.contains(document.activeElement)) onDeleteCancel()
+    else deleteConfirmVisible.value = false
+  }
+}
+
 const reopenAllRef = ref<HTMLElement | null>(null)
 watch(detailOffersReopenAll, (offered) => {
   if (!offered) reopenAllConfirmVisible.value = false
 })
 
 function openReopenAllConfirm(): void {
+  confirmedTask = taskFingerprint()
   reopenAllConfirmVisible.value = true
   void focusAfterSwap(() => reopenAllRef.value, 'tasks-detail-reopen-all-confirm-yes')
 }
@@ -2226,6 +2247,7 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
   childReload = childAction !== undefined
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
   childReload = false
+  if (result.kind === 'ok') closeStaleConfirms()
   if (result.kind === 'ok' && result.task.followers !== undefined) followersState.value = result.task.followers
   if (result.kind === 'ok') void loadTaskPeople(id)
   return result.kind === 'ok'
@@ -4040,6 +4062,7 @@ function cancelCommentDeleteConfirm(commentId: string): void {
 }
 
 function onDeleteClick(): void {
+  confirmedTask = taskFingerprint()
   deleteConfirmVisible.value = true
   deleteError.value = null
   void focusAfterSwap(() => deleteTaskRef.value, 'tasks-detail-delete-confirm-yes')

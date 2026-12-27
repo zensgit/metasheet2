@@ -1584,6 +1584,27 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeTruthy()
   })
 
+  it.each([
+    ['reopen-all-button', 'reopen-all-confirm-yes', true], ['delete', 'delete-confirm-yes', true],
+    ['reopen-all-button', 'reopen-all-confirm-yes', false], ['delete', 'delete-confirm-yes', false],
+  ])('%s: a reread takes the question back only if the task changed (%s, changed %s)', async (open, yes, changed) => {
+    const child = { id: 't2', title: 'Child', status: 'open' as const, completionMode: 'all' as const, dueAt: null, canComplete: true }
+    const task = { ...DONE_ALL, children: [child] }
+    const el = await mountAsViewer(task, 'u1')
+    ;(shown(el, `tasks-detail-${open}`) as HTMLButtonElement).click()
+    await flush()
+    expect(shown(el, `tasks-detail-${yes}`)).toBeTruthy()
+    const reads = h_.getTask.mock.calls.length
+    const base = taskDetail(task)
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: changed
+      ? { ...base, assignees: [...base.assignees, { userId: 'u9', completedAt: null }] } : base })
+    ;(shown(el, 'tasks-detail-child-toggle') as HTMLInputElement).click()
+    await flush(30)
+    expect(h_.getTask.mock.calls.length).toBeGreaterThan(reads)
+    expect(!!shown(el, `tasks-detail-${yes}`)).toBe(!changed)
+    expect(shown(el, `tasks-detail-${open}`) !== null).toBe(changed)
+  })
+
   it('重启全部 asks first: the click alone sends nothing, and cancelling sends nothing and brings the button back', async () => {
     const el = await mountAsViewer(DONE_ALL, 'u1')
     ;(shown(el, 'tasks-detail-reopen-all-button') as HTMLButtonElement).click()

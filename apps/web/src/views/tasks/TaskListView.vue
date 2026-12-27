@@ -600,6 +600,7 @@ const banner = ref<Banner | null>(null)
 
 const renameOpen = ref(false)
 const renameDraft = ref('')
+let renameBase = ''
 const renameError = ref<string | null>(null)
 
 const addTaskId = ref('')
@@ -950,16 +951,21 @@ async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void>
   const snapshot = await readTaskListBoardSnapshot(listId.value, isCurrent)
   if (!isCurrent()) return
   const results = [snapshot.list, snapshot.items, snapshot.groups, snapshot.placements]
+  const deny = (kind: 'forbidden' | 'not_found') => {
+    // An older read still in flight must not bring the list back.
+    listGeneration += 1
+    listResult.value = { kind }
+  }
   if (results.some((result) => result.kind === 'org_missing')) {
     orgMissing.value = true
     return
   }
   if (results.some(result => result.kind === 'forbidden' || (result.kind === 'error' && result.status === 401))) {
-    listResult.value = { kind: 'forbidden' }
+    deny('forbidden')
     return
   }
   if (results.some(result => result.kind === 'not_found')) {
-    listResult.value = { kind: 'not_found' }
+    deny('not_found')
     return
   }
   if (snapshot.list.kind !== 'ok' || snapshot.items.kind !== 'ok' || snapshot.groups.kind !== 'ok' || snapshot.placements.kind !== 'ok') {
@@ -1141,6 +1147,7 @@ function openRename(): void {
   const state = listResult.value
   if (state.kind !== 'ok' || pending.value) return
   renameDraft.value = state.list.name
+  renameBase = state.list.name
   renameError.value = null
   noteHostInteraction()
   renameOpen.value = true
@@ -1188,6 +1195,11 @@ async function onRename(): Promise<void> {
     return
   }
   const name = normalizeUserText(renameDraft.value) ?? ''
+  // Nothing was typed, and someone else renamed the list meanwhile. Sending the old name would undo that.
+  if (renameDraft.value === renameBase && listResult.value.list.name !== renameBase) {
+    cancelRename()
+    return
+  }
   const token = ++writeToken
   pending.value = true
   try {
