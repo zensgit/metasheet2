@@ -105,7 +105,7 @@ const STRUCTURED_READ_ERROR_TYPES = Object.freeze([
 //      three structural bounds below are hard CEILINGS the normalizer refuses to exceed rather than
 //      advisory defaults.
 //
-// The three overrun/loop conditions are GLOBAL errors, never rowErrors: the conflict planner's
+// Overruns, cycles and unexpanded skipped roots are GLOBAL errors, never rowErrors: the conflict planner's
 // `missingFromPlmPolicy` is pinned to `mark_inactive`, so a HALF-DISCOVERED root set that "succeeds"
 // would mark the missing half of last pull's rows invalid. A global error means status `failed` and
 // `canApply: false`, which is the only safe posture for a truncated traversal.
@@ -113,6 +113,7 @@ const STRUCTURED_READ_ERROR_TYPES = Object.freeze([
 const SUBTREE_CYCLE_DETECTED_ERROR_TYPE = 'subtree_cycle_detected'
 const SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE = 'subtree_node_limit_exceeded'
 const SUBTREE_ROOT_LIMIT_EXCEEDED_ERROR_TYPE = 'subtree_root_limit_exceeded'
+const SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE = 'subtree_root_not_expanded'
 // Deliberately NOT part of `LARGE_BOM_BOUNDED_ERROR_TYPES`, for the same reason
 // `READ_CURSOR_BROKEN_ERROR_TYPE` is not: those four mean "this BOM is too big for the interactive
 // path, take the background job". A folder traversal that hit its own structural ceiling will hit
@@ -122,6 +123,7 @@ const PROJECT_SUBTREE_ERROR_TYPES = Object.freeze([
   SUBTREE_CYCLE_DETECTED_ERROR_TYPE,
   SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE,
   SUBTREE_ROOT_LIMIT_EXCEEDED_ERROR_TYPE,
+  SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE,
 ])
 
 // Structural bounds on the folder traversal. `DEFAULT_*` is what an enabling plan gets when it says
@@ -3229,6 +3231,13 @@ async function walkPlmProjectBom(input, run) {
           // silent, so "we pulled six bare roots" is a number in evidence and not a surprise.
           if (rows.length === rowsBefore) subtreeCounters.rootsWithoutChildren += 1
         }
+        // The index sees individual edges. A cumulative quantity can still reject a path
+        // during replay. Only after every parent has run can we rule out another valid path.
+        if (graph && errors.length === 0) {
+          const unexpanded = new Set(candidates.filter((id) => graph.children.has(id)))
+          for (const row of rows) unexpanded.delete(row.componentSourceId)
+          if (unexpanded.size > 0) addGlobalError(SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE)
+        }
       }
     } catch (err) {
       const bounded = readLimitErrorDetails(err)
@@ -3463,6 +3472,7 @@ module.exports = {
   SUBTREE_CYCLE_DETECTED_ERROR_TYPE,
   SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE,
   SUBTREE_ROOT_LIMIT_EXCEEDED_ERROR_TYPE,
+  SUBTREE_ROOT_NOT_EXPANDED_ERROR_TYPE,
   PROJECT_SUBTREE_ERROR_TYPES,
   PROJECT_SUBTREE_LIMITS,
   SUBTREE_ROOT_DEFAULT_QUANTITY,

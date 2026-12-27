@@ -741,6 +741,70 @@ async function rejectedDetailsLeaveCandidatesAsRoots() {
   }
 }
 
+async function skippedFolderRootsRequireAnEmittedRow() {
+  const catalog = nestedFolderCatalog()
+  const heads = catalog.DN_PDM_BomHeadInfo
+  const details = catalog.DN_PDM_BomDetailsInfo
+  catalog.DN_PDM_PartLibraryInfo.push(part('A', 'A'))
+  heads.unshift({ ...heads[1], part_id: 'A', bom_id: 'BOM-A' })
+  details[0] = { bom_pid: 'BOM-A', part_id: 'Z', Bom_ExAttr1: 1e9 }
+  details.push({ bom_pid: 'BOM-Z', part_id: 'C', Bom_ExAttr1: 1 })
+  const { input, preview, confirm, records } = folderPull(catalog)
+  input.action.readConcurrency = 1
+  const first = await confirm(await preview(input))
+  assert.equal(first.apply.counts.created, 5)
+  const root = records.rows.find(({ data }) => data.componentSourceId === 'B')
+  root.data.leadTimeDays = 4
+
+  // Model a cumulative quantity rejected only on the real path. In serial mode the cached
+  // detail's first quantity lookup is the index, and its second is the walk from the root.
+  details.push({ bom_pid: 'BOM-Z', part_id: 'B', Bom_ExAttr1: 1e8 })
+  const read = input.sourceAdapter.read
+  input.sourceAdapter.read = async (request) => {
+    const page = await read(request)
+    const nested = page.records.find((row) => row.bom_pid === 'BOM-Z' && row.part_id === 'B')
+    if (nested) {
+      const quantity = nested.Bom_ExAttr1
+      let indexed = false
+      Object.defineProperty(nested, 'Bom_ExAttr1', {
+        get() {
+          if (indexed) return null
+          indexed = true
+          return quantity
+        },
+      })
+    }
+    return page
+  }
+  const blocked = await preview(input)
+  assert.equal(blocked.evidence.expansion.rowsExpanded, 3)
+  assert.equal(blocked.canApply, false, 'a hold must never authorize dropping the independent branch')
+  assert.equal(blocked.status, 'failed')
+  assert.ok(!blocked.dryRunToken)
+  assert.deepEqual(blocked.evidence.expansion.errorTypes, ['invalid_quantity', 'subtree_root_not_expanded'])
+  assert.equal(blocked.evidence.expansion.readCount, 16)
+  assert.equal(records.writes().length, 5)
+  assert.ok(records.rows.every(({ data }) => data.active))
+  assert.equal(root.data.leadTimeDays, 4)
+
+  // A later parent can still supply a real path. Neither ordering may add a second root.
+  catalog.DN_PDM_PartLibraryInfo.push(part('Y', 'Y'))
+  heads.push({ ...heads[0], part_id: 'Y', bom_id: 'BOM-Y' })
+  details.push({ bom_pid: 'BOM-Y', part_id: 'B', Bom_ExAttr1: 2 })
+  for (let order = 0; order < 2; order += 1) {
+    const result = await expandPlmProjectBom({
+      projectNo: PROJECT_NO, readPlan: subtreePlan({ maxReadCount: 19 }), sourceAdapter: input.sourceAdapter,
+    })
+    assert.deepEqual(errorTypes(result), [])
+    assert.deepEqual(result.rowErrors.map(({ type }) => type), ['invalid_quantity'])
+    assert.equal(result.summary.readCount, 19)
+    assert.equal(result.summary.subtree.rootsExpanded, 2)
+    assert.deepEqual(result.rows.filter((row) => row.componentSourceId === 'B').map((row) => row.totalQuantity), [2])
+    assert.deepEqual(result.rows.filter((row) => row.parentSourceId === 'B').map((row) => row.totalQuantity), [8])
+    heads.reverse()
+  }
+}
+
 async function missingCandidateKeepsFirstParentPath() {
   const catalog = nestedFolderCatalog()
   catalog.DN_PDM_PartLibraryInfo = catalog.DN_PDM_PartLibraryInfo.filter((row) => row.OBJ_ID !== 'B')
@@ -1504,6 +1568,7 @@ async function main() {
   await folderChildrenNeverBecomeExtraRoots()
   await missingFolderPartsAllowPartialApply()
   await rejectedDetailsLeaveCandidatesAsRoots()
+  await skippedFolderRootsRequireAnEmittedRow()
   await missingCandidateKeepsFirstParentPath()
   await folderSiblingDedupeKeepsTheOtherCandidate()
   await folderHeadsWithoutPartsAreSkipped()
