@@ -1445,6 +1445,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
   },
   {
+    key: 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "A rule creator can let row editors run an approved external read with the creator's access. When exactly one row matches, editors see only the proposed field changes and can confirm them as their own edit. Requires INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED, AUTOMATION_STEP_OUTPUTS_ENABLED and INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED. Default OFF, exact literal 'true' only.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowFillEnabled',
+  },
+  {
     key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',
     type: 'boolean',
     activationValue: 'true',

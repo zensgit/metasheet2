@@ -358,6 +358,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-authoring.spec.ts
 multitable-call-connection-editor.spec.ts
 multitable-call-connection-step-view.spec.ts
 multitable-capabilities
@@ -501,6 +502,7 @@ multitable-richtext-mention
 multitable-richtext-wiring
 multitable-role-workspace
 multitable-rollup-aggregation-fe
+multitable-row-fill.spec.ts
 multitable-run-integration-job-editor
 multitable-scoped-permissions
 multitable-sheet-cursor-state

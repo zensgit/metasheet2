@@ -1741,6 +1741,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
 # iPaaS S4-d (2026-12-23): `multitable-automation-steps-preview.spec.ts`, a full file name at its case-insensitive
 # position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
+# Row fill (2026-12-26): `multitable-row-fill.spec.ts` follows `multitable-rollup-aggregation-fe` and
+# `multitable-call-connection-authoring.spec.ts` precedes the editor spec. Neither overlaps another token.
 # iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
 # position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
 # iPaaS S4-c (2026-12-23): `multitable-transform-records-editor.spec.ts`, a full file name at its case-insensitive
@@ -2069,6 +2071,7 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-authoring.spec.ts \
   multitable-call-connection-editor.spec.ts \
   multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
@@ -2209,6 +2212,7 @@ exec npx vitest run \
   multitable-richtext-wiring \
   multitable-role-workspace \
   multitable-rollup-aggregation-fe \
+  multitable-row-fill.spec.ts \
   multitable-run-integration-job-editor \
   multitable-scoped-permissions \
   multitable-sheet-cursor-state \

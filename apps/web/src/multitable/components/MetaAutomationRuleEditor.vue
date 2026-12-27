@@ -2364,6 +2364,7 @@ const callConnectionEnabled = computed(() => featureFlags.hasFeature('integratio
 const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
 // Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
 const rowWriteBackEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowWriteBack'))
+const rowFillEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowFill'))
 const stepOnErrorEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepOnError'))
 const stepConditionsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepConditions'))
 const branchStepsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationBranchSteps'))
@@ -5018,6 +5019,7 @@ function readStepProps(index: number, current: DraftActionConfig, branch?: Defau
     branchDisabled: !!branch && !branchStepsEnabled.value,
     stepOutputsEnabled: stepOutputsEnabled.value,
     rowWriteBackEnabled: rowWriteBackEnabled.value,
+    rowFillEnabled: rowFillEnabled.value,
     scheduledReadsEnabled: scheduledReadsEnabled.value,
     stepOnErrorEnabled: stepOnErrorEnabled.value,
     earlierSteps: producerStepsBefore(index, branch, actionIndex),
@@ -5099,6 +5101,7 @@ function configWithoutWriteBack(config: Record<string, unknown>): Record<string,
   if (!isPlainRecord(config.rowInput)) return config
   const rowInput = { ...config.rowInput }
   delete rowInput.writeBack
+  delete rowInput.forEditors
   return { ...config, rowInput }
 }
 
