@@ -2773,6 +2773,15 @@ describe('Material change dispositions within the governed plan', () => {
     await click(button!)
   }
 
+  /** Reloads the rules and answers the question that protects unsaved edits. */
+  async function pressDiscard(root: HTMLElement) {
+    const consent = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      await press(root, '放弃本地修改并重读')
+      expect(consent).toHaveBeenCalledOnce()
+    } finally { consent.mockRestore() }
+  }
+
   it('opens the selected home project’s private comparison only on demand and leaves a held change gated after a trial', async () => {
     const state = serverState({ proposalRecords: [{
       recordId: 'R', key: 'SYN-KEY-1', present: true, dispositionCheck: 'verified', humanColumnsPresent: { stockPreparationStatus: false },
@@ -3832,7 +3841,7 @@ describe('Material change dispositions within the governed plan', () => {
     expect(panel.textContent).not.toContain(SENTINEL)
     expect(q(root, 'stock-prep-project-material-change-rules-set')).toBeNull()
     expect(reads).toBe(1)
-    await press(panel, '放弃本地修改并重读')
+    await pressDiscard(panel)
     expect(panel.textContent).toContain('订单方案 v2')
     expect(panel.textContent).not.toContain('非标设备')
     expect(state.requests.filter(request => request.method === 'POST')).toHaveLength(1)
@@ -3875,7 +3884,7 @@ describe('Material change dispositions within the governed plan', () => {
     await press(root, '非标设备')
     await press(root, '应用到本项目预览')
     await click(control(root, 'stock-prep-project-material-change-rules-set'))
-    await press(root, '放弃本地修改并重读')
+    await pressDiscard(root)
     expect(root.textContent).toContain('项目表或注册记录已变化')
     expect(q(root, 'stock-prep-project-material-change-rules-set')).toBeNull()
     expect(q(root, 'stock-prep-material-suggestion')?.textContent).toContain('人工核对')
@@ -3916,7 +3925,7 @@ describe('Material change dispositions within the governed plan', () => {
       expect(root.querySelector('.current-name')?.textContent).toBe('售后备件')
       expect(q(root, 'stock-prep-material-suggestion')?.textContent).toContain('人工核对')
       expect(q(root, 'stock-prep-project-material-change-rules-set')).toBeNull()
-      await press(root, '放弃本地修改并重读')
+      await pressDiscard(root)
       expect(root.textContent).toContain('同期方案 5')
       expect(state.requests.every(request => request.method === 'GET')).toBe(true)
     },
@@ -4325,7 +4334,7 @@ describe('Material change dispositions within the governed plan', () => {
       expect(q(root, 'stock-prep-material-suggestion')?.textContent).toContain('人工核对')
       expect(q(root, saveId)).toBeNull()
       expect(panel.textContent).not.toContain('应用到本项目预览')
-      await press(panel, '放弃本地修改并重读')
+      await pressDiscard(panel)
       await press(panel, '更多')
       expect(panel.textContent).toContain('新版只记录')
       expect(panel.textContent).not.toContain(storedCopy)

@@ -286,6 +286,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Notification Settings', titleZh: '通知设置', requiresAuth: true }
   },
   {
+    path: '/employee-directory',
+    name: 'employee-directory',
+    component: () => import('../views/EmployeeDirectoryView.vue'),
+    meta: { title: 'Employee Directory', titleZh: '内部通讯录', requiresAuth: true },
+  },
+  {
     path: '/admin/users',
     name: 'user-management',
     component: () => import('../views/UserManagementView.vue'),
@@ -306,7 +312,7 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/admin/directory',
     name: AppRouteNames.DIRECTORY_MANAGEMENT,
-    component: () => import('../views/DirectoryManagementView.vue'),
+    component: () => import('../components/directory/SessionBoundDirectory.vue'),
     meta: { title: 'Directory Management', titleZh: '目录同步', requiresAuth: true, requiresAdmin: true }
   },
   {
@@ -415,6 +421,7 @@ export const appRoutes: RouteRecordRaw[] = [
     path: '/todo',
     name: 'todo-center',
     component: () => import('../todo/views/TodoCenterView.vue'),
+    props: to => ({ dueLink: typeof to.query.due === 'string' ? to.query.due : undefined }),
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
   },
   {

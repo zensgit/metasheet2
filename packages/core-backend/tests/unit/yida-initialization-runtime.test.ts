@@ -863,7 +863,7 @@ describe('operator-only persistent anchor control contract', () => {
       if (deny === 'admin') f.allowed = false; else f.memberships = false
       await rejected(bootstrap.provisionYidaInitializationAnchor({ database: f.database }, { ownerId: actor.actorId, tenantId: actor.tenantId }), 'DENIED')
       expect(f.state.anchor).toBeUndefined()
-      expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock') || sql.startsWith('INSERT'))).toBe(false)
+      expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock(') || sql.startsWith('INSERT'))).toBe(false)
     }
     const broken = fixture({ missing: true, beforeQuery: async sql => { if (sql.includes('FROM user_orgs')) throw new Error('private') } })
     await rejected(bootstrap.provisionYidaInitializationAnchor({ database: broken.database }, { ownerId: actor.actorId, tenantId: actor.tenantId }), 'UNAVAILABLE')
@@ -871,6 +871,9 @@ describe('operator-only persistent anchor control contract', () => {
     const f = fixture({ missing: true })
     await bootstrap.provisionYidaInitializationAnchor({ database: f.database }, { ownerId: actor.actorId, tenantId: actor.tenantId })
     expect(f.sql.findIndex(sql => sql.includes('FROM user_orgs'))).toBeGreaterThan(-1)
-    expect(f.sql.findIndex(sql => sql.includes('FROM user_orgs'))).toBeLessThan(f.sql.findIndex(sql => sql.includes('pg_advisory_xact_lock')))
+    const shared = f.sql.findIndex(sql => sql.includes('pg_advisory_xact_lock_shared('))
+    expect(shared).toBeGreaterThan(-1)
+    expect(shared).toBeLessThan(f.sql.findIndex(sql => sql.includes('FROM user_roles')))
+    expect(f.sql.findIndex(sql => sql.includes('FROM user_orgs'))).toBeLessThan(f.sql.findIndex(sql => sql.includes('pg_advisory_xact_lock(')))
   })
 })

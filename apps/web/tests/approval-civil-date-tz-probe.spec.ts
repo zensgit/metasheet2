@@ -43,6 +43,7 @@ interface ProbeResult {
   offsetMinutes: number
   expected: { zh: Rendering; en: Rendering }
   actual: { zh: Rendering; en: Rendering }
+  gapRanges: string[]
   negativeControls: { oldInstantPathEn: string; localMidnightReadInUtcEn: string }
 }
 
@@ -63,6 +64,11 @@ function expectEnteredDay(r: ProbeResult): void {
   expect(r.expected.en).toEqual({ date: '10/8/2026', range: '10/8/2026 ~ 10/9/2026' })
   expect(r.actual.zh).toEqual(r.expected.zh)
   expect(r.actual.en).toEqual(r.expected.en)
+  // New York skips 02:30. Neither an offset-free minute nor a half-day range names an instant.
+  expect(r.gapRanges).toEqual([
+    '2026/3/8 02:30:00 ~ 2026/3/8 03:15:00',
+    '2026/3/8 02:30:00 ~ 2026/3/8 03:15:00',
+  ])
 }
 
 describe('approval civil dates (date, date_range dateType "date") — out-of-process host-timezone probe', () => {

@@ -617,6 +617,8 @@
 
     </section>
 
+    <StockPreparationYidaSetupEntry v-if="props.mode === 'review'" class="stock-prep-install__card" />
+
     <!-- §14: the defaults are shown for the customer to confirm, straight from the served manifest and
          with no control among them. Folded, because they are read once. -->
     <details v-if="defaults" class="stock-prep-install__drawer" data-testid="stock-prep-install-defaults-drawer">
@@ -932,6 +934,7 @@ import StockPreparationGettingStarted from './StockPreparationGettingStarted.vue
 import SchemaMappingCopilotPanel from './SchemaMappingCopilotPanel.vue'
 import StockPreparationManagedTableRelabelPanel from './StockPreparationManagedTableRelabelPanel.vue'
 import StockPreparationPullBatchSettingsPanel from './StockPreparationPullBatchSettingsPanel.vue'
+import StockPreparationYidaSetupEntry from './StockPreparationYidaSetupEntry.vue'
 import type { SchemaMappingColumnInput, SchemaMappingSignalsInput } from '../../../services/integration/stockPreparation/schemaMappingCopilot'
 import {
   buildStockPreparationInstallDefaults,
@@ -1602,6 +1605,12 @@ function fenceStateLabel(state: string): string {
   if (state === 'permanently_disabled') return bi('永久禁用', 'permanently off')
   if (state === 'dormant') return bi('未启用', 'not in use')
   if (state === 'unset') return bi('未配置', 'unset')
+  // Not what the line beside it promises, so say that this is what was found.
+  if (state === 'set' || state === 'configured') return bi('实际已配置', 'actually set')
+  if (state === 'armed') return bi('实际已启用', 'actually in use')
+  if (state === 'derived') return bi('一致', 'they match')
+  if (state === 'not_derived') return bi('不一致', 'they differ')
+  if (state === 'unknown') return bi('无法核对', 'could not be checked')
   return state
 }
 
@@ -1621,6 +1630,10 @@ const REASON_TEXT: Record<StockPreparationInstallReason, [string, string]> = {
   PREFLIGHT_BLOCKERS_PROVISIONED_BELOW: [
     '缺的都是本次安装自己会建的表,继续往下走就补齐了。',
     'Everything missing is a table this very run creates — carry on and it gets filled in.',
+  ],
+  PREFLIGHT_BLOCKERS_PARTLY_BELOW: [
+    '服务器上备料主表的绑定要请部署人员核对,本次安装解决不了,办法在技术详情里。其余的接着往下走,每一步都会写明结果。',
+    'The stock-preparation table binding on the server has to be checked by the people who run it; this run cannot fix it — see the technical details. Carry on with the rest: every step says what it did.',
   ],
   PREFLIGHT_BLOCKERS_DEPLOYMENT_DATA: [
     '缺的东西要在部署机上准备(文件或环境配置),本页没有、也不应该有输入框 —— 按技术详情里的修复行处理完再重跑。',

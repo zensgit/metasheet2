@@ -18,6 +18,7 @@
  *   Request body corp/provider hints are never consulted.
  */
 
+import { HOME_ORG_ELSEWHERE_MESSAGE, isHomeOrgRefusal } from '../org/home-org'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -49,6 +50,7 @@ import {
   refuseDingTalkSource,
   type DingTalkLoginSource,
 } from './dingtalk-login-source'
+import { activationOrgId } from '../org/org-membership-at-home'
 
 export type ActivateMode = 'temp_password' | 'sso' | 'admin_no_password'
 
@@ -139,6 +141,7 @@ export type ActivateErrorCode =
   | 'ACTIVATE_STRICT_CONNECTION'
   /** The chosen org has more than one directory connection and at least one is strict. */
   | 'ACTIVATE_CONNECTION_AMBIGUOUS'
+  | 'ACTIVATE_HOME_ORG_ELSEWHERE'
 
 function throwCoded(message: string, code: ActivateErrorCode): never {
   const err = new Error(message)
@@ -222,7 +225,7 @@ export async function activatePendingUser(
       directoryAccountId: input.directoryAccountId ?? null,
       requireDingTalkSso: input.mode === 'sso',
       expectedDingTalkIdentity: input.expectedDingTalkIdentity ?? null,
-      requestedOrgId: input.orgId?.trim() || null,
+      requestedOrgId: activationOrgId(input.orgId) || null,
     })
     membershipOrgId = source.orgId
     const activationScope = await resolveActivationCredentialScope(client, {
@@ -295,13 +298,19 @@ export async function activatePendingUser(
       // case — could not succeed at all; it died at COMMIT. Writing the real shape is the fix,
       // and the fallback goes with it: a second guess at the schema is not a substitute for
       // matching it.
-      await client.query(
-        `INSERT INTO user_orgs (user_id, org_id, is_active, created_at)
-         VALUES ($1, $2, TRUE, NOW())
-         ON CONFLICT (user_id, org_id) DO UPDATE
-           SET is_active = TRUE`,
-        [userId, membershipOrgId],
-      )
+      // MO-A3a: a source outside the home organization refuses this one activation; the whole activation rolls back.
+      try {
+        await client.query(
+          `INSERT INTO user_orgs (user_id, org_id, is_active, created_at)
+           VALUES ($1, $2, TRUE, NOW())
+           ON CONFLICT (user_id, org_id) DO UPDATE
+             SET is_active = TRUE`,
+          [userId, membershipOrgId],
+        )
+      } catch (error) {
+        if (isHomeOrgRefusal(error)) throwCoded(HOME_ORG_ELSEWHERE_MESSAGE, 'ACTIVATE_HOME_ORG_ELSEWHERE')
+        throw error
+      }
     }
 
     if (input.enableDingTalkGrant === true && !skipLegacyDingTalkGrant) {
@@ -623,7 +632,7 @@ async function assertDirectorySourceActiveForActivate(
     // write, so it never joins the candidate set.
     const candidateOrgIds = [...new Set(
       activeEligibleRows
-        .map((candidate) => String(candidate.integration_org_id || '').trim())
+        .map((candidate) => activationOrgId(candidate.integration_org_id))
         .filter((orgId) => orgId.length > 0),
     )]
     if (candidateOrgIds.length === 0) {
@@ -634,7 +643,7 @@ async function assertDirectorySourceActiveForActivate(
     }
     const connectionIdsFor = (orgId: string): readonly string[] => {
       const ids = activeEligibleRows
-        .filter((candidate) => String(candidate.integration_org_id || '').trim() === orgId)
+        .filter((candidate) => activationOrgId(candidate.integration_org_id) === orgId)
         .map((candidate) => String(candidate.integration_id || '').trim())
         .filter((id) => id.length > 0)
       return [...new Set(ids)].sort()
@@ -712,7 +721,7 @@ export async function resolveActivationDirectorySource(
     directoryAccountId,
     requireDingTalkSso: false,
     expectedDingTalkIdentity: null,
-    requestedOrgId: input.requestedOrgId?.trim() || null,
+    requestedOrgId: activationOrgId(input.requestedOrgId) || null,
   })
   return { orgId: source.orgId, directoryAccountId }
 }

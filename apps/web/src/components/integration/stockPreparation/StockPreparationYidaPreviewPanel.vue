@@ -1,18 +1,18 @@
 <template>
-  <section class="sp-yida-setup" data-testid="stock-prep-yida-preview-panel">
-    <h3>宜搭首次接入与维护</h3>
-    <p class="sp-yida-setup__note">首次启用宜搭时在这里完成接入。日常新增连接、配置字段和推送记录，请使用项目的「宜搭推送与配置」。</p>
+  <section ref="rootEl" class="sp-yida-setup" data-testid="stock-prep-yida-preview-panel">
     <!-- Four operator steps (T-13, owner 2026-11-23). The contract version, the status read and the rule-draft
-         archive are done by the page itself and are not steps. -->
-    <ol class="sp-yida-setup__steps" data-testid="sp-yida-steps" aria-label="宜搭配置步骤">
+         archive are done by the page itself and are not steps. The list is also the way between them: one step shows
+         at a time, and only the reader moves on, because a step counts as done while its result is still being checked. -->
+    <ol v-show="!setupDone" class="sp-yida-setup__steps" data-testid="sp-yida-steps" aria-label="宜搭配置步骤">
       <li
         v-for="step in stepGuide" :key="step.number" :data-testid="`sp-yida-step-${step.number}`" :data-state="step.state"
-        :aria-current="step.state === 'current' ? 'step' : undefined">{{ step.number }} {{ step.label }}<span v-if="step.state === 'done'">（已完成）</span><span v-else-if="step.state === 'current'">（当前）</span></li>
+        :aria-current="step.state === 'current' ? 'step' : undefined"><button type="button" :data-testid="`sp-yida-step-open-${step.number}`" :aria-pressed="shownStep === step.number" @click="showStep(step.number)">{{ step.number }} {{ step.label }}<span v-if="step.state === 'done'">（已完成）</span><span v-else-if="step.state === 'current'">（当前）</span></button></li>
     </ol>
-    <p data-testid="sp-yida-status">{{ statusText }}</p>
+    <p ref="statusEl" data-testid="sp-yida-status">{{ statusText }}</p>
     <button v-if="showStatusRetry" type="button" data-testid="sp-yida-status-retry" :disabled="busy" @click="refresh()">重新读取状态</button>
     <p v-if="errorCode" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-error">{{ errorCode }}</p>
     <p v-if="errorHint" data-testid="sp-yida-error-hint">{{ errorHint }}</p>
+    <p v-if="connectionError && !setupDone" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-connection-error">{{ connectionError }}</p>
     <!-- Issue #7066 (refresh and continue): the server keeps this admin's unfinished inputs for this form; never a credential. -->
     <div v-if="restoredDraft" class="sp-yida-setup__draft" role="status" data-testid="sp-yida-draft-restored">
       <p>已恢复 {{ restoredDraft.at }} 保存的未完成草稿（表单信息、字段映射、预演数据与数量分配）。可以继续填写，或丢弃草稿从头开始。</p>
@@ -24,14 +24,36 @@
     <p v-if="draftStatusText" data-testid="sp-yida-draft-status" :data-state="draftState">{{ draftStatusText }}</p>
     <button v-if="draftState === 'conflict'" type="button" data-testid="sp-yida-draft-overwrite" :disabled="draftBusy" @click="overwriteDraft">用本页内容覆盖草稿</button>
 
+    <section v-if="state?.status === 'initialized' && state.draft" class="sp-yida-setup__summary" data-testid="sp-yida-initialized">
+      <p>{{ bi('首次接入已完成。保存配置不会向宜搭发送数据。', 'First-time setup is finished. Saving settings sends nothing to Yida.') }}</p>
+      <ul data-testid="sp-yida-switches">
+        <li v-for="item in switches" :key="item.key" :data-switch="item.key" :data-on="item.on">{{ item.label }}{{ item.on ? bi('：已开启', ': on') : bi('：未开启', ': off') }}</li>
+      </ul>
+      <p data-testid="sp-yida-where-next">{{ state.multiTargetEnabled
+        ? bi('请在各项目的「表设置」里配置推送目标。', 'Configure push targets under “Sheet settings” of each project.')
+        : bi('多目标配置没有开启。需要实施人员在服务器上开启后，才能在项目的「表设置」里配置推送目标。', 'Multiple targets are off. The implementation team must turn them on at the server before push targets can be configured under “Sheet settings” of a project.') }}</p>
+      <p v-if="archivedName" data-testid="sp-yida-archived">规则草稿已自动存档：{{ archivedName }}</p>
+      <StockPrepTechnicalDetails testid="sp-yida-initialized-tech">
+        <p>{{ bi('目标', 'Target') }} <code>{{ state.draft.targetRef }}</code></p>
+        <p>{{ bi('草稿行数', 'Draft rows') }} <code>{{ state.draft.rowCount }}</code></p>
+      </StockPrepTechnicalDetails>
+    </section>
+
     <!-- Keep the second form separate from the first form's preview, grant and draft state. -->
     <StockPreparationYidaConnectionReuse
       v-if="state && reuseAvailable" :key="state.commandId" :state="state"
       :session-client="sessionClient" :locked="ownerSendLocked" />
 
+    <button
+      v-if="setupDone" type="button" data-testid="sp-yida-legacy-toggle" :aria-expanded="legacyShown" :disabled="ownerSendLocked"
+      @click="legacyOpen = !legacyOpen">{{ bi('高级 · 旧版单行推送', 'Advanced · older single-row push') }}</button>
+    <!-- Once the setup is done, its steps serve only the older single-row push. One element before and after, so that
+         nothing in it remounts, and never folded while a grant is in progress. -->
+    <div v-show="!setupDone || legacyShown" class="sp-yida-setup__body" data-testid="sp-yida-body">
     <!-- ── 第 1 步：表单信息与测试连接 ── -->
-    <fieldset class="sp-yida-setup__step" data-testid="sp-yida-form-info" :disabled="formLocked">
-      <legend>{{ reuseAvailable ? '1 原表本地预演' : '1 表单信息与测试连接' }}</legend>
+    <!-- v-show, never v-if: what is typed in a step stays while another one shows. -->
+    <fieldset v-show="stepVisible(1)" class="sp-yida-setup__step" data-testid="sp-yida-form-info" data-step="1" :disabled="formLocked">
+      <legend tabindex="-1">{{ reuseAvailable ? '1 原表本地预演' : '1 表单信息与测试连接' }}</legend>
       <p v-if="!reuseAvailable">凭据只在本页内存里，不保存到文件、不写日志；离开本页即清空。测试连接只换一次令牌、读一次表单字段，不写宜搭。</p>
       <!-- Issue #7066: reuse one verified application connection for the next form of the same application. -->
       <div v-if="savedConnectionsOn && !initialized" class="sp-yida-setup__connection" data-testid="sp-yida-connection">
@@ -47,17 +69,16 @@
         <div v-if="selectedConnection && !initialized" class="sp-yida-setup__connection-actions">
           <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换凭据</button>
           <template v-else>
-            <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="replaceConnection">保存更换（{{ selectedConnection.appType }}）</button>
+            <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="showRefusal(replaceConnection, true)">保存更换（{{ selectedConnection.appType }}）</button>
             <button type="button" data-testid="sp-yida-connection-replace-cancel" :disabled="busy" @click="cancelReplace">取消更换</button>
           </template>
           <button v-if="!pendingRevoke" type="button" data-testid="sp-yida-connection-revoke" :disabled="busy" @click="pendingRevoke = true">撤销这条连接</button>
           <template v-else>
-            <button type="button" data-testid="sp-yida-connection-revoke-confirm" :disabled="busy" @click="revokeConnection">确认撤销（服务器删除已保存的凭据）</button>
+            <button type="button" data-testid="sp-yida-connection-revoke-confirm" :disabled="busy" @click="showRefusal(revokeConnection, true)">确认撤销（服务器删除已保存的凭据）</button>
             <button type="button" data-testid="sp-yida-connection-revoke-cancel" :disabled="busy" @click="pendingRevoke = false">取消撤销</button>
           </template>
         </div>
         <p v-if="connectionNotice" data-testid="sp-yida-connection-notice">{{ connectionNotice }}</p>
-        <p v-if="connectionError" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-connection-error">{{ connectionError }}</p>
       </div>
       <div class="sp-yida-setup__grid">
         <label>
@@ -86,7 +107,7 @@
       <p v-if="!usingConnection && !reuseAvailable" class="sp-yida-setup__note">带 * 的六项必填；organizationId 选填，留空即不提供。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
       <p v-else-if="usingConnection && !reuseAvailable" class="sp-yida-setup__note">使用已保存连接时凭据由服务器保管，本页只填表单 ID；字段映射与预演照常。</p>
       <p v-if="blockedFields.length > 0" data-testid="sp-yida-material-hint">{{ blockedFields.join('、') }} 去掉首尾空白后仍含空白、换行或不可见字符，本页不会发送；请从原处重新复制。</p>
-      <button v-if="!reuseAvailable" type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
+      <button v-if="!reuseAvailable" type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="showRefusal(testConnection)">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
       <p v-if="!reuseAvailable && connectionTestBlockedReason" data-testid="sp-yida-connection-blocked">暂不能测试：{{ connectionTestBlockedReason }}</p>
       <p v-if="shownOutcome" data-testid="sp-yida-connection-result">{{ outcomeCopy[shownOutcome] }}</p>
       <p v-if="shownFormOutcome" data-testid="sp-yida-form-read-result">{{ formReadCopy }}</p>
@@ -96,14 +117,14 @@
       <!-- Saving one named connection after a passing read-only test (issue #7066); the server re-checks that test. -->
       <div v-if="canOfferSaveConnection" data-testid="sp-yida-connection-save">
         <label>连接名称<input v-model="connectionName" data-testid="sp-yida-connection-name" maxlength="64" autocomplete="off"></label>
-        <button type="button" data-testid="sp-yida-connection-save-submit" :disabled="busy || connectionName.trim().length === 0" @click="saveConnection">保存并命名这条连接</button>
+        <button type="button" data-testid="sp-yida-connection-save-submit" :disabled="busy || connectionName.trim().length === 0" @click="showRefusal(saveConnection, true)">保存并命名这条连接</button>
         <p class="sp-yida-setup__note">保存后，同一宜搭应用新增表单时选择该连接、只填表单 ID；凭据由服务器加密保管。</p>
       </div>
     </fieldset>
 
     <!-- ── 第 2 步：字段映射 ── -->
-    <fieldset class="sp-yida-setup__step" data-testid="sp-yida-mapping" :disabled="localLocked">
-      <legend>2 字段映射</legend>
+    <fieldset v-show="stepVisible(2)" class="sp-yida-setup__step" data-testid="sp-yida-mapping" data-step="2" :disabled="localLocked">
+      <legend tabindex="-1">2 字段映射</legend>
       <p>左边选备料字段，右边选宜搭字段。七项身份字段（项目号、图号、名称、规格、材质、版本、父组件图号）和数量必须映射，系统自动把七项身份作为业务键。</p>
       <div v-for="(row, index) in mappingRows" :key="index" class="sp-yida-setup__map-row" :data-testid="`sp-yida-map-row-${index}`">
         <label>备料字段<select v-model="row.source" :data-testid="`sp-yida-map-source-${index}`" @change="sourceChanged(row)"><option value="">请选择</option><option v-for="field in sourceOptions(index)" :key="field.source" :value="field.source">{{ field.label }}{{ field.identity || field.required ? '（必映射）' : '' }}</option></select></label>
@@ -125,8 +146,8 @@
     </fieldset>
 
     <!-- ── 第 3 步：预演 ── -->
-    <fieldset class="sp-yida-setup__step" data-testid="sp-yida-preview" :disabled="localLocked">
-      <legend>3 预演（只在本页，不发送）</legend>
+    <fieldset v-show="stepVisible(3)" class="sp-yida-setup__step" data-testid="sp-yida-preview" data-step="3" :disabled="localLocked">
+      <legend tabindex="-1">3 预演（只在本页，不发送）</legend>
       <details data-testid="sp-yida-rows-details" :open="rowsText.length === 0">
         <summary>预演数据（默认用合成样例）</summary>
         <button type="button" data-testid="sp-yida-example-primary" @click="loadExample">填入合成样例</button>
@@ -157,8 +178,8 @@
     </fieldset>
 
     <!-- ── 第 4 步：保存启用 ── -->
-    <fieldset v-if="state?.status !== 'initialized'" class="sp-yida-setup__step" data-testid="sp-yida-save" :disabled="busy || invalidated || uncertain">
-      <legend>4 保存启用</legend>
+    <fieldset v-if="state?.status !== 'initialized'" v-show="!setupDone && shownStep === 4" class="sp-yida-setup__step" data-testid="sp-yida-save" data-step="4" :disabled="busy || invalidated || uncertain">
+      <legend tabindex="-1">4 保存启用</legend>
       <p>保存后，凭据由服务器加密封存，规则草稿会自动下载为 JSON 文件。</p>
       <label>
         <span>人工审核编号<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
@@ -172,15 +193,15 @@
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <div class="sp-yida-setup__save-action">
         <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
-        <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="save">确认并保存启用</button>
+        <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="showRefusal(save)">确认并保存启用</button>
       </div>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
     </fieldset>
-    <section v-else-if="state.draft" data-testid="sp-yida-initialized">
-      <h4>已保存启用</h4>
-      <p>本地配置已初始化；canSend=false，未签发令牌，未写宜搭。目标：{{ state.draft.targetRef }}；草稿 {{ state.draft.rowCount }} 行。</p>
-      <p v-if="archivedName" data-testid="sp-yida-archived">规则草稿已自动存档：{{ archivedName }}</p>
-    </section>
+    <!-- Outside the fieldsets, which are disabled while a request runs. -->
+    <div v-if="!setupDone" class="sp-yida-setup__step-nav">
+      <button v-if="shownStep > 1" type="button" data-testid="sp-yida-prev" @click="showStep(shownStep - 1)">{{ bi('上一步', 'Back') }}</button>
+      <button v-if="shownStep < 4" type="button" data-testid="sp-yida-next" @click="showStep(shownStep + 1)">{{ bi('下一步', 'Next') }}</button>
+    </div>
     <details v-if="ruleArchiveText" data-testid="sp-yida-rule-archive">
       <summary>规则草稿（只读，自动存档的内容）</summary>
       <textarea :value="ruleArchiveText" readonly rows="6" spellcheck="false" data-testid="sp-yida-rule-archive-text"></textarea>
@@ -189,17 +210,20 @@
     <section v-if="state?.status === 'initialized' && (state.sendEnabled || ownerSendOpen)" data-testid="sp-yida-owner-entry">
       <p>以下是独立的服务器确认流程，仅当前目标的 owner 且具备集成管理员权限可用；本页预演不是发送许可。</p>
       <p v-if="!persistentInput" data-testid="sp-yida-owner-needs-preview">单行发送确认需要本页的预演结果：请先在第 3 步预演一次。</p>
-      <button v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open" :disabled="!persistentInput" @click="ownerSendOpen = true">打开单行 CREATE 确认（服务器已开通）</button>
+      <button v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open" :disabled="!persistentInput" @click="ownerSendOpen = true">{{ bi('打开旧版单行推送确认', 'Open the older single-row push') }}</button>
       <StockPreparationYidaOwnerSendPanel v-if="ownerSendOpen" :draft-input="persistentInput" :multi-target="state.multiTargetEnabled" @locked-change="ownerSendLocked = $event" />
     </section>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { useLocale } from '../../../composables/useLocale'
 import { buildYidaStaticPlan, createYidaProtocolExample, parseYidaStaticRows, validateYidaStaticConfig, YidaStaticPlanError, type YidaProtocolConfig, type YidaStaticPlan, type YidaStaticRowIssue } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError, type YidaProjectAllocationPreview } from '../../../../../../plugins/plugin-integration-core/lib/stock-preparation-yida-allocation.mjs'
 import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
+import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationYidaConnectionReuse from './StockPreparationYidaConnectionReuse.vue'
 import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendPanel.vue'
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
@@ -210,6 +234,11 @@ import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwne
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
 import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
+
+/** What the server last said about the setup, for the page around this panel. */
+const emit = defineEmits<{ phase: [phase: 'reading' | 'unconfirmed' | 'closed' | 'setup' | 'enabled' | 'multi-target-off'] }>()
+const { locale } = useLocale()
+const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 
 type AllocationMode = 'original' | 'equal_integer' | 'equal_decimal_exact'
 const sourceFields = STOCK_PREP_YIDA_SOURCE_FIELDS
@@ -338,6 +367,7 @@ const showStatusRetry = computed(() => !invalidated.value && !busy.value && retr
 const statusText = computed(() => {
   if (invalidated.value) return errorCode.value.endsWith('_DENIED') ? '当前登录账号不是宜搭锚点 owner 或没有权限；请用锚点 owner 账号登录。' : '登录会话已变化；请刷新页面。'
   if (busy.value && state.value === null) return '正在读取服务器状态…'
+  if (showStatusRetry.value) return '服务器状态未确认，自动重新读取已停止；确认之前不能保存。'
   if (uncertain.value) return '服务器状态未确认，系统正在自动重新读取；确认之前不能保存。'
   if (!state.value) return '尚未读到服务器状态。'
   if (state.value.status === 'initialized') return '这张表单已保存启用。'
@@ -371,6 +401,8 @@ const saveHints: Readonly<Record<string, string>> = Object.freeze({
 const errorHint = computed(() => {
   if (errorCode.value === '') return ''
   if (errorCode.value.startsWith('YIDA_CONNECTION_TEST_') || errorCode.value === probeErrorCode.value) return refusalHints[errorCode.value] ?? ''
+  // The server gives a missing owner registration and a passing fault the same code.
+  if (errorCode.value === 'YIDA_INITIALIZATION_UNAVAILABLE' && !state.value) return '可能是网络或服务器暂时故障，也可能是服务器还没有登记接入负责人。重新读取后仍是这样，请实施人员先在服务器上核对登记。'
   return saveHints[errorCode.value] ?? ''
 })
 // The pair sent for the shown outcome and the pair that got 'ok' are NON-reactive copies, never exposed to the
@@ -988,6 +1020,41 @@ const stepGuide = computed(() => {
     state: done[index] ? 'done' : index === current ? 'current' : 'todo' }))
 })
 
+// ── what shows (display only) ────────────────────────────────────────────────────────────────────────
+const rootEl = ref<HTMLElement | null>(null)
+const shownStep = ref(1)
+/** Stays true once the setup is known to be done: a later refusal or session change never brings the steps back. */
+const setupDone = ref(false)
+watch(initialized, done => { if (done) setupDone.value = true }, { flush: 'sync' })
+const legacyOpen = ref(false)
+const legacyShown = computed(() => legacyOpen.value || ownerSendLocked.value)
+function stepVisible(step: number): boolean { return setupDone.value || shownStep.value === step }
+async function showStep(step: number): Promise<void> {
+  shownStep.value = step
+  await nextTick()
+  rootEl.value?.querySelector<HTMLElement>(`[data-step="${step}"] > legend`)?.focus()
+}
+const statusEl = ref<HTMLElement | null>(null)
+/** The refusal of a request is written above the steps. On a phone that is far from the button that sent it. */
+async function showRefusal(request: () => Promise<void>, connection = false): Promise<void> {
+  await request()
+  if (!invalidated.value && !(connection ? connectionError.value : errorCode.value)) return
+  await nextTick()
+  statusEl.value?.scrollIntoView?.({ block: 'nearest' })
+}
+const switches = computed(() => [
+  { key: 'multi-target', label: bi('多目标配置', 'Multiple targets'), on: state.value?.multiTargetEnabled === true },
+  { key: 'send', label: bi('发送', 'Sending'), on: state.value?.sendEnabled === true },
+  { key: 'saved-connections', label: bi('保存连接', 'Saved connections'), on: savedConnectionsOn.value },
+  { key: 'form-fields', label: bi('读取表单字段', 'Form field reading'), on: formFieldsReadOn.value },
+])
+watch(() => {
+  if (invalidated.value) return 'closed'
+  if (uncertain.value || !state.value) return busy.value || !errorCode.value ? 'reading' : 'unconfirmed'
+  if (!initialized.value) return 'setup'
+  return state.value.multiTargetEnabled ? 'enabled' : 'multi-target-off'
+}, phase => emit('phase', phase), { immediate: true })
+
 onMounted(() => {
   // Capture a real session now, so a principal change clears typed secrets even before the first read.
   try { sessionClient() } catch (error) { invalidated.value = true; errorCode.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'; return }
@@ -999,11 +1066,15 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 
 <style scoped>
 .sp-yida-setup { display: grid; gap: var(--ms-space-3); min-width: 0; padding: var(--ms-space-4); border: 1px solid var(--ms-border-light); border-radius: 8px; background: var(--ms-bg-page); }
-.sp-yida-setup h3, .sp-yida-setup h4, .sp-yida-setup p { margin: 0; overflow-wrap: anywhere; }
+.sp-yida-setup h4, .sp-yida-setup p { margin: 0; overflow-wrap: anywhere; }
 .sp-yida-setup__steps { display: flex; flex-wrap: wrap; gap: var(--ms-space-2); margin: 0; padding: 0; list-style: none; }
-.sp-yida-setup__steps li { padding: 2px 8px; border: 1px solid var(--ms-border-light); border-radius: 6px; color: var(--ms-text-3); }
-.sp-yida-setup__steps li[data-state="done"] { color: var(--ms-text-2); }
-.sp-yida-setup__steps li[data-state="current"] { color: var(--ms-text-1); border-color: var(--ms-color-primary); font-weight: 600; }
+.sp-yida-setup .sp-yida-setup__steps button { padding: 2px 8px; color: var(--ms-text-3); }
+.sp-yida-setup .sp-yida-setup__steps li[data-state="done"] button { color: var(--ms-text-2); }
+.sp-yida-setup .sp-yida-setup__steps li[data-state="current"] button { color: var(--ms-text-1); font-weight: 600; }
+.sp-yida-setup .sp-yida-setup__steps button[aria-pressed="true"] { border-color: var(--ms-color-primary); }
+.sp-yida-setup__body { display: grid; gap: var(--ms-space-3); min-width: 0; }
+.sp-yida-setup__summary { display: grid; gap: var(--ms-space-2); }
+.sp-yida-setup__step-nav { display: flex; gap: var(--ms-space-2); }
 .sp-yida-setup__step { display: grid; gap: var(--ms-space-3); min-width: 0; margin: 0; padding: var(--ms-space-3); border: 1px solid var(--ms-border-light); border-radius: 6px; }
 .sp-yida-setup__step legend { font-weight: 600; padding: 0 4px; }
 .sp-yida-setup__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--ms-space-3); }
@@ -1015,9 +1086,9 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 .sp-yida-setup input, .sp-yida-setup select, .sp-yida-setup textarea { padding: 6px; border: 1px solid var(--ms-border-light); border-radius: 6px; }
 .sp-yida-setup button { justify-self: start; padding: 6px 12px; border: 1px solid var(--ms-border-light); border-radius: 6px; background: var(--ms-bg-page); cursor: pointer; }
 .sp-yida-setup__primary { border-color: var(--ms-color-primary); font-weight: 600; }
-.sp-yida-setup__req { color: var(--ms-danger); margin-left: 2px; }
+.sp-yida-setup__req { color: var(--ms-color-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
-.sp-yida-setup__error { color: var(--ms-danger); }
+.sp-yida-setup__error { color: var(--ms-color-danger); }
 .sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
 .sp-yida-setup__map-check { flex-basis: 100%; display: grid; gap: var(--ms-space-1); color: var(--ms-text-2); }

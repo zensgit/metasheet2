@@ -25,9 +25,16 @@
     <!-- G3: opening the summary is a person's own click, so its failure is visible. The words come from the
          project page's own table; a second wording here would not match the error-code list. -->
     <p v-else-if="error" class="sp-summary__error" data-testid="stock-prep-project-summary-error" role="status">
-      {{ bi(error.text.zh, error.text.en) }}
-      <code v-if="error.code">{{ error.code }}</code>
-      <span v-if="error.text.zhNext" class="sp-summary__hint">{{ bi(error.text.zhNext, error.text.enNext ?? '') }}</span>
+      <template v-if="listed && error.code === 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND'">
+        {{ canPull
+          ? bi('还没有拉取过，点「拉取」把数据拉进来。', 'No pull yet. Select “Pull” to bring in the data.')
+          : bi('还没有拉取过，请联系负责拉取的同事。', 'No pull yet. Contact the colleague responsible for pulling data.') }}
+      </template>
+      <template v-else>
+        {{ bi(error.text.zh, error.text.en) }}
+        <code v-if="error.code">{{ error.code }}</code>
+        <span v-if="error.text.zhNext" class="sp-summary__hint">{{ bi(error.text.zhNext, error.text.enNext ?? '') }}</span>
+      </template>
     </p>
     <dl v-else-if="board" class="sp-summary__metrics">
       <div data-testid="stock-prep-project-summary-rows">
@@ -80,6 +87,8 @@ const props = withDefaults(defineProps<{
   projectNo: string
   /** The list's own name for the project; the board's is only the fallback. */
   projectName?: string | null
+  listed?: boolean
+  canPull?: boolean
   /** The list knows this project but does not show it right now. */
   outsideList?: boolean
 }>(), { scope: () => ({}), projectName: null, outsideList: false })

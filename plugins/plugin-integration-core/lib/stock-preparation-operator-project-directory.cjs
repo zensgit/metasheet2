@@ -151,7 +151,7 @@ function normalizeAuditCreatedAt(createdAt) {
 
 /**
  * The last time ONE project's materials workbook left the system, from the values-free audit trail.
- * 项目备料页's reader — one project, one row, exact.
+ * 项目备料页's reader — one project, exact.
  *
  * DEGRADES, never fails: an audit store without `list` (or one that throws) yields `null` and the
  * board still answers. The timestamp is a convenience on a status bar — a page that 500s because a
@@ -178,12 +178,12 @@ async function lastExportAtFor(audit, { tenantId, projectNo }) {
       tenantId,
       projectId: projectNo,
       action: PREP_LINE_EXPORT_AUDIT_ACTION,
-      limit: 1,
+      limit: EXPORT_AUDIT_WINDOW,
     })
     const entries = result && Array.isArray(result.entries) ? result.entries : []
-    const first = entries[0]
-    if (!first || !first.createdAt) return null
-    return normalizeAuditCreatedAt(first.createdAt)
+    // A refused export delivered nothing, as in the directory's reader below.
+    const delivered = entries.find((entry) => entry && entry.mode !== PREP_LINE_EXPORT_REFUSED_MODE)
+    return delivered && delivered.createdAt ? normalizeAuditCreatedAt(delivered.createdAt) : null
   } catch {
     return null
   }
@@ -626,6 +626,11 @@ async function listOperatorProjectDirectory({
       row.archived = registry ? registry.status === 'archived' : null
       row.pulledRowCount = registry && Number.isInteger(registry.rowCount) ? registry.rowCount : null
       row.missingComponentsCount = registry && Number.isInteger(registry.missingComponentsCount) ? registry.missingComponentsCount : null
+      // The last pull, so a card does not call a half-written table finished. Null for a governed project: its refresh
+      // state below answers that, and a settled one may still carry the stamp of an older pull.
+      const governed = Boolean(rowProjectNo && refreshFacts && refreshFacts.byProjectNo instanceof Map && refreshFacts.byProjectNo.has(rowProjectNo))
+      row.lastPullOutcome = registry && !governed ? registry.lastPullOutcome ?? null : null
+      row.lastPullCode = registry && !governed ? registry.lastPullCode ?? null : null
       // 8(c): the hold count alone (the union above folds it into pendingDecisionCount), the pending reviews, and the
       // closed blocked token — null for a not-governed or settled-complete project, never a guessed 「可以导出」.
       if (refreshFacts) {

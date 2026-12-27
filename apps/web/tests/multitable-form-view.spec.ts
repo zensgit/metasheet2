@@ -10,6 +10,25 @@ async function flushUi(cycles = 4) {
 }
 
 describe('MetaFormView attachment flow', () => {
+  it('reads a tick box stored as text by an older paste like the real value', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const data = { yes: true, no: false, oldYes: 'true', oldNo: 'false' }
+    const app = createApp({
+      render: () => h(MetaFormView, {
+        fields: Object.keys(data).map((id) => ({ id, name: id, type: 'boolean' })),
+        record: { id: 'rec_1', version: 1, data }, loading: false, readOnly: false, onSubmit: vi.fn(), onOpenLinkPicker: vi.fn(),
+      }),
+    })
+    app.mount(container)
+    await flushUi()
+    const boxes = [...container.querySelectorAll<HTMLLabelElement>('.meta-form-view__check')]
+    expect(boxes.map((box) => box.querySelector('input')?.checked)).toEqual([true, false, true, false])
+    expect(boxes[3].textContent?.trim()).toBe(boxes[1].textContent?.trim())
+    app.unmount()
+    container.remove()
+  })
+
   it('renders longText as textarea and submits multiline values unchanged', async () => {
     const submitSpy = vi.fn()
     const container = document.createElement('div')
@@ -1201,5 +1220,512 @@ describe('MetaFormView number boxes: a draft the box cannot read', () => {
     await form.submit()
     expect(form.submitSpy).toHaveBeenCalledWith({ fld_qty: -3, fld_note: 'kept' })
     form.unmount()
+  })
+})
+
+describe('MetaFormView date fields', () => {
+  function mountDates(options: { day?: unknown; other?: unknown; readOnly?: boolean; required?: boolean; id?: string } = {}) {
+    const submitSpy = vi.fn()
+    const record = ref({
+      id: options.id ?? 'rec_A',
+      version: 1,
+      data: { fld_day: options.day ?? '2031-01-02', fld_other: options.other ?? '2031-02-02' },
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render() {
+        return h(MetaFormView, {
+          fields: [
+            { id: 'fld_day', name: 'Day', type: 'date', required: options.required ?? false },
+            { id: 'fld_other', name: 'Other', type: 'date' },
+          ],
+          record: record.value,
+          loading: false,
+          readOnly: options.readOnly ?? false,
+          onSubmit: submitSpy,
+          onOpenLinkPicker: vi.fn(),
+        })
+      },
+    })
+    app.mount(container)
+    return {
+      container,
+      submitSpy,
+      record,
+      day: () => container.querySelector('#field_fld_day') as HTMLInputElement,
+      other: () => container.querySelector('#field_fld_other') as HTMLInputElement,
+      unmount() {
+        app.unmount()
+        container.remove()
+      },
+    }
+  }
+
+  it('keeps the field id, label, required state, and read-only disabled input', async () => {
+    const form = mountDates({ required: true, readOnly: true })
+    await flushUi()
+    const input = form.day()
+    expect(input.id).toBe('field_fld_day')
+    expect(form.container.querySelector('label[for="field_fld_day"]')).not.toBeNull()
+    expect(input.getAttribute('aria-required')).toBe('true')
+    expect(input.disabled).toBe(true)
+    expect(input.value).toBe('2031-01-02')
+    form.unmount()
+  })
+
+  it('an invalid draft blocks submit of the previous day and a corrected day submits once', async () => {
+    const form = mountDates({ required: true })
+    await flushUi()
+    const input = form.day()
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(input.value).toBe('2027-02-29')
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).not.toHaveBeenCalled()
+    expect(form.container.querySelector('#error_fld_day')?.textContent).toMatch(/Date is not valid|日期无效/)
+    input.value = '20261225'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(input.value).toBe('2026-12-25')
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).toHaveBeenCalledTimes(1)
+    expect(form.submitSpy).toHaveBeenCalledWith({ fld_day: '2026-12-25', fld_other: '2031-02-02' })
+    form.unmount()
+  })
+
+  it.each(['date', 'dateTime'] as const)('keeps an invalid %s draft dirty through a same-record loading refresh', async type => {
+    const submitSpy = vi.fn()
+    const dirtySpy = vi.fn()
+    const stored = type === 'date' ? '2031-01-02' : '2026-01-15T00:00:00.000Z'
+    const record = ref({ id: 'rec_A', version: 1, data: { when: stored, note: 'before' } })
+    const loading = ref(false)
+    const locked = ref(false)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(() => h(MetaFormView, {
+      fields: [{
+        id: 'when',
+        name: 'When',
+        type,
+        ...(type === 'dateTime' ? { property: { timezone: 'Etc/UTC' } } : {}),
+      }],
+      record: record.value,
+      loading: loading.value,
+      readOnly: locked.value,
+      onSubmit: submitSpy,
+      'onUpdate:dirty': dirtySpy,
+      onOpenLinkPicker: vi.fn(),
+    }))
+    app.mount(container)
+    try {
+      await flushUi()
+      const input = () => container.querySelector<HTMLInputElement>('#field_when')!
+      const typeDraft = (value: string) => {
+        input().value = value
+        input().dispatchEvent(new Event('input', { bubbles: true }))
+        input().dispatchEvent(new Event('change', { bubbles: true }))
+      }
+      const submit = () => container.querySelector('form')!.dispatchEvent(new Event('submit'))
+      const invalidDraft = type === 'date' ? '2027-02-29' : '2026-06-15 25:00'
+
+      typeDraft(invalidDraft)
+      await flushUi()
+      expect.soft(dirtySpy).toHaveBeenLastCalledWith(true)
+
+      loading.value = true
+      await flushUi(1)
+      expect(container.querySelector('form')?.style.display).toBe('none')
+      submit()
+      await flushUi()
+      expect(submitSpy).not.toHaveBeenCalled()
+      record.value = { ...record.value, data: { ...record.value.data } }
+      loading.value = false
+      await flushUi()
+      expect.soft(input().value).toBe(invalidDraft)
+      submit()
+      await flushUi()
+      expect.soft(submitSpy).not.toHaveBeenCalled()
+
+      record.value = { ...record.value, version: 2, data: { ...record.value.data, note: 'updated' } }
+      await flushUi()
+      expect.soft(input().value).toBe(invalidDraft)
+      expect.soft(dirtySpy).toHaveBeenLastCalledWith(true)
+      submit()
+      await flushUi()
+      expect.soft(submitSpy).not.toHaveBeenCalled()
+
+      typeDraft(type === 'date' ? '20261226' : '2026-06-16 11:00')
+      await flushUi()
+      submit()
+      await flushUi()
+      expect(submitSpy).toHaveBeenCalledTimes(1)
+      expect(submitSpy).toHaveBeenCalledWith({
+        note: 'updated',
+        when: type === 'date' ? '2026-12-26' : '2026-06-16T11:00:00.000Z',
+      })
+      typeDraft(invalidDraft)
+      await flushUi()
+      locked.value = true
+      await flushUi()
+      expect(input().disabled).toBe(true)
+      expect(input().value).not.toBe(invalidDraft)
+      locked.value = false
+      await flushUi()
+      expect(input().value).not.toBe(invalidDraft)
+    } finally {
+      app.unmount()
+      container.remove()
+    }
+  })
+
+  it('picking a day writes it once, and another field or record does not inherit the draft', async () => {
+    const form = mountDates()
+    await flushUi()
+    form.day().value = 'nope'
+    form.day().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(form.other().value).toBe('2031-02-02')
+    const openOther = () => (form.container.querySelector('#field_fld_other')?.closest('.ms-date')?.querySelector('[data-ms-date-button]') as HTMLButtonElement).click()
+    openOther()
+    await flushUi()
+    ;(form.container.querySelector('[data-date="2031-02-03"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(form.other().value).toBe('2031-02-03')
+    openOther()
+    await flushUi()
+    ;(form.container.querySelector('[data-date="2031-02-03"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(form.other().value).toBe('2031-02-03')
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).not.toHaveBeenCalled()
+    form.record.value = { id: 'rec_B', version: 1, data: { fld_day: '2031-05-05', fld_other: '2031-06-06' } }
+    await flushUi()
+    expect(form.day().value).toBe('2031-05-05')
+    expect(form.other().value).toBe('2031-06-06')
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).toHaveBeenCalledTimes(1)
+    expect(form.submitSpy).toHaveBeenCalledWith({ fld_day: '2031-05-05', fld_other: '2031-06-06' })
+    form.unmount()
+  })
+
+  it.each(['date', 'dateTime'])('keeps a bad %s draft on the current page when the first page also has an error', async type => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const onSubmit = vi.fn()
+    const app = createApp(MetaFormView, {
+      fields: [
+        { id: 'note', name: 'Note', type: 'string', required: true },
+        { id: 'when', name: 'When', type },
+      ],
+      record: null, readOnly: false, loading: false, onSubmit,
+      formLayout: { pages: [
+        { id: 'p1', title: 'First', fieldIds: ['note'] },
+        { id: 'p2', title: 'Second', fieldIds: ['when'] },
+      ] },
+    })
+    app.mount(container)
+    try {
+      await flushUi()
+      container.querySelector<HTMLButtonElement>('[data-form-next]')!.click()
+      await flushUi()
+      const input = container.querySelector<HTMLInputElement>('#field_when')!
+      input.value = type === 'date' ? '2027-02-29' : '2027-03-01 25:00'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      const submit = () => container.querySelector('form')!.dispatchEvent(new Event('submit'))
+      submit()
+      await flushUi()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 2 of 2')
+      expect(container.querySelector('#field_when')).toBe(input)
+      input.value = type === 'date' ? '2028-02-29' : '2027-03-01 12:00'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+      submit()
+      await flushUi()
+      expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 1 of 2')
+      expect(onSubmit).not.toHaveBeenCalled()
+    } finally {
+      app.unmount()
+      container.remove()
+    }
+  })
+
+  it('does not submit an old required day after clearing a rejected replacement twice', async () => {
+    const form = mountDates({ required: true })
+    await flushUi()
+    const input = form.day()
+    for (const [index, value] of ['', '2027-02-29', ''].entries()) {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      if (index > 0) input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+    }
+    form.container.querySelector('form')!.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).not.toHaveBeenCalled()
+    expect(form.container.querySelector('#error_fld_day')?.textContent).toContain('Day')
+    form.unmount()
+  })
+
+  it('a valid day turned invalid stays on its page, keeps the text, and does not submit the valid day', async () => {
+    const submitSpy = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render() {
+        return h(MetaFormView, {
+          fields: [
+            { id: 'fld_day', name: 'Day', type: 'date' },
+            { id: 'fld_note', name: 'Note', type: 'string' },
+          ],
+          record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02', fld_note: 'kept' } },
+          loading: false,
+          readOnly: false,
+          formLayout: {
+            pages: [
+              { id: 'p1', title: 'First', fieldIds: ['fld_day'] },
+              { id: 'p2', title: 'Second', fieldIds: ['fld_note'] },
+            ],
+          },
+          onSubmit: submitSpy,
+          onOpenLinkPicker: vi.fn(),
+        })
+      },
+    })
+    app.mount(container)
+    await flushUi()
+    const input = () => container.querySelector('#field_fld_day') as HTMLInputElement
+    input().value = '20261225'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    input().dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    input().value = '2027-02-29'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('[data-form-next]')?.click()
+    await flushUi()
+    expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 1 of 2')
+    expect(input().value).toBe('2027-02-29')
+    container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).not.toHaveBeenCalled()
+    expect(container.querySelector('#error_fld_day')?.textContent).toMatch(/Date is not valid|日期无效/)
+    input().value = '20261226'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    input().dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('[data-form-next]')?.click()
+    await flushUi()
+    expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 2 of 2')
+    container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).toHaveBeenCalledTimes(1)
+    expect(submitSpy).toHaveBeenCalledWith({ fld_day: '2026-12-26', fld_note: 'kept' })
+    app.unmount()
+    container.remove()
+  })
+
+  it('a valid date-time turned unparseable stays on its page and does not keep blocking once it parses', async () => {
+    const submitSpy = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const stored = '2026-01-15T00:00:00.000Z'
+    const app = createApp({
+      render() {
+        return h(MetaFormView, {
+          fields: [
+            { id: 'fld_dt', name: 'When', type: 'dateTime' },
+            { id: 'fld_note', name: 'Note', type: 'string' },
+          ],
+          record: { id: 'rec_A', version: 1, data: { fld_dt: stored, fld_note: 'kept' } },
+          loading: false,
+          readOnly: false,
+          formLayout: {
+            pages: [
+              { id: 'p1', title: 'First', fieldIds: ['fld_dt'] },
+              { id: 'p2', title: 'Second', fieldIds: ['fld_note'] },
+            ],
+          },
+          onSubmit: submitSpy,
+          onOpenLinkPicker: vi.fn(),
+        })
+      },
+    })
+    app.mount(container)
+    await flushUi()
+    const input = () => container.querySelector('#field_fld_dt') as HTMLInputElement
+    input().value = '2026-06-15 10:00'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    input().value = '2026-06-15 25:00'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('[data-form-next]')?.click()
+    await flushUi()
+    expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 1 of 2')
+    expect(input().value).toBe('2026-06-15 25:00')
+    container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).not.toHaveBeenCalled()
+    input().value = '2026-06-16 11:00'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('[data-form-next]')?.click()
+    await flushUi()
+    expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 2 of 2')
+    container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).toHaveBeenCalledTimes(1)
+    expect(submitSpy.mock.calls[0][0].fld_dt).not.toBe(stored)
+    expect(submitSpy.mock.calls[0][0].fld_note).toBe('kept')
+    app.unmount()
+    container.remove()
+  })
+
+  it('an empty required date does not submit', async () => {
+    const form = mountDates({ day: '', required: true })
+    await flushUi()
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).not.toHaveBeenCalled()
+    expect(form.container.querySelector('#error_fld_day')?.textContent).toMatch(/Day is required|Day 为必填项/)
+    form.unmount()
+  })
+
+  it('typing over a stored day writes nothing until change or Enter confirms it', async () => {
+    const form = mountDates()
+    await flushUi()
+    const input = form.day()
+    input.value = ''
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).toHaveBeenCalledWith({ fld_day: '2031-01-02', fld_other: '2031-02-02' })
+    form.submitSpy.mockClear()
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).not.toHaveBeenCalled()
+    expect(input.value).toBe('2027-02-29')
+    input.value = '20261227'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushUi()
+    form.container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(form.submitSpy).toHaveBeenCalledTimes(1)
+    expect(form.submitSpy).toHaveBeenCalledWith({ fld_day: '2026-12-27', fld_other: '2031-02-02' })
+    form.unmount()
+  })
+
+  it('reset clears an unaccepted illegal date and date-time draft and submits the stored values', async () => {
+    const submitSpy = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const stored = '2026-01-15T00:00:00.000Z'
+    const app = createApp({
+      render() {
+        return h(MetaFormView, {
+          fields: [
+            { id: 'fld_day', name: 'Day', type: 'date' },
+            { id: 'fld_dt', name: 'When', type: 'dateTime' },
+            { id: 'fld_note', name: 'Note', type: 'string' },
+          ],
+          record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02', fld_dt: stored, fld_note: 'kept' } },
+          loading: false,
+          readOnly: false,
+          formLayout: {
+            pages: [
+              { id: 'p1', title: 'First', fieldIds: ['fld_day', 'fld_dt'] },
+              { id: 'p2', title: 'Second', fieldIds: ['fld_note'] },
+            ],
+          },
+          onSubmit: submitSpy,
+          onOpenLinkPicker: vi.fn(),
+        })
+      },
+    })
+    app.mount(container)
+    await flushUi()
+    const day = () => container.querySelector('#field_fld_day') as HTMLInputElement
+    const when = () => container.querySelector('#field_fld_dt') as HTMLInputElement
+    const shown = when().value
+    day().value = '2027-02-29'
+    day().dispatchEvent(new Event('input', { bubbles: true }))
+    day().dispatchEvent(new Event('change', { bubbles: true }))
+    when().value = '2026-06-15 25:00'
+    when().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('[data-form-next]')?.click()
+    await flushUi()
+    expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 1 of 2')
+    ;(container.querySelector('.meta-form-view__reset') as HTMLButtonElement).click()
+    await flushUi()
+    expect(day().value).toBe('2031-01-02')
+    expect(when().value).toBe(shown)
+    container.querySelector<HTMLButtonElement>('[data-form-next]')?.click()
+    await flushUi()
+    expect(container.querySelector('[data-form-page-indicator]')?.textContent).toContain('Page 2 of 2')
+    container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).toHaveBeenCalledTimes(1)
+    expect(submitSpy).toHaveBeenCalledWith({ fld_day: '2031-01-02', fld_dt: stored, fld_note: 'kept' })
+    app.unmount()
+    container.remove()
+  })
+
+  it('skips an unreadable date prefill and keeps a readable day or instant', async () => {
+    const submitSpy = vi.fn()
+    const instant = '2026-09-23T16:00:00.000Z'
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render() {
+        return h(MetaFormView, {
+          fields: [
+            { id: 'fld_day', name: 'Day', type: 'date' },
+            { id: 'fld_kept', name: 'Kept', type: 'date' },
+            { id: 'fld_instant', name: 'Instant', type: 'date' },
+          ],
+          record: null,
+          loading: false,
+          readOnly: false,
+          initialValues: {
+            fld_day: 'nope',
+            fld_kept: '2026/9/18',
+            fld_instant: instant,
+          },
+          onSubmit: submitSpy,
+          onOpenLinkPicker: vi.fn(),
+        })
+      },
+    })
+    app.mount(container)
+    await flushUi()
+    expect((container.querySelector('#field_fld_day') as HTMLInputElement).value).toBe('')
+    expect((container.querySelector('#field_fld_kept') as HTMLInputElement).value).toBe('2026-09-18')
+    container.querySelector('form')?.dispatchEvent(new Event('submit'))
+    await flushUi()
+    expect(submitSpy).toHaveBeenCalledTimes(1)
+    const payload = submitSpy.mock.calls[0][0] as Record<string, unknown>
+    expect(payload.fld_day).toBeUndefined()
+    expect(payload.fld_kept).toBe('2026/9/18')
+    expect(payload.fld_instant).toBe(instant)
+    app.unmount()
+    container.remove()
   })
 })

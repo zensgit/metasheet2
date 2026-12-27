@@ -2582,7 +2582,7 @@ function resolveResponder(method: string, path: string): Responder | null {
     return ({ route, state }) => {
       const projectNo = decodeURIComponent(BOARD_PATTERN.exec(path)![1])
       const known = state.projects.some((row) => row.projectNo === projectNo)
-      if (!known) return json(route, 404, refusal('STOCK_PREPARATION_PROJECT_NOT_FOUND'))
+      if (!known) return json(route, 404, refusal('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND'))
       return json(route, 200, envelope(synBoard(projectNo, state)))
     }
   }

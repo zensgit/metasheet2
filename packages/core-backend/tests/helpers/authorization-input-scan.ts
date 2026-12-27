@@ -54,7 +54,14 @@ export const INPUT_TABLES = [
 
 export const CASCADE_PARENT_TABLES = ['roles', 'permissions', 'directory_departments', 'platform_member_groups'] as const
 
-export const SCANNED_TABLES: ReadonlySet<string> = new Set([...INPUT_TABLES, ...CASCADE_PARENT_TABLES])
+/**
+ * Tables that decide which organization a user's grants apply in (MO-A3a, ADR v5 C.1): authorization inputs whose
+ * production writers are registered like any other, but which the privilege classifier does not read, so they are not
+ * in `INPUT_TABLES` (that list equals the classifier's table constant, and the migration judge is keyed on it).
+ */
+export const SCOPE_INPUT_TABLES = ['user_home_org'] as const
+
+export const SCANNED_TABLES: ReadonlySet<string> = new Set([...INPUT_TABLES, ...SCOPE_INPUT_TABLES, ...CASCADE_PARENT_TABLES])
 
 export const USERS_INPUT_COLUMNS = ['role', 'is_admin', 'permissions'] as const
 

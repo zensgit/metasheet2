@@ -1174,6 +1174,15 @@ async function moduleCompletionFlagsRenderYesNoTextAndBlankWhenUnset() {
   assert.equal(unsetRow[columnIndex('warehouseDone')], null, 'R13: an unset flag is a blank cell, not 否')
 }
 
+async function moduleLegacyCompletionText() {
+  const { records, target } = moduleSubstrate({
+    seedOrder: () => [mainRow(PROJECT_A, { procurementDone: 'true', warehouseDone: 'false', material: 'false' }, 'rec_1')],
+  })
+  const { rows } = await exportStockPreparationPrepLines({ recordsApi: records, target, projectNo: PROJECT_A, permission: 'admin' })
+  assert.deepEqual([rows[0][columnIndex('procurementDone')], rows[0][columnIndex('warehouseDone')]], ['是', '否'])
+  assert.equal(rows[0][columnIndex('material')], 'false')
+}
+
 async function moduleDateCompletionColumnsPassThroughLikeDemandDate() {
   const { records, target } = moduleSubstrate()
   const result = await exportStockPreparationPrepLines({
@@ -2309,6 +2318,7 @@ async function main() {
 
   await moduleExactSeventeenColumnHeaderOrder()
   await moduleCompletionFlagsRenderYesNoTextAndBlankWhenUnset()
+  await moduleLegacyCompletionText()
   await moduleDateCompletionColumnsPassThroughLikeDemandDate()
   await moduleTargetPredatingPR5447StillExportsAndReportsTheFive()
 

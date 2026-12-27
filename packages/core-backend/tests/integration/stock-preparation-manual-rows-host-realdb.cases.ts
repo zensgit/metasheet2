@@ -1506,6 +1506,8 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         await run()
       } finally {
         await q('DELETE FROM user_orgs WHERE org_id = $1', [tenantId])
+        // MO-A3a: the first membership named this organization the member's home; that row goes before the organization.
+        await q('DELETE FROM user_home_org WHERE org_id = $1', [tenantId])
         await q('DELETE FROM orgs WHERE org_id = $1', [tenantId])
       }
     }

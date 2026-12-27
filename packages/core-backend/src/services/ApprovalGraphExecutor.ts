@@ -277,9 +277,10 @@ export function isEmptyValue(value: unknown): boolean {
 // Lock-8 L8-B (approval-lock8-field-vocabulary-20260817.md §1.2, OD-L8-4/OD-L8-5/OD-L8-8): the
 // granularity enum `date_range.props.dateType` declares. Exactly D-2's two shipped value contracts
 // are reused — 'date' compares as the strict lexicographic civil-date string
-// (`isValidIsoCalendarDate`); 'date_half_day' and 'date_minute' BOTH compare as Date.parse-able
-// instants (§1.2: "each arm reuses D-2's shipped value contract rather than inventing a third" —
-// the corpus's 3-way granularity enum maps onto our 2 value contracts, not a third).
+// (`isValidIsoCalendarDate`). 'date_half_day' and 'date_minute' still accept a Date.parse instant
+// (§1.2: each arm reuses a shipped value contract, not a third). Their order uses the civil clock
+// when both endpoints are offset-free `YYYY-MM-DDTHH:mm` with optional `:ss` and fractional seconds; an
+// explicit offset, a mix, or any other shape keeps the Date.parse order.
 export const DATE_RANGE_DATE_TYPES = new Set(['date', 'date_half_day', 'date_minute'])
 
 function isDateRangeEndpointValid(dateType: unknown, value: unknown): boolean {
@@ -293,13 +294,34 @@ function isDateRangeEndpointValid(dateType: unknown, value: unknown): boolean {
   return false
 }
 
-/** -1 / 0 / 1 per the arm's own comparison rule (lexicographic for 'date', epoch otherwise). */
+const OFFSET_FREE_WALL_CLOCK = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/
+
+// Civil milliseconds of an offset-free `YYYY-MM-DDTHH:mm`, optional `:ss`, optional fractional seconds.
+// Both ends must match. Appending `Z` before `Date.parse` keeps those clock fields. An explicit
+// offset, a mix, or any other shape returns null and stays on absolute `Date.parse`.
+function offsetFreeWallClockMs(value: string): number | null {
+  const match = OFFSET_FREE_WALL_CLOCK.exec(value)
+  if (!match) return null
+  const hour = Number(match[2])
+  const minute = Number(match[3])
+  const second = match[4] === undefined ? 0 : Number(match[4])
+  if (hour > 23 || minute > 59 || second > 59) return null
+  if (!isValidIsoCalendarDate(match[1])) return null
+  const ms = Date.parse(`${value}Z`)
+  return Number.isNaN(ms) ? null : ms
+}
+
+/** -1 / 0 / 1 (lexicographic for 'date'; civil clock for an offset-free half-day or minute pair;
+ * epoch otherwise). */
 function compareDateRangeEndpoints(dateType: unknown, a: string, b: string): number {
   if (dateType === 'date') {
     return a < b ? -1 : a > b ? 1 : 0
   }
-  const left = Date.parse(a)
-  const right = Date.parse(b)
+  const wallClock = dateType === 'date_half_day' || dateType === 'date_minute'
+  const leftWall = wallClock ? offsetFreeWallClockMs(a) : null
+  const rightWall = wallClock ? offsetFreeWallClockMs(b) : null
+  const left = leftWall !== null && rightWall !== null ? leftWall : Date.parse(a)
+  const right = leftWall !== null && rightWall !== null ? rightWall : Date.parse(b)
   return left < right ? -1 : left > right ? 1 : 0
 }
 

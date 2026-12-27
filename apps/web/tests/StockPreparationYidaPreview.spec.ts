@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App as VueApp } from 'vue'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
 import { parseYidaRuleTemplate } from '../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
+import { useLocale } from '../src/composables/useLocale'
 import { buildYidaSetupConfig, defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS } from '../src/services/integration/yidaSetupMapping'
 
 // 宜搭表单配置（四步，T-13）. Mocked HTTP/jsdom only: synthetic identifiers and credentials, no real JWT,
@@ -43,7 +44,7 @@ describe('宜搭表单配置 — four operator steps', () => {
   let app: VueApp<Element> | null = null
   let root: HTMLDivElement | null = null
   const fetchSpy = vi.fn()
-  beforeEach(() => { localStorage.setItem('auth_token', token); fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy) })
+  beforeEach(() => { useLocale().setLocale('zh-CN'); localStorage.setItem('auth_token', token); fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy) })
   afterEach(() => { app?.unmount(); root?.remove(); app = null; root = null; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
 
   async function mount(first: Response = json(ready())) {
@@ -102,19 +103,187 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(absent('status-retry')).toBe(true)
   })
 
+  // ── one step at a time ─────────────────────────────────────────────────────────────────────────────
+  /** Which steps are on screen: a hidden one stays in the page with everything typed in it. */
+  const shownSteps = () => ['form-info', 'mapping', 'preview', 'save']
+    .flatMap((id, index) => !absent(id) && q(id).style.display !== 'none' && !q(id).closest('[data-testid="sp-yida-body"][style*="none"]') ? [index + 1] : [])
+
+  it('shows one step at a time, moves only when asked, and keeps everything typed', async () => {
+    await mount()
+    expect(shownSteps()).toEqual([1])
+    expect(absent('prev')).toBe(true)
+    await fillStep1(); await testOk()
+    expect(q('step-1').textContent).toContain('已完成')
+    expect(shownSteps()).toEqual([1])
+    await click('next')
+    expect(shownSteps()).toEqual([2])
+    expect(document.activeElement).toBe(q('mapping').querySelector('legend'))
+    // The mapping is complete with this, and the reader is still checking it.
+    await type('map-options-8', 'normal\nrush')
+    expect(q('step-2').textContent).toBe('2 字段映射（已完成）')
+    expect(shownSteps()).toEqual([2])
+    await click('next'); await click('run')
+    expect(q('step-3').textContent).toBe('3 预演（已完成）')
+    expect(shownSteps()).toEqual([3])
+    await click('next')
+    expect(shownSteps()).toEqual([4])
+    expect(absent('next')).toBe(true)
+    await type('review', 'SYN-REVIEW')
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(false)
+    await click('step-open-1')
+    expect(shownSteps()).toEqual([1])
+    expect(q('step-open-1').getAttribute('aria-pressed')).toBe('true')
+    for (const [key, value] of Object.entries(secrets)) expect(q<HTMLInputElement>(key).value.trim()).toBe(value)
+    await click('step-open-4'); await click('prev')
+    expect(shownSteps()).toEqual([3])
+    expect(q('summary').textContent).toContain('计划创建 2')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('normal\nrush')
+    expect(q<HTMLInputElement>('review').value).toBe('SYN-REVIEW')
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('lets the reader go on with an unfinished step, and says at the end what is missing', async () => {
+    await mount()
+    for (let step = 1; step < 4; step++) await click('next')
+    expect(shownSteps()).toEqual([4])
+    expect(q('save-blocked').textContent).toContain('第 1 步的表单信息没有填完')
+  })
+
+  it('keeps an error on screen whichever step shows', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_THROTTLED', 429)); await click('connection-test')
+    for (const step of [1, 2, 3, 4]) {
+      await click(`step-open-${step}`)
+      for (const id of ['error', 'error-hint', 'status']) expect(q(id).closest('fieldset, [style*="none"]'), `${id} on step ${step}`).toBeNull()
+    }
+  })
+
+  it('moves between steps while a request runs, because only the fields are locked', async () => {
+    await mount(); await fillStep1()
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(() => {})); await click('connection-test')
+    expect(q<HTMLFieldSetElement>('form-info').disabled).toBe(true)
+    expect(q<HTMLButtonElement>('next').matches(':disabled')).toBe(false)
+    await click('next')
+    expect(shownSteps()).toEqual([2])
+  })
+
+  const switchStates = () => Object.fromEntries([...q('switches').querySelectorAll<HTMLElement>('li')].map(item => [item.dataset.switch, item.textContent]))
+
+  it('a finished setup shows a summary with the switches instead of the steps', async () => {
+    await mount(json({ ...initialized(), multiTargetEnabled: true, savedConnectionsEnabled: false }))
+    expect(shownSteps()).toEqual([])
+    expect(q('steps').style.display).toBe('none')
+    for (const id of ['prev', 'next']) expect(absent(id)).toBe(true)
+    expect(q('initialized').textContent).toContain('首次接入已完成。保存配置不会向宜搭发送数据。')
+    expect(switchStates()).toEqual({ 'multi-target': '多目标配置：已开启', send: '发送：未开启', 'saved-connections': '保存连接：未开启',
+      'form-fields': '读取表单字段：已开启' })
+    expect(q('where-next').textContent).toContain('请在各项目的「表设置」里配置推送目标')
+    expect(q('initialized-tech').textContent).toContain(ids.target)
+    expect(root!.textContent).not.toMatch(/canSend|单行 CREATE/)
+  })
+
+  it('a finished setup without the multi-target switch says who has to act', async () => {
+    await mount(json(initialized({ send: true })))
+    expect(switchStates()).toMatchObject({ 'multi-target': '多目标配置：未开启', send: '发送：已开启' })
+    expect(q('where-next').textContent).toContain('需要实施人员在服务器上开启后')
+  })
+
+  it('keeps the older single-row push folded, and unfolds it for as long as a grant is in progress', async () => {
+    await mount(json(initialized({ send: true })))
+    const body = q('body')
+    expect(body.style.display).toBe('none')
+    await click('legacy-toggle')
+    expect(q('legacy-toggle').getAttribute('aria-expanded')).toBe('true')
+    // All three local steps together, and no fourth.
+    expect(shownSteps()).toEqual([1, 2, 3])
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
+    for (const index of STOCK_PREP_YIDA_SOURCE_FIELDS.keys()) await type(`map-target-${index}`, `manual-${index}`)
+    await click('run')
+    expect(q('owner-open').textContent).toBe('打开旧版单行推送确认')
+    await click('owner-open')
+    fetchSpy.mockResolvedValueOnce(json(metadata(), 201)); await click('owner-save')
+    await choose('owner-row', ids.row)
+    fetchSpy.mockResolvedValueOnce(json({ operationId: ids.operation, rowKey: ids.row, planDigest: 'a'.repeat(64), rowPayloadDigest: 'b'.repeat(64),
+      target: { targetRef: ids.target, identityKind: 'owner-attested-single-target', evidenceVersion: 1, reviewRef: 'SYN-REVIEW',
+        organizationId: 'SYN-ORG', appType: 'APP_SYN01', formUuid: 'FORM-SYN-01' },
+      payload: { 'manual-0': 'SYN-P1' },
+      policy: { intent: 'create', maxAttempts: 1, maxTtlMs: 900000, requiresExplicitConfirmation: true, unknownMustNotRetry: true },
+      canSend: false, externalWriteAttempted: false }))
+    await click('owner-preview')
+    // Folding hides it and loses nothing.
+    await click('legacy-toggle')
+    expect(body.style.display).toBe('none')
+    await click('legacy-toggle')
+    await check('owner-ack')
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(() => {})); await click('owner-approve')
+    expect(q<HTMLButtonElement>('legacy-toggle').disabled).toBe(true)
+    expect(body.style.display).toBe('')
+    expect(q('legacy-toggle').getAttribute('aria-expanded')).toBe('true')
+    expect(q('body')).toBe(body)
+  })
+
+  it('never goes back to the steps once the setup is done, not even after a refusal', async () => {
+    await mountWithConnections([connection], { ...initialized(), savedConnectionsEnabled: true })
+    await choose('reuse-select', connectionId); await type('reuse-form', 'FORM-SYN-02')
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_DENIED', 403)); await click('reuse-read')
+    expect(q('status').textContent).toContain('没有权限')
+    expect(absent('initialized')).toBe(true)
+    expect(shownSteps()).toEqual([])
+    expect(q('steps').style.display).toBe('none')
+  })
+
+  it.each([
+    ['setup', () => json(ready())],
+    ['enabled', () => json({ ...initialized(), multiTargetEnabled: true })],
+    ['multi-target-off', () => json(initialized())],
+    ['unconfirmed', () => failure('YIDA_INITIALIZATION_UNAVAILABLE')],
+    ['closed', () => failure('YIDA_INITIALIZATION_DENIED', 403)],
+  ])('tells the page around it that the setup is %s, after reading', async (last, reply) => {
+    const phase = vi.fn()
+    fetchSpy.mockResolvedValueOnce(reply())
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp(StockPreparationYidaPreviewPanel, { onPhase: phase }); app.mount(root); await flush()
+    expect(phase.mock.calls.map(([value]) => value)).toEqual(['reading', last])
+  })
+
   it('a failed status read is retried automatically, then offers one retry button; nothing is POSTed', async () => {
     vi.useFakeTimers()
     await mount(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
-    expect(q('status').textContent).toContain('未确认')
     for (const delay of [2000, 5000, 10000]) {
+      expect(q('status').textContent).toBe('服务器状态未确认，系统正在自动重新读取；确认之前不能保存。')
+      expect(absent('status-retry')).toBe(true)
       fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
       await vi.advanceTimersByTimeAsync(delay); await flush()
     }
     expect(fetchSpy).toHaveBeenCalledTimes(4)
     expect(fetchSpy.mock.calls.every(call => call[1].method === 'GET')).toBe(true)
     expect(q('status-retry')).toBeTruthy()
+    // It has stopped, and says so. The server gives a missing owner registration no code of its own.
+    expect(q('status').textContent).toBe('服务器状态未确认，自动重新读取已停止；确认之前不能保存。')
+    expect(q('error-hint').textContent).toContain('可能是服务器还没有登记接入负责人')
     fetchSpy.mockResolvedValueOnce(json(ready())); await click('status-retry')
     expect(q('status').textContent).toContain('服务器已就绪')
+    expect(absent('error-hint')).toBe(true)
+  })
+
+  it('brings a refusal into view after the request the operator sent, and never after an automatic read', async () => {
+    vi.useFakeTimers()
+    const scrolled: string[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(`${this.getAttribute('data-testid')}|${q('error').textContent}`) }
+    try {
+      await mount(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
+      fetchSpy.mockResolvedValueOnce(json(ready())); await vi.advanceTimersByTimeAsync(2000); await flush()
+      await fillStep1(); await testOk()
+      expect(scrolled).toEqual([])
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_THROTTLED', 429)); await click('connection-test')
+      expect(scrolled.splice(0)).toEqual(['sp-yida-status|YIDA_CONNECTION_TEST_THROTTLED'])
+      await testOk(); await type('map-options-8', 'normal\nrush'); await click('run'); await type('review', 'SYN-REVIEW')
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_ENCRYPTION_NOT_READY')).mockResolvedValueOnce(json(ready()))
+      await click('save-submit'); await flush()
+      expect(scrolled).toEqual(['sp-yida-status|YIDA_INITIALIZATION_ENCRYPTION_NOT_READY'])
+      expect(q('error-hint').textContent).toContain('ENCRYPTION_KEY')
+    } finally { Element.prototype.scrollIntoView = original }
   })
 
   it('测试连接 sends the pair and the named form, then the YiDa fields fill the mapping by label', async () => {
@@ -219,7 +388,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(fetchSpy.mock.calls.slice(2).map(([url, init]) => [url, init.method])).toEqual([[endpoint, 'POST']])
     reply(json(initialized({ send: true }), 201))
     await flush()
-    expect(q('initialized').textContent).toContain('canSend=false')
+    expect(q('initialized').textContent).toContain('保存配置不会向宜搭发送数据')
     expect(q('owner-open')).toBeTruthy()
     expect(fetchSpy).toHaveBeenCalledTimes(3)
   })
@@ -255,7 +424,7 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(parseYidaRuleTemplate(archive).rules).toMatchObject({ version: 2, intent: 'create' })
     for (const leaked of ['APP_SYN01', 'FORM-SYN-01', 'SYN-KEY', 'SYN-SECRET', 'SYN-SYSTEM-TOKEN']) expect(archive).not.toContain(leaked)
     expect(q('archived').textContent).toContain('yida-rule-draft-FORM-SYN-01-')
-    expect(q('initialized').textContent).toContain('canSend=false')
+    expect(q('initialized').textContent).toContain('保存配置不会向宜搭发送数据')
     expect(q('step-4').textContent).toContain('已完成')
     // Inputs no longer hold the credentials.
     for (const key of ['organization', ...Object.keys(secrets)]) expect(q<HTMLInputElement>(key).value).toBe('')

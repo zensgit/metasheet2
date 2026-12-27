@@ -7,8 +7,23 @@
  * ApprovalGraphExecutor.ts's `date_range` value shape is exactly `{ start, end }`, no `duration`
  * key). Mirrors the backend contract (`ApprovalGraphExecutor.ts` `isDateRangeEndpointValid` /
  * `compareDateRangeEndpoints`); duplicated locally because the web app does not import backend
- * sources (same precedent as `prefillFromSnapshot.ts`'s civil-date validator).
+ * sources (same precedent as `prefillFromSnapshot.ts`'s civil-date validator). Offset-free
+ * `date_half_day` / `date_minute` pairs use the same wall clock order in the form and on the server.
  */
+
+import type { FormField } from '../types/approval'
+
+// The editor needs two empty inputs. The API accepts an absent optional range or a complete pair.
+export function omitEmptyDateRanges(fields: readonly FormField[], values: Record<string, unknown>): Record<string, unknown> {
+  const payload = { ...values }
+  for (const field of fields) {
+    if (field.type !== 'date_range' || field.required) continue
+    const value = payload[field.id]
+    if (value && typeof value === 'object' && 'start' in value && 'end' in value
+      && value.start === '' && value.end === '') delete payload[field.id]
+  }
+  return payload
+}
 
 export const DATE_RANGE_DATE_TYPES = ['date', 'date_half_day', 'date_minute'] as const
 export type DateRangeDateType = (typeof DATE_RANGE_DATE_TYPES)[number]
@@ -39,10 +54,39 @@ export function isDateRangeEndpointValid(dateType: unknown, value: unknown): boo
   return false
 }
 
+const OFFSET_FREE_WALL_CLOCK = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/
+
+// Civil milliseconds of an offset-free `YYYY-MM-DDTHH:mm`, optional `:ss`, optional fractional seconds.
+// Both ends must match. Appending `Z` before `Date.parse` keeps those clock fields. An explicit
+// offset, a mix, or any other shape returns null and stays on absolute `Date.parse`.
+export function offsetFreeWallClockMs(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const match = OFFSET_FREE_WALL_CLOCK.exec(value)
+  if (!match) return null
+  const hour = Number(match[2])
+  const minute = Number(match[3])
+  const second = match[4] === undefined ? 0 : Number(match[4])
+  if (hour > 23 || minute > 59 || second > 59) return null
+  if (!isValidIsoCalendarDate(match[1])) return null
+  const ms = Date.parse(`${value}Z`)
+  return Number.isNaN(ms) ? null : ms
+}
+
+export function dateRangeElapsedMs(dateType: unknown, start: string, end: string): number {
+  const wallClock = dateType === 'date_half_day' || dateType === 'date_minute'
+  const startWall = wallClock ? offsetFreeWallClockMs(start) : null
+  const endWall = wallClock ? offsetFreeWallClockMs(end) : null
+  const startMs = startWall !== null && endWall !== null ? startWall : Date.parse(start)
+  const endMs = startWall !== null && endWall !== null ? endWall : Date.parse(end)
+  return endMs - startMs
+}
+
 /**
  * OD-L8-8: the derived, display-only duration text between two valid endpoints — `null` when
  * either endpoint is missing/invalid/out of order (B-1 rejects `start > end` at submit; this
  * display simply renders nothing while the author is mid-edit rather than a negative duration).
+ * Offset-free `YYYY-MM-DDTHH:mm` endpoints (optional `:ss` and fractional seconds) use that civil clock; an
+ * offset, a mix, or any other shape keeps absolute `Date.parse` order.
  * Never stored, never submitted, never editable — a pure projection of `{ start, end }` recomputed
  * on every render. O-8 / F8-1: `isZh` (required; the only caller is ApprovalNewView.vue) picks
  * the unit words.
@@ -63,10 +107,9 @@ export function computeDateRangeDurationText(
     const days = Math.round((Date.parse(endStr) - Date.parse(startStr)) / 86400000)
     return isZh ? `${days} 天` : `${days} ${days === 1 ? 'day' : 'days'}`
   }
-  const startMs = Date.parse(startStr)
-  const endMs = Date.parse(endStr)
-  if (endMs < startMs) return null
-  const totalMinutes = Math.round((endMs - startMs) / 60000)
+  const elapsedMs = dateRangeElapsedMs(dateType, startStr, endStr)
+  if (elapsedMs < 0) return null
+  const totalMinutes = Math.round(elapsedMs / 60000)
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
   if (hours === 0) return isZh ? `${minutes} 分钟` : `${minutes} min`

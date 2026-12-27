@@ -12,8 +12,12 @@
 // quota/privacy-mode/parse failures — a broken server draft layer must never break the form itself,
 // and never surfaces as a visible error to the user.
 import { apiFetch } from '../utils/api'
+import { todoSessionGuard } from '../todo/session'
 
 export type ServerFormDraftFetcher = (path: string, init?: RequestInit) => Promise<Response>
+
+const fetchDraft: ServerFormDraftFetcher = (path, init) =>
+  apiFetch(path, { ...init, assertSession: todoSessionGuard() })
 
 function draftPath(templateId: string): string {
   return `/api/approvals/form-drafts/${encodeURIComponent(templateId)}`
@@ -46,7 +50,7 @@ export async function saveFormDraftServer(
   templateId: string,
   signature: string,
   data: Record<string, unknown>,
-  fetcher: ServerFormDraftFetcher = apiFetch,
+  fetcher: ServerFormDraftFetcher = fetchDraft,
 ): Promise<void> {
   try {
     if (!isMeaningful(data)) {
@@ -69,14 +73,17 @@ export async function saveFormDraftServer(
 export async function loadFormDraftServer(
   templateId: string,
   expectedSignature: string,
-  fetcher: ServerFormDraftFetcher = apiFetch,
+  fetcher: ServerFormDraftFetcher = fetchDraft,
 ): Promise<Record<string, unknown> | null> {
   try {
+    const assertSession = todoSessionGuard()
     const res = await fetcher(draftPath(templateId), { method: 'GET' })
     if (!res.ok) return null
     const body = (await res.json().catch(() => null)) as
       | { data?: { draft?: { signature?: unknown; data?: unknown } | null } }
       | null
+    // JSON can finish after a switch. Never restore or garbage-collect another account's draft.
+    assertSession()
     const draft = body?.data?.draft
     // Gate2 P3-F: three checks, not six — `isPlainObject`'s own comment covers why the five raw
     // terms this replaced were redundant AMONG THEMSELVES. Of these three, two are independently
@@ -112,7 +119,7 @@ export async function loadFormDraftServer(
 
 export async function clearFormDraftServer(
   templateId: string,
-  fetcher: ServerFormDraftFetcher = apiFetch,
+  fetcher: ServerFormDraftFetcher = fetchDraft,
 ): Promise<void> {
   try {
     await fetcher(draftPath(templateId), { method: 'DELETE' })

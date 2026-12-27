@@ -338,6 +338,29 @@ describe('listComments', () => {
     expect(result).toEqual({ kind: 'ok', items: [commentBody], total: 1 })
   })
 
+  it('reads and writes under the session they started in', async () => {
+    localStorage.setItem('auth_token', 'token-a')
+    try {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
+      await listComments('t1')
+      const read = lastCall()[1]?.assertSession as () => void
+      await createComment('t1', 'hello')
+      const writes = [lastCall()]
+      await editComment('t1', 'c1', 'hello')
+      writes.push(lastCall())
+      await deleteComment('t1', 'c1')
+      writes.push(lastCall())
+      const guards = writes.map(([, options]) => (options as { assertAuthSession: () => void }).assertAuthSession)
+      expect(read).not.toThrow()
+      for (const guard of guards) expect(guard).not.toThrow()
+      localStorage.setItem('auth_token', 'token-b')
+      expect(read).toThrow('TODO_SESSION_CHANGED')
+      for (const guard of guards) expect(guard).toThrow('TODO_SESSION_CHANGED')
+    } finally {
+      localStorage.removeItem('auth_token')
+    }
+  })
+
   it('resolves ok with an empty items array', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
     await expect(listComments('t1')).resolves.toEqual({ kind: 'ok', items: [], total: 0 })
@@ -523,6 +546,12 @@ describe('createComment / editComment / deleteComment', () => {
     expect(options?.method).toBe('POST')
     expect(JSON.parse(options?.body as string)).toEqual({ body: 'hello' })
     expect(result).toEqual({ kind: 'ok', comment: liveComment })
+  })
+
+  it('sends a create key only when it is given one, and reports a spent one as a conflict', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))
+    await expect(createComment('t1', 'hello', 'key-12345')).resolves.toEqual({ kind: 'conflict', code: 'CREATE_KEY_CONFLICT' })
+    expect(JSON.parse(lastCall()[1]?.body as string)).toEqual({ body: 'hello', createKey: 'key-12345' })
   })
 
   it('create resolves validation COMMENT_BLANK for a 422 with that code', async () => {

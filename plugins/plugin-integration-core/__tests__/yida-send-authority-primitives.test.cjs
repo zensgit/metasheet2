@@ -40,7 +40,7 @@ function prepared(selection, payloadDigest) {
 async function fixture(mode = 'original', alternateFactory, registration) {
   const [{ createYidaSendAuthorityPrimitives }, { compileYidaSendDraft, compileYidaDraft }, { createYidaProtocolExample }] = await modules
   const key = randomBytes(32), calls = [], state = Object.fromEntries([TARGET, MATERIAL, DRAFT, OP, ROWS, LEDGER, AUDIT, DRAFT_AUDIT,
-    'integration_stock_prep_project_target', LAYOUT].map(name => [name, []]))
+    'integration_stock_prep_project_target', 'integration_yida_target_reanchors', LAYOUT].map(name => [name, []]))
   const faults = { query: null, audit: null, wrapped: true, onQuery: null }
   const security = {
     async encrypt(text) {

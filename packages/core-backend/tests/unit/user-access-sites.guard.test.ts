@@ -83,10 +83,13 @@ describe('user access site ledger', () => {
       ['directory/deprovision-evidence-api.ts', 2],
       ['directory/directory-sync.ts', 4],
       ['directory/local-directory-org.ts', 1],
+      ['directory/local-member-profile.ts', 1],
       ['directory/member-comparison.ts', 1],
       ['rbac/authorization-input-lock.ts', 1],
+      ['org/home-org.ts', 1],
       ['routes/admin-user-batch.ts', 2],
       ['routes/admin-users.ts', 6],
+      ['routes/attendance-roster.ts', 1],
       ['routes/auth.ts', 2],
       ['routes/elearning-assignment-results.ts', 1],
       ['routes/roles.ts', 3],
@@ -336,7 +339,7 @@ describe('user access site population', () => {
     ['shell script that writes user rows', 'scripts/ops/dingtalk-lifecycle-staging-canary-remote.sh', 'write', 1],
     ['PowerShell script that writes user rows', 'scripts/ops/multitable-onprem-bootstrap-admin.ps1', 'write', 1],
     ['script under the backend package', 'packages/core-backend/scripts/dingtalk-corp-backfill.ts', 'rowLock', 1],
-    ['builder row lock', 'packages/core-backend/src/multitable/api-token-service.ts', 'rowLock', 1],
+    ['API token issuance user-access lock helper', 'packages/core-backend/src/multitable/api-token-service.ts', 'lockHelper', 1],
     ['row lock on a template relation', 'packages/core-backend/src/auth/admin-grant-browser-context.ts', 'rowLock', 2],
     ['explicit key share', 'packages/core-backend/src/auth/security-action-proof.ts', 'rowLock', 1],
     ['row lock inside a trigger installed by a migration', 'packages/core-backend/src/db/migrations/zzzz20261102150000_dingtalk_login_repairs.ts', 'rowLock', 1],
@@ -529,7 +532,7 @@ describe('a declaration is the first lock of its transaction', () => {
     for (const one of onboarding) expect(one).toMatchObject({ declarations: 1, registered: 1, late: [] })
     const seen = inspected.filter(one => !onboarding.includes(one))
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(41)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(44)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {

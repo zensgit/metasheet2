@@ -360,6 +360,7 @@ test.describe('task member', () => {
     await page.getByTestId('tasks-lists-create-submit').click()
     await expect(page.getByTestId('tasks-list-detail-title')).toHaveText(name)
     await page.getByTestId('tasks-list-detail-members').click()
+    await page.getByTestId('tasks-list-add-member-toggle').click()
     await page.getByTestId('tasks-list-add-member-input').fill(member.id)
     await page.getByTestId('tasks-list-add-member-role').selectOption('read')
     await page.getByTestId('tasks-list-add-member-submit').click()

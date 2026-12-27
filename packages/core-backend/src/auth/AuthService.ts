@@ -10,6 +10,7 @@ import * as crypto from 'node:crypto'
 import type { query } from '../db/pg'
 import { poolManager } from '../integration/db/connection-pool'
 import { userAccessTransaction } from './user-access-transaction'
+import { isSessionOrgId, namedOrgId, membershipAtHomeSql } from '../org/org-membership-at-home'
 import { Logger } from '../core/logger'
 import { secretManager } from '../security/SecretManager'
 import { getBcryptSaltRounds, getProductionAuthSecurityIssues, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
@@ -35,8 +36,11 @@ import type { AliasQueryClient } from './login-alias-service'
 import { assignUserRoles } from '../rbac/role-assignment'
 import { lockNamespaceAdmissionWrites } from '../rbac/namespace-admission'
 import { evaluateUserAuthenticationGate } from './user-activation'
+import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { readSessionOrgState } from '../org/org-membership'
 import { isRecoveryAuthorityBusyError } from '../multitable/recovery-authorization-stability'
 import { isSessionRenewalBusyError, lockUserAccessShared } from './user-access-lock'
+import { isDatabaseSchemaError } from '../utils/database-errors'
 
 export interface User {
   id: string
@@ -77,6 +81,7 @@ export interface TokenPayload {
 
 /** Claims of a verified session token. Older session tokens name the user in `id` or `sub`. */
 type SessionTokenClaims = TokenPayload & { id?: string; sub?: string }
+type TokenVerificationOptions = { readOnlyPermissionCheck?: boolean; multiOrgStrict?: boolean; throwOnReadFailure?: boolean }
 type SessionClient = { query: typeof query }
 type SessionRequestInfo = { ipAddress?: string | null; userAgent?: string | null }
 type SessionRenewal = { kind: 'ok'; token: string; user: User } | { kind: 'changed' } | { kind: 'not_member' }
@@ -109,6 +114,10 @@ const USER_ROLE_ASSIGNMENT_RETRY_BASE_DELAY_MS = 20
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function throwAuthUnavailable(cause: unknown): never {
+  throw Object.assign(new Error('Authentication unavailable', { cause }), { code: 'AUTH_UNAVAILABLE' })
 }
 
 /**
@@ -151,6 +160,10 @@ export class UserRoleAssignmentRecoveryBusyError extends Error {
     }
   }
 }
+
+// True unless `single_home` is enforced and the membership's organization is not the user's home. The mode is read
+// without a row lock: this runs on every authenticated request.
+const SESSION_HOME_CROSS_CHECK = membershipAtHomeSql('uo.user_id', 'uo.org_id')
 
 export class AuthService {
   private config: AuthConfig
@@ -243,7 +256,7 @@ export class AuthService {
       typeof payload.name === 'string' && payload.name.trim().length > 0
         ? payload.name.trim()
         : 'Trusted Token User'
-    const tenantId = this.normalizeClaimString(payload.tenantId)
+    const tenantId = namedOrgId(payload.tenantId)
 
     return {
       id: userId,
@@ -265,10 +278,11 @@ export class AuthService {
   /**
    * 验证JWT token
    */
-  async verifyToken(token: string, options?: { readOnlyPermissionCheck?: boolean }): Promise<User | null> {
+  async verifyToken(token: string, options?: TokenVerificationOptions): Promise<User | null> {
+    const throwOnReadFailure = options?.throwOnReadFailure === true
     try {
-      // 验证token格式和签名
-      const payload = this.verifySessionTokenPayload(token)
+      // Keep signature and expiry failures inside the token check, before any database read.
+      const payload = throwOnReadFailure ? this.readTokenPayload(token) : this.verifySessionTokenPayload(token)
       if (!payload) {
         this.logger.warn('Token verification failed: not a session token')
         return null
@@ -279,11 +293,23 @@ export class AuthService {
         return null
       }
       if (sessionClass === 'strict') {
+        const strict = options?.multiOrgStrict ?? isMultiOrgStrict()
         return await userAccessTransaction(async (client) => {
           await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-          return verifyPersistedStrictSession({
+          const principal = await verifyPersistedStrictSession({
             query: (sql, params) => client.query(sql, params),
           }, payload)
+          if (!principal || !strict) return principal
+          // MO-S1: as for an ordinary session, a strict server keeps the organization on the caller only while they
+          // can act in it. The session itself stays good for the session endpoints.
+          const state = await readSessionOrgState(
+            async (sql, params) => ({ rows: (await client.query(sql, params)).rows ?? [] }),
+            principal.id,
+            principal.tenantId,
+          )
+          if (state === 'active') return principal
+          const { tenantId: _tenantId, ...withoutOrg } = principal
+          return withoutOrg
         })
       }
       const userId = this.resolveTokenUserId(payload)
@@ -300,7 +326,7 @@ export class AuthService {
       }
 
       // 从数据库获取最新用户信息
-      const user = await this.getUserById(userId, options?.readOnlyPermissionCheck === true)
+      const user = await this.getUserById(userId, options)
       if (!user) {
         return null
       }
@@ -323,14 +349,15 @@ export class AuthService {
         }
       }
 
-      const tenantClaim = this.normalizeClaimString(payload.tenantId)
+      const tenantClaim = namedOrgId(payload.tenantId)
       const tenantId = tenantClaim
-        ? await this.resolveSessionTenantId(user.id, tenantClaim)
+        ? await this.resolveSessionTenantId(user.id, tenantClaim, undefined, options?.multiOrgStrict, throwOnReadFailure)
         : undefined
       return this.sanitizeUser(tenantId ? { ...user, tenantId } : user)
     } catch (error) {
       if (options?.readOnlyPermissionCheck === true && !(error instanceof jwt.JsonWebTokenError)) throw error
       this.logger.warn('Token verification failed', error instanceof Error ? error : undefined)
+      if (throwOnReadFailure) throw error
       return null
     }
   }
@@ -369,7 +396,7 @@ export class AuthService {
       userId: user.id,
       email: user.email ?? '',
       role: user.role,
-      ...(typeof user.tenantId === 'string' && user.tenantId.trim().length > 0 ? { tenantId: user.tenantId.trim() } : {}),
+      ...(isSessionOrgId(user.tenantId) ? { tenantId: namedOrgId(user.tenantId) } : {}),
       ...(sid ? { sid } : {}),
       ...(options.issuedAt === undefined ? {} : { iat: options.issuedAt }),
       ...(externalAuth ? { xa: true as const } : {}),
@@ -394,65 +421,89 @@ export class AuthService {
     return user.permissions.includes(requiredPermission) || user.permissions.includes(`${resource}:*`)
   }
 
+  /** The account checks of a password sign-in, shared with the acceptance of an invite. Null when the account may not sign in. */
+  async checkPasswordLogin(identifier: string, password: string): Promise<User | null> {
+    const user = await this.getUserByIdentifier(identifier)
+    if (!user) {
+      return null
+    }
+
+    // Password usability gate before bcrypt (pending / SSO-only accounts).
+    const gate = evaluateUserAuthenticationGate(user, { requireLocalPassword: true })
+    if (gate) {
+      return null
+    }
+
+    // 验证密码
+    const isValid = await bcrypt.compare(password, user.password_hash)
+    // 返回用户信息（不包含密码hash）
+    return isValid ? this.sanitizeUser(user) : null
+  }
+
   /**
    * 用户登录
    */
   async login(
     identifier: string,
     password: string,
-    options: { ipAddress?: string | null; userAgent?: string | null; tenantId?: string | null } = {},
+    options: SessionRequestInfo & { tenantId?: string | null; multiOrgStrict?: boolean; throwOnDatabaseFailure?: boolean } = {},
   ): Promise<{ user: User; token: string } | null> {
     try {
-      const user = await this.getUserByIdentifier(identifier)
+      const user = await this.checkPasswordLogin(identifier, password)
       if (!user) {
         return null
       }
 
-      // Password usability gate before bcrypt (pending / SSO-only accounts).
-      const gate = evaluateUserAuthenticationGate(user, { requireLocalPassword: true })
-      if (gate) {
-        return null
-      }
-
-      // 验证密码
-      const isValid = await bcrypt.compare(password, user.password_hash)
-      if (!isValid) {
-        return null
-      }
-
       const sessionId = crypto.randomUUID()
-      const tenantId = await this.resolveSessionTenantId(user.id, options.tenantId)
+      const tenantId = await this.resolveSessionTenantId(
+        user.id, options.tenantId, undefined, options.multiOrgStrict, options.throwOnDatabaseFailure,
+      ).catch(throwAuthUnavailable)
       const token = this.createToken(tenantId ? { ...user, tenantId } : user, { sid: sessionId, externalAuth: false })
       const payload = this.readTokenPayload(token)
       if (payload?.exp) {
-        await createUserSession(user.id, {
-          sessionId,
-          expiresAt: new Date(payload.exp * 1000).toISOString(),
-          ipAddress: options.ipAddress ?? null,
-          userAgent: options.userAgent ?? null,
-        })
+        try {
+          await createUserSession(user.id, {
+            sessionId,
+            expiresAt: new Date(payload.exp * 1000).toISOString(),
+            ipAddress: options.ipAddress ?? null,
+            userAgent: options.userAgent ?? null,
+          })
+        } catch (error) {
+          throwAuthUnavailable(error)
+        }
       }
 
       // 更新最后登录时间
       await this.updateLastLogin(user.id)
 
-      // 返回用户信息（不包含密码hash）
-      const safeUser = this.sanitizeUser(tenantId ? { ...user, tenantId } : user)
-      return { user: safeUser, token }
+      return { user: tenantId ? { ...user, tenantId } : user, token }
     } catch (error) {
       // Surface alias cutover misconfiguration to operators (do not swallow as null login).
       if ((error as { code?: string } | null)?.code === 'ALIAS_CUTOVER_BLOCKED') {
         throw error
       }
-      this.logger.error('Login error', error instanceof Error ? error : undefined)
+      // The log names what the database said; the caller only learns that sign-in is unavailable.
+      const reason = error instanceof Error && error.cause instanceof Error ? error.cause : error
+      this.logger.error('Login error', reason instanceof Error ? reason : undefined)
+      if (options.throwOnDatabaseFailure) throw error
       return null
     }
   }
 
-  async resolveSessionTenantId(userId: string, requestedTenantId?: string, client?: SessionClient): Promise<string | undefined> {
-    const requested = typeof requestedTenantId === 'string' && requestedTenantId.trim().length > 0
-      ? requestedTenantId.trim()
-      : undefined
+  /**
+   * The organization a session may be issued for: the requested one if the user is an active member of it, else their
+   * only active membership. Once `single_home` is enforced that membership must also be in the user's home
+   * organization (MO-A3a, appendix X.8 E2); the database keeps the two in step, this is the cross-check at issuance.
+   * In strict multi-organization mode (MO-S1) the organization must also be registered and `active`, so a suspended or
+   * closed one is never issued and is dropped from tokens already issued.
+   */
+  async resolveSessionTenantId(
+    userId: string, requestedTenantId?: string | null, client?: SessionClient,
+    multiOrgStrict: boolean = isMultiOrgStrict(), throwOnReadFailure = false,
+  ): Promise<string | undefined> {
+    const activeOrg = multiOrgStrict ? `
+             AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = uo.org_id AND o.status = 'active')` : ''
+    const requested = namedOrgId(requestedTenantId)
     try {
       const pool = client ?? poolManager.get()
       if (requested) {
@@ -464,10 +515,11 @@ export class AuthService {
              AND uo.org_id = $2
              AND uo.is_active = true
              AND u.is_active = true
+             AND ${SESSION_HOME_CROSS_CHECK}${activeOrg}
            LIMIT 1${client ? ' FOR SHARE OF uo' : ''}`,
           [userId, requested],
         )
-        return result.rows[0]?.org_id === requested ? requested : undefined
+        return result.rows[0]?.org_id === requested && isSessionOrgId(requested) ? requested : undefined
       }
 
       const result = await pool.query(
@@ -477,27 +529,32 @@ export class AuthService {
          WHERE uo.user_id = $1
            AND uo.is_active = true
            AND u.is_active = true
+           AND ${SESSION_HOME_CROSS_CHECK}${activeOrg}
          ORDER BY uo.org_id ASC
          LIMIT 2${client ? ' FOR SHARE OF uo' : ''}`,
         [userId],
       )
-      return result.rows.length === 1 && typeof result.rows[0]?.org_id === 'string'
+      return result.rows.length === 1 && isSessionOrgId(result.rows[0]?.org_id)
         ? result.rows[0].org_id
         : undefined
     } catch (error) {
-      if (client) throw error
+      // Only compatibility mode tolerates missing tables when a caller needs a reliable organization read.
+      if (client || (throwOnReadFailure && (multiOrgStrict || !isDatabaseSchemaError(error)))) throw error
       this.logger.warn('Session tenant resolution failed', error instanceof Error ? error : undefined)
       return undefined
     }
   }
 
   // Reused from #5145's explicit membership selector; login resolution is unchanged.
-  async listActiveMembershipOrgIds(userId: string): Promise<string[]> {
+  async listActiveMembershipOrgIds(userId: string, multiOrgStrict: boolean = isMultiOrgStrict()): Promise<string[]> {
+    // MO-S1: strict mode offers no organization a switch would refuse.
+    const activeOrg = multiOrgStrict ? ` AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = uo.org_id AND o.status = 'active')` : ''
     const result = await poolManager.get().query(
       `SELECT uo.org_id
        FROM user_orgs uo
        JOIN users u ON u.id = uo.user_id
        WHERE uo.user_id = $1 AND uo.is_active = true AND u.is_active = true
+         AND ${SESSION_HOME_CROSS_CHECK}${activeOrg}
        ORDER BY uo.org_id ASC`,
       [userId],
     )
@@ -636,7 +693,11 @@ export class AuthService {
   /**
    * 通过ID获取用户
    */
-  private async getUserById(userId: string, readOnlyPermissionCheck = false, allowDevelopmentFallback = true): Promise<(User & { password_hash: string }) | null> {
+  private async getUserById(
+    userId: string, options: TokenVerificationOptions = {}, allowDevelopmentFallback = true,
+  ): Promise<(User & { password_hash: string }) | null> {
+    const readOnlyPermissionCheck = options.readOnlyPermissionCheck === true
+    const useDevelopmentFallback = allowDevelopmentFallback && !readOnlyPermissionCheck && process.env.NODE_ENV !== 'production'
     try {
       // 首先尝试从数据库获取
       try {
@@ -672,12 +733,12 @@ export class AuthService {
           }
         }
       } catch (dbError) {
-        if (readOnlyPermissionCheck || (!allowDevelopmentFallback && isSessionRenewalBusyError(dbError))) throw dbError
+        if (readOnlyPermissionCheck || (options.throwOnReadFailure && !useDevelopmentFallback)) throw dbError
         this.logger.warn('Database query failed', dbError instanceof Error ? dbError : undefined)
       }
 
       // 降级：返回mock用户（非生产环境）
-      if (allowDevelopmentFallback && !readOnlyPermissionCheck && process.env.NODE_ENV !== 'production') {
+      if (useDevelopmentFallback) {
         return {
           id: userId,
           email: 'dev@metasheet.com',
@@ -698,7 +759,7 @@ export class AuthService {
 
       return null
     } catch (error) {
-      if (readOnlyPermissionCheck || (!allowDevelopmentFallback && isSessionRenewalBusyError(error))) throw error
+      if (readOnlyPermissionCheck || options.throwOnReadFailure) throw error
       this.logger.error('Get user by ID error', error instanceof Error ? error : undefined)
       return null
     }
@@ -766,10 +827,12 @@ export class AuthService {
           throw dbError
         }
         this.logger.warn('Database query failed', dbError instanceof Error ? dbError : undefined)
+        throwAuthUnavailable(dbError)
       }
       return null
     } catch (error) {
-      if ((error as { code?: string } | null)?.code === 'ALIAS_CUTOVER_BLOCKED') {
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'ALIAS_CUTOVER_BLOCKED' || code === 'AUTH_UNAVAILABLE') {
         throw error
       }
       this.logger.error('Get user by identifier error', error instanceof Error ? error : undefined)
@@ -1054,10 +1117,10 @@ export class AuthService {
   /**
    * 刷新token
    */
-  async refreshToken(oldToken: string): Promise<string | null> {
+  async refreshToken(oldToken: string, multiOrgStrict?: boolean): Promise<string | null> {
     try {
       // 验证旧token（忽略过期）
-      const payload = this.verifySessionTokenPayload(oldToken, { ignoreExpiration: true })
+      const payload = this.readTokenPayload(oldToken, { ignoreExpiration: true })
       if (!payload) {
         this.logger.warn('Token refresh failed: not a session token')
         return null
@@ -1074,26 +1137,26 @@ export class AuthService {
       }
 
       if (!await this.isOrdinarySessionCurrent(payload, userId)) return null
-      const user = await this.getUserById(userId, false, false)
+      const user = await this.getUserById(userId, { throwOnReadFailure: true }, false)
       if (!user || evaluateUserAuthenticationGate(user)) return null
-      const renewed = await this.renewOrdinarySession(payload, user)
+      const renewed = await this.renewOrdinarySession(payload, user, undefined, {}, multiOrgStrict)
       return renewed.kind === 'ok' ? renewed.token : null
     } catch (error) {
       if (isSessionRenewalBusyError(error)) throw error
       this.logger.warn('Token refresh failed', error instanceof Error ? error : undefined)
-      return null
+      throwAuthUnavailable(error)
     }
   }
 
   async switchOrdinarySessionOrg(
-    token: string, user: User, orgId: string, requestInfo: SessionRequestInfo,
+    token: string, user: User, orgId: string, requestInfo: SessionRequestInfo, multiOrgStrict?: boolean,
   ): Promise<SessionRenewal> {
     const payload = this.readTokenPayload(token)
     if (!payload || classifyVerifiedSessionPayload(payload) !== 'standard' || this.resolveTokenUserId(payload) !== user.id) {
       return { kind: 'changed' }
     }
     if (!await this.isOrdinarySessionCurrent(payload, user.id)) return { kind: 'changed' }
-    return this.renewOrdinarySession(payload, user, orgId, requestInfo)
+    return this.renewOrdinarySession(payload, user, orgId, requestInfo, multiOrgStrict)
   }
 
   private async isOrdinarySessionCurrent(payload: SessionTokenClaims, userId: string): Promise<boolean> {
@@ -1114,6 +1177,7 @@ export class AuthService {
 
   private async renewOrdinarySession(
     payload: SessionTokenClaims, user: User, targetOrg?: string, requestInfo: SessionRequestInfo = {},
+    multiOrgStrict?: boolean,
   ): Promise<SessionRenewal> {
     const originalSid = this.normalizeClaimString(payload.sid)
     const sessionId = originalSid ?? this.createSessionId()
@@ -1141,7 +1205,8 @@ export class AuthService {
         [user.id, payload.iat, originalSid ?? null],
       )
       if (current.rows[0]?.eligible !== true) return { kind: 'changed' }
-      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? this.normalizeClaimString(payload.tenantId), client)
+      const tenantId = await this.resolveSessionTenantId(
+        user.id, targetOrg ?? namedOrgId(payload.tenantId), client, multiOrgStrict)
       if (targetOrg !== undefined && tenantId !== targetOrg) return { kind: 'not_member' }
       // Only refresh accepts a correctly signed but expired input. Recheck live org-switch input after lock waits.
       if (targetOrg !== undefined && typeof payload.exp === 'number' && payload.exp <= Date.now() / 1000) {

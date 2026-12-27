@@ -3,8 +3,9 @@
           <div class="directory-admin__section-head">
             <div>
               <h3>待处理队列</h3>
+              <div v-if="reviewReadFailure === 'initial'" class="directory-admin__status directory-admin__status--error" role="alert">加载待处理队列失败，请点击“刷新队列”重试。</div>
               <p class="directory-admin__hint">展示待绑定、目录停用待停权、缺少钉钉身份标识的成员。</p>
-              <p class="directory-admin__hint">
+              <p v-if="reviewReadFailure !== 'initial'" class="directory-admin__hint">
                 待绑定中：可推荐 {{ pendingBindingCounts.recommended }} · 需人工 {{ pendingBindingCounts.manual }}
               </p>
               <p v-if="pendingBindingCounts.manual > 0" class="directory-admin__hint">
@@ -38,18 +39,19 @@
               >
                 {{ option.label }}{{ pendingBindingCounts[option.value] > 0 ? ` (${pendingBindingCounts[option.value]})` : '' }}
               </button>
-              <button
-                v-for="option in pendingBindingManualReasonOptions"
-                v-if="showPendingBindingManualReasonFilters"
-                :key="option.value"
-                class="directory-admin__button directory-admin__button--secondary"
-                :class="{ 'directory-admin__button--active': pendingBindingManualReason === option.value }"
-                type="button"
-                :disabled="loadingReviewItems || pendingBindingCounts.manual === 0"
-                @click="updatePendingBindingManualReason(option.value)"
-              >
-                {{ option.label }}{{ pendingBindingManualReasonCounts[option.value] > 0 ? ` (${pendingBindingManualReasonCounts[option.value]})` : '' }}
-              </button>
+              <template v-if="showPendingBindingManualReasonFilters">
+                <button
+                  v-for="option in pendingBindingManualReasonOptions"
+                  :key="option.value"
+                  class="directory-admin__button directory-admin__button--secondary"
+                  :class="{ 'directory-admin__button--active': pendingBindingManualReason === option.value }"
+                  type="button"
+                  :disabled="loadingReviewItems || pendingBindingCounts.manual === 0"
+                  @click="updatePendingBindingManualReason(option.value)"
+                >
+                  {{ option.label }}{{ pendingBindingManualReasonCounts[option.value] > 0 ? ` (${pendingBindingManualReasonCounts[option.value]})` : '' }}
+                </button>
+              </template>
               <button
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
@@ -112,7 +114,7 @@
             <button
               class="directory-admin__button"
               type="button"
-              :disabled="reviewBatchProcessing || selectedRecommendedReviewBindEntries.length === 0"
+              :disabled="reviewBatchProcessing || selectedRecommendedReviewBindEntries.length === 0 || selectedRecommendedReviewBindEntries.some(entry => isReviewProcessing(entry.accountId))"
               @click="void batchConfirmRecommendedReviewItems()"
             >
               {{ reviewBatchProcessing ? '处理中...' : `批量确认推荐 (${selectedRecommendedReviewBindEntries.length})` }}
@@ -120,7 +122,7 @@
             <button
               class="directory-admin__button"
               type="button"
-              :disabled="reviewBatchProcessing || selectedReviewBindEntries.length === 0"
+              :disabled="reviewBatchProcessing || selectedReviewBindEntries.length === 0 || selectedReviewBindEntries.some(entry => isReviewProcessing(entry.accountId))"
               @click="void batchBindReviewItems()"
             >
               {{ reviewBatchProcessing ? '处理中...' : `批量绑定 (${selectedReviewBindEntries.length})` }}
@@ -128,7 +130,7 @@
             <button
               class="directory-admin__button"
               type="button"
-              :disabled="reviewBatchProcessing || selectedReviewAdmissionIds.length === 0"
+              :disabled="reviewBatchProcessing || selectedReviewAdmissionIds.length === 0 || selectedReviewAdmissionIds.some(isReviewProcessing)"
               @click="void batchAdmitReviewItems()"
             >
               {{ reviewBatchProcessing ? '处理中...' : `批量创建并绑定 (${selectedReviewAdmissionIds.length})` }}
@@ -140,14 +142,14 @@
             <button
               class="directory-admin__button"
               type="button"
-              :disabled="reviewBatchProcessing || selectedReviewBatchIds.length === 0"
+              :disabled="reviewBatchProcessing || selectedReviewBatchIds.length === 0 || selectedReviewBatchIds.some(isReviewProcessing)"
               @click="void batchUnbindReviewItems()"
             >
               {{ reviewBatchProcessing ? '处理中...' : `批量停权处理 (${selectedReviewBatchIds.length})` }}
             </button>
           </div>
           <div v-if="loadingReviewItems" class="directory-admin__empty">待处理队列加载中...</div>
-          <div v-else-if="filteredReviewItems.length === 0" class="directory-admin__empty">
+          <div v-else-if="!reviewReadFailure && filteredReviewItems.length === 0" class="directory-admin__empty">
             {{ hasMoreReviewItems ? '当前筛选在已加载数据中暂无结果，可继续加载更多。' : '暂无待处理项' }}
           </div>
           <article v-for="item in filteredReviewItems" :key="`${item.kind}-${item.account.id}`" class="directory-admin__review-item">
@@ -217,7 +219,7 @@
                 已绑定、升级前用钉钉登录过的成员：升级后请让成员再用钉钉扫码登录一次，点「刷新当前成员」后在本页开通（这类成员不要到用户管理开通）。
               </p>
               <div v-if="shouldWarnMissingOpenIdForGrant(item.account)" class="directory-admin__actions">
-                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="reviewProcessingAccountId === item.account.id || readMemberRefreshPending('review', item.account.id)" @click="void refreshMember('review', item.account.id)">
+                <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="isReviewProcessing(item.account.id) || readMemberRefreshPending('review', item.account.id)" @click="void refreshMember('review', item.account.id)">
                   刷新当前成员
                 </button>
                 <p v-if="readMemberRefreshError('review', item.account.id)" class="directory-admin__status directory-admin__status--error" data-testid="directory-review-refresh-error">
@@ -261,6 +263,9 @@
             <p v-if="item.kind === 'pending_binding' && readBindingSearchError(item.account.id)" class="directory-admin__status directory-admin__status--error">
               {{ readBindingSearchError(item.account.id) }}
             </p>
+            <p v-if="item.kind === 'pending_binding' && readBindingSearchEmpty(item.account.id)" class="directory-admin__status" role="status">
+              未找到匹配的本地用户
+            </p>
             <p
               v-if="item.kind === 'pending_binding' && readMobileConflictHint(item.account.id)"
               class="directory-admin__status directory-admin__status--error"
@@ -275,6 +280,7 @@
               平台手机号：{{ readSelectedBindingUser(item)?.mobile || '未设置' }} ·
               目录手机号：{{ item.account.mobile }} ·
               {{ hasSelectedBindingUserMobileConflict(item) ? '存在差异，覆盖前需确认。' : '可直接回填到平台用户。' }}
+              <strong v-if="isAwaitingMobileOverrideConfirmation(item.account.id)" role="alert">请再次确认后覆盖并绑定。</strong>
             </p>
             <div
               v-if="item.kind === 'pending_binding' && isManualAdmissionExpanded(item.account.id)"
@@ -347,7 +353,7 @@
                 v-if="item.kind === 'pending_binding'"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id"
+                :disabled="isReviewProcessing(item.account.id)"
                 @click="toggleManualAdmission(item.account)"
               >
                 {{ isManualAdmissionExpanded(item.account.id) ? '收起手动创建' : '手动创建用户' }}
@@ -363,34 +369,34 @@
                 v-if="item.kind === 'pending_binding' && isManualAdmissionExpanded(item.account.id)"
                 class="directory-admin__button"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id || !canSubmitManualAdmission(item.account)"
+                :disabled="isReviewProcessing(item.account.id) || !canSubmitManualAdmission(item.account)"
                 @click="void createAndBindReviewUser(item)"
               >
-                {{ reviewProcessingAccountId === item.account.id ? '处理中...' : '创建用户并绑定' }}
+                {{ isReviewProcessing(item.account.id) ? '处理中...' : '创建用户并绑定' }}
               </button>
               <button
                 v-if="item.kind === 'pending_binding'"
                 class="directory-admin__button"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id || !item.actionable.canConfirmRecommendation"
+                :disabled="isReviewProcessing(item.account.id) || !item.actionable.canConfirmRecommendation"
                 @click="void confirmRecommendedReviewBinding(item)"
               >
-                {{ reviewProcessingAccountId === item.account.id ? '处理中...' : '确认推荐' }}
+                {{ isReviewProcessing(item.account.id) ? '处理中...' : '确认推荐' }}
               </button>
               <button
                 v-if="shouldOfferMobileBackfill(item)"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id"
+                :disabled="isReviewProcessing(item.account.id)"
                 @click="void backfillUserMobileAndBindReviewItem(item)"
               >
-                {{ reviewProcessingAccountId === item.account.id ? '处理中...' : readBackfillAndBindLabel(item) }}
+                {{ isReviewProcessing(item.account.id) ? '处理中...' : readBackfillAndBindLabel(item) }}
               </button>
               <button
                 v-if="item.kind === 'pending_binding' && isAwaitingMobileOverrideConfirmation(item.account.id)"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id"
+                :disabled="isReviewProcessing(item.account.id)"
                 @click="clearMobileOverrideConfirmation(item.account.id)"
               >
                 取消覆盖确认
@@ -399,7 +405,7 @@
                 v-if="item.kind === 'pending_binding' && readMobileConflictHint(item.account.id)"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id"
+                :disabled="isReviewProcessing(item.account.id)"
                 @click="clearMobileConflictHint(item.account.id)"
               >
                 关闭冲突提示
@@ -408,7 +414,7 @@
                 v-if="item.kind === 'pending_binding' && readMobileConflictHint(item.account.id)"
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id"
+                :disabled="isReviewProcessing(item.account.id)"
                 @click="void retryBackfillUserMobileAndBindReviewItem(item)"
               >
                 按最新手机号重试
@@ -417,23 +423,24 @@
                 v-if="item.kind === 'pending_binding'"
                 class="directory-admin__button"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id || readBindingDraft(item.account).trim().length === 0"
+                :disabled="isReviewProcessing(item.account.id) || readBindingDraft(item.account).trim().length === 0"
                 @click="void handleReviewBind(item)"
               >
-                {{ reviewProcessingAccountId === item.account.id ? '处理中...' : '快速绑定' }}
+                {{ isReviewProcessing(item.account.id) ? '处理中...' : '快速绑定' }}
               </button>
               <button
                 v-if="item.actionable.canBatchUnbind"
                 class="directory-admin__button"
                 type="button"
-                :disabled="reviewProcessingAccountId === item.account.id"
+                :disabled="isReviewProcessing(item.account.id)"
                 @click="void handleReviewUnbind(item)"
               >
-                {{ reviewProcessingAccountId === item.account.id ? '处理中...' : '停权处理' }}
+                {{ isReviewProcessing(item.account.id) ? '处理中...' : '停权处理' }}
               </button>
             </div>
           </article>
           <div v-if="!loadingReviewItems && hasMoreReviewItems" class="directory-admin__actions">
+            <div v-if="reviewReadFailure === 'append'" class="directory-admin__empty" role="alert">加载更多失败，请重试。</div>
             <button
               class="directory-admin__button directory-admin__button--secondary"
               type="button"
@@ -483,6 +490,7 @@ const {
   loadReviewItems,
   loadingMoreReviewItems,
   loadingReviewItems,
+  reviewReadFailure,
   onBindingDraftInput,
   onGrantToggleChange,
   onManualAdmissionDraftInput,
@@ -497,6 +505,7 @@ const {
   readBackfillAndBindLabel,
   readBindingDraft,
   readBindingSearchError,
+  readBindingSearchEmpty,
   readBindingSearchLoading,
   readBindingSearchResults,
   readManualAdmissionDraft,
@@ -520,7 +529,7 @@ const {
   reviewFilterOptions,
   reviewItems,
   reviewPageSize,
-  reviewProcessingAccountId,
+  isDirectoryRowBusy: isReviewProcessing,
   reviewTotal,
   searchLocalUsers,
   selectVisibleRecommendedReviewItems,

@@ -13,6 +13,7 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { apiPathEquals, apiPathHasPrefix, isApiPath } from '../auth/api-path-policy'
 import type { MultiOrgFence } from '../org/multi-org-fence'
+import { markRequestStrict } from '../org/multi-org-mode'
 
 /** Path prefixes a fenced process still serves: health, and the platform commands that recover the service. */
 export const MULTI_ORG_FENCE_EXEMPT_PREFIXES: readonly string[] = Object.freeze([
@@ -40,9 +41,13 @@ function exempt(method: string, path: string): boolean {
   return MULTI_ORG_FENCE_EXEMPT_SESSION_ENDPOINTS.some(([m, p]) => m === upper && apiPathEquals(path, p))
 }
 
-/** Answers 503 MULTI_ORG_LATCHED for every API path but the exempt ones while the process is fenced. */
+/**
+ * Answers 503 MULTI_ORG_LATCHED for every API path but the exempt ones while the process is fenced. Mounted first, so
+ * it also records this server's mode on every request (MO-S1, src/org/multi-org-mode.ts).
+ */
 export function multiOrgFenceMiddleware(fence: MultiOrgFence): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
+    markRequestStrict(req, fence.isStrict())
     if (!fence.isFenced() || !isApiPath(req.path) || exempt(req.method, req.path)) return next()
     res.setHeader('Cache-Control', 'no-store')
     res.status(503).json({ ok: false, error: { code: MULTI_ORG_LATCHED_CODE, message: MULTI_ORG_LATCHED_MESSAGE } })

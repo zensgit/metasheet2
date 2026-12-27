@@ -26,7 +26,9 @@ export const MO_A2A_ORGANIZATION_ID_COLUMNS: readonly string[] = Object.freeze([
   'data_sources.tenant_id', 'dingtalk_group_destinations.org_id', 'dingtalk_todo_mirrors.org_id',
   'directory_account_owner_reviews.org_id', 'directory_department_bindings.org_id',
   'directory_deprovision_effects.org_id', 'directory_deprovision_events.org_id',
-  'directory_integration_capabilities.bound_org_id', 'directory_integrations.org_id', 'directory_web_login.org_id',
+  'directory_integration_capabilities.bound_org_id', 'directory_integrations.org_id',
+  'directory_member_contacts.org_id', 'directory_phone_changes.org_id',
+  'directory_phone_policies.org_id', 'directory_web_login.org_id',
   'elearning_admin_scopes.org_id', 'elearning_assignment_members.org_id',
   'elearning_assignment_result_sheets.org_id', 'elearning_assignments.org_id', 'elearning_certificate_heads.org_id',
   'elearning_certificate_issues.org_id', 'elearning_certificate_revisions.org_id',
@@ -120,9 +122,13 @@ export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
  * when the backfill runs.
  */
 export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({
+  // MO-A3a: both are written only from an organization the registry already holds.
+  'directory_home_org_reviews.org_id': 'zzzz20261223220000_org_home_organization.ts',
+  'user_home_org.org_id': 'zzzz20261223220000_org_home_organization.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
   'elearning_onboarding_batches.org_id': 'zzzz20261225160000_elearning_onboarding.ts',
   'elearning_onboarding_followups.org_id': 'zzzz20261226120000_elearning_onboarding_programs.ts',
   'elearning_onboarding_profiles.org_id': 'zzzz20261226120000_elearning_onboarding_programs.ts',
   'elearning_onboarding_rules.org_id': 'zzzz20261225160000_elearning_onboarding.ts',
+  'integration_yida_target_reanchors.tenant_id': 'zzzz20261227210000_create_integration_yida_target_reanchors.ts',
 })

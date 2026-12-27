@@ -9,6 +9,7 @@ import { types } from 'node:util'
 import { Pool, type PoolClient } from 'pg'
 import ts from 'typescript'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import * as authority from '../../src/integration/automation-live-authority'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding, type YidaInitializationInput } from '../../src/integration/yida-initialization-runtime'
@@ -134,8 +135,11 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
       CREATE TABLE user_orgs(user_id text,org_id text,is_active boolean);
+      CREATE TABLE org_isolation_rules(rule text,mode text);
+      CREATE TABLE user_home_org(user_id text,org_id text);
       CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean)`)
     await admin.query(ddl)
+    await admin.query(YIDA_TARGET_REANCHORS_UP_SQL)
     for (const principal of [actor, secondAdmin]) {
       await admin.query("INSERT INTO users VALUES($1,'admin',true,'activated','[]')", [principal.actorId])
       await admin.query("INSERT INTO user_roles VALUES($1,'admin')", [principal.actorId])

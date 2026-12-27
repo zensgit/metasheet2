@@ -29,7 +29,7 @@ export const BRANCH_STEPS_DISABLED_MESSAGE =
 
 const DAY_MINUTES = 24 * 60
 const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
-const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
+const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack', 'forEditors'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
@@ -41,7 +41,6 @@ export const ROW_INPUT_MAX_COLUMNS = 16
 const ROW_TEMPLATE = /\{\{\s*row\s*\./
 const ROW_REFERENCE = /^\{\{row\.([A-Za-z_][A-Za-z0-9_]{0,63})\}\}$/
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
-const BARE_STEP_PATH = /^\s*steps\.\w+\./
 const SUSPENDING_TYPES: ReadonlySet<string> = new Set(CALL_CONNECTION_SUSPENDING_TYPES)
 const COLUMN_SHAPE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const ACTION_TYPE_SHAPE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
@@ -62,12 +61,18 @@ const PLAN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   RUN_VALUE_PLAN_TOO_LARGE: 'a rule can have at most 8 named steps',
 })
 
+type CallConnectionRowInput = {
+  columns: Record<string, string>
+  writeBack?: Record<string, string>
+  forEditors?: true
+}
+
 export interface CallConnectionRequest {
   stepKey?: string
   /** An explicit `stop` is accepted and not kept: it says what leaving it out says. */
   onError?: 'continue'
   /** Columns of the row a person picks for a preview: name to field id. */
-  rowInput?: { columns: Record<string, string>; writeBack?: Record<string, string> }
+  rowInput?: CallConnectionRowInput
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
   inputs: { key?: string; pageIndex?: number }
 }
@@ -82,6 +87,8 @@ export interface CallConnectionCheck<C extends string> {
   code: C
   /** Byte-identical to the server's message for the same input and `path`. */
   message: string
+  /** The top-level action to change, where that is not the read. */
+  at?: number
 }
 
 export type CallConnectionParseCode =
@@ -149,8 +156,12 @@ export function isCallConnectionStepKey(value: string): boolean {
   return STEP_KEY.test(value) && !RESERVED_NAMES.has(value)
 }
 
-function copyRowInput({ columns, writeBack }: { columns: Record<string, string>; writeBack?: Record<string, string> }) {
-  return { columns: { ...columns }, ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}) }
+function copyRowInput({ columns, writeBack, forEditors }: CallConnectionRowInput): CallConnectionRowInput {
+  return {
+    columns: { ...columns },
+    ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}),
+    ...(forEditors === true ? { forEditors } : {}),
+  }
 }
 
 export function checkCallConnectionRequest(
@@ -168,7 +179,7 @@ export function checkCallConnectionRequest(
   const { rowInput } = config
   if (rowInput !== undefined) {
     if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) {
-      return fail('row_input', '.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> } }')
+      return fail('row_input', '.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> }, forEditors?: true }')
     }
     const columns = Object.entries(rowInput.columns)
     if (columns.length === 0 || columns.length > ROW_INPUT_MAX_COLUMNS) return fail('row_input', `.rowInput.columns must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
@@ -180,6 +191,8 @@ export function checkCallConnectionRequest(
       if (targets.length === 0 || targets.length > ROW_INPUT_MAX_COLUMNS) return fail('row_input', `.rowInput.writeBack must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
       if (targets.some(([fieldId, column]) => !ID.test(fieldId) || !isColumnName(column))) return fail('row_input', '.rowInput.writeBack must map field ids to result columns')
     }
+    if (rowInput.forEditors !== undefined && rowInput.forEditors !== true) return fail('row_input', '.rowInput.forEditors must be true')
+    if (rowInput.forEditors === true && rowInput.writeBack === undefined) return fail('row_input', '.rowInput.forEditors requires writeBack')
   }
   const { operation } = config
   if (!isRecord(operation)) return fail('operation_required', '.operation is required')
@@ -218,7 +231,7 @@ export function checkCallConnectionRequest(
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
       ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
-      ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as { columns: Record<string, string>; writeBack?: Record<string, string> }) } : {}),
+      ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as CallConnectionRowInput) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId as string, workspaceId: workspaceId as string | null },
       inputs: {
         ...(key !== undefined ? { key: key as string } : {}),
@@ -393,18 +406,21 @@ export function checkCallConnectionPlacement(
     return { code: 'suspending', message: 'call_connection cannot share a rule with start_approval or wait_for_callback' }
   }
   const conditions: string[] = []
-  const rest = steps.filter((step) => step.type !== CALL_CONNECTION_ACTION_TYPE).map((step) => {
+  const rest = steps.map((step) => {
+    if (step.type === CALL_CONNECTION_ACTION_TYPE) return null
     const config = withoutStepConditions(step, conditions)
     return inBranch && step.type === 'condition_branch' && isRecord(config) ? withoutBranchReads(config) : config
   })
   if (conditions.some((fieldId) => !stepConditionField(fieldId))) {
     return { code: 'step_condition', message: 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>' }
   }
-  if (rest.some(usesStepOutput)) {
-    return { code: 'foreign_steps', message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
+  const foreignSteps = rest.findIndex(usesStepOutput)
+  if (foreignSteps >= 0) {
+    return { code: 'foreign_steps', at: foreignSteps, message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
   }
-  if (rest.some((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))) {
-    return { code: 'foreign_row', message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
+  const foreignRow = rest.findIndex((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))
+  if (foreignRow >= 0) {
+    return { code: 'foreign_row', at: foreignRow, message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
   }
   return null
 }
@@ -439,7 +455,7 @@ function withoutStepConditions(step: { type: string; config?: unknown }, found: 
 }
 
 export function usesStepOutput(value: unknown): boolean {
-  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || BARE_STEP_PATH.test(text))
+  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || stepConditionField(text.trim()) !== null)
 }
 
 function holdsText(value: unknown, matches: (text: string) => boolean): boolean {
@@ -775,6 +791,7 @@ export interface CallConnectionDraft {
   continueOnError?: boolean
   /** Which result column goes to which field of the picked row once a person confirms a preview. */
   ccWriteBack?: Array<{ fieldId: string; column: string }>
+  ccForEditors?: boolean
   /** The loaded rowInput, kept only when it is not a columns map, so a save does not drop it. */
   ccRowInput?: Record<string, unknown>
   /** False while the selected read's columns are not known. A loaded output's columns count as known. */
@@ -801,6 +818,7 @@ export function defaultCallConnectionDraft(): CallConnectionDraft {
 function storedRowColumns(rowInput: unknown): CallConnectionRowColumn[] | null {
   if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) return null
   if (rowInput.writeBack !== undefined && !(isRecord(rowInput.writeBack) && Object.values(rowInput.writeBack).every((column) => typeof column === 'string'))) return null
+  if (rowInput.forEditors !== undefined && (rowInput.forEditors !== true || !isRecord(rowInput.writeBack) || !Object.keys(rowInput.writeBack).length)) return null
   const entries = Object.entries(rowInput.columns)
   if (entries.some(([, fieldId]) => typeof fieldId !== 'string')) return null
   return entries.map(([name, fieldId]) => ({ name, fieldId: fieldId as string }))
@@ -834,8 +852,9 @@ export function callConnectionDraftFromConfig(config: Record<string, unknown>): 
   const rowColumns = storedRowColumns(config.rowInput)
   if (rowColumns && rowColumns.length > 0) {
     draft.ccRowColumns = rowColumns
-    const { writeBack } = config.rowInput as { writeBack?: Record<string, string> }
+    const { writeBack, forEditors } = config.rowInput as CallConnectionRowInput
     if (writeBack) draft.ccWriteBack = Object.entries(writeBack).map(([fieldId, column]) => ({ fieldId, column }))
+    if (forEditors === true) draft.ccForEditors = true
   }
   else if (isRecord(config.rowInput)) draft.ccRowInput = config.rowInput
   else draft.ccRowColumns = []
@@ -858,7 +877,10 @@ export function buildCallConnectionConfig(draft: Partial<CallConnectionDraft> | 
         .map((entry) => [entry.name, typeof entry.fieldId === 'string' ? entry.fieldId : ''])),
     }
     const writeBack = Array.isArray(draft.ccWriteBack) ? draft.ccWriteBack as Array<{ fieldId: string; column: string }> : []
-    if (writeBack.length > 0) rowInput.writeBack = Object.fromEntries(writeBack.map(({ fieldId, column }) => [fieldId, column]))
+    if (writeBack.length > 0) {
+      rowInput.writeBack = Object.fromEntries(writeBack.map(({ fieldId, column }) => [fieldId, column]))
+      if (draft.ccForEditors === true) rowInput.forEditors = true
+    }
   } else if (isRecord(draft.ccRowInput)) {
     rowInput = draft.ccRowInput
   }
@@ -974,6 +996,7 @@ export interface CallConnectionReadRow {
   systemId: string
   object: string
   mode: string
+  version?: number
   status?: string
   workspaceId: string | null
   keyField: string | null
@@ -983,6 +1006,7 @@ export interface CallConnectionReadRow {
 export interface CallConnectionSystemRow {
   id: string
   access?: string | null
+  name?: string
 }
 
 /**
@@ -1028,4 +1052,32 @@ export function columnsOfListedRead(row: CallConnectionReadRow): string[] {
 /** One record always needs a number; a list needs one only when the read was approved with a number column. */
 export function listedReadNeedsKey(row: Pick<CallConnectionReadRow, 'mode' | 'keyField'>): boolean {
   return row.mode === 'single_record' || row.keyField !== null
+}
+
+export interface WriteBackDraftRow {
+  fieldId?: unknown
+  column?: unknown
+}
+
+function writeBackCell(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/** A write-back line whose source column or target field is still empty. */
+export function writeBackRowsIncomplete(rows: readonly WriteBackDraftRow[]): boolean {
+  return rows.some((row) => writeBackCell(row?.fieldId) === '' || writeBackCell(row?.column) === '')
+}
+
+/**
+ * A finished write-back line names a column the last top-level read or convert step does not have.
+ * `lastColumns` null: that step is inside a branch, or its columns are not known yet.
+ */
+export function writeBackColumnMissing(rows: readonly WriteBackDraftRow[], lastColumns: readonly string[] | null): boolean {
+  if (lastColumns === null) return false
+  return rows.some((row) => {
+    const fieldId = writeBackCell(row?.fieldId)
+    const column = writeBackCell(row?.column)
+    if (fieldId === '' || column === '' || !ID.test(fieldId) || !isColumnName(column)) return false
+    return !lastColumns.includes(column)
+  })
 }

@@ -51,6 +51,8 @@ function mountToolbar(initial: Partial<ToolbarState> = {}) {
     ...initial,
   })
 
+  const applied = { count: 0 }
+  const filterInvalidEvents: boolean[] = []
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp({
@@ -66,8 +68,11 @@ function mountToolbar(initial: Partial<ToolbarState> = {}) {
         onRemoveFilter: (index: number) => { state.filterRules.splice(index, 1) },
         onClearFilters: () => {
           state.filterRules = []
+          state.filterGroups = []
           state.filterConjunction = 'and'
         },
+        onApplySortFilter: () => { applied.count += 1 },
+        onFilterInvalid: (value: boolean) => { filterInvalidEvents.push(value) },
         onSetConjunction: (conjunction: FilterConjunction) => { state.filterConjunction = conjunction },
         onAddFilterGroup: (group: FilterGroup) => { state.filterGroups.push(group) },
         onUpdateFilterGroup: (index: number, group: FilterGroup) => { state.filterGroups[index] = group },
@@ -76,7 +81,7 @@ function mountToolbar(initial: Partial<ToolbarState> = {}) {
     },
   })
   app.mount(container)
-  return { state, container }
+  return { state, container, applied, filterInvalidEvents }
 }
 
 // UI-P2-1c slice-5: the filter panel now renders inside MtPopover, which Teleports its content to
@@ -94,10 +99,31 @@ async function openFilterPanel(root: HTMLElement): Promise<HTMLElement> {
   return panel!
 }
 
+async function closeFilterPanel(root: HTMLElement): Promise<void> {
+  const button = Array.from(root.querySelectorAll('button'))
+    .find((candidate) => candidate.textContent?.includes('Filter')) as HTMLButtonElement | undefined
+  expect(button).toBeTruthy()
+  button?.click()
+  await nextTick()
+  expect(document.querySelector('.meta-toolbar__panel--filter')).toBeNull()
+}
+
 async function setSelectValue(select: HTMLSelectElement, value: string): Promise<void> {
   select.value = value
   select.dispatchEvent(new Event('change'))
   await nextTick()
+}
+
+async function typeInput(input: HTMLInputElement, value: string): Promise<void> {
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+}
+
+function applyButton(panel: HTMLElement): HTMLButtonElement {
+  const button = panel.querySelector('.meta-toolbar__apply') as HTMLButtonElement | null
+  expect(button).toBeTruthy()
+  return button!
 }
 
 describe('MetaToolbar filter builder', () => {
@@ -444,10 +470,12 @@ describe('MetaToolbar i18n', () => {
     expect(nDaysInput).toBeTruthy()
     expect(nDaysInput!.type).toBe('number')
     expect(nDaysInput!.value).toBe('7')
+    expect(panel.querySelector<HTMLButtonElement>('.meta-toolbar__apply')!.disabled).toBe(false)
     nDaysInput!.value = '14'
     nDaysInput!.dispatchEvent(new Event('change'))
     await nextTick()
     expect(state.filterRules[0]).toEqual({ fieldId: 'due', operator: 'isLastNDays', value: 14 })
+    expect(panel.querySelector<HTMLButtonElement>('.meta-toolbar__apply')!.disabled).toBe(false)
   })
 
   it('switching to isNextNDays seeds a usable default window (N=7, not empty)', async () => {
@@ -472,5 +500,470 @@ describe('MetaToolbar i18n', () => {
     nDaysInput.dispatchEvent(new Event('change'))
     await nextTick()
     expect(state.filterRules[0]).toEqual({ fieldId: 'due', operator: 'isLastNDays', value: '' })
+  })
+})
+
+
+describe('MetaToolbar D4 date filters', () => {
+  const dateFields: MetaField[] = [
+    { id: 'due', name: 'Due', type: 'date' },
+    { id: 'amount', name: 'Amount', type: 'number' },
+  ]
+
+  it('uses the real date input and calendar without closing the outer filter panel', async () => {
+    const { state, container: root } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+    })
+    const panel = await openFilterPanel(root)
+    const input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    expect(input.type).toBe('text')
+    expect(panel.querySelector('[data-ms-date-button]')).toBeTruthy()
+
+    await typeInput(input, '20261225')
+    expect(state.filterRules[0]).toEqual({ fieldId: 'due', operator: 'is', value: '2026-12-25' })
+    expect(input.value).toBe('2026-12-25')
+
+    input.click()
+    await nextTick()
+    const popup = panel.querySelector('[data-ms-date-popup]') as HTMLElement
+    expect(popup).toBeTruthy()
+    const nextMonth = popup.querySelector('[aria-label="Next month"]') as HTMLButtonElement
+    nextMonth.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    nextMonth.click()
+    await nextTick()
+    expect(panel.isConnected).toBe(true)
+    expect(panel.querySelector('[data-ms-date-popup]')).toBeTruthy()
+    expect(state.filterRules[0].value).toBe('2026-12-25')
+
+    ;(popup.querySelector('[data-date="2027-01-15"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('2027-01-15')
+    expect(panel.querySelector('[data-ms-date-popup]')).toBeNull()
+    expect(panel.isConnected).toBe(true)
+  })
+
+  it('blocks an invalid date draft and Enter without replacing the last valid value, then applies a correction', async () => {
+    const { state, container: root, applied } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+    })
+    const panel = await openFilterPanel(root)
+    const input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+
+    await typeInput(input, '20270229')
+    expect(input.value).toBe('20270229')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(state.filterRules[0].value).toBe('2026-12-24')
+    expect(applyButton(panel).disabled).toBe(true)
+    expect(applyButton(panel).getAttribute('aria-describedby')).toBeTruthy()
+    expect(panel.querySelector('.meta-toolbar__filter-invalid')?.textContent).toContain('Correct the invalid date')
+
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    input.dispatchEvent(enter)
+    await nextTick()
+    expect(enter.defaultPrevented).toBe(true)
+    expect(panel.querySelector('[data-ms-date-error]')?.textContent).toContain('Date is not valid')
+    applyButton(panel).click()
+    expect(applied.count).toBe(0)
+    expect(state.filterRules[0].value).toBe('2026-12-24')
+
+    await typeInput(input, '20280229')
+    expect(state.filterRules[0].value).toBe('2028-02-29')
+    expect(applyButton(panel).disabled).toBe(false)
+    applyButton(panel).click()
+    expect(applied.count).toBe(1)
+  })
+
+  it('clears invalid drafts when the operator, field, or external view rule changes', async () => {
+    const { state, container: root } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+    })
+    const panel = await openFilterPanel(root)
+    const operator = panel.querySelector('select[aria-label="Filter operator"]') as HTMLSelectElement
+    const field = panel.querySelector('select[aria-label="Filter field"]') as HTMLSelectElement
+    let input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+
+    await typeInput(input, '2027-02-29')
+    expect(applyButton(panel).disabled).toBe(true)
+    await setSelectValue(operator, 'isEmpty')
+    expect(state.filterRules[0]).toEqual({ fieldId: 'due', operator: 'isEmpty', value: undefined })
+    expect(applyButton(panel).disabled).toBe(false)
+    await setSelectValue(operator, 'is')
+    input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    expect(input.value).toBe('')
+
+    await typeInput(input, '2027-02-29')
+    await setSelectValue(field, 'amount')
+    expect(state.filterRules[0].fieldId).toBe('amount')
+    expect(applyButton(panel).disabled).toBe(false)
+
+    await setSelectValue(field, 'due')
+    input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    await typeInput(input, '20261225')
+    await typeInput(input, '20270229')
+    expect(applyButton(panel).disabled).toBe(true)
+    state.filterRules = [{ fieldId: 'due', operator: 'is', value: '2026-12-25' }]
+    await nextTick()
+    await nextTick()
+    input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    expect(input.value).toBe('2026-12-25')
+    expect(input.getAttribute('aria-invalid')).not.toBe('true')
+    expect(applyButton(panel).disabled).toBe(false)
+  })
+
+  it.each([
+    ['date', '2026-12-24', '2027-02-29'],
+    ['dateTime', '2026-12-24T01:00:00.000Z', 'whenever'],
+  ] as const)('keeps invalid %s text blocked across comparisons', async (type, value, draft) => {
+    const { container: root, applied } = mountToolbar({
+      fields: [{ id: 'due', name: 'Due', type }],
+      filterRules: [{ fieldId: 'due', operator: 'is', value }],
+    })
+    const panel = await openFilterPanel(root)
+    const input = panel.querySelector<HTMLInputElement>('input[aria-label="Filter value"]')!
+    await typeInput(input, draft)
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    await setSelectValue(panel.querySelector<HTMLSelectElement>('select[aria-label="Filter operator"]')!, 'greater')
+    expect(input.value).toBe(draft)
+    expect(applyButton(panel).disabled).toBe(true)
+    applyButton(panel).click()
+    expect(applied.count).toBe(0)
+  })
+
+  it('requires a time on edit even when a historical bare date could be read as midnight', async () => {
+    const { container: root } = mountToolbar({
+      fields: [{ id: 'due', name: 'Due', type: 'dateTime' }],
+      filterRules: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+    })
+    const panel = await openFilterPanel(root)
+    const input = panel.querySelector<HTMLInputElement>('input[data-filter-datetime]')!
+    expect(applyButton(panel).disabled).toBe(false)
+    for (const draft of ['whenever', '2026-09-24', '2026-09-24 08:15']) {
+      await typeInput(input, draft)
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      expect(applyButton(panel).disabled, draft).toBe(!draft.includes(':'))
+    }
+  })
+
+  it('checks relative days as positive integers and never reuses them as a calendar date', async () => {
+    const { state, container: root } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'isLastNDays', value: 7 }],
+    })
+    const panel = await openFilterPanel(root)
+    const count = panel.querySelector<HTMLInputElement>('[data-filter-ndays]')!
+    for (const value of ['0', '1.5', '7']) {
+      count.value = value
+      count.dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      expect(applyButton(panel).disabled, value).toBe(value !== '7')
+    }
+    await setSelectValue(panel.querySelector<HTMLSelectElement>('select[aria-label="Filter operator"]')!, 'is')
+    expect(state.filterRules[0]).toEqual({ fieldId: 'due', operator: 'is', value: '' })
+    expect(panel.querySelector<HTMLInputElement>('[data-ms-date] input')!.value).toBe('')
+  })
+
+  it('resets apply blocking after removing an invalid row or clearing all filters', async () => {
+    const { state, container: root, applied } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+      sortFilterDirty: true,
+    })
+    const panel = await openFilterPanel(root)
+    let input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    await typeInput(input, '20270229')
+    ;(panel.querySelector('.meta-toolbar__filter-rule .meta-toolbar__remove') as HTMLButtonElement).click()
+    await nextTick()
+    expect(state.filterRules).toEqual([])
+    expect(applyButton(panel).disabled).toBe(false)
+
+    state.filterRules.push({ fieldId: 'due', operator: 'is', value: '2026-12-24' })
+    await nextTick()
+    input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    await typeInput(input, '20270229')
+    expect(applyButton(panel).disabled).toBe(true)
+    ;(panel.querySelector('.meta-toolbar__add--danger') as HTMLButtonElement).click()
+    await nextTick()
+    expect(state.filterRules).toEqual([])
+    expect(applyButton(panel).disabled).toBe(false)
+    applyButton(panel).click()
+    expect(applied.count).toBe(1)
+  })
+
+  it('uses ordered date-range endpoints and blocks invalid or reversed drafts', async () => {
+    const { state, container: root } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'between', value: ['2026-12-01', '2026-12-31'] }],
+    })
+    const panel = await openFilterPanel(root)
+    const start = panel.querySelector('input[data-filter-between-min="true"]') as HTMLInputElement
+    const end = panel.querySelector('input[data-filter-between-max="true"]') as HTMLInputElement
+    expect(start.type).toBe('text')
+    expect(end.type).toBe('text')
+    expect(panel.querySelectorAll('[data-ms-date-button]').length).toBe(2)
+
+    await typeInput(start, '20261220')
+    expect(state.filterRules[0].value).toEqual(['2026-12-20', '2026-12-31'])
+    await typeInput(end, '20270229')
+    expect(state.filterRules[0].value).toEqual(['2026-12-20', '2026-12-31'])
+    expect(applyButton(panel).disabled).toBe(true)
+
+    await typeInput(end, '20261201')
+    expect(state.filterRules[0].value).toEqual(['2026-12-20', '2026-12-01'])
+    expect(applyButton(panel).disabled).toBe(true)
+    expect(panel.querySelector('.ms-date-range-picker__error')?.textContent).toContain('before start')
+
+    await typeInput(end, '20270103')
+    expect(state.filterRules[0].value).toEqual(['2026-12-20', '2027-01-03'])
+    expect(applyButton(panel).disabled).toBe(false)
+  })
+
+  it('keeps business-timezone UTC conversion and blocks invalid date-time drafts with an accessible error', async () => {
+    const fields: MetaField[] = [{ id: 'when', name: 'When', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }]
+    const { state, container: root, applied } = mountToolbar({
+      fields,
+      filterRules: [{ fieldId: 'when', operator: 'is', value: '2026-09-24T01:00:00.000Z' }],
+    })
+    const panel = await openFilterPanel(root)
+    const input = panel.querySelector('input[data-filter-datetime="true"]') as HTMLInputElement
+    expect(input.value).toBe('2026-09-24 06:45')
+
+    input.value = '2026-09-25 08:00'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('2026-09-25T02:15:00.000Z')
+
+    input.value = 'whenever'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('2026-09-25T02:15:00.000Z')
+    expect(applyButton(panel).disabled).toBe(true)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('whenever')
+    expect(panel.querySelector('input[data-filter-datetime="true"]')).toBe(input)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')).toBeTruthy()
+    expect(panel.querySelector('.meta-toolbar__filter-error')?.textContent).toContain('Invalid date and time')
+    expect(applyButton(panel).disabled).toBe(true)
+    applyButton(panel).click()
+    expect(applied.count).toBe(0)
+
+    input.value = '2026-09-26 09:30'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('2026-09-26T03:45:00.000Z')
+    expect(applyButton(panel).disabled).toBe(false)
+
+    input.value = ''
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('')
+    expect(applyButton(panel).disabled).toBe(false)
+  })
+
+  it('picks a business-zone wall clock on calendar confirmation without closing the outer filter', async () => {
+    const fields: MetaField[] = [{ id: 'when', name: 'When', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }]
+    const { state, container: root, applied } = mountToolbar({
+      fields,
+      filterRules: [{ fieldId: 'when', operator: 'is', value: '2026-09-24T01:00:00.000Z' }],
+    })
+    const panel = await openFilterPanel(root)
+    const trigger = panel.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement
+    expect(trigger).toBeTruthy()
+    trigger.click()
+    await nextTick()
+    await nextTick()
+    const picker = document.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    expect(picker).toBeTruthy()
+    expect((picker.querySelector('.ms-time-picker input') as HTMLInputElement).value).toBe('06:45')
+
+    const day = picker.querySelector('[data-date="2026-09-25"]') as HTMLButtonElement
+    day.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    day.click()
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('2026-09-24T01:00:00.000Z')
+    expect(panel.isConnected).toBe(true)
+    expect(applied.count).toBe(0)
+
+    ;(picker.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(state.filterRules[0].value).toBe('2026-09-25T01:00:00.000Z')
+    expect((panel.querySelector('input[data-filter-datetime="true"]') as HTMLInputElement).value).toBe('2026-09-25 06:45')
+    expect(document.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    expect(panel.isConnected).toBe(true)
+    applyButton(panel).click()
+    expect(applied.count).toBe(1)
+  })
+
+  it('propagates invalid drafts through nested groups and resets after group removal', async () => {
+    const { state, container: root } = mountToolbar({
+      fields: dateFields,
+      filterGroups: [{
+        conjunction: 'and',
+        conditions: [{ conjunction: 'or', conditions: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }] }],
+      }],
+      sortFilterDirty: true,
+    })
+    const panel = await openFilterPanel(root)
+    const input = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    await typeInput(input, '20270229')
+    expect(applyButton(panel).disabled).toBe(true)
+
+    await typeInput(input, '20280229')
+    const nested = state.filterGroups[0].conditions[0] as FilterGroup
+    expect(nested.conditions[0]).toEqual({ fieldId: 'due', operator: 'is', value: '2028-02-29' })
+    expect(applyButton(panel).disabled).toBe(false)
+
+    await typeInput(input, '20270229')
+    expect(applyButton(panel).disabled).toBe(true)
+    ;(panel.querySelector('[data-filter-group-remove="true"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(state.filterGroups).toEqual([])
+    expect(applyButton(panel).disabled).toBe(false)
+  })
+
+  it('shows bilingual invalid-date feedback in zh-CN', async () => {
+    useLocale().setLocale('zh-CN')
+    const { container: root } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+    })
+    const panel = await openFilterPanelI18n(root)
+    const input = panel.querySelector('input[aria-label="筛选值"]') as HTMLInputElement
+    await typeInput(input, '20270229')
+    expect(applyButton(panel).disabled).toBe(true)
+    expect(panel.querySelector('.meta-toolbar__filter-invalid')?.textContent).toContain('请先修正无效日期或时间')
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(panel.querySelector('[data-ms-date-error]')?.textContent).toContain('日期无效')
+    await typeInput(input, '20280229')
+    expect(applyButton(panel).disabled).toBe(false)
+  })
+
+  it('restores an invalid date across close and keeps the following row mounted when a prior row is removed', async () => {
+    const { state, container: root, filterInvalidEvents } = mountToolbar({
+      fields: dateFields,
+      filterRules: [
+        { fieldId: 'due', operator: 'is', value: '2026-12-20' },
+        { fieldId: 'due', operator: 'is', value: '2026-12-24' },
+      ],
+    })
+    let panel = await openFilterPanel(root)
+    const second = panel.querySelectorAll('input[aria-label="Filter value"]')[1] as HTMLInputElement
+    await typeInput(second, '20270229')
+    expect(filterInvalidEvents.at(-1)).toBe(true)
+
+    await closeFilterPanel(root)
+    expect(filterInvalidEvents.at(-1)).toBe(true)
+    panel = await openFilterPanel(root)
+    await nextTick()
+    const restored = panel.querySelectorAll('input[aria-label="Filter value"]')[1] as HTMLInputElement
+    expect(restored.value).toBe('20270229')
+    expect(restored.getAttribute('aria-invalid')).toBe('true')
+    expect(applyButton(panel).disabled).toBe(true)
+
+    ;(panel.querySelector('.meta-toolbar__filter-rule .meta-toolbar__remove') as HTMLButtonElement).click()
+    await nextTick()
+    expect(state.filterRules.length).toBe(1)
+    const remaining = panel.querySelector('input[aria-label="Filter value"]') as HTMLInputElement
+    expect(remaining).toBe(restored)
+    expect(remaining.value).toBe('20270229')
+    expect(filterInvalidEvents.at(-1)).toBe(true)
+
+    await typeInput(remaining, '20280229')
+    expect(state.filterRules[0].value).toBe('2028-02-29')
+    expect(filterInvalidEvents.at(-1)).toBe(false)
+    expect(applyButton(panel).disabled).toBe(false)
+  })
+
+  it('does not restore a cancelled nested date on the next open', async () => {
+    const { container: root, filterInvalidEvents } = mountToolbar({
+      fields: dateFields,
+      filterGroups: [{
+        conjunction: 'and',
+        conditions: [{ fieldId: 'due', operator: 'is', value: '2026-12-24' }],
+      }],
+    })
+    const getInput = (panel: HTMLElement) => panel.querySelector<HTMLInputElement>('input[aria-label="Filter value"]')!
+    const panel = await openFilterPanel(root)
+    await typeInput(getInput(panel), '20270229')
+    await closeFilterPanel(root)
+    const restored = getInput(await openFilterPanel(root))
+    await nextTick()
+    expect(restored.value).toBe('20270229')
+    restored.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(restored.value).toBe('2026-12-24')
+    expect(filterInvalidEvents.at(-1)).toBe(false)
+    await closeFilterPanel(root)
+    const accepted = getInput(await openFilterPanel(root))
+    await nextTick()
+    expect(accepted.value).toBe('2026-12-24')
+    expect(filterInvalidEvents.at(-1)).toBe(false)
+  })
+
+  it('restores an uncommitted nested date-time draft and its error across close', async () => {
+    const fields: MetaField[] = [{ id: 'when', name: 'When', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }]
+    const { state, container: root, filterInvalidEvents } = mountToolbar({
+      fields,
+      filterGroups: [{
+        conjunction: 'and',
+        conditions: [{ fieldId: 'when', operator: 'is', value: '2026-09-24T01:00:00.000Z' }],
+      }],
+    })
+    let panel = await openFilterPanel(root)
+    const input = panel.querySelector('input[data-filter-datetime="true"]') as HTMLInputElement
+    input.value = 'whenever'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(filterInvalidEvents.at(-1)).toBe(true)
+
+    await closeFilterPanel(root)
+    panel = await openFilterPanel(root)
+    await nextTick()
+    const restored = panel.querySelector('input[data-filter-datetime="true"]') as HTMLInputElement
+    expect(restored.value).toBe('whenever')
+    expect(restored.getAttribute('aria-invalid')).toBe('true')
+    expect(panel.querySelector('.meta-toolbar__filter-error')?.textContent).toContain('Invalid date and time')
+    expect(applyButton(panel).disabled).toBe(true)
+    expect(state.filterGroups[0].conditions[0]).toEqual({ fieldId: 'when', operator: 'is', value: '2026-09-24T01:00:00.000Z' })
+
+    restored.value = '2026-09-25 08:00'
+    restored.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(state.filterGroups[0].conditions[0]).toEqual({ fieldId: 'when', operator: 'is', value: '2026-09-25T02:15:00.000Z' })
+    expect(filterInvalidEvents.at(-1)).toBe(false)
+  })
+
+  it('restores invalid range endpoints across close without emitting a replacement value', async () => {
+    const { state, container: root, filterInvalidEvents } = mountToolbar({
+      fields: dateFields,
+      filterRules: [{ fieldId: 'due', operator: 'between', value: ['2026-12-01', '2026-12-31'] }],
+    })
+    let panel = await openFilterPanel(root)
+    const end = panel.querySelector('input[data-filter-between-max="true"]') as HTMLInputElement
+    await typeInput(end, '20270229')
+    await closeFilterPanel(root)
+
+    panel = await openFilterPanel(root)
+    await nextTick()
+    const start = panel.querySelector('input[data-filter-between-min="true"]') as HTMLInputElement
+    const restoredEnd = panel.querySelector('input[data-filter-between-max="true"]') as HTMLInputElement
+    expect(start.value).toBe('2026-12-01')
+    expect(restoredEnd.value).toBe('20270229')
+    expect(restoredEnd.getAttribute('aria-invalid')).toBe('true')
+    expect(state.filterRules[0].value).toEqual(['2026-12-01', '2026-12-31'])
+    expect(applyButton(panel).disabled).toBe(true)
+
+    await typeInput(restoredEnd, '20270103')
+    expect(state.filterRules[0].value).toEqual(['2026-12-01', '2027-01-03'])
+    expect(filterInvalidEvents.at(-1)).toBe(false)
   })
 })

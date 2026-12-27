@@ -1272,9 +1272,11 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const source = read('integration/automation-row-writeback.ts')
     const gate = source.split('async function writeContext(')[1].split('\n}\n')[0]
     expect(gate).toContain('const context = await deps.buildPatchContext(req, deps.query, sheetId, access, capabilities)')
-    expect(gate).toContain('if (fieldIds.some((fieldId) => isFieldWriteForbidden(fieldPermissions[fieldId]))) return null')
+    expect(gate).toContain('!fieldIds.some((fieldId) => isFieldWriteForbidden(fieldPermissions[fieldId]))')
+    expect(gate).toContain('listHumanWriteLockedFieldIds(fields, fieldIds).length === 0')
     const write = source.split('export async function writeRowBack(')[1].split('.patchRecords({')[0]
-    expect(write).toMatch(/const allowed = await writeContext\(req, target\.sheetId, read\.map\([\s\S]*?if \(!allowed\) return fail\('FORBIDDEN'\)/)
+    expect(write).toContain('const allowed = await writeContext(req, target.sheetId, deps)')
+    expect(write).toContain("if (!allowed?.mayEditFields(read.map(({ fieldId }) => fieldId))) return fail('FORBIDDEN')")
   })
 
   test('smoke: batch result write-back rechecks the actor’s field and row permissions in the writer transaction', () => {

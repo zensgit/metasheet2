@@ -2,6 +2,7 @@
  * API Token, Webhook, and DingTalk group destination REST routes.
  */
 
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { NextFunction, Request, Response } from 'express'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -13,9 +14,15 @@ import { apiTokenBearer, StrictCredentialChainError } from '../auth/strict-crede
 import { classifyVerifiedSessionPayload } from '../auth/strict-dingtalk-entry'
 import { authenticate } from '../middleware/auth'
 import { ApiTokenService } from '../multitable/api-token-service'
+import {
+  ApiTokenIssuanceError,
+  issuanceAuthenticationChanged,
+  issuanceCredentialFromSessionClaims,
+  type ApiTokenIssuanceCredential,
+} from '../multitable/api-token-issuance'
 import { ALL_API_TOKEN_SCOPES } from '../multitable/api-tokens'
 import { DingTalkGroupDestinationService } from '../multitable/dingtalk-group-destination-service'
-import { toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
+import { toDingTalkGroupDeliveryListItem, toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
 import { resolveSheetCapabilitiesForUser } from '../multitable/sheet-capabilities'
 import { loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
@@ -27,6 +34,7 @@ import {
   UpdateWebhookSchema,
   type WebhookDelivery,
 } from '../multitable/webhooks'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('ApiTokenRoutes')
 
@@ -82,8 +90,13 @@ function getSheetId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** A whole number: the database refuses any other LIMIT. */
+function historyLimit(value: unknown): number {
+  return Math.min(Math.max(Math.trunc(Number(value)) || 50, 1), 200)
+}
+
 function getOrgId(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
+  return namedOrgId(value) ?? ''
 }
 
 function isAdminRequest(req: Request): boolean {
@@ -260,6 +273,7 @@ async function requireOrgMemberAccess(res: Response, userId: string, orgId: stri
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
     [userId, orgId],
   )
@@ -307,6 +321,17 @@ function credentialGeneration(req: Request): number {
   return generation
 }
 
+/**
+ * Issuance input from the same bearer token that `authenticate` verified: the access generation of
+ * the authenticated user, and the sid and iat claims of that token. No other request field is read.
+ */
+function issuanceCredential(req: Request, userId: string): ApiTokenIssuanceCredential {
+  const generation = credentialGeneration(req)
+  const token = apiTokenBearer(req.headers.authorization)
+  if (!token) throw issuanceAuthenticationChanged()
+  return issuanceCredentialFromSessionClaims(authService.readTokenPayload(token), userId, generation)
+}
+
 function zodError(res: Response, err: z.ZodError): void {
   res.status(400).json({
     ok: false,
@@ -335,6 +360,14 @@ function rejectStrictApiTokenSession(req: Request, res: Response, next: NextFunc
 }
 
 function serviceErrorResponse(res: Response, err: unknown, action: string): void {
+  if (err instanceof ApiTokenIssuanceError) {
+    if (err.code === 'API_TOKEN_ISSUANCE_BUSY') res.set('Retry-After', '1')
+    res.status(err.statusCode).json({
+      ok: false,
+      error: { code: err.code, message: err.message },
+    })
+    return
+  }
   if (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY') {
     res.status(err.statusCode).json({
       ok: false,
@@ -379,6 +412,35 @@ function serviceErrorResponse(res: Response, err: unknown, action: string): void
   })
 }
 
+const DISCLOSED_TOKEN_MESSAGES = new Set([
+  'Authentication changed; please sign in again',
+  'Token not found',
+  'Not authorized',
+  'Not authorized to rotate this token',
+  'Token name is required',
+  'At least one scope is required',
+])
+
+/** Typed issuance failures and the closed token messages keep their status. Anything else is a fixed 500. */
+function isDisclosedTokenIssuanceError(err: unknown): boolean {
+  if (err instanceof ApiTokenIssuanceError) return true
+  if (err instanceof StrictCredentialChainError && err.code === 'API_TOKEN_REVOKED_CONCURRENTLY') return true
+  return err instanceof Error && DISCLOSED_TOKEN_MESSAGES.has(err.message)
+}
+
+function tokenIssuanceErrorResponse(res: Response, err: unknown, action: 'create' | 'rotate'): void {
+  const message = action === 'create' ? 'Failed to create token' : 'Failed to rotate token'
+  logger.error(message)
+  if (isDisclosedTokenIssuanceError(err)) {
+    serviceErrorResponse(res, err, action)
+    return
+  }
+  res.status(500).json({
+    ok: false,
+    error: { code: `${action.toUpperCase()}_FAILED`, message },
+  })
+}
+
 export function apiTokensRouter(): Router {
   const router = Router()
 
@@ -420,7 +482,7 @@ export function apiTokensRouter(): Router {
         expiresAt: input.expiresAt,
         baseIds: input.baseIds,
         sheetIds: input.sheetIds,
-      }, credentialGeneration(req))
+      }, issuanceCredential(req, userId))
       res.status(201).json({
         ok: true,
         data: {
@@ -433,8 +495,7 @@ export function apiTokensRouter(): Router {
         zodError(res, err)
         return
       }
-      logger.error('Failed to create token', err instanceof Error ? err : undefined)
-      serviceErrorResponse(res, err, 'create')
+      tokenIssuanceErrorResponse(res, err, 'create')
     }
   })
 
@@ -460,7 +521,7 @@ export function apiTokensRouter(): Router {
       return
     }
     try {
-      const result = await apiTokenService.rotateToken(req.params.id, userId, credentialGeneration(req))
+      const result = await apiTokenService.rotateToken(req.params.id, userId, issuanceCredential(req, userId))
       res.json({
         ok: true,
         data: {
@@ -469,8 +530,7 @@ export function apiTokensRouter(): Router {
         },
       })
     } catch (err) {
-      logger.error('Failed to rotate token', err instanceof Error ? err : undefined)
-      serviceErrorResponse(res, err, 'rotate')
+      tokenIssuanceErrorResponse(res, err, 'rotate')
     }
   })
 
@@ -611,7 +671,7 @@ export function apiTokensRouter(): Router {
       }
       return
     }
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    const limit = historyLimit(req.query.limit)
     const deliveries = await webhookService.listDeliveries(req.params.id, limit)
     res.json({ ok: true, data: { deliveries: deliveries.map(toDeliveryListItem) } })
   })
@@ -738,9 +798,11 @@ export function apiTokensRouter(): Router {
       res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
       return
     }
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    const limit = historyLimit(req.query.limit)
     const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
-    res.json({ ok: true, data: { deliveries } })
+    // A sheet's group was checked for automation rights above, a private one for its owner.
+    const managesGroup = !destination.orgId || isAdminRequest(req)
+    res.json({ ok: true, data: { deliveries: deliveries.map((delivery) => toDingTalkGroupDeliveryListItem(delivery, managesGroup)) } })
   })
 
   router.post('/api/multitable/dingtalk-groups/:id/test-send', async (req: Request, res: Response) => {

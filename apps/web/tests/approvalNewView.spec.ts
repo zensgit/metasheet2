@@ -8,6 +8,7 @@ import { __resetResolvedDirectoryNamesForTests } from '../src/approvals/director
 // (which temporarily un-mocks '../src/approvals/serverFormDraft') to compute the SAME real
 // signature the view itself computes, rather than a hand-typed literal.
 import { formSchemaSignature } from '../src/approvals/formDraft'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
 import type { ApprovalGraph, FormField, FormSchema } from '../src/types/approval'
 import { mockPendingApproval, mockPublishedTemplate } from './helpers/approval-test-fixtures'
@@ -67,9 +68,9 @@ vi.mock('vue-router', async () => {
     ...actual,
     useRouter: () => ({ push: pushSpy, back: backSpy }),
     useRoute: () => ({
-      params: { templateId: 'tpl_numfields' },
+      params: { templateId: mockActiveTemplate.value?.id ?? 'tpl_numfields' },
       query: routeQuery,
-      path: '/approvals/new/tpl_numfields',
+      path: '/approvals/new/' + (mockActiveTemplate.value?.id ?? 'tpl_numfields'),
       meta: {},
     }),
   }
@@ -2827,6 +2828,313 @@ describe('O-8 / F8-1 — ApprovalNewView English render scan', () => {
     await flushUi()
     expect(q('approval-route-preview-error')?.textContent?.trim()).toBe('Route preview failed')
     expectNoCjkOutside(renderedTextAndAttributes(container!), EXCEPTIONS, 'new route-preview error (en)')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// D5 session + illegal-date regressions. This describe stays BEFORE the real drift-guard
+// block: that block calls vi.resetModules() and must remain the last describe in this file.
+// Session swaps go through localStorage + notifyAuthPrincipalChange because useAuth is mocked
+// here. The token text is never asserted.
+// ---------------------------------------------------------------------------
+describe('ApprovalNewView — account or organization switch, and an illegal date drops the route preview', () => {
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  function writeSession(sub: string, tenantId: string): void {
+    const token = `header.${btoa(JSON.stringify({ sub, tenantId }))}.signature`
+    window.localStorage.setItem('auth_token', token)
+    window.localStorage.setItem('jwt', token)
+  }
+
+  async function announceSession(sub: string, tenantId: string): Promise<void> {
+    writeSession(sub, tenantId)
+    notifyAuthPrincipalChange()
+    await Promise.resolve()
+    await flushUi()
+  }
+
+  function restoreDraftSpies(): void {
+    loadFormDraftServerSpy.mockReset()
+    loadFormDraftServerSpy.mockImplementation(async () => null)
+    saveFormDraftServerSpy.mockReset()
+    saveFormDraftServerSpy.mockImplementation(async () => undefined)
+    clearFormDraftServerSpy.mockReset()
+    clearFormDraftServerSpy.mockImplementation(async () => undefined)
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    writeSession('user-a', 'org-a')
+    routeQuery = {}
+    approvalAttachmentsFlag = false
+    previewRouteOverride = null
+    restoreDraftSpies()
+    mockActiveTemplate.value = mockPublishedTemplate({
+      id: 'tpl_session',
+      name: '旧会话模板',
+      formSchema: formSchemaWithNumberPropsAndAttachment(),
+    })
+    loadTemplateSpy.mockReset()
+    loadTemplateSpy.mockResolvedValue(undefined)
+    submitApprovalSpy.mockReset()
+    submitApprovalSpy.mockResolvedValue(mockPendingApproval({ id: 'apv_session_1' }))
+    messageSuccessSpy.mockReset()
+    messageErrorSpy.mockClear()
+    messageWarningSpy.mockClear()
+    pushSpy.mockClear()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+  })
+
+  afterEach(() => {
+    if (app) app.unmount()
+    if (container) container.remove()
+    app = null
+    container = null
+    window.localStorage.clear()
+    routeQuery = {}
+    approvalAttachmentsFlag = false
+    previewRouteOverride = null
+    restoreDraftSpies()
+    vi.useRealTimers()
+  })
+
+  async function mountView() {
+    const { default: ApprovalNewView } = await import('../src/views/approval/ApprovalNewView.vue')
+    app = createApp(ApprovalNewView)
+    const components = {
+      ElAlert, ElButton, ElCard, ElDatePicker, ElDivider, ElEmpty, ElForm, ElFormItem, ElIcon,
+      ElInput, ElInputNumber, ElOption, ElSelect, ElTable, ElTableColumn, ElTag, ElUpload,
+    }
+    for (const [name, stub] of Object.entries(components)) app.component(name, stub)
+    app.directive('loading', stubDirective)
+    app.mount(container!)
+    await flushUi()
+  }
+
+  function reasonInput(): HTMLInputElement {
+    const input = container!.querySelector('input') as HTMLInputElement | null
+    expect(input).toBeTruthy()
+    return input as HTMLInputElement
+  }
+
+  function submitButton(): HTMLButtonElement {
+    const btn = Array.from(container!.querySelectorAll('button')).find((b) => b.textContent?.includes('提交审批'))
+    expect(btn).toBeTruthy()
+    return btn as HTMLButtonElement
+  }
+
+  function typeReason(value: string): void {
+    const input = reasonInput()
+    input.value = value
+    input.dispatchEvent(new Event('input'))
+  }
+
+  it('a same-session permission refresh still saves the draft', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await mountView()
+    typeReason('权限刷新后仍保存')
+    await flushUi()
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+
+    window.localStorage.setItem('user_permissions', JSON.stringify(['approvals:write']))
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'user_permissions',
+      newValue: window.localStorage.getItem('user_permissions'),
+    }))
+    notifyAuthPrincipalChange()
+    await Promise.resolve()
+    await flushUi()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(saveFormDraftServerSpy.mock.calls[0][2]).toMatchObject({ reason: '权限刷新后仍保存' })
+    expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
+  })
+
+  it('a same-subject organization switch does not save the pending draft after 800ms', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await mountView()
+    typeReason('切组织前的草稿')
+    await flushUi()
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+
+    writeSession('user-a', 'org-b')
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
+  })
+
+  it('a queued draft save is not issued after the account changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await mountView()
+    let resolveFirst: () => void = () => {}
+    saveFormDraftServerSpy.mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => { resolveFirst = () => resolve(undefined) }),
+    )
+
+    typeReason('先发出的保存')
+    await flushUi()
+    await vi.advanceTimersByTimeAsync(900)
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+
+    typeReason('还排在前一次保存后面')
+    await flushUi()
+    await vi.advanceTimersByTimeAsync(900)
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+
+    writeSession('user-b', 'org-a')
+    resolveFirst()
+    await flushUi()
+    expect(saveFormDraftServerSpy).toHaveBeenCalledTimes(1)
+    expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows a draft that arrives for the same session', async () => {
+    let resolveLoad: (value: Record<string, unknown> | null) => void = () => {}
+    loadFormDraftServerSpy.mockReset()
+    loadFormDraftServerSpy.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve }))
+
+    await mountView()
+    expect(container!.querySelector('[data-testid="approval-draft-restore"]')).toBeNull()
+
+    resolveLoad({ reason: '同一会话草稿' })
+    await flushUi()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-draft-restore"]')).toBeTruthy()
+  })
+
+  it('a late draft read after a silent account switch is not shown or written', async () => {
+    let resolveLoad: (value: Record<string, unknown> | null) => void = () => {}
+    loadFormDraftServerSpy.mockReset()
+    loadFormDraftServerSpy.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve }))
+
+    await mountView()
+    expect(container!.querySelector('[data-testid="approval-draft-restore"]')).toBeNull()
+
+    writeSession('user-b', 'org-a')
+    resolveLoad({ reason: '旧账号草稿' })
+    await flushUi()
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-draft-restore"]')).toBeNull()
+    expect(container!.textContent).not.toContain('旧账号草稿')
+    const values = Array.from(container!.querySelectorAll('input')).map((el) => (el as HTMLInputElement).value)
+    expect(values).not.toContain('旧账号草稿')
+    expect(saveFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not submit once the account has changed during validation', async () => {
+    await mountView()
+    submitButton().click()
+    writeSession('user-b', 'org-a')
+    await flushUi()
+    expect(messageWarningSpy).not.toHaveBeenCalled()
+    expect(submitApprovalSpy).not.toHaveBeenCalled()
+    expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(messageSuccessSpy).not.toHaveBeenCalled()
+    expect(pushSpy).not.toHaveBeenCalled()
+  })
+
+  it('a successful submit that returns after a silent account switch does not clear, toast, or redirect', async () => {
+    await mountView()
+    let resolveSubmit: (value: unknown) => void = () => {}
+    submitApprovalSpy.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSubmit = resolve }),
+    )
+
+    submitButton().click()
+    await flushUi()
+    expect(submitApprovalSpy).toHaveBeenCalledTimes(1)
+
+    writeSession('user-b', 'org-a')
+    resolveSubmit(mockPendingApproval({ id: 'apv_old' }))
+    await flushUi()
+    await flushUi()
+
+    expect(clearFormDraftServerSpy).not.toHaveBeenCalled()
+    expect(messageSuccessSpy).not.toHaveBeenCalled()
+    expect(messageErrorSpy).not.toHaveBeenCalled()
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(submitApprovalSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides a template cached from the previous session after the account changes', async () => {
+    let resolveLoad: () => void = () => {}
+    loadTemplateSpy.mockReset()
+    loadTemplateSpy.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveLoad = resolve }))
+
+    await mountView()
+    expect(container!.textContent).not.toContain('旧会话模板')
+
+    resolveLoad()
+    await flushUi()
+    await flushUi()
+    expect(container!.textContent).toContain('旧会话模板')
+
+    await announceSession('user-b', 'org-a')
+    expect(container!.textContent).not.toContain('旧会话模板')
+    expect(mockActiveTemplate.value.name).toBe('旧会话模板')
+  })
+
+  it('an illegal date clears the visible route preview and drops the late result', async () => {
+    mockActiveTemplate.value = mockPublishedTemplate({
+      id: 'tpl_session',
+      name: '旧会话模板',
+      formSchema: {
+        fields: [
+          { id: 'day', type: 'date', label: '日期' } as FormField,
+        ],
+      },
+    })
+    let resolveLate: (value: unknown) => void = () => {}
+    let calls = 0
+    previewRouteOverride = () => {
+      calls += 1
+      if (calls === 1) {
+        return Promise.resolve({
+          route: [{ nodeKey: 'shown', nodeLabel: '已显示的路径', assignees: [] }],
+          truncated: false,
+        })
+      }
+      return new Promise((resolve) => { resolveLate = resolve })
+    }
+
+    await mountView()
+    const previewButton = container!.querySelector('[data-testid="approval-route-preview-btn"]') as HTMLButtonElement | null
+    expect(previewButton).toBeTruthy()
+    previewButton!.click()
+    await flushUi()
+    expect(container!.textContent).toContain('已显示的路径')
+
+    previewButton!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-route-preview-row"]')).toBeTruthy()
+    expect(container!.textContent).toContain('已显示的路径')
+
+    const dateInput = container!.querySelector('[data-ms-date] input') as HTMLInputElement | null
+    expect(dateInput).toBeTruthy()
+    dateInput!.value = '2027-02-29'
+    dateInput!.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    expect(container!.querySelector('[data-testid="approval-route-preview-row"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-route-preview-error"]')).toBeNull()
+    expect(container!.textContent).not.toContain('已显示的路径')
+
+    resolveLate({
+      route: [{ nodeKey: 'late', nodeLabel: '迟到的路径', assignees: [] }],
+      truncated: false,
+    })
+    await flushUi()
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-route-preview-row"]')).toBeNull()
+    expect(container!.querySelector('[data-testid="approval-route-preview-error"]')).toBeNull()
+    expect(container!.textContent).not.toContain('已显示的路径')
+    expect(container!.textContent).not.toContain('迟到的路径')
   })
 })
 

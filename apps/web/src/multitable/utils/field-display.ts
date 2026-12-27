@@ -193,6 +193,11 @@ export function locationValueFromAddress(address: string): { address: string } |
   return trimmed ? { address: trimmed } : null
 }
 
+export function isCheckboxChecked(value: unknown): boolean {
+  // Older pastes stored the text 'false', which is truthy in JavaScript.
+  return value !== 'false' && Boolean(value)
+}
+
 export function formatFieldDisplay(params: {
   field: MetaField
   value: unknown
@@ -236,7 +241,10 @@ export function formatFieldDisplay(params: {
     const summary = personSummaries?.find(entry => entry.id === value)
     return userNameLabel(summary?.display, String(value), isZh)
   }
-  if (field.type === 'boolean') return isZh ? (value ? '是' : '否') : (value ? 'Yes' : 'No')
+  if (field.type === 'boolean') {
+    const checked = isCheckboxChecked(value)
+    return isZh ? (checked ? '是' : '否') : (checked ? 'Yes' : 'No')
+  }
 
   if (field.type === 'number') {
     const num = typeof value === 'number' ? value : Number(value)

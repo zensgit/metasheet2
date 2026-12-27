@@ -120,6 +120,7 @@ import { EncryptionMaterialError } from '../security/encrypted-secrets'
 import { SimpleCronExpression } from '../services/SchedulerService'
 // Roadmap §7.8 "Add timezone support" — SAME validity gate the scheduler and CRUD layer resolve with.
 import { isValidDirectoryScheduleTimezone, resolveDirectoryScheduleTimezone } from '../directory/directory-sync-timezone'
+import { HomeOrgElsewhereError } from '../org/home-org'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
 
 const logger = new Logger('AdminDirectoryRoutes')
@@ -252,6 +253,11 @@ function sendDirectoryFailure(res: Response, error: unknown, code: string, fallb
     return
   }
   if (sendIfUserAccessBusy(res, error)) return
+  // MO-A3a: a bind or admission that would put the person in a second organization.
+  if (error instanceof HomeOrgElsewhereError) {
+    jsonError(res, 409, error.code, error.message)
+    return
+  }
   // A run that covers more accounts than one run may change is refused before it locks anything.
   // Making it again as it is does not help.
   if (error instanceof UserAccessBatchCapacityExceededError) {
@@ -2198,6 +2204,7 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
         || code === 'NO_EFFECTS'
         || code === 'NOT_APPLIED'
         || code === 'EVENT_NOT_APPLIED'
+        || code === 'HOME_ORG_ELSEWHERE'
       ) {
         jsonError(res, 409, code, (error as Error)?.message || 'Restore failed')
         return

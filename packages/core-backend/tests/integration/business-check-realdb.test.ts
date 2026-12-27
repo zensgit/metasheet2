@@ -48,6 +48,9 @@ beforeAll(async () => {
   await db.query('CREATE TABLE user_namespace_admissions (user_id text, namespace text, enabled boolean, source text, granted_by text, updated_by text, created_at timestamptz, updated_at timestamptz)')
   await db.query('CREATE TABLE user_session_revocations (user_id text, revoked_after timestamptz, updated_at timestamptz, updated_by text, reason text)')
   await db.query('CREATE TABLE user_orgs (user_id text, org_id text, is_active boolean)')
+  // Session issuance cross-checks the home organization (MO-A3a); both stay empty here, the rule in shadow.
+  await db.query('CREATE TABLE org_isolation_rules (rule text, mode text)')
+  await db.query('CREATE TABLE user_home_org (user_id text, org_id text)')
   await db.query('CREATE TABLE plugin_multitable_object_registry (sheet_id text, object_id text, plugin_name text)')
   await db.query('CREATE TABLE elearning_stats_multitable_sheets (sheet_id text, base_id text, org_id text)')
   await db.query('CREATE TABLE user_sessions (id text, user_id text, revoked_at timestamptz)')

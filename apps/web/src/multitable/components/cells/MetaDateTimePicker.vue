@@ -1,18 +1,8 @@
 <template>
   <!--
-    客户反馈 2026-09-24 #4c (PR #6083 review S3): the mouse path for a date-time — a calendar button that
-    opens Element Plus's date-time PANEL (24-hour, `YYYY-MM-DD HH:mm`, zh-CN / en locale) in a popover.
-
-    It sits NEXT TO MetaDateTimeInput (the typing path) in the form view and the record drawer rather than
-    replacing it: Element Plus's <el-date-picker> input silently REVERTS text it cannot parse on blur, which
-    is exactly the "dropped silently" behaviour B2 forbids, so typing stays in our strict text box and this
-    component only ever produces valid instants. The grid cell editor keeps the text box alone (popover /
-    blur interplay with the grid's click-away commit).
-
-    Zone bridge: the panel works in the BROWSER's local time (a `Date` whose LOCAL components are what is
-    shown). We hand it a Date whose local components equal the BUSINESS wall clock, and read the picked
-    Date's local components back as a business wall clock (business-timezone.ts `pickerDateForValue` /
-    `valueForPickerDate`). The browser's zone therefore never changes the stored instant.
+    Date-time mouse path beside MetaDateTimeInput. Typing stays in the strict text box.
+    This popover only commits a business-zone instant on 确定 / OK. The panel is the shared
+    calendar plus time picker; cancel, Escape, and clicks inside it do not write.
   -->
   <MtPopover v-model:open="open" placement="bottom-start">
     <template #trigger>
@@ -25,25 +15,28 @@
         :title="pickLabel"
         :aria-expanded="open ? 'true' : 'false'"
         @mousedown.prevent
+        @keydown="onTriggerKeydown"
       >&#x1F4C5;</button>
     </template>
-    <div class="meta-datetime-picker__panel" data-meta-datetime-picker-panel="">
-      <ElConfigProvider :locale="elLocale">
-        <ElDatePickerPanel
-          :model-value="pickerDate ?? undefined"
-          type="datetime"
-          @update:model-value="onPanelUpdate"
-          format="YYYY-MM-DD HH:mm"
-          date-format="YYYY-MM-DD"
-          time-format="HH:mm"
-          :show-now="true"
-          :show-confirm="false"
-          :border="false"
-        />
-      </ElConfigProvider>
+    <div
+      class="meta-datetime-picker__panel"
+      data-meta-datetime-picker-panel=""
+      @mousedown="onPanelMouseDown"
+    >
+      <MsCalendarPanel
+        :selected="draftDate"
+        :today="businessTodayKey(timezone)"
+        @select="draftDate = $event"
+        @cancel="close"
+      />
+      <MsTimePicker
+        :model-value="draftTime"
+        @update:model-value="draftTime = $event"
+        @invalid="timeInvalid = $event"
+      />
       <div class="meta-datetime-picker__footer">
         <button type="button" class="meta-datetime-picker__btn" data-meta-datetime-picker-cancel="" @click="close">{{ cancelLabel }}</button>
-        <button type="button" class="meta-datetime-picker__btn meta-datetime-picker__btn--primary" data-meta-datetime-picker-confirm="" :disabled="!pickerDate" @click="confirm">{{ okLabel }}</button>
+        <button type="button" class="meta-datetime-picker__btn meta-datetime-picker__btn--primary" data-meta-datetime-picker-confirm="" :disabled="confirmBlocked" @click="confirm">{{ okLabel }}</button>
       </div>
     </div>
   </MtPopover>
@@ -51,13 +44,13 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElConfigProvider, ElDatePickerPanel } from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import en from 'element-plus/es/locale/lang/en'
 import { useLocale } from '../../../composables/useLocale'
 import { metaCoreLabel } from '../../utils/meta-core-labels'
-import { pickerDateForValue, valueForPickerDate } from '../../utils/business-timezone'
+import { businessTodayKey, dateTimeValueToUtcMs, valueForPickerDate, wallClockInZone } from '../../utils/business-timezone'
+import { isImeKeyEvent } from '../../utils/ime-keys'
 import { MtPopover } from '../../ui'
+import MsCalendarPanel from '../../../shared/date/MsCalendarPanel.vue'
+import MsTimePicker from '../../../shared/date/MsTimePicker.vue'
 
 const props = defineProps<{
   /** The stored value: a UTC ISO instant, or null/'' when empty. */
@@ -73,29 +66,81 @@ const emit = defineEmits<{
 }>()
 
 const { isZh } = useLocale()
-const elLocale = computed(() => (isZh.value ? zhCn : en))
 const pickLabel = computed(() => metaCoreLabel('cell.dateTimePick', isZh.value))
 const okLabel = computed(() => (isZh.value ? '确定' : 'OK'))
 const cancelLabel = computed(() => (isZh.value ? '取消' : 'Cancel'))
 
 const open = ref(false)
-const pickerDate = ref<Date | null>(pickerDateForValue(props.modelValue, props.timezone))
+const draftDate = ref('')
+const draftTime = ref('')
+const seededDate = ref('')
+const seededTime = ref('')
+const timeInvalid = ref(false)
+const confirmHeld = ref(false)
 
-// Re-seed the panel from the stored value each time it opens (and when the value / zone change while open).
-watch([open, () => props.modelValue, () => props.timezone], () => {
-  pickerDate.value = pickerDateForValue(props.modelValue, props.timezone)
+function pad(value: number, width = 2): string {
+  return String(value).padStart(width, '0')
+}
+
+function seedDraft(): void {
+  timeInvalid.value = false
+  let date = ''
+  let time = ''
+  const ms = dateTimeValueToUtcMs(props.modelValue, props.timezone)
+  if (ms !== null) {
+    const clock = wallClockInZone(ms, props.timezone)
+    date = `${pad(clock.year, 4)}-${pad(clock.month)}-${pad(clock.day)}`
+    const hours = pad(clock.hour)
+    const minutes = pad(clock.minute)
+    time = clock.second ? `${hours}:${minutes}:${pad(clock.second)}` : `${hours}:${minutes}`
+  }
+  draftDate.value = date
+  draftTime.value = time
+  seededDate.value = date
+  seededTime.value = time
+}
+
+function draftUntouched(): boolean {
+  return draftDate.value === seededDate.value && draftTime.value === seededTime.value
+}
+
+const confirmBlocked = computed(() => Boolean(
+  props.disabled || confirmHeld.value || !draftDate.value || !draftTime.value || timeInvalid.value,
+))
+
+watch([open, () => props.modelValue, () => props.timezone], ([isOpen, value, zone], previous) => {
+  const contextChanged = previous !== undefined && (previous[1] !== value || previous[2] !== zone)
+  if (contextChanged && isOpen) confirmHeld.value = true
+  else if (!contextChanged) confirmHeld.value = false
+  seedDraft()
 })
 
 function close() {
   open.value = false
 }
 
-// The panel hands back a Date (or a string/number/array for other picker types we never use); keep a Date.
-function onPanelUpdate(next: unknown) {
-  pickerDate.value = next instanceof Date && !Number.isNaN(next.getTime()) ? next : null
+function onTriggerKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !open.value || isImeKeyEvent(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  close()
 }
 
-/** Commit what the panel shows, as a business wall clock → UTC instant. Exposed for tests / hosts. */
+function onPanelMouseDown(event: MouseEvent) {
+  event.stopPropagation()
+  const target = event.target
+  if (target instanceof Element && target.closest('input, textarea, select')) return
+  event.preventDefault()
+}
+
+function draftInstant(): string | null {
+  if (!draftDate.value || !draftTime.value || timeInvalid.value) return null
+  const ms = dateTimeValueToUtcMs(`${draftDate.value} ${draftTime.value}`, props.timezone)
+  if (ms === null) return null
+  return new Date(ms).toISOString()
+}
+
+/** Commit a browser-local Date bridge value. Hosts and tests only; the panel commits draftInstant. */
 function applyPickedDate(picked: Date | null | undefined): string | null {
   const value = valueForPickerDate(picked, props.timezone)
   if (value !== null) emit('update:modelValue', value)
@@ -103,7 +148,14 @@ function applyPickedDate(picked: Date | null | undefined): string | null {
 }
 
 function confirm() {
-  applyPickedDate(pickerDate.value)
+  if (props.disabled || confirmHeld.value) return
+  if (draftUntouched()) {
+    close()
+    return
+  }
+  const value = draftInstant()
+  if (value === null) return
+  emit('update:modelValue', value)
   close()
 }
 
@@ -126,8 +178,13 @@ defineExpose({ applyPickedDate, open })
   line-height: 1;
 }
 .meta-datetime-picker__trigger:disabled { cursor: not-allowed; opacity: 0.5; }
-.meta-datetime-picker__panel { padding: 4px; }
-.meta-datetime-picker__footer { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 8px 4px; }
+.meta-datetime-picker__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+.meta-datetime-picker__footer { display: flex; justify-content: flex-end; gap: 6px; padding: 0 4px 4px; }
 .meta-datetime-picker__btn {
   padding: 4px 12px;
   border: 1px solid var(--ms-border, #ddd);

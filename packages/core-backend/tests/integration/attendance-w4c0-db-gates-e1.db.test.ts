@@ -43,6 +43,7 @@ import {
   up,
   down,
 } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
+import { up as fixCheckFunctionPaths } from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 import { reserveAttendanceImportJobW4V1 } from '../../src/attendance/w4c0-operation-registry'
 import type { AttendanceW4TransactionClientV1 } from '../../src/attendance/w4c0-identity'
 
@@ -135,6 +136,8 @@ describeIfDatabase('W4C-0 Stage E1 — section 12.1 database gates (real DB)', (
       dialect: new PostgresDialect({ pool: new Pool({ connectionString: dbUrl }) }),
     })
     await up(mainMigrationDb)
+    // up() replaces functions without their fixed search_path; later tests share this database.
+    await fixCheckFunctionPaths(mainMigrationDb)
   }, 60000)
 
   afterAll(async () => {

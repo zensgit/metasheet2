@@ -264,6 +264,8 @@ describe('meta-automation-labels', () => {
     for (const key of ['callConnection.continueOnErrorNote', 'conditionBranch.continueNote'] as const) {
       expect(automationLabel(key, true)).toContain('连接被停用、取消共享或正忙时，规则仍会停下')
       expect(automationLabel(key, false)).toContain('The rule still stops when a connection is disabled, unshared or busy')
+      expect(automationLabel(key, true)).toContain('超时之后，同一个连接可能还在忙')
+      expect(automationLabel(key, false)).toContain('After a timeout the same connection may still be busy')
     }
   })
 

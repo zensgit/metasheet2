@@ -142,10 +142,12 @@ test('ST-01 migration 108: the closed lists are the library\'s; the kit\'s CHECK
     assert.ok(sql.includes(phrase), `the header states: ${phrase}`)
   }
   // The writers the header names are the library's gate: its small-lane run id, the two other run-id forms, its four
-  // summary types and the change-plan id form.
+  // summary types and the change-plan id form. `confirmed_identity_update` is newer than the file, which is immutable:
+  // only the library names it.
   assert.equal(kit.PULL_RUN_ID, R.__internals.STAMP_RUN_ID_SMALL_LANE)
-  assert.deepEqual(Object.keys(R.__internals.STAMP_SUMMARY_KEYS_BY_TYPE), ['plm_system_refresh', 'change_plan_update', 'missing_from_plm', 'sheet_repair_retire'])
-  for (const named of [R.__internals.STAMP_RUN_ID_SMALL_LANE, 'large-bom:large-bom-expansion-<uuid>', `${R.SHEET_REPAIR_RUN_ID_PREFIX}<uuid>`, '`chp_` + 32 hex', '`ext_` extension namespace'].concat(Object.keys(R.__internals.STAMP_SUMMARY_KEYS_BY_TYPE).map((type) => `\`${type}\``))) {
+  const headerTypes = ['plm_system_refresh', 'change_plan_update', 'missing_from_plm', 'sheet_repair_retire']
+  assert.deepEqual(Object.keys(R.__internals.STAMP_SUMMARY_KEYS_BY_TYPE), [...headerTypes, 'confirmed_identity_update'])
+  for (const named of [R.__internals.STAMP_RUN_ID_SMALL_LANE, 'large-bom:large-bom-expansion-<uuid>', `${R.SHEET_REPAIR_RUN_ID_PREFIX}<uuid>`, '`chp_` + 32 hex', '`ext_` extension namespace'].concat(headerTypes.map((type) => `\`${type}\``))) {
     assert.ok(sql.includes(named), `the header names the writer's form: ${named}`)
   }
   // What `<uuid>` means there is what the gate checks (ruling R3-3): the 8-4-4-4-12 lowercase hex shape, not a version.

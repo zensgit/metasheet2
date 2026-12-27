@@ -295,6 +295,43 @@ describe('snapshot GET response binding', () => {
     await expect(getStockPreparationSnapshotChanges(first, 0)).resolves.toEqual(baseline)
   })
 
+  it('prefers the full comparison of a newer server and pages by it, never by the older top level', async () => {
+    const batch = { snapshotBatchId: GOOD_BATCH, snapshotVersion: 3 }
+    const row = { snapshotLineId: 'line-a', componentCode: 'SYN-A', componentName: null, beforeUnit: 'mg', afterUnit: 'Mg',
+      beforeQuantity: 6, afterQuantity: 5, beforeSpecification: 'M1', afterSpecification: 'M1', changes: ['unitChanged', 'versionChanged'],
+      fields: [{ field: 'sourceVersion', before: 'A', after: 'B' }] }
+    const none = { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 }
+    const counts = { ...none, unitChanged: 1, positionChanged: 0, levelChanged: 0, parentChanged: 0, versionChanged: 101, materialChanged: 0,
+      nameChanged: 0, perLevelChanged: 0, statusChanged: 0, contentChanged: 0 }
+    const item = { componentCode: 'SYN-B', componentName: null, specification: 'M8', reason: 'position_ambiguous', beforeLines: 2, afterLines: 1 }
+    const details = { counts, reviewCount: 101, notCompared: { material: 2 }, rows: [row], reviewItems: [item],
+      page: { index: 1, count: 2, next: null } }
+    const top = { ...batch, baseSnapshotVersion: 2, counts: none, reviewCount: 1, page: { index: 1, count: 1, next: null }, rows: [] }
+    reply({ ...top, details: { ...details, rows: [{ ...row, pathKey: 'private' }], reviewItems: [{ ...item, pathKey: 'private' }] } })
+    await expect(getStockPreparationSnapshotChanges(batch, 1)).resolves.toEqual({
+      ...batch, baseSnapshotVersion: 2, ...details, rows: [{ ...row, designUnit: 'Mg' }],
+    })
+    // A part that is only held has a row without quantities and units.
+    const own = { ...row, beforeQuantity: null, afterQuantity: null, beforeUnit: null, afterUnit: null, changes: ['versionChanged'] }
+    reply({ ...top, details: { ...details, rows: [own] } })
+    expect((await getStockPreparationSnapshotChanges(batch, 1)).rows).toEqual([{ ...own, designUnit: null }])
+    const { specification: _specification, ...olderItem } = item
+    reply({ ...top, details: { ...details, reviewItems: [olderItem] } })
+    expect((await getStockPreparationSnapshotChanges(batch, 1)).reviewItems).toEqual([{ ...item, specification: null }])
+    for (const malformed of [
+      { ...details, counts: none },
+      { ...details, reviewItems: [{ ...item, specification: 8 }] },
+      { ...details, rows: [{ ...row, changes: ['unknown'] }] },
+      { ...details, rows: [{ ...row, fields: [{ field: 'material', before: {}, after: null }] }] },
+      { ...details, reviewItems: undefined },
+      { ...details, reviewItems: [{ ...item, beforeLines: -1 }] },
+      { ...details, notCompared: { material: -1 } },
+    ]) {
+      reply({ ...top, details: malformed })
+      await expect(getStockPreparationSnapshotChanges(batch, 1)).rejects.toThrow('SNAPSHOT_CHANGES_MALFORMED')
+    }
+  })
+
   it('reads only received cells from the exact archived page, preserving null, zero and fractional quantities', async () => {
     const batch = { snapshotBatchId: GOOD_BATCH, snapshotVersion: 3, lineCount: 103 }
     const row = { snapshotLineId: 'line-a', componentCode: 'SYN-A', componentName: null, specification: 'M2', designUnit: '米', receivedQuantity: 2.75 }

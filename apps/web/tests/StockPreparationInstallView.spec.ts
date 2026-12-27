@@ -147,7 +147,7 @@ function manifestPayload(): Record<string, unknown> {
 
 const LEDGER_FIX = 'POST /api/integration/stock-preparation/confirmation-decisions/ensure {}'
 
-function preflightPayload(options: { ready?: boolean; polluted?: number } = {}): Record<string, unknown> {
+function preflightPayload(options: { ready?: boolean; polluted?: number; posture?: Record<string, unknown> } = {}): Record<string, unknown> {
   const ready = options.ready !== false
   return {
     ready,
@@ -168,6 +168,7 @@ function preflightPayload(options: { ready?: boolean; polluted?: number } = {}):
       k3ExternalWrite: { state: 'permanently_disabled' },
       b2aTrialRegistry: { state: 'dormant', envVar: B2A_ENV },
       outboundHttpWrite: { state: 'unset', envVar: 'INTEGRATION_CORE_OUTBOUND_HTTP_WRITE_TARGETS' },
+      ...options.posture,
     },
     checks: {
       // The count the server reports when the sandbox write-allowlist env holds something that is
@@ -233,6 +234,8 @@ function sourcePreflightPayload(): Record<string, unknown> {
 interface RouteBehaviour {
   preflightReady?: boolean
   pollutedAllowlistCount?: number
+  /** Merged over the boundaries that the health check reports. */
+  preflightPosture?: Record<string, unknown>
   packs?: Array<Record<string, unknown>>
   ledgerStatus?: number
   sourcePreflight?: boolean
@@ -284,7 +287,7 @@ function installRoutes(behaviour: RouteBehaviour = {}): void {
       })
     }
     if (url.includes('/stock-preparation/preflight')) {
-      return envelope(preflightPayload({ ready: behaviour.preflightReady, polluted: behaviour.pollutedAllowlistCount }))
+      return envelope(preflightPayload({ ready: behaviour.preflightReady, polluted: behaviour.pollutedAllowlistCount, posture: behaviour.preflightPosture }))
     }
     if (url.includes('/confirmation-decisions/ensure')) {
       const status = behaviour.ledgerStatus ?? 200
@@ -456,9 +459,26 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     // Posture is reported below, states only, and with no control anywhere near it.
     const fences = root.querySelectorAll('[data-testid="stock-prep-install-preflight-posture"]')
     expect(fences.length).toBe(4)
+    for (const label of root.querySelectorAll('.stock-prep-install__tag--locked')) {
+      expect(label.textContent, 'a state in words, not the served token').not.toMatch(/[a-z]/)
+    }
     const preflightPanel = root.querySelector('[data-testid="stock-prep-install-preflight"]') as HTMLElement
     // One button in the whole panel: "run preflight". No fix button, no arm button.
     expect(preflightPanel.querySelectorAll('button').length).toBe(1)
+  })
+
+  it('V-03: a boundary that is not as promised says what was found', async () => {
+    installRoutes({
+      preflightPosture: {
+        productionApply: { state: 'configured' }, b2aTrialRegistry: { state: 'armed' },
+        carryTargetBinding: { state: 'not_derived' }, outboundHttpWrite: { state: 'set' },
+      },
+    })
+    const root = await mountView()
+    ;(root.querySelector('[data-testid="stock-prep-install-preflight-run"]') as HTMLButtonElement).click()
+    await flush()
+    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-install-fence"]')).map((row) => row.querySelector('em')?.textContent))
+      .toEqual(['实际已配置', '永久禁用', '实际已启用', '实际已配置', '不一致'])
   })
 
   it('V-03: a polluted sandbox allowlist is reported as a COUNT — the page never receives the entries', async () => {
@@ -1753,6 +1773,55 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(root.querySelector('[data-testid="stock-prep-install-intro"]')).not.toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-install-review-section"]')).not.toBeNull()
       expect(root.querySelectorAll('[data-testid="stock-prep-install-fold"]').length).toBe(5)
+    })
+
+    describe('宜搭首次接入', () => {
+      const entry = '[data-testid="stock-prep-yida-setup-entry"]'
+      const setupPanel = '[data-testid="stock-prep-yida-preview-panel"]'
+      const yidaFetch = vi.fn()
+      beforeEach(() => { yidaFetch.mockReset(); vi.stubGlobal('fetch', yidaFetch) })
+      afterEach(() => { vi.unstubAllGlobals() })
+
+      it('sits between the install run and the list of what gets installed, folded', async () => {
+        h.permissions = ['stock-prep:admin', 'integration:admin']
+        const root = await mountView('review')
+        const order = ['stock-prep-install-run-panel', 'stock-prep-yida-setup-entry', 'stock-prep-install-defaults-drawer']
+        expect([...root.querySelectorAll<HTMLElement>('[data-testid]')].map(node => node.dataset.testid!).filter(id => order.includes(id))).toEqual(order)
+        expect(root.querySelector(setupPanel)).toBeNull()
+        expect(yidaFetch).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['review', ['stock-prep:admin']],
+        ['wizard', ['stock-prep:admin', 'integration:admin']],
+        ['full', ['stock-prep:admin', 'integration:admin']],
+      ] as const)('is absent in mode %s for %j', async (mode, permissions) => {
+        h.permissions = [...permissions]
+        const root = await mountView(mode)
+        expect(root.querySelector(entry)).toBeNull()
+        expect(yidaFetch).not.toHaveBeenCalled()
+      })
+
+      it('goes and starts afresh with the mode of the one shared instance', async () => {
+        h.permissions = ['stock-prep:admin', 'integration:admin']
+        const mode = ref<'wizard' | 'review'>('review')
+        app = createApp(() => createVNode(StockPreparationInstallView, { scope: SCOPE, mode: mode.value }))
+        app.mount(container!)
+        await flush()
+        const page = container!.querySelector('[data-testid="stock-prep-install"]')
+        const press = async () => { container!.querySelector<HTMLButtonElement>('[data-testid="stock-prep-yida-setup-toggle"]')!.click(); await flush() }
+        await press()
+        expect(container!.querySelector(setupPanel)).not.toBeNull()
+        const app1 = container!.querySelector<HTMLInputElement>('[data-testid="sp-yida-form-uuid"]')!
+        app1.value = 'FORM-SYN-01'; app1.dispatchEvent(new Event('input'))
+        mode.value = 'wizard'; await flush()
+        expect(container!.querySelector(entry)).toBeNull()
+        mode.value = 'review'; await flush()
+        expect(container!.querySelector('[data-testid="stock-prep-install"]')).toBe(page)
+        expect(container!.querySelector(setupPanel)).toBeNull()
+        await press()
+        expect(container!.querySelector<HTMLInputElement>('[data-testid="sp-yida-form-uuid"]')!.value).toBe('')
+      })
     })
 
     it('mode omitted (defaults to \'full\'): every existing assertion in this file is untouched', async () => {

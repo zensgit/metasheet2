@@ -244,6 +244,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
+  StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
   StockPreparationYidaTargetSettings \
   tests/multitable-assistant-follow-up.spec.ts \

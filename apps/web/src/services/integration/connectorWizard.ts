@@ -3,8 +3,8 @@
 import {
   createDataSource,
   getDataSourceSchema,
-  testDataSourceDraftConnection,
 } from '../../data-sources/api'
+import { apiFetch } from '../../utils/api'
 import { buildCreatePayload, type CreateFormState } from '../../data-sources/buildPayload'
 import type { DataSourceSchemaInfo, DataSourceType } from '../../data-sources/types'
 import {
@@ -75,17 +75,21 @@ export interface ConnectorWizardIssue {
 
 export type ConnectorConnectStage = 'draft-test' | 'create' | 'save' | 'test'
 
+export type ConnectorDraftFailure = 'forbidden' | 'unavailable' | 'rejected'
+
 export class ConnectorConnectError extends Error {
   readonly stage: ConnectorConnectStage
   readonly savedId?: string
   readonly code?: string
+  readonly draftFailure?: ConnectorDraftFailure
 
-  constructor(stage: ConnectorConnectStage, savedId?: string, code?: string) {
+  constructor(stage: ConnectorConnectStage, savedId?: string, code?: string, draftFailure?: ConnectorDraftFailure) {
     super(stage)
     this.name = 'ConnectorConnectError'
     this.stage = stage
     this.savedId = savedId
     this.code = code
+    this.draftFailure = draftFailure
   }
 }
 
@@ -312,18 +316,29 @@ function throwConnectorSaveError(error: unknown): never {
   throw new ConnectorConnectError('save')
 }
 
+function draftFailureForStatus(status: number): ConnectorDraftFailure {
+  if (status === 403) return 'forbidden'
+  if (status >= 500) return 'unavailable'
+  return 'rejected'
+}
+
+/** The draft test's own answer. The response body is never kept: the screen must not repeat it. */
+async function assertSqlDraftConnection(payload: ReturnType<typeof buildSqlCreatePayload>): Promise<void> {
+  let res: Response
+  try {
+    res = await apiFetch('/api/data-sources/test', { method: 'POST', body: JSON.stringify(payload) })
+  } catch {
+    throw new ConnectorConnectError('draft-test', undefined, undefined, 'unavailable')
+  }
+  if (!res.ok) throw new ConnectorConnectError('draft-test', undefined, undefined, draftFailureForStatus(res.status))
+  const body = await res.json().catch(() => null) as { data?: { success?: unknown } } | null
+  if (body?.data?.success !== true) throw new ConnectorConnectError('draft-test', undefined, undefined, 'rejected')
+}
+
 export async function createSqlDataSourceAfterDraftTest(fields: SqlConnectorFields): Promise<{ dataSourceId: string }> {
   const dataSourceId = buildConnectorDataSourceId(fields.name)
   const payload = buildSqlCreatePayload(fields, dataSourceId)
-  let draft
-  try {
-    draft = await testDataSourceDraftConnection(payload)
-  } catch {
-    throw new ConnectorConnectError('draft-test')
-  }
-  if (draft.success !== true) {
-    throw new ConnectorConnectError('draft-test')
-  }
+  await assertSqlDraftConnection(payload)
   try {
     await createDataSource(payload)
   } catch {

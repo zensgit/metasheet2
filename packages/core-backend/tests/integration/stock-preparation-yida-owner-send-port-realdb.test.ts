@@ -3,6 +3,7 @@
 // native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -337,6 +338,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     schema = 'yida_owner_port_' + randomUUID().replaceAll('-', '')
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL + '\n' + YIDA_SEND_RETRY_EVENTS_UP_SQL)
+    await owner.query(YIDA_TARGET_REANCHORS_UP_SQL)
     // Only the six consumed ACL table shapes, not all user/auth migrations.
     await owner.query(`
       CREATE TABLE users (id text PRIMARY KEY, role text, permissions jsonb, is_active boolean,
@@ -345,6 +347,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       CREATE TABLE role_permissions (role_id varchar(255),permission_code varchar(255),PRIMARY KEY(role_id,permission_code));
       CREATE TABLE user_permissions (user_id varchar(255),permission_code varchar(255),PRIMARY KEY(user_id,permission_code));
       CREATE TABLE user_orgs (user_id text,org_id text,is_active boolean NOT NULL,PRIMARY KEY(user_id,org_id));
+      CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text);
+      CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text);
       CREATE TABLE user_namespace_admissions (user_id text,namespace text,enabled boolean NOT NULL DEFAULT false,UNIQUE(user_id,namespace));
       -- D21 (slice Y5): the subject authorization version row approve/admit hold first (zzzz20261106110500 shape; this
       -- file sends pasted, unbound rows only, so no trigger, sheet row or record lock is consulted here).

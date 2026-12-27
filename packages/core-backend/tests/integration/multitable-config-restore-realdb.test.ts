@@ -6,7 +6,7 @@
  */
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
@@ -123,6 +123,18 @@ describeIfDatabase('multitable config-restore — T9-W (real DB)', () => {
     expect((await execute(ADMIN, { revisionId: REV_FIELD, previewToken: pv.body.data.previewToken })).status).toBe(200)
     await q(`UPDATE meta_fields SET name = 'New' WHERE id = $1`, [FIELD])
     await q(`DELETE FROM meta_config_revisions WHERE source = 'restore'`, [])
+  })
+
+  test('a preview confirmed after its ten minutes answers 410 and writes nothing', async () => {
+    const pv = await preview(ADMIN, REV_FIELD)
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 })
+    try {
+      const late = await execute(ADMIN, { revisionId: REV_FIELD, previewToken: pv.body.data.previewToken })
+      expect([late.status, late.body?.error?.code]).toEqual([410, 'PREVIEW_EXPIRED']) // never 401: the page signs out on it
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(await fieldName()).toBe('New')
   })
 
   test('drift + idempotency: after a revert, replaying the same revision is rejected (L5/L7)', async () => {

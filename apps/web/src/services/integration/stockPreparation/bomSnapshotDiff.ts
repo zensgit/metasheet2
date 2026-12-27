@@ -41,12 +41,36 @@ export interface StockPreparationProjectBatchPage {
 }
 
 export const STOCK_PREPARATION_BATCH_CHANGE_KINDS = ['added', 'removed', 'increased', 'decreased', 'specChanged'] as const
-export type StockPreparationBatchChangeKind = typeof STOCK_PREPARATION_BATCH_CHANGE_KINDS[number]
+export const STOCK_PREPARATION_BATCH_DETAIL_KINDS = [...STOCK_PREPARATION_BATCH_CHANGE_KINDS,
+  'unitChanged', 'positionChanged', 'levelChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
+  'perLevelChanged', 'statusChanged', 'contentChanged'] as const
+export type StockPreparationBatchChangeKind = typeof STOCK_PREPARATION_BATCH_DETAIL_KINDS[number]
+
+export interface StockPreparationBatchChangeField {
+  field: string
+  before: string | number | null
+  after: string | number | null
+}
+
+/** A material whose lines could not be compared for certain. `reason` is a code, never a value. */
+export interface StockPreparationBatchReviewItem {
+  componentCode: string | null
+  componentName: string | null
+  /** Tells parts with one drawing number apart. Null too when the server is older and does not send it. */
+  specification?: string | null
+  reason: string
+  beforeLines: number
+  afterLines: number
+}
 
 export interface StockPreparationSnapshotChanges extends StockPreparationProjectBatch {
   baseSnapshotVersion: number | null
-  counts: Record<StockPreparationBatchChangeKind, number>
+  counts: Partial<Record<StockPreparationBatchChangeKind, number>>
   reviewCount: number
+  /** Lines per field whose stored evidence cannot be compared. Absent, like `reviewItems`,
+   * when the server is older and compared only additions, removals, quantities and specifications. */
+  notCompared?: Record<string, number>
+  reviewItems?: StockPreparationBatchReviewItem[]
   page: { index: number; count: number; next: number | null }
   rows: Array<{
     snapshotLineId: string
@@ -57,6 +81,9 @@ export interface StockPreparationSnapshotChanges extends StockPreparationProject
     afterQuantity: number | null
     beforeSpecification: string | null
     afterSpecification: string | null
+    beforeUnit?: string | null
+    afterUnit?: string | null
+    fields?: StockPreparationBatchChangeField[]
     changes: StockPreparationBatchChangeKind[]
   }>
 }
@@ -241,43 +268,68 @@ export async function getStockPreparationSnapshotChanges(
   const { snapshotBatchId, snapshotVersion } = batch
   if (!usableId(snapshotBatchId) || snapshotBatchId === '.' || snapshotBatchId === '..'
     || asNonNegInt(snapshotVersion) === null || snapshotVersion < 1 || asNonNegInt(pageIndex) === null) throw invalid()
-  const result = await readSnapshot<StockPreparationSnapshotChanges>(
+  const result = await readSnapshot<StockPreparationSnapshotChanges & { details?: StockPreparationSnapshotChanges }>(
     {}, `/${encodeURIComponent(snapshotBatchId)}/changes`, {}, pageIndex,
   )
-  const { baseSnapshotVersion, page, counts, reviewCount } = result ?? {}
+  // A newer server repeats the comparison in full under `details`. An older one sends only the
+  // top level, which stays strict to its own five kinds.
+  const details = result?.details
+  const source = details ?? result
+  const kinds: readonly StockPreparationBatchChangeKind[] = details
+    ? STOCK_PREPARATION_BATCH_DETAIL_KINDS : STOCK_PREPARATION_BATCH_CHANGE_KINDS
+  const { baseSnapshotVersion } = result ?? {}
+  const { page, counts, reviewCount } = source ?? {}
   if (result?.snapshotBatchId !== snapshotBatchId || result.snapshotVersion !== snapshotVersion
     || (baseSnapshotVersion === null ? snapshotVersion !== 1 : baseSnapshotVersion !== snapshotVersion - 1)
     || !page || page.index !== pageIndex || asNonNegInt(page.count) === null || page.count <= pageIndex
     || page.next !== (pageIndex + 1 < page.count ? pageIndex + 1 : null)
-    || !counts || STOCK_PREPARATION_BATCH_CHANGE_KINDS.some(kind => asNonNegInt(counts[kind]) === null)
+    || !counts || kinds.some(kind => asNonNegInt(counts[kind]) === null)
     || typeof reviewCount !== 'number' || asNonNegInt(reviewCount) === null
     || (baseSnapshotVersion === null && reviewCount !== 0)
-    || !Array.isArray(result.rows) || (!result.rows.length && page.count !== 1) || result.rows.length > 100) throw invalid()
+    || !Array.isArray(source.rows) || (!source.rows.length && !details?.reviewItems?.length && page.count !== 1)
+    || source.rows.length > 100) throw invalid()
   const seen = new Set<string>()
-  const observed = { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 }
-  const rows = result.rows.map(row => {
+  const checkedCounts = Object.fromEntries(kinds.map(kind => [kind, counts[kind]])) as Record<StockPreparationBatchChangeKind, number>
+  const observed = Object.fromEntries(kinds.map(kind => [kind, 0])) as Record<StockPreparationBatchChangeKind, number>
+  const nullableText = (value: unknown) => value === null || typeof value === 'string'
+  const rows = source.rows.map(row => {
     if (!usableId(row?.snapshotLineId) || seen.has(row.snapshotLineId)
       || !Array.isArray(row.changes) || row.changes.length === 0
-      || row.changes.some(kind => !STOCK_PREPARATION_BATCH_CHANGE_KINDS.includes(kind))
+      || row.changes.some(kind => !kinds.includes(kind))
       || new Set(row.changes).size !== row.changes.length) throw invalid()
-    const { snapshotLineId, componentCode, componentName, designUnit, changes,
+    const { snapshotLineId, componentCode, componentName, changes, beforeUnit, afterUnit, fields,
       beforeQuantity, afterQuantity, beforeSpecification, afterSpecification } = row
+    const designUnit = details ? (changes.includes('removed') ? beforeUnit : afterUnit) ?? null : row.designUnit
     if ([componentCode, componentName, designUnit, beforeSpecification, afterSpecification]
       .some(value => value !== null && typeof value !== 'string')
       || [beforeQuantity, afterQuantity].some(value => value !== null && !Number.isFinite(value))) throw invalid()
     for (const kind of changes) {
       observed[kind] += 1
-      if (observed[kind] > counts[kind]) throw invalid()
+      if (observed[kind] > checkedCounts[kind]) throw invalid()
     }
     seen.add(snapshotLineId)
-    return { snapshotLineId, componentCode, componentName, designUnit, beforeQuantity, afterQuantity,
+    const checked = { snapshotLineId, componentCode, componentName, designUnit, beforeQuantity, afterQuantity,
       beforeSpecification, afterSpecification, changes }
+    if (!details) return checked
+    if (!nullableText(beforeUnit) || !nullableText(afterUnit) || !Array.isArray(fields)
+      || fields.some(entry => typeof entry?.field !== 'string'
+        || [entry.before, entry.after].some(value => !nullableText(value) && !Number.isFinite(value)))) throw invalid()
+    return { ...checked, beforeUnit, afterUnit, fields: fields.map(({ field, before, after }) => ({ field, before, after })) }
   })
-  const { added, removed, increased, decreased, specChanged } = counts
-  if (page.count === 1 && STOCK_PREPARATION_BATCH_CHANGE_KINDS.some(kind => observed[kind] !== counts[kind])) throw invalid()
-  return { snapshotBatchId, snapshotVersion, baseSnapshotVersion,
-    page: { index: pageIndex, count: page.count, next: page.next },
-    counts: { added, removed, increased, decreased, specChanged }, reviewCount, rows }
+  if (page.count === 1 && kinds.some(kind => observed[kind] !== checkedCounts[kind])) throw invalid()
+  const checkedChanges = { snapshotBatchId, snapshotVersion, baseSnapshotVersion,
+    page: { index: pageIndex, count: page.count, next: page.next }, counts: checkedCounts, reviewCount, rows }
+  if (!details) return checkedChanges
+  const { reviewItems, notCompared } = details
+  if (!Array.isArray(reviewItems) || reviewItems.length > 100 || reviewItems.length > reviewCount
+    || (page.count === 1 && reviewItems.length !== reviewCount)
+    || !notCompared || typeof notCompared !== 'object' || Array.isArray(notCompared)
+    || Object.values(notCompared).some(count => asNonNegInt(count) === null)
+    || reviewItems.some(item => !item || typeof item.reason !== 'string' || !nullableText(item.componentCode)
+      || !nullableText(item.componentName) || !nullableText(item.specification ?? null) || asNonNegInt(item.beforeLines) === null || asNonNegInt(item.afterLines) === null)) throw invalid()
+  return { ...checkedChanges, notCompared: { ...notCompared },
+    reviewItems: reviewItems.map(({ componentCode, componentName, specification = null, reason, beforeLines, afterLines }) =>
+      ({ componentCode, componentName, specification, reason, beforeLines, afterLines })) }
 }
 
 

@@ -21,6 +21,7 @@
 // never a gate — the wizard's own buttons (in the .vue) are enabled purely by permission + busy state,
 // completely independent of what this module returns.
 import type { StockPrepDataSourceRegistryState } from './dataSourceRegistry'
+import { installRunCannotClear } from './installRun'
 import { STOCK_PREPARATION_LEGACY_BRIDGE_KIND } from './sourceBinding'
 import type { StockPreparationPreflight, StockPreparationPreflightBlocker } from './installPlan'
 import type { StockPrepOnboardingReadinessState } from './onboardingReadiness'
@@ -120,12 +121,11 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
 
 /**
  * True when a blocker needs a human on the DEPLOYMENT MACHINE, never a button on this page.
- * `installRun.ts`'s `classifyPreflightStep` makes the identical judgement call server-response-side
- * (`blocker.fix?.kind !== 'http'`); this restates it as a named predicate rather than importing that
- * function's internal branch, because the wizard needs the per-blocker verdict, not the step tally.
+ * `installRun.ts`'s `classifyPreflightStep` asks the same of a whole answer; the wizard needs the verdict
+ * per blocker.
  */
 export function stockPrepBlockerNeedsDeploymentData(blocker: StockPreparationPreflightBlocker): boolean {
-  return blocker.fix?.kind !== 'http'
+  return blocker.fix?.kind !== 'http' || installRunCannotClear(blocker)
 }
 
 // ---------------------------------------------------------------------------

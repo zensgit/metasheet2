@@ -305,6 +305,9 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
         'export async function probeWriter(query: Query): Promise<void> {',
         "  await query('UPDATE approval_instances SET policy_snapshot = $2::jsonb WHERE id = $1', ['apv', JSON.stringify({ reviewerUserId: 'u' })])",
         '}',
+        'export async function probeAliasWriter(query: Query): Promise<void> {',
+        "  await query('INSERT INTO approval_instances AS a (id, policy_snapshot) VALUES ($1, $2)', ['apv', '{}'])",
+        '}',
         'export async function probeCastWriter(db: any): Promise<void> {',
         "  await db.updateTable('approval_instances' as never).set({ policy_snapshot: JSON.stringify({ reviewerUserId: 'u' }) } as never).execute()",
         '}',
@@ -330,6 +333,7 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       const program = programOf(scratch, rows)
       const found = unboundJsonWriterSites(scratch, rows, program)
       expect(found.map(site => site.split(' | ').slice(0, 3).join(' | '))).toEqual([
+        `${key} | ${probe} | probeAliasWriter`,
         `${key} | ${probe} | probeCastWriter`,
         `${key} | ${probe} | probeSplicedWriter`,
         `${key} | ${probe} | probeWriter`,
@@ -337,7 +341,7 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       ].sort())
       for (const site of found) expect(site.split(' | ')[3], site).toMatch(/^[0-9a-f]{8}$/)
       const probes = [
-        ...['probeWriter', 'probeCastWriter', 'probeSplicedWriter'].map(symbol => ({ kind: 'function' as const, file: probe, symbol })),
+        ...['probeWriter', 'probeAliasWriter', 'probeCastWriter', 'probeSplicedWriter'].map(symbol => ({ kind: 'function' as const, file: probe, symbol })),
         { kind: 'function' as const, file: pluginProbe, symbol: 'pluginProbeWriter' },
       ]
       const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), ...probes] } }

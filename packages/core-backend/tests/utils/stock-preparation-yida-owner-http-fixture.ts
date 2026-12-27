@@ -1,6 +1,7 @@
 // Real native JWT/AuthService, owner runtime, plugin binding and PostgreSQL.
 // Only the YiDa fetch dependency is synthetic; it never opens a socket.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer, request, type ClientRequest, type Server } from 'node:http'
@@ -499,6 +500,7 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
       await admin!.query(`CREATE SCHEMA ${ident(schema)}`); schemaCreated = true
       await admin!.query(`SET search_path TO ${ident(schema)}`)
       await admin!.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
+      await admin!.query(YIDA_TARGET_REANCHORS_UP_SQL)
       // Exact consumed auth/RBAC/session shapes: no absent-table fallback.
       await admin!.query(`
         CREATE TABLE users(id text PRIMARY KEY,email text,username text,mobile text,name text,role text,permissions jsonb,
@@ -508,6 +510,9 @@ export async function createYidaOwnerHttpRealdbFixture(options: { initialization
         CREATE TABLE role_permissions(role_id text,permission_code text,PRIMARY KEY(role_id,permission_code));
         CREATE TABLE user_permissions(user_id text,permission_code text,PRIMARY KEY(user_id,permission_code));
         CREATE TABLE user_orgs(user_id text,org_id text,is_active boolean,PRIMARY KEY(user_id,org_id));
+        -- Session issuance cross-checks the home organization (MO-A3a); both stay empty, the rule in shadow.
+        CREATE TABLE org_isolation_rules(rule text,mode text);
+        CREATE TABLE user_home_org(user_id text,org_id text);
         CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean,source text,granted_by text,
           updated_by text,created_at timestamptz,updated_at timestamptz,PRIMARY KEY(user_id,namespace));
         CREATE TABLE user_session_revocations(user_id text PRIMARY KEY,revoked_after timestamptz,updated_at timestamptz,

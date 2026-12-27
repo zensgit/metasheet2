@@ -9,13 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallPort } from '../../src/core/connection-call-port'
 import { Logger } from '../../src/core/logger'
 import { continuesAfterFailure } from '../../src/multitable/automation-call-connection'
-import { recheckCallConnectionStep, runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
+import { recheckCallConnectionStep, runCallConnectionStep, runningConnectionRunCount, withCallConnectionOutputs, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
 import { activeStepOutputExecutionCount, STEP_OUTPUT_REASON_CONTINUABLE, STEP_OUTPUT_REASON_OUTCOME } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const BRANCH_FLAG = 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED'
 const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
+const LARGE_FLAG = 'INTEGRATION_AUTOMATION_LARGE_READS_ENABLED'
 const SCHEDULE_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED'
 const OUTPUTS_FLAG = 'AUTOMATION_STEP_OUTPUTS_ENABLED'
 const TENANT = 'tenant_1'
@@ -42,6 +43,7 @@ const answer = (rows: Row[], extra: Row = {}): Row => ({
 })
 const refused = (reason: string, extra: Row = {}): Row => ({ reason, capReached: false, complete: false, durationMs: 1, ...extra })
 const ONE = [{ code: 'A-1', qty: 2 }]
+const many = (length = 1000, code = 'A') => Array.from({ length }, (_, qty) => ({ code, qty }))
 const SHARE = { grantId: 'grant_1', ownerId: 'u_private_owner' }
 const shared = stamped({ connection: { systemId: 'sys_1', grantId: SHARE.grantId } })
 
@@ -320,6 +322,63 @@ describe('a rule', () => {
     return { execution, steps: execution.steps.map(({ status, error }) => (error ? `${status} ${error}` : status)) }
   }
 
+  describe('bounded large reads', () => {
+    beforeEach(() => { vi.stubEnv(LARGE_FLAG, 'true') })
+
+    it.each([undefined, '', 'false', '1', 'TRUE', ' true', 'true '])('keeps the original request and limit for %j', async (value) => {
+      vi.stubEnv(LARGE_FLAG, value)
+      readAnswer = () => answer(many(99 + reads.length))
+      expect((await fire([list(), action(stamped())])).steps).toEqual(['success', 'failed failed(output_too_large)'])
+      for (const input of reads) expect(input).not.toHaveProperty('largeRead')
+    })
+
+    it('takes the switch once per execution, for named and unnamed steps alike', async () => {
+      readAnswer = () => {
+        vi.stubEnv(LARGE_FLAG, 'false')
+        return answer(many())
+      }
+      expect((await fire([list(), action(stamped())])).steps).toEqual(['success', 'success'])
+      expect(reads.map((read) => read.largeRead)).toEqual([true, true])
+      readAnswer = () => {
+        vi.stubEnv(LARGE_FLAG, 'true')
+        return answer(ONE)
+      }
+      expect((await fire([action(stamped()), list()])).steps).toEqual(['success', 'success'])
+      for (const input of reads.slice(2)) expect(input).not.toHaveProperty('largeRead')
+    })
+
+    it('uses the original limits outside a valid plan, including after an unnamed run throws', async () => {
+      const first = action(stamped())
+      await expect(withCallConnectionOutputs('axe_1', [first], async () => {
+        await step()
+        throw new Error('stopped')
+      })).rejects.toThrow('stopped')
+      expect(reads[0].largeRead).toBe(true)
+      readAnswer = () => answer(many(101))
+      expect((await step()).reason).toBe('output_too_large')
+      for (const tail of [
+        [list(), list()], [action({})], [lookup('{{steps.missing.output.count}}')], [lookup('{{row.missing}}')],
+        [{ type: 'wait_for_callback' }], [list({ rowInput: { columns: { item: 'field' }, writeBack: { target: 'code' } } })],
+      ]) {
+        const output = await withCallConnectionOutputs('axe_1', [first, ...tail], () => step())
+        expect(output.reason).toBe('output_too_large')
+      }
+      for (const input of reads.slice(1)) expect(input).not.toHaveProperty('largeRead')
+    })
+
+    it('never resolves first on a large result', async () => {
+      readAnswer = () => answer(many())
+      expect((await fire([list(), lookup('{{steps.list.output.first.code}}')])).steps).toEqual(['success', 'failed not_started(input_unresolved)'])
+      expect(reads).toHaveLength(1)
+    })
+
+    it('counts unnamed reads in the 4 MiB budget too', async () => {
+      readAnswer = () => answer(many(1000, 'a'.repeat(900)))
+      const { steps } = await fire([list(), ...Array.from({ length: 4 }, () => action(stamped()))])
+      expect(steps).toEqual(['success', 'success', 'success', 'success', 'failed failed(output_too_large)'])
+    })
+  })
+
   it('keeps the requester lock order and refuses a member without automation rights before describing', async () => {
     const locks: string[] = []
     const transaction: AutomationDeps['transaction'] = (work) => work({ query: async (sql) => {
@@ -371,7 +430,7 @@ describe('a rule', () => {
           'describe',
           ['SET TRANSACTION ISOLATION LEVEL READ COMMITTED', undefined],
           [expect.stringMatching(/FROM users WHERE id = \$1 FOR SHARE$/), [SHARE.ownerId]],
-          [expect.stringMatching(/FROM user_orgs WHERE user_id = \$1 AND org_id = \$2 ORDER BY org_id FOR SHARE$/), [SHARE.ownerId, TENANT]],
+          [expect.stringMatching(/FROM user_orgs WHERE user_id = \$1 AND org_id = \$2 AND NOT EXISTS \(SELECT 1 FROM org_isolation_rules .*user_home_org .*\) ORDER BY org_id FOR SHARE$/), [SHARE.ownerId, TENANT]],
           'commit', 'read',
         ],
         read: { acceptShared: true, grantId: SHARE.grantId, context: { user: { id: CREATOR } } },
@@ -699,6 +758,13 @@ describe('a rule', () => {
     }
     beforeEach(() => { vi.stubEnv(CONDITIONS, 'true') })
 
+    it('chooses a branch by the full count of a large read', async () => {
+      vi.stubEnv(LARGE_FLAG, 'true')
+      readAnswer = () => answer(many())
+      const result = await decide([list(), branch([when('full', COUNT, 'equals', 1000)])])
+      expect(result.inBranch).toEqual(['1.branch.full.0 success'])
+    })
+
     it.each([
       ['two rows', [...ONE, ...ONE], when('many', COUNT, 'greater_than', 1), 'many'],
       ['two rows, against text', [...ONE, ...ONE], when('two', COUNT, 'equals', '2'), 'two'],
@@ -823,6 +889,15 @@ describe('a rule', () => {
     })
     const number = shape([{ sourceField: 'code', targetField: 'n', transform: [{ fn: 'toNumber' }] }])
 
+    it('refuses excessive date conversion work on 1,000 rows before loading the engine', async () => {
+      vi.stubEnv(LARGE_FLAG, 'true')
+      readAnswer = () => answer(many(1000, '2026-01-01'))
+      const dates = shape(Array.from({ length: 17 }, (_, i) => ({ sourceField: 'code', targetField: `d${i}`, transform: [{ fn: 'toDate' }] })))
+      const loadTransformRecord = vi.fn(async () => { throw new Error('unexpected conversion') })
+      expect((await fire([list(), dates], 'live', { loadTransformRecord })).steps).toEqual(['success', 'failed failed(output_too_large)'])
+      expect(loadTransformRecord).not.toHaveBeenCalled()
+    })
+
     it('turns the rows and hands them on, with counts only in the record', async () => {
       readAnswer = () => answer([{ code: 'SENTINEL-1 ', qty: 7 }])
       const { execution, steps } = await fire([list(), shape([{ sourceField: 'code', targetField: 'clean', transform: [{ fn: 'trim' }, { fn: 'lower' }] }]), lookup('{{steps.shaped.output.first.clean}}')])
@@ -878,11 +953,13 @@ describe('a rule', () => {
       expect(steps).not.toEqual(['success', 'success'])
     })
 
-    it('a column the source lacks is refused also when the read found nothing', async () => {
+    it.each(['', 'true'])('a column the source lacks is refused also when the read found nothing (large reads %j)', async (value) => {
+      vi.stubEnv(LARGE_FLAG, value)
       readAnswer = () => answer([])
       const { steps } = await fire([list(), shape([{ sourceField: 'price', targetField: 'p' }]), lookup('{{steps.shaped.output.count}}')])
       expect(steps).toEqual(['success', 'failed not_started(config_invalid)', 'skipped'])
       expect(reads).toHaveLength(1)
+      expect(reads[0]).not.toHaveProperty('largeRead')
     })
 
     it('leaves nothing in memory, whether it worked or not', async () => {

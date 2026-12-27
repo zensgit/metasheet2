@@ -12,6 +12,7 @@ export default defineConfig({
     fileParallelism: false,
     maxConcurrency: 1,
     include: [
+      'tests/integration/yida-effective-binding-realdb.test.ts',
       'tests/integration/yida-initialization-runtime-realdb.test.ts',
       'tests/integration/stock-preparation-yida-initialization-http-realdb.test.ts',
       'tests/integration/stock-preparation-yida-owner-http-realdb.test.ts',

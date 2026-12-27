@@ -216,6 +216,11 @@ const PLACEMENT_CASES: Array<[string, Shape, boolean]> = [
   ['a transform after a read', shape([call(), { type: 'transform_records', config: { source: { fromStep: 'orders' } } }]), true],
   ['another action carries a row template', shape([call(), { type: 'notify', config: { message: '{{ row.item }}' } }]), false],
   ['another action carries a bare steps path', shape([call(), { type: 'notify', config: { message: 'steps.orders.output.count' } }]), false],
+  ['a bare steps path between blanks', shape([call(), { type: 'notify', config: { message: ' steps.orders.output.first.orderNo\n' } }]), false],
+  ['any steps template', shape([call(), { type: 'notify', config: { message: 'Hi {{ steps.v2.pdf }}' } }]), false],
+  ['a text that only begins like a steps path', shape([call(), { type: 'notify', config: { message: 'steps.v2.pdf is ready' } }]), true],
+  ['a steps path that is not complete', shape([call(), { type: 'notify', config: { message: 'steps.orders.output' } }]), true],
+  ['a bare steps path with more text', shape([call(), { type: 'notify', config: { message: 'steps.orders.output.count rows' } }]), true],
 ]
 
 const TRIGGER_CASES: Array<[string, string, Record<string, unknown> | null | undefined, boolean]> = [

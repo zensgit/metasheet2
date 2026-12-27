@@ -44,6 +44,24 @@ function jsonResponse(body: unknown, init: { ok?: boolean; status?: number } = {
 }
 
 describe('serverFormDraft.ts — drift guard (contract §1 "signature mismatch -> null + best-effort GC")', () => {
+  it.each(['sig-A', 'sig-OLD'])('does not restore or delete a late %s draft after an account switch', async (signature) => {
+    const previous = window.localStorage.getItem('auth_token')
+    try {
+      window.localStorage.setItem('auth_token', 'session-a')
+      const fetcher = vi.fn<ServerFormDraftFetcher>(async () =>
+        jsonResponse({ data: { draft: { signature, data: { amount: 12 } } } }),
+      )
+      const pending = loadFormDraftServer('tpl_1', 'sig-A', fetcher)
+      window.localStorage.setItem('auth_token', 'session-b')
+      expect(await pending).toBeNull()
+      expect(fetcher.mock.calls.map(([path, init]) => [path, init?.method]))
+        .toEqual([['/api/approvals/form-drafts/tpl_1', 'GET']])
+    } finally {
+      if (previous === null) window.localStorage.removeItem('auth_token')
+      else window.localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it('POSITIVE: a MATCHING signature returns the draft data, and issues NO delete (nothing to garbage-collect)', async () => {
     const fetcher = vi.fn<ServerFormDraftFetcher>(async () =>
       jsonResponse({ data: { draft: { templateId: 'tpl_1', signature: 'sig-A', data: { amount: 12 }, savedAt: '2026-01-01T00:00:00.000Z' } } }),

@@ -4,6 +4,7 @@
 # scope (round 2, 2026-09-22): the union of the positional filter tokens of every gating
 # `vitest run` logical line in apps/web/scripts/run-required-web-tests.sh — not only its final `exec` line.
 # See docs/development/required-web-lane-token-manifest-guard-design-20260922.md §1.
+AcceptInviteView.spec.ts
 accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
@@ -261,6 +262,7 @@ DirectoryIntegrationIdentityPanel.spec.ts
 directoryManagementView
 directoryMemberComparison
 employeeCardOAuthFlow
+EmployeeDirectoryView.spec.ts
 executionHistory.spec.ts
 featureFlags.plm.spec.ts
 featureFlagsApprovalAttachments
@@ -357,6 +359,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-authoring.spec.ts
 multitable-call-connection-editor.spec.ts
 multitable-call-connection-step-view.spec.ts
 multitable-capabilities
@@ -500,6 +503,7 @@ multitable-richtext-mention
 multitable-richtext-wiring
 multitable-role-workspace
 multitable-rollup-aggregation-fe
+multitable-row-fill.spec.ts
 multitable-run-integration-job-editor
 multitable-scoped-permissions
 multitable-sheet-cursor-state
@@ -660,6 +664,7 @@ StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
 StockPreparationYidaProjectSettings
 StockPreparationYidaPushHistory
+StockPreparationYidaSetupEntry
 StockPreparationYidaTargets
 StockPreparationYidaTargetSettings
 stockPrepDecisionSession.spec.ts
@@ -717,9 +722,12 @@ tests/api.spec.ts
 tests/App.spec.ts
 tests/attendance-rules-me-contract-sync.spec.ts
 tests/AttendanceReportFieldsSection.spec.ts
+tests/AttendanceRoster.spec.ts
 tests/AttendanceSessionOrgSwitcher.spec.ts
+tests/AttendanceSetupReadiness.spec.ts
 tests/authorizationAuditFeed.spec.ts
 tests/delete-fallback.spec.ts
+tests/directory-web-login.spec.ts
 tests/elearning-admin-view.spec.ts
 tests/elearning-analytics-admin.spec.ts
 tests/elearning-analytics-client.spec.ts
@@ -784,6 +792,7 @@ TodoCenterView
 todoCountsRealtime
 ui-foundation-style-guard
 uiFoundationTexture
+use-notification-inbox.spec.ts
 useApprovalBatchActions
 useApprovalDirectory
 useAttendanceAdminConfig
@@ -797,6 +806,7 @@ useAutoSumTotal
 useDingTalkPersonRecipientStatus
 usePlmExportActions
 userManagementAtomicAuthorization
+userManagementHomeOrg
 userManagementRoleMembership
 userManagementView
 uuid-no-bare-randomuuid

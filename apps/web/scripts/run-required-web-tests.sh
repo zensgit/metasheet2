@@ -517,6 +517,7 @@ npx vitest run tests/useAuth.spec.ts tests/useSessionOrg.spec.ts tests/Attendanc
 # Full-path token per this block; enrolment pinned by
 # packages/core-backend/tests/unit/network-unavailable-copy-ci-wiring.test.ts (same lane).
 npx vitest run \
+  tests/AttendanceRoster.spec.ts \
   tests/AttendanceReportFieldsSection.spec.ts \
   tests/api.spec.ts \
   tests/delete-fallback.spec.ts \
@@ -624,7 +625,7 @@ npx vitest run \
 # Attendance group list-detail closeout (#4354): these existing specs carry the
 # four-stage interaction and focused admin-rail behavior. Run them in an isolated
 # single fork because attendance-admin-regressions is intentionally a large mounted suite.
-NODE_OPTIONS=--max-old-space-size=8192 npx vitest run attendance-admin-regressions attendance-group-fixed-schedule useAttendanceAdminRailNavigation attendance-experience-entrypoints --pool=forks --poolOptions.forks.singleFork=true --reporter=dot
+NODE_OPTIONS=--max-old-space-size=8192 npx vitest run attendance-admin-regressions tests/AttendanceSetupReadiness.spec.ts attendance-group-fixed-schedule useAttendanceAdminRailNavigation attendance-experience-entrypoints --pool=forks --poolOptions.forks.singleFork=true --reporter=dot
 # Employee overview 常用 icons (PR #5146 P1-3): these four specs must run in the required
 # web-tests lane, not only locally. Tokens are exact basenames; none is a substring of
 # another token already in this script (verified against useAttendanceAdmin*).
@@ -1621,6 +1622,11 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # finds none (`adminAccess.spec.ts` carries its suffix and does not match the new file; `roleMembers` matches
 # roleMembersAtomicAuthorization.spec.ts, not this one). Neither is mirrored into admin-users-web-guard.yml, whose run
 # line names three files. The manifest was regenerated with the same command.
+# Home organization line (MO-A3a, 2026-12-24): ONE token added, `userManagementHomeOrg` — the new spec of the line on
+# the user detail that names the user's home organization (apps/web/tests/userManagementHomeOrg.spec.ts). Inserted
+# between `userManagementAtomicAuthorization` and `userManagementRoleMembership`; it matches exactly that file. Not
+# mirrored into admin-users-web-guard.yml, whose run line names three files. The manifest was regenerated with the same
+# command.
 # Outdated page notice (2026-11-24): ONE token added, `yjs-client-outdated-notice.spec.ts` — the new spec of the notice
 # that realtime record editing was refused because the page is older than the server: said once per page load, kept
 # for the first listener, and shown by the workbench through its error toast. Inserted at its case-insensitive position
@@ -1737,6 +1743,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
 # iPaaS S4-d (2026-12-23): `multitable-automation-steps-preview.spec.ts`, a full file name at its case-insensitive
 # position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
+# Row fill (2026-12-26): `multitable-row-fill.spec.ts` follows `multitable-rollup-aggregation-fe` and
+# `multitable-call-connection-authoring.spec.ts` precedes the editor spec. Neither overlaps another token.
 # iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
 # position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
 # iPaaS S4-c (2026-12-23): `multitable-transform-records-editor.spec.ts`, a full file name at its case-insensitive
@@ -1759,7 +1767,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
 # file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
 # manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Invitation page (2026-12-26): ONE token added, `AcceptInviteView.spec.ts`, the new spec of
+# src/views/AcceptInviteView.vue, which no CI entry ran before. Inserted at its case-insensitive position, before
+# `accountAvatar.spec.ts`. It matches exactly one file under apps/web/tests, and a substring check in BOTH directions
+# over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
@@ -1968,6 +1982,7 @@ exec npx vitest run \
   directoryManagementView \
   directoryMemberComparison \
   employeeCardOAuthFlow \
+  EmployeeDirectoryView.spec.ts \
   executionHistory.spec.ts \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
@@ -2059,6 +2074,7 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-authoring.spec.ts \
   multitable-call-connection-editor.spec.ts \
   multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
@@ -2199,6 +2215,7 @@ exec npx vitest run \
   multitable-richtext-wiring \
   multitable-role-workspace \
   multitable-rollup-aggregation-fe \
+  multitable-row-fill.spec.ts \
   multitable-run-integration-job-editor \
   multitable-scoped-permissions \
   multitable-sheet-cursor-state \
@@ -2353,6 +2370,7 @@ exec npx vitest run \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
+  StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
   StockPreparationYidaTargetSettings \
   stockPrepDecisionSession.spec.ts \
@@ -2407,6 +2425,7 @@ exec npx vitest run \
   templateGalleryFilter \
   tests/adminAuditView.spec.ts \
   tests/authorizationAuditFeed.spec.ts \
+  tests/directory-web-login.spec.ts \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-batch-clarification.spec.ts \
@@ -2432,6 +2451,7 @@ exec npx vitest run \
   todoCountsRealtime \
   ui-foundation-style-guard \
   uiFoundationTexture \
+  use-notification-inbox.spec.ts \
   useApprovalBatchActions \
   useApprovalDirectory \
   useAttendanceAdminConfig \
@@ -2443,6 +2463,7 @@ exec npx vitest run \
   useDingTalkPersonRecipientStatus \
   usePlmExportActions \
   userManagementAtomicAuthorization \
+  userManagementHomeOrg \
   userManagementRoleMembership \
   userManagementView \
   uuid-no-bare-randomuuid \

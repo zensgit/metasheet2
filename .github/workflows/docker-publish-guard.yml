@@ -8,6 +8,13 @@ on:
       - '.github/workflows/docker-build.yml'
       - '.github/workflows/docker-publish-guard.yml'
       - 'scripts/ops/docker-publish-*.mjs'
+      - '.github/workflows/prod-health-probe-monitor.yml'
+      - 'scripts/ops/prod-health-probe-state*.mjs'
+      - 'scripts/ops/private-repo-preflight*.mjs'
+      - 'scripts/ops/attendance-main-required-checks.txt'
+      - 'scripts/ops/attendance-check-branch-protection.sh'
+      - 'LICENSE'
+      - 'docs/development/prod-health-probe-monitor-runbook-20260714.md'
       - 'scripts/ops/deploy-immutable-traceability-contract.test.mjs'
       - 'scripts/ops/integration-erp-plm-deploy-readiness*.mjs'
       - 'scripts/ops/docker-build-prod-window.test.mjs'
@@ -35,6 +42,8 @@ jobs:
         run: >-
           node --test
           scripts/ops/docker-publish-preflight.test.mjs
+          scripts/ops/private-repo-preflight.test.mjs
+          scripts/ops/prod-health-probe-state.test.mjs
           scripts/ops/docker-publish-workflow-contract.test.mjs
           scripts/ops/deploy-immutable-traceability-contract.test.mjs
           scripts/ops/integration-erp-plm-deploy-readiness.test.mjs

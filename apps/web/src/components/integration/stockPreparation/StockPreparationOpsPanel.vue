@@ -268,7 +268,10 @@
           'The 备料 main table · the manually-filled columns (pulls and writes never overwrite these)',
         ) }}
       </p>
-      <p class="sp-ops__cell-note">
+      <p v-if="sourceCell.data?.projectSheetsEnabled" class="sp-ops__cell-note">
+        {{ bi('每个项目有自己的备料表，在「项目列表」里点「打开表格」。', 'Each project has its own sheet. Select “Open table” in “Projects”.') }}
+      </p>
+      <p v-else class="sp-ops__cell-note">
         {{ bi(
           'ⓘ 打开的是全工厂共用的备料主表,请在表里按项目号找您那一份。',
           'ⓘ This opens the shop-wide shared 备料 table — find your row inside it by project number.',

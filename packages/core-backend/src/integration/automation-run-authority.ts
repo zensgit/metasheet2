@@ -31,6 +31,7 @@
  */
 import type { IntegrationRunPrincipalContext, IntegrationRunPrincipalUser } from '../core/integration-run-port'
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { listUserPermissions, type RbacPermissionQueryFn } from '../rbac/service'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 
@@ -53,7 +54,7 @@ async function lockMemberRows(trx: { query: RbacPermissionQueryFn }, binding: Bi
     [binding.principalId],
   )).rows as Array<Record<string, unknown>>
   const memberships = (await trx.query(
-    'SELECT user_id, org_id, is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2 ORDER BY org_id FOR SHARE',
+    `SELECT user_id, org_id, is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND ${membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id')} ORDER BY org_id FOR SHARE`,
     [binding.principalId, binding.tenantId],
   )).rows as Array<Record<string, unknown>>
   return { users, memberships }
@@ -77,6 +78,13 @@ function activeMember({ users, memberships }: MemberRows, binding: Binding, isAd
   return { role }
 }
 
+export async function checkConnectionOwnerMembershipOnTransaction(
+  trx: { query: RbacPermissionQueryFn },
+  binding: Binding,
+): Promise<'principal_unauthorized' | null> {
+  return activeMember(await lockMemberRows(trx, binding), binding, false) ? null : 'principal_unauthorized'
+}
+
 /** A shared connection lends the owner's data identity, never their automation or integration rights. */
 export async function checkConnectionOwnerMembership(
   transaction: MemberTransaction | undefined,
@@ -84,11 +92,10 @@ export async function checkConnectionOwnerMembership(
 ): Promise<'principal_unauthorized' | 'authority_unavailable' | null> {
   if (!transaction) return 'authority_unavailable'
   try {
-    const member = await transaction(async (trx) => {
+    return await transaction(async (trx) => {
       await trx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-      return activeMember(await lockMemberRows(trx, binding), binding, false)
+      return checkConnectionOwnerMembershipOnTransaction(trx, binding)
     })
-    return member ? null : 'principal_unauthorized'
   } catch {
     return 'authority_unavailable'
   }

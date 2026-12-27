@@ -112,9 +112,15 @@ export async function assertAutomationIntegrationActor(
        WHERE id = $1 FOR SHARE`,
       [input.actorId],
     )).rows
+    // MO-A3a: the home cross-check (org-membership-at-home.ts), written out so the version protocol's copy compares equal.
     memberships = (await trx.query(
       `SELECT user_id, org_id, is_active FROM user_orgs
-       WHERE user_id = $1 AND org_id = $2 ORDER BY org_id FOR SHARE`,
+       WHERE user_id = $1 AND org_id = $2
+         AND NOT EXISTS (SELECT 1 FROM org_isolation_rules home_rule
+           WHERE home_rule.rule = 'single_home' AND home_rule.mode = 'enforcing'
+             AND NOT EXISTS (SELECT 1 FROM user_home_org home
+               WHERE home.user_id = user_orgs.user_id AND home.org_id = user_orgs.org_id))
+       ORDER BY org_id FOR SHARE`,
       [input.actorId, input.tenantId],
     )).rows
     admissions = (await trx.query(

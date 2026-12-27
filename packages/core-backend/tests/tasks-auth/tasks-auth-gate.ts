@@ -144,7 +144,7 @@ describe('tasks auth gate', () => {
     return tasksClient(listener?.baseUrl ?? '')
   }
 
-  // The M3 routes and single-task activity: 11 writes (rbacGuard tasks:write;
+  // The M3 routes and single-task activity: 12 writes (rbacGuard tasks:write;
   // no org ⇒ 422 ORG_MISSING) and 3 reads (rbacGuard tasks:read; no org ⇒
   // 404 NOT_FOUND). `needs` names the extra row a 200 control seeds first.
   // Cells that stop before the handler reads a row (403, no org) use
@@ -156,7 +156,7 @@ describe('tasks auth gate', () => {
     method: 'get' | 'post' | 'patch' | 'delete'
     path: (ctx: M3Ctx) => string
     body?: Record<string, unknown>
-    needs?: 'follower' | 'comment'
+    needs?: 'assignee' | 'follower' | 'comment'
   }
   // Stamped so the afterAll sweep removes the users row seeded for it ([N2]).
   const M3_TARGET = `usr_m3_gate_target_${stamp}`
@@ -166,6 +166,7 @@ describe('tasks auth gate', () => {
     { label: 'GET /api/tasks/:id/parent-candidates', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/parent-candidates` },
     { label: 'GET /api/tasks/:id/events', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/events` },
     { label: 'POST /api/tasks/:id/assignees', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/assignees`, body: { userId: M3_TARGET } },
+    { label: 'POST /api/tasks/:id/assignees/:userId/replacement', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/assignees/${c.actor}/replacement`, body: { userId: M3_TARGET }, needs: 'assignee' },
     { label: 'DELETE /api/tasks/:id/assignees/:userId', code: 'write', method: 'delete', path: (c) => `/api/tasks/${c.taskId}/assignees/${M3_TARGET}` },
     { label: 'PATCH /api/tasks/:id/completion-mode', code: 'write', method: 'patch', path: (c) => `/api/tasks/${c.taskId}/completion-mode`, body: { completionMode: 'any' } },
     { label: 'POST /api/tasks/:id/followers', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/followers`, body: { userId: M3_TARGET } },
@@ -200,6 +201,13 @@ describe('tasks auth gate', () => {
       .send({ title: '备料复核' })
     expect(created.status, route.label).toBe(200)
     const ctx: M3Ctx = { taskId: String(created.body.id), commentId: M3_PLACEHOLDER.commentId, actor }
+    if (route.needs === 'assignee') {
+      const assigned = await server
+        .post(`/api/tasks/${ctx.taskId}/assignees`)
+        .set('Authorization', `Bearer ${bearer}`)
+        .send({ userId: actor })
+      expect(assigned.status, route.label).toBe(200)
+    }
     if (route.needs === 'follower') {
       const followed = await server
         .post(`/api/tasks/${ctx.taskId}/followers`)
@@ -1430,7 +1438,7 @@ describe('tasks auth gate', () => {
     const tables = [...P0A_ROUTES, ...M3_ROUTES.map((route) => route.label), ...M4_ROUTES.map((route) => route.label)]
     expect(new Set(tables).size, 'a route appears twice in the tables').toBe(tables.length)
     expect(new Set(registered).size, 'the router registers a route twice').toBe(registered.length)
-    expect([P0A_ROUTES.length, M3_ROUTES.length, M4_ROUTES.length]).toEqual([8, 14, 34])
+    expect([P0A_ROUTES.length, M3_ROUTES.length, M4_ROUTES.length]).toEqual([8, 15, 34])
     expect([...registered].sort()).toEqual([...tables].sort())
     const dispatchedTo = (method: string, url: string): string => {
       const layer = stack.find((candidate) => candidate.route?.methods[method] === true && candidate.match(url))

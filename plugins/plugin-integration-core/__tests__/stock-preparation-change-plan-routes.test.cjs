@@ -409,7 +409,7 @@ test('a replaced batch registration and a membership lost during audit both with
   }
 })
 
-function registeredSnapshotFixture(st) {
+function registeredSnapshotFixture(st, extraLines = []) {
   const { BATCH_OBJECT_ID, LINE_OBJECT_ID, RUN_OBJECT_ID } = require('../lib/stock-preparation-snapshot-reads.cjs')
   const { provisioning, staging, context, services } = st.h
   const batches = [1, 2].map(snapshotVersion => ({
@@ -427,11 +427,11 @@ function registeredSnapshotFixture(st) {
   seed('plm_stock_preparation_project', [{ projectId: 'business', sourceProjectNo: PROJECT, sourceSystem: 'synthetic' }])
   seed(BATCH_OBJECT_ID, batches)
   seed(RUN_OBJECT_ID, batches.map(batch => ({ runId: batch.syncRunId, runType: 'plm_sync', status: 'succeeded',
-    resultShape: JSON.stringify({ snapshotLines: 1 }) })))
-  seed(LINE_OBJECT_ID, batches.map(batch => ({
+    resultShape: JSON.stringify({ snapshotLines: 1 + extraLines.filter(line => line.snapshotBatchId === batch.snapshotBatchId).length }) })))
+  seed(LINE_OBJECT_ID, [...batches.map(batch => ({
     snapshotBatchId: batch.snapshotBatchId, snapshotLineId: 'line-' + batch.snapshotVersion, childDrawingNo: 'SYN-PART',
     designUnit: 'pc', spec: 'M' + batch.snapshotVersion, totalQuantity: batch.snapshotVersion * 2, pathKey: 'private-position',
-  })))
+  })), ...extraLines])
   const reads = []
   context.api.multitable.records.queryRecords = async ({ sheetId, filters }) => {
     reads.push(sheetId)
@@ -475,6 +475,10 @@ function registeredSnapshotFixture(st) {
   return { request: options => read('changes', options), history: options => read('dispatch-history', options),
     received: options => read('received-lines', options), receipts, dispatches, checked, reads,
     makeDecisionHistoryUnavailable(type) { unavailableHistory = type },
+    dropBatch(id) {
+      const sheet = provisioning.sheetIdOf(staging, BATCH_OBJECT_ID)
+      physical.set(sheet, physical.get(sheet).filter(row => !Object.values(row.data).includes(id)))
+    },
   }
 }
 
@@ -608,6 +612,8 @@ test('PULL compares two registered intakes with zero dispatches and audits only 
     assert.equal(data.reviewCount, 0)
     assert.equal(st.audits()[0].detail.operation, 'selected_snapshot_changes_read')
     assert.equal(st.audits()[0].detail.recordCount, 1)
+    assert.deepEqual(data.details.rows[0].changes, ['increased', 'specChanged'])
+    assert.deepEqual([data.details.reviewItems, data.details.notCompared], [[], {}])
     assert.doesNotMatch(JSON.stringify(st.audits()), /private-position|SYN-PART|line-2|M1|M2/)
     const first = dataOf(await request({ params: { snapshotBatchId: 'batch-1' } }))
     assert.equal(first.baseSnapshotVersion, null)
@@ -616,6 +622,23 @@ test('PULL compares two registered intakes with zero dispatches and audits only 
     assert.deepEqual(checked.slice(2), [receipts[0]])
     expectRefusal(await request({ query: { page: '1' } }), { status: 400, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_INVALID' })
     assert.equal(st.audits().length, 2)
+  } finally { st.restore() }
+})
+
+test('the change audit counts version-only lines and review materials that the older rows leave out', async () => {
+  const st = mount({ pilot: false })
+  try {
+    const line = (version, id, childDrawingNo, pathKey, childVersion) => ({ snapshotBatchId: 'batch-' + version,
+      snapshotLineId: id + '-' + version, childDrawingNo, pathKey, childVersion, designUnit: 'pc', spec: 'S', totalQuantity: 1 })
+    const { request } = registeredSnapshotFixture(st, [
+      line(1, 'version', 'SYN-VERSION', 'private-v', 'A'), line(2, 'version', 'SYN-VERSION', 'private-v', 'B'),
+      line(1, 'twice-a', 'SYN-TWICE', 'private-1', 'A'), line(1, 'twice-b', 'SYN-TWICE', 'private-2', 'A'),
+      line(2, 'twice-a', 'SYN-TWICE', 'private-3', 'A'), line(2, 'twice-b', 'SYN-TWICE', 'private-4', 'A'),
+    ])
+    const data = dataOf(await request())
+    assert.deepEqual([data.rows.length, data.details.rows.length, data.details.reviewItems.length], [1, 2, 1])
+    assert.equal(st.audits()[0].detail.recordCount, 3)
+    assert.doesNotMatch(JSON.stringify(st.audits()), /private-|SYN-/)
   } finally { st.restore() }
 })
 
@@ -638,6 +661,22 @@ test('change reads reject caller-defined scope, prior batch, malformed pages and
   } finally { st.restore() }
 })
 
+test('an impossible comparison says why with codes only, after the requested receipt is proven', async () => {
+  const st = mount()
+  try {
+    const { request, receipts, dropBatch } = registeredSnapshotFixture(st)
+    dropBatch('batch-1')
+    const res = await request()
+    expectRefusal(res, { status: 409, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE' })
+    assert.deepEqual({ ...res.body.error.details }, { reason: 'base_missing', target: 'base' })
+    assert.deepEqual(st.audits(), [])
+    receipts[1].registration_id = 'replaced'
+    const unproven = await request()
+    expectRefusal(unproven, { status: 404, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_NOT_FOUND' })
+    assert.deepEqual({ ...unproven.body.error.details }, {})
+  } finally { st.restore() }
+})
+
 test('change reads withhold both archives after registration drift, lost membership or either unproven receipt', async () => {
   for (const reason of ['prior', 'current', 'registration', 'membership']) {
     const st = mount()
@@ -654,6 +693,8 @@ test('change reads withhold both archives after registration drift, lost members
       }
       const res = await request()
       assert.equal(res.statusCode, reason === 'membership' ? 403 : reason === 'registration' ? 409 : 404, JSON.stringify(res.body))
+      if (reason === 'prior') assert.deepEqual({ ...res.body.error.details }, { reason: 'receipt_missing', target: 'base' })
+      if (reason === 'current') assert.deepEqual({ ...res.body.error.details }, {})
       assert.equal(res.body.data, undefined)
       assert.equal(st.env.db.statements().at(-1)[0], 'rollback')
       assert.doesNotMatch(JSON.stringify(res.body), /SYN-PART|private-position|line-2/)

@@ -206,7 +206,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { adminAccessRefusalMessage } from '../../utils/adminAccessRefusal'
-import { apiFetch } from '../../utils/api'
+import { useDirectoryFetch } from './useDirectoryFetch'
 
 type DeprovisionFlags = {
   enabled: boolean
@@ -254,6 +254,7 @@ type DeprovisionEffect = {
   grant_row_created?: boolean
 }
 
+const apiFetch = useDirectoryFetch()
 const props = defineProps<{
   integrationId?: string | null
 }>()
@@ -268,6 +269,8 @@ const statusTone = ref<'ok' | 'error'>('ok')
 const previewUserId = ref('')
 const loadingPreview = ref(false)
 const preview = ref<PreviewPayload | null>(null)
+let previewRequestId = 0
+let previewOwnsStatus = false
 
 const eventsUserFilter = ref('')
 const loadingEvents = ref(false)
@@ -324,6 +327,7 @@ function shortId(id: string): string {
 function setError(message: string) {
   status.value = message
   statusTone.value = 'error'
+  previewOwnsStatus = false
 }
 
 function deprovisionShownError(body: unknown, fallback: string, useCodeWhenMessageMissing = false): string {
@@ -340,6 +344,7 @@ function deprovisionShownError(body: unknown, fallback: string, useCodeWhenMessa
 function setOk(message: string) {
   status.value = message
   statusTone.value = 'ok'
+  previewOwnsStatus = false
 }
 
 async function loadFlags() {
@@ -362,6 +367,7 @@ async function loadFlags() {
 async function runPreview() {
   const userId = previewUserId.value.trim()
   if (!userId) return
+  const requestId = ++previewRequestId
   loadingPreview.value = true
   preview.value = null
   try {
@@ -371,18 +377,33 @@ async function runPreview() {
       `/api/admin/directory/deprovision/preview/${encodeURIComponent(userId)}?${params.toString()}`,
     )
     const body = await response.json().catch(() => ({}))
+    if (requestId !== previewRequestId) return
     if (!response.ok) {
       setError(deprovisionShownError(body, '预览失败', true))
+      previewOwnsStatus = true
       return
     }
     preview.value = body?.data as PreviewPayload
     setOk('预览完成（只读，无写）')
+    previewOwnsStatus = true
   } catch (error) {
+    if (requestId !== previewRequestId) return
     setError(error instanceof Error ? error.message : '预览失败')
+    previewOwnsStatus = true
   } finally {
-    loadingPreview.value = false
+    if (requestId === previewRequestId) loadingPreview.value = false
   }
 }
+
+watch([() => props.integrationId, () => previewUserId.value.trim()], () => {
+  previewRequestId += 1
+  preview.value = null
+  loadingPreview.value = false
+  if (!previewOwnsStatus) return
+  status.value = ''
+  statusTone.value = 'ok'
+  previewOwnsStatus = false
+}, { flush: 'sync' })
 
 async function loadEvents() {
   const requestId = ++eventsRequestId

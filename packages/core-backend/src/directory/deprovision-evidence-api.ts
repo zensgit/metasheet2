@@ -2,6 +2,7 @@
  * D7 support — read models and restore execution for admin evidence UI.
  */
 
+import { refusingOutsideHome } from '../org/home-org'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
@@ -908,7 +909,8 @@ export async function restoreDeprovisionEvent(options: {
           )
         }
       } else if (effect.effect_type === 'membership_changed') {
-        const changed = await client.query(
+        // MO-A3a: a restore never moves the home organization; a membership outside it is not reactivated.
+        const changed = await refusingOutsideHome(client.query(
           `UPDATE user_orgs
               SET is_active = $3::boolean
             WHERE user_id = $1::text
@@ -921,7 +923,7 @@ export async function restoreDeprovisionEvent(options: {
             effect.before_active,
             effect.after_active,
           ],
-        )
+        ))
         if (!changed.rows[0]) {
           throw restoreError(
             'DRIFT_CONFLICT',

@@ -5,6 +5,7 @@ import { DirectoryConnectionError } from '../directory/connection-disable'
  */
 
 import { randomUUID } from 'crypto'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import { recordRecordRevision, recordVersionMarker } from './record-history-service'
 import { assertMergeableWriteInTransaction } from './mergeable-write-probe'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -7302,6 +7303,7 @@ export class AutomationExecutor {
                   AND uo.org_id = dg.org_id
                   AND uo.is_active = true
                   AND u.is_active = true
+                  AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
               )
             )
           )`,

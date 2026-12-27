@@ -770,7 +770,12 @@ export async function lockAuthorizationVersionsForAdmission(
     ))
     const memberships = rowsOf(await query(
       `SELECT user_id, org_id, is_active FROM user_orgs
-       WHERE user_id = $1 AND org_id = $2 ORDER BY org_id FOR SHARE`,
+       WHERE user_id = $1 AND org_id = $2
+         AND NOT EXISTS (SELECT 1 FROM org_isolation_rules home_rule
+           WHERE home_rule.rule = 'single_home' AND home_rule.mode = 'enforcing'
+             AND NOT EXISTS (SELECT 1 FROM user_home_org home
+               WHERE home.user_id = user_orgs.user_id AND home.org_id = user_orgs.org_id))
+       ORDER BY org_id FOR SHARE`,
       [input.actorId, input.tenantId],
     ))
     const admissions = rowsOf(await query(

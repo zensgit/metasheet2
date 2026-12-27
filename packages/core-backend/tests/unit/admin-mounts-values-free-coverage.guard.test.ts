@@ -83,13 +83,14 @@ const ALLOWLIST: Readonly<Record<string, AllowlistEntry>> = {
   'admin-realtime-diagnostics.ts': { since: '2026-11-21', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} One read-only display route; it has no 5xx branch of its own and answers reason codes, counters and timestamps only; the scanner finds no echo (h).` },
   'admin-orgs.ts': { since: '2026-12-19', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} MO-A2b organization routes: refusals of the database are answered by their constraint name with fixed sentences (org-registry.ts), anything else with the one fixed 500 ORG_REGISTRY_FAILED sentence, the log line carrying the error class and SQLSTATE only; tests/unit/admin-orgs-routes.test.ts pins that no driver text reaches a body. The scanner finds no echo (h).` },
   'multi-org-fence-middleware.ts': { since: '2026-12-19', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} MO-A2b path-less middleware: while the process is fenced by the multi-organization latch it answers every API path but health, session and platform-organization paths with one fixed 503 sentence (MULTI_ORG_LATCHED) and echoes nothing; it names /api/admin paths only as the exempt prefixes. The scanner finds no echo (h).` },
+  'admin-home-org.ts': { since: '2026-12-23', echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} MO-A3a home organization commands. Its 5xx branches are sendHomeOrgFailure's two: the literal SINGLE_HOME_RULE_MISSING sentence and a 500 with the route's literal fallbackMessage, the text going to the log; 4xx carry fixed sentences chosen by constraint name; the scanner finds no echo (h).` },
   'canary-routes.ts': { since: SINCE, echo: 'none', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} 6 fixed-status 5xx branches with literal bodies; the scanner finds no echo (h).` },
   'permissions.ts': { since: SINCE, echo: 'known', followUp: ADD_TO_SCAN, reason: `${UNSCANNED} Mounted path-less; the scanner treats the dynamic 404/409 status of AccessGraphUserUnavailableError as a possible 5xx. Pin that sole site and its status choices separately.` },
 }
 
 /** Today's in-scope mounts, `<path> -> <file under src/routes/>`, pinned so an extraction regression cannot pass (e). */
 const EXPECTED_IN_SCOPE: readonly string[] = [
-  '/api/admin -> admin-routes.ts', 'root -> admin-users.ts', 'root -> admin-role-members.ts', 'root -> org-profile.ts', 'root -> permissions.ts', '/api/admin/canary -> canary-routes.ts',
+  '/api/admin -> admin-routes.ts', '/api/admin -> admin-home-org.ts', 'root -> admin-users.ts', 'root -> admin-role-members.ts', 'root -> org-profile.ts', 'root -> permissions.ts', '/api/admin/canary -> canary-routes.ts',
   '/api/admin/directory -> admin-directory.ts', '/api/admin/directory/local -> admin-directory-local.ts',
   '/api/admin/directory/org-transfers -> admin-directory-org-transfers.ts',
   '/api/admin/directory/department-bindings -> admin-directory-department-bindings.ts',

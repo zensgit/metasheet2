@@ -60,6 +60,12 @@ process.stdout.write(
       en: { date: expectedLabel(START, false), range: `${expectedLabel(START, false)} ~ ${expectedLabel(END, false)}` },
     },
     actual: { zh: render(true), en: render(false) },
+    gapRanges: ['date_minute', 'date_half_day'].map((dateType) => {
+      const range: FormSchema = {
+        fields: [{ id: 'fld_trip', type: 'date_range', label: 'Trip', props: { dateType } } as FormField],
+      }
+      return buildDisplayFields(range, { fld_trip: { start: '2026-03-08T02:30:00', end: '2026-03-08T03:15:00' } })[0].value
+    }),
     negativeControls: {
       oldInstantPathEn: new Date(START).toLocaleDateString('en-US'),
       localMidnightReadInUtcEn: new Date(year, month - 1, day).toLocaleDateString('en-US', { timeZone: 'UTC' }),

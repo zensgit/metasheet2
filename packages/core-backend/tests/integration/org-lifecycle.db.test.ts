@@ -165,11 +165,14 @@ suite('MO-A2b organization lifecycle on real tables', () => {
       await inTransaction(async c => {
         await member(c, ' padded ')
         await c.query('SAVEPOINT s'); await refused(closeRegistry(c, 'admin-1'), 409, 'REGISTRY_MALFORMED_IDS'); await c.query('ROLLBACK TO SAVEPOINT s')
-        await c.query(`DELETE FROM user_orgs WHERE org_id = ' padded '`); await c.query(`DELETE FROM orgs WHERE org_id = ' padded '`)
+        // MO-A3a: a stray organization is removed after its memberships and the home rows that still name it.
+        await c.query(`DELETE FROM user_orgs WHERE org_id = ' padded '`); await c.query(`DELETE FROM user_home_org WHERE org_id = ' padded '`)
+        await c.query(`DELETE FROM orgs WHERE org_id = ' padded '`)
         const base = `Case-${uid()}`
         await member(c, base); await member(c, base.toUpperCase())
         await c.query('SAVEPOINT s'); await refused(closeRegistry(c, 'admin-1'), 409, 'REGISTRY_CASE_CONFLICTS'); await c.query('ROLLBACK TO SAVEPOINT s')
-        await c.query('DELETE FROM user_orgs WHERE org_id = $1', [base.toUpperCase()]); await c.query('DELETE FROM orgs WHERE org_id = $1', [base.toUpperCase()])
+        await c.query('DELETE FROM user_orgs WHERE org_id = $1', [base.toUpperCase()]); await c.query('DELETE FROM user_home_org WHERE org_id = $1', [base.toUpperCase()])
+        await c.query('DELETE FROM orgs WHERE org_id = $1', [base.toUpperCase()])
         const closed = await closeRegistry(c, 'admin-1')
         expect(closed.revision).toBe(2)
         expect((await c.query(`SELECT mode, changed_by FROM org_isolation_rules WHERE rule = 'registry'`)).rows).toEqual([{ mode: 'closed', changed_by: 'user:admin-1' }])

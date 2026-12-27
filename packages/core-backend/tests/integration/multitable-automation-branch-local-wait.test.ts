@@ -22,13 +22,9 @@
  *  and docs/development/multitable-automation-a6-3-3a-branch-local-wait-verification-20260615.md
  */
 /**
- * G05 note: the rule-driven `send_webhook` action is now SSRF-gated, and the gate RESOLVES a target name.
- * These specs use a TEST-NET-3 literal (RFC 5737, documentation-only and not routable) because the gate
- * accepts a public IP literal WITHOUT any DNS lookup — so the run stays deterministic offline. The previous
- * `example.test` host is RFC 6761 guaranteed-NXDOMAIN: the gate would fail closed on it (and stall for the
- * resolver timeout first). The stubbed fetchFn still means no packet is ever sent.
+ * The webhook uses a public IP literal to skip DNS. The injected fetchFn handles every send.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { AutomationService } from '../../src/multitable/automation-service'
@@ -59,12 +55,11 @@ const execIds: string[] = []
  * `failed` after its default retries regardless of AUTOMATION_WEBHOOK_MAX_RETRIES — no global env
  * mutation (which would leak into sibling integration files in a shared vitest worker).
  */
-function makeService(fetchFn?: typeof fetch): AutomationService {
+function makeService(fetchFn: typeof fetch): AutomationService {
   return new AutomationService(new EventBus(), db as never, q as never, fetchFn as never)
 }
 
 const okFetch = (async () => new Response('OK', { status: 200 })) as unknown as typeof fetch
-const failFetch = (async () => new Response('boom', { status: 500 })) as unknown as typeof fetch
 
 // HAPPY rule: one condition_branch (low ≤100000 → auto_approved; high >100000 → notify, WAIT,
 // approved_after_review), then a top-level update_record so resume settles the top-level tail too.
@@ -103,7 +98,7 @@ const HIGH_BRANCH_FAIL = {
   actions: [
     { type: 'send_notification', config: { userIds: [NOTIFY_USER], message: 'review' } },
     { type: 'wait_for_callback', config: {} },
-    { type: 'send_webhook', config: { url: 'https://203.0.113.10/fail' } },
+    { type: 'send_webhook', config: { url: 'https://198.20.0.0/fail' } },
     { type: 'update_record', config: { fields: { status: 'should_not_run' } } },
   ],
 }
@@ -504,7 +499,8 @@ describeIfDatabase('multitable automation branch-local wait (A6-3-3a, real DB)',
   // §5 / slice-4 finding — a post-resume branch-tail failure fail-stops BOTH the remaining branch
   // children AND the remaining top-level actions as `skipped`; execution terminal `failed`.
   test('branch-tail failure on resume: remaining branch children AND remaining top-level jobs are skipped, execution failed (§5 + slice-4)', async () => {
-    const svc = makeService(failFetch) // the post-wait send_webhook returns 500 → terminal branch-tail failure
+    const failFetch = vi.fn(async () => new Response('boom', { status: 500 }))
+    const svc = makeService(failFetch)
     const ruleId = await createRule(svc, 'tail-fail', FAIL_RULE_ACTIONS, FAIL_BRANCH_ACTION.config)
     const recId = `rec_tailfail_${TS}`
     await seedRecord(recId, { amount: 800000 })
@@ -512,6 +508,7 @@ describeIfDatabase('multitable automation branch-local wait (A6-3-3a, real DB)',
     expect(exec.status).toBe('running') // suspended at the branch wait first
 
     const result = await svc.resumeExecution(await tokenFor(exec.id), 'admin_tailfail')
+    expect(failFetch).toHaveBeenCalled()
     expect('execution' in result).toBe(true)
     if ('execution' in result) {
       expect(result.execution.status).toBe('failed') // terminal; no auto-retry (D8)

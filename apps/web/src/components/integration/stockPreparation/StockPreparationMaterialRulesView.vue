@@ -1,5 +1,8 @@
 <template>
   <section v-if="!expired" class="sp-rules" data-testid="stock-prep-material-rules-view">
+    <p data-testid="stock-prep-material-rules-batch-note">{{ bi(
+      '这些规则只在开启了分批拉取的项目里使用。没开启的项目也可以先保存规则，但拉取后不会按规则逐项核对。',
+      'These rules are used only on projects with batched pulls turned on. You can already save rules for the others, but their pulls are not checked item by item against them.') }}</p>
     <MetaMaterialChangeRules
       v-if="sheetId"
       ref="editor"

@@ -67,6 +67,7 @@ vi.mock('../src/utils/api', async () => {
 })
 
 import StockPreparationConfirmationQueueView from '../src/components/integration/stockPreparation/StockPreparationConfirmationQueueView.vue'
+import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
   STOCK_PREP_OPERATE,
   STOCK_PREP_PULL,
@@ -113,6 +114,8 @@ function directoryPayload(overrides: Record<string, unknown> = {}) {
     ledgerReady: true,
     projectCount: projects.length,
     pendingProjectCount: 1,
+    pullTargetReady: true,
+    directoryMayBeIncomplete: false,
     projects,
     ...overrides,
   }
@@ -214,6 +217,7 @@ describe('一线看得见自己工厂的项目 — the operator project director
     // mirror computes it the same way, so both are held.
     h.permissions = [STOCK_PREP_READ, STOCK_PREP_OPERATE]
     h.roles = []
+    resetStockPreparationOperatorHomeDirectoryThrottle()
     routeFetch()
     container = document.createElement('div')
     document.body.appendChild(container)
@@ -362,6 +366,7 @@ describe('一线看得见自己工厂的项目 — the operator project director
     // told a reader confirming was the end of the job when writing the data still had not happened.
     expect(empty.textContent).toContain('没有要您拿主意的事')
     expect(empty.textContent).toContain('可以回到上面再同步一次')
+    expect(empty.textContent, 'a pull that is held for another reason says so there').toContain('写不进去时,那里会写明原因')
     expect(empty.textContent).not.toContain('都清了')
 
     // 线框 D ④ — the sentence is now ALSO a control: 「再同步一次」 goes back to the project board FOR
@@ -448,12 +453,25 @@ describe('一线看得见自己工厂的项目 — the operator project director
     // for the principals the server refuses by design. (It is then cleared by the next queue action,
     // like every other error on this page: `run()` resets the line before each task.)
     expect(q(root, 'stock-prep-confirmation-error'), 'a 500 is a real failure and still surfaces').not.toBeNull()
+    expect(q(root, 'stock-prep-confirmation-error')!.textContent).toContain('项目清单没有读到')
+    expect(root.textContent, 'nothing was being saved').not.toContain('没有保存成功')
     ;(q(root, 'stock-prep-confirmation-queue-refresh') as HTMLButtonElement).click()
     await flush()
     const empty = q(root, 'stock-prep-confirmation-empty')
     expect(empty).not.toBeNull()
     expect(empty!.getAttribute('data-empty-state')).toBe('directory_unavailable')
     expect(empty!.textContent).not.toContain('都清了')
+  })
+
+  it('W-11b the failure line goes once 「刷新我的项目」 has read the list', async () => {
+    routeFetch({ directory: null })
+    const root = mountView()
+    await flush()
+    expect(q(root, 'stock-prep-confirmation-error')).not.toBeNull()
+    routeFetch({})
+    ;(q(root, 'stock-prep-operator-project-directory') as HTMLButtonElement).click()
+    await flush()
+    expect(q(root, 'stock-prep-confirmation-error')).toBeNull()
   })
 
   it('W-12 a principal the server refuses BY DESIGN sees no error banner — just the honest empty line', async () => {
@@ -631,7 +649,8 @@ describe('一线看得见自己工厂的项目 — the operator project director
     await flush()
     expect(q(root, 'stock-prep-confirmation-project-input'), 'the page is still alive').not.toBeNull()
     const empty = q(root, 'stock-prep-confirmation-empty')!
-    expect(empty.getAttribute('data-empty-state')).toBe('nothing_synced')
+    // It does not say that it read every project, so the page does not say that there are none.
+    expect(empty.getAttribute('data-empty-state')).toBe('directory_unavailable')
     expect(empty.textContent).not.toContain('都清了')
   })
 

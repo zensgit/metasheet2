@@ -12,11 +12,30 @@ export interface ConditionBranchStepView {
   steps: ConditionBranchNestedStepView[]
 }
 
+/** A sibling branch of the same step, used only to tell two identical names apart. */
+export interface ConditionBranchName {
+  key: string
+  label: string
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const isStepStatus = (value: unknown): value is ConditionBranchNestedStepView['status'] => value === 'success' || value === 'failed' || value === 'skipped'
 
-export function conditionBranchStepView(output: unknown, isZh: boolean): ConditionBranchStepView {
+function branchNameForDisplay(rawLabel: string, key: string, siblings: readonly ConditionBranchName[] | undefined): string {
+  const shown = redactString(rawLabel).replace(/\s+/g, ' ')
+  if (!siblings || siblings.length === 0) return shown
+  const identity = rawLabel.trim() ? rawLabel.trim() : key
+  let count = 0
+  for (const sibling of siblings) {
+    const other = sibling.label.trim() ? sibling.label.trim() : sibling.key
+    if (other === identity) count += 1
+  }
+  if (count < 2) return shown
+  return `${shown}（${redactString(key).replace(/\s+/g, ' ')}）`
+}
+
+export function conditionBranchStepView(output: unknown, isZh: boolean, siblings?: readonly ConditionBranchName[]): ConditionBranchStepView {
   const empty = (summary: string): ConditionBranchStepView => ({ summary, steps: [] })
   if (!isRecord(output)) return empty(isZh ? '没有可显示的分支执行详情。' : 'Branch execution details are unavailable.')
 
@@ -28,7 +47,8 @@ export function conditionBranchStepView(output: unknown, isZh: boolean): Conditi
   let summary: string
   if (key) {
     // Text a person typed: masked like the raw output it replaces, and kept on one line for the support packet.
-    const label = redactString(nonEmptyString(output.selectedBranchLabel) ? output.selectedBranchLabel : key).replace(/\s+/g, ' ')
+    const rawLabel = nonEmptyString(output.selectedBranchLabel) ? output.selectedBranchLabel : key
+    const label = branchNameForDisplay(rawLabel, key, siblings)
     if (output.matched === false) {
       summary = isZh ? `没有条件符合，走默认分支「${label}」。` : `No condition matched; took the default branch "${label}".`
     } else {

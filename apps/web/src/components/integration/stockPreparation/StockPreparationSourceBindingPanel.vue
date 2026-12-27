@@ -88,8 +88,8 @@
 
       <p v-if="candidates.length === 0" class="stock-prep-source__empty" data-testid="stock-prep-source-empty">
         {{ bi(
-          '这里没有可选的连接 —— 请先在「对接」里登记一个只读数据库连接并启用它。已登记但不属于您管理的连接不会出现在这里。',
-          'There are no connections to choose from — register a read-only database connection under 对接 and activate it first. Connections you do not manage are not listed here.',
+          '这里没有可选的连接 —— 请先在「数据工厂」里新增一个只读数据库连接并启用它。已登记但不属于您管理的连接不会出现在这里。',
+          'There are no connections to choose from — add a read-only database connection in Data Factory and activate it first. Connections you do not manage are not listed here.',
         ) }}
       </p>
 

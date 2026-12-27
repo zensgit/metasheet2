@@ -65,6 +65,8 @@ const FIELDS: MetaField[] = [
   { id: 'fld_qty', name: '数量', type: 'number' },
 ]
 
+const DATE_FIELDS: MetaField[] = [...FIELDS, { id: 'due', name: 'Due', type: 'date' }]
+
 // View A = the customer's All Records: 3 sort rules (one of them ▼ on 唯一键) + 1 filter condition.
 function viewA(): StoredView {
   return {
@@ -118,7 +120,7 @@ function viewColsB(): StoredView {
   }
 }
 
-function makeServer(opts: { failLoadFor?: string; withoutViewFor?: string } = {}) {
+function makeServer(opts: { failLoadFor?: string; withoutViewFor?: string; fields?: MetaField[] } = {}) {
   const store: Record<string, StoredView> = {
     view_all: viewA(), view_new: viewB(), view_saved: viewSaved(), view_cols_a: viewColsA(), view_cols_b: viewColsB(),
   }
@@ -141,7 +143,7 @@ function makeServer(opts: { failLoadFor?: string; withoutViewFor?: string } = {}
     if (failingLoads.has(vid)) throw new Error('network down')
     const view = store[vid]
     return {
-      fields: FIELDS,
+      fields: opts.fields ?? FIELDS,
       rows: [],
       ...(viewlessLoads.has(vid) ? {} : { view: view ? JSON.parse(JSON.stringify(view)) : undefined }),
       page: { offset: 0, limit: 50, total: 0, hasMore: false },
@@ -210,6 +212,7 @@ function mountHarness(
   initialViewId = 'view_all',
   isPersonalMode?: () => boolean,
   onSortFilterWriteFailed?: (viewId: string, facet?: 'hiddenFields' | 'group') => void,
+  sessionEpoch = ref(0),
   // Owner decision 2026-12-24: non-null ⇒ wired the way the workbench wires a view whose shared settings this member
   // may not change (the hint to the toolbar and the grid, the lock to the composable, no header-click sort).
   lockedHint: Ref<string | null> = ref(null),
@@ -222,12 +225,12 @@ function mountHarness(
   const Harness = defineComponent({
     setup() {
       grid = useMultitableGrid({
-        sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed,
+        sheetId: ref('sheet_1'), viewId, client: server.client, isPersonalMode, onSortFilterWriteFailed, sessionEpoch,
         isSharedViewConfigLocked: () => lockedHint.value !== null, canSaveViewState,
       })
       // Same call sequence as MultitableWorkbench.vue onToggleSort (header click) / onUpdateSort / onClearFilters.
       function onToggleSort(fieldId: string) {
-        if (lockedHint.value) return
+        if (lockedHint.value || grid.filterInvalid.value) return
         const ex = grid.appliedSortRules.value.find((r) => r.fieldId === fieldId)
         if (!ex) grid.addSortRule({ fieldId, direction: 'asc' })
         else if (ex.direction === 'asc') grid.addSortRule({ fieldId, direction: 'desc' })
@@ -240,7 +243,8 @@ function mountHarness(
       function onClearFilters() { grid.clearFilters(); grid.applySortFilter() }
       return () => h('div', [
         h(MetaToolbar, {
-          fields: FIELDS, hiddenFieldIds: grid.hiddenFieldIds.value,
+          fields: grid.fields.value, hiddenFieldIds: grid.hiddenFieldIds.value,
+          onFilterInvalid: grid.setFilterInvalid,
           sortRules: grid.sortRules.value, filterRules: grid.filterRules.value,
           filterGroups: grid.filterGroups.value, filterConjunction: grid.filterConjunction.value,
           sortFilterDirty: grid.sortFilterDirty.value,
@@ -557,6 +561,117 @@ describe('view switch: the loaded view is authoritative for sort + filter (客�
     expect(server.store.view_all.sortInfo).toEqual(viewA().sortInfo)
   })
 
+  it('keeps an invalid date draft through a refresh and never saves the preceding valid filter via sort or pagination', async () => {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const { container, grid, viewId } = mountHarness(server, 'view_new')
+    await flush()
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    grid().addFilterRule(rule)
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 500, hasMore: true }
+    headerByName(container, '项目号').click()
+    grid().goToPage(2)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(server.loadView).toHaveBeenCalledTimes(reads)
+    await grid().loadViewData()
+    await flush()
+    expect(server.loadView).toHaveBeenCalledTimes(reads + 1)
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(grid().filterRules.value).toEqual([rule])
+    expect(grid().sortRules.value).toEqual([])
+    expect(grid().sortFilterDirty.value).toBe(true)
+    expect(input.isConnected).toBe(true)
+    expect(input.value).toBe('2027-02-29')
+    input.value = '2028-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_new', {
+      filterInfo: { conjunction: 'and', conditions: [{ ...rule, value: '2028-02-29' }] },
+    }]])
+    grid().setFilterInvalid(true)
+    viewId.value = 'view_all'
+    await flush()
+    expect(grid().filterInvalid.value).toBe(false)
+    expect(grid().filterRules.value).toEqual(viewA().filterInfo.conditions)
+  })
+
+  it.each([false, true])('drops an invalid date draft if the newly filtered field disappears (all fields revoked: %s)', async (allFieldsRevoked) => {
+    const schema = { fields: allFieldsRevoked ? DATE_FIELDS.filter(field => field.id === 'due') : DATE_FIELDS }
+    const server = makeServer(schema)
+    const { container, grid } = mountHarness(server, 'view_new')
+    await flush()
+    grid().addFilterRule({ fieldId: 'due', operator: 'is', value: '2026-12-25' })
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+
+    expect(grid().filterInvalid.value).toBe(true)
+    schema.fields = allFieldsRevoked ? [] : FIELDS
+    await grid().loadViewData()
+    await flush()
+    expect(grid().filterInvalid.value).toBe(false)
+    expect(grid().filterRules.value).toEqual([])
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(server.updateView).not.toHaveBeenCalled()
+
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 500, hasMore: true }
+    grid().goToPage(2)
+    await flush()
+    // The mock returns zero rows, so the second page falls back to the first.
+    expect(server.loadView.mock.calls.slice(reads).map(([query]) => query.offset)).toEqual([50, 0])
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('does not overwrite a newer filter read during an invalid date edit (extra refresh after correction: %s)', async (refreshAfterCorrection) => {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const due = { fieldId: 'due', operator: 'is', value: '2026-12-24' }
+    const peer = { fieldId: 'fld_proj', operator: 'contains', value: 'new' }
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [due, { ...peer, value: 'old' }] }
+    const failed = vi.fn()
+    const { grid, container } = mountHarness(server, 'view_new', undefined, failed)
+    await flush()
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel [data-ms-date] input')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [due, peer] }
+    await grid().loadViewData()
+    await flush()
+    expect(input.isConnected).toBe(true)
+    expect(input.value).toBe('2027-02-29')
+    input.value = '2028-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    if (refreshAfterCorrection) {
+      await grid().loadViewData()
+      await flush()
+    }
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(failed.mock.calls).toEqual([['view_new']])
+    expect(grid().filterRules.value).toEqual([due, peer])
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
   it('+ 添加排序 adds the next unsorted column and leaves the rules already there alone', async () => {
     const server = makeServer()
     server.store.view_all.sortInfo = {}
@@ -689,6 +804,111 @@ describe('view switch: the loaded view is authoritative for sort + filter (客�
     })
     expect(server.updateView).not.toHaveBeenCalled()
   })
+})
+
+function initGridSession() {
+  const keys = ['auth_token', 'jwt', 'devToken', 'tenantId', 'workspaceId', 'metasheet.explicitSessionOrg.v1']
+  const saved = keys.map((key) => localStorage.getItem(key))
+  const restore = () => keys.forEach((key, index) => {
+    const value = saved[index]
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  })
+  const token = (sub: string, claim: string) => `test.${btoa(JSON.stringify({ sub, tenantId: claim }))}.test`
+  keys.forEach((key) => localStorage.removeItem(key))
+  localStorage.setItem('auth_token', token('account-a', 'org-a'))
+  localStorage.setItem('tenantId', 'org-a')
+  return { token, restore }
+}
+
+it('reports a staged valid date filter refused after an account change without sessionEpoch', async () => {
+  const { token, restore } = initGridSession()
+  try {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const onFailed = vi.fn()
+    const { grid } = mountHarness(server, 'view_new', undefined, onFailed)
+    await flush()
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    grid().addFilterRule(rule)
+    expect(grid().filterRules.value).toEqual([rule])
+    expect(grid().filterInvalid.value).toBe(false)
+    expect(grid().sortFilterDirty.value).toBe(true)
+
+    localStorage.setItem('auth_token', token('account-b', 'org-a'))
+    grid().applySortFilter()
+    await flush()
+
+    expect(onFailed.mock.calls).toEqual([['view_new']])
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(server.store.view_new.filterInfo).toEqual({})
+    expect(grid().filterRules.value).toEqual([])
+  } finally {
+    restore()
+  }
+})
+
+it.each([
+  ['2026-06-01', 'account-b', 'org-a', 'org-a'],
+  ['2026-12-25', 'account-a', 'org-a', 'org-a'],
+  ['2026-12-25', 'account-a', 'org-b', 'org-a'],
+  ['2026-12-25', 'account-a', 'org-a', 'org-b'],
+] as const)('renders %s on the same view after account %s, claim %s, organization %s, and does not write', async (nextDate, account, tenantClaim, tenantHint) => {
+  const sessionEpoch = ref(0)
+  const { token, restore } = initGridSession()
+  try {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const failed = vi.fn()
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    const { container, viewId, grid } = mountHarness(server, 'view_new', undefined, failed, sessionEpoch)
+    await flush()
+    grid().addFilterRule(rule)
+    filterTrigger(container).click()
+    await flush()
+    const typed = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    typed.value = '2027-02-29'
+    typed.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(typed.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+    expect(grid().sortFilterDirty.value).toBe(true)
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [{ ...rule, value: nextDate }] }
+    localStorage.setItem('auth_token', token(account, tenantClaim))
+    localStorage.setItem('tenantId', tenantHint)
+    if (account === 'account-b') {
+      sessionEpoch.value++
+      await flush()
+      expect(grid().filterRules.value).toEqual([])
+      expect(grid().filterInvalid.value).toBe(false)
+      expect(failed).not.toHaveBeenCalled()
+    }
+    if (account === 'account-a' && tenantClaim === 'org-a' && tenantHint === 'org-a') {
+      server.loadView.mockRejectedValueOnce({ status: 403, code: 'FORBIDDEN' })
+      await grid().loadViewData()
+      await flush()
+      expect(grid().filterRules.value).toEqual([])
+      expect(grid().filterInvalid.value).toBe(false)
+      expect(server.updateView).not.toHaveBeenCalled()
+      expect(failed).not.toHaveBeenCalled()
+      return
+    }
+    await grid().loadViewData()
+    await flush()
+    expect(viewId.value).toBe('view_new')
+    if (!document.querySelector('.meta-toolbar__filter-panel input[aria-label="Filter value"]')) {
+      filterTrigger(container).click()
+      await flush()
+    }
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(grid().filterRules.value).toEqual([{ fieldId: 'due', operator: 'is', value: nextDate }])
+    expect(grid().filterInvalid.value).toBe(false)
+    expect(grid().sortFilterDirty.value).toBe(false)
+    expect(input.value).toBe(nextDate)
+    expect(input.getAttribute('aria-invalid')).not.toBe('true')
+    expect(failed).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
 })
 
 describe('#6075 round 2: in-flight writes, discarded edits, and the column / grouping state', () => {
@@ -1554,7 +1774,7 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
 
   it('toolbar: fields / sort / filter / group open read-only under the hint, and no click reaches the server', async () => {
     const server = makeServer()
-    const { container, grid } = mountHarness(server, 'view_all', undefined, undefined, ref(HINT))
+    const { container, grid } = mountHarness(server, 'view_all', undefined, undefined, undefined, ref(HINT))
     await flush()
     // The stored rules stay visible: the badges and the header arrows are the view's own.
     expect(badgeOf(sortTrigger(container))).toBe('3')
@@ -1584,7 +1804,7 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
 
   it('grid: a header click does not sort, and the column pin is disabled with the reason', async () => {
     const server = makeServer()
-    const { container } = mountHarness(server, 'view_all', undefined, undefined, ref(HINT))
+    const { container } = mountHarness(server, 'view_all', undefined, undefined, undefined, ref(HINT))
     await flush()
     const header = headerByName(container, '数量')
     expect(header.classList.contains('meta-field-header--sortable')).toBe(false)
@@ -1600,7 +1820,7 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
   it('an edit that reaches the composable anyway is not sent: the "not saved" callback fires and the stored rules are shown again', async () => {
     const server = makeServer()
     const onFailed = vi.fn()
-    const { container, grid } = mountHarness(server, 'view_all', undefined, onFailed, ref(HINT))
+    const { container, grid } = mountHarness(server, 'view_all', undefined, onFailed, undefined, ref(HINT))
     await flush()
     grid().removeSortRule('fld_key')
     grid().applySortFilter()
@@ -1616,13 +1836,102 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
     expect(server.store.view_all).toEqual(viewA())
   })
 
+  it('read-only and invalid-date guards act independently, then unlocking and correcting the input saves', async () => {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const onFailed = vi.fn()
+    const lockedHint = ref<string | null>(HINT)
+    const { container, grid } = mountHarness(server, 'view_new', undefined, onFailed, undefined, lockedHint)
+    await flush()
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+
+    grid().addFilterRule(rule)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(onFailed.mock.calls).toEqual([['view_new']])
+    expect(grid().filterRules.value).toEqual([])
+    expect(grid().sortFilterDirty.value).toBe(false)
+
+    lockedHint.value = null
+    grid().addFilterRule(rule)
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(onFailed).toHaveBeenCalledTimes(1)
+    expect(input.value).toBe('2027-02-29')
+    expect(grid().sortFilterDirty.value).toBe(true)
+
+    input.value = '2028-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(grid().filterInvalid.value).toBe(false)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView.mock.calls).toEqual([['view_new', {
+      filterInfo: { conjunction: 'and', conditions: [{ ...rule, value: '2028-02-29' }] },
+    }]])
+    expect(server.store.view_new.filterInfo).toEqual({ conjunction: 'and', conditions: [{ ...rule, value: '2028-02-29' }] })
+    expect(grid().sortFilterDirty.value).toBe(false)
+  })
+
+  it('losing shared view access keeps an invalid date pending but leaves paging read-only', async () => {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [rule] }
+    const lockedHint = ref<string | null>(null)
+    const { container, grid } = mountHarness(server, 'view_new', undefined, undefined, undefined, lockedHint)
+    await flush()
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+
+    filterTrigger(container).click()
+    await flush()
+    lockedHint.value = HINT
+    await grid().loadViewData()
+    await flush()
+
+    await openPanel(container, 'Filter')
+    const panel = panelOf('filter')
+    expect(panel.tagName).toBe('FIELDSET')
+    expect((panel as HTMLFieldSetElement).disabled).toBe(true)
+    const lockedInput = panel.querySelector<HTMLInputElement>('input[aria-label="Filter value"]')!
+    expect(lockedInput.value).toBe('2027-02-29')
+    expect(lockedInput.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 500, hasMore: true }
+    grid().goToPage(2)
+    await flush()
+    // The mock returns zero rows, so the second page falls back to the first.
+    expect(server.loadView.mock.calls.slice(reads).map(([query]) => query.offset)).toEqual([50, 0])
+    expect(grid().filterInvalid.value).toBe(true)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
   it('personal mode is not locked: the same edit goes to the member\'s own config, never to the shared view', async () => {
     const server = makeServer()
     vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
     const putPersonal = vi.spyOn(server.client, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
     // The workbench passes no toolbar hint in personal mode; the composable's lock stays on for shared writes.
     const lockedHint = ref<string | null>(null)
-    const { grid } = mountHarness(server, 'view_all', () => true, undefined, lockedHint)
+    const { grid } = mountHarness(server, 'view_all', () => true, undefined, undefined, lockedHint)
     await flush()
     lockedHint.value = HINT
     grid().removeSortRule('fld_key')
@@ -1630,6 +1939,25 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
     await flush()
     expect(putPersonal).toHaveBeenCalledTimes(1)
     expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('personal mode: an invalid editable draft blocks paging and both save paths under the shared lock', async () => {
+    const server = makeServer()
+    vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    const putPersonal = vi.spyOn(server.client, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    const lockedHint = ref<string | null>(null)
+    const { grid } = mountHarness(server, 'view_all', () => true, undefined, undefined, lockedHint)
+    await flush()
+    lockedHint.value = HINT
+    grid().setFilterInvalid(true)
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 100, hasMore: true }
+    grid().goToPage(2)
+    await flush()
+    expect(grid().filterInvalid.value).toBe(true)
+    expect(server.loadView).toHaveBeenCalledTimes(reads)
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(putPersonal).not.toHaveBeenCalled()
   })
 
   it('everyone else is unchanged: without the hint the panels are the same <div>s and a header click is saved', async () => {
@@ -1717,7 +2045,7 @@ describe('hidden columns / grouping: a write that was not saved is undone and re
   const asManager = () => true
   function mountCols(server: ReturnType<typeof makeServer>, canSaveViewState?: () => boolean) {
     const onFailed = vi.fn()
-    return { ...mountHarness(server, 'view_cols_a', undefined, onFailed, undefined, canSaveViewState), onFailed }
+    return { ...mountHarness(server, 'view_cols_a', undefined, onFailed, undefined, undefined, canSaveViewState), onFailed }
   }
 
   it('403 on hide-column and on grouping: the stored lists are shown again, one "not saved" call each', async () => {

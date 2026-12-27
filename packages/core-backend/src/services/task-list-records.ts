@@ -53,6 +53,7 @@ import { newTaskEventId, newTaskGroupId, newTaskListEventId, newTaskListId } fro
 import { enqueueTaskListEventNotifications } from './task-notification-producer'
 import { assertActiveOrgMembers, findActiveOrgMembers, listPersonNameSql } from './task-org-members'
 import {
+  createTask,
   fail,
   loadAssignees,
   loadRowRoles,
@@ -64,6 +65,7 @@ import {
   withOrgStructure,
   withTaskReadSnapshot,
   type TaskListPageOperation,
+  type CreatedTask,
   type Db,
   type Row,
 } from './task-records'
@@ -751,32 +753,51 @@ export async function addTaskToList(input: {
   listId: string
   body: unknown
 }): Promise<TaskListItemJson> {
-  return withOrgStructure(input.orgId, async (db) => {
-    const list = await loadMemberList(db, input)
-    assertListAction(list, input.actorId, 'add_item')
-    const taskId = requireTaskId(bodyField(input.body, 'taskId'))
-    const task = await loadItemTask(db, taskId, input.orgId)
-    if (!canAddTaskToList({ listRole: list.role, task, me: input.actorId })) fail(404, 'NOT_FOUND')
-    const plan = planAddTaskToList({
-      currentListIds: await loadTaskListIds(db, taskId),
-      listId: input.listId,
-      actorId: input.actorId,
-    })
-    if (plan.ok === false) fail(422, plan.reason.toUpperCase())
-    if (plan.changed) {
-      await db.query(
-        `INSERT INTO task_list_items (list_id, task_id, org_id, created_at)
-         SELECT $1, $2, $3, s.at FROM (SELECT clock_timestamp() AS at) AS s`,
-        [input.listId, taskId, input.orgId],
-      )
-      for (const event of plan.listEvents) {
-        await writeListEvent(db, { listId: input.listId, actorId: event.userId, type: event.type, payload: { taskId }, at: { from: 'item', taskId } })
-      }
-      for (const event of plan.taskEvents) {
-        await writeTaskItemEvent(db, { taskId, actorId: event.userId, type: event.type, listId: input.listId, at: { from: 'item' } })
-      }
+  return withOrgStructure(input.orgId, (db) => addItem(db, { ...input, taskId: bodyField(input.body, 'taskId') }))
+}
+
+async function addItem(db: Db, input: { orgId: string; actorId: string; listId: string; taskId: unknown }): Promise<TaskListItemJson> {
+  const list = await loadMemberList(db, input)
+  assertListAction(list, input.actorId, 'add_item')
+  const taskId = requireTaskId(input.taskId)
+  const task = await loadItemTask(db, taskId, input.orgId)
+  if (!canAddTaskToList({ listRole: list.role, task, me: input.actorId })) fail(404, 'NOT_FOUND')
+  const plan = planAddTaskToList({
+    currentListIds: await loadTaskListIds(db, taskId),
+    listId: input.listId,
+    actorId: input.actorId,
+  })
+  if (plan.ok === false) fail(422, plan.reason.toUpperCase())
+  if (plan.changed) {
+    await db.query(
+      `INSERT INTO task_list_items (list_id, task_id, org_id, created_at)
+       SELECT $1, $2, $3, s.at FROM (SELECT clock_timestamp() AS at) AS s`,
+      [input.listId, taskId, input.orgId],
+    )
+    for (const event of plan.listEvents) {
+      await writeListEvent(db, { listId: input.listId, actorId: event.userId, type: event.type, payload: { taskId }, at: { from: 'item', taskId } })
     }
-    return { listId: input.listId, taskId }
+    for (const event of plan.taskEvents) {
+      await writeTaskItemEvent(db, { taskId, actorId: event.userId, type: event.type, listId: input.listId, at: { from: 'item' } })
+    }
+  }
+  return { listId: input.listId, taskId }
+}
+
+/**
+ * `POST /api/tasks` with `listId`: the task and its list item are written together or not at all, under
+ * the rules of `addTaskToList` for the new task's creator. A resend with the same `createKey` answers
+ * with the task already made, whatever has happened to the list or the item since.
+ */
+export async function createTaskInList(
+  input: Omit<Parameters<typeof createTask>[0], 'source' | 'dispatchKey' | 'list'>,
+  listId: unknown,
+): Promise<CreatedTask> {
+  if (typeof listId !== 'string' || listId === '') fail(422, 'INVALID_LIST')
+  const { orgId, creatorId } = input
+  return createTask({
+    ...input,
+    list: { id: listId, add: async (db, taskId) => { await addItem(db, { orgId, actorId: creatorId, listId, taskId }) } },
   })
 }
 

@@ -1316,6 +1316,14 @@ async function postApprovalJson<T>(path: string, payload: unknown, assertSession
   return response.json()
 }
 
+// A session can also change while the response body is being read.
+async function postApprovalJsonForCurrentSession<T>(path: string, payload: unknown): Promise<T> {
+  const assertSession = todoSessionGuard()
+  const body = await postApprovalJson<T>(path, payload, assertSession)
+  assertSession()
+  return body
+}
+
 /**
  * GET/PATCH/DELETE siblings of `postApprovalJson` above, surfacing a failed response the same
  * way. Backs the approval form grouping endpoints below (design lock v2.13 §6 phase 1) — every
@@ -1592,7 +1600,7 @@ export interface ApprovalRoutePreview {
 
 export async function previewApprovalRoute(req: CreateApprovalRequest): Promise<ApprovalRoutePreview> {
   if (USE_MOCK) return { route: [], truncated: false }
-  return postApprovalJson('/api/approvals/preview', req)
+  return postApprovalJsonForCurrentSession('/api/approvals/preview', req)
 }
 
 /**
@@ -1615,7 +1623,7 @@ export async function previewTemplateRoute(
   body: { sampleFormData: Record<string, unknown>; sampleRequesterId?: string },
 ): Promise<ApprovalRoutePreview> {
   if (USE_MOCK) return { route: [], truncated: false }
-  return postApprovalJson(templateRoutePreviewPath(templateId), body)
+  return postApprovalJsonForCurrentSession(templateRoutePreviewPath(templateId), body)
 }
 
 export async function createApproval(req: CreateApprovalRequest): Promise<UnifiedApprovalDTO> {
@@ -1628,7 +1636,7 @@ export async function createApproval(req: CreateApprovalRequest): Promise<Unifie
       formSnapshot: req.formData as Record<string, unknown>,
     }
   }
-  return postApprovalJson('/api/approvals', req)
+  return postApprovalJsonForCurrentSession('/api/approvals', req)
 }
 
 /**

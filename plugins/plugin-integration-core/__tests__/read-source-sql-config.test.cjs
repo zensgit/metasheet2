@@ -12,7 +12,7 @@ const { SQL_READONLY_KIND, validateReadSourceConfig } = lib('read-source-config.
 const { contentKeyFor, createReadSourceConfigStore } = lib('read-source-config-store.cjs')
 const { prepareReadSourceProbe, executeReadSourceProbe } = lib('read-source-probe-runtime.cjs')
 const { prepareConfiguredRead, executeConfiguredRead } = lib('read-source-read-runtime.cjs')
-const { ADAPTER_KIND, createDataSourceSqlReadonlySourceAdapter } = lib('adapters/data-source-sql-readonly-source-adapter.cjs')
+const { ADAPTER_KIND, createDataSourceSqlReadonlySourceAdapter, createDataSourceSqlReadonlySourceAdapterFactory } = lib('adapters/data-source-sql-readonly-source-adapter.cjs')
 const { registerIntegrationRoutes } = lib('http-routes.cjs')
 
 const SYSTEM_ID = 'sys_sql'
@@ -114,6 +114,11 @@ function testAcceptedShape() {
   }
   assert.equal(validateReadSourceConfig(listConfig({ keyField: 'order_no' }), authoring).valid, true)
   assert.equal(validateReadSourceConfig(sqlConfig({ object: 'orders' }), authoring).valid, true)
+  // Names a database allows and the other kinds' identifiers do not: a leading underscore, a long key column.
+  for (const name of ['_id', `k${'x'.repeat(127)}`]) {
+    const config = sqlConfig({ object: '_old.orders', keyField: name, fieldMap: [{ source: name, target: '_id' }] })
+    assert.deepEqual(validateReadSourceConfig(config, authoring), { valid: true, normalized: config }, name)
+  }
 }
 
 function testRefusedKeysAndNames() {
@@ -137,10 +142,10 @@ function testRefusedKeysAndNames() {
   for (const mode of ['detail_with_lines', 'resolver_lookup', undefined]) {
     assert.deepEqual(triples(sqlConfig({ mode })), ['READ_SOURCE_MODE_NOT_ALLOWED/mode/not_allowlisted'])
   }
-  for (const object of ['a.b.c', 'orders;drop', 'orders where 1=1', 'or-ders', 'dbo:orders', '1orders', 'dbo.__proto__', 'constructor', '', undefined]) {
+  for (const object of ['dbo . orders', 'a.b.c', `dbo.${'x'.repeat(61)}`, 'orders;drop', 'orders where 1=1', 'or-ders', 'dbo:orders', '1orders', 'dbo.__proto__', 'constructor', '', undefined]) {
     assert.deepEqual(triples(sqlConfig({ object })), ['READ_SOURCE_OBJECT_INVALID/object/invalid_object'], String(object))
   }
-  for (const keyField of ['dbo.order_no', 'order-no', 'order_no desc', 'constructor', '__proto__', '', null]) {
+  for (const keyField of ['dbo.order_no', 'order-no', 'order_no desc', 'constructor', '__proto__', 'x'.repeat(129), '', null]) {
     assert.deepEqual(triples(sqlConfig({ keyField })), ['READ_SOURCE_KEY_FIELD_INVALID/keyField/invalid_identifier'], String(keyField))
   }
   assert.deepEqual(triples(sqlConfig({ keyField: undefined })), ['READ_SOURCE_MODE_FIELD_REQUIRED/keyField/required_for_single_record'])
@@ -156,6 +161,7 @@ function testRefusedKeysAndNames() {
     assert.deepEqual(mapError([{ source, target: 'qty' }]), invalidMap, source)
   }
   assert.deepEqual(mapError([]), invalidMap)
+  assert.deepEqual(mapError([{ source: 'a', target: 'x', note: 'y' }]), invalidMap)
   assert.deepEqual(mapError([{ source: 'a', target: 'x' }, { source: 'b', target: ' x ' }]), ['READ_SOURCE_FIELD_MAP_INVALID/fieldMap/duplicate_target'])
   assert.deepEqual(mapError(wideMap(51)), ['READ_SOURCE_FIELD_MAP_INVALID/fieldMap/too_many_entries'])
 }
@@ -200,7 +206,8 @@ async function testProbeRunsTheRecordPlane() {
     containers: { primary: { type: 'array', arrayLength: 1 } }, containerLocated: true,
     recordCount: 1, boundedSmokeExecuted: true, timeoutReached: false, capReached: false,
   })
-  assert.deepEqual(single.selects[0].options, { limit: 10, offset: 0, where: { order_no: 'SO-3' } })
+  // The names came from the source's own lists: they are read as spelled there.
+  assert.deepEqual(single.selects[0].options, { limit: 10, offset: 0, where: { order_no: 'SO-3' }, exactNames: true })
 
   // The configured read sends the same request and reports the same evidence; only it returns values.
   const outcome = await read(single, sqlConfig(), { key: 'SO-3' })
@@ -228,8 +235,26 @@ async function testProbeRunsTheRecordPlane() {
   const list = sqlSource()
   const listed = await probe(list, { config: listConfig(), boundedSmoke: true })
   assert.deepEqual([listed.ok, listed.recordCount, listed.capReached], [true, 10, true])
-  assert.deepEqual(list.selects[0].options, { limit: 10, offset: 0 })
+  assert.deepEqual(list.selects[0].options, { limit: 10, offset: 0, exactNames: true })
   assert.deepEqual((await read(list, listConfig())).evidence, listed)
+
+  // The cells as the source shows them: decided where the adapter is made, never by a read request.
+  for (const cellsAsShown of [true, 'true', undefined]) {
+    const adapter = createDataSourceSqlReadonlySourceAdapterFactory({ context: list.context })({ system: list.system, principal: 'owner_1', cellsAsShown })
+    await adapter.read({ object: 'dbo.orders', limit: 5, options: { cellsAsShown: true } })
+  }
+  assert.deepEqual(list.selects.slice(-3).map(({ options }) => options.cellsAsShown), [true, undefined, undefined])
+  const request = { deadlineMs: 1, columns: ['item_name'], select: ['order_no'] }
+  await list.createAdapter(list.system).read({ object: 'dbo.orders', limit: 5, ...request, options: request })
+  assert.deepEqual(list.selects.at(-1).options, { limit: 5, offset: 0 })
+
+  // The whole row is turned into text only for a caller that asks for its fingerprint: it can hold pictures nobody chose.
+  let texts = 0
+  const picture = { toJSON() { texts += 1; return 'picture' } }
+  const page = await read({ ...list, createAdapter: () => ({ read: async () => ({ records: [{ order_no: 'SO-1', picture }] }) }) }, listConfig())
+  assert.deepEqual([page.data.recordCount, texts], [1, 0])
+  assert.match(page.page.rowFingerprints.primary, /^[0-9a-f]{64}$/)
+  assert.equal(texts, 1)
 
   // A list with a key column is filtered by it, and says so by requiring the key.
   assert.equal((await read(list, listConfig({ keyField: 'order_no' }), { key: 'SO-3' })).data.recordCount, 1)
@@ -290,6 +315,23 @@ async function testPageIndexAndRowSourceRefusals() {
   const http = validateReadSourceConfig({ ...placeholderConfig(), requiredKind: 'http' }).normalized
   const outcome = await read({ system: { id: SYSTEM_ID, kind: 'http' }, createAdapter: () => ({ async read() { return { records: ROWS } } }) }, http, { pageIndex: 2 })
   assert.equal(outcome.evidence.errorCode, 'READ_SOURCE_PROBE_RESPONSE_UNRECOGNIZED')
+}
+
+async function testLargeReadCapIsReserved() {
+  const source = sqlSource()
+  const large = { rowCap: 1001, automationLargeRead: true }
+  const invalid = reason('execution_row_cap_invalid')
+  for (const execution of [
+    { rowCap: 1001 }, { ...large, rowCap: 1002 }, { ...large, rowCap: '1001' },
+    { ...large, automationLargeRead: 'true' }, { ...large, cursor: '10' }, { ...large, pageIndex: 1 },
+  ]) {
+    await assert.rejects(read(source, listConfig(), undefined, execution), invalid)
+  }
+  await assert.rejects(read(source, placeholderConfig(), undefined, large), invalid)
+  await assert.rejects(read(source, sqlConfig(), { key: 'SO-3' }, large), invalid)
+  assert.equal(source.selects.length, 0)
+  assert.equal((await read(source, listConfig(), undefined, large)).evidence.ok, true)
+  assert.equal(source.selects[0].options.limit, 1001)
 }
 
 // --- routes -----------------------------------------------------------------------------------------
@@ -381,6 +423,7 @@ async function testAuthoringEndToEnd() {
     [PROBE, { params, body: { config: placeholderConfig() } }, 400, 'READ_SOURCE_PROBE_CONTRACT_INVALID', 'config_invalid'],
     [PROBE, { params, body: { config: listConfig(), inputs: { pageIndex: 2 } } }, 400, 'READ_SOURCE_PROBE_CONTRACT_INVALID', 'page_index_not_supported_for_kind'],
     [READ, { params: byId, body: { inputs: { key: 'SO-3' }, rowSource: 'raw_containers' } }, 400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'execution_row_source_not_supported_for_kind'],
+    [READ, { params: byId, body: { inputs: { key: 'SO-3' }, largeRead: true } }, 400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'unexpected_field'],
   ]
   for (const [route, request, status, code, why] of refusals) {
     const res = await call(route, request)
@@ -409,6 +452,19 @@ async function testWidestFieldMapStaysReadable() {
   assert.equal(Object.keys(res.data.data.containers.primary.records[0]).length, 50)
 }
 
+// A table wider than the payload default: every column can be picked, as a value or as the key.
+async function testEveryColumnOfAWideTableIsListed() {
+  const { call, context, system } = mount()
+  context.api.dataSources.getTableInfo = async () => ({ columns: Array.from({ length: 60 }, (_, i) => ({ name: `c${i}`, type: 'int', nullable: true })) })
+  const columns = () => call('GET /api/integration/external-systems/:id/schema', { params: { id: SYSTEM_ID }, query: { object: 'dbo.wide' }, permission: 'integration:read' })
+  const { fields } = (await columns()).data
+  assert.deepEqual([fields.length, fields.at(-1).name], [60, 'c59'])
+  // Another kind of connection keeps the default.
+  system.kind = 'http'
+  const other = (await columns()).data.fields
+  assert.deepEqual([other.length, other.at(-1)], [51, '[10 more items truncated]'])
+}
+
 async function main() {
   testExistingKindsAreUnchanged()
   testAcceptedShape()
@@ -416,8 +472,10 @@ async function main() {
   await testProbeRunsTheRecordPlane()
   await testProbeFailures()
   await testPageIndexAndRowSourceRefusals()
+  await testLargeReadCapIsReserved()
   await testAuthoringEndToEnd()
   await testWidestFieldMapStaysReadable()
+  await testEveryColumnOfAWideTableIsListed()
   console.log('read-source-sql-config tests OK')
 }
 

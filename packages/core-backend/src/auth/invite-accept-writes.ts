@@ -19,7 +19,7 @@ import {
 } from '../directory/access-graph-mutex'
 import { requestWriteDeadlineAt } from './user-access-deadline'
 import { markInviteAccepted } from './invite-ledger'
-import { writeSessionWatermarkOnTransaction } from './session-revocation'
+import { type RevocationWatermark, writePasswordChangeWatermarkOnTransaction } from './session-revocation'
 
 export const INVITE_LEDGER_CONSUME_FAILED = 'INVITE_LEDGER_CONSUME_FAILED'
 export const INVITE_TARGET_UPDATE_MISMATCH = 'INVITE_TARGET_UPDATE_MISMATCH'
@@ -39,14 +39,15 @@ export function inviteAcceptWriteErrorCode(error: unknown): string | undefined {
 
 /**
  * Consume pending invite ledger row, then set password on the activated user.
+ * Returns the watermark written with the password: the first session is issued against it.
  * Throws with code INVITE_LEDGER_CONSUME_FAILED or INVITE_TARGET_UPDATE_MISMATCH.
  */
-export async function applyInviteAcceptanceWrites(input: InviteAcceptWriteInput): Promise<void> {
+export async function applyInviteAcceptanceWrites(input: InviteAcceptWriteInput): Promise<RevocationWatermark> {
   // O2-S2: `users` is a recovery-authority table — a write under a held recovery lease
   // fails with the marker 40001. Surface it as the named retryable RecoveryConflictError;
   // every other error rethrows unchanged (INVITE_* codes keep their exact semantics).
   const deadlineAt = requestWriteDeadlineAt()
-  await translateRecoveryConflict(() => transaction(async (client) => {
+  return await translateRecoveryConflict(() => transaction(async (client) => {
     // The budget counts from the arrival of the request: the password hash is inside it.
     await declareUsersForAccessGraphWrite(client, [input.userId], { deadlineAt })
     const locked = await lockUsersForAccessGraphWrite(client, [input.userId])
@@ -96,6 +97,6 @@ export async function applyInviteAcceptanceWrites(input: InviteAcceptWriteInput)
 
     // The watermark commits with the acceptance: sessions opened before it end when the password
     // is set, and an acceptance whose watermark cannot be written is not accepted at all.
-    await writeSessionWatermarkOnTransaction(client, input.userId, { updatedBy: input.userId, reason: 'invite-accepted' })
+    return writePasswordChangeWatermarkOnTransaction(client, input.userId, { updatedBy: input.userId, reason: 'invite-accepted' })
   }))
 }

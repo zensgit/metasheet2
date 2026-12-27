@@ -242,24 +242,15 @@ function onDialogKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Tab') return
   const root = dialogRoot.value
   if (!root) return
+  // WebKit can skip buttons during native Tab navigation, even inside the dialog.
+  event.preventDefault()
   const items = focusableElements()
-  if (items.length === 0) {
-    event.preventDefault()
-    root.focus()
-    return
-  }
-  const first = items[0]
-  const last = items[items.length - 1]
-  const active = document.activeElement
-  if (event.shiftKey && (active === first || active === root || !root.contains(active))) {
-    event.preventDefault()
-    last?.focus()
-    return
-  }
-  if (!event.shiftKey && (active === last || active === root || !root.contains(active))) {
-    event.preventDefault()
-    first?.focus()
-  }
+  const index = items.findIndex(item => item === document.activeElement)
+  const next = event.shiftKey
+    ? items[index - 1] ?? items[items.length - 1]
+    : items[index + 1] ?? items[0]
+  const target = next ?? root
+  target.focus()
 }
 
 function focusCloseNow(): void {
@@ -317,6 +308,7 @@ onUnmounted(() => {
   width: min(560px, 100%);
   max-height: min(80vh, 720px);
   overflow: auto;
+  overflow-wrap: anywhere;
   box-sizing: border-box;
   background: #fff;
   border-radius: 14px;

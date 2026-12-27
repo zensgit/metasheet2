@@ -82,6 +82,11 @@ describe('mapActivateError (activate endpoint error surface)', () => {
       status: 503,
       message: 'Multiple directory connections include a strict login connection',
     },
+    // MO-A3a: the directory source's organization is not the person's home organization.
+    ACTIVATE_HOME_ORG_ELSEWHERE: {
+      status: 409,
+      message: 'The user belongs to another organization, or holds grants and has no home organization. Move their home organization or revoke the grants first.',
+    },
     ACTIVATE_SOURCE_INACTIVE: {
       status: 409,
       message: 'Directory account is inactive; cannot activate',
@@ -122,7 +127,7 @@ describe('mapActivateError (activate endpoint error surface)', () => {
 
   it('asserts the RULED transcription covers exactly the policy table (no silent drift)', () => {
     expect(Object.keys(RULED).sort()).toEqual(Object.keys(ACTIVATE_ERROR_POLICY).sort())
-    expect(Object.keys(RULED)).toHaveLength(17)
+    expect(Object.keys(RULED)).toHaveLength(18)
   })
 
   it('collapses an unauthored but ACTIVATE_-shaped code — the fail-open the owner reproduced', () => {
