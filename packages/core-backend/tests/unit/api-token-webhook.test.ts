@@ -28,15 +28,8 @@ import type { WebhookEventType } from '../../src/multitable/webhooks'
 import type { Kysely } from 'kysely'
 import type { Database } from '../../src/db/types'
 
-/**
- * F-3 SSRF gate (`webhook-service.ts` -> `checkWebhookTargetUrl`): delivery now resolves the target and
- * refuses anything internal, and an UNRESOLVABLE name is refused fail-closed. The sink names below are
- * reserved TLDs that never resolve, so the specs inject this deterministic resolver through the service's
- * third constructor argument: a RESOLVER seam only (the guard still judges the address it returns), which
- * keeps these specs off real DNS instead of weakening the gate. TEST-NET-3 (RFC 5737) is public as far as
- * the guard is concerned and is not routable.
- */
-const publicLookup: SsrfLookupFn = async () => [{ address: '203.0.113.10', family: 4 }]
+// The guard checks a deterministic unicast answer. Every delivery uses an injected fetch.
+const publicLookup: SsrfLookupFn = async () => [{ address: '198.20.0.0', family: 4 }]
 
 // ═══════════════════════════════════════════════════════════════════════
 //  Mock DB builder
@@ -916,6 +909,7 @@ describe('WebhookService', () => {
       created_at: wh.createdAt, failure_count: 1, max_retries: 3,
     })
     const stored = await failSvc.getWebhookById(wh.id)
+    expect(failFetch).toHaveBeenCalledTimes(1)
     expect(stored?.failureCount).toBeGreaterThan(0)
   })
 
@@ -950,6 +944,7 @@ describe('WebhookService', () => {
       created_at: wh.createdAt, failure_count: 10, max_retries: 3,
     })
     const stored = await failSvc.getWebhookById(wh.id)
+    expect(failFetch).toHaveBeenCalledTimes(10)
     expect(stored?.active).toBe(false)
     expect(stored?.failureCount).toBeGreaterThanOrEqual(10)
   })
@@ -1009,6 +1004,7 @@ describe('WebhookService', () => {
       events: JSON.stringify(wh.events), active: true, created_by: 'u1', sheet_id: 'sheet1',
       created_at: wh.createdAt, failure_count: 0, max_retries: 3,
     })
+    expect(mixFetch).toHaveBeenCalledTimes(2)
     expect((await mixSvc.getWebhookById(wh.id))?.failureCount).toBe(0)
   })
 
@@ -1075,6 +1071,7 @@ describe('WebhookService', () => {
 
     const retried = await retrySvc.retryFailedDeliveries()
     expect(retried).toBe(1)
+    expect(failOnceFetch).toHaveBeenCalledTimes(2)
   })
 })
 
