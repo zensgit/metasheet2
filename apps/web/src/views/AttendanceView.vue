@@ -17311,15 +17311,7 @@ const scheduleDispatchForm = reactive({
 const isLeaveRequest = computed(() => requestForm.requestType === 'leave')
 const invalidLeaveDates = computed(() => isLeaveRequest.value && leaveRequestCardOpen.value && leaveRangeInvalid.value)
 
-// Preserve automatic duration across card remounts, but never overwrite a preset or typed minutes.
 const followLeaveRange = ref(false)
-watchSyncEffect(() => {
-  if (recordRequestPrefill.value) followLeaveRange.value = false
-  if (!isLeaveRequest.value || leaveRequestCardOpen.value || !followLeaveRange.value) return
-  const minutes = minutesFromResolvedLeaveRange(requestTimezone.times())
-  requestForm.minutes = minutes === null ? '' : String(minutes)
-})
-
 watch(isLeaveRequest, leave => {
   if (leave) return
   if (leaveRequestCardOpen.value && leaveRangeInvalid.value) {
@@ -17338,6 +17330,14 @@ const isMakeupRequest = computed(() =>
 const isOvertimeRequest = computed(() => requestForm.requestType === 'overtime')
 const isShiftSwapRequest = computed(() => requestForm.requestType === 'shift_swap')
 const isLeaveOrOvertimeRequest = computed(() => isLeaveRequest.value || isOvertimeRequest.value)
+
+// Preserve automatic duration across card remounts, but never overwrite a preset or typed minutes.
+watchSyncEffect(() => {
+  if (recordRequestPrefill.value) followLeaveRange.value = false
+  if (!isLeaveOrOvertimeRequest.value || leaveRequestCardOpen.value || !followLeaveRange.value) return
+  const minutes = minutesFromResolvedLeaveRange(requestTimezone.times())
+  requestForm.minutes = minutes === null ? '' : String(minutes)
+})
 
 const adminConfig = useAttendanceAdminConfig({
   adminForbidden,
