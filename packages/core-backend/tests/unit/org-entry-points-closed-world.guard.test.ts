@@ -16,7 +16,7 @@ import http from 'node:http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire } from '../org-isolation/entry-points/probes'
+import { CROSSINGS, NAMINGS, OPEN_WRITE_PROBES, nameOrg, namedOnTheWire, type Outgoing } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
 import {
   filesWithRoutes, nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan,
@@ -466,11 +466,26 @@ describe('④: an injected write gives the organization once, under one name, in
     expect(nameOrg(plain, 'org a', naming)).toEqual(expected)
   })
 
+  const read = (request: Outgoing): Array<[string, unknown]> =>
+    namedOnTheWire(`http://host${request.url}`, { headers: request.headers, body: JSON.stringify(request.body) })
+
   it.each(sent)('%s %s is read off the request that carries it, and off no other', (place, field, carrying) => {
-    const read = (request: { url: string; headers: Record<string, string>; body: unknown }): string[] =>
-      namedOnTheWire(`http://host${request.url}`, { headers: request.headers, body: JSON.stringify(request.body) }, 'org a')
-    expect(read(carrying)).toEqual([`${place} ${field}`])
+    expect(read(carrying)).toEqual([[`${place} ${field}`, 'org a']])
     expect(read(plain)).toEqual([])
+  })
+
+  it.each(sent)('%s %s does not hide the caller\'s own organization named beside it', (place, field, carrying) => {
+    const expected = [`${place} ${field}`, 'org a']
+    for (const other of NAMINGS.filter(([at, name]) => at !== place || name !== field)) {
+      const both = read(nameOrg(carrying, 'org b', other))
+      expect(both, other.join(' ')).toHaveLength(2)
+      expect(both, other.join(' ')).toEqual(expect.arrayContaining([expected, [other.join(' '), 'org b']]))
+    }
+  })
+
+  it('a name with the wrong organization, or given twice, is read as it is', () => {
+    for (const naming of NAMINGS) expect(read(nameOrg(plain, 'org b', naming))).toEqual([[naming.join(' '), 'org b']])
+    expect(read({ ...plain, url: '/api/x/1?orgId=org%20a&orgId=org%20b' })).toEqual([['query orgId', 'org a'], ['query orgId', 'org b']])
   })
 
   it('a request with no query and no body gets one', () => {

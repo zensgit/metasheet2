@@ -299,11 +299,14 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     // A request that lost the name on its way out is refused just the same, so what reached `fetch` is read too.
     const wire = vi.spyOn(globalThis, 'fetch')
     try {
-      const reply = call()
+      const pending = call()
       // `fx.call` hands its request to `fetch` before it first yields: the first call seen is this one.
-      const [url, init] = wire.mock.calls[0] as [string, RequestInit]
-      expect(namedOnTheWire(url, init, fx.orgs.a), `what was sent to ${url}`).toEqual([naming.join(' ')])
-      return await reply
+      const sentCall = wire.mock.calls[0]
+      // Judged only once the request is over: a failure here must not leave it running into the next case.
+      const reply = await pending
+      const [url, init] = sentCall as [string, RequestInit]
+      expect(namedOnTheWire(url, init), `what was sent to ${url}`).toEqual([[naming.join(' '), fx.orgs.a]])
+      return reply
     } finally {
       wire.mockRestore()
     }

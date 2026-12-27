@@ -138,19 +138,20 @@ export function nameOrg(request: Outgoing, org: string, [place, field]: Naming):
 }
 
 /**
- * The names under which a request, as it was handed to `fetch`, gives `org`: read off the final URL, the headers and
- * the serialized body, not off what was meant to be sent.
+ * Every organization a request names, as it was handed to `fetch`: read off the final URL, the headers and the
+ * serialized body, not off what was meant to be sent. Whatever the value, and a name given twice in the query counts
+ * twice: a second organization beside the expected one has to show.
  */
-export function namedOnTheWire(url: string, init: Pick<RequestInit, 'headers' | 'body'>, org: string): string[] {
+export function namedOnTheWire(url: string, init: Pick<RequestInit, 'headers' | 'body'>): Array<[name: string, value: unknown]> {
   const headers = new Headers(init.headers)
   const query = new URL(url).searchParams
-  const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {}
-  const given = {
-    headers: (name: string) => headers.get(name),
-    query: (name: string) => query.get(name),
-    body: (name: string) => body[name],
+  const body = (typeof init.body === 'string' ? JSON.parse(init.body) ?? {} : {}) as Record<string, unknown>
+  const given: Record<Naming[0], (name: string) => unknown[]> = {
+    headers: name => headers.has(name) ? [headers.get(name)] : [],
+    query: name => query.getAll(name),
+    body: name => Object.hasOwn(body, name) ? [body[name]] : [],
   }
-  return NAMINGS.filter(([place, name]) => given[place](name) === org).map(naming => naming.join(' '))
+  return NAMINGS.flatMap(([place, name]) => given[place](name).map((value): [string, unknown] => [`${place} ${name}`, value]))
 }
 
 export interface WriteProbe {
