@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PoolClient, PoolConfig, QueryResult, QueryResultRow } from 'pg';
 import { Pool } from 'pg'
 import { noteSettlementCoordinationMainPoolAccessV1 } from '../../attendance/coordination/settlement-coordination-context'
+import { getRequestContextStorage } from '../../context/request-context'
 import { Logger } from '../../core/logger'
 import type { RecoveryArchiveTransactionDepthProbe } from '../../multitable/recovery-archive-crypto'
 import { secretManager } from '../../security/SecretManager'
@@ -123,19 +124,21 @@ export class ConnectionPool {
    * nobody listens for ends the whole process. pg-pool passes on that of an IDLE connection and discards
    * the connection; reporting it is enough.
    *
-   * A BORROWED connection gets no listener on purpose: losing it must still end the process. Some
-   * transactions hold a lock while the writes that it guards run on other connections, and PostgreSQL
-   * drops the lock with the connection: withActiveRowLocked and tryWithOverviewLock of the project sheets,
-   * the grants to stock-preparation members, the registration of an enterprise, the activity pool below.
+   * A BORROWED connection gets no listener on purpose. Lost while a statement runs, the statement rejects
+   * and the borrower knows. Lost between two statements, nobody would know, so the process must still end:
+   * some transactions hold a lock while the writes that it guards run on other connections, and PostgreSQL
+   * drops the lock with the connection. They are withActiveRowLocked and tryWithOverviewLock of the project
+   * sheets, the grants to stock-preparation members, the registration of an enterprise and the activity
+   * pool below.
    *
-   * Only the pool name and the error code are logged: the message can carry the host and user, and the
-   * context is that of the request which once opened the connection.
+   * Only the pool name and the error code are logged: the message can carry the host and user. The listener
+   * runs in the context of the request that once opened the connection, and leaves it.
    */
   private surviveLostIdleConnections(): void {
-    this.pool.on('error', (error) => {
+    this.pool.on('error', (error) => getRequestContextStorage().exit(() => {
       coreMetrics.increment('db_pool_connection_lost_total')
       this.logger.logWithoutRequestContext('warn', 'Database connection lost', { pool: this.name, code: connectionErrorCode(error) })
-    })
+    }))
   }
 
   /**

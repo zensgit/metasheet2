@@ -226,6 +226,7 @@
           @request-switch="requestSwitch"
           @open-settings="canManageUsers && $router.push('/admin/org-profile')"
         />
+        <DirectoryQuickSearch v-if="isLoggedIn && !isPublicRoute" :key="route.fullPath" :is-zh="isZh" />
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
              trigger showing the person's NAME, with those entries inside. The language select is
@@ -312,6 +313,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, provide, ref, watch } from 'vue'
+import DirectoryQuickSearch from './components/directory/DirectoryQuickSearch.vue'
 import { useRoute } from 'vue-router'
 import { readAuthSessionSignature } from './composables/authPrincipal'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
@@ -360,7 +362,7 @@ const route = useRoute()
 purgeLegacyRecentBaseOpens()
 const { navItems: pluginNavItems, fetchPlugins } = usePlugins()
 const { isAttendanceFocused, isPlmWorkbenchFocused, hasFeature, loadProductFeatures, resolveHomePath } = useFeatureFlags()
-const { clearToken, getAccessSnapshot, getToken, hasPermission } = useAuth()
+const { accountDisplayChange, clearToken, getAccessSnapshot, getToken, hasPermission } = useAuth()
 const { locale, isZh, setLocale } = useLocale()
 setMultitableApiErrorLocaleResolver(() => isZh.value)
 
@@ -451,6 +453,7 @@ const canUseTasks = computed(() => {
   return canSeeTasksEntry({ hasFeature, hasPermission })
 })
 const isLoggedIn = computed(() => {
+  void accountDisplayChange?.value
   void route.fullPath
   return Boolean(getToken())
 })
@@ -641,27 +644,21 @@ const brandHomePath = computed(() => {
 
 const documentTitle = computed(() => resolveRouteDocumentTitle(route.meta, isZh.value))
 
-const accountEmail = computed(() => {
-  void route.fullPath
-  const email = getAccessSnapshot().email
-  return typeof email === 'string' ? email : ''
-})
-
-// Bumped once the shell's own session probe has settled (see onMounted). The name below is the
-// one thing here that is not in the token, so it can become known after the shell is already on
-// screen without any navigation happening.
 const sessionProbeSettled = ref(0)
 
-// The person's display name, when this session knows one. It travels in the access snapshot next
-// to `email`, and is read the same way (re-read on navigation). Many specs replace `useAuth` with a
-// hand-built stub whose snapshot has no `name`; that reads as "no name known" and the trigger shows
-// the e-mail, exactly as it does for a real session that has none.
-const accountName = computed(() => {
+// Read both fields together so a newly loaded name can never be paired with the previous email.
+const accountDisplay = computed(() => {
   void route.fullPath
   void sessionProbeSettled.value
-  const name = getAccessSnapshot().name
-  return typeof name === 'string' ? name.trim() : ''
+  void accountDisplayChange?.value
+  const { email, name } = getAccessSnapshot()
+  return {
+    email: typeof email === 'string' ? email : '',
+    name: typeof name === 'string' ? name.trim() : '',
+  }
 })
+const accountName = computed(() => accountDisplay.value.name)
+const accountEmail = computed(() => accountDisplay.value.email)
 
 // The e-mail fallback keeps its truncation: a plain end-ellipsis hides the suffix that actually
 // distinguishes long account identifiers (every 'synth-w4w7-<org>-u<NN>@w4w7-soak.synthetic'

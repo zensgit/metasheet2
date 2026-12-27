@@ -262,6 +262,7 @@ DirectoryIntegrationIdentityPanel.spec.ts
 directoryManagementView
 directoryMemberComparison
 employeeCardOAuthFlow
+EmployeeDirectoryView.spec.ts
 executionHistory.spec.ts
 featureFlags.plm.spec.ts
 featureFlagsApprovalAttachments
@@ -358,6 +359,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-authoring.spec.ts
 multitable-call-connection-editor.spec.ts
 multitable-call-connection-step-view.spec.ts
 multitable-capabilities
@@ -501,6 +503,7 @@ multitable-richtext-mention
 multitable-richtext-wiring
 multitable-role-workspace
 multitable-rollup-aggregation-fe
+multitable-row-fill.spec.ts
 multitable-run-integration-job-editor
 multitable-scoped-permissions
 multitable-sheet-cursor-state
@@ -719,6 +722,7 @@ tests/api.spec.ts
 tests/App.spec.ts
 tests/attendance-rules-me-contract-sync.spec.ts
 tests/AttendanceReportFieldsSection.spec.ts
+tests/AttendanceRoster.spec.ts
 tests/AttendanceSessionOrgSwitcher.spec.ts
 tests/authorizationAuditFeed.spec.ts
 tests/delete-fallback.spec.ts

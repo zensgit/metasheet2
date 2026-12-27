@@ -498,7 +498,7 @@ describe('attendance web guard workflow contract', () => {
     expect(classifier).toContain('apps/web/src/router/appRoutes.ts|\\')
     for (const token of [
       'directoryConfigPickers', 'DirectoryDeprovisionEvidencePanel.spec.ts', 'DirectoryIntegrationIdentityPanel.spec.ts',
-      'directoryManagementView', 'directoryMemberComparison', 'tests/directory-web-login.spec.ts',
+      'directoryManagementView', 'directoryMemberComparison', 'EmployeeDirectoryView.spec.ts', 'tests/directory-web-login.spec.ts',
     ]) {
       const spec = token.replace(/^tests\//, '').replace(/\.spec\.ts$/, '')
       const path = `apps/web/tests/${spec}.spec.ts`

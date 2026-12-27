@@ -21870,6 +21870,173 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/attendance-admin/roster:
+    get:
+      operationId: listAttendanceRoster
+      summary: List active members and organization-wide department counts
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: department
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: unassigned
+          in: query
+          schema:
+            type: boolean
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9999999
+      responses:
+        '200':
+          description: Filtered page and counts across all active members
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - items
+                      - groups
+                      - total
+                      - pageSize
+                    properties:
+                      total:
+                        type: integer
+                      pageSize:
+                        type: integer
+                        enum:
+                          - 30
+                      groups:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - department
+                            - count
+                          properties:
+                            department:
+                              type: string
+                              nullable: true
+                            count:
+                              type: integer
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - name
+                            - employeeNo
+                            - position
+                            - department
+                            - editable
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                              nullable: true
+                            employeeNo:
+                              type: string
+                              nullable: true
+                            position:
+                              type: string
+                              nullable: true
+                            department:
+                              type: string
+                              nullable: true
+                            editable:
+                              type: boolean
+        '400':
+          description: Invalid roster query
+        '401':
+          description: Authentication required
+        '403':
+          description: Membership or attendance administration required
+        '409':
+          description: Session organization required
+        '503':
+          description: Roster unavailable
+  /api/attendance-admin/roster/{id}/department:
+    put:
+      operationId: setRosterDepartment
+      summary: Update the official department if the current department matches
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - expected
+                - department
+              properties:
+                expected:
+                  type: string
+                  nullable: true
+                department:
+                  type: string
+                  maxLength: 100
+                  nullable: true
+      responses:
+        '200':
+          description: Department saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - saved
+                    properties:
+                      saved:
+                        type: boolean
+        '400':
+          description: Invalid department
+        '401':
+          description: Authentication required
+        '403':
+          description: Insufficient permission
+        '404':
+          description: Member outside active roster
+        '409':
+          description: Missing session organization or concurrent change
+        '503':
+          description: Roster unavailable
   /api/attendance/groups/{groupId}/fixed-schedule/editor:
     x-plugin: plugin-attendance
     get:
@@ -35789,6 +35956,149 @@ paths:
           $ref: '#/components/responses/ElearningError'
         '503':
           $ref: '#/components/responses/ElearningError'
+  /api/employee-directory:
+    get:
+      operationId: listEmployeeDirectory
+      summary: Search active colleagues in the authenticated session organization
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: department
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9999999
+            default: 1
+      responses:
+        '200':
+          description: Members and department choices currently visible to the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - items
+                      - departments
+                      - canPublish
+                      - total
+                      - page
+                      - pageSize
+                    properties:
+                      departments:
+                        type: array
+                        items:
+                          type: string
+                      canPublish:
+                        type: boolean
+                      page:
+                        type: integer
+                      pageSize:
+                        type: integer
+                        enum:
+                          - 30
+                      total:
+                        type: integer
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - name
+                            - department
+                            - position
+                            - workEmail
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                              nullable: true
+                            department:
+                              type: string
+                              nullable: true
+                            position:
+                              type: string
+                              nullable: true
+                            workEmail:
+                              type: string
+                              nullable: true
+                              description: Address published for this organization
+        '400':
+          description: Invalid query
+        '401':
+          description: Authentication required
+        '403':
+          description: Active membership required
+        '409':
+          description: Session organization required
+        '503':
+          description: Directory unavailable
+  /api/employee-directory/{id}/work-email:
+    put:
+      operationId: publishMemberWorkEmail
+      summary: Publish or withdraw an organization-specific work email
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - workEmail
+                - expected
+              properties:
+                expected:
+                  type: string
+                  nullable: true
+                  maxLength: 254
+                workEmail:
+                  type: string
+                  nullable: true
+                  maxLength: 254
+      responses:
+        '200':
+          description: Contact saved
+        '400':
+          description: Invalid contact
+        '401':
+          description: Authentication required
+        '403':
+          description: Current administrator and active membership required
+        '404':
+          description: No visible member with this identifier
+        '409':
+          description: Session organization missing or contact changed
+        '503':
+          description: Directory unavailable
   /api/integration/external-systems:
     get:
       summary: List external systems

@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, h, nextTick, ref, triggerRef, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
 import AssistantLauncher from '../src/components/AssistantLauncher.vue'
 import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
@@ -42,6 +42,7 @@ const shell = await vi.hoisted(async () => {
       canManagePermissions: false,
       delegableNamespaces: [] as string[],
     }),
+    accountDisplayChange: vue.shallowRef<void>(),
     pluginNavItems: vue.ref([] as PluginNavItem[]),
     locale: vue.ref('zh-CN' as 'zh-CN' | 'en'),
     state: {
@@ -97,6 +98,7 @@ vi.mock('../src/composables/useLocale', () => ({
 // only when a test puts one in.
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
+    accountDisplayChange: shell.accountDisplayChange,
     clearToken: shell.clearToken,
     getAccessSnapshot: () => shell.state.snapshot,
     getToken: () => shell.state.token,
@@ -626,8 +628,8 @@ describe('top bar: enterprise profile', () => {
     // The more menu, the account menu, and 最近 keep their existing entries.
     expect(memberHrefs(zh, 'more')).not.toContain('/admin/org-profile')
     expect(memberHrefs(zh, 'account')).not.toContain('/admin/org-profile')
-    expect(Array.from(zh.querySelectorAll('.nav-actions > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu')))
-      .toEqual(['recent', 'account'])
+    expect(Array.from(zh.querySelectorAll('.nav-actions > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label')))
+      .toEqual(['recent', '通讯录', 'account'])
     unmountShell()
 
     shell.locale.value = 'en'
@@ -767,6 +769,36 @@ describe('top bar: the account menu', () => {
     expect(trigger(root, 'account')?.querySelector('.nav-user')?.textContent).toBe('示例用户')
   })
 
+  it('keeps the label, tooltip, avatar and open account panel in sync without navigation', async () => {
+    shell.state.snapshot = { ...shell.state.snapshot, name: '甲', email: 'a@example.test' }
+    const root = await mountShell()
+    trigger(root, 'account')!.click()
+    await flush()
+    expect(isExpanded(root, 'account')).toBe(true)
+    const change = async (name: string, email: string) => {
+      shell.state.snapshot = { ...shell.state.snapshot, name, email }
+      triggerRef(shell.accountDisplayChange)
+      await flush()
+      const label = name.trim() || email
+      const identity = trigger(root, 'account')?.querySelector('.nav-user')
+      const panel = menu(root, 'account')!
+      expect(identity?.textContent).toBe(label)
+      expect(identity?.getAttribute('title')).toBe(name.trim() ? `${label} (${email})` : email)
+      const initial = label[0].toUpperCase()
+      expect(trigger(root, 'account')?.querySelector('.nav-avatar')?.getAttribute('data-initial')).toBe(initial)
+      expect(panel.querySelector('.nav-avatar')?.getAttribute('data-initial')).toBe(initial)
+      expect(panel.querySelector('.nav-account__name')?.textContent).toBe(label)
+      expect(panel.querySelector('.nav-account__email')?.textContent).toBe(name.trim() ? email : undefined)
+    }
+    await change(' ', 'b@example.test')
+    await change(' 乙 ', 'b@example.test')
+    await change('丙', 'b@example.test')
+    shell.state.token = null
+    triggerRef(shell.accountDisplayChange)
+    await flush()
+    expect(trigger(root, 'account')).toBeNull()
+  })
+
   it('lists the name and, under it, the e-mail at the top of the panel', async () => {
     shell.state.snapshot = { email: 'user@example.test', name: '示例用户', roles: [], permissions: [], isAdmin: false }
     const root = await mountShell()
@@ -890,6 +922,9 @@ describe('top bar: the account menu', () => {
     expect(button?.getAttribute('aria-label')).toBe('问小千')
     expect(button?.textContent?.trim()).toBe('问小千')
     expect(root.querySelectorAll('button[aria-label="问小千"]')).toHaveLength(1)
+    const actions = root.querySelector('.nav-actions') as HTMLElement
+    expect(Array.from(actions.children).slice(1).map(child => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label')))
+      .toEqual(['recent', '通讯录', 'account'])
 
     available.value = false
     await flush()
@@ -897,11 +932,11 @@ describe('top bar: the account menu', () => {
     expect(root.querySelector('button[aria-label="问小千"]')).toBeNull()
   })
 
-  it('shows only Recent and Account when the page has no assistant and the enterprise chip is absent', async () => {
+  it('shows Recent, directory search and Account when the page has no assistant and the enterprise chip is absent', async () => {
     const root = await mountShell()
 
     const actions = root.querySelector('.nav-actions') as HTMLElement
-    expect(Array.from(actions.querySelectorAll(':scope > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
+    expect(Array.from(actions.querySelectorAll(':scope > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label'))).toEqual(['recent', '通讯录', 'account'])
   })
 
   // The avatar (2026-12-05) is decoration: hidden from assistive technology, its character drawn

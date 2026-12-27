@@ -23,7 +23,7 @@ import { isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { ensureRecordNotLocked } from '../multitable/record-lock'
 import { ensureRecordWriteAllowed, resolveSheetCapabilities } from '../multitable/permission-service'
 import { VersionConflictError } from '../multitable/record-write-service'
-import type { StepsPreviewResult } from './automation-steps-preview'
+import type { StepsPreviewDeps, StepsPreviewResult } from './automation-steps-preview'
 
 export type RowWriteBackCode = 'DISABLED' | 'INPUT' | 'NOT_CONFIGURED' | 'NOT_ONE_ROW' | 'FORBIDDEN' | 'CHANGED' | 'REFUSED' | 'UNAVAILABLE'
 
@@ -125,7 +125,7 @@ export function parseConfirmation(body: unknown): RowWriteBackConfirmation {
 export interface RowWriteBackDeps {
   query: QueryFn
   /** The fields' present values, read with the person's own rights; null when any of them may not be read. */
-  readCurrent(recordId: string, fieldIds: readonly string[]): Promise<Readonly<Record<string, RunValueScalar>> | null>
+  readRow: StepsPreviewDeps['readRow']
   buildPatchContext: typeof import('../routes/univer-meta').buildRecordPatchContext
   writer: typeof import('../routes/univer-meta').createManualRecordWriter
 }
@@ -142,19 +142,21 @@ export async function readRowState(query: QueryFn, sheetId: string, recordId: st
 }
 
 /** The person's right to edit these fields as it is now, with what the record write needs. */
-async function writeContext(req: Request, sheetId: string, fieldIds: readonly string[], deps: RowWriteBackDeps) {
+export async function writeContext(req: Request, sheetId: string, deps: RowWriteBackDeps) {
   const { access, capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, deps.query, sheetId)
   if (!access.userId || !capabilities.canEditRecord || sheetLiveness !== 'live') return null
   const context = await deps.buildPatchContext(req, deps.query, sheetId, access, capabilities)
   if (!context) return null
   const { fields, fieldPermissions } = context
-  if (listHumanWriteLockedFieldIds(fields, [...fieldIds], () => true).length > 0) return null
-  if (fieldIds.some((fieldId) => isFieldWriteForbidden(fieldPermissions[fieldId]))) return null
-  return { access, capabilities, sheetScope, context }
+  const mayEditFields = (fieldIds: readonly string[]) => (
+    !fieldIds.some((fieldId) => isFieldWriteForbidden(fieldPermissions[fieldId]))
+    && listHumanWriteLockedFieldIds(fields, fieldIds).length === 0
+  )
+  return { access, capabilities, sheetScope, context, mayEditFields }
 }
 
 /** The row's own rules, as the write checks them again under its lock: write-own scope and a locked record. */
-function mayEditRow({ access, capabilities, sheetScope }: NonNullable<Awaited<ReturnType<typeof writeContext>>>, row: RowState): boolean {
+export function mayEditRow({ access, capabilities, sheetScope }: NonNullable<Awaited<ReturnType<typeof writeContext>>>, row: RowState): boolean {
   if (!ensureRecordWriteAllowed(capabilities, sheetScope, access, row.created_by, 'edit')) return false
   try {
     ensureRecordNotLocked(access.userId, row as never, () => new Error('locked'))
@@ -177,10 +179,10 @@ export async function offerRowWriteBack(
     return { ready: false, reason: 'not_one_row' }
   }
   const fieldIds = changes.map(({ fieldId }) => fieldId)
-  const allowed = await writeContext(req, target.sheetId, fieldIds, deps)
-  if (!allowed || !mayEditRow(allowed, target.row)) return { ready: false, reason: 'not_writable' }
+  const allowed = await writeContext(req, target.sheetId, deps)
+  if (!allowed?.mayEditFields(fieldIds) || !mayEditRow(allowed, target.row)) return { ready: false, reason: 'not_writable' }
   const rowFields = result.rowFields ?? []
-  const current = await deps.readCurrent(target.recordId, [...new Set([...rowFields, ...fieldIds])])
+  const current = await deps.readRow(target.recordId, Object.fromEntries([...rowFields, ...fieldIds].map((id) => [id, id])))
   if (!current) return { ready: false, reason: 'not_writable' }
   const { stored, wrong } = toStored(allowed.context.fields, changes)
   if (wrong.length > 0) return { ready: false, reason: 'wrong_kind', fieldIds: wrong }
@@ -205,8 +207,8 @@ export async function writeRowBack(
   const { recordId, recordVersion, digest } = confirmation
   if (result.reason !== 'ok') fail('CHANGED')
   const read = changesOf(result)
-  const allowed = await writeContext(req, target.sheetId, read.map(({ fieldId }) => fieldId), deps)
-  if (!allowed) return fail('FORBIDDEN')
+  const allowed = await writeContext(req, target.sheetId, deps)
+  if (!allowed?.mayEditFields(read.map(({ fieldId }) => fieldId))) return fail('FORBIDDEN')
   const { stored: changes, wrong } = toStored(allowed.context.fields, read)
   if (wrong.length > 0 || digestOf({ ruleId: target.ruleId, recordId, recordVersion }, changes) !== digest) fail('CHANGED')
   const { access, capabilities, sheetScope, context } = allowed

@@ -1941,6 +1941,16 @@ test('row write-back: one exact-literal reader, read at save, at the preview and
   assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
 })
 
+test('row fill is high risk, off by default and enabled only by the exact literal', () => {
+  const key = 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.danger, 'high')
+  assert.equal(flag.source, `${CALL_CONNECTION_MODULE}#isRowFillEnabled`)
+  assert.equal(isActivated(flag, 'true'), true)
+  for (const value of [undefined, '', 'false', '1', 'TRUE', ' true', 'true ']) assert.equal(isActivated(flag, value), false, String(value))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+})
+
 test('branch conditions on a step result: one exact-literal reader, read at save and when the branch is decided', () => {
   const key = 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED'
   const home = 'packages/core-backend/src/multitable/automation-step-condition-values.ts'
