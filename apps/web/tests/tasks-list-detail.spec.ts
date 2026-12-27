@@ -1539,9 +1539,11 @@ describe('list page — rename', () => {
     expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
   })
 
-  it('the same name is still sent (the server answers a no-op 200) and the list is read again', async () => {
+  it('the same name, typed again, is still sent (the server answers a no-op 200) and the list is read again', async () => {
     const el = await mountAt('/task-lists/tl_1')
     await click(el, 'tasks-list-detail-rename')
+    await typeInto(el, 'tasks-list-detail-rename-input', 'Other')
+    await typeInto(el, 'tasks-list-detail-rename-input', lists.tl_1.name)
     await submit(el, 'tasks-list-detail-rename-form')
     expect(requests('PATCH', '/api/task-lists/tl_1')).toHaveLength(1)
     expect(listReads()).toBe(2)
@@ -1848,14 +1850,16 @@ describe('list page — focus when the remove confirmation or the rename form op
     expect(writes()).toEqual([])
   })
 
-  it('does not undo a rename someone else made while the form was open and untouched', async () => {
+  it.each([true, false])('does not undo a rename someone else made while the form was open and untouched (seen here: %s)', async (seen) => {
     const el = await mountAt('/task-lists/tl_1')
     await click(el, 'tasks-list-detail-rename')
     lists.tl_1 = listBody('tl_1', { name: 'Theirs' })
-    window.dispatchEvent(new Event('blur'))
-    window.dispatchEvent(new Event('focus'))
-    await flush(32)
-    expect(text(el, 'tasks-list-detail-title')).toBe('Theirs')
+    if (seen) {
+      window.dispatchEvent(new Event('blur'))
+      window.dispatchEvent(new Event('focus'))
+      await flush(32)
+      expect(text(el, 'tasks-list-detail-title')).toBe('Theirs')
+    }
     await submit(el, 'tasks-list-detail-rename-form')
     await flush()
     expect(requests('PATCH', '/api/task-lists/tl_1')).toEqual([])

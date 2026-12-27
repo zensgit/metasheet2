@@ -64,7 +64,7 @@
                 :disabled="pending"
                 :aria-invalid="renameError ? 'true' : undefined"
                 :aria-describedby="renameError ? 'tasks-list-detail-rename-error' : undefined"
-                @input="renameError = null; noteHostInteraction()"
+                @input="onRenameInput"
               />
               <button type="submit" data-testid="tasks-list-detail-rename-submit" :disabled="pending || renameDraft.trim().length === 0">
                 {{ t.save }}
@@ -600,7 +600,7 @@ const banner = ref<Banner | null>(null)
 
 const renameOpen = ref(false)
 const renameDraft = ref('')
-let renameBase = ''
+let renameTyped = false
 const renameError = ref<string | null>(null)
 
 const addTaskId = ref('')
@@ -1147,11 +1147,17 @@ function openRename(): void {
   const state = listResult.value
   if (state.kind !== 'ok' || pending.value) return
   renameDraft.value = state.list.name
-  renameBase = state.list.name
+  renameTyped = false
   renameError.value = null
   noteHostInteraction()
   renameOpen.value = true
   void focusAfterSwap(() => pageRef.value, 'tasks-list-detail-rename-input')
+}
+
+function onRenameInput(): void {
+  renameTyped = true
+  renameError.value = null
+  noteHostInteraction()
 }
 
 function closeRename(): void {
@@ -1195,8 +1201,8 @@ async function onRename(): Promise<void> {
     return
   }
   const name = normalizeUserText(renameDraft.value) ?? ''
-  // Nothing was typed, and someone else renamed the list meanwhile. Sending the old name would undo that.
-  if (renameDraft.value === renameBase && listResult.value.list.name !== renameBase) {
+  // Nothing was typed. Sending the old name could undo a rename someone else made meanwhile.
+  if (!renameTyped) {
     cancelRename()
     return
   }
