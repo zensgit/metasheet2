@@ -555,7 +555,7 @@ function mapObjects(schemaInfo) {
   return [...tables.map((t) => toEntry(t, 'table')), ...views.map((v) => toEntry(v, 'view'))]
 }
 
-function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown } = {}) {
+function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown, deadlineMs, columns } = {}) {
   const normalizedSystem = normalizeExternalSystemForAdapter(system)
   const config = normalizedSystem.config || {}
   // The integration row carries only the reference to the data source — NEVER its credentials.
@@ -613,6 +613,8 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       if (effectiveWhere) selectOptions.where = effectiveWhere
       if (watermarkPlan) selectOptions.orderBy = watermarkPlan.orderBy
       if (cellsAsShown === true) selectOptions.cellsAsShown = true
+      if (deadlineMs !== undefined) selectOptions.deadlineMs = deadlineMs
+      if (columns !== undefined) selectOptions.select = columns
       // Not one of the request's options: those can come from a stored pipeline.
       if (input.exactNames === true) selectOptions.exactNames = true
       // W-5: `b2aAuthorization` is the evidence-carrying stanza `assertB2aReadAuthorization` returned
@@ -693,10 +695,14 @@ function createDataSourceSqlReadonlySourceAdapterFactory({ context } = {}) {
   // `b2aAuthorization` (W-5) is likewise per-call, supplied through `adapterRegistry.createAdapter(
   // system, { principal, b2aAuthorization })` by a caller that already computed it (see
   // http-routes.cjs's stock-preparation table-action/MVP-persist/large-BOM entry points) — never
-  // read off `context`, which is shared across every request for the life of the plugin. So is `cellsAsShown`
-  // (cells as the source shows them, for an automation read): never taken from a read request, which a pipeline shapes.
-  return ({ system, principal, b2aAuthorization, cellsAsShown } = {}) =>
-    createDataSourceSqlReadonlySourceAdapter({ system, context, principal, b2aAuthorization, cellsAsShown })
+  // read off `context`, which is shared across every request for the life of the plugin. Automation cell
+  // formatting, deadline and column selection also come only from the factory, never from a pipeline request.
+  return ({ system, principal, b2aAuthorization, cellsAsShown, deadlineMs, columns } = {}) =>
+    createDataSourceSqlReadonlySourceAdapter({
+      system, context, principal, b2aAuthorization, cellsAsShown,
+      ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+      ...(columns !== undefined ? { columns } : {}),
+    })
 }
 
 const DATA_SOURCE_SQL_READONLY_ADAPTER_METADATA = {

@@ -14,6 +14,7 @@ import supertest from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { clearConnectionCallPortForTest, getConnectionCallPort, registerConnectionCallPort } from '../../src/core/connection-call-port'
 import { createDataSourcePluginFacade } from '../../src/data-adapters/data-source-plugin-facade'
+import { PostgresAdapter } from '../../src/data-adapters/PostgresAdapter'
 import { db } from '../../src/db/db'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
@@ -22,6 +23,7 @@ import { AutomationService, parseCreateRuleInput, parseUpdateRuleInput, toExecut
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 import { createAutomationRoutes } from '../../src/routes/automation'
 import { dataSourcesRouter, getDataSourceManager, initializeDataSourceManager } from '../../src/routes/data-sources'
+import { expectReadStopped } from './data-source-read-deadline'
 
 // The level production logs at, set before the loggers are built: the last case searches what they wrote.
 vi.hoisted(() => { process.env.LOG_LEVEL = 'info' })
@@ -318,6 +320,28 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
 
     listConfig = await approvedRead({ object: `${EXTERNAL}.items`, mode: 'list_page', fieldMap: [{ source: 'code', target: 'code' }, { source: 'name', target: 'name' }] })
     keyedConfig = await approvedRead({ object: `${EXTERNAL}.Details`, mode: 'single_record', keyField: 'Code', fieldMap: ['Code', 'note', 'made_on', 'made_at', 'kind', 'ratio'].map((column) => ({ source: column, target: column.toLowerCase() })) })
+  })
+
+  it('stops a slow PostgreSQL read and leaves the one-client pool ready for another read', async () => {
+    const config = getDataSourceManager().getDataSource(SOURCE).getConfig()
+    const reader = new PostgresAdapter({ ...config, poolConfig: { max: 1 } })
+    const view = `slow_read_${RUN}`
+    await q(`CREATE VIEW ${EXTERNAL}.${view} AS SELECT 1 AS id FROM pg_sleep(20)`)
+    try {
+      await reader.connect()
+      const before = await reader.query('SHOW statement_timeout')
+      expect(before.data).toHaveLength(1)
+      await expectReadStopped(
+        deadlineMs => reader.select(`${EXTERNAL}.${view}`, { deadlineMs, limit: 1001, select: ['id'], exactNames: true }),
+        async () => (await q(`SELECT 1 FROM pg_stat_activity
+          WHERE pid <> pg_backend_pid() AND state = 'active' AND strpos(query, $1) > 0`, [view])).rows.length > 0,
+      )
+      expect((await reader.query('SHOW statement_timeout')).data).toEqual(before.data)
+      expect((await reader.select(`${EXTERNAL}.items`, { select: ['qty'] })).data).toEqual([{ qty: 3 }])
+    } finally {
+      await reader.disconnect()
+      await q(`DROP VIEW ${EXTERNAL}.${view}`)
+    }
   })
 
   it('before it is shared the colleague cannot save a rule on it', async () => {

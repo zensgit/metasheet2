@@ -6,13 +6,16 @@
  * all have changed since the rule was saved. The rows live only in the execution's in-memory store; what is
  * returned here, and therefore logged, is a closed outcome, a reason and counts.
  */
-import type { StepOutput, StepOutputReason, RuleRunValueStore, RunValueErrorReasonMap } from './automation-step-outputs'
+import type { StepOutput, StepOutputPlan, StepOutputReason, RuleRunValueStore, RunValueErrorReasonMap } from './automation-step-outputs'
 import { isStepConditionsEnabled, stepConditionField, stepConditionIds, StepConditionError } from './automation-step-condition-values'
 import {
   buildStepOutput,
+  EXECUTION_STEP_OUTPUTS_MAX_BYTES,
   measureStepOutput,
   requireBusinessKey,
   runWithStepOutputs,
+  STEP_OUTPUT_LARGE_MAX_ROWS,
+  STEP_OUTPUT_MAX_ROWS,
   STEP_OUTPUT_REASON_OUTCOME,
   parseStepOutputReference,
   stepOutputsForExecution,
@@ -37,6 +40,7 @@ import {
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
   isCallConnectionScheduleEnabled,
+  isLargeReadEnabled,
   parsePersistedCallConnectionConfig,
   rowReferenceColumn,
   usesStepOutputs,
@@ -49,12 +53,13 @@ import {
   transformTooLarge,
   transformSourceColumns,
   type TransformRecordFn,
+  type TransformRecordsConfig,
 } from './automation-transform-records'
 import type { PickedRow } from '../integration/automation-picked-row'
 import { checkRunIntegrationJobRuleSheet } from './automation-run-integration-job-rule-sheet'
 import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 
-/** The configured read's own 5 s limit, plus 25 s for the checks and the connection around it. Covers the whole step. */
+/** The whole step, including checks, any busy wait and the configured read's own timeout. */
 export const CALL_CONNECTION_STEP_TIMEOUT_MS = 30_000
 /** How long, and how often, a scheduled step asks again while another read of the connection is running. */
 const BUSY_WAIT_MS = 20_000
@@ -92,6 +97,8 @@ class Stop extends Error {
 
 /** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
 const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
+/** Only validated, opted-in executions. Even an unnamed read without a store shares the byte budget. */
+const largeRuns = new Map<string, { bytes: number }>()
 /** Per running execution: the tenant it reads for (a transform has no binding to take it from), each step's columns, and the picked row. */
 const running = new Map<string, Readonly<{
   tenantId: string
@@ -103,8 +110,8 @@ const running = new Map<string, Readonly<{
 export const runningConnectionRunCount = (): number => running.size
 
 /**
- * Run a rule's actions with a store for its named outputs. A rule without one, or whose stored configs no longer
- * form a valid plan, runs without: its steps then refuse on their own, before anything is sent.
+ * Run a rule's actions with a store for its named outputs. Independent unnamed reads can run without
+ * a store, even on an invalid unbranched plan. Only a valid plan can opt into large reads.
  */
 export async function withCallConnectionOutputs<T>(
   executionId: string,
@@ -112,7 +119,7 @@ export async function withCallConnectionOutputs<T>(
   run: () => Promise<T>,
   row?: PickedRow,
 ): Promise<T> {
-  if (running.has(executionId)) throw new RunValueStoreError('RUN_VALUE_INPUT')
+  if (running.has(executionId) || largeRuns.has(executionId)) throw new RunValueStoreError('RUN_VALUE_INPUT')
   const flat = scopedSteps(steps)
   const branched = flat.some((step) => step.scope)
   const refused = async (refusal: StepOutputReason) => {
@@ -128,34 +135,61 @@ export async function withCallConnectionOutputs<T>(
   // The branch could not be judged, so the rule cannot finish: the reads before it would be made for nothing, on every fire.
   if (!isStepConditionsEnabled() && flat.some((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
     && flat.some((step) => stepConditionIds(step).some((id) => stepConditionField(id) !== null))) return refused('action_disabled')
+  const placementError = () => validateCallConnectionPlacement({ actionType: steps[0].type, actionConfig: steps[0].config as Record<string, unknown>, actions: steps })
   if (branched) {
     if (!isBranchStepsEnabled()) return withoutPlan('action_disabled')
-    if (validateCallConnectionPlacement({ actionType: steps[0].type, actionConfig: steps[0].config as Record<string, unknown>, actions: steps })) return withoutPlan()
+    if (placementError()) return withoutPlan()
   }
   const configs = flat.map((step) => (step.type === CALL_CONNECTION_ACTION_TYPE ? parsePersistedCallConnectionConfig(step.config) : undefined))
   const tenants = new Set(configs.flatMap((config) => (config ? [config.binding.tenantId] : [])))
   const [tenantId] = tenants
   const transforms = flat.map((step) => (step.type === TRANSFORM_RECORDS_ACTION_TYPE ? parsePersistedTransformRecordsConfig(step.config) : undefined))
   if (tenants.size !== 1 || configs.includes(null) || transforms.includes(null)) return withoutPlan()
-  if (!branched && !configs.some((config) => config && usesStepOutputs(config))) return run()
+  const needsStore = branched || configs.some((config) => config && usesStepOutputs(config))
+  const eligible = isLargeReadEnabled() && !configs.some((config) => config?.rowInput?.writeBack) && (branched || !placementError())
+  if (!needsStore && !eligible) return run()
   if (branched && !row && configs.some((config) => config?.rowInput)) return withoutPlan('input_unresolved')
-  let plan
+  let plan: StepOutputPlan
   try {
     plan = deriveScopedPlan(flat.map((step, index) => ({ ...step, config: configs[index] ?? transforms[index] ?? step.config })))
   } catch (error) {
     if (!isRunValueStoreError(error)) throw error
     return withoutPlan('input_unresolved')
   }
-  const positions = branched ? new Map(flat.map(({ stepPath }, ordinal) => [stepPath, ordinal])) : undefined
-  return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
-    handles.set(store, new Map())
-    running.set(executionId, { tenantId, positions, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])), ...(row ? { row } : {}) })
+  // The step reference graph alone cannot check picked-row bindings or transform source columns.
+  const outputColumns = new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns] as const))
+  const firstRead = configs.find((config, index) => config && !flat[index].scope)
+  const picked = firstRead?.rowInput?.columns
+  const large = eligible && configs.every((config) => {
+    if (!config) return true
+    if (config.rowInput && (config !== firstRead || !row)) return false
+    const key = rowReferenceColumn(config.inputs.key ?? '')
+    return key === null || Object.hasOwn(picked ?? {}, key)
+  }) && transforms.every((config) => {
+    if (!config) return true
+    if (config.source.withRow && !picked) return false
+    return validTransformColumns(config, outputColumns.get(config.source.fromStep) ?? [], config.source.withRow ? Object.keys(picked ?? {}) : [])
+  })
+  const execute = async () => {
+    if (!large) return run()
+    largeRuns.set(executionId, { bytes: 0 })
     try {
       return await run()
     } finally {
+      largeRuns.delete(executionId)
+    }
+  }
+  if (!needsStore) return execute()
+  const positions = branched ? new Map(flat.map(({ stepPath }, ordinal) => [stepPath, ordinal])) : undefined
+  return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
+    handles.set(store, new Map())
+    running.set(executionId, { tenantId, positions, columns: outputColumns, ...(row ? { row } : {}) })
+    try {
+      return await execute()
+    } finally {
       running.delete(executionId)
     }
-  })
+  }, large ? STEP_OUTPUT_LARGE_MAX_ROWS : STEP_OUTPUT_MAX_ROWS)
 }
 
 type PublicationErrorCode = 'RUN_VALUE_INPUT' | 'RUN_VALUE_OUTPUT_TOO_LARGE'
@@ -334,9 +368,11 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
   const { signal, throwIfStopped, untilStopped } = limit
   const { config, position, port, context, store, published } = await admitRead(input, deps, limit)
   const inputs = resolveInputs(config, position, input.executionId, store, published)
+  const largeRead = largeRuns.has(input.executionId)
   const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
     context,
     acceptShared: true,
+    ...(largeRead ? { largeRead: true as const } : {}),
     ...(config.connection.grantId ? { grantId: config.connection.grantId } : {}),
     operation: { ...config.operation },
     inputs,
@@ -353,7 +389,8 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
   }
   const { columns, rows } = result.data
   if (!sameList(columns, config.output.columns)) throw new Stop('source_error')
-  const counts = publish(config, rows, store, published)
+  if (largeRead && rows.length > STEP_OUTPUT_LARGE_MAX_ROWS) throw new Stop('row_cap_reached', { capReached: true })
+  const counts = publish(input.executionId, config, rows, store, published)
   deps.deliver?.({ columns: config.output.columns, rows })
   return counts
 }
@@ -363,6 +400,11 @@ export interface TransformRunInput {
   executionId: string
   stepPath: string | undefined
   deliver?: CallConnectionRunDeps['deliver']
+}
+
+function validTransformColumns(config: TransformRecordsConfig, source: readonly string[], picked: readonly string[]): boolean {
+  return !picked.some((column) => source.includes(column))
+    && transformSourceColumns(config).every(({ column }) => source.includes(column) || picked.includes(column))
 }
 
 /**
@@ -395,11 +437,7 @@ export async function runTransformRecordsStep(
   const sourceColumns = own.columns.get(config.source.fromStep) ?? []
   const row = config.source.withRow ? own.row : undefined
   if (config.source.withRow && !row) return { output: settle('input_unresolved') }
-  const rowColumns = Object.keys(row ?? {})
-  if (
-    rowColumns.some((column) => sourceColumns.includes(column))
-    || transformSourceColumns(config).some(({ column }) => !sourceColumns.includes(column) && !rowColumns.includes(column))
-  ) return { output: settle('config_invalid') }
+  if (!validTransformColumns(config, sourceColumns, Object.keys(row ?? {}))) return { output: settle('config_invalid') }
   let rows
   try {
     rows = store.resolveRows(published.get(config.source.fromStep), { fromStep: config.source.fromStep }, position, scope)
@@ -412,7 +450,7 @@ export async function runTransformRecordsStep(
     if (transformTooLarge(rows, config)) throw new Stop('output_too_large')
     const result = transformRows(rows, config, await loadTransformRecord())
     if (result.ok === false) return { output: settle('transform_failed'), failed: { rows: result.failedRows, fields: result.failedFields } }
-    const counts = publish(config, result.rows, store, published)
+    const counts = publish(input.executionId, config, result.rows, store, published)
     input.deliver?.({ columns: config.output.columns, rows: result.rows })
     return { output: settle('ok', counts) }
   } catch (error) {
@@ -474,6 +512,7 @@ export function resolveStepCondition(executionId: string, position: number, refe
 }
 
 function publish(
+  executionId: string,
   config: Pick<CallConnectionConfig, 'stepKey' | 'output'>,
   rows: ReadonlyArray<Record<string, unknown>>,
   store: RuleRunValueStore | undefined,
@@ -481,8 +520,11 @@ function publish(
 ): StepOutput['counts'] {
   try {
     // Measured for an unnamed step too: the limits are on what a step reads, not on what a later one uses.
-    const bytes = measureStepOutput(rows, config.output.columns)
+    const large = largeRuns.get(executionId)
+    const bytes = measureStepOutput(rows, config.output.columns, large ? STEP_OUTPUT_LARGE_MAX_ROWS : STEP_OUTPUT_MAX_ROWS)
+    if (large && large.bytes + bytes > EXECUTION_STEP_OUTPUTS_MAX_BYTES) throw new Stop('output_too_large')
     if (config.stepKey !== undefined && store && published) published.set(config.stepKey, store.publish(config.stepKey, rows))
+    if (large) large.bytes += bytes
     return { rows: rows.length, columns: config.output.columns.length, bytes }
   } catch (error) {
     if (!isRunValueStoreError(error)) throw error

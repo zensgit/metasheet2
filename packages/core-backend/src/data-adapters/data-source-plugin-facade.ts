@@ -7,6 +7,7 @@ import {
 import type { DataSourceConfig, DbValue, QueryOptions, QueryResult, SchemaInfo, TableInfo } from './BaseAdapter'
 import { parseSqlServerEndpoint } from '@metasheet/mssql-readonly-utils'
 import { SCHEMA_DETAIL_BUDGET_DISABLED } from './schema-detail-budget'
+import { readDeadline, remainingReadMs, SqlReadTimeout, waitForRead } from './sql-read-deadline'
 
 /**
  * Narrow, READ-ONLY data-source surface handed to the integration plugin so the Data
@@ -133,7 +134,7 @@ export interface DataSourceReadOnlyFacade {
   select(
     dataSourceId: string,
     table: string,
-    options: Pick<QueryOptions, 'limit' | 'offset' | 'where' | 'orderBy' | 'cellsAsShown' | 'exactNames'>,
+    options: Pick<QueryOptions, 'limit' | 'offset' | 'where' | 'orderBy' | 'cellsAsShown' | 'exactNames' | 'select' | 'deadlineMs'>,
     principal: string | undefined,
     // W-5: OMITTED (or false) is byte-identical to this parameter never having existed — every
     // caller that predates it, and every caller that never passes it, behaves exactly as before.
@@ -639,7 +640,7 @@ export function createDataSourcePluginFacade(
     return { adapter, manager, scope }
   }
 
-  async function authorize(dataSourceId: string, principal: string | undefined, strict = false) {
+  async function authorize(dataSourceId: string, principal: string | undefined, strict = false, requireSql = false) {
     const owner = requirePrincipal(principal)
     const manager = getManager()
     // A dangling / not-visible binding (deleted row OR owner mismatch) is a CONFIG error, not a
@@ -683,6 +684,7 @@ export function createDataSourcePluginFacade(
         }
       }
     }
+    if (requireSql && !adapter.isSqlDialect()) throw new TypeError('Read deadlines require a SQL adapter')
     if (!adapter.isConnected()) {
       await manager.connectDataSource(dataSourceId)
     }
@@ -758,7 +760,17 @@ export function createDataSourcePluginFacade(
       return adapter.getTableInfo(object, schema)
     },
     async select(dataSourceId, table, options, principal, strict) {
-      const { manager } = await authorize(dataSourceId, principal, strict === true)
+      const deadline = options.deadlineMs === undefined ? undefined : readDeadline(options.deadlineMs)
+      let authorized: Awaited<ReturnType<typeof authorize>>
+      try {
+        authorized = deadline === undefined
+          ? await authorize(dataSourceId, principal, strict === true)
+          : await waitForRead(authorize(dataSourceId, principal, strict === true, true), deadline)
+      } catch (error) {
+        if (error instanceof SqlReadTimeout) return { data: [], error }
+        throw error
+      }
+      const { manager, adapter } = authorized
       // manager.select enforces the A5 row caps and is read-only; no write path is reachable here.
       const queryOptions: QueryOptions = {
         limit: options.limit,
@@ -773,12 +785,31 @@ export function createDataSourcePluginFacade(
       }
       if (options.cellsAsShown === true) queryOptions.cellsAsShown = true
       if (options.exactNames === true) queryOptions.exactNames = true
+      if (options.select !== undefined) {
+        const columns = Array.isArray(options.select) ? [...options.select] : []
+        if (!columns.length || !columns.every(column => typeof column === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(column))) {
+          throw new TypeError('Invalid SQL read columns')
+        }
+        queryOptions.select = columns
+      }
       // W-5 floor 2, `strict` only: forces MSSQLAdapter's own (#5243) strict-offset-ordering check
       // on for this one call, regardless of what connection.strictOffsetOrdering is configured to.
       // A no-op for every other dialect (nothing else reads this field) and a no-op whenever orderBy
       // is already set or offset is absent/0 — it only ever narrows an offset>0, no-orderBy read.
       if (strict === true) {
         queryOptions.strictOffsetOrdering = true
+      }
+      if (deadline !== undefined) {
+        // manager.select would reconnect a disconnected adapter outside this budget.
+        if (manager.getDataSource(dataSourceId) !== adapter || !adapter.isConnected()) {
+          throw new Error('SQL connection changed during authorization')
+        }
+        try {
+          queryOptions.deadlineMs = remainingReadMs(deadline)
+        } catch (error) {
+          if (error instanceof SqlReadTimeout) return { data: [], error }
+          throw error
+        }
       }
       return manager.select<Record<string, DbValue>>(dataSourceId, table, queryOptions)
     },

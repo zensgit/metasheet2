@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App as VueApp, type Component } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
@@ -8,6 +9,8 @@ import {
   isSupportedSqlSourceName,
   isSupportedSqlTargetName,
   normalizeSqlReadSchema,
+  SQL_LARGE_READ_MAX_ROWS,
+  SQL_READ_MAX_ROWS,
   validateSqlReadConfig,
 } from '../src/services/integration/sqlReadConfig'
 
@@ -391,7 +394,10 @@ describe('IntegrationSqlReadConfigPanel', () => {
     setSelect(first.root, 'sql-mode', 'list_page')
     setSelect(first.root, 'sql-key-field', '')
     await runSuccessfulProbe(first.root)
-    expect(q(first.root, 'sql-probe-capped').textContent).toContain('试读只读前 20 条，数据可能更多。流程里一次最多读 99 条，超过就会停下')
+    const caps = createRequire(import.meta.url)('../../../plugins/plugin-integration-core/lib/connection-call-admission.cjs')
+    expect(SQL_READ_MAX_ROWS).toBe(caps.CONFIGURED_READ_AUTOMATION_ROW_CAP - 1)
+    expect(SQL_LARGE_READ_MAX_ROWS).toBe(caps.CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP - 1)
+    expect(q(first.root, 'sql-probe-capped').textContent).toContain('试读只读前 20 条，数据可能更多。流程默认一次最多读 99 条。管理员开启大批量读取后，列表上限为 1000 条，写回行的规则仍为 99 条。超过上限会整次失败')
     expect(first.root.textContent).not.toContain('DO_NOT_SHOW')
     expect(q<HTMLButtonElement>(first.root, 'sql-save').disabled).toBe(false)
     first.unmount()

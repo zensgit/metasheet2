@@ -4,14 +4,19 @@
 // an automation may call, and whether what came back is the whole answer. Pure: no store, no network, no clock.
 
 const { normalizeReadSourceProbeContract } = require('./read-source-probe-contract.cjs')
+const { SQL_READONLY_KIND } = require('./read-source-config.cjs')
 const { resolveReadPrincipal } = require('./connection-read-principal.cjs')
 
-/**
- * The one row cap an automation read may ask for, and the only value the governed entry accepts as `rowCap`.
- * It equals the row limit of the only row-set consumer of this line. A read that fills it is refused, so a
- * step publishes at most one row less.
- */
+// Only 100 crosses the governed entry. A full result is refused, so the larger query reserves one extra row.
 const CONFIGURED_READ_AUTOMATION_ROW_CAP = 100
+const CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP = 1001
+const LARGE_READ_DATABASE_DEADLINE_MS = 8000
+const LARGE_READ_TIMEOUT_MS = 14000
+
+// Only the current SQL shape validates every mapped source as a plain column name.
+function isLargeReadPlan(plan) {
+  return plan.requiredKind === SQL_READONLY_KIND && plan.mode === 'list_page' && plan.readPath === undefined
+}
 
 /** Closed. Adding a kind takes a transport review (ADR §3.2); the row plane is fixed per kind, never chosen. */
 const ADMITTED_KINDS = Object.freeze({
@@ -93,8 +98,12 @@ function incompleteReason(evidence, page) {
 
 module.exports = {
   CONFIGURED_READ_AUTOMATION_ROW_CAP,
+  CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP,
+  LARGE_READ_DATABASE_DEADLINE_MS,
+  LARGE_READ_TIMEOUT_MS,
   admitConfiguredRead,
   incompleteReason,
   isAdmittedKind,
   isCallConnectionEnabled,
+  isLargeReadPlan,
 }

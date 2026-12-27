@@ -1699,6 +1699,9 @@ export default defineConfig({
       // iPaaS end to end over the real plugin port and a shared connection: real Postgres only, whole-file wired into
       // `Run multitable real-DB integration` in plugin-tests.yml.
       'tests/integration/multitable-automation-ipaas-chain-realdb.test.ts',
+      // Run with the seeded service containers in sqlserver-smoke and b1b-capability-spike.
+      'tests/integration/data-source-sqlserver-deadline-realdb.test.ts',
+      'tests/integration/data-source-mysql-deadline-realdb.test.ts',
       // Delivery-result truthfulness: the real EmailNotificationChannel driven through the executor's two-phase
       // send_email path against the REAL outbound-intent ledger + AutomationLogService.getStats — real Postgres
       // only (EXPECT_DB sentinel throws at import without it), excluded HERE so it cannot skip-green in the

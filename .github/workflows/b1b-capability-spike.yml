@@ -29,6 +29,11 @@ on:
     branches: [main, develop]
     paths:
       - 'packages/core-backend/scripts/spike-b1b-*.ts'
+      - 'packages/core-backend/src/data-adapters/BaseAdapter.ts'
+      - 'packages/core-backend/src/data-adapters/MySQLAdapter.ts'
+      - 'packages/core-backend/src/data-adapters/sql-read-deadline.ts'
+      - 'packages/core-backend/tests/integration/data-source-read-deadline.ts'
+      - 'packages/core-backend/tests/integration/data-source-mysql-deadline-realdb.test.ts'
       - 'packages/core-backend/package.json'
       - '.github/workflows/b1b-capability-spike.yml'
 
@@ -92,7 +97,7 @@ jobs:
           echo "MySQL never became ready within timeout"
           exit 1
 
-      - name: B1b MySQL capability spike (M-1..M-5, X-1/2/3/6/7 — every mutation runs in this one job)
+      - name: B1b MySQL capability spike and read cancellation
         env:
           B1B_MYSQL_HOST: 127.0.0.1
           B1B_MYSQL_PORT: '3306'
@@ -103,7 +108,9 @@ jobs:
           # container.
           B1B_SEED_ALLOW_WRITE: 'true'
           B1B_EVIDENCE_DIR: ${{ github.workspace }}/b1b-evidence
-        run: pnpm --filter @metasheet/core-backend exec tsx scripts/spike-b1b-mysql.ts
+        run: |
+          pnpm --filter @metasheet/core-backend exec tsx scripts/spike-b1b-mysql.ts
+          B1B_SEED_ALLOW_WRITE=false EXPECT_DB=mysql pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/data-source-mysql-deadline-realdb.test.ts --reporter=verbose
 
       - name: Upload MySQL evidence (values-free SpikeRecord JSON)
         if: always()

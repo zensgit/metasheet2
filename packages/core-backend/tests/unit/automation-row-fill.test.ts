@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ConnectionCallReadInput } from '../../src/core/connection-call-port'
+import type { ConnectionCallDescribeInput, ConnectionCallReadInput } from '../../src/core/connection-call-port'
 import { listRowFills, runRowFill, type RowFillInput } from '../../src/integration/automation-row-fill'
+import { offerRowWriteBack, writeRowBack } from '../../src/integration/automation-row-writeback'
 import { runStepsPreview, type StepsPreviewDeps, type StepsPreviewLogEntry } from '../../src/integration/automation-steps-preview'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
@@ -110,25 +111,27 @@ function fixture(actorId = editor) {
     },
   }
   const callRead = vi.fn(async (_input: ConnectionCallReadInput): Promise<unknown> => { events.push('read'); return answer() })
-  const describeRead = vi.fn(async (): Promise<unknown> => ({
+  const describeRead = vi.fn(async ({ operation }: ConnectionCallDescribeInput): Promise<unknown> => ({
     ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: null, contentKey: 'v1',
-    mode: 'single_record', rowSource: 'adapter_records', requiredNamedInputs: ['key'], columns,
+    rowSource: 'adapter_records', columns,
+    ...(operation.configId === 'list' ? { mode: 'list_page', requiredNamedInputs: [] } : { mode: 'single_record', requiredNamedInputs: ['key'] }),
   }))
-  const run = (input: RowFillInput = picked) => runRowFill(target, input, options, (checks) => runStepsPreview(target, { recordId: input.recordId }, {
+  const preview = (recordId = picked.recordId, checks: Pick<StepsPreviewDeps, 'readRow' | 'checkRowFill'> = { readRow }) => runStepsPreview(target, { recordId }, {
     ...checks, transaction, port: () => ({ callRead, describeRead }),
     query: async () => ({ rows: [{ sheet_id: scope.sheetId, tenant_id: scope.tenantId, status: 'active' }] }),
     readAuthority: async ({ principalId, tenantId }) => ({ ok: true, user: { id: principalId, tenantId, permissions: [], roles: [], role: 'user' } }),
     checkOwner: async () => null, track: () => {}, shutdownSignal: new AbortController().signal,
     loadTransformRecord: async () => { throw new Error('unexpected transform') },
     recordSummary: async (_trx, entry) => { logs.push(entry) },
-  }))
+  })
+  const run = (input: RowFillInput = picked) => runRowFill(target, input, options, (checks) => preview(input.recordId, checks))
   const confirmInput = async () => {
     const { fill } = await run()
     if (!fill || !('digest' in fill)) throw new Error('no offer')
     return { ...picked, recordVersion: fill.recordVersion, digest: fill.digest }
   }
   return {
-    state, locks, events, logs, callRead, describeRead, readRow, patchRecords, run, confirmInput,
+    state, locks, events, logs, callRead, describeRead, readRow, patchRecords, run, confirmInput, preview, options,
     list: () => listRowFills(target, options, transaction),
   }
 }
@@ -140,6 +143,44 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs() })
 
 describe('who reads and who edits', () => {
+  it.each([100, 1000])('keeps the original cap for preview, confirmation and fill when an intermediate list grows to %i', async (length) => {
+    vi.stubEnv('INTEGRATION_AUTOMATION_LARGE_READS_ENABLED', 'true')
+    const list = read({
+      inputs: {}, rowInput, stepKey: 'items',
+      operation: { kind: 'read_source_config', configId: 'list', workspaceId: null, contentKey: 'v1' },
+    })
+    for (const actorId of [creator, editor]) {
+      const h = fixture(actorId)
+      h.state.rules = [rule([list, read()])]
+      let size = 99
+      h.callRead.mockImplementation(async (input) => {
+        if (input.operation.configId !== 'list') return answer()
+        if (size >= 100 && !input.largeRead) return { reason: 'row_cap_reached', capReached: true }
+        return answer(Array.from({ length: size }, () => 1))
+      })
+      if (actorId === creator) {
+        const { req, writeBack } = h.options
+        const target = { ...scope, actorId }
+        const offer = await offerRowWriteBack(req, { ...target, ...picked, row: h.state.row }, await h.preview(), writeBack)
+        if (offer.ready === false) throw new Error('expected an offer')
+        size = length
+        const check = await h.preview()
+        expect(check.reason).toBe('row_cap_reached')
+        expect(check).not.toHaveProperty('writeBack')
+        const confirmation = { ...picked, digest: offer.digest, recordVersion: offer.recordVersion }
+        await expect(writeRowBack(req, target, confirmation, check, writeBack)).rejects.toMatchObject({ writeBackCode: 'CHANGED' })
+      } else {
+        const confirmation = await h.confirmInput()
+        size = length
+        expect(await h.run()).toEqual({ fill: { ready: false, reason: 'nothing_found' } })
+        await expect(h.run(confirmation)).rejects.toMatchObject({ writeBackCode: 'NOT_ONE_ROW' })
+      }
+      for (const [input] of h.callRead.mock.calls) expect(input).not.toHaveProperty('largeRead')
+      expect(h.callRead.mock.calls.filter(([input]) => input.operation.configId !== 'list')).toHaveLength(1)
+      expect(h.patchRecords).not.toHaveBeenCalled()
+    }
+  })
+
   it.each([editor, creator])('shows only the changes and the picked fields, and records the click by %s', async (actorId) => {
     const h = fixture(actorId)
     h.state.rules = [rule([first(), branch(read()), read()])]
