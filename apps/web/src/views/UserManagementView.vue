@@ -24,6 +24,7 @@
     <p v-if="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
       {{ status }}
     </p>
+    <p v-if="!inviteOpen && interruptedInviteNotice" role="status" class="user-admin__status">{{ interruptedInviteNotice }}</p>
     <p v-if="foreignAuthorizationReceipt" class="user-admin__status user-admin__status--error" data-testid="authorization-foreign-receipt">
       这次回执不是成员页的角色或准入变更。当前的角色和准入读取不能确认回执里的来源是否仍在。请回到
       <router-link data-testid="authorization-foreign-receipt-link" :to="permissionSourceLocation">权限来源与例外</router-link>
@@ -234,6 +235,7 @@
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
+        <p v-if="inviteOpen && interruptedInviteNotice" role="status" class="user-admin__status">{{ interruptedInviteNotice }}</p>
       <div v-show="inviteTab === 'single'">
       <div class="user-admin__create-grid">
         <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="姓名" />
@@ -788,7 +790,7 @@
             />
             <span>选择</span>
           </label>
-          <button class="user-admin__user-body" type="button" @click="void openUserDetail(user.id)">
+          <button class="user-admin__user-body" type="button" @click="void openUserDetail(user.id, $event)">
             <span class="user-admin__identity">
               <span class="user-admin__avatar" aria-hidden="true">{{ userInitials(user) }}</span>
               <span class="user-admin__identity-text">
@@ -840,7 +842,7 @@
               操作
             </button>
             <div v-show="rowMenuUserId === user.id" class="user-admin__row-menu-panel" role="menu">
-              <button type="button" role="menuitem" @click="void openUserDetail(user.id)">编辑</button>
+              <button type="button" role="menuitem" @click="void openUserDetail(user.id, $event)">编辑</button>
             </div>
           </div>
           <p v-if="user.dingtalkOpenIdMissing" class="user-admin__hint">
@@ -864,77 +866,95 @@
       />
       <section class="user-admin__panel user-admin__panel--detail" :class="{ 'user-admin__panel--detail-open': detailOpen }">
         <template v-if="access">
-          <div class="user-admin__detail-head">
-            <div>
-              <h2 data-testid="selected-user-heading">{{ access.user.name || formatManagedUserLabel(access.user) }}</h2>
-              <p>{{ formatManagedUserIdentifier(access.user) }}</p>
-              <p v-if="access.user.mobile" class="user-admin__hint">手机号：{{ access.user.mobile }}</p>
-              <p v-if="profileSummaryLine" class="user-admin__hint">{{ profileSummaryLine }}</p>
-              <UserHomeOrgLine :user-id="access.user.id" />
-            </div>
-            <div class="user-admin__badges">
-              <span class="user-admin__badge">{{ access.user.role }}</span>
-              <span class="user-admin__badge" :class="{ 'user-admin__badge--inactive': !access.user.is_active }">
+          <header class="user-admin__detail-header">
+            <div class="user-admin__detail-head">
+              <span class="user-admin__avatar" aria-hidden="true">{{ userInitials(access.user) }}</span>
+              <div class="user-admin__detail-identity">
+                <h2 data-testid="selected-user-heading" :title="access.user.name || formatManagedUserLabel(access.user)">
+                  {{ access.user.name || formatManagedUserLabel(access.user) }}
+                </h2>
+                <p :title="formatManagedUserIdentifier(access.user)">{{ formatManagedUserIdentifier(access.user) }}</p>
+              </div>
+              <span class="user-admin__member-status" :class="{ 'user-admin__member-status--off': !access.user.is_active }">
                 {{ access.user.is_active ? '已启用' : '已停用' }}
               </span>
-              <span class="user-admin__badge" :class="{ 'user-admin__badge--admin': access.isAdmin }">
-                {{ access.isAdmin ? '管理员' : '普通用户' }}
-              </span>
+              <button class="user-admin__detail-close" type="button" aria-label="关闭成员详情" title="关闭" @click="closeUserDetail()">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+              </button>
             </div>
-            <button class="user-admin__button user-admin__button--secondary user-admin__detail-close" type="button" @click="closeUserDetail()">关闭</button>
-          </div>
-          <p class="user-admin__hint" data-testid="member-authorization-outline">
-            成员授权分四层：角色分配决定身份；插件准入和角色一起决定能否使用插件；权限来源记录角色继承和直接授予，不是最终业务访问结论；管理范围只说明委派管理员能分配哪些成员和角色。
-          </p>
-          <div class="user-admin__section">
-            <h3 data-testid="effective-access-title">生效权限</h3>
-            <p class="user-admin__hint" data-testid="effective-access-note">业务对象范围仍由服务端控制，本页不能修改这些范围。</p>
-          </div>
-
+            <MemberDetailNav v-if="detailOpen" />
+          </header>
           <div class="user-admin__section">
             <div class="user-admin__section-head">
-              <div>
-                <h3>基础资料</h3>
-                <p class="user-admin__hint">管理员可直接维护姓名和手机号，用于目录推荐绑定与钉钉匹配。</p>
+              <h3 data-member-section tabindex="-1">基础资料</h3>
+              <div class="user-admin__badges">
+                <span class="user-admin__badge" :class="{ 'user-admin__badge--admin': access.isAdmin }">
+                  {{ access.isAdmin ? '管理员' : '普通用户' }}
+                </span>
+                <span v-if="access.user.role !== (access.isAdmin ? 'admin' : 'user')" class="user-admin__badge">{{ access.user.role }}</span>
               </div>
             </div>
+            <p v-if="access.user.mobile" class="user-admin__hint">手机号：{{ access.user.mobile }}</p>
+            <p v-if="profileSummaryFields.length" class="user-admin__hint user-admin__profile-summary">
+              <span v-for="field in profileSummaryFields" :key="field">{{ field }}</span>
+            </p>
+            <UserHomeOrgLine :user-id="access.user.id" />
+            <p class="user-admin__hint">姓名和手机号用于目录推荐绑定与钉钉匹配。</p>
             <div class="user-admin__create-grid">
-              <input
-                v-model.trim="profileDraftName"
-                class="user-admin__search"
-                type="text"
-                placeholder="姓名"
-              />
-              <input
-                v-model.trim="profileDraftMobile"
-                class="user-admin__search"
-                type="text"
-                placeholder="手机号，可留空"
-              />
-              <input
-                v-model.trim="profileDraftEmployeeNo"
-                class="user-admin__search"
-                type="text"
-                placeholder="员工号，可留空"
-              />
-              <input
-                v-model.trim="profileDraftDepartment"
-                class="user-admin__search"
-                type="text"
-                placeholder="部门，可留空"
-              />
-              <input
-                v-model.trim="profileDraftPosition"
-                class="user-admin__search"
-                type="text"
-                placeholder="岗位，可留空"
-              />
-              <input
-                v-model="profileDraftHireDate"
-                class="user-admin__search"
-                type="date"
-                aria-label="入职日期，可留空"
-              />
+              <label>
+                姓名
+                <input
+                  v-model.trim="profileDraftName"
+                  class="user-admin__search"
+                  type="text"
+                  placeholder="姓名"
+                />
+              </label>
+              <label>
+                手机号
+                <input
+                  v-model.trim="profileDraftMobile"
+                  class="user-admin__search"
+                  type="text"
+                  placeholder="手机号，可留空"
+                />
+              </label>
+              <label>
+                员工号
+                <input
+                  v-model.trim="profileDraftEmployeeNo"
+                  class="user-admin__search"
+                  type="text"
+                  placeholder="员工号，可留空"
+                />
+              </label>
+              <label>
+                部门
+                <input
+                  v-model.trim="profileDraftDepartment"
+                  class="user-admin__search"
+                  type="text"
+                  placeholder="部门，可留空"
+                />
+              </label>
+              <label>
+                岗位
+                <input
+                  v-model.trim="profileDraftPosition"
+                  class="user-admin__search"
+                  type="text"
+                  placeholder="岗位，可留空"
+                />
+              </label>
+              <label>
+                入职日期
+                <input
+                  v-model="profileDraftHireDate"
+                  class="user-admin__search"
+                  type="date"
+                  aria-label="入职日期，可留空"
+                />
+              </label>
             </div>
             <div class="user-admin__role-actions">
               <button class="user-admin__button" type="button" :disabled="busy || !hasProfileDraftChanges" @click="void saveUserProfile()">
@@ -944,8 +964,12 @@
           </div>
 
           <div class="user-admin__section">
-            <h3>角色</h3>
-            <p class="user-admin__hint">已分配的角色显示在这里。</p>
+            <h3 data-member-section tabindex="-1">角色</h3>
+            <details class="user-admin__access-help">
+              <summary data-testid="effective-access-title">生效权限</summary>
+              <p class="user-admin__hint" data-testid="member-authorization-outline">角色决定成员身份。插件准入和角色共同决定插件使用。权限来源记录角色继承和直接授予，不是最终业务访问结论。管理范围规定委派管理员能分配哪些成员和角色。</p>
+              <p class="user-admin__hint" data-testid="effective-access-note">业务对象范围仍由服务端控制，本页不能修改这些范围。</p>
+            </details>
             <div class="user-admin__chips">
               <span v-for="role in access.roles" :key="role" class="user-admin__chip" data-testid="assigned-role">
                 {{ roleIdTitle(role) }} · {{ roleAssignmentLabel(role) }}
@@ -1012,38 +1036,34 @@
 
           <div class="user-admin__section">
             <div class="user-admin__section-head">
-              <div>
-                <h3>权限来源</h3>
-                <p class="user-admin__hint">下列代码来自当前访问快照，通常由角色继承，也可能包含直接授予。它不是该成员最终的业务访问结论；来源和例外以权限页为准。</p>
-              </div>
+              <h3>权限来源</h3>
               <router-link class="user-admin__link" data-testid="member-permission-source-link" :to="permissionSourceLocation">
                 查看权限来源与例外
               </router-link>
             </div>
+            <p v-if="access.permissions.length" class="user-admin__hint">权限代码来自角色继承或直接授予。当前快照不是最终业务访问结论。</p>
             <div class="user-admin__chips">
               <span v-for="permission in access.permissions" :key="permission" class="user-admin__chip user-admin__chip--permission">
                 <template v-if="permissionCodeTitle(permission) !== permission">{{ permissionCodeTitle(permission) }} </template>
                 <span class="user-admin__code">{{ permission }}</span>
               </span>
-              <span v-if="access.permissions.length === 0" class="user-admin__empty">当前快照没有列出权限代码。这不是最终业务访问结论。</span>
+              <span v-if="access.permissions.length === 0" class="user-admin__empty">当前快照未列出权限代码。这不是最终业务访问结论。</span>
             </div>
           </div>
 
-          <div class="user-admin__section">
+          <div class="user-admin__section" :class="{ 'user-admin__section--profile': localMemberProfileAdmission }">
             <div class="user-admin__section-head">
-              <div>
-                <h3>成员准入</h3>
-                <p class="user-admin__hint">平台管理员负责账号启用和钉钉登录开通，业务系统角色决定成员能使用哪些插件系统。</p>
-              </div>
-              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingAdmission || !access" @click="void loadMemberAdmission(access.user.id)">
+              <h3 data-member-section tabindex="-1">成员准入</h3>
+              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingAdmission || profileSaving || !access" @click="void loadMemberAdmission(access.user.id)">
                 {{ loadingAdmission ? '刷新中...' : '刷新准入状态' }}
               </button>
             </div>
+            <p class="user-admin__hint">平台管理员可启用账号和钉钉登录。业务系统角色决定可用的插件范围。</p>
             <div v-if="memberAdmissionLoadFailure" class="user-admin__block-error" data-testid="member-admission-load-failure">
               <p>成员准入信息暂时无法加载，请刷新页面后重试。</p>
               <small v-if="memberAdmissionLoadFailure.correlationId">排查编号：{{ memberAdmissionLoadFailure.correlationId }}</small>
             </div>
-            <div v-if="memberAdmission" class="user-admin__chips">
+            <div v-if="memberAdmission" class="user-admin__chips user-admin__admission-status">
               <span class="user-admin__chip" :class="{ 'user-admin__chip--success': memberAdmission.accountEnabled, 'user-admin__chip--danger': !memberAdmission.accountEnabled }">
                 {{ memberAdmission.accountEnabled ? '平台账号已启用' : '平台账号未启用' }}
               </span>
@@ -1051,14 +1071,13 @@
                 {{ memberAdmission.dingtalk.grant.enabled ? '已开通钉钉登录' : '未开通钉钉登录' }}
               </span>
               <span class="user-admin__chip" :class="{ 'user-admin__chip--success': memberAdmission.directoryMemberships.length > 0 }">
-                {{ memberAdmission.directoryMemberships.length > 0 ? `目录已链接 ${memberAdmission.directoryMemberships.length}` : '未关联目录成员' }}
+                {{ memberDirectorySummary }}
               </span>
               <span class="user-admin__chip" :class="{ 'user-admin__chip--success': memberAdmission.businessRoleIds.length > 0 }">
                 {{ memberAdmission.businessRoleIds.length > 0 ? `业务系统角色 ${memberAdmission.businessRoleIds.length}` : '未分配业务系统角色' }}
               </span>
             </div>
-            <!-- Slice B (owner ruling on #6079): read-only view of the user's active organizations, the same
-                 rows the login tenant claim reads. Nothing here writes; an older backend without the field
+            <!-- Active organization rows mirror the login tenant claim. An older backend without the field
                  renders nothing, and a disabled account is already explained by its chip above. -->
             <div v-if="memberAdmissionOrganizations" class="user-admin__org-context" data-testid="member-admission-organizations">
               <div class="user-admin__chips">
@@ -1066,13 +1085,28 @@
                 <span
                   v-for="org in memberAdmissionOrganizations.active"
                   :key="org.orgId"
-                  class="user-admin__chip"
+                  class="user-admin__chip user-admin__org-chip"
                   :class="{ 'user-admin__chip--success': memberAdmissionOrganizations.hasTenantContext }"
                   data-testid="member-admission-org-chip"
                 >
                   {{ org.orgId }}
                 </span>
               </div>
+              <p v-if="savedProfileDepartment" class="user-admin__profile-receipt" role="status">
+                <strong>已补建本地目录档案</strong>
+                <span>本次主部门为{{ savedProfileDepartment }}</span>
+              </p>
+              <LocalMemberProfile
+                v-if="localMemberProfileAdmission"
+                :admission="localMemberProfileAdmission"
+                :open="detailOpen"
+                :session-current="localProfileSessionCurrent"
+                :assert-session="checkInviteRequest(inviteSession)"
+                :selected-user-id="selectedUserId"
+                :target-name="access.user.name || formatManagedUserLabel(access.user)"
+                @saving="setProfileSaving"
+                @completed="void completeLocalMemberProfile($event)"
+              />
               <template v-if="memberAdmissionOrganizations.active.length === 0">
                 <p class="user-admin__warning" data-testid="member-admission-org-none">
                   未归属任何组织：该账号无法使用云课堂等按组织隔离的应用；请用目录管理或新建账号时的「所属组织」补齐
@@ -1123,11 +1157,16 @@
             </div>
             <div v-if="memberAdmission?.directoryMemberships.length" class="user-admin__role-list">
               <article v-for="membership in memberAdmission.directoryMemberships" :key="membership.directoryAccountId" class="user-admin__role-card">
-                <strong>{{ membership.integrationName }} · {{ membership.name }}</strong>
-                <span>{{ membership.provider }} · {{ membership.linkStatus }} · {{ membership.matchStrategy || 'manual' }}</span>
-                <small>{{ membership.email || membership.mobile || membership.externalUserId }}</small>
+                <strong>{{ isLocalMemberProfileMembership(membership) ? `本地目录档案 · ${membership.name}` : `${membership.integrationName} · ${membership.name}` }}</strong>
+                <span v-if="isLocalMemberProfileMembership(membership)">仅用于通讯录主部门和号码规则</span>
+                <span v-else>{{ membership.provider }} · {{ membership.linkStatus }} · {{ membership.matchStrategy || 'manual' }}</span>
+                <details v-if="isLocalMemberProfileMembership(membership)" class="user-admin__access-help">
+                  <summary>查看用户编号</summary>
+                  <small>{{ membership.externalUserId }}</small>
+                </details>
+                <small v-else>{{ membership.email || membership.mobile || membership.externalUserId }}</small>
                 <p v-if="membership.departmentPaths.length">部门：{{ membership.departmentPaths.join(' / ') }}</p>
-                <p>目录账号：{{ membership.accountEnabled ? '启用' : '停用' }} · 同步于 {{ formatDate(membership.accountUpdatedAt) }}</p>
+                <p>{{ isLocalMemberProfileMembership(membership) ? '档案状态' : '目录账号' }}：{{ membership.accountEnabled ? '启用' : '停用' }} · {{ isLocalMemberProfileMembership(membership) ? '更新于' : '同步于' }} {{ formatDate(membership.accountUpdatedAt) }}</p>
               </article>
             </div>
             <div v-if="memberAdmission?.businessRoleIds.length" class="user-admin__chips">
@@ -1139,19 +1178,19 @@
 
           <div class="user-admin__section">
             <div class="user-admin__section-head">
-              <div>
-                <h3>插件使用</h3>
-                <p class="user-admin__hint">角色分配和这里的插件准入一起决定能否使用该插件：两者同时满足才可用。委派管理身份与插件准入分开，管理委派不要求先开通插件使用。钉钉登录只决定能否扫码进入平台。</p>
-              </div>
-              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingAdmission || !access" @click="void loadMemberAdmission(access.user.id)">
+              <h3 data-member-section tabindex="-1">插件使用</h3>
+              <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="loadingAdmission || profileSaving || !access" @click="void loadMemberAdmission(access.user.id)">
                 {{ loadingAdmission ? '刷新中...' : '刷新插件准入' }}
               </button>
             </div>
+            <p class="user-admin__hint">成员需要同时拥有角色和插件准入才能使用插件。管理委派不要求先开通插件使用。钉钉登录只控制扫码登录。</p>
             <div v-if="memberAdmission?.namespaceAdmissions?.length" class="user-admin__role-list">
               <article v-for="admission in memberAdmission.namespaceAdmissions || []" :key="admission.namespace" class="user-admin__role-card user-admin__role-card--namespace">
-                <strong>{{ admissionNamespaceTitle(admission.namespace) }}</strong>
-                <small class="user-admin__code">{{ admission.namespace }}</small>
-                <span v-if="admission.updatedAt">更新时间：{{ formatDate(admission.updatedAt) }}</span>
+                <div class="user-admin__namespace-info">
+                  <strong>{{ admissionNamespaceTitle(admission.namespace) }}</strong>
+                  <small class="user-admin__code">{{ admission.namespace }}</small>
+                  <small v-if="admission.updatedAt">更新于 {{ formatDate(admission.updatedAt) }}</small>
+                </div>
                 <div class="user-admin__chips">
                   <span class="user-admin__chip" :class="{ 'user-admin__chip--success': admission.hasRole, 'user-admin__chip--danger': !admission.hasRole }">
                     {{ admission.hasRole ? '已分配角色' : '未分配角色' }}
@@ -1163,7 +1202,6 @@
                     {{ admission.effective ? '当前实际可用' : '当前不可用' }}
                   </span>
                 </div>
-                <p>只有角色和开通状态同时满足时，成员才能使用对应插件。</p>
                 <div class="user-admin__role-actions">
                   <button class="user-admin__button" type="button" :disabled="busy || authorizationPanelHeld || admission.enabled" @click="void updateNamespaceAdmission(admission, true)">
                     开通插件使用
@@ -1184,14 +1222,12 @@
 
           <div class="user-admin__section" data-testid="management-scope-section">
             <div class="user-admin__section-head">
-              <div>
-                <h3>管理范围</h3>
-                <p class="user-admin__hint">每条部门范围单独设置是否包含下级部门。成员集是共享成员组。同一命名空间内，部门范围与共享成员组取并集。平台管理员配置管理范围；委派管理员只能给允许的成员分配允许的角色。插件使用准入不是管理委派的前提。</p>
-              </div>
+              <h3 data-member-section tabindex="-1">管理范围</h3>
               <router-link class="user-admin__link" data-testid="management-scope-link" :to="managementScopeLocation">
                 查看该成员的管理范围
               </router-link>
             </div>
+            <p class="user-admin__hint">平台管理员配置管理范围，委派管理员只能给允许的成员分配允许的角色。每条部门范围单独设置是否包含下级部门。同一命名空间内，部门范围与共享成员组取并集。插件使用准入不是管理委派的前提。</p>
           </div>
 
           <div class="user-admin__section">
@@ -1461,6 +1497,8 @@
 
 <script setup lang="ts">
 import MemberAdmissionListFilter from '../components/MemberAdmissionListFilter.vue'
+import MemberDetailNav from '../components/admin/MemberDetailNav.vue'
+import LocalMemberProfile from '../components/admin/LocalMemberProfile.vue'
 import UserHomeOrgLine from '../components/UserHomeOrgLine.vue'
 import {
   buildImportTemplateCsv,
@@ -1476,7 +1514,7 @@ import {
   type UpdatePreviewRow,
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
@@ -1688,6 +1726,7 @@ type MemberAdmission = {
    * user_orgs read failed, "unknown"), or the payload is malformed.
    */
   organizations: MemberOrganizations | null
+  localProfileDepartments: Array<{ id: string; name: string }> | null
 }
 
 type MemberOrganizations = {
@@ -1850,6 +1889,7 @@ const managementBusy = ref(false)
 const activeCreate = shallowRef<InviteCreation | null>(null)
 const busy = computed(() => managementBusy.value || activeCreate.value !== null)
 const status = ref('')
+const interruptedInviteNotice = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const search = ref('')
 const surface = ref<'members' | 'invites' | 'recycle'>('members')
@@ -2190,8 +2230,21 @@ function roleIdTitle(roleId: string): string {
 function permissionCodeTitle(code: string): string {
   return presentPermission({ code }).name || code
 }
+function isLocalMemberProfileMembership(membership: MemberDirectoryMembership): boolean {
+  return membership.provider === 'local'
+    && membership.linkStatus === 'profile'
+    && membership.matchStrategy === 'local_member_profile'
+}
 const dingtalkAccess = ref<DingTalkAccess | null>(null)
 const memberAdmission = ref<MemberAdmission | null>(null)
+const memberDirectorySummary = computed(() => {
+  const memberships = memberAdmission.value?.directoryMemberships ?? []
+  const profileCount = memberships.filter(isLocalMemberProfileMembership).length
+  const linkedCount = memberships.length - profileCount
+  if (linkedCount && profileCount) return `目录已链接 ${linkedCount} · 本地目录档案 ${profileCount}`
+  if (profileCount) return `本地目录档案 ${profileCount}`
+  return linkedCount ? `目录已链接 ${linkedCount}` : '未关联目录成员'
+})
 // Hidden for a disabled account: the server reads memberships with the login predicate
 // (u.is_active = true), so a disabled account always reads as "no organization", which would
 // send the admin to add memberships it may already have.
@@ -2199,6 +2252,16 @@ const memberAdmissionOrganizations = computed<MemberOrganizations | null>(() => 
   const admission = memberAdmission.value
   if (!admission || !admission.accountEnabled) return null
   return admission.organizations ?? null
+})
+const localMemberProfileAdmission = computed<MemberAdmission | null>(() => {
+  const admission = memberAdmission.value
+  const organizations = memberAdmissionOrganizations.value
+  if (!admission || admission.accountEnabled !== true || !organizations || admission.userId !== selectedUserId.value) return null
+  if (organizations.active.length !== 1 || organizations.active[0]?.orgId !== 'default') return null
+  if (organizations.hasAnyRow !== true || organizations.deprovisionApplied !== false) return null
+  if (!Array.isArray(admission.directoryMemberships) || admission.directoryMemberships.length !== 0) return null
+  if (!admission.localProfileDepartments || admission.localProfileDepartments.length === 0) return null
+  return admission
 })
 // Slice C: every condition must be positively known; the server re-checks them (409) anyway. "No active
 // organization" is enforced by the template: the button lives only inside the active.length === 0 branch.
@@ -2513,16 +2576,15 @@ const hasProfileDraftChanges = computed(() => {
     || profileDraftHireDate.value !== (access.value.user.hireDate || '')
 })
 
-const profileSummaryLine = computed(() => {
+const profileSummaryFields = computed(() => {
   const user = access.value?.user
-  if (!user) return ''
-  const parts = [
+  if (!user) return []
+  return [
     user.employeeNo ? `员工号：${user.employeeNo}` : '',
     user.department ? `部门：${user.department}` : '',
     user.position ? `岗位：${user.position}` : '',
     user.hireDate ? `入职：${user.hireDate}` : '',
   ].filter(Boolean)
-  return parts.join(' · ')
 })
 
 function formatManagedUserIdentifier(user: ManagedUser | null | undefined): string {
@@ -2929,7 +2991,7 @@ const directoryNavigationNotice = computed(() => {
   return '已从目录同步返回用户管理，可继续查看用户授权、钉钉身份和 openId 治理状态。'
 })
 
-let statusScope: 'page' | 'member' = 'page'
+let statusScope: 'page' | 'member' | 'identity' = 'page'
 let statusMemberId = ''
 let busyToken: MemberToken | null = null
 
@@ -2960,13 +3022,20 @@ function releaseMemberBusy(token: MemberToken): void {
 }
 
 let reimportStatusOwned = false
+let inviteFeedbackOwned = false
 
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  inviteFeedbackOwned = false
   status.value = message
   statusTone.value = tone
   statusScope = 'page'
   statusMemberId = ''
   reimportStatusOwned = false
+}
+
+function setInviteFeedback(message: string, tone: 'info' | 'error' = 'info'): void {
+  setStatus(message, tone)
+  inviteFeedbackOwned = true
 }
 
 function setReimportStatus(message: string, tone: 'info' | 'error' = 'info'): void {
@@ -2993,6 +3062,7 @@ function dismissReimportOutcome(): void {
 function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info'): void {
   if (!memberTokenCurrent(token)) return
   reimportStatusOwned = false
+  inviteFeedbackOwned = false
   status.value = message
   statusTone.value = tone
   statusScope = 'member'
@@ -3273,15 +3343,30 @@ function showBatchImportTab(): void {
 }
 
 function closeInvite(): void {
+  interruptedInviteNotice.value = ''
   inviteOpen.value = false
 }
 
+let detailTrigger: HTMLElement | null = null
+
 function closeUserDetail(): void {
+  const trigger = detailTrigger
+  const token = currentMemberToken()
+  detailTrigger = null
   detailOpen.value = false
   rowMenuUserId.value = ''
+  void nextTick(() => {
+    if (!trigger?.isConnected || detailOpen.value || !memberTokenCurrent(token)) return
+    const focus = document.activeElement
+    if (focus === document.body || focus?.closest('.user-admin__panel--detail, .user-admin__drawer-backdrop')) {
+      trigger.focus({ preventScroll: true })
+    }
+  })
 }
 
-async function openUserDetail(userId: string): Promise<void> {
+async function openUserDetail(userId: string, event: MouseEvent): Promise<void> {
+  const trigger = event.currentTarget as HTMLElement
+  detailTrigger = trigger.closest('.user-admin__row-menu')?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? trigger
   detailOpen.value = true
   rowMenuUserId.value = ''
   surface.value = 'members'
@@ -3375,6 +3460,23 @@ function normalizeMemberOrganizations(value: unknown): MemberOrganizations | nul
     hasAnyRow: typeof record.hasAnyRow === 'boolean' ? record.hasAnyRow : null,
     deprovisionApplied: typeof record.deprovisionApplied === 'boolean' ? record.deprovisionApplied : null,
   }
+}
+
+function normalizeLocalProfileDepartments(value: unknown): Array<{ id: string; name: string }> | null {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const departments: Array<{ id: string; name: string }> = []
+  const ids = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    const record = item as Record<string, unknown>
+    if (typeof record.id !== 'string' || typeof record.name !== 'string') return null
+    const id = record.id.trim()
+    const name = record.name.trim()
+    if (!id || !name || ids.has(id)) return null
+    ids.add(id)
+    departments.push({ id, name })
+  }
+  return departments
 }
 
 function normalizeNamespaceAdmissions(value: unknown): NamespaceAdmission[] {
@@ -3530,10 +3632,17 @@ function syncInviteSession(): boolean {
   if (sameInviteSession(inviteSession, current)) return current.headers !== null
   const pending = activeCreate.value
   inviteSession = current
+  inviteRecords.value = []
+  loadingInvites.value = false
+  inviteReadSerial += 1
+  if (inviteFeedbackOwned) setStatus('')
   if (pending) {
     activeCreate.value = null
     pending.readbacks.abort()
-    if (pending.createdUserId && selectedUserId.value === pending.createdUserId) clearStaleUserSelection()
+  }
+  if ((pending?.createdUserId && selectedUserId.value === pending.createdUserId)
+    || localMemberProfileAdmission.value || memberAdmission.value?.directoryMemberships?.some(isLocalMemberProfileMembership)) {
+    clearStaleUserSelection()
   }
   attendanceSetupReady.value = false
   employeeAttendanceChoice.value = null
@@ -3547,7 +3656,7 @@ function syncInviteSession(): boolean {
   const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
   if (hadConfirmation) clearAuthorization()
   if (pending) {
-    setStatus(pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。')
+    interruptedInviteNotice.value = pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。'
   } else if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
     setStatus('会话已变更，请重新核对邀请中的考勤安排。')
   }
@@ -3563,6 +3672,7 @@ function syncInviteSession(): boolean {
   // A different account (or sign-out) starts a fresh invitation.
   if (inviteSession.signature !== 'invalid') {
     if (inviteSession.actor !== inviteActor) {
+      interruptedInviteNotice.value = ''
       createForm.value = emptyCreateForm()
       createAdmissionNamespaces.value = []
     }
@@ -3918,6 +4028,9 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
     ? { userId, generation: userAccessReadGeneration.value }
     : null
   const ownedSerial = ++inviteReadSerial
+  const session = inviteSession
+  const current = () => session === inviteSession && ownedSerial === inviteReadSerial
+    && sameInviteSession(session, captureInviteSession()) && inviteReadbackCurrent(creation)
   loadingInvites.value = true
   const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token))
   try {
@@ -3925,7 +4038,7 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
     if (userId) params.set('userId', userId)
     const response = await fetchMemberRead(`/api/admin/invites?${params.toString()}`, creation)
     const payload = await readJson(response)
-    if (!inviteReadbackCurrent(creation)) return
+    if (!current()) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载邀请记录失败'))
     }
@@ -3951,11 +4064,12 @@ async function loadInviteRecords(userId?: string, creation?: InviteCreation): Pr
         }))
       : []
   } catch (error) {
-    if (!inviteReadbackCurrent(creation)) return
+    if (!current()) return
     if (token && !memberTokenCurrent(token)) return
     const message = error instanceof Error ? error.message : '加载邀请记录失败'
     if (token) setMemberStatus(token, message, 'error')
     else setStatus(message, 'error')
+    inviteFeedbackOwned = true
   } finally {
     finish()
   }
@@ -4115,8 +4229,11 @@ async function loadDingTalkAccess(userId?: string): Promise<void> {
 }
 
 async function loadMemberAdmission(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (profileSaving.value && userId && userId === memberAdmission.value?.userId) return
   if (!inviteReadbackCurrent(creation)) return
   if (!userId) {
+    admissionReadSerial += 1
+    loadingAdmission.value = false
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = null
     return
@@ -4130,7 +4247,7 @@ async function loadMemberAdmission(userId?: string, creation?: InviteCreation): 
     const response = await fetchMemberRead(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`, creation)
     const payload = await readJson(response)
     // A late answer, including one from the first visit in A → B → A, must not overwrite the panel.
-    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
+    if (ownedSerial !== admissionReadSerial || !memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
       memberAdmission.value = null
       memberAdmissionLoadFailure.value = readSidePanelLoadFailure(payload)
@@ -4151,7 +4268,7 @@ async function loadMemberAdmission(userId?: string, creation?: InviteCreation): 
     }
     memberAdmissionLoadFailure.value = null
   } catch {
-    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
+    if (ownedSerial !== admissionReadSerial || !memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = { correlationId: null }
   } finally {
@@ -4247,6 +4364,35 @@ async function confirmJoinDefaultOrg(): Promise<void> {
 async function refreshCurrentDetailMemberAdmissionIfNeeded(userIds: string[]): Promise<void> {
   if (!selectedUserId.value || !userIds.includes(selectedUserId.value)) return
   await loadMemberAdmission(selectedUserId.value)
+}
+
+function localProfileSessionCurrent(userId: string): boolean {
+  return syncInviteSession() && selectedUserId.value === userId
+}
+
+const profileSaving = ref(false)
+
+function setProfileSaving(pending: boolean): void {
+  profileSaving.value = pending
+  if (pending) {
+    // A refresh started before this write must not replace the pending form.
+    admissionReadSerial += 1
+    loadingAdmission.value = false
+  }
+}
+
+const savedProfileDepartment = ref('')
+watch([memberAdmission, detailOpen], () => { savedProfileDepartment.value = '' }, { flush: 'sync' })
+
+async function completeLocalMemberProfile(receipt: { localUserId: string; department: string; accountId: string }): Promise<void> {
+  const token = currentMemberToken()
+  const userId = receipt.localUserId
+  if (!memberTokenCurrent(token) || token.userId !== userId || memberAdmission.value?.userId !== userId) return
+  await refreshCurrentDetailMemberAdmissionIfNeeded([userId])
+  if (!detailOpen.value || !memberTokenCurrent(token) || !localProfileSessionCurrent(userId)) return
+  if (memberAdmission.value?.directoryMemberships?.some(item =>
+    isLocalMemberProfileMembership(item) && item.accountEnabled && item.directoryAccountId === receipt.accountId,
+  )) savedProfileDepartment.value = receipt.department
 }
 
 function catalogRole(roleId: string): RoleCatalogItem | undefined {
@@ -4645,6 +4791,7 @@ function memberAdmissionFromData(data: Record<string, unknown> | undefined): Mem
     ...(data as MemberAdmission),
     namespaceAdmissions: normalizeNamespaceAdmissions(data?.namespaceAdmissions),
     organizations: normalizeMemberOrganizations(data?.organizations),
+    localProfileDepartments: normalizeLocalProfileDepartments(data?.localProfileDepartments),
   }
 }
 
@@ -4969,32 +5116,38 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
 }
 
 async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
+  const session = inviteSession
+  if (!inviteStillCurrent(session) || !inviteRecords.value.includes(record)) return
   managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/revoke`, {
-      method: 'POST',
+      method: 'POST', assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '撤销邀请失败'))
     }
 
     await loadInviteRecords(selectedUserId.value || undefined)
-    setStatus(`邀请已撤销：${record.email}`)
+    if (inviteStillCurrent(session)) setInviteFeedback(`邀请已撤销：${record.email}`)
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
+    if (inviteStillCurrent(session)) setInviteFeedback(error instanceof Error ? error.message : '撤销邀请失败', 'error')
   } finally {
     managementBusy.value = false
   }
 }
 
 async function resendInvite(record: InviteLedgerRecord): Promise<void> {
+  const session = inviteSession
+  if (!inviteStillCurrent(session) || !inviteRecords.value.includes(record)) return
   managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/resend`, {
-      method: 'POST',
+      method: 'POST', assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '重发邀请失败'))
     }
@@ -5003,9 +5156,9 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
     createdOnboarding.value = (data.onboarding as OnboardingPacket | undefined) || null
     createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
     await loadInviteRecords(selectedUserId.value || undefined)
-    setStatus(`邀请已重发：${record.email}`)
+    if (inviteStillCurrent(session)) setInviteFeedback(`邀请已重发：${record.email}`)
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
+    if (inviteStillCurrent(session)) setInviteFeedback(error instanceof Error ? error.message : '重发邀请失败', 'error')
   } finally {
     managementBusy.value = false
   }
@@ -5383,6 +5536,7 @@ async function confirmAuthorization(): Promise<void> {
   }
   if (draft.kind === 'create-user') {
     const creation: InviteCreation = { session: inviteSession, readbacks: new AbortController(), createdUserId: null }
+    interruptedInviteNotice.value = ''
     activeCreate.value = creation
     clearAuthorization()
     try {
@@ -5482,6 +5636,27 @@ function presentRecoveredAuthorization(): void {
   if (phase === 'committed') void finishCommittedAuthorization(currentMemberToken())
 }
 
+function missingIdentityNoticeActive(): boolean {
+  return statusScope === 'identity' && !authorizationPanelHeld.value
+    && !authorizationDetached.value && !authorizationDraft.value
+}
+
+let identityReadGeneration = 0
+async function refreshMissingIdentity(session: InviteSession): Promise<void> {
+  const generation = ++identityReadGeneration
+  // A read may finish after another switch, even back to the same account.
+  // Retire only the switch notice. Never resume an authorization from this callback.
+  try {
+    const id = await auth.getCurrentUserId(false, { revalidate: true })
+    if (!id || generation !== identityReadGeneration || !inviteStillCurrent(session)) return
+    if (id !== currentPrincipalId() || !missingIdentityNoticeActive()) return
+    authorizationPrincipalSeen = id
+    setStatus('')
+  } catch {
+    // Keep the warning until a live identity is available.
+  }
+}
+
 function syncAuthorizationIdentity(): void {
   const next = currentPrincipalId()
   const previous = authorizationPrincipalSeen
@@ -5493,13 +5668,27 @@ function syncAuthorizationIdentity(): void {
   if (!authorizationPanelHeld.value && principalChanged) {
     clearAuthorization()
     setStatus(next ? AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE : AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    if (!next) statusScope = 'identity'
     presentRecoveredAuthorization()
+  } else if (!previous && next && missingIdentityNoticeActive()) {
+    setStatus('')
   }
 }
 
 function onAuthorizationIdentitySignal(): void {
+  const hadPrincipal = Boolean(authorizationPrincipalSeen)
   syncAuthorizationIdentity()
+  syncInviteAndRefreshIdentity(hadPrincipal)
+}
+
+// The session subscriber can observe a ready organization before the page's storage event.
+function syncInviteAndRefreshIdentity(hadPrincipal = false): void {
+  const previousSession = inviteSession
   syncInviteSession()
+  if ((hadPrincipal || previousSession !== inviteSession) && !authorizationPrincipalSeen
+    && missingIdentityNoticeActive() && inviteStillCurrent(inviteSession)) {
+    void refreshMissingIdentity(inviteSession)
+  }
 }
 
 function assignRole(): void {
@@ -6492,7 +6681,7 @@ const stopUserLocationSync = subscribeToLocationChanges(() => {
   void handleUserNavigationChange()
 })
 
-const stopInviteSession = onAuthSessionSwitch(syncInviteSession)
+const stopInviteSession = onAuthSessionSwitch(syncInviteAndRefreshIdentity)
 onMounted(async () => {
   window.addEventListener('keydown', onUserAdminKeydown)
   window.addEventListener('focus', onAuthorizationIdentitySignal)
@@ -7067,11 +7256,6 @@ onUnmounted(() => {
   color: #1d4ed8;
 }
 
-.user-admin__badge--inactive {
-  background: #fef2f2;
-  color: #b91c1c;
-}
-
 .user-admin__chip--permission {
   background: #ecfeff;
   color: #155e75;
@@ -7119,7 +7303,6 @@ onUnmounted(() => {
   visibility: visible;
 }
 
-.user-admin__detail-close,
 .user-admin__panel--detail .user-admin__section-head > .user-admin__button,
 .user-admin__panel--detail .user-admin__role-actions > .user-admin__button {
   flex: none;
@@ -7456,3 +7639,5 @@ onUnmounted(() => {
   }
 }
 </style>
+
+<style scoped src="./memberDetailDrawer.css"></style>

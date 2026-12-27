@@ -1,18 +1,27 @@
+import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
+
 // Embed in the directory statement so the actor, cards and relationships use one snapshot.
 // Count all primary assignments and manager flags before filtering invalid links.
-export const phoneRelations = `WITH source AS (
+export function phoneRelations(): string {
+  // A profile can supply a primary department, never a manager or an authorization binding.
+  const profile = localMemberProfileEnabled() ? ` OR (
+        $1 = 'default' AND l.link_status = 'profile' AND l.match_strategy = 'local_member_profile'
+        AND a.provider = 'local' AND a.corp_id IS NULL AND a.external_key = 'default:' || m.id
+      )` : ''
+  return `WITH source AS (
     SELECT id FROM directory_integrations WHERE org_id=$1 AND provider='local' AND status='active'
   ), departments AS (
     SELECT d.id,d.name FROM directory_departments d JOIN source s ON d.integration_id=s.id
     WHERE d.is_active AND d.provider='local' AND (SELECT count(*) FROM source)=1
   ), linked AS (
-    SELECT m.id AS uid, a.id AS aid, a.provider, a.external_user_id,
+    SELECT m.id AS uid, a.id AS aid, a.provider, a.external_user_id, l.link_status,
       count(*) OVER (PARTITION BY m.id) AS links
-    FROM members m JOIN directory_account_links l ON l.local_user_id=m.id AND l.link_status='linked'
+    FROM members m JOIN directory_account_links l ON l.local_user_id=m.id
     JOIN directory_accounts a ON a.id=l.directory_account_id AND a.is_active
+      AND (l.link_status='linked'${profile})
     JOIN source s ON s.id=a.integration_id
   ), assignments AS (
-    SELECT l.uid, l.aid, ad.directory_department_id AS did, count(*) OVER (PARTITION BY l.uid) AS primaries
+    SELECT l.uid, l.aid, l.link_status, ad.directory_department_id AS did, count(*) OVER (PARTITION BY l.uid) AS primaries
     FROM linked l JOIN directory_account_departments ad ON ad.directory_account_id=l.aid AND ad.is_primary
     WHERE l.links=1 AND l.provider='local' AND l.external_user_id=l.uid
   ), verified AS (
@@ -20,7 +29,7 @@ export const phoneRelations = `WITH source AS (
   ), managers AS (
     SELECT d.id AS did,min(v.uid) AS uid FROM departments d
     JOIN directory_account_departments ad ON ad.directory_department_id=d.id AND ad.is_manager
-    LEFT JOIN verified v ON v.aid=ad.directory_account_id AND v.did=d.id
+    LEFT JOIN verified v ON v.aid=ad.directory_account_id AND v.did=d.id AND v.link_status='linked'
     GROUP BY d.id HAVING count(*)=1 AND count(v.uid)=1
   )
   SELECT json_build_object(
@@ -36,3 +45,4 @@ export const phoneRelations = `WITH source AS (
       JOIN user_orgs uo ON uo.user_id=m.id AND uo.org_id=$1 AND uo.is_active
       ORDER BY r.id,m.id)
   )`
+}

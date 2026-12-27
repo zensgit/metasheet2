@@ -271,6 +271,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "createLocalAccount > insert directory_accounts",
     "updateLocalAccount > update directory_accounts",
   ],
+  "packages/core-backend/src/directory/local-member-profile.ts": [
+    "createLocalMemberProfile > insert directory_accounts",
+  ],
   "packages/core-backend/src/directory/single-member-intake.ts": [
     "claimDingTalkDirectoryMember > insert directory_accounts",
   ],
