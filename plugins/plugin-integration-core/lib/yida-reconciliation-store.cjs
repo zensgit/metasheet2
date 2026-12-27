@@ -52,6 +52,10 @@ function opaque(value) {
     || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
   return value
 }
+function generation(value) {
+  if (!Number.isInteger(value) || value < 1 || value > 2147483647) fail('INPUT')
+  return value
+}
 function uniqueConstraint(error) {
   if (!error || typeof error !== 'object' || isProxy(error)) return null
   try {
@@ -86,7 +90,7 @@ function projectRun(row) {
 }
 
 function createYidaReconciliationStore(options = {}) {
-  const { db, context } = options
+  const { db, context, readTarget } = options
   if (!db || typeof db.transaction !== 'function') fail('UNAVAILABLE')
   if (!context || typeof context !== 'object') fail('INPUT')
   const tenantId = opaque(context.tenantId), ownerId = opaque(context.ownerId)
@@ -107,14 +111,15 @@ function createYidaReconciliationStore(options = {}) {
 
   /**
    * Locks (or creates) the run of (tenant, target, commandId) inside the caller's transaction. A replay of
-   * the same commandId must name the same project, key layout, mode and page size; a failed run resumes as
+   * the same commandId must name the same generation, project, key layout, mode and page size; a failed run resumes as
    * running. Only one run may be running per target (partial unique index).
    */
   async function openRunInTransaction(trx, input) {
     const commandId = input.commandId, targetRef = opaque(input.targetRef)
     if (typeof commandId !== 'string' || !UUID.test(commandId)) fail('INPUT')
     if (typeof input.projectNo !== 'string' || input.projectNo.length < 1 || input.projectNo.length > 64) fail('INPUT')
-    const fixed = { owner_id: ownerId, project_no: input.projectNo, project_key_target: opaque(input.projectKeyTarget),
+    const fixed = { owner_id: ownerId, credential_generation: generation(input.credentialGeneration),
+      project_no: input.projectNo, project_key_target: opaque(input.projectKeyTarget),
       key_definition_digest: input.keyDefinitionDigest, mode: input.mode, page_size: input.pageSize }
     if (!HEX64.test(fixed.key_definition_digest) || !['count', 'register'].includes(fixed.mode)
       || !Number.isSafeInteger(fixed.page_size) || fixed.page_size < 1 || fixed.page_size > 100) fail('INPUT')
@@ -130,7 +135,7 @@ function createYidaReconciliationStore(options = {}) {
           if (uniqueConstraint(error) === RUNNING_INDEX) throw RUN_RACE
           throw error
         }
-        if (!row || row.status !== 'running') fail('UNAVAILABLE')
+        if (!row || row.status !== 'running' || row.credential_generation !== fixed.credential_generation) fail('UNAVAILABLE')
       }
       return row
     }
@@ -142,7 +147,8 @@ function createYidaReconciliationStore(options = {}) {
       if (constraint === RUNNING_INDEX || constraint === COMMAND_UNIQUE) throw RUN_RACE
       throw error
     }
-    if (!row || row.tenant_id !== tenantId || row.command_id !== commandId || row.status !== 'running') fail('UNAVAILABLE')
+    if (!row || row.tenant_id !== tenantId || row.command_id !== commandId || row.status !== 'running'
+      || row.credential_generation !== fixed.credential_generation) fail('UNAVAILABLE')
     return row
   }
 
@@ -150,13 +156,15 @@ function createYidaReconciliationStore(options = {}) {
    * Owner-only abandon (verifier F2): a run left `running` (host stopped, switch turned off mid-step, lost
    * commandId) holds the target's running index until it is resumed. This stops THE running run of
    * (tenant, target, owner) inside the caller's transaction as `failed` / `ABORTED`. ABORTED is not terminal:
-   * the same commandId can still resume it (from its cursor), and a new commandId can start because the
+   * the same commandId can resume it in the same generation, and a new commandId can start because the
    * running index is free. The run row is the audit: owner, status, last_error_code, updated_at.
    */
   async function abandonRunningInTransaction(trx, input) {
     const targetRef = opaque(input && input.targetRef)
+    const credentialGeneration = generation(input.credentialGeneration)
     const run = await trx.selectOneForUpdate(RUNS, { tenant_id: tenantId, target_ref: targetRef, owner_id: ownerId, status: 'running' })
     if (!run) fail('NOT_FOUND')
+    if (run.credential_generation !== credentialGeneration) fail('CONFLICT')
     const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: 'ABORTED' },
       { id: run.id, tenant_id: tenantId, owner_id: ownerId, status: 'running' }))
     if (!updated || updated.status !== 'failed' || updated.last_error_code !== 'ABORTED') fail('UNAVAILABLE')
@@ -173,6 +181,17 @@ function createYidaReconciliationStore(options = {}) {
     } catch (error) { closed(error) }
   }
 
+  // A remote response can arrive after a rotation. Reacquire the target and material before
+  // the run, in the same order as prepare and rotation, and check all three generations.
+  async function lockRunForWrite(trx, runId, targetRef, credentialGeneration) {
+    const { target } = await readTarget(trx, targetRef)
+    if (target.target_ref !== targetRef || target.credential_generation !== credentialGeneration) fail('CONFLICT')
+    const run = await trx.selectOneForUpdate(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId })
+    if (!run) fail('NOT_FOUND')
+    if (run.target_ref !== targetRef || run.credential_generation !== credentialGeneration) fail('CONFLICT')
+    return run
+  }
+
   /**
    * One page, one transaction. `entries` are the page's records already split by the pure layer into
    * project_mismatch / key_unmatchable / comparable (with businessKeyDigest). Returns the new run view, or
@@ -185,15 +204,13 @@ function createYidaReconciliationStore(options = {}) {
       || typeof responseDigest !== 'string' || !HEX64.test(responseDigest) || !Array.isArray(entries) || entries.length > 100
       || typeof completion !== 'function' || typeof classify !== 'function') fail('INPUT')
     const { targetRef, planRevision, credentialRef, credentialGeneration, formUuid } = evidence
-    opaque(targetRef); opaque(planRevision); opaque(credentialRef); opaque(formUuid)
-    if (!Number.isSafeInteger(credentialGeneration) || credentialGeneration < 1 || credentialGeneration > 2147483647) fail('INPUT')
+    opaque(targetRef); opaque(planRevision); opaque(credentialRef); opaque(formUuid); generation(credentialGeneration)
     const payloadDigest = evidence.payloadDigest
     if (typeof payloadDigest !== 'function') fail('INPUT')
     try {
       return await transaction(async (trx) => {
-        const run = await trx.selectOneForUpdate(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId })
-        if (!run) fail('NOT_FOUND')
-        if (run.status !== 'running' || run.next_page_number !== pageNumber || run.target_ref !== targetRef) fail('STALE')
+        const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
+        if (run.status !== 'running' || run.next_page_number !== pageNumber) fail('STALE')
         const page = emptyCounts()
         const seen = new Set()
         const observations = []
@@ -275,17 +292,18 @@ function createYidaReconciliationStore(options = {}) {
     } catch (error) { closed(error) }
   }
 
-  /** Stops a running run with a closed code (its own transaction); a page that failed never advanced. */
+  /** A late failure must leave the run alone if another step already advanced its cursor. */
   async function failRun(input) {
     try {
-      const { runId, code } = input
-      if (typeof runId !== 'string' || !UUID.test(runId) || !ERROR_CODES.has(code)) fail('INPUT')
+      const { runId, pageNumber, code, targetRef, credentialGeneration } = input
+      if (typeof runId !== 'string' || !UUID.test(runId) || !ERROR_CODES.has(code)
+        || !Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > 600) fail('INPUT')
+      opaque(targetRef); generation(credentialGeneration)
       return await transaction(async (trx) => {
-        const run = await trx.selectOneForUpdate(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId })
-        if (!run) fail('NOT_FOUND')
-        if (run.status !== 'running') return projectRun(run)
+        const run = await lockRunForWrite(trx, runId, targetRef, credentialGeneration)
+        if (run.status !== 'running' || run.next_page_number !== pageNumber) return projectRun(run)
         const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: code },
-          { id: runId, tenant_id: tenantId, status: 'running' }))
+          { id: runId, tenant_id: tenantId, status: 'running', next_page_number: pageNumber }))
         if (!updated) fail('UNAVAILABLE')
         return projectRun(updated)
       })

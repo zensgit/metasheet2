@@ -985,6 +985,40 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(delivered).toHaveLength(1)
   }, 30000)
 
+  it('a superseded admission remains in history without a usable retry or a second token exchange', async () => {
+    const { targetRef, post, save } = await managedTarget(true)
+    data(await post('save', save), 200)
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    const original = { grantId, submissionId: randomUUID() }
+    const unused = await reviewedItem(targetRef, 'second')
+    const old = data(await http('POST', '/approvals', unused.command), 201)
+    tokenOutcome = 'reject'
+    expect(data(await http('POST', '/submissions', original), 200)).toMatchObject({ status: 'prepared', retryAvailable: true })
+    tokenOutcome = 'ok'
+    // Direct writer fixture isolates the generation check from the rotation action's expiry guard.
+    await changeCredentials(2)
+    const before = await counts(), attempts = tokenBodies.length
+    expect(data(await http('POST', '/approvals', unused.command), 201))
+      .toMatchObject({ grantId: old.grantId, status: 'expired', remainingAttempts: 0, reused: true })
+    // Neither reservation may be bypassed by changing the credentials.
+    denied(await http('POST', '/preview', unused.selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    denied(await http('POST', '/approvals', { ...command, confirmationId: randomUUID() }), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    const observed = data(await http('GET', '/approvals/' + String(grantId)), 200)
+    expect(observed).toMatchObject({ approval: { status: 'admitted', remainingAttempts: 0 }, delivery: { status: 'prepared' } })
+    expect(observed).not.toHaveProperty('retryAvailable')
+    const [item] = data(await http('POST', '/target-settings/history', { sheetId, targetRef, version: 1, recordIds: ['shown'] },
+      { 'X-MetaSheet-Yida-History-Version': '2' }), 200).items as Row[]
+    expect(item).toMatchObject({ ledgerId: (observed.delivery as Row).id, status: 'prepared' })
+    expect(item).not.toHaveProperty('grantId')
+    expect((await http('POST', '/submissions', original)).status).toBeGreaterThanOrEqual(400)
+    expect((await http('POST', '/submissions/retry', { grantId, submissionId: randomUUID(), acknowledgeOnce: true })).status)
+      .toBeGreaterThanOrEqual(400)
+    expect(await counts()).toEqual(before)
+    expect(tokenBodies).toHaveLength(attempts)
+    expect(delivered).toEqual([])
+  }, 30000)
+
   it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
     const { targetRef, post, save, addTarget } = await managedTarget()
     data(await post('save', save), 200)

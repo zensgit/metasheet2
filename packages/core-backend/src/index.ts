@@ -766,6 +766,9 @@ export class MetaSheetServer {
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
+    hasVerifiedRotationForm: (actor, command, form, saved) =>
+      this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
     // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
     readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
     saveFromInitialized: (trx, actor, input) =>

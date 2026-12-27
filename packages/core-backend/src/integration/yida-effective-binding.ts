@@ -117,6 +117,14 @@ export async function readYidaCredentialGeneration(trx: Queryable, actor: YidaAc
   return { credentialGeneration: verified.credentialGeneration, credentialChangedAt: row.updated_at.toISOString() }
 }
 
+// The caller already proved the live actor and locked the initialization slot.
+export async function registeredYidaReceipt(trx: Queryable, scope: Scope, anchorCommand: string, requested?: string) {
+  const first = receipt((await trx.query('SELECT * FROM integration_yida_initializations WHERE slot=1')).rows, scope)
+  if (!first || first.slot !== 1 || first.commandId !== anchorCommand) return null
+  if (requested === undefined || requested === first.targetRef) return first
+  return additionalReceipt(trx, scope, requested, anchorCommand)
+}
+
 /** Private composition. The caller owns the READ COMMITTED transaction and its locks. */
 export function createYidaBindingResolver(verify: YidaBindingVerifier) {
   return async function resolveYidaBinding(trx: Queryable, actor: YidaActor, selector: Selector,
@@ -143,12 +151,8 @@ export function createYidaBindingResolver(verify: YidaBindingVerifier) {
 
       // The immutable receipts select the exact target before the plugin locks and opens any material.
       const scope = Object.freeze({ tenantId, workspaceId: null, ownerId: fixedOwnerId })
-      let selected = receipt((await trx.query('SELECT * FROM integration_yida_initializations WHERE slot=1')).rows, scope)
-      if (!selected || selected.slot !== 1 || selected.commandId !== anchor.command_id) fail()
-      if (requested !== undefined && requested !== selected.targetRef) {
-        selected = await additionalReceipt(trx, scope, requested, anchor.command_id)
-        if (!selected) fail()
-      }
+      const selected = await registeredYidaReceipt(trx, scope, anchor.command_id, requested)
+      if (!selected) fail()
 
       const { operationId, evidenceVersion, ...target } = await verifyReceipt(trx, scope, selected, verify)
       return Object.freeze({ kind: 'target', ...identity, ...target,

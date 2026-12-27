@@ -603,6 +603,9 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
       await second.client.query('COMMIT')
     } catch (error) { await second.client.query('ROLLBACK'); throw error }
     const before = await evidence()
+    const expired = { grantId: old.grantId, status: 'expired', remainingAttempts: 0, expiresAt: old.expiresAt }
+    expect(await first.service.inspect({ grantId: old.grantId })).toMatchObject(expired)
+    expect(await first.service.approve(f.request)).toMatchObject({ ...expired, reused: true })
     await rejected(first.service.admit({ grantId: old.grantId, submissionId: 'old-submission' }), 'CONFLICT')
     expect(await evidence()).toEqual(before)
     const fresh = await first.service.approve({ ...f.request, confirmationId: 'new-confirmation' })

@@ -76,7 +76,7 @@ test('private binding and producer are closed, actor-bound and inert at construc
   // Y2 adds the two multi-target methods; the host gates them behind INTEGRATION_YIDA_MULTI_TARGET_ENABLED.
   assert.deepEqual(Object.keys(producer), ['initializeInTransaction', 'registerTargetInTransaction',
     'listTargetsInTransaction', 'inspectDraftInTransaction', 'readInitializedConnectionInTransaction',
-    'verifyTargetConnectionInTransaction'])
+    'verifyTargetConnectionInTransaction', 'readRotationTargetInTransaction', 'rotateCredentialsInTransaction'])
   assert(Object.isFrozen(binding) && Object.isFrozen(producer))
   assert.equal(f.statements.length, 0)
   assert.throws(() => createYidaInitializationBinding({ security: f.security, db: {} }), fixed('INPUT'))
@@ -236,9 +236,45 @@ test('re-anchors 1 → 2 → 3 keep the approved form intact and only the new ex
     for (const [index, old] of previous.entries()) {
       assert.equal(await f.matches(old), false)
       await assert.rejects(f.load(index + 1), { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
+      await assert.rejects(f.send.loadExecutionMaterialInTransaction(f.raw, { credentialRef, credentialGeneration: index + 1 }),
+        { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
     }
     assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
     previous.push(request.material)
+  }
+})
+
+test('owner changes bind the whole replay request, even after another change, without exposing material', async () => {
+  const f = await rotationFixture()
+  const change = { ...f.change(1), connectionId: randomUUID() }
+  const { commandId, targetRef, connectionId, executionIdentity: executor } = change
+  const request = { commandId, targetRef, connectionId, expectedGeneration: 1, executor, confirm: true }
+  const inspect = patch => f.producer.readRotationTargetInTransaction(f.raw, { ...request, ...patch })
+  const apply = input => f.producer.rotateCredentialsInTransaction(f.raw, input)
+  f.statements.length = 0
+  assert.equal((await inspect()).command, 'new')
+  assert.equal(await apply({ ...change, material: f.original.material, executionIdentity: f.original.material.userId }), false)
+  assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+  assert.equal((await apply(change)).credentialGeneration, 2)
+  assert.equal((await apply({ ...f.change(2), connectionId: randomUUID() })).credentialGeneration, 3)
+  const replay = await inspect()
+  assert.equal(replay.command, 'replay')
+  for (const value of Object.values(change.material)) assert.equal(JSON.stringify(replay).includes(value), false)
+  for (const patch of [{ connectionId: randomUUID() }, { executor: 'other' }, { expectedGeneration: 2 }]) {
+    assert.equal((await inspect(patch)).command, 'conflict')
+  }
+  assert.equal(f.rows.get(REANCHORS).length, 2)
+})
+
+test('changing just one of the four credential values is a change', async () => {
+  for (const key of Object.keys(material())) {
+    const f = await rotationFixture(), change = f.change(1)
+    const next = { ...f.original.material, [key]: change.material[key] }
+    const result = await f.producer.rotateCredentialsInTransaction(f.raw, {
+      ...change, material: next, executionIdentity: next.userId, connectionId: randomUUID(),
+    })
+    assert.equal(result.credentialGeneration, 2)
+    assert.equal(await f.matches(next), true)
   }
 })
 

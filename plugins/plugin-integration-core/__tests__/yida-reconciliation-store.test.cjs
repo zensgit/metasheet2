@@ -19,9 +19,10 @@ const digest = (label) => crypto.createHash('sha256').update(label).digest('hex'
 async function harness(mode = 'register', pageSize = 2) {
   const plan = await planPromise
   const memory = createMemoryDb()
-  const store = createYidaReconciliationStore({ db: memory.db, context: CONTEXT })
+  const target = { target_ref: TARGET, credential_generation: 1 }
+  const store = createYidaReconciliationStore({ db: memory.db, context: CONTEXT, readTarget: async () => ({ target }) })
   const run = await memory.db.transaction(trx => store.openRunInTransaction(trx, { commandId: crypto.randomUUID(), targetRef: TARGET,
-    projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: digest('layout'), mode, pageSize }))
+    credentialGeneration: 1, projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: digest('layout'), mode, pageSize }))
   const commit = (pageNumber, entries, totalCount = 4) => store.commitPage({ runId: run.id, pageNumber, totalCount,
     responseDigest: digest(`page-${pageNumber}`), entries,
     evidence: { targetRef: TARGET, planRevision: digest('plan'), formUuid: 'synthetic-form', credentialRef: 'synthetic-credential',
@@ -29,7 +30,7 @@ async function harness(mode = 'register', pageSize = 2) {
         formUuid: 'synthetic-form', observedInstanceId, businessKeyDigest }) },
     classify: (holder, observedInstanceId) => plan.classifyYidaReconcileRecord({ mode, holder, observedInstanceId }),
     completion: (input) => plan.yidaReconcileCompletion({ ...input, pageSize }) })
-  return { memory, store, run, commit }
+  return { memory, store, run, commit, target }
 }
 const comparable = (id, key) => ({ observedInstanceId: id, kind: 'comparable', businessKeyDigest: digest(key) })
 
@@ -82,6 +83,22 @@ test('RC7: a page already committed by another step is STALE and writes nothing'
   const before = memory.rows(LEDGER).length
   await assert.rejects(commit(1, [comparable('FINST-1', 'K1')]), { code: 'YIDA_RECONCILE_STORE_STALE' })
   assert.equal(memory.rows(LEDGER).length, before)
+})
+
+test('a page, completion or failure can only be written with the current generation of its run', async () => {
+  const { memory, store, run, commit, target } = await harness()
+  assert.equal(run.credential_generation, 1)
+  target.credential_generation = 2
+  const conflict = { code: 'YIDA_RECONCILE_STORE_CONFLICT' }
+  await assert.rejects(commit(1, [comparable('FINST-1', 'K1')], 1), conflict)
+  for (const credentialGeneration of [1, 2]) {
+    await assert.rejects(store.failRun({ runId: run.id, pageNumber: 1, code: 'RETRY', targetRef: TARGET, credentialGeneration }), conflict)
+  }
+  await assert.rejects(memory.db.transaction(trx => store.abandonRunningInTransaction(trx, {
+    targetRef: TARGET, credentialGeneration: 2 })), conflict)
+  assert.equal(memory.rows(LEDGER).length, 0)
+  assert.equal(memory.rows('integration_yida_reconciliation_pages').length, 0)
+  assert.equal((await store.inspect({ runId: run.id })).status, 'running')
 })
 
 test('RC7: a concurrent reservation on the fence makes the page RETRY with nothing written', async () => {
@@ -148,20 +165,20 @@ test('RC7: total-count change at completion fails the run for good; a failed run
   assert.equal(final.run.lastErrorCode, 'TOTAL_CHANGED')
   const reopened = await other.memory.db.transaction(trx => other.store.openRunInTransaction(trx, {
     commandId: other.memory.rows('integration_yida_reconciliation_runs')[0].command_id, targetRef: TARGET, projectNo: 'DEMO-P1',
-    projectKeyTarget: 'project', keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 }))
+    credentialGeneration: 1, projectKeyTarget: 'project', keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 }))
   assert.equal(reopened.status, 'failed')
   // RETRY is resumable.
   const third = await harness()
-  await third.store.failRun({ runId: third.run.id, code: 'RETRY' })
+  await third.store.failRun({ runId: third.run.id, pageNumber: 1, code: 'RETRY', targetRef: TARGET, credentialGeneration: 1 })
   const resumed = await third.memory.db.transaction(trx => third.store.openRunInTransaction(trx, {
     commandId: third.run.command_id, targetRef: TARGET, projectNo: 'DEMO-P1', projectKeyTarget: 'project',
-    keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 }))
+    credentialGeneration: 1, keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 }))
   assert.equal(resumed.status, 'running')
   assert.equal(resumed.last_error_code, null)
   // Same commandId, different project or mode: CONFLICT.
   await assert.rejects(third.memory.db.transaction(trx => third.store.openRunInTransaction(trx, {
     commandId: third.run.command_id, targetRef: TARGET, projectNo: 'DEMO-P2', projectKeyTarget: 'project',
-    keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 })), { code: 'YIDA_RECONCILE_STORE_CONFLICT' })
+    credentialGeneration: 1, keyDefinitionDigest: digest('layout'), mode: 'register', pageSize: 2 })), { code: 'YIDA_RECONCILE_STORE_CONFLICT' })
 })
 
 test('RC7: the store projection never carries the project number', async () => {

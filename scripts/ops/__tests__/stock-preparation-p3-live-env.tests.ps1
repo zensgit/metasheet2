@@ -37,6 +37,7 @@ foreach ($d in @('C:\Users\Administrator\AppData\Roaming\npm', (Join-Path $env:U
 # machine/user columns: the harness never writes machine or user env; it only checks they are absent for
 # every key it uses, so every expected line below can say machine=absent user=absent
 $allTestKeys = @('AUTOMATION_CLASSB_OUTBOUND_ENABLED', 'NODE_ENV', 'MULTITABLE_EMAIL_TRANSPORT', 'TASKS_ENABLED', 'RBAC_BYPASS',
+  'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED',
   'DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED', 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED', 'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
   'INTEGRATION_AUTOMATION_RUN_APPLY_ENABLED', 'INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS', 'INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS',
   'INTEGRATION_CORE_STOCK_PREPARATION_PILOT_PATH', 'INTEGRATION_AUTOMATION_RUN_PIPELINE_WRITE_ENABLED',
@@ -215,11 +216,11 @@ Show 'case 9 (bad key)' $o9
 Check 'case9' $o9 @('LIVEENV_RESULT keys=0 status=incomplete reason=bad_key') @()
 $o10 = Run $script $r2 $homeAlive @()
 Show 'case 10 (default key list)' $o10
-Check 'case10' $o10 @('LIVEENV_RESULT keys=40 status=complete') @()
+Check 'case10' $o10 @('LIVEENV_RESULT keys=41 status=complete') @()
 $keyLines10 = @($o10 | Where-Object { $_ -like 'LIVEENV key=*' })
-if ($keyLines10.Count -eq 40) { $pass++ } else { $fail++; ('  FAIL case10: key lines=' + $keyLines10.Count) }
+if ($keyLines10.Count -eq 41) { $pass++ } else { $fail++; ('  FAIL case10: key lines=' + $keyLines10.Count) }
 $gl = @($o10 | Where-Object { $_ -like 'LIVEENV_GATE *' })
-if ($gl.Count -eq 1 -and $gl[0] -match '^LIVEENV_GATE on=(\d+) review=(\d+) unknown=(\d+) off=(\d+) record=(\d+)$' -and ([int]$matches[1] + [int]$matches[2] + [int]$matches[3] + [int]$matches[4]) -eq 33 -and [int]$matches[5] -eq 7) { $pass++ } else { $fail++; '  FAIL case10: gate sum' }
+if ($gl.Count -eq 1 -and $gl[0] -match '^LIVEENV_GATE on=(\d+) review=(\d+) unknown=(\d+) off=(\d+) record=(\d+)$' -and ([int]$matches[1] + [int]$matches[2] + [int]$matches[3] + [int]$matches[4]) -eq 34 -and [int]$matches[5] -eq 7) { $pass++ } else { $fail++; '  FAIL case10: gate sum' }
 foreach ($nk in @('INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED kind=boolean', 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED kind=boolean', 'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED kind=boolean',
     'INTEGRATION_AUTOMATION_RUN_APPLY_ENABLED kind=boolean', 'INTEGRATION_AUTOMATION_RUN_PIPELINE_WRITE_ENABLED kind=boolean', 'DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED kind=boolean',
     'INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS kind=list', 'INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS kind=list')) {
@@ -481,12 +482,14 @@ $activationKey = 'DELEGATED_SCOPE_ACTIVATION_ENABLED'
 $maxAgeKey = 'EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS'
 $revocationKey = 'DIRECTORY_DEPROVISION_REVOKE_CREDENTIALS_ENABLED'
 $formFieldsKey = 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED'
+$rotationKey = 'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED'
 $keys23 = @('-Keys', ($activationKey, $maxAgeKey, $revocationKey -join ','))
 Check 'case10-new-defaults' $o10 @(
   (L $activationKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
   (L $maxAgeKey 'absent' 'absent' 'absent' 'none' 'none' 'numeric' 'numeric-stops' 'off'),
   (L $revocationKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
   (L $formFieldsKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
+  (L $rotationKey 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off'),
   (L 'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED' 'absent' 'absent' 'absent' 'none' 'none' 'boolean' 'true-stops' 'off')
 ) @()
 foreach ($numeric in @(
@@ -522,7 +525,7 @@ Check 'form-fields-on-in-process' (Run $script $formFieldsRoot $homeAlive @('-Ke
 ) @()
 
 # The running backend and both files are clear; only the launch environment is on.
-foreach ($shellKey in @('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED', $formFieldsKey)) {
+foreach ($shellKey in @('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED', $formFieldsKey, $rotationKey)) {
   $previous = [Environment]::GetEnvironmentVariable($shellKey, 'Process')
   try {
     [Environment]::SetEnvironmentVariable($shellKey, 'true', 'Process')

@@ -4,6 +4,7 @@
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_RECONCILIATION_GENERATION_UP_SQL } from '../../src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -1355,10 +1356,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     expect(await draftCounts()).toEqual(sealed)
   })
 
-  // R-71 ⑦.5 RC14 (plan §3.7 layer 2): a legacy record registered by the cut-over reconciliation occupies the
-  // 091 create fence for its seven keys, so the full owner send stack never creates it again. The legacy record
-  // carries the empty-allowed key (parentCode) as null, the planner folds it to '': the digests must still meet.
-  it('R-71 ⑦.5 RC14: a reconciled legacy record blocks the same seven keys at admission with zero form POST; another key still sends', async () => {
+  async function reconciliationFixture(held?: { gate: Latch; failure: boolean }) {
     const lib = path.join(root, 'plugins/plugin-integration-core/lib')
     const planner = await importNative(pathToFileURL(path.join(lib, 'yida-static-plan.mjs')).href) as {
       createYidaProtocolExample(): { config: Row; text: string } }
@@ -1373,6 +1371,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     // Deployment order: 033000 (reason CHECK) and 110300 (in ddl) before 110700.
     await owner.query(receipt.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL)
     await owner.query(reconcile.YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     const example = planner.createYidaProtocolExample()
     const sevenKey: Input = { config: { ...example.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' } },
       rowsText: example.text, allocation: { mode: 'original' } }
@@ -1392,6 +1391,11 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       }
       if (pathname === '/v1.0/yida/forms/instances/advances/query') {
         calls.search++
+        if (held && calls.search === 1) {
+          held.gate.enter()
+          await held.gate.open
+          if (held.failure) return new Response('{}', { status: 500 })
+        }
         const body = JSON.parse(String(init.body)) as Row
         expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', 1])
         return new Response(JSON.stringify({ pageNumber: 1, totalCount: 1,
@@ -1406,6 +1410,53 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const reconciler = createYidaReconciliationPort({ db: first.db, security,
       context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner', actorId: 'synthetic-owner' },
       fetch: fetchDouble, readEnablement: () => 'true', readProjectSheetsEnablement: () => undefined, timeoutMs: 10000, sleep: async () => {} })
+    return { reconciler, keyTargets, calls, draft, fetchDouble }
+  }
+
+  it.each(['page', 'failure'])('a late reconciliation %s cannot write or resume after a credential change', async kind => {
+    const gate = latch()
+    const { reconciler, keyTargets, calls } = await reconciliationFixture({ gate, failure: kind === 'failure' })
+    const lib = path.join(root, 'plugins/plugin-integration-core/lib')
+    const { createInternalYidaTargetReanchorWriter, createInternalYidaApprovedTargetTransactionReader } =
+      await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)
+    const { createYidaReconciliationStore } = requireCjs(path.join(lib, 'yida-reconciliation-store.cjs'))
+    const store = createYidaReconciliationStore({ db: second.db, context: context() })
+    const read = createInternalYidaApprovedTargetTransactionReader({ security, context: context() })
+    const write = createInternalYidaTargetReanchorWriter({ security })
+    const request = { commandId: randomUUID(), mode: 'register', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
+      expectedKeyTargets: keyTargets }
+    const pending = outcome(reconciler.step(request))
+    try {
+      await reached(gate)
+      const db = second.db as { transaction<T>(callback: (trx: unknown) => Promise<T>): Promise<T> }
+      await db.transaction(async trx => {
+        const { target } = await read(trx)
+        const targetRef = target.target_ref
+        await store.abandonRunningInTransaction(trx, { targetRef, credentialGeneration: target.credential_generation })
+        const next = { ...material(), userId: 'synthetic-next-executor' }
+        await write({ query: (sql: string, params: unknown[]) => second.client.query(sql, params) },
+          { tenantId: context().tenantId, workspaceId: null, fixedOwnerId: context().ownerId, actingUserId: context().ownerId },
+          { commandId: randomUUID(), targetRef, credentialRef: target.credential_ref, expectedGeneration: 1, material: next,
+            executionIdentity: next.userId, organizationId: 'synthetic-organization' })
+      })
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: false, code: 'YIDA_RECONCILE_CONFLICT' })
+    await rejected(reconciler.step(request), 'YIDA_RECONCILE_CONFLICT')
+    expect(calls).toEqual({ token: 1, search: 1, form: 0, other: 0 })
+    expect(await tableRows('integration_yida_reconciliation_runs')).toMatchObject([
+      { status: 'failed', last_error_code: 'ABORTED', credential_generation: 1, pages_done: 0 }])
+    expect(await tableRows('integration_yida_reconciliation_pages')).toEqual([])
+    expect(await tableRows(LEDGER)).toEqual([])
+    const fresh = await reconciler.step({ ...request, commandId: randomUUID() })
+    expect([fresh.status, fresh.counts.registered]).toEqual(['completed', 1])
+    expect((await tableRows(LEDGER))[0].credential_generation).toBe(2)
+  })
+
+  // R-71 ⑦.5 RC14 (plan §3.7 layer 2): a legacy record registered by the cut-over reconciliation occupies the
+  // 091 create fence for its seven keys, so the full owner send stack never creates it again. The legacy record
+  // carries the empty-allowed key (parentCode) as null, the planner folds it to '': the digests must still meet.
+  it('R-71 ⑦.5 RC14: a reconciled legacy record blocks the same seven keys at admission with zero form POST; another key still sends', async () => {
+    const { reconciler, keyTargets, calls, draft, fetchDouble } = await reconciliationFixture()
     const run = await reconciler.step({ commandId: randomUUID(), mode: 'register', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
       expectedKeyTargets: keyTargets })
     expect([run.status, run.counts.registered, run.counts.key_unmatchable, run.lastErrorCode]).toEqual(['completed', 1, 0, null])

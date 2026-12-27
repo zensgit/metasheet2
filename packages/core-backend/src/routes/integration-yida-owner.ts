@@ -6,6 +6,7 @@ import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-ser
 import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
+import type { YidaRotationInput } from '../integration/yida-credential-rotation-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
@@ -21,6 +22,7 @@ export type YidaOwnerHttpPort = Pick<ReturnType<typeof createYidaOwnerRuntime>,
   & Partial<Pick<ReturnType<typeof createYidaOwnerRuntime>, 'multiTargetEnabled' | 'sheetSourceEnabled' | 'proveDraftOwner'
     | 'issueConfirmWritebackEnabled' | 'issueConfirmWriteback'>>
 export type YidaInitializationHttpPort = Readonly<{
+  rotateCredentials?(actor: YidaOwnerActor, input: YidaRotationInput, options: { signal: AbortSignal }): Promise<unknown>
   status(actor: YidaOwnerActor, options: { signal: AbortSignal }, forTargets?: boolean): Promise<unknown>
   initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
   createConnectionFromInitialized?(actor: YidaOwnerActor,
@@ -625,7 +627,9 @@ function sendError(res: Response, error: unknown) {
   // not a conflict with the slot's state.
   const initializationStatus: Readonly<Record<string, number>> = { INPUT: 400, DENIED: 403, CONFLICT: 409, CANCELLED: 409,
     INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403, FORM_READ_REQUIRED: 409,
-    APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409 }
+    APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409,
+    TARGET_UNAVAILABLE: 409, GENERATION_CHANGED: 409, EXECUTOR_MISMATCH: 409, CONNECTION_TEST_REQUIRED: 409,
+    ORGANIZATION_MISMATCH: 409, SAME_CREDENTIALS: 409, SENDING_IN_PROGRESS: 409, OPEN_AUTHORIZATIONS: 409, COMMAND_CONFLICT: 409 }
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
   const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
@@ -641,6 +645,12 @@ export const yidaOwnerNoStoreMiddleware: RequestHandler = (_req, res, next) => {
 export const yidaOwnerJsonOnlyMiddleware: RequestHandler = (req, res, next) => {
   if (req.method === 'POST' && !req.is('application/json')) {
     res.status(415).json({ ok: false, error: { code: 'YIDA_OWNER_HTTP_INPUT' } })
+    return
+  }
+  // This mount precedes session lookups. The runtime checks again before opening its transaction.
+  if (req.method === 'POST' && /^\/credential-rotation\/?$/iu.test(req.path)
+    && process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED !== 'true') {
+    res.status(403).json({ ok: false, error: { code: 'YIDA_INITIALIZATION_DISABLED' } })
     return
   }
   next()
@@ -794,6 +804,20 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         savedConnectionsEnabled(), setupDraftsEnabled())
       if (view.status !== 'initialized' || view.credentialGeneration !== undefined) fail()
       return view
+    })
+  }))
+  router.post('/credential-rotation', route(200, async (req, owner, signal) => {
+    const body = record(req.body, ['commandId', 'targetRef', 'connectionId', 'expectedGeneration', 'executor', 'confirm'])
+    if (body.confirm !== true) fail()
+    const commandId = id(body.commandId), targetRef = id(body.targetRef)
+    const expectedGeneration = integer(body.expectedGeneration, 1, 2147483646)
+    if (!initializationPort?.rotateCredentials) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    const result = await initializationPort.rotateCredentials(owner, { commandId, targetRef, expectedGeneration,
+      connectionId: id(body.connectionId), executor: credential(body.executor, 128), confirm: true }, { signal })
+    return dto(() => {
+      const row = record(result, ['commandId', 'targetRef', 'credentialGeneration'])
+      if (row.commandId !== commandId || row.targetRef !== targetRef || row.credentialGeneration !== expectedGeneration + 1) fail()
+      return { commandId, targetRef, credentialGeneration: expectedGeneration + 1 }
     })
   }))
   // Y2: list / register additional targets. While OFF these fall through to the generic 404 below.

@@ -34,7 +34,8 @@ test('the YiDa real-PG suites are registered in their real execution lane withou
     'tests/integration/yida-host-boundaries-realdb.test.ts',
     'tests/integration/yida-host-initialization-barrier-realdb.test.ts',
     'tests/integration/yida-host-connection-test-realdb.test.ts',
-    'tests/integration/yida-connection-test-http-realdb.test.ts']
+    'tests/integration/yida-connection-test-http-realdb.test.ts',
+    'tests/integration/yida-credential-rotation-realdb.test.ts']
   const workflow = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/plugin-tests.yml'), 'utf8'))
   const { requiredSuiteJob } = await import('../../../scripts/ops/plugin-tests-workflow-contract.mjs')
   const step = requiredSuiteJob(workflow, 'runtime-db').steps.find((entry) => entry.id === 'external-system-delete-bind-lock-protocol-real-db')
@@ -66,7 +67,7 @@ test('the YiDa real-PG suites are registered in their real execution lane withou
   // The check reads the same report (vitest resolves outputFile against packages/core-backend; the
   // step's own shell runs at the repository root) and the step's whole file count.
   assert.equal(lines[2], `node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json ${lane.length}`)
-  assert.equal(lane.length, 15)
+  assert.equal(lane.length, 16)
   // A local run's report is gitignored, so a committed stale clean report cannot stand in for this run's.
   assert.equal(fs.readFileSync(path.join(root, '.gitignore'), 'utf8').split(/\r?\n/).includes('artifacts/yida-realdb/'), true)
   // The checker's behaviour is tested only in this plugin chain, so a checker-only change must make the
