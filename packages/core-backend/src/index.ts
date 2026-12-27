@@ -167,7 +167,7 @@ import {
 import { APIGateway } from './gateway/APIGateway'
 import { getPoolStats } from './db/pg'
 import { getBuildInfo } from './config/build-info'
-import { isDatabaseSchemaError } from './utils/database-errors'
+import { isDatabaseConnectionLossError, isDatabaseSchemaError } from './utils/database-errors'
 import { startOperationAuditRetention } from './audit/operation-audit-retention'
 import { startAuditLogPartitionEnsure } from './audit/audit-partition-schedule'
 import { startMultitableAttachmentCleanup, startMultitableAttachmentBlobPurge } from './multitable/attachment-orphan-retention'
@@ -840,6 +840,7 @@ export class MetaSheetServer {
   private readonly manageProcessSignals: boolean
   /** MO-A2b / X.8 E1: what this process knows about the multi-organization latch (src/org/multi-org-fence.ts). */
   private readonly multiOrgFence: MultiOrgFence
+  private startupDatabaseLossStep?: string
 
   // IoC Container
   private injector: Injector
@@ -1030,7 +1031,13 @@ export class MetaSheetServer {
 
       database: {
         query: async (sql: string, params?: unknown[]) => {
-          return (await poolManager.get().query(sql, params)).rows
+          try {
+            return (await poolManager.get().query(sql, params)).rows
+          } catch (error) {
+            // A plugin may read something only once, while it is activated, and go on without it.
+            this.recordStartupDatabaseLoss('plugins', error)
+            throw error
+          }
         },
         transaction: async <T>(callback: (trx: import('./types/plugin').DatabaseTransaction) => Promise<T>): Promise<T> => {
           return poolManager.get().transaction(async (client) => {
@@ -4143,6 +4150,8 @@ export class MetaSheetServer {
       )
       this.disabledPlugins = new Set(result.rows.map(row => row.name))
     } catch (error) {
+      // Skip activation in the enclosing plugin block, even before startup rolls back.
+      if (this.recordStartupDatabaseLoss('disabled plugin registry', error)) throw error
       if (isDatabaseSchemaError(error)) {
         return
       }
@@ -4687,6 +4696,12 @@ export class MetaSheetServer {
     }
   }
 
+  private recordStartupDatabaseLoss(step: string, error: unknown): boolean {
+    if (!isDatabaseConnectionLossError(error) || !secretManager.get('DATABASE_URL')) return false
+    this.startupDatabaseLossStep ??= step
+    return true
+  }
+
   private async startOnce(): Promise<void> {
     this.assertStartupNotCancelled()
     // IoC: Load configuration
@@ -4747,6 +4762,7 @@ export class MetaSheetServer {
       try {
         await initializeEventBusService(coreAPI)
       } catch (e) {
+        this.recordStartupDatabaseLoss('event bus', e)
         // 降级容错：记录错误但继续启动，使 Redis / metrics 在缺表或总线故障时仍可观测
         this.logger.error('EventBusService initialization failed; continuing in degraded mode', e as Error)
       }
@@ -4812,7 +4828,13 @@ export class MetaSheetServer {
         notificationService,
       )
       pendingAutomationService.init()
-      await pendingAutomationService.loadAndRegisterAllScheduled()
+      // Redis setup is separate and scheduler.ready absorbs election failures.
+      try {
+        await pendingAutomationService.loadAndRegisterAllScheduled()
+      } catch (error) {
+        this.recordStartupDatabaseLoss('scheduled automation rules', error)
+        throw error
+      }
       // Full chain succeeded — publish atomically (nothing downstream can ever observe a partial init).
       this.automationService = pendingAutomationService
       this.automationServiceReady = true
@@ -4956,6 +4978,7 @@ export class MetaSheetServer {
       await initializeDataSourceManager(kyselyDbDataSources)
       this.logger.info('DataSourceManager persistence initialized')
     } catch (e) {
+      this.recordStartupDatabaseLoss('data sources', e)
       this.logger.error('DataSourceManager initialization failed; continuing in degraded mode', e as Error)
     }
 
@@ -4986,6 +5009,7 @@ export class MetaSheetServer {
       await startDirectorySyncScheduler()
       this.logger.info('Directory sync scheduler initialized')
     } catch (e) {
+      this.recordStartupDatabaseLoss('directory sync schedules', e)
       this.logger.error('Directory sync scheduler initialization failed; continuing in degraded mode', e as Error)
     }
 
@@ -5360,6 +5384,7 @@ export class MetaSheetServer {
       const reconciled = await reconcileOrphanedBulkJobs(bulkPool.query.bind(bulkPool) as AiUsageQueryFn)
       this.logger.info(`AI bulk-fill orphaned-job reconcile: ${reconciled} job(s) marked errored`)
     } catch (e) {
+      this.recordStartupDatabaseLoss('orphaned AI jobs', e)
       this.logger.error('AI bulk-fill orphaned-job reconcile failed; continuing in degraded mode', e as Error)
     }
 
@@ -5918,6 +5943,9 @@ export class MetaSheetServer {
     this.installGlobalErrorHandler()
 
     this.assertStartupNotCancelled()
+    if (this.startupDatabaseLossStep) {
+      throw new Error(`Database connection lost during startup (${this.startupDatabaseLossStep}). Restart required before serving requests.`)
+    }
     this.logger.info('Starting HTTP server listen phase...')
     await new Promise<void>((resolve, reject) => {
       const onError = (err: NodeJS.ErrnoException) => {
