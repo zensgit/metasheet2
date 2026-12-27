@@ -45,6 +45,10 @@ export function isRowWriteBackEnabled(env: NodeJS.ProcessEnv = process.env): boo
   return env.INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED === 'true'
 }
 
+export function isRowFillEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_ROW_FILL_ENABLED === 'true'
+}
+
 /** Off: `onError: 'continue'` cannot be saved, and a stored one stops the rule like any other step. */
 export function isStepOnErrorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED === 'true'
@@ -74,7 +78,7 @@ export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
 const DAY_MINUTES = 24 * 60
 
 const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
-const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
+const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack', 'forEditors'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
@@ -97,6 +101,7 @@ export interface CallConnectionRowInput {
   columns: Record<string, string>
   /** Field id of the picked row to the column of the LAST read or convert step it takes, once a person confirms. */
   writeBack?: Record<string, string>
+  forEditors?: true
 }
 
 export interface CallConnectionConfig {
@@ -132,8 +137,12 @@ function unknownKey(value: Record<string, unknown>, allowed: ReadonlySet<string>
   return Object.keys(value).find((key) => !allowed.has(key))
 }
 
-function copyRowInput({ columns, writeBack }: CallConnectionRowInput): CallConnectionRowInput {
-  return { columns: { ...columns }, ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}) }
+function copyRowInput({ columns, writeBack, forEditors }: CallConnectionRowInput): CallConnectionRowInput {
+  return {
+    columns: { ...columns },
+    ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}),
+    ...(forEditors === true ? { forEditors: true as const } : {}),
+  }
 }
 
 /** Returns the client's half of the config, or the refusal the save answers. */
@@ -150,7 +159,7 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
 
   const { rowInput } = config
   if (rowInput !== undefined) {
-    if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> } }')
+    if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> }, forEditors?: true }')
     const columns = Object.entries(rowInput.columns)
     if (columns.length === 0 || columns.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.columns must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
     if (columns.some(([name, fieldId]) => !isUsableColumnName(name) || typeof fieldId !== 'string' || !ID.test(fieldId))) {
@@ -160,6 +169,9 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
       const targets = isRecord(rowInput.writeBack) ? Object.entries(rowInput.writeBack) : []
       if (targets.length === 0 || targets.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.writeBack must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
       if (targets.some(([fieldId, column]) => !ID.test(fieldId) || !isUsableColumnName(column))) return refuse('.rowInput.writeBack must map field ids to result columns')
+    }
+    if ('forEditors' in rowInput && (rowInput.forEditors !== true || rowInput.writeBack === undefined)) {
+      return refuse('.rowInput.forEditors must be true and needs rowInput.writeBack')
     }
   }
 
