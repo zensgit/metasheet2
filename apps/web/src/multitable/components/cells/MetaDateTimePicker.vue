@@ -22,6 +22,9 @@
       class="meta-datetime-picker__panel"
       data-meta-datetime-picker-panel=""
       @mousedown="onPanelMouseDown"
+      @keydown="onPanelKeydown"
+      @keyup="onPanelKeyup"
+      @focusout="onPanelFocusOut"
     >
       <MsCalendarPanel
         ref="calendar"
@@ -59,6 +62,8 @@ const props = defineProps<{
   /** IANA zone the wall clock is picked in (resolveDateTimeTimezone(field.property)). */
   timezone: string
   disabled?: boolean
+  /** Grid opt-in. Off everywhere else, so a Tab out of this panel does nothing on its own. */
+  focusLeave?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -66,6 +71,8 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
   (e: 'open', value: boolean): void
   (e: 'cancel'): void
+  /** Tab/Shift+Tab left the panel for another element, or for no element at all. */
+  (e: 'focusLeave', event: FocusEvent): void
 }>()
 
 const { isZh } = useLocale()
@@ -82,6 +89,7 @@ const seededTime = ref('')
 const timeInvalid = ref(false)
 const confirmHeld = ref(false)
 let suppressCancel = false
+let tabLeaveArmed = false
 
 function pad(value: number, width = 2): string {
   return String(value).padStart(width, '0')
@@ -121,6 +129,7 @@ watch([open, () => props.modelValue, () => props.timezone], ([isOpen, value, zon
 })
 
 watch(open, (isOpen, wasOpen) => {
+  if (!isOpen) tabLeaveArmed = false
   emit('open', isOpen)
   if (!wasOpen || isOpen) return
   const suppress = suppressCancel
@@ -135,6 +144,7 @@ function openCalendar() {
 }
 
 function close() {
+  tabLeaveArmed = false
   open.value = false
 }
 
@@ -150,6 +160,25 @@ function onPanelMouseDown(event: MouseEvent) {
   const target = event.target
   if (target instanceof Element && target.closest('input, textarea, select')) return
   event.preventDefault()
+}
+
+function onPanelKeydown(event: KeyboardEvent) {
+  if (!props.focusLeave || event.key !== 'Tab' || event.defaultPrevented || isImeKeyEvent(event)) return
+  tabLeaveArmed = true
+}
+
+function onPanelKeyup(event: KeyboardEvent) {
+  if (event.key === 'Tab') tabLeaveArmed = false
+}
+
+function onPanelFocusOut(event: FocusEvent) {
+  if (!props.focusLeave || !tabLeaveArmed) return
+  tabLeaveArmed = false
+  const related = event.relatedTarget
+  if (related instanceof Element && related.closest('[data-meta-datetime-picker-panel], [data-meta-datetime-picker-trigger]')) return
+  suppressCancel = true
+  close()
+  emit('focusLeave', event)
 }
 
 function draftInstant(): string | null {

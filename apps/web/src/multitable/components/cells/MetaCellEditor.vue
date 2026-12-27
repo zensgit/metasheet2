@@ -60,9 +60,11 @@
         ref="dateTimePickerRef"
         :model-value="scalarActive ? scalarValue : modelValue"
         :timezone="dateTimeZone"
+        focus-leave
         @update:model-value="onDateTimePicked"
         @open="dateTimePanelOpen = $event"
         @cancel="onDateTimePickerCancel"
+        @focus-leave="onDateTimePanelLeave"
       />
       <span
         v-if="dateTimeInvalid"
@@ -814,6 +816,10 @@ function dateTimeFocusStays(event: FocusEvent): boolean {
   const related = event.relatedTarget
   if (!(related instanceof Element)) return false
   return !!related.closest('[data-meta-datetime-picker-panel], [data-meta-datetime-picker-trigger]')
+}
+function onDateTimePanelLeave(event: FocusEvent) {
+  if (!allowRealtimeEdit()) return
+  onDateTimeBlur(event)
 }
 function onDateTimeBlur(e: FocusEvent) {
   if (props.hostCommitPolicy !== 'grid') return
