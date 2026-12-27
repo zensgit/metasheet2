@@ -1500,6 +1500,7 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
         await flushUi()
         expect(patch).not.toHaveBeenCalled()
         if (kind === 'ctrl-tab-blur' || kind === 'cancelled-tab') {
+          if (kind === 'cancelled-tab') expect(document.activeElement).toBe(edge)
           expect(panel()).toBeTruthy()
           expect(root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')?.value).toBe('2028-02-29 00:20')
         } else {
