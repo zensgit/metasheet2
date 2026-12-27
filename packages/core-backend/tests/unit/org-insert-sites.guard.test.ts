@@ -175,8 +175,21 @@ describe('MO-H0 insert census: negative controls', () => {
     ['a builder verb the census does not read', ["export const plant = (db: any) => db.insert('meta_sheets').values({ id: 'x' })"]],
     ['a helper it was not taught', ["export const plant = (db: any) => db.persist('meta_sheets', { id: 'x' })"]],
     ['a helper handed the table by a constant', ["const TARGET_TABLE = 'meta_sheets'", 'export const plant = (db: any) => db.persist(TARGET_TABLE, {})']],
+    ['a helper handed the table with an alias', ["export const plant = (db: any) => db.persist('meta_sheets as s', {})"]],
+    ['a helper handed a table name put together from constants', [
+      "const PREFIX = 'meta_'", "const TARGET = PREFIX + 'sheets'", 'export const plant = (db: any) => db.persist(TARGET, {})']],
   ])('sees an insert through %s', (_shape, lines) => {
     expect(planted(...lines)).toEqual([expect.stringMatching(new RegExp(`^unregistered insert at ${PLANT}:\\d+: .*'meta_sheets \\| `))])
+  })
+
+  // Nothing in the calling file says that it writes a table: neither an insert word nor the table's name.
+  it('sees an insert whose table is a constant another file exports', () => {
+    const tables = `${SRC}/services/zz-planted-tables.ts`
+    const sites = censusWith({
+      [tables]: "export const TARGET_TABLE = 'meta_sheets'",
+      [PLANT]: "import { TARGET_TABLE } from './zz-planted-tables'\nexport const plant = (db: any) => db.persist(TARGET_TABLE, {})",
+    })
+    expect(added(sites)).toEqual([expect.stringMatching(new RegExp(`^unregistered insert at ${PLANT}:2: .*'meta_sheets \\| `))])
   })
 
   it('makes no site of a read, an update, or a word that only ends like a table', () => {

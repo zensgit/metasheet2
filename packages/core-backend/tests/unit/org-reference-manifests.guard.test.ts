@@ -240,13 +240,24 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       constantInTemplate: `(query: any) => { const TABLE = 'approval_instances'; return query(\`UPDATE \${TABLE} SET policy_snapshot = '{}'\`, []) }`,
       constantColumns: `(query: any) => { const COLUMNS = 'id, policy_snapshot'; return query(\`INSERT INTO approval_instances (\${COLUMNS}) VALUES (1, 2)\`, []) }`,
       splicedColumns: `(query: any, columns: string[]) => query(\`INSERT INTO approval_instances (\${columns.join(', ')}) VALUES (1, 2)\`, [])`,
+      // No operand is a literal: every piece is a constant, one of them itself a `+` of literals, two from another file.
+      constantsOnly: `(query: any) => { const HEAD = 'UPDATE approval_instances '; const SET = "SET policy_snapshot = '{}'"; return query(HEAD + SET, []) }`,
+      importedParts: `(query: any) => query(PART_HEAD + PART_SET, [])`,
     }
+    const parts = 'packages/core-backend/src/services/zz-e11-writer-parts.ts'
     const scratch = scratchBackend()
     try {
       const source = Object.entries(shapes).map(([name, body]) => `export const ${name} = ${body}`).join('\n')
-      fs.writeFileSync(path.join(scratch, probe), `${source}\nexport const anotherTable = (query: any) => query('UPDATE zz_other SET policy_snapshot = 1', [])\n`)
+      fs.writeFileSync(path.join(scratch, parts),
+        "export const PART_HEAD = 'UPDATE approval_instances '\nexport const PART_SET = 'SET policy_snapshot = ' + \"'{}'\"\n")
+      // Controls that are no site: another table, and a sum of numbers.
+      fs.writeFileSync(path.join(scratch, probe), [
+        "import { PART_HEAD, PART_SET } from './zz-e11-writer-parts'", source,
+        "export const anotherTable = (query: any) => query('UPDATE zz_other SET policy_snapshot = 1', [])",
+        'export const aSum = (query: any) => { const ROWS = 1000; const MORE = 1; return query(ROWS + MORE, []) }', '',
+      ].join('\n'))
       const rows = { [key]: PERSISTED_REFERENCES[key] }
-      const program = createPayloadProgram(scratch, [...bindingsOf(rows).map(b => b.file), probe])
+      const program = createPayloadProgram(scratch, [...bindingsOf(rows).map(b => b.file), probe, parts])
       const found = unboundJsonWriterSiteList(scratch, rows, program).filter(site => site.file === probe).map(site => site.fn)
       expect(found.sort()).toEqual(Object.keys(shapes).sort())
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }

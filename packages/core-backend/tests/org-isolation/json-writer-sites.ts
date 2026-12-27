@@ -91,33 +91,60 @@ function pluginSources(root: string): string[] {
   return out.sort()
 }
 
-/** The string a `const` of this file, or the type checker, gives a name; null when it cannot be read. */
-function constantString(node: ts.Expression, checker: ts.TypeChecker | undefined): string | null {
-  if (ts.isStringLiteralLike(node)) return node.text
-  if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return null
-  if (ts.isIdentifier(node)) {
-    for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
-      if (!ts.isBlock(at) && !ts.isSourceFile(at) && !ts.isModuleBlock(at)) continue
-      for (const statement of at.statements) {
-        if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue
-        for (const declaration of statement.declarationList.declarations) {
-          if (!ts.isIdentifier(declaration.name) || declaration.name.text !== node.text || !declaration.initializer) continue
-          let value: ts.Expression = declaration.initializer
-          while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isParenthesizedExpression(value)) value = value.expression
-          if (ts.isStringLiteralLike(value)) return value.text
-        }
-      }
-    }
-  }
-  const type = checker?.getTypeAtLocation(node)
-  return type?.isStringLiteral() ? type.value : null
-}
-
 const isPlus = (node: ts.Node): node is ts.BinaryExpression =>
   ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
 
 const plusOperands = (node: ts.Expression): ts.Expression[] =>
   isPlus(node) ? [...plusOperands(node.left), ...plusOperands(node.right)] : [node]
+
+const unwrapped = (node: ts.Expression): ts.Expression => {
+  let at = node
+  while (ts.isAsExpression(at) || ts.isTypeAssertionExpression(at) || ts.isParenthesizedExpression(at)
+    || ts.isSatisfiesExpression(at) || ts.isNonNullExpression(at)) at = at.expression
+  return at
+}
+
+/** What a `const` of this file, or the one a name is imported from, is initialized with. */
+function constantInitializer(node: ts.Identifier, checker: ts.TypeChecker | undefined): ts.Expression | null {
+  for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
+    if (!ts.isBlock(at) && !ts.isSourceFile(at) && !ts.isModuleBlock(at)) continue
+    for (const statement of at.statements) {
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue
+      const found = statement.declarationList.declarations.find(d => ts.isIdentifier(d.name) && d.name.text === node.text)
+      if (found) return found.initializer ?? null
+    }
+  }
+  let symbol = checker?.getSymbolAtLocation(node)
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker!.getAliasedSymbol(symbol)
+  const declared = symbol?.valueDeclaration
+  return declared && ts.isVariableDeclaration(declared) && ts.getCombinedNodeFlags(declared) & ts.NodeFlags.Const
+    ? declared.initializer ?? null : null
+}
+
+/**
+ * The string an expression stands for: a literal, or a constant of this repository, also one that is itself put
+ * together from constants; null when any part of it cannot be read.
+ */
+function constantString(node: ts.Expression, checker: ts.TypeChecker | undefined, depth = 0): string | null {
+  if (depth > 6) return null
+  const at = unwrapped(node)
+  if (ts.isStringLiteralLike(at)) return at.text
+  const read = (part: ts.Expression) => constantString(part, checker, depth + 1)
+  if (isPlus(at)) {
+    const parts = plusOperands(at).map(read)
+    return parts.some(part => part === null) ? null : parts.join('')
+  }
+  if (ts.isTemplateExpression(at)) {
+    const parts = at.templateSpans.map(span => read(span.expression))
+    return parts.some(part => part === null) ? null
+      : at.head.text + at.templateSpans.map((span, i) => parts[i] + span.literal.text).join('')
+  }
+  if (!ts.isIdentifier(at) && !ts.isPropertyAccessExpression(at)) return null
+  const initializer = ts.isIdentifier(at) ? constantInitializer(at, checker) : null
+  if (initializer) return constantString(initializer, checker, depth + 1)
+  const type = checker?.getTypeAtLocation(at)
+  return type?.isStringLiteral() ? type.value : null
+}
 
 /**
  * The text a string, template or `+` chain writes, constants folded in and `$X` where a part cannot be read; null for
@@ -143,8 +170,8 @@ function foldedSql(node: ts.Node, checker: ts.TypeChecker | undefined): { text: 
   }
   if (!isPlus(node)) return null
   const operands = plusOperands(node)
-  // A sum of numbers is not a statement.
-  if (!operands.some(operand => ts.isStringLiteralLike(operand) || ts.isTemplateExpression(operand))) return null
+  // A sum of numbers is not a statement: one operand has to be a string, or stand for one.
+  if (!operands.some(operand => ts.isTemplateExpression(operand) || constantString(operand, checker) !== null)) return null
   return { text: operands.map(part).join(''), rest }
 }
 

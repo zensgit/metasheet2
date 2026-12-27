@@ -316,6 +316,10 @@ class Sources {
     if (depth > 6) return null
     const at = unwrap(node)
     if (ts.isStringLiteralLike(at)) return at.text
+    if (isPlus(at)) {
+      const parts = plusOperands(at).map(operand => this.constant(operand, depth + 1))
+      return parts.some(part => part === null) ? null : parts.join('')
+    }
     if (ts.isTemplateExpression(at)) {
       let text = at.head.text
       for (const span of at.templateSpans) {
@@ -633,16 +637,15 @@ export function insertCensus(root: string, classes: TableClasses, overrides: Ove
     && CENSUS_ROOTS.some(dir => file.startsWith(`${dir}/`)) && !CENSUS_EXCLUDED.some(dir => file.startsWith(`${dir}/`)))
   const files = [...listed, ...added].filter(file => !only || only.includes(file)).sort()
   const found: Array<InsertSite & { base: string }> = []
-  // A source file that only names a table may still hand it to a write the census does not know.
-  const named = new RegExp(`['"\`](?:public\\.)?(?:${[...scope].join('|')})['"\`]`)
   for (const file of files) {
-    const text = sources.text(file)!
-    const source = SOURCE_EXTENSIONS.has(path.posix.extname(file))
-    if (!/insert|upsertOne|replaceInto|mergeInto/i.test(text) && !(source && named.test(text))) continue
-    if (source) {
+    // Every source file is read: the name of a table can come from another file, so nothing in the text of this one
+    // need say that it writes one.
+    if (SOURCE_EXTENSIONS.has(path.posix.extname(file))) {
       censusOfFile(sources, file, classes, scope, found)
       continue
     }
+    const text = sources.text(file)!
+    if (!/insert|upsertOne|replaceInto|mergeInto/i.test(text)) continue
     // SQL, shell and workflow text of a plugin: matched as a whole.
     for (const insert of sqlInserts(text)) {
       if (insert.table !== null && !scope.has(insert.table)) continue
