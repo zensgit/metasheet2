@@ -140,6 +140,7 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
   })
 
   it('cancels a staged grid date when ownership changes before Enter', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const onCancel = vi.fn()
     const onConfirm = vi.fn()
     const onYjsCommit = vi.fn()
@@ -156,6 +157,7 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     await nextTick()
     expect(setValueMock.mock.calls).toEqual([['2024-02-29']])
     current = false
+    vi.advanceTimersByTime(1)
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await nextTick()
     expect(onCancel).toHaveBeenCalledTimes(1)
@@ -319,6 +321,7 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
   })
 
   it('active grid date: MsDatePicker input writes via setValue; Enter emits yjs-commit then confirm exactly once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     scalarActive.value = true
     scalarVal.value = '2026-01-01'
     const onUpdate = vi.fn(); const onConfirm = vi.fn(); const onYjsCommit = vi.fn()
@@ -330,6 +333,7 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     await nextTick()
     expect(setValueMock).toHaveBeenCalledWith('2026-02-02')
     expect(onUpdate).toHaveBeenCalledWith('2026-02-02')
+    vi.advanceTimersByTime(1)
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await nextTick()
     expect(setValueMock).toHaveBeenCalledTimes(1)
@@ -445,6 +449,48 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     mountField({ id: 'fld_dt', name: 'When', type: 'dateTime' }, null)
     const input = container!.querySelector('input[data-meta-datetime-input]') as HTMLInputElement
     expect(input.value).toBe('2026-06-18 14:30')
+  })
+
+  it.each([{ ownerKept: true }, { ownerKept: false }])('active dateTime panel Tab exit (ownerKept=$ownerKept)', async ({ ownerKept }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    scalarActive.value = true
+    const original = '2028-02-28T18:35:00.000Z'
+    scalarVal.value = original
+    let current = true
+    const onCancel = vi.fn(); const onConfirm = vi.fn(); const onYjsCommit = vi.fn(); const onBlurCommit = vi.fn()
+    mountField({ id: 'fld_dt', name: 'When', type: 'dateTime' }, original, {
+      captureRealtimeOwner: () => () => current,
+      hostCommitPolicy: 'grid', onCancel, onConfirm, onYjsCommit, onBlurCommit,
+    })
+    const input = container!.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!
+    vi.advanceTimersByTime(1)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+    await nextTick()
+    const panel = document.body.querySelector<HTMLElement>('[data-meta-datetime-picker-panel]')
+    expect(panel).toBeTruthy()
+    const edge = panel!.querySelector<HTMLButtonElement>('[data-meta-datetime-picker-confirm]')!
+    edge.focus()
+    expect(document.activeElement).toBe(edge)
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      current = ownerKept
+      vi.advanceTimersByTime(1)
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      edge.dispatchEvent(tab)
+      expect(tab.defaultPrevented).toBe(false)
+      outside.focus()
+      await nextTick()
+      expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+      expect(document.activeElement).toBe(outside)
+      expect(onYjsCommit).toHaveBeenCalledTimes(ownerKept ? 1 : 0)
+      expect(onBlurCommit).toHaveBeenCalledTimes(ownerKept ? 1 : 0)
+      expect(onCancel).toHaveBeenCalledTimes(ownerKept ? 0 : 1)
+      expect(onConfirm).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
+    } finally {
+      outside.remove()
+    }
   })
 
   it('inactive dateTime: REST path — setValue not called; input still emits canonical update:modelValue', async () => {
