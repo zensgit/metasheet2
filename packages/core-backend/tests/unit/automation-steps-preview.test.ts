@@ -93,6 +93,21 @@ describe('a preview', () => {
     expect(activeStepOutputExecutionCount()).toBe(0)
   })
 
+  it('reads for the person who asks, and not at all by a rule somebody else saved', async () => {
+    const asked: unknown[] = []
+    const readAuthority = (async (binding: { principalId: string }) => {
+      asked.push(binding)
+      return { ok: true, user: { id: binding.principalId, permissions: [], roles: [], role: 'user', tenantId: 'tenant_1' } }
+    }) as never
+    await preview({ recordId: 'rec_1' }, { readAuthority })
+    expect(asked[0]).toEqual({ principalId: scope.actorId, tenantId: scope.tenantId })
+    expect(reads.map(({ context }) => context.user.id)).toEqual([scope.actorId])
+    reads = []
+    actions = [byRow({ binding: { principalId: 'u_other', tenantId: 'tenant_1' } })]
+    expect(await preview({ recordId: 'rec_1' }, { readAuthority })).toMatchObject({ reason: 'principal_unauthorized' })
+    expect(reads).toHaveLength(0)
+  })
+
   it('records one row without a value in it', async () => {
     await preview({ recordId: 'rec_1' })
     expect(recorded).toHaveLength(1)

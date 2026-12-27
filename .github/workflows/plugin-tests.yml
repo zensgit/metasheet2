@@ -2585,6 +2585,7 @@ jobs:
             tests/integration/multitable-webhook-floor-realdb.test.ts \
             tests/integration/multitable-webhook-switch-on-realdb.test.ts \
             tests/integration/multitable-webhook-scoping-realdb.test.ts \
+            tests/integration/plugin-sheet-read-authority-realdb.test.ts \
             tests/integration/multitable-ai-shortcut-run.test.ts \
             tests/integration/multitable-ai-bulk-preview.test.ts \
             tests/integration/multitable-ai-bulk-commit.test.ts \

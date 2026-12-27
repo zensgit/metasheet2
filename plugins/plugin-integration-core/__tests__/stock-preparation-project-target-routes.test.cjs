@@ -679,6 +679,32 @@ test('First pull: a large BOM with a verified first row can reach background pre
   } finally { h.restore() }
 })
 
+test('First pull: the source check reads the bound SQL source only; a sheet source is refused before its adapter exists', async () => {
+  for (const kind of ['metasheet:staging', 'data-source:sql-readonly']) {
+    const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+    const registry = h.services.externalSystemRegistry
+    const load = registry.getExternalSystemForAdapter
+    registry.getExternalSystemForAdapter = async input => ({ ...await load(input), kind })
+    const createAdapter = h.services.adapterRegistry.createAdapter
+    const adapterDeps = []
+    h.services.adapterRegistry.createAdapter = (system, deps) => { adapterDeps.push(deps); return createAdapter(system, deps) }
+    try {
+      const response = await createTarget(h.routes, PULLER, PROJECT, { purpose: 'pull' })
+      if (kind === 'metasheet:staging') {
+        assert.equal(response.statusCode, 503, JSON.stringify(response.body))
+        assert.equal(response.body.error.code, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED')
+        assert.deepEqual(adapterDeps, [])
+        assert.deepEqual(h.source.calls, [])
+        assert.equal(h.provisioning.objects.size, 0)
+      } else {
+        assert.equal(response.statusCode, 201, JSON.stringify(response.body))
+        assert.ok(adapterDeps.length > 0)
+        assert.equal(adapterDeps.some(deps => 'operatorId' in deps), false, 'the check of the PLM source names no sheet reader')
+      }
+    } finally { h.restore() }
+  }
+})
+
 test('First pull: unknown operation or client-supplied source evidence cannot initiate a read or provision', async () => {
   const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
   try {

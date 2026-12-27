@@ -2189,7 +2189,13 @@ async function W2_theRunnerIsDormantWhenTheRegistryIsUnset() {
 //
 // Everything above proves the runner holds the fence. This proves index.cjs actually GIVES it the
 // registry and the claim store — without which the communication API is as open as it was.
-function activationContext(registrations) {
+function activationContext(registrations, { liveSource = false, sourceKind = SYSTEM_KIND } = {}) {
+  const sheetQueries = []
+  const sheetAuthorityCalls = []
+  const dataSourceReads = []
+  const targetWrites = []
+  const runRows = []
+  const sourceSheetId = 'sheet_pipeline_source'
   const pipelineRow = {
     id: PIPELINE_ID,
     tenant_id: TENANT_ID,
@@ -2203,7 +2209,7 @@ function activationContext(registrations) {
     mode: 'manual',
     status: 'active',
     options: {},
-    idempotency_key_fields: [],
+    idempotency_key_fields: liveSource ? ['code'] : [],
     created_by: 'owner@example.invalid',
   }
   const systemRow = {
@@ -2211,10 +2217,27 @@ function activationContext(registrations) {
     tenant_id: TENANT_ID,
     workspace_id: null,
     name: 'source',
-    kind: SYSTEM_KIND,
+    kind: sourceKind,
+    connection_id: liveSource && sourceKind === SYSTEM_KIND ? 'ds_plm' : null,
     role: 'source',
     status: 'active',
-    config: {},
+    config: liveSource
+      ? sourceKind === 'metasheet:staging'
+        ? { objects: { [PIPELINE_SOURCE_OBJECT]: { sheetId: sourceSheetId, fields: ['code'] } } }
+        : { dataSourceId: 'ds_plm' }
+      : {},
+    capabilities: {},
+    credentials_encrypted: null,
+  }
+  const targetSystemRow = {
+    id: 'target_system',
+    tenant_id: TENANT_ID,
+    workspace_id: null,
+    name: 'target',
+    kind: 'metasheet:multitable',
+    role: 'target',
+    status: 'active',
+    config: { objects: { imported_items: { sheetId: 'sheet_pipeline_target', fields: ['code'], mode: 'append' } } },
     capabilities: {},
     credentials_encrypted: null,
   }
@@ -2275,14 +2298,75 @@ function activationContext(registrations) {
             const row = claimRows.get(key)
             return row ? [{ ...row }] : []
           }
+          if (text.includes('"integration_runs"') && liveSource) {
+            if (text.startsWith('INSERT')) {
+              const cols = (text.match(/\(([^)]*)\)\s+VALUES/) || [, ''])[1]
+                .split(',').map((c) => c.trim().replace(/"/g, ''))
+              const row = {}
+              cols.forEach((c, i) => { row[c] = params[i] })
+              runRows.push(row)
+              return [{ ...row }]
+            }
+            if (text.startsWith('UPDATE')) {
+              const row = runRows.find((entry) => entry.id === params[params.length - 1])
+              if (!row) return []
+              const assignments = text.slice(text.indexOf(' SET ') + 5, text.indexOf(' WHERE'))
+              const cols = [...assignments.matchAll(/"([a-z_]+)" = \$\d+/g)].map((match) => match[1])
+              cols.forEach((c, i) => { row[c] = params[i] })
+              return [{ ...row }]
+            }
+            return runRows.filter((row) => row.status === 'running').map((row) => ({ ...row }))
+          }
           if (text.includes('"integration_pipelines"')) return [pipelineRow]
-          if (text.includes('"integration_external_systems"')) return [systemRow]
+          if (text.includes('"integration_external_systems"')) {
+            if (!liveSource) return [systemRow]
+            return [systemRow, targetSystemRow].filter((row) => params.includes(row.id))
+          }
           if (text.includes('"integration_dead_letters"')) return [deadLetterRow]
           return []
         },
       },
+      ...(liveSource ? {
+        dataSources: {
+          async resolveConnectionRegistration(id, scope) {
+            return { id, tenantId: scope.tenantId, scopeKind: 'tenant', type: 'postgres' }
+          },
+          async test() { return { success: true } },
+          async getSchema() { return { tables: [], views: [] } },
+          async getTableInfo() { return { columns: [{ name: 'code', type: 'text', nullable: false }] } },
+          async select(id, object, options, principal, armed) {
+            dataSourceReads.push({ id, object, options, principal, armed })
+            return { data: options.offset ? [] : [{ code: 'SQL-1' }], metadata: {} }
+          },
+        },
+        multitable: {
+          provisioning: {},
+          records: {
+            async queryRecords(input) {
+              sheetQueries.push(input)
+              if (input.sheetId !== sourceSheetId || input.offset) return []
+              return [{ id: 'source-row-1', sheetId: sourceSheetId, version: 1, data: { code: 'ROW-1' } }]
+            },
+            async createRecord(input) {
+              targetWrites.push(input)
+              return { id: `target-row-${targetWrites.length}`, sheetId: input.sheetId, version: 1, data: input.data }
+            },
+            async patchRecord() { throw new Error('unexpected target patch') },
+          },
+        },
+      } : {}),
     },
-    communication: { register(namespace, api) { namespaces.set(namespace, api) }, call() {}, on() {}, emit() {} },
+    communication: {
+      register(namespace, api) { namespaces.set(namespace, api) },
+      async call(namespace, method, input) {
+        const api = namespaces.get(namespace)
+        assert.ok(api, `communication namespace ${namespace} is registered`)
+        assert.equal(typeof api[method], 'function', `communication method ${method} is registered`)
+        return api[method](input)
+      },
+      on() {},
+      emit() {},
+    },
     logger: { info() {}, warn() {}, error() {} },
     services: {
       security: {
@@ -2290,6 +2374,14 @@ function activationContext(registrations) {
         async decrypt(value) { return Buffer.from(value.slice(4), 'base64').toString('utf8') },
         async hash(value) { return `hash:${value}` },
       },
+      ...(liveSource ? {
+        multitableSheetReadAuthority: {
+          async authorize(input) {
+            sheetAuthorityCalls.push(input)
+            return { readableFieldIds: ['code'], hiddenFieldIds: [] }
+          },
+        },
+      } : {}),
     },
     storage: consumableMap(),
     config: { [B2A_REGISTRY_CONFIG_KEY]: registry(registrations) },
@@ -2311,7 +2403,7 @@ function activationContext(registrations) {
       },
     },
   })
-  return { context, namespaces, operationClaim }
+  return { context, namespaces, operationClaim, sheetQueries, sheetAuthorityCalls, dataSourceReads, targetWrites, runRows }
 }
 
 async function W2_activationWiresTheFenceIntoTheCrossPluginApi() {
@@ -2431,6 +2523,135 @@ async function W2_activationWiresTheFenceIntoTheCrossPluginApi() {
     if (previousFlag === undefined) delete process.env[STOCK_PREPARATION_FEATURE_FLAG]
     else process.env[STOCK_PREPARATION_FEATURE_FLAG] = previousFlag
   }
+}
+
+// A plugin call is service-shaped even when its input claims to be a user. These cases activate the real entry,
+// dispatch through the registered communication namespace, and wrap the real runner only to record that boundary.
+async function withLiveCommunication(sourceKind, test, { replayAnswer } = {}) {
+  const world = activationContext([runnerRegistration({ sourceSystemType: sourceKind })], { liveSource: true, sourceKind })
+  const entryPath = path.join(__dirname, '..', 'index.cjs')
+  const runnerPath = path.join(LIB, 'pipeline-runner.cjs')
+  const previousEntry = require.cache[entryPath]
+  const previousFlag = process.env[STOCK_PREPARATION_FEATURE_FLAG]
+  const runnerModule = require(runnerPath)
+  const originalCreatePipelineRunner = runnerModule.createPipelineRunner
+  const runnerInputs = { runPipeline: [], replayDeadLetter: [] }
+  runnerModule.createPipelineRunner = function recordingRunner(deps) {
+    const runner = originalCreatePipelineRunner(deps)
+    return {
+      async runPipeline(input, options) {
+        runnerInputs.runPipeline.push(input)
+        return runner.runPipeline(input, options)
+      },
+      async replayDeadLetter(input) {
+        runnerInputs.replayDeadLetter.push(input)
+        return replayAnswer || runner.replayDeadLetter(input)
+      },
+    }
+  }
+  process.env[STOCK_PREPARATION_FEATURE_FLAG] = 'false'
+  delete require.cache[entryPath]
+  const entry = require(entryPath)
+  let activated = false
+  try {
+    await entry.activate(world.context)
+    activated = true
+    assert.ok(world.namespaces.has('integration-core'), 'the real entry registered its communication namespace')
+    await test({
+      world,
+      runnerInputs,
+      call: (method, input) => world.context.communication.call('integration-core', method, input),
+    })
+  } finally {
+    if (activated) await entry.deactivate()
+    runnerModule.createPipelineRunner = originalCreatePipelineRunner
+    delete require.cache[entryPath]
+    if (previousEntry) require.cache[entryPath] = previousEntry
+    if (previousFlag === undefined) delete process.env[STOCK_PREPARATION_FEATURE_FLAG]
+    else process.env[STOCK_PREPARATION_FEATURE_FLAG] = previousFlag
+  }
+}
+
+function communicationRunInput(overrides = {}) {
+  return runnerInput({ triggeredBy: 'api', dryRun: true, ...overrides })
+}
+
+function assertCommunicationSheetRefusal(error, label) {
+  assert.equal(error.name, 'PipelineRunnerError', label)
+  assert.equal(error.message, 'pipeline run failed', label)
+  assert.equal(error.failureStage, 'read', label)
+  assert.equal(error.errorClass, 'AdapterValidationError', label)
+  assert.equal(error.details.cause, 'permission denied: reading this sheet needs read access to all of it', label)
+  assert.equal(error.details.run.status, 'failed', label)
+  assert.equal(error.details.run.rowsRead, 0, label)
+  assert.equal(error.code, undefined, `${label}: the adapter's code is not exposed on the wrapper`)
+  assert.equal(error.status, undefined, `${label}: the adapter's status is not exposed on the wrapper`)
+}
+
+function assertNoSheetRead(world, label) {
+  assert.deepEqual(world.sheetAuthorityCalls, [], `${label}: no operator was offered to the sheet authority`)
+  assert.deepEqual(world.sheetQueries, [], `${label}: no sheet row was read`)
+  assert.deepEqual(world.targetWrites, [], `${label}: no target row was written`)
+}
+
+async function communicationRunPipelineRefusesAStagingServiceReadBeforeAnySheetRow() {
+  await withLiveCommunication('metasheet:staging', async ({ world, runnerInputs, call }) => {
+    const error = await capturedRejection(call('runPipeline', communicationRunInput()))
+    assertCommunicationSheetRefusal(error, 'cross-plugin staging run')
+    assertNoSheetRead(world, 'cross-plugin staging run')
+    assert.equal(runnerInputs.runPipeline.length, 1)
+    assert.equal(runnerInputs.runPipeline[0].runAs, 'service', 'the entry, not the caller, decides the run kind')
+  })
+}
+
+async function communicationRunPipelineCallerCannotNameTheStagingReader() {
+  await withLiveCommunication('metasheet:staging', async ({ world, runnerInputs, call }) => {
+    const error = await capturedRejection(call('runPipeline', communicationRunInput({ runAs: 'user', operatorId: 'someone' })))
+    assertCommunicationSheetRefusal(error, 'cross-plugin staging run claiming a user')
+    assertNoSheetRead(world, 'cross-plugin staging run claiming a user')
+    assert.equal(runnerInputs.runPipeline.length, 1)
+    assert.equal(runnerInputs.runPipeline[0].runAs, 'service', 'a caller-supplied user run kind is overwritten')
+    assert.equal(runnerInputs.runPipeline[0].operatorId, 'someone', 'the discarded claim remains observable at the spy only')
+  })
+}
+
+async function communicationReplayIsRefusedBeforeItsStagingSourceRead() {
+  await withLiveCommunication('metasheet:staging', async ({ world, runnerInputs, call }) => {
+    const error = await capturedRejection(call('replayDeadLetter', replayInput({ runAs: 'user', operatorId: 'someone' })))
+    assertRunnerRefusal(error, C6_SAFE_LIFECYCLE_REQUIRED, 'runner_write_outside_c6_lifecycle',
+      'armed cross-plugin replay is refused by the live-write fence before any source read')
+    assertNoSheetRead(world, 'cross-plugin replay')
+    assert.deepEqual(world.runRows, [], 'the early replay refusal starts no run')
+    assert.equal(runnerInputs.replayDeadLetter.length, 1)
+    assert.equal(runnerInputs.replayDeadLetter[0].runAs, 'service', 'replay also overwrites the caller-supplied run kind')
+    assert.deepEqual(runnerInputs.runPipeline, [], 'the communication call entered replay, not the ordinary-run API')
+  })
+}
+
+// An armed deployment refuses every replay from another plugin, so the runner's answer is given here.
+async function communicationReplayAnswersWithoutTheStoredRow() {
+  const stored = { id: 'dl_1', status: 'replayed', sourcePayload: { code: 'stored-row' }, transformedPayload: { code: 'mapped-row' } }
+  await withLiveCommunication(SYSTEM_KIND, async ({ runnerInputs, call }) => {
+    const answer = await call('replayDeadLetter', replayInput())
+    assert.deepEqual(answer, {
+      deadLetter: { id: 'dl_1', status: 'replayed', payloadRedacted: true }, replay: { metrics: { rowsFailed: 0 } },
+    })
+    assert.equal(runnerInputs.replayDeadLetter.length, 1)
+  }, { replayAnswer: { deadLetter: stored, replay: { metrics: { rowsFailed: 0 } } } })
+}
+
+async function communicationRunPipelineOverAnotherSourceKindRuns() {
+  await withLiveCommunication(SYSTEM_KIND, async ({ world, runnerInputs, call }) => {
+    const result = await call('runPipeline', communicationRunInput({ runAs: 'user', operatorId: 'someone' }))
+    assert.equal(result.run.status, 'succeeded', JSON.stringify(result))
+    assert.equal(result.metrics.rowsRead, 1, 'the non-sheet source really was read')
+    assert.equal(world.dataSourceReads.length, 1)
+    assert.equal(world.dataSourceReads[0].id, 'ds_plm')
+    assert.deepEqual(world.sheetQueries, [], 'the control never touches a sheet')
+    assert.deepEqual(world.targetWrites, [], 'the control is a dry run')
+    assert.equal(runnerInputs.runPipeline.length, 1)
+    assert.equal(runnerInputs.runPipeline[0].runAs, 'service', 'the control crosses the same entry boundary')
+  })
 }
 
 // ═══ R-WAVE: THE THREE RUNNER-SEAM CLOSURES ══════════════════════════════════
@@ -3368,6 +3589,11 @@ const TESTS = [
   W2_theRoutesHandTheirRunToTheRunner,
   W2_theRunnerIsDormantWhenTheRegistryIsUnset,
   W2_activationWiresTheFenceIntoTheCrossPluginApi,
+  communicationRunPipelineRefusesAStagingServiceReadBeforeAnySheetRow,
+  communicationRunPipelineCallerCannotNameTheStagingReader,
+  communicationReplayIsRefusedBeforeItsStagingSourceRead,
+  communicationReplayAnswersWithoutTheStoredRow,
+  communicationRunPipelineOverAnotherSourceKindRuns,
   // R-wave: the three runner-seam closures from the external post-merge review.
   R1_theRunnerThreadsTheB2aStanzaIntoTheSourceAdapter,
   R2_theLookupProjectionObjectIsPartOfTheObjectScope,
