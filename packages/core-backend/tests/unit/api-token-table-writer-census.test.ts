@@ -118,9 +118,14 @@ const triggerMigration = `${CORE}/db/migrations/zzzz20261128090000_stock_prep_pr
 
 const dependencyInventory = 'plugins/plugin-integration-core/lib/stock-preparation-project-delete-sheet-dependencies.cjs'
 
+const hardRuleSpec = `${CORE}/org/hard-rule-spec-generated.ts`
+const hardRuleVectors = `${CORE}/org/hard-rule-vectors.ts`
+
 /** Files that name the table without writing rows. */
 const NON_WRITERS: readonly string[] = [
   dependencyInventory,
+  hardRuleSpec,
+  hardRuleVectors,
   triggerMigration,
   `${CORE}/db/types.ts`,
   `${CORE}/db/migrations/zzzz20260414100002_create_multitable_api_tokens_and_webhooks.ts`,
@@ -221,6 +226,19 @@ const OTHER_REFERENCES: ReadonlyArray<{ file: string; line: string; why: string 
     line: '  // ── multitable_api_tokens ───────────────────────────────────────────',
     why: 'section comment in the migration that creates the table',
   },
+  // MO-H0: the hard-rule scan counts the table's references; its specification is generated (regenerate, then re-list).
+  { file: hardRuleSpec, line: '    "multitable_api_tokens": {"via":"column","column":"org_id","addedBy":"MO-H3"},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    "oapi_write_audit": {"via":"parent","parent":"multitable_api_tokens","on":[["token_id",null]]},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.base_ids","table":"multitable_api_tokens","column":"base_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_bases","on":[["base_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.base_ids","table":"multitable_api_tokens","column":"base_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_bases","on":[["base_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.sheet_ids","table":"multitable_api_tokens","column":"sheet_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_sheets","on":[["sheet_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"x:multitable_api_tokens.sheet_ids","table":"multitable_api_tokens","column":"sheet_ids","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"meta_sheets","on":[["sheet_ids",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleSpec, line: '    {"id":"x:oapi_write_audit.token_id","table":"oapi_write_audit","column":"token_id","owner":"MO-H3","kind":"x","target":{"kind":"table","table":"multitable_api_tokens","on":[["token_id",null]]}},', why: 'the hard-rule scan\'s specification names the table as data; the scan only reads' },
+  { file: hardRuleVectors, line: '    id: \'v:V-20.token-creator\', kind: \'p-live\', table: \'multitable_api_tokens\', column: \'created_by\', owner: \'MO-H3\', person: { kind: \'user\' },', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
+  { file: hardRuleVectors, line: '    needs: [\'multitable_api_tokens.org_id\'],', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
+  { file: hardRuleVectors, line: '    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, \'\') = \'\')" }, \'public.multitable_api_tokens\'),', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
+  { file: hardRuleVectors, line: '  \'V-20\': of(\'x:multitable_api_tokens.base_ids\', \'x:multitable_api_tokens.sheet_ids\', \'v:V-20.token-creator\', \'v:V-20.token-without-organization\'),', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
+  { file: hardRuleVectors, line: '  \'V-20\': of(\'x:multitable_api_tokens.base_ids\', \'x:multitable_api_tokens.sheet_ids\', \'v:V-20.token-creator\', \'v:V-20.token-without-organization\'),', why: 'a hand-written count of the hard-rule scan; the scan only reads' },
 ]
 
 /** Every occurrence of the table name that no direct position covers, as `file: line`. */
