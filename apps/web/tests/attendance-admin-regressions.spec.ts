@@ -10274,6 +10274,28 @@ describe('Attendance admin regressions', () => {
     expect(container!.textContent).toContain('日期,上班1打卡时间,下班1打卡时间')
   })
 
+  it('shows a preview event with an offset in the zone of the rule set, not in the zone of the browser', async () => {
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-rule-sets"]')!.click()
+    await flushUi(2)
+
+    const events = container!.querySelector<HTMLTextAreaElement>('#attendance-rule-preview-events')!
+    expect(events.placeholder).toContain('"occurredAt":"2026-03-21T09:02"')
+    const setRuleZone = (app as any)._instance.setupState
+    for (const [zone, wall] of [['America/New_York', '2026-03-21T09:02'], ['Asia/Kolkata', '2026-03-21T18:32']]) {
+      setRuleZone.ruleBuilderTimezone = zone
+      events.value = JSON.stringify([
+        { eventType: 'check_in', occurredAt: '2026-03-21T13:02:00Z', workDate: '2026-03-21', userId: 'user-1' },
+        { eventType: 'check_out', occurredAt: '2026-03-21 18:08:00', workDate: '2026-03-21', userId: 'user-1' },
+      ])
+      events.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi(2)
+      expect(JSON.parse(events.value).map((event: { occurredAt: string }) => event.occurredAt)).toEqual([wall, '2026-03-21T18:08'])
+    }
+  })
+
   it('restores template version details and import batch diagnostics from the split admin sections', async () => {
     app = createAttendanceApp(AttendanceView, { mode: 'admin' })
     app.mount(container!)
