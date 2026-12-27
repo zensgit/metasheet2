@@ -261,6 +261,27 @@ describe('dedicated leave card derived duration', () => {
     expect(submit.disabled).toBe(false)
   })
 
+  it('keeps workDate unchanged until a changed start date has a valid time', async () => {
+    const form = mountCard()
+    const startDate = fieldInput('start')
+    const startTime = fieldInput('start', 'time')
+
+    setInput(startDate, '')
+    await nextTick()
+    expect(startTime.value).toBe('')
+    expect(form.workDate).toBe('2026-04-15')
+
+    setInput(startDate, '2026-04-16')
+    await nextTick()
+    expect(form.requestedInAt).toBe('2026-04-16T')
+    expect(form.workDate).toBe('2026-04-15')
+
+    setInput(startTime, '09:00')
+    await nextTick()
+    expect(form.requestedInAt).toBe('2026-04-16T09:00')
+    expect(form.workDate).toBe('2026-04-16')
+  })
+
   it('clears a required time without sending the old endpoint and recovers on correction', async () => {
     const form = mountCard()
     const endTime = fieldInput('end', 'time')
