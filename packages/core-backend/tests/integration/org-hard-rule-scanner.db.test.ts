@@ -40,6 +40,7 @@ import {
 import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
+import { strictRevocationSource } from '../../src/security-events/validation'
 import { approvalDetailPath } from '../../src/services/approval-remind-notification'
 import { batchPostPath } from '../../src/services/approval-batch-inbox'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
@@ -439,6 +440,50 @@ suite('MO-H0 hard-rule scan', () => {
         await outcome
         await until(async () => events.includes('cancel arrived'))
         expect(events).toEqual(order)
+      } finally {
+        sent.mockRestore()
+        closed.mockRestore()
+      }
+    }, 60_000)
+
+    // The wait for an answer is bounded, so a request can be sent and still run after it. The process it names must then
+    // serve nobody else.
+    it.each([
+      ['the check in flight is the last one', 1],
+      ['there is a check left to start', 2],
+    ] as const)('ends its own server process when the cancel it sent is not answered in time, when %s', async (_name, checks) => {
+      const events: string[] = []
+      let next = 'never given back'
+      const scans = new WeakSet<Client>()
+      const send = Client.prototype.query as (this: Client, ...args: unknown[]) => Promise<unknown>
+      const close = Client.prototype.end as (this: Client) => Promise<void>
+      const sent = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+        const sql = String(args[0])
+        if (sql.startsWith('BEGIN ISOLATION LEVEL REPEATABLE READ')) scans.add(this)
+        if (scans.has(this) && sql === 'COMMIT') events.push('commit')
+        // The server has the request, and runs it three seconds after the scan stopped waiting.
+        if (sql.includes('pg_cancel_backend')) return send.apply(this, ['SELECT pg_sleep(8), pg_cancel_backend($1)', args[1]])
+        return send.apply(this, args)
+      } as never)
+      const closed = vi.spyOn(Client.prototype, 'end').mockImplementation(async function (this: Client) {
+        // What a transaction pooler does with a process given back: the next caller gets it, if it is still there.
+        if (scans.has(this)) {
+          next = await send.apply(this, ['SELECT pg_sleep(6)']).then(() => 'ran', (error: { code?: string }) => error.code ?? 'gone')
+        }
+        return close.apply(this)
+      } as never)
+      try {
+        const brief = one('t:brief', counted('0', 'FROM pg_sleep(1)'))
+        const gone = new AbortController()
+        const running = runHardRuleScan({ spec: specOf(...[brief, fast].slice(0, checks)), signal: gone.signal })
+        const outcome = expect(running).rejects.toBeInstanceOf(HardRuleScanCancelledError)
+        await until(async () => (await backends(`state = 'active' AND query LIKE '%pg_sleep(1)%'`)) === 1)
+        gone.abort()
+        await outcome
+        expect(events).toEqual([])
+        // Neither ran on it nor was cancelled there: it is gone.
+        expect(['ran', '57014', 'never given back']).not.toContain(next)
+        await until(async () => (await backends()) === 0)
       } finally {
         sent.mockRestore()
         closed.mockRestore()
@@ -1256,6 +1301,54 @@ suite('MO-H0 hard-rule scan', () => {
       for (const kind of ['user', 'component', 'grant']) expect(await event('target', kind), kind).toEqual(NOTHING)
       expect(await event('source', 'sync_run')).toEqual({ ...NOTHING, dangling: 1 })
       expect(await event('target', 'run')).toEqual({ ...NOTHING, dangling: 1 })
+    })
+
+    // A grant or user change carries no organization of its own: it is of the one of its deprovision event.
+    it.each(['grant_changed', 'user_changed'])('takes a %s effect as of the organization of its deprovision event', async (effect) => {
+      const recorded = (event: () => Promise<string>) => planted(checkOf('x:security_events.source_id'), async () => {
+        const source = (await seeder.insert('directory_deprovision_effects', { effect_type: effect, org_id: null, event_id: await event() })).id
+        await seeder.insert('security_events', {
+          org_id: A, scope_kind: 'organization', event_type: 'deprovision.effect_applied', source_step: 'applied',
+          source_kind: 'deprovision_effect', source_id: source,
+        })
+      })
+      expect(await recorded(() => object('directory_deprovision_events', A)), 'an event of the same organization').toEqual(NOTHING)
+      expect(await recorded(() => object('directory_deprovision_events', B)), 'an event of another').toEqual({ ...NOTHING, violations: 1 })
+      expect(await recorded(async () => randomUUID()), 'no such event').toEqual({ ...NOTHING, unresolved: 1 })
+    })
+
+    // The source of an event is what the product writes for it, which is not always a row of its kind's table.
+    it('reads the key of a strict revocation by its parts, not as an effect', async () => {
+      const revocation = (over: { run?: string; account?: string; named?: string; key?: string }) => planted(checkOf('x:security_events.source_id'), async () => {
+        const run = over.run === 'gone' ? randomUUID() : await object('directory_sync_runs', over.run ?? A)
+        const account = await object('directory_accounts', over.account ?? A)
+        const user = await seeder.person([A])
+        await seeder.insert('security_events', {
+          org_id: A, scope_kind: 'organization', event_type: 'deprovision.strict_grant_revoked', source_step: 'strict_revoked',
+          source_kind: 'deprovision_effect', source_id: over.key ?? strictRevocationSource(run, account, over.named ?? A, user),
+        })
+      })
+      expect(await revocation({})).toEqual(NOTHING)
+      expect(await revocation({ run: B }), 'the run of another organization').toEqual({ ...NOTHING, violations: 1 })
+      expect(await revocation({ account: B }), 'the account of another').toEqual({ ...NOTHING, violations: 1 })
+      expect(await revocation({ named: B }), 'a key that names another').toEqual({ ...NOTHING, violations: 1 })
+      expect(await revocation({ run: 'gone' })).toEqual({ ...NOTHING, dangling: 1 })
+      expect(await revocation({ key: 'h0-not-a-key' })).toEqual({ ...NOTHING, unresolved: 1 })
+    })
+
+    it('lets a governance observation of system scope name the sync run that saw it', async () => {
+      const observed = (type: string, step: string, run: () => Promise<string>) => planted(checkOf('x:security_events.source_id'), async () => {
+        await seeder.insert('security_events', {
+          org_id: null, scope_kind: 'system', event_type: type, source_step: step, source_kind: 'sync_run', source_id: await run(),
+        })
+      })
+      const ofA = () => object('directory_sync_runs', A)
+      for (const step of ['governance_roles', 'governance_admissions', 'projected_groups_created', 'projected_groups_synced', 'projected_memberships']) {
+        expect(await observed('directory.projection_observed', step, ofA), step).toEqual(NOTHING)
+      }
+      expect(await observed('directory.projection_observed', 'governance_roles', async () => randomUUID())).toEqual({ ...NOTHING, dangling: 1 })
+      // Any other event of system scope that names an organization's run is still a crossing.
+      expect(await observed('directory.sync_failed', 'failed', ofA)).toEqual({ ...NOTHING, violations: 1 })
     })
 
     it('lets a system security event be about the integration of no organization', async () => {

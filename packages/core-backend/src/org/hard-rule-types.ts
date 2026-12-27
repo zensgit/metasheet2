@@ -18,15 +18,28 @@ export type ScanTableOrg =
 export type ScanOrgless = { column: string; sharedOnly?: ReadonlyArray<string> } & ({ values: ReadonlyArray<string> } | { prefix: string })
 
 /** A row whose organization column is empty because another row says whose it is: it is of the organization of the
- *  row of `parent` whose `key` its `column` names. */
-export interface ScanOrgThrough { column: string; parent: string; key: string }
+ *  row of `parent` whose `key` its `column` names. `emptyWhere` says which rows are empty by design; without it, every
+ *  row that fills `column`. */
+export interface ScanOrgThrough {
+  column: string
+  parent: string
+  key: string
+  emptyWhere?: { column: string; values: ReadonlyArray<string> }
+}
+
+/** Rows of a polymorphic column that their kind does not describe: each column of `where` holds one of its values.
+ *  `table`: the value names a row there, by design also from a row that has no organization.
+ *  `encoded`: the value is a length-prefixed key whose leading ids name rows of these tables, followed by the row's
+ *  own organization. */
+export type ScanException = { where: Readonly<Record<string, ReadonlyArray<string>>> }
+  & ({ table: string } | { encoded: ReadonlyArray<string> })
 
 /** What a reference column points at. */
 export type ScanTarget =
   /** Rows of one table, joined on every column of the foreign key (null: the table's key, resolved at run time). */
   | { kind: 'table'; table: string; on: ReadonlyArray<readonly [column: string, targetColumn: string | null]> }
   /** A sibling column says which; a value no case names counts as unresolved. */
-  | { kind: 'polymorphic'; by: string; cases: Readonly<Record<string, ScanCase>> }
+  | { kind: 'polymorphic'; by: string; cases: Readonly<Record<string, ScanCase>>; except?: ReadonlyArray<ScanException> }
   /** Any organization-owned object (ids whose kind the row does not say). */
   | { kind: 'object' }
   /** A plugin project handle, `<organization>:<plugin>`. */

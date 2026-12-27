@@ -190,7 +190,10 @@ export function buildHardRuleSpec(inputs: SpecInputs = SPEC_INPUTS): ScanSpec {
   const reached = new Set<string>([...Object.values(KIND_TABLES), ...OBJECT_TABLES, ...HAND_WRITTEN_TABLES])
   const reach = (target: ScanTarget): void => {
     if (target.kind === 'table') reached.add(target.table)
-    else if (target.kind === 'polymorphic') for (const one of Object.values(target.cases)) if (one && one.kind !== 'person') reach(one)
+    else if (target.kind === 'polymorphic') {
+      for (const one of Object.values(target.cases)) if (one && one.kind !== 'person') reach(one)
+      for (const one of target.except ?? []) for (const table of 'encoded' in one ? one.encoded : [one.table]) reached.add(table)
+    }
   }
   for (const check of checks) {
     if (check.kind !== 'sql') reached.add(check.table)

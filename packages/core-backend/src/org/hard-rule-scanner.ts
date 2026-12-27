@@ -451,10 +451,16 @@ class Builder {
     const by = `${alias}.${ident(target.by)}::text`
     this.type(table, target.by)
     const parts: string[] = []
+    const restricted = `public.${ident(table)} ${alias}`
+    // Rows their kind does not describe leave it, and are counted on their own below.
+    const excepted = (target.except ?? []).map(one => `COALESCE(${Object.entries(one.where).map(([name, values]) => {
+      this.type(table, name)
+      return `${alias}.${ident(name)}::text IN (${values.map(literal).join(', ')})`
+    }).join(' AND ')}, false)`)
+    const ordinary = excepted.length ? ` AND NOT (${excepted.join(' OR ')})` : ''
     for (const [value, one] of Object.entries(target.cases)) {
       if (one === null) continue
-      const restricted = `public.${ident(table)} ${alias}`
-      const when = `${present} AND ${by} = ${literal(value)}`
+      const when = `${present} AND ${by} = ${literal(value)}${ordinary}`
       try {
         if (one.kind === 'person') {
           const ended = one.retired?.length ? this.retired(table, alias, one.retired) : null
@@ -470,11 +476,48 @@ class Builder {
         this.partial = true
       }
     }
+    for (const [index, one] of (target.except ?? []).entries()) {
+      const when = `${present} AND ${excepted[index]}`
+      try {
+        if ('encoded' in one) parts.push(...this.encodedKey(restricted + many.from, rowOrg, when, text, one.encoded, siblings))
+        else {
+          const lookup = this.lookup([{ table: one.table, key: this.keyOf(one.table, column) }], text, 'text', true)
+          // No target is passed: naming it from a row without an organization is what the design says, not a crossing.
+          parts.push(this.countObjects(restricted + many.from, rowOrg, when, lookup, siblings))
+        }
+      } catch (error) {
+        if (!(error instanceof Pending)) throw error
+        this.partial = true
+      }
+    }
     // A kind the specification does not know cannot be attributed: counted, never passed over.
     const declared = Object.keys(target.cases).map(literal).join(', ')
     parts.push(`SELECT 0 AS violations, 0 AS dangling, count(*) AS unresolved, 0 AS listed
-      FROM public.${ident(table)} ${alias}${many.from} WHERE ${present} AND (${by} IS NULL OR ${by} NOT IN (${declared}))`)
+      FROM ${restricted}${many.from} WHERE ${present}${ordinary} AND (${by} IS NULL OR ${by} NOT IN (${declared}))`)
     return sum(parts)
+  }
+
+  /**
+   * A key put together from several ids (`<bytes>:<id>` each): the leading ones are uuids naming rows, which are of the
+   * row's organization, and the part after them is that organization. A key that does not read that way says nothing.
+   */
+  private encodedKey(source: string, rowOrg: string | null, where: string, key: string, tables: ReadonlyArray<string>,
+    siblings: string | null): string[] {
+    if (rowOrg === null) throw new Error(`hard-rule scan: ${this.check.id}: an encoded key needs a row organization`)
+    const id = '[0-9a-fA-F-]{36}'
+    const part = (index: number): string => `substring(${key} from ${literal(`^${`36:${id}`.repeat(index)}36:(${id})`)})`
+    const parts = tables.map((table, index) => {
+      const lookup = this.lookup([{ table, key: this.keyOf(table, 'id') }], part(index), 'text', true)
+      return this.countObjects(source, rowOrg, `${where} AND ${part(index)} IS NOT NULL`, lookup, siblings, table)
+    })
+    const unreadable = tables.map((_, index) => `${part(index)} IS NULL`).join(' OR ')
+    const rest = `substr(${key}, ${tables.length * 39 + 1})`
+    const named = `starts_with(${rest}, octet_length(${rowOrg})::text || ':' || ${rowOrg})`
+    return [
+      ...parts,
+      `SELECT count(*) FILTER (WHERE NOT (${unreadable}) AND ${rowOrg} IS NOT NULL AND NOT ${named}) AS violations,
+        0 AS dangling, count(*) FILTER (WHERE ${unreadable}) AS unresolved, 0 AS listed FROM ${source} WHERE ${where}`,
+    ]
   }
 
   /** Live capabilities held by the user `user`: violations for members of other organizations only. */
@@ -574,9 +617,15 @@ class Builder {
     const own = spec?.via === 'column' && spec.column === check.column ? spec : null
     const named = own?.through
     if (named) this.type(check.table, named.column)
-    const byDesign = named
-      ? `${value} IS NULL AND ${alias}.${ident(named.column)} IS NOT NULL`
-      : own ? this.orgless(check.table, alias) : null
+    let byDesign = named ? null : own ? this.orgless(check.table, alias) : null
+    if (named) {
+      const where = named.emptyWhere
+      if (where) this.type(check.table, where.column)
+      const designed = where
+        ? `${alias}.${ident(where.column)}::text IN (${where.values.map(literal).join(', ')})`
+        : `${alias}.${ident(named.column)} IS NOT NULL`
+      byDesign = `COALESCE(${value} IS NULL AND ${designed}, false)`
+    }
     const empty = check.optional ? 'false' : byDesign === null ? `${value} IS NULL` : `${value} IS NULL AND NOT (${byDesign})`
     return `SELECT count(*) FILTER (WHERE ${value} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.orgs g WHERE g.org_id = ${value})) AS violations,
       0 AS dangling, count(*) FILTER (WHERE ${empty}) AS unresolved, ${byDesign === null ? '0' : `count(*) FILTER (WHERE ${byDesign})`} AS listed

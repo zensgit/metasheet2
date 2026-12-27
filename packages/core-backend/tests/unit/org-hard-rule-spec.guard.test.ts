@@ -10,7 +10,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../src/multitable/recovery-archive-contract'
 import { PROOF_KINDS } from '../../src/notifications/provider-notification-registry'
-import { SOURCE_KINDS } from '../../src/security-events/registry'
+import { EVENT_REGISTRY, SOURCE_KINDS } from '../../src/security-events/registry'
+import { resolveEventScope } from '../../src/security-events/validation'
 import { HARD_RULE_SCAN_BUDGET } from '../../src/org/hard-rule-scan-run'
 import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec-generated'
 import { ELEARNING_AUDIENCE_SUBJECT_TYPES } from '../../src/services/elearning-audience-resolver'
@@ -35,6 +36,24 @@ describe('MO-H0 hard-rule scan specification', () => {
   })
 
   // A case under a value the product never writes counts nothing for ever and looks like a clean result.
+  // The steps that carry no organization are the product's rule, not a list of this scan's own.
+  it('takes as governance observations exactly the steps the product records without an organization', () => {
+    const type = 'directory.projection_observed'
+    const unscoped = EVENT_REGISTRY[type].steps.filter(step => {
+      try {
+        resolveEventScope(type, step, { kind: 'projection', orgId: null })
+        return true
+      } catch { return false }
+    })
+    const check = HARD_RULE_SPEC.checks.find(one => one.id === 'x:security_events.source_id')!
+    const except = check.kind === 'x' && check.target.kind === 'polymorphic' ? check.target.except ?? [] : []
+    expect(unscoped.length).toBeGreaterThan(0)
+    expect(except.flatMap(one => one.where.source_step ?? [])).toEqual(unscoped)
+    for (const one of except) {
+      for (const event of one.where.event_type) expect(Object.keys(EVENT_REGISTRY), event).toContain(event)
+    }
+  })
+
   it('keys every polymorphic check by exactly the values the product writes', () => {
     // The kinds a security event's target may have are a constraint of its table.
     const migration = fs.readFileSync(path.resolve(__dirname, '../../src/db/migrations/zzzz20261122140000_security_events.ts'), 'utf8')

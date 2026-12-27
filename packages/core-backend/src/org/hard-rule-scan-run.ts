@@ -39,17 +39,20 @@ export interface HardRuleScanOptions {
 /** `query_canceled`: the statement hit its limit, or was cancelled. */
 const CANCELLED = '57014'
 
-/** The most a cancel request may take once connected: the scan does not let go of its transaction before it ends. */
+/** The longest a cancel request is waited for once connected. */
 const CANCEL_REQUEST_MS = 5_000
 
-async function cancelBackend(config: ClientConfig, pid: number): Promise<void> {
+/** True once the server says it ran the request. False leaves open that it is still on its way. */
+async function cancelBackend(config: ClientConfig, pid: number): Promise<boolean> {
   const canceller = new Client({ ...config, query_timeout: CANCEL_REQUEST_MS })
   canceller.on('error', () => undefined)
   try {
     await canceller.connect()
     await canceller.query('SELECT pg_cancel_backend($1)', [pid])
+    return true
   } catch {
     // The statement's own limit still ends it.
+    return false
   } finally {
     await canceller.end().catch(() => undefined)
   }
@@ -69,16 +72,22 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
   // The server process of this transaction, asked for inside it: behind a connection pooler the process id the
   // protocol handed out when connecting need not be it.
   let backend: number | null = null
-  let cancelling: Promise<void> | null = null
+  let cancelling: Promise<boolean> | null = null
   const cancel = (): void => { if (backend !== null) cancelling = cancelBackend(config, backend) }
   signal?.addEventListener('abort', cancel, { once: true })
   // A cancel names a server process, and behind a transaction pooler that process serves other callers as soon as this
   // transaction ends: a request still on its way would stop one of their queries. So no further one is sent from here
-  // on, and the one sent is over before the transaction ends or the connection is given back.
-  const settleCancel = async (): Promise<void> => {
+  // on, and the one sent is answered before the transaction ends. When nobody can say it ran (the wait ran out, or the
+  // connection broke), the process is ended instead and never serves anyone else. True when it was.
+  let settled: Promise<boolean> | null = null
+  const settleCancel = (): Promise<boolean> => settled ??= (async () => {
     signal?.removeEventListener('abort', cancel)
-    await cancelling
-  }
+    if (cancelling === null || await cancelling) return false
+    // One message, so that a pooler keeps the process ours until all of it is answered; it also leaves a transaction
+    // a failed statement has aborted.
+    await client.query('ROLLBACK; SELECT pg_terminate_backend(pg_backend_pid())').catch(() => undefined)
+    return true
+  })()
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
   try {
     await query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -106,7 +115,7 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
         return { state: 'incomplete' }
       }
     })
-    await settleCancel()
+    if (await settleCancel()) throw new HardRuleScanCancelledError()
     await query('COMMIT')
     return report
   } catch (error) {

@@ -5,8 +5,8 @@
  */
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../../src/multitable/recovery-archive-contract'
 import type { ProofKind } from '../../../src/notifications/provider-notification-registry'
-import type { ScanCase, ScanOrgless, ScanOrgThrough, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
-import type { SOURCE_KINDS } from '../../../src/security-events/registry'
+import type { ScanCase, ScanException, ScanOrgless, ScanOrgThrough, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
+import type { EventType, SOURCE_KINDS } from '../../../src/security-events/registry'
 import type { EventCandidate } from '../../../src/security-events/validation'
 import type { ElearningAudienceSubjectType } from '../../../src/services/elearning-audience-resolver'
 import type { TaskNotificationSourceType } from '../../../src/tasks/task-notifications'
@@ -67,6 +67,22 @@ const eventSources: Record<(typeof SOURCE_KINDS)[number], ScanCase> = {
   request_window: null,
 }
 
+/** The steps of a projection observation that are about global objects, recorded with no organization. */
+const GOVERNANCE_STEPS = [
+  'governance_roles', 'governance_admissions', 'projected_groups_created', 'projected_groups_synced', 'projected_memberships',
+]
+
+// Events whose source their source_kind does not describe (security-events/validation.ts).
+const eventSourceExceptions: ReadonlyArray<ScanException> = [
+  // A strict revocation is filed under the effect kind, but its source is a key: run, account, organization, user.
+  { where: { event_type: ['deprovision.strict_grant_revoked'] satisfies EventType[] }, encoded: ['directory_sync_runs', 'directory_accounts'] },
+  // A governance observation has system scope and names the sync run that saw it.
+  {
+    where: { event_type: ['directory.projection_observed'] satisfies EventType[], source_step: GOVERNANCE_STEPS },
+    table: 'directory_sync_runs',
+  },
+]
+
 const eventTargets: Record<NonNullable<EventCandidate['target_kind']>, ScanCase> = {
   integration: table('directory_integrations'),
   run: table('directory_sync_runs'),
@@ -89,7 +105,7 @@ export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
   'task_notification_deliveries.source_id': { kind: 'polymorphic', by: 'source_type', cases: taskSources },
   'user_notification_endpoints.proof_id': { kind: 'polymorphic', by: 'proof_kind', cases: proofKinds },
   'elearning_scope_revision_rules.subject_ref': { kind: 'polymorphic', by: 'subject_type', cases: audienceSubjects },
-  'security_events.source_id': { kind: 'polymorphic', by: 'source_kind', cases: eventSources },
+  'security_events.source_id': { kind: 'polymorphic', by: 'source_kind', cases: eventSources, except: eventSourceExceptions },
   'security_events.target_id': { kind: 'polymorphic', by: 'target_kind', cases: eventTargets },
   'integration_external_systems.project_id': { kind: 'project-handle' },
   'integration_pipelines.project_id': { kind: 'project-handle' },
@@ -139,10 +155,12 @@ export const SCAN_ORGLESS_ROWS: Readonly<Record<string, ScanOrgless>> = {
   approval_instances: {
     column: 'id', prefix: 'plm:', sharedOnly: ['approval_templates', 'approval_template_versions', 'approval_published_definitions'],
   },
-  // Constraint se_org: an event of system scope must name no organization, so it is about no organization's objects.
-  security_events: { column: 'scope_kind', values: ['system'], sharedOnly: ['directory_integrations', 'directory_sync_runs'] },
-  // Constraint ddef_org_id_by_type_check: only a membership change names one.
-  directory_deprovision_effects: { column: 'effect_type', values: ['grant_changed', 'user_changed'] },
+  // Constraint se_org: an event of system scope must name no organization, so it is about no organization's objects
+  // (the governance observation aside, see eventSourceExceptions).
+  security_events: {
+    column: 'scope_kind', values: ['system'],
+    sharedOnly: ['directory_integrations', 'directory_sync_runs', 'directory_deprovision_effects'],
+  },
 }
 
 /**
@@ -153,6 +171,12 @@ export const SCAN_ORGLESS_ROWS: Readonly<Record<string, ScanOrgless>> = {
  */
 export const SCAN_ORG_THROUGH: Readonly<Record<string, ScanOrgThrough>> = {
   dingtalk_group_destinations: { column: 'sheet_id', parent: 'meta_sheets', key: 'id' },
+  // A grant or user change keeps `org_id` empty by constraint (ddef_org_id_by_type_check) and is of the organization of
+  // its deprovision event (security-events/validation.ts inherits it the same way).
+  directory_deprovision_effects: {
+    column: 'event_id', parent: 'directory_deprovision_events', key: 'id',
+    emptyWhere: { column: 'effect_type', values: ['grant_changed', 'user_changed'] },
+  },
 }
 
 /** Organization columns that are a reference a row may not have, rather than the row's own organization. */
