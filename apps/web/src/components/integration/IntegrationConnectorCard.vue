@@ -83,7 +83,7 @@
         v-if="shared"
         class="connector-card__sharing-status"
         :data-testid="`connector-card-shared-${system.id}`"
-      >{{ bi('已共享给本租户内有集成读权限的成员', 'Shared with members of this tenant who have integration read permission') }}</p>
+      >{{ bi('已共享：本租户内有集成读权限、又能编辑自动化规则的成员，可以在规则里使用所有者批准的读取', 'Shared: members of this tenant with integration read permission who can edit automation rules may use the reads its owner approved') }}</p>
       <button
         v-if="shared"
         type="button"
@@ -311,9 +311,17 @@ const isYidaKind = computed(() => kindToken.value.includes('yida'))
 // Whether a read can be set up is `readSetup`, not this.
 const isSqlKind = computed(() => kindToken.value.includes('sql'))
 
+/** The words of the rule editor, where these reads are chosen. */
+const READ_MODES: Record<string, IntegrationHubBilingualLabel> = {
+  single_record: { zh: '单条', en: 'one record' },
+  list_page: { zh: '列表', en: 'list' },
+  detail_with_lines: { zh: '主从明细', en: 'header with lines' },
+  resolver_lookup: { zh: '解析定位', en: 'resolver lookup' },
+}
+
 function operationLabel(op: ReadSourceConfigRow): string {
   const objectName = op.object || bi('未命名对象', 'Unnamed object')
-  const modeName = op.mode || bi('未知模式', 'unknown mode')
+  const modeName = label(READ_MODES[op.mode]) || op.mode || bi('未知模式', 'unknown mode')
   return bi(`读取 ${objectName}（${modeName}）`, `Read ${objectName} (${modeName})`)
 }
 </script>

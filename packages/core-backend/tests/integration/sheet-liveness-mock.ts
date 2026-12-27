@@ -64,3 +64,20 @@ export async function answerSheetLiveness(
   // Neither form known ⇒ live, i.e. the pre-change behaviour.
   return { rows: [{ deleted_at: null }], rowCount: 1 }
 }
+
+/** The exact read `loadRowLevelReadDenyEnabled` issues. */
+export const READ_DENY_FLAG_SQL =
+  'SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1'
+
+/** What the handler says about the sheet's row-level read restriction; a handler that does not know the read has none. */
+export async function answerReadDenyFlag(
+  queryHandler: MockQueryHandler,
+  params?: unknown[],
+): Promise<MockQueryResult> {
+  try {
+    return await queryHandler(READ_DENY_FLAG_SQL, params)
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.startsWith('Unhandled SQL')) throw err
+    return { rows: [{ enabled: false, base_id: null }], rowCount: 1 }
+  }
+}

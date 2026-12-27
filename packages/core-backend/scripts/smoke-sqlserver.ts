@@ -1,3 +1,4 @@
+import { deepStrictEqual } from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -23,8 +24,28 @@ type MSSQLAdapterConstructor = new (config: DataSourceConfig) => {
       limit?: number
       offset?: number
       orderBy?: Array<{ column: string; direction: 'asc' | 'desc' }>
+      where?: Record<string, string>
+      cellsAsShown?: boolean
     }
   ): Promise<{ data: unknown[]; error?: Error }>
+}
+
+/** The one row of the seed's `smoke_shown`, as the server shows it. Only `made_zoned` names a zone, so it is a moment. */
+const SHOWN_ROW = {
+  id: 1,
+  made_on: '2026-12-25',
+  made_clock: '16:30:05.250',
+  made_at: '2026-12-25 16:30:05',
+  made_at2: '2026-12-25 16:30:05.120',
+  made_small: '2026-12-25 16:30:00',
+  made_zoned: '2026-12-25T08:30:05.000Z',
+  code: 'A-1',
+  ncode: '物料',
+  title: '文字',
+  ratio: 2.3,
+  amount: 476751016.37,
+  long_id: '9007199254740993',
+  flag: true
 }
 
 export const MSSQL_ADAPTER_CANDIDATES = [
@@ -117,6 +138,7 @@ Optional environment:
   MSSQL_CONNECTION_TIMEOUT_MS
   MSSQL_REQUEST_TIMEOUT_MS
   MSSQL_SKIP_SCHEMA
+  MSSQL_SHOWN_TABLE                (the seed's dbo.smoke_shown only: cells as the server shows them)
 
 Legacy-TLS lever (B3) — to validate against a legacy SQL Server WITHOUT upgrading it; the wire
 stays encrypted (cannot be combined with MSSQL_ENCRYPT=false):
@@ -326,6 +348,22 @@ async function main(): Promise<void> {
             `to cover the select codegen paths. (Metadata above WAS checked against "${schema}".)`
         )
       }
+    }
+
+    const shownTable = optionalString('MSSQL_SHOWN_TABLE')
+    if (shownTable) {
+      // An automation's read by number: the number is text, whatever the column is, and CHAR compares without its padding.
+      const shown = await adapter.select(shownTable, {
+        limit: 5,
+        where: { id: '1', code: 'A-1' },
+        cellsAsShown: true
+      })
+      if (shown.error) throw shown.error
+      deepStrictEqual(JSON.parse(JSON.stringify(shown.data)), [SHOWN_ROW])
+      console.log('[ok] cells as the server shows them', {
+        table: shownTable,
+        columns: Object.keys(SHOWN_ROW).length
+      })
     }
   } finally {
     await adapter.disconnect().catch(error => {

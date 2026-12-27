@@ -338,7 +338,7 @@ function buildInternalPage(raced, request, mappedRecordCount, rawContainerRowCou
     // resolves nowhere maps to null on every row, silently — this is how a caller notices.
     fieldResolution: Object.freeze(Object.assign(Object.create(null), rowPlane && rowPlane.fieldResolution)),
     // Identity of the rows AS THE ADAPTER RETURNED THEM, never the lossy fieldMap projection of them.
-    rowFingerprints: Object.freeze({ ...((rowPlane && rowPlane.rowFingerprints) || {}) }),
+    rowFingerprints: Object.freeze((rowPlane && rowPlane.rowFingerprints) || {}),
   }
 }
 
@@ -380,7 +380,8 @@ function executeFromAdapterRecords(plan, fieldMap, raced, request) {
       request,
       mapped.length,
       rawContainerRowCounts(plan, raced && raced.raw),
-      { fieldResolution, rowFingerprints: { primary: fingerprintRows(rows) } },
+      // On demand: only the stock-preparation feeder asks, and a row can carry pictures no rule chose.
+      { fieldResolution, rowFingerprints: { get primary() { return fingerprintRows(rows) } } },
     )),
     enumerable: false,
     writable: false,

@@ -610,12 +610,13 @@ async function testExistsVersusAbsentTiming() {
       const names = after.events.map((event) => event[0])
       assert.deepEqual(names, [
         'db.selectOne',
+        'db.selectOne',
         'facade.resolveConnectionRegistration',
         'logger.warn',
         'res.status',
         'res.json',
         'microtask queued by warn',
-      ], `${label}: one read, one facade call, then warn -> status -> json in one synchronous run`)
+      ], `${label}: the owner check's read, the load's read, one facade call, then warn -> status -> json in one synchronous run`)
       assertLoggedCode(after, expectedCode, label)
       runs[connectionExists ? 'exists' : 'absent'] = after
     }

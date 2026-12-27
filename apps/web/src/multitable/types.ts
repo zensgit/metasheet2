@@ -1979,6 +1979,11 @@ export interface DingTalkGroupDelivery {
   deliveredAt?: string
 }
 
+/** The record of a group itself: what was sent is left out, and the subject is there only for a person who manages it. */
+export type DingTalkGroupDeliveryListItem =
+  Pick<DingTalkGroupDelivery, 'id' | 'destinationId' | 'sourceType' | 'success' | 'httpStatus' | 'createdAt' | 'deliveredAt'>
+  & { subject?: string }
+
 export interface DingTalkPersonDelivery {
   id: string
   localUserId: string

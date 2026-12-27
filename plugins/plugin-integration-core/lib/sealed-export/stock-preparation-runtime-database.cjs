@@ -47,6 +47,11 @@ function createRoleBoundDatabase({
   } catch {
     failSealedExport('SEALED_EXPORT_INTERNAL_ERROR')
   }
+  // The database can go away at any time, between two runs or in the middle of one. The driver drops the connection and
+  // the statement that needed it fails; without a listener on both, Node would end the whole server process.
+  const ignore = () => {}
+  pool.on('error', ignore)
+  pool.on('connect', (client) => client.on('error', ignore))
   let ready = false
   let closed = false
 

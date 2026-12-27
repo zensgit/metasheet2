@@ -227,6 +227,12 @@
             :title="l('record.submitApprovalTitle')"
             @select="showApprovalSubmit = true"
           >{{ l('record.submitApproval') }}</MtMenuItem>
+          <MtMenuItem
+            v-if="canFillRow"
+            class="meta-record-drawer__btn"
+            data-testid="record-inspector-row-fill"
+            @select="showRowFill = true"
+          >{{ l('record.rowFill') }}</MtMenuItem>
           <!-- 派发任务 (R-45 step 1): creates a real task in the task centre from this record. Shown only
                where the top bar's 任务 entry is (same rule, `canDispatchTasks` in tasks/tasksAccess.ts)
                and the viewer holds tasks:write, only when the page hands a dispatch binding, and only
@@ -597,6 +603,16 @@
       @close="showApprovalSubmit = false"
       @submitted="onApprovalSubmitted"
     />
+    <MetaRowFillDialog
+      v-if="showRowFill && record && sheetId && apiClient && rowFills?.length"
+      :sheet-id="sheetId"
+      :record-id="record.id"
+      :client="apiClient"
+      :rules="rowFills"
+      :fields="fields"
+      :row-changed="(recordId: string) => emit('records-changed', recordId)"
+      @close="showRowFill = false"
+    />
     <!-- 派发任务 dialog: a child with its own local open state, like the 送审 dialog above. Keyed by
          record id so each record gets a fresh form. The state of a dispatch that is out or done
          (in flight / created) is NOT in the child: it is kept per identity and record under `run-key`
@@ -665,7 +681,7 @@ import type {
   MetaRecordSubscriptionStatus,
   MetaRowActions,
 } from '../types'
-import type { MultitableApiClient } from '../api/client'
+import type { MultitableApiClient, RowFillRule } from '../api/client'
 import type { MetaCommentMentionSelection } from '../../shared/comments/types'
 import { MtButton, MtIconButton, MtLink, MtMenu, MtMenuItem } from '../ui'
 import MetaCommentActionChip from './MetaCommentActionChip.vue'
@@ -674,6 +690,7 @@ import MetaRecordFieldsPanel from './MetaRecordFieldsPanel.vue'
 import MetaRecordProvenancePanel from './MetaRecordProvenancePanel.vue'
 import MetaRecordApprovalPanel from './MetaRecordApprovalPanel.vue'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
+import MetaRowFillDialog from './MetaRowFillDialog.vue'
 import MetaRecordTasksPanel from './MetaRecordTasksPanel.vue'
 import MetaRecordTaskDispatchDialog, { type DispatchPersonField } from './MetaRecordTaskDispatchDialog.vue'
 import MetaRecordHistoryPanel from './MetaRecordHistoryPanel.vue'
@@ -748,6 +765,7 @@ const props = withDefaults(defineProps<{
    *  backend, the deprecated MetaRecordDrawer shell's own caller, or any harness that omits it gets NO
    *  送审 entry at all (fail-closed; the route re-enforces it anyway). */
   canSubmitApproval?: boolean
+  rowFills?: RowFillRule[]
   fieldPermissions?: Record<string, MetaFieldPermission> | null
   rowActions?: MetaRowActions | null
   commentPresence?: MultitableCommentPresenceSummary | null
@@ -905,6 +923,7 @@ const emit = defineEmits<{
   (e: 'comments-visible', visible: boolean): void
   (e: 'comment-field', field: MetaField): void
   (e: 'open-automation'): void
+  (e: 'records-changed', recordId: string): void
   (e: 'open-link-picker', field: MetaField): void
   (e: 'open-person-picker', field: MetaField): void
   (e: 'navigate', recordId: string): void
@@ -961,6 +980,13 @@ const showRecordPermissions = ref(false)
 // approvals panel to re-read after a successful submit (see both components' own comments).
 const showApprovalSubmit = ref(false)
 const approvalRefreshToken = ref(0)
+const showRowFill = ref(false)
+const canFillRow = computed(() => !!(props.rowFills?.length && props.apiClient && props.sheetId && props.record?.id
+  && props.canEdit && props.rowActions?.canEdit !== false))
+// Not on canFillRow: an open dialog still has to say how a fill ended.
+watch([() => props.visible, () => props.record?.id, () => props.sheetId, () => props.apiClient, () => props.rowFills], () => {
+  showRowFill.value = false
+})
 // 派发任务 (R-45 step 1): local open state for the child dispatch dialog.
 const showTaskDispatch = ref(false)
 

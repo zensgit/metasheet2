@@ -70,6 +70,7 @@ import {
   normalizeOrgProfileName,
   normalizeOrgProfileShortName,
 } from '../org-profile/org-profile-text'
+import { isRequestStrict } from '../org/multi-org-mode'
 import { jsonError, jsonOk } from '../util/response'
 import { ensurePlatformAdmin } from './admin-users'
 
@@ -286,7 +287,9 @@ type WriteOutcome =
  * version is compared, and only then is anything written. `expectedVersion` 0 means "there is no
  * profile yet".
  */
-async function writeProfile(adminUserId: string, orgId: string, input: WriteInput | LogoWriteInput): Promise<WriteOutcome> {
+async function writeProfile(
+  adminUserId: string, orgId: string, input: WriteInput | LogoWriteInput, strict: [multiOrgStrict?: boolean],
+): Promise<WriteOutcome> {
   return transaction(async (client): Promise<WriteOutcome> => {
     // The account row first, then the membership row: the order of the access-graph protocol
     // (directory/access-graph-mutex.ts: a writer locks every affected users row before it touches a
@@ -298,7 +301,7 @@ async function writeProfile(adminUserId: string, orgId: string, input: WriteInpu
     // `users.is_active` too, but locks only the membership row.
     const account = await client.query('SELECT is_active FROM users WHERE id = $1 FOR SHARE', [adminUserId])
     if ((account.rows[0] as { is_active?: unknown } | undefined)?.is_active !== true) return { kind: 'not_member' }
-    const memberOf = await authService.resolveSessionTenantId(adminUserId, orgId, client)
+    const memberOf = await authService.resolveSessionTenantId(adminUserId, orgId, client, ...strict)
     if (memberOf !== orgId) return { kind: 'not_member' }
 
     const current = await client.query(
@@ -389,6 +392,11 @@ async function finishWrite(res: Response, adminUserId: string, orgId: string, ou
   return outcome.version
 }
 
+/** MO-S1: a strict server's mode, added only when strict: a suspended or closed organization is then no membership. */
+function strictMode(req: Request): [multiOrgStrict?: boolean] {
+  return isRequestStrict(req) ? [true] : []
+}
+
 export function orgProfileRouter(): Router {
   const router = Router()
 
@@ -404,7 +412,7 @@ export function orgProfileRouter(): Router {
       }
       if (refusedQuery(req, res)) return
 
-      const orgIds = await authService.listActiveMembershipOrgIds(userId)
+      const orgIds = await authService.listActiveMembershipOrgIds(userId, ...strictMode(req))
       const profiles = await readProfilesOf(orgIds)
       const sessionOrgId = sessionOrgIdOf(req)
       // One item per membership, in membership order: a row that is not a membership is never shown.
@@ -431,7 +439,7 @@ export function orgProfileRouter(): Router {
         refuseWithoutSessionOrg(res)
         return
       }
-      const memberships = await authService.listActiveMembershipOrgIds(adminUserId)
+      const memberships = await authService.listActiveMembershipOrgIds(adminUserId, ...strictMode(req))
       if (!memberships.includes(orgId)) {
         refuseNotMember(res)
         return
@@ -467,7 +475,7 @@ export function orgProfileRouter(): Router {
         return
       }
 
-      const outcome = await writeProfile(adminUserId, orgId, input)
+      const outcome = await writeProfile(adminUserId, orgId, input, strictMode(req))
       const version = await finishWrite(res, adminUserId, orgId, outcome)
       if (version !== null) jsonOk(res, { orgId, name: input.name, shortName: input.shortName, version })
     }),
@@ -495,7 +503,7 @@ export function orgProfileRouter(): Router {
       }
       logo = parsed.logo
     }
-    const outcome = await writeProfile(adminUserId, orgId, { expectedVersion, logo })
+    const outcome = await writeProfile(adminUserId, orgId, { expectedVersion, logo }, strictMode(req))
     const version = await finishWrite(res, adminUserId, orgId, outcome)
     if (version !== null) jsonOk(res, { orgId, logo: logo ? logoDataUrl(logo.contentType, logo.bytes) : null, version })
   })

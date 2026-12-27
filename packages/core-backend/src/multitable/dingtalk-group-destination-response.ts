@@ -1,5 +1,5 @@
 import { maskDingTalkWebhookUrl } from '../integrations/dingtalk/runtime-policy'
-import type { DingTalkGroupDestination } from './dingtalk-group-destinations'
+import type { DingTalkGroupDelivery, DingTalkGroupDestination } from './dingtalk-group-destinations'
 
 export type DingTalkGroupDestinationResponse = Omit<DingTalkGroupDestination, 'secret'> & {
   hasSecret: boolean
@@ -17,4 +17,13 @@ export function toDingTalkGroupDestinationResponse(
     webhookUrl: maskDingTalkWebhookUrl(destination.webhookUrl),
     hasSecret: Boolean(destination.secret),
   }
+}
+
+/**
+ * How a send went, not what was sent: the text can hold row data, and the other side's answer can repeat it. A rule
+ * can put row data in the subject too, so only a person who may manage the group gets that.
+ */
+export function toDingTalkGroupDeliveryListItem(delivery: DingTalkGroupDelivery, managesGroup: boolean) {
+  const { id, destinationId, sourceType, success, httpStatus, createdAt, deliveredAt, subject } = delivery
+  return { id, destinationId, sourceType, success, httpStatus, createdAt, deliveredAt, ...(managesGroup ? { subject } : {}) }
 }

@@ -810,7 +810,7 @@ describe('integration.run_finished — save gate', () => {
     const denied = makeService([{ org_id: TENANT }], false)
     await expect(denied.service.createRule('sheet_1', input({ job: { kind: 'stock_prep_pull' } }))).rejects.toThrow(/integration:read/)
     const none = makeService([])
-    await expect(none.service.createRule('sheet_1', input({ job: { kind: 'stock_prep_pull' } }))).rejects.toThrow(/integration.run_finished rules need a creator bound to exactly one active tenant/)
+    await expect(none.service.createRule('sheet_1', input({ job: { kind: 'stock_prep_pull' } }))).rejects.toMatchObject({ code: 'VALIDATION_ERROR', message: 'integration.run_finished rules need a creator bound to exactly one active tenant (none found): a tenantless principal cannot bind the job' })
     await expect(none.service.createRule('sheet_1', input({ job: { kind: 'stock_prep_pull' } }))).rejects.toBeInstanceOf(AutomationRuleValidationError)
     expect(denied.inserted.length + none.inserted.length).toBe(0)
   })

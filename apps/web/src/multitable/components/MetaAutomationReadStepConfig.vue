@@ -13,6 +13,7 @@ defineProps<{
   scheduledReadsEnabled: boolean
   stepOnErrorEnabled: boolean
   rowWriteBackEnabled: boolean
+  rowFillEnabled: boolean
   earlierSteps: Array<{ stepKey: string; columns: string[] }>
   takenNames: string[]
   rowColumns: Array<{ name: string; type: string }>
@@ -46,6 +47,7 @@ defineEmits<{
     :is-first-read="isFirstRead"
     :scheduled-reads-on="scheduledReadsEnabled"
     :write-back-on="rowWriteBackEnabled"
+    :row-fill-on="rowFillEnabled"
     :result-columns="resultColumns"
     @rename-step="$emit('rename-step', $event)"
     @rename-row-column="$emit('rename-row-column', $event)"

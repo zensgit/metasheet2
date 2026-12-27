@@ -399,6 +399,14 @@ describe('createDataSourcePluginFacade', () => {
     })
   })
 
+  it.each(['cellsAsShown', 'exactNames'])('select passes %s on only when it is exactly true', async (option) => {
+    const m = managerStub()
+    const facade = createDataSourcePluginFacade(() => m.manager)
+    await facade.select('pg', 't', { limit: 5, [option]: true }, 'owner-1')
+    await facade.select('pg', 't', { limit: 5, [option]: 'true' }, 'owner-1')
+    expect(m.stub.select.mock.calls.map(([, , options]) => options)).toEqual([{ limit: 5, offset: undefined, [option]: true }, { limit: 5, offset: undefined }])
+  })
+
   it('select rejects malformed orderBy before DataSourceManager.select (direction allowlist)', async () => {
     const m = managerStub()
     const facade = createDataSourcePluginFacade(() => m.manager)
