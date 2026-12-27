@@ -60,16 +60,9 @@
         <div v-if="offer" class="meta-steps-preview__write" data-steps-preview-write="true">
           <template v-if="offer.ready">
             <strong>{{ t('writeTitle') }}</strong>
-            <p data-steps-preview-row="true">{{ offer.row.map(({ fieldId, value }) => `${fieldName(fieldId)}：${display(value)}`).join('；') }}</p>
-            <p v-if="sameName" class="meta-steps-preview__error" role="alert" data-steps-preview-same-name="true">{{ t('sameName') }}</p>
-            <table class="meta-steps-preview__table" data-steps-preview-changes="true">
-              <thead><tr><th>{{ t('field') }}</th><th>{{ t('before') }}</th><th>{{ t('after') }}</th></tr></thead>
-              <tbody>
-                <tr v-for="change in offer.changes" :key="change.fieldId">
-                  <td>{{ fieldName(change.fieldId) }}</td><td>{{ display(change.current) }}</td><td>{{ display(change.value) }}</td>
-                </tr>
-              </tbody>
-            </table>
+            <MetaRowWriteBackChanges :offer="offer" :fields="fields" :after="t('after')">
+              <p v-if="sameName" class="meta-steps-preview__error" role="alert" data-steps-preview-same-name="true">{{ t('sameName') }}</p>
+            </MetaRowWriteBackChanges>
             <MtButton data-steps-preview-confirm="true" :disabled="writing" @click="confirm">{{ t(writing ? 'writing' : 'confirm') }}</MtButton>
           </template>
           <p v-else data-steps-preview-write-refused="true">{{ refusedText(offer) }}</p>
@@ -85,10 +78,12 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import type { AutomationStepsPreviewResult, MultitableApiClient } from '../api/client'
+import { firstReadConfig, ruleActions } from '../automationFlowView'
 import { branchActions, CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
-import { callConnectionErrorText, callConnectionStepText } from '../callConnectionStepView'
+import { callConnectionErrorText, callConnectionStepText, writeBackErrorText, writeBackFieldName } from '../callConnectionStepView'
 import type { AutomationRule } from '../types'
 import { MtButton } from '../ui'
+import MetaRowWriteBackChanges from './MetaRowWriteBackChanges.vue'
 
 const props = defineProps<{ visible: boolean; sheetId: string; rules: AutomationRule[]; client?: MultitableApiClient; fields?: ReadonlyArray<{ id: string; name: string }> }>()
 
@@ -115,8 +110,6 @@ const LABELS = {
   running: ['正在读取…', 'Reading…'],
   empty: ['读取成功，但没有找到数据。', 'The read worked but found nothing.'],
   writeTitle: ['写回这一行', 'Write to this row'],
-  field: ['字段', 'Field'],
-  before: ['现在的值', 'Now'],
   after: ['写入后', 'After'],
   confirm: ['确认写入', 'Write'],
   writing: ['正在重新读取并写入…', 'Reading again and writing…'],
@@ -130,7 +123,7 @@ const t = (key: keyof typeof LABELS) => LABELS[key][isZh.value ? 0 : 1]
 function branchLabel(index: number, key: string): string {
   const rule = previewable.value.find(({ id }) => id === ruleId.value)
   if (!rule) return key
-  const action = actionsOf(rule)[index]
+  const action = ruleActions(rule)[index]
   if (action?.type !== 'condition_branch') return key
   const config = action.config as {
     branches?: Array<{ key?: unknown; label?: unknown }>
@@ -159,27 +152,13 @@ const ERRORS: Record<string, readonly [string, string]> = {
   RATE_LIMITED: ['预览太频繁，请一分钟后再试。', 'Too many previews. Try again in a minute.'],
 }
 
-const WRITE_ERRORS: Record<string, readonly [string, string]> = {
-  ROW_WRITEBACK_CHANGED: ['这一行、规则或读到的数据已经变了，没有写入。请重新预览。', 'The row, the rule or the data changed, so nothing was written. Preview again.'],
-  ROW_WRITEBACK_NOT_ONE_ROW: ['重新读取后不是正好一条，没有写入。请重新预览。', 'Reading again did not find exactly one row, so nothing was written. Preview again.'],
-  ROW_WRITEBACK_NOT_CONFIGURED: ['规则已经改过，没有写入。请刷新页面。', 'The rule changed, so nothing was written. Refresh the page.'],
-  ROW_WRITEBACK_FORBIDDEN: ['你不能修改其中的字段，没有写入。', 'You may not edit one of these fields. Nothing was written.'],
-  ROW_WRITEBACK_REFUSED: ['有字段不接受读到的值，或者这一行已锁定，没有写入。', 'A field does not take this value, or the row is locked. Nothing was written.'],
-  ROW_WRITEBACK_DISABLED: ['本部署没有开启写回，没有写入。', 'Writing back is turned off on this deployment. Nothing was written.'],
-  RATE_LIMITED: ['操作太频繁，没有写入。请一分钟后重新预览。', 'Too many requests, so nothing was written. Preview again in a minute.'],
-}
-
-type ActionLike = { type?: unknown; config?: unknown }
-const actionsOf = (rule: AutomationRule): ActionLike[] => (rule.actions?.length ? rule.actions : [{ type: rule.actionType, config: rule.actionConfig }])
-const firstRead = (rule: AutomationRule) => actionsOf(rule).find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)
-
 const previewable = computed(() => (
   props.visible && flags.hasFeature('integrationAutomationCallConnection') && flags.hasFeature('automationStepOutputs')
     ? props.rules.filter((rule) => {
-        const nested = actionsOf(rule).flatMap(({ type, config }) => type === 'condition_branch' ? branchActions(config) : [])
+        const nested = ruleActions(rule).flatMap(({ type, config }) => type === 'condition_branch' ? branchActions(config) : [])
         if (nested.some(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
           && !flags.hasFeature('integrationAutomationBranchSteps')) return false
-        return !!firstRead(rule) || nested.some(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)
+        return !!firstReadConfig(rule) || nested.some(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)
       })
     : []
 ))
@@ -187,12 +166,12 @@ const ruleId = ref('')
 /** What the chosen rule does now: saving other steps under the same id makes an earlier answer another rule's. */
 const chosenActions = computed(() => {
   const rule = previewable.value.find(({ id }) => id === ruleId.value)
-  return rule ? JSON.stringify(actionsOf(rule)) : ''
+  return rule ? JSON.stringify(ruleActions(rule)) : ''
 })
 /** The field the chosen rule takes from a picked row; its values label the rows. Null: the rule takes no row. */
 const rowFieldId = computed(() => {
   const rule = previewable.value.find(({ id }) => id === ruleId.value)
-  const config = rule && firstRead(rule)?.config as { rowInput?: { columns?: Record<string, string> } } | undefined
+  const config = rule && firstReadConfig(rule)
   return Object.values(config?.rowInput?.columns ?? {})[0] ?? null
 })
 
@@ -239,12 +218,11 @@ const sameName = computed(() => {
 function refusedText({ reason, fieldIds = [] }: { reason: string; fieldIds?: string[] }): string {
   if (reason === 'not_one_row') return t('notOneRow')
   if (reason !== 'wrong_kind') return t('notWritable')
-  const names = fieldIds.map(fieldName).join(isZh.value ? '、' : ', ')
+  const names = fieldIds.map((id) => writeBackFieldName(props.fields, id)).join(isZh.value ? '、' : ', ')
   return isZh.value
     ? `这些字段收不下读到的值，不能写回：${names}。请先在规则里加转换步骤；下拉字段只收它已有的选项。`
     : `These fields do not take the value that was read: ${names}. Add a convert step to the rule; a select field takes only its own options.`
 }
-const fieldName = (id: string) => props.fields?.find((field) => field.id === id)?.name ?? id
 const display = (value: unknown): string => (value === null || value === undefined ? '' : String(value))
 
 function clear() {
@@ -336,8 +314,9 @@ async function confirm() {
     if (ticket !== writeTicket) return
     const code = String((error as { code?: unknown })?.code ?? '')
     // Refused by the preview itself: it never came to a write. Anything else may have been written.
-    const known = WRITE_ERRORS[code] ?? (code.startsWith('STEPS_PREVIEW_') ? ['没有写入。请重新预览。', 'Nothing was written. Preview again.'] as const : null)
-    writeError.value = (known ?? ['不确定有没有写入。请先看这一行，再决定是否重试。', 'It is not known whether the row was written. Look at the row before you try again.'])[isZh.value ? 0 : 1]
+    writeError.value = code.startsWith('STEPS_PREVIEW_')
+      ? (isZh.value ? '没有写入。请重新预览。' : 'Nothing was written. Preview again.')
+      : writeBackErrorText(code, isZh.value)
   } finally {
     if (ticket === writeTicket) writing.value = false
     // The sheet leaves out live updates that are this person's own.

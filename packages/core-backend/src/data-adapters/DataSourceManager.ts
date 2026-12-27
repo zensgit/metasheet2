@@ -17,6 +17,7 @@ import {
 import { assertNotK3Destination, preserveK3Marker } from './k3-destination-write-fence'
 import { assertSqlWriteAllowed, assertSqlSourceProvisionableAtRuntime, pinSqlSourceConnection } from './sql-write-arm-binding'
 import type { IConfigService, ILogger } from '../di/identifiers'
+import { isDatabaseConnectionLossError } from '../utils/database-errors'
 
 // PostgreSQL SQLSTATE for undefined_table. The referential delete guard trusts
 // ONLY this code for its "integration schema not installed → zero references"
@@ -534,6 +535,7 @@ export class DataSourceManager extends EventEmitter {
       const skippedCount = records.length - loadedCount
       console.log(`[DataSourceManager] Loaded ${loadedCount} data sources from database${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}`)
     } catch (err) {
+      if (isDatabaseConnectionLossError(err)) throw err
       // Table might not exist yet
       console.warn('[DataSourceManager] Could not load from database:', err)
     }

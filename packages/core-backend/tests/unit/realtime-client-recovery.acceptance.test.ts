@@ -134,6 +134,29 @@ describe('the client under test is the one the web app ships', () => {
   })
 })
 
+describe('switch off, the sign-in of a connection could not be read', () => {
+  it('the page comes back by itself and is in its rooms, and an invalid sign-in is left alone', async () => {
+    const s = await open()
+    ;(s.collab as unknown as { unreadIdentityCloseDelayMs: number }).unreadIdentityCloseDelayMs = 600
+    let answers = false
+    s.collab.setTokenVerifier(async (token) => {
+      if (!answers) throw new Error('Connection terminated unexpectedly')
+      return token.startsWith('token:') ? token.slice('token:'.length) : null
+    })
+    const page = client(s.url, 'token:page', { onReconnected: (socket) => socket.emit('join-sheet', 'sheet-1') })
+    page.socket.emit('join-sheet', 'sheet-1')
+    await until(() => page.connects() === 1, 2000, 'the first connection')
+    await settle(200)
+    // Refused for now, but not turned away at once: that would be a stream of new connections.
+    expect(page.events).toEqual(['connect'])
+    answers = true
+    const refused = client(s.url, 'nobody')
+    await until(async () => (await s.collab.getRoomMembers('sheet:sheet-1')).includes('page'), 4000, 'the room after the reconnect')
+    expect(page.events).toEqual(['connect', 'disconnect:io server disconnect', 'connect'])
+    expect(refused.events).toEqual(['connect'])
+  })
+})
+
 describe('switch off, the read does not answer: nobody is turned away, so there is nothing to recover from', () => {
   it('default channel: the client stays connected, gets nothing, and is in its rooms by itself once the read answers', async () => {
     const s = await open()

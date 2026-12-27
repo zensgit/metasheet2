@@ -38,7 +38,7 @@ vi.mock('../../src/multitable/webhook-delivery-authority', async (importOriginal
 import { WebhookService } from '../../src/multitable/webhook-service'
 
 const HOST = 'hooks.s0a-sub-test.invalid'
-const CHECKED_PUBLIC = '203.0.113.10'
+const CHECKED_PUBLIC = '198.20.0.0'
 const SECRET = 'subscription-test-secret'
 const MASKED_PAYLOAD = { sheetId: 'sheet1', recordId: 'rec1', changes: { fld_visible: 2 } }
 
@@ -150,10 +150,10 @@ describe('subscription delivery — DNS rebinding between check and connect', ()
     expect(deliveryWrites().some((w) => w.status === 'success')).toBe(true)
   })
 
-  it('the next attempt is checked again: a name that turned internal is refused before any send', async () => {
+  it.each(['10.0.0.5', '100.64.0.0'])('refuses a retry when the name now resolves to %s', async (address) => {
     const lookup = vi.fn<SsrfLookupFn>()
       .mockResolvedValueOnce([{ address: CHECKED_PUBLIC, family: 4 }])
-      .mockResolvedValue([{ address: '10.0.0.5', family: 4 }])
+      .mockResolvedValue([{ address, family: 4 }])
     const { spy } = spyHttpsRequest(503)
     const { db } = recordingDb(webhookRow(`https://${HOST}/in`))
     const svc = new WebhookService(db, undefined, lookup)

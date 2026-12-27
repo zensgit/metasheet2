@@ -166,6 +166,8 @@ const CODE_OWNED_ERROR_KEY_BY_CODE: Record<string, MetaApiErrorLabelKey> = {
   [FIELD_SCHEMA_CHANGED_CODE]: 'error.fieldSchemaChanged',
   BATCH_SOURCE_CHANGED: 'error.batchSourceChanged',
   BATCH_RECORD_DELETED: 'error.batchRecordDeleted',
+  // The server could not check the sign-in. Its sentence is a Chinese literal, too.
+  AUTH_UNAVAILABLE: 'error.serverRestarting',
 }
 
 /** The client's own sentence for `code`, or null when the server's message is to be shown as it is. */

@@ -33,7 +33,7 @@ describe('a lost database connection', () => {
       expect(code).toBe(0)
       expect(output.match(/Database connection lost/g)).toHaveLength(1)
       expect(output).toContain(how === 'terminated' ? '57P01' : 'none')
-      expect(output).not.toMatch(/secret-host|secret-user/)
+      expect(output).not.toMatch(/secret-host|secret-user|opened-the-connection/)
     }, 60_000)
   }
 

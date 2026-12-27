@@ -892,6 +892,22 @@ describe('row menu lifecycle', () => {
     expect(copyItem()).toBeNull()
     expect(onCopyAsNewRow).not.toHaveBeenCalled()
   })
+
+  it('moves to the next command when ArrowDown shares the menu binding millisecond', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const root = mountGrid({ contextMenuEnabled: true, canComment: true })
+      await openRowMenu(rowHeader(dataRows(root)[0]))
+      await nextTick()
+      const [first, second] = rowMenuItems()
+      expect(document.activeElement).toBe(first)
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      expect(document.activeElement).toBe(second)
+    } finally {
+      clock.mockRestore()
+    }
+  })
 })
 
 describe('opt-in row context actions', () => {
@@ -951,6 +967,12 @@ describe('opt-in row context actions', () => {
     ]) {
       await openRowMenu(target)
       expect(menuText()).toEqual(['Open record', 'Copy row'])
+      if (target instanceof HTMLInputElement) {
+        const event = new MouseEvent('auxclick', { button: 2, bubbles: true, cancelable: true })
+        target.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(true)
+        expect(target.checked).toBe(false)
+      }
     }
     expect(onExpandRecord).not.toHaveBeenCalled()
     expect(onSelectionChange).not.toHaveBeenCalled()

@@ -27,7 +27,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { apiFetch } from '../../utils/api'
+import { useDirectoryFetch } from './useDirectoryFetch'
 
 type ReviewItem = {
   accountId: string
@@ -37,6 +37,7 @@ type ReviewItem = {
   retained: boolean
 }
 
+const apiFetch = useDirectoryFetch()
 const props = defineProps<{ integrationId: string; runId: string; count: number; synced: number }>()
 const items = ref<ReviewItem[] | null>(null)
 const busy = ref(false)

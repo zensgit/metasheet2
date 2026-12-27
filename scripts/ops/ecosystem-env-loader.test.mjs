@@ -33,7 +33,8 @@ function runLoader({ envFile, childEnv = {}, platform = 'win32' }) {
     const result = spawnSync(process.execPath, [
       '-e',
       `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
-      require('./ecosystem.config.cjs'); console.log(JSON.stringify({
+      const { env, env_production } = require('./ecosystem.config.cjs').apps[0]; console.log(JSON.stringify({
+        modes: [env.NODE_ENV, env_production.NODE_ENV],
         DATABASE_URL: process.env.DATABASE_URL ?? null,
         JWT_SECRET: process.env.JWT_SECRET ?? null,
         EMPTY_VAL: process.env.EMPTY_VAL ?? null,
@@ -61,6 +62,14 @@ describe('ecosystem.config.cjs env loader', () => {
     })
     assert.equal(out.DATABASE_URL, 'postgres://a/b?sslmode=disable')
     assert.equal(out.JWT_SECRET, 'secret-value')
+  })
+
+  it('keeps the mode of app.env when PM2 is started without --env production', () => {
+    const modes = (envFile, NODE_ENV) => runLoader({ envFile, childEnv: { NODE_ENV } }).modes
+    assert.deepEqual(modes('NODE_ENV=production\n'), ['production', 'production'])
+    assert.deepEqual(modes('JWT_SECRET=secret-value\n'), ['development', 'production'])
+    assert.deepEqual(modes(null), ['development', 'production'])
+    assert.deepEqual(modes('NODE_ENV=production\n', 'test'), ['test', 'production'])
   })
 
   it('skips comments and blank lines without error', () => {

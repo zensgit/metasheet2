@@ -61,6 +61,8 @@ describe('SSRF guard — IPv6 ranges', () => {
 describe('SSRF guard — checkWebhookTargetUrl', () => {
   const noLookup: SsrfLookupFn = async () => { throw new Error('should not resolve') }
   const resolveTo = (addrs: string[]): SsrfLookupFn => async () => addrs.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))
+  const literalUrl = (ip: string) => `https://${ip.includes(':') ? `[${ip}]` : ip}/hook`
+  const nameUrl = 'https://example.invalid/hook'
 
   test('non-https schemes are rejected', async () => {
     expect((await checkWebhookTargetUrl('http://example.com', noLookup)).ok).toBe(false)
@@ -85,6 +87,38 @@ describe('SSRF guard — checkWebhookTargetUrl', () => {
     const r = await checkWebhookTargetUrl('https://8.8.8.8/hook', noLookup)
     expect(r.ok).toBe(true)
     if (r.ok) expect(r.addresses).toEqual(['8.8.8.8'])
+  })
+  test.each([
+    '192.0.2.10', '198.51.100.7', '203.0.113.9', '100.64.0.0', '100.127.255.255',
+    '198.18.0.0', '198.19.255.255', '224.0.0.1', '240.0.0.1',
+    '2001:db8::1', '2001::1', 'fec0::1', 'ff02::1', '3fff::1',
+    '::ffff:192.0.2.10', '::7f00:1', '2000::200:5efe:a00:1', '64:ff9b::a00:1', '2002:a00:1::',
+  ])('refuses %s as a literal and a resolved address', async (ip) => {
+    expect(await checkWebhookTargetUrl(literalUrl(ip), noLookup))
+      .toEqual({ ok: false, reason: 'target IP is internal' })
+    expect(await checkWebhookTargetUrl(nameUrl, resolveTo([ip])))
+      .toEqual({ ok: false, reason: 'target resolves to an internal address' })
+  })
+  test.each([
+    '100.63.255.255', '100.128.0.0', '198.17.255.255', '198.20.0.0',
+    '2001:200::', '64:ff9b::808:808', '2002:808:808::1',
+  ])('pins %s as a literal and a resolved address', async (ip) => {
+    const pinned = { ok: true, addresses: [ip] }
+    expect(await checkWebhookTargetUrl(literalUrl(ip), noLookup)).toMatchObject(pinned)
+    expect(await checkWebhookTargetUrl(nameUrl, resolveTo([ip]))).toMatchObject(pinned)
+  })
+  test.each([
+    'bad', '1.2.3', '010.0.0.1', '2606:nonsense', 'fe80::1%eth0',
+    'fec0::1%eth0', '2001:db8::1%eth0', ' [2001:db8::1%eth0] ',
+  ])('refuses malformed or restricted resolver input %s', async (ip) => {
+    expect(isInternalAddress(ip)).toBe(true)
+    expect(await checkWebhookTargetUrl(nameUrl, resolveTo([ip])))
+      .toEqual({ ok: false, reason: 'target resolves to an internal address' })
+  })
+  test('one non-public answer refuses the whole name', async () => {
+    const lookup = resolveTo(['198.20.0.0', '2001:db8::1', '100.128.0.0'])
+    expect(await checkWebhookTargetUrl(nameUrl, lookup))
+      .toEqual({ ok: false, reason: 'target resolves to an internal address' })
   })
   test('a name resolving to an internal address is rejected (incl. one internal among many)', async () => {
     expect((await checkWebhookTargetUrl('https://evil.example.com/x', resolveTo(['10.0.0.5']))).ok).toBe(false)

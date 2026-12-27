@@ -207,6 +207,26 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     }],
   },
   {
+    key: 'LOCAL_MEMBER_PROFILE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allows administrators to register a default organization member profile and use its primary department in directory phone rules.',
+    source: 'packages/core-backend/src/directory/local-member-profile-flag.ts#localMemberProfileEnabled',
+  },
+  {
+    key: 'EMPLOYEE_DIRECTORY_PHONE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Enables separate organization phone publication, visibility rules and viewer-specific directory responses.',
+    source: 'packages/core-backend/src/employee-directory/phone-policy.ts#directoryPhoneEnabled',
+  },
+  {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -1332,6 +1352,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-execution-ledger.ts#isClassAExecutionClaimEnabled',
   },
   {
+    key: 'AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Default OFF, exact literal 'true' only. After logging a final failure of a live automation run, notify the rule creator in the app if they are still an active sheet member. At most one notice per rule per fixed six-hour window, with no external delivery. When OFF, this check adds no queries.",
+    source: 'packages/core-backend/src/multitable/automation-service.ts#notifyRuleFailure',
+  },
+  {
     key: 'AUTOMATION_WEBHOOK_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; clamped to [1000, 30000]; unset or non-integer = default)',
@@ -1443,6 +1474,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "iPaaS R-115 ② — a person may confirm that the one row a steps preview read is written to the picked row (packages/core-backend/src/integration/automation-row-writeback.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 ROW_WRITEBACK_DISABLED for a rule carrying rowInput.writeBack), at every preview (OFF: no write is offered) and at the confirmation (OFF: 404, nothing is read or written). The write is the person's own edit, with their field and record rights; no schedule or automation run reaches it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing. danger=high: ON lets data read from an external system be written to business rows.",
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "A rule creator can let row editors run an approved external read with the creator's access. When exactly one row matches, editors see only the proposed field changes and can confirm them as their own edit. Requires INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED, AUTOMATION_STEP_OUTPUTS_ENABLED and INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED. Default OFF, exact literal 'true' only.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowFillEnabled',
   },
   {
     key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',

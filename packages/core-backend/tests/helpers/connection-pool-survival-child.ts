@@ -7,6 +7,8 @@ import net from 'node:net'
 
 import { Pool } from 'pg'
 
+import { runWithRequestContext } from '../../src/context/request-context'
+
 const [kind, when, how] = process.argv.slice(2)
 const sockets = new Set<net.Socket>()
 
@@ -54,7 +56,9 @@ async function main(): Promise<void> {
       ...options, name: 'survival',
     }).getInternalPool()
 
-  const client = await pool.connect()
+  // A connection keeps the context of the request that opened it, here one whose log lines are withheld.
+  const client = await runWithRequestContext(
+    { correlationId: 'opened-the-connection', privateObservationSurface: 'yida-owner-http' }, () => pool.connect())
   if (when === 'borrowed') {
     await client.query('BEGIN')
     await drop()

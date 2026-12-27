@@ -14079,6 +14079,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           baselineHash: preview.baselineHash, actorId: access.userId,
         })
         if (!verdict.valid) {
+          if (verdict.reason === 'expired') return { status: 410, code: 'PREVIEW_EXPIRED', message: 'The preview identity expired; re-preview before restoring.' }
           return verdict.reason === 'mismatch_baselineHash'
             ? { status: 409, code: 'PREVIEW_STALE', message: 'The config changed since preview; re-preview before restoring.' }
             : { status: 401, code: 'PREVIEW_IDENTITY_INVALID', message: 'A valid server-minted preview identity is required; preview before restoring.' }
@@ -16469,15 +16470,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       })
 
-      if (plan) {
-        invalidateFieldCache(sheetId)
-        return res.status(replayed ? 200 : 201).json({ ok: true, data: { fieldId, name } })
-      }
+      invalidateFieldCache(sheetId) // before the read below: the field is saved, whatever that read answers
+      if (plan) return res.status(replayed ? 200 : 201).json({ ok: true, data: { fieldId, name } })
       const fieldRes = await pool.query(
         'SELECT id, name, type, property, "order" FROM meta_fields WHERE id = $1',
         [fieldId],
       )
-      invalidateFieldCache(sheetId)
       return res.status(201).json({ ok: true, data: { field: serializeFieldRow((fieldRes as any).rows[0]) } })
     } catch (err: any) {
       // W0-1 L4cov: creating an auto-number field runs `backfillAutoNumberField`, now fence-then-block-checked;
