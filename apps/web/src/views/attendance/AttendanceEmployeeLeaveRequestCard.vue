@@ -322,8 +322,10 @@ function onRangeEdit(): void {
 
 function onStartEdit(date: string, time: string): void {
   props.requestForm.requestedInAt = joinDateTime(date, time)
-  const workDate = workDateFromDateTimeLocal(props.requestForm.requestedInAt)
-  if (workDate) props.requestForm.workDate = workDate
+  if (date && time) {
+    const workDate = workDateFromDateTimeLocal(props.requestForm.requestedInAt)
+    if (workDate) props.requestForm.workDate = workDate
+  }
   onRangeEdit()
 }
 
