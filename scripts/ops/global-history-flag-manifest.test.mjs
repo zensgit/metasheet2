@@ -573,6 +573,7 @@ function globalHistoryFlagsInSource() {
     .filter((t) => !t.endsWith('_')) // drop concatenation-prefix artifacts (MULTITABLE_ENABLE_, ..._SMTP_)
     .filter((t) => !NON_GH_PREFIXES.some((p) => t.startsWith(p)))
     .filter((t) => !NON_GH_EXACT.has(t))
+  tokens.push(...grepFlagTokens('COMMERCIAL_LICENSE_[A-Z_0-9]+_ENABLED'))
   // E-learning V0.1 flags live in this same operator registry (AGENTS.md: every new env flag).
   // Restrict to *_ENABLED so constant names such as ELEARNING_FLAG_NAMES are not treated as flags,
   // plus the exact non-boolean names in ELEARNING_NON_BOOLEAN_FLAGS.

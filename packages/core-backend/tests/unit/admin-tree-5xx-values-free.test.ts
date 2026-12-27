@@ -2354,3 +2354,28 @@ describe('structural guard: routes/org-profile.ts (mounted at the root, outside 
     ])
   })
 })
+
+const ADMIN_COMMERCIAL_LICENSE = 'admin-commercial-license.ts'
+
+function commercialLicenseOffenders(source: string) {
+  return scanResponseErrorEcho(ADMIN_COMMERCIAL_LICENSE, source).offenders
+}
+
+describe('structural guard: routes/admin-commercial-license.ts (mounted outside the /api/admin tree)', () => {
+  it('admin-commercial-license.ts is scanned on its own and its 5xx bodies carry no caught-error text', () => {
+    expect(routerTree().files).not.toContain(ADMIN_COMMERCIAL_LICENSE)
+    expect(commercialLicenseOffenders(readRoute(ADMIN_COMMERCIAL_LICENSE))).toEqual([])
+  })
+
+  it('flags a caught-error echo injected into the commercial-license 500', () => {
+    const source = readRoute(ADMIN_COMMERCIAL_LICENSE)
+    const injected = source.replace(
+      "jsonError(res, 500, 'COMMERCIAL_LICENSE_DIAGNOSTIC_UNAVAILABLE', 'Failed to evaluate commercial license status')",
+      "jsonError(res, 500, 'COMMERCIAL_LICENSE_DIAGNOSTIC_UNAVAILABLE', (error as Error).message)",
+    ).replace('} catch {', '} catch (error) {')
+    expect(injected).not.toBe(source)
+    expect(commercialLicenseOffenders(injected)).toEqual([
+      expect.objectContaining({ file: ADMIN_COMMERCIAL_LICENSE, kind: 'jsonError', status: 500, reason: 'reads .message' }),
+    ])
+  })
+})
