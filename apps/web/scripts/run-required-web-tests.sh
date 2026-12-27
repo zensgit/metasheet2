@@ -517,6 +517,7 @@ npx vitest run tests/useAuth.spec.ts tests/useSessionOrg.spec.ts tests/Attendanc
 # Full-path token per this block; enrolment pinned by
 # packages/core-backend/tests/unit/network-unavailable-copy-ci-wiring.test.ts (same lane).
 npx vitest run \
+  tests/AttendanceRoster.spec.ts \
   tests/AttendanceReportFieldsSection.spec.ts \
   tests/api.spec.ts \
   tests/delete-fallback.spec.ts \

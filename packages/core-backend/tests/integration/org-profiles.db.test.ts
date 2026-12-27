@@ -9,11 +9,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
 import { AuditRepository } from '../../src/audit/AuditRepository'
 import { authService, type User } from '../../src/auth/AuthService'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { db } from '../../src/db/db'
 import { runPackageMigration } from '../../src/db/package-migration-plan'
 import * as orgProfilesMigration from '../../src/db/migrations/zzzz20261205140000_create_org_profiles'
 import * as logosMigration from '../../src/db/migrations/zzzz20261208120000_create_org_profile_logos'
+import { attendanceRosterRouter } from '../../src/routes/attendance-roster'
 import { employeeDirectoryRouter } from '../../src/routes/employee-directory'
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { orgProfileRouter } from '../../src/routes/org-profile'
@@ -245,6 +247,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     app.use(express.json())
     // As in src/index.ts: the global session gate runs first, then the router's own authentication.
     app.use('/gated', jwtAuthMiddleware, orgProfileRouter())
+    app.use('/api/attendance-admin/roster', attendanceRosterRouter())
     app.use(employeeDirectoryRouter(), adminUsersRouter(), orgProfileRouter())
     pinned.setApp(app)
   })
@@ -258,6 +261,104 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     await raw.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [USERS])
     await raw.query('DELETE FROM users WHERE id = ANY($1::text[])', [USERS])
     await raw.end()
+  })
+
+  it('filters and counts roster members and applies a department edit to the shared profile', async () => {
+    const path = '/api/attendance-admin/roster'
+    const admin = tokenFor(ADMIN, 'admin', ORG_A)
+    const member = tokenFor(MEMBER, 'user', ORG_A)
+    const write = (token: string, id: string, expected: string | null, department: string | null) =>
+      call('put', path + '/' + id + '/department', token, { body: { expected, department } })
+    expect((await call('get', path, member)).status).toBe(403)
+    expect((await call('get', path + '?unassigned=maybe', admin)).body.error.code).toBe('INVALID_ROSTER_QUERY')
+    expect((await call('get', path + '?orgId=' + ORG_G, admin)).status).toBe(400)
+    expect((await write(admin, MEMBER, null, ' ')).body.error.code).toBe('INVALID_DEPARTMENT')
+    expect((await write(admin, MEMBER, '其他', '组\u007f别')).status).toBe(400)
+    const first = await call('get', path + '?unassigned=true', admin)
+    expect(first.status).toBe(200)
+    expect(first.body.data.groups).toEqual([{ department: null, count: 2 }])
+    expect(first.body.data.total).toBe(2)
+    expect((await write(admin, OTHER, null, '设计部')).status).toBe(404)
+    expect((await write(member, MEMBER, null, '设计部')).status).toBe(403)
+    expect((await write(admin, MEMBER, null, '设计部')).status).toBe(200)
+    expect((await write(admin, MEMBER, null, '其他')).status).toBe(409)
+    const cards = await call('get', '/api/employee-directory?department=' + encodeURIComponent('设计部'), member)
+    expect(cards.body.data.items.map((item: { id: string }) => item.id)).toEqual([MEMBER])
+    const profile = await call('get', '/api/admin/users/' + MEMBER + '/access', admin)
+    expect(profile.status).toBe(200)
+    expect(profile.body.data.user.department).toBe('设计部')
+    const filtered = await call('get', path + '?q=' + MEMBER, admin)
+    expect(filtered.body.data.total).toBe(1)
+    expect(filtered.body.data.groups).toEqual([{ department: null, count: 1 }, { department: '设计部', count: 1 }])
+    expect(filtered.body.data.items[0].department).toBe('设计部')
+    expect((await write(admin, MEMBER, '设计部', null)).status).toBe(200)
+    const audit = await raw.query(
+      `SELECT action_details FROM audit_logs WHERE resource_type='attendance-roster-department'
+        AND resource_id=$1 AND action_details->>'adminUserId'=$2`,
+      [MEMBER, ADMIN],
+    )
+    expect(audit.rows).toEqual([
+      { action_details: { adminUserId: ADMIN, orgId: ORG_A } },
+      { action_details: { adminUserId: ADMIN, orgId: ORG_A } },
+    ])
+    await raw.query("UPDATE users SET role='disabled' WHERE id=$1", [MEMBER])
+    try {
+      const hidden = await call('get', path + '?q=' + MEMBER, admin)
+      expect(hidden.body.data.items).toEqual([])
+      expect(hidden.body.data.groups).toEqual([{ department: null, count: 1 }])
+      expect((await write(admin, MEMBER, null, '其他')).status).toBe(404)
+    } finally {
+      await raw.query("UPDATE users SET role='user' WHERE id=$1", [MEMBER])
+    }
+  })
+
+  it('requires a separate live edit grant for a delegated roster maintainer', async () => {
+    const path = '/api/attendance-admin/roster'
+    const token = tokenFor(MEMBER, 'user', ORG_A)
+    const role = 'roster-test-' + RUN
+    const save = (id: string, expected: string | null, department: string | null) =>
+      call('put', path + '/' + id + '/department', token, { body: { expected, department } })
+    await raw.query('INSERT INTO roles(id,name) VALUES ($1,$1)', [role])
+    try {
+      await raw.query("INSERT INTO role_permissions(role_id,permission_code) VALUES ($1,'attendance:admin')", [role])
+      await raw.query('INSERT INTO user_roles(user_id,role_id) VALUES ($1,$2)', [MEMBER,role])
+      await raw.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source) VALUES ($1,'attendance',true,'platform_admin')", [MEMBER])
+      expect((await call('get', path, token)).status).toBe(200)
+      expect((await save(MEMBER, null, '维修')).status).toBe(403)
+      await raw.query("INSERT INTO role_permissions(role_id,permission_code) VALUES ($1,'attendance:roster-edit')", [role])
+      expect((await save(MEMBER, null, '维修')).status).toBe(200)
+      expect((await save(ADMIN, null, '维修')).status).toBe(403)
+      expect((await save(OTHER, null, '维修')).status).toBe(404)
+      expect((await save(MEMBER, '维修', null)).status).toBe(200)
+
+      // Neither a new organization nor a revoked permission can be missed while waiting.
+      for (const change of ['membership', 'permission']) {
+        const writer = await sideTransaction()
+        try {
+          await writer.client.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [
+            USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(MEMBER),
+          ])
+          const pending = save(MEMBER, null, '质检').then(response => response.status)
+          await waitForLockWaits('pg_advisory_xact_lock(')
+          if (change === 'membership') {
+            await writer.client.query('UPDATE user_orgs SET is_active = true WHERE user_id=$1 AND org_id=$2', [MEMBER, ORG_B])
+          } else {
+            await writer.client.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_code='attendance:admin'", [role])
+          }
+          await writer.client.query('COMMIT')
+          expect(await pending, change).toBe(403)
+          expect((await raw.query('SELECT department FROM users WHERE id=$1', [MEMBER])).rows).toEqual([{ department: null }])
+        } finally {
+          await writer.end()
+          await setMembership(MEMBER, ORG_B, false)
+        }
+      }
+    } finally {
+      await raw.query("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='attendance'", [MEMBER])
+      await raw.query('DELETE FROM user_roles WHERE role_id=$1', [role])
+      await raw.query('DELETE FROM role_permissions WHERE role_id=$1', [role])
+      await raw.query('DELETE FROM roles WHERE id=$1', [role])
+    }
   })
 
   it('lists a newly provisioned colleague only for active members of their organization', async () => {

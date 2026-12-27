@@ -1382,6 +1382,20 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
         "never offered here.",
     },
     {
+      file: 'packages/openapi/src/paths/attendance-roster.yml',
+      members: ['editable', 'required'],
+      nearSymbol: 'required: [id, name, employeeNo, position, department, editable',
+      symbolWindow: 0,
+      reason: 'The roster schema lists editable among its required employee properties.',
+    },
+    {
+      file: 'packages/openapi/src/paths/attendance-roster.yml',
+      members: ['editable', 'required'],
+      nearSymbol: 'editable: { type: boolean }',
+      symbolWindow: 0,
+      reason: 'The roster response defines an editable boolean. Its error descriptions use the word required.',
+    },
+    {
       file: 'packages/openapi/src/base.yml',
       members: ['editable', 'required'],
       nearSymbol: 'MultitableFieldCapability',
@@ -1473,6 +1487,7 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       'packages/core-backend/src/services/approval-inbox-decision.ts',
       'packages/core-backend/src/types/approval-product.ts',
       'packages/core-backend/src/types/plugin.ts',
+      'packages/openapi/src/paths/attendance-roster.yml',
       'packages/openapi/src/base.yml',
     ].sort()
     expect([...carrierFiles].sort()).toEqual(expectedFiles)

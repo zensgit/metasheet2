@@ -49,6 +49,7 @@ const EXPECTED_TRIGGER_PATHS: readonly string[] = [
   'packages/core-backend/src/services/imageMagicBytes.ts',
   'packages/core-backend/src/util/response.ts',
   'packages/core-backend/src/routes/admin-users.ts',
+  'packages/core-backend/src/routes/attendance-roster.ts',
   'packages/core-backend/src/middleware/auth.ts',
   'packages/core-backend/src/auth/**',
   'packages/core-backend/src/rbac/**',
@@ -196,7 +197,9 @@ function laneWiringFailures(sources: LaneSources): string[] {
   if (!armed || !sentinel) failures.add('SENTINEL')
 
   const cases = suite.match(/^\s*(?:it|test|itIfExpectDb)\(\s*['"`]/gm) ?? []
-  if (cases.length < MIN_CASES) failures.add('CASE_FLOOR')
+  // The roster adds two cases to the directory floor, including when phone rules are present.
+  const rosterCases = 2
+  if (cases.length < MIN_CASES + rosterCases) failures.add('CASE_FLOOR')
 
   return [...failures].sort()
 }
@@ -276,6 +279,7 @@ const MUTATIONS: Mutation[] = [
   ['the sentinel moves inside a describe block', suite((t) => replaceOnce(t, "\nitIfExpectDb('sentinel", "\n  itIfExpectDb('sentinel")), ['SENTINEL']],
   ['the sentinel no longer checks DATABASE_URL', suite((t) => replaceOnce(t, 'expect(process.env.DATABASE_URL).toBeTruthy()', 'expect(true).toBe(true)')), ['SENTINEL']],
   ['the sentinel is commented out', suite((t) => replaceOnce(t, "\nitIfExpectDb('sentinel", "\n// itIfExpectDb('sentinel")), ['CASE_FLOOR', 'SENTINEL']],
+  ['a roster case is skipped', suite((t) => replaceOnce(t, "  it('filters and counts roster members", "  it.skip('filters and counts roster members")), ['CASE_FLOOR']],
   ['one database case becomes it.skip', suite((t) => replaceOnce(t, "  it('a member who is not a platform administrator", "  it.skip('a member who is not a platform administrator")), ['CASE_FLOOR']],
 ]
 
