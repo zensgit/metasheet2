@@ -17,6 +17,8 @@ const environmentPath = path.resolve(envDir)
 const fixture = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
 const password = 'D6-synthetic-Aa1!' + randomUUID()
 const leaveId = randomUUID()
+const overtimeId = randomUUID()
+const shiftId = randomUUID()
 const output = path.resolve(out, 'd6')
 const day = new Date()
 day.setUTCHours(0, 0, 0, 0)
@@ -69,10 +71,21 @@ describe.sequential('D6 attendance work date and leave on isolated PostgreSQL', 
       "INSERT INTO attendance_leave_types(id,org_id,code,name,default_minutes_per_day) VALUES($1,$2,'personal_leave','Synthetic D6',450)",
       [leaveId, fixture.orgId],
     )
-    const flow = await fixture.request('/api/attendance/approval-flows', admin.token, {
-      orgId: fixture.orgId, name: 'Synthetic D6', requestType: 'leave', steps: [{ approverUserIds: [admin.userId] }],
-    })
-    expect(flow.status).toBe(201)
+    await fixture.pool.query(
+      "INSERT INTO attendance_overtime_rules(id,org_id,name,rounding_minutes) VALUES($1,$2,'Synthetic D6',30)",
+      [overtimeId, fixture.orgId],
+    )
+    await fixture.pool.query(
+      `INSERT INTO attendance_shifts(id,org_id,name,timezone,work_start_time,work_end_time,is_overnight,working_days)
+       VALUES($1,$2,'Synthetic D6','Asia/Shanghai','09:00','18:00',false,'[0,1,2,3,4,5,6]'::jsonb)`,
+      [shiftId, fixture.orgId],
+    )
+    for (const requestType of ['leave', 'overtime']) {
+      const flow = await fixture.request('/api/attendance/approval-flows', admin.token, {
+        orgId: fixture.orgId, name: 'Synthetic D6 ' + requestType, requestType, steps: [{ approverUserIds: [admin.userId] }],
+      })
+      expect(flow.status).toBe(201)
+    }
     const root = path.resolve(__dirname, '../../../../apps/web')
     web = await createServer({
       root, envDir: environmentPath, configFile: path.join(root, 'vite.config.ts'), cacheDir: path.join(output, 'vite-cache'),
@@ -93,6 +106,12 @@ describe.sequential('D6 attendance work date and leave on isolated PostgreSQL', 
       const employee = await fixture.user(false)
       await fixture.pool.query("UPDATE users SET password_hash=$1,activation_status='activated',local_password_set=true,must_change_password=false WHERE id=$2", [await hash(password, 8), employee.userId])
       await fixture.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write') ON CONFLICT DO NOTHING", [employee.userId])
+      // Overtime attribution requires a unique published shift for the employee on this work date.
+      await fixture.pool.query(
+        `INSERT INTO attendance_shift_assignments(id,org_id,user_id,shift_id,start_date,end_date,is_active,publish_status)
+         VALUES($1,$2,$3,$4,$5,$5,true,'published')`,
+        [randomUUID(), fixture.orgId, employee.userId, shiftId, toDay(0)],
+      )
       const browser = await engine.launch({ headless: true })
       try {
         const touch = engine === webkit
@@ -217,6 +236,52 @@ describe.sequential('D6 attendance work date and leave on isolated PostgreSQL', 
         expect((await fixture.counts(employee.userId)).requests).toBe(1)
         await row.screenshot({ path: path.join(output, engine.name() + '-reloaded.png') })
         expect(writes).toBe(1)
+
+        // Start each shared-form submission from an automatically timed leave draft.
+        const today = toDay(0)
+        for (const kind of ['leave', 'overtime'] as const) {
+          await page.locator('[data-selfservice-action="leave"]').click()
+          await card.locator('[data-leave-card-type]').selectOption(leaveId)
+          await card.locator('[data-request-timezone-label]').filter({ hasText: today }).waitFor()
+          await card.locator('[data-leave-card-preset="full_day"]').click()
+          await times.nth(1).fill('1100')
+          await openRequests(page)
+          const minutes = tools.locator('#attendance-request-minutes')
+          await shown(minutes, '120')
+          if (kind === 'leave') {
+            await dates.first().fill('')
+            await shown(times.first(), '')
+            await dates.first().fill(toDay(-2))
+            await shown(dates.first(), toDay(-2))
+            expect(await inlineSubmit.isEnabled()).toBe(false)
+            await card.locator('[data-leave-card-cancel="footer"]').click()
+            await card.waitFor({ state: 'detached' })
+            await shown(date, today)
+            await shown(minutes, '')
+          } else {
+            await tools.locator('#attendance-request-type').selectOption('overtime')
+            await tools.locator('#attendance-request-overtime-rule').selectOption(overtimeId)
+            await tools.locator('#attendance-request-out').fill(today + 'T12:00')
+            await shown(minutes, '180')
+          }
+          const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/attendance/requests' && r.request().method() === 'POST')
+          await inlineSubmit.click()
+          const saved = await response
+          const result = await saved.json()
+          expect(saved.status(), kind + ' ' + result.error?.code).toBe(201)
+          const sent = saved.request().postDataJSON()
+          const isLeave = kind === 'leave'
+          const from = isLeave ? undefined : today + 'T01:00:00.000Z'
+          const until = today + (isLeave ? 'T03:00:00.000Z' : 'T04:00:00.000Z')
+          expect([sent.workDate, sent.requestType, sent.requestedInAt, sent.requestedOutAt, sent.minutes])
+            .toStrictEqual([today, kind, from, until, isLeave ? undefined : 180])
+          const stored = await fixture.pool.query(
+            "SELECT work_date::text AS day, requested_in_at AS t1, requested_out_at AS t2, metadata->'minutes' AS mins FROM attendance_requests WHERE org_id=$1 AND user_id=$2 AND request_type=$3 AND id=$4",
+            [fixture.orgId, employee.userId, kind, result.data.request.id],
+          )
+          expect(stored.rows).toEqual([{ day: today, t1: from ? new Date(from) : null, t2: new Date(until), mins: isLeave ? 450 : 180 }])
+          expect(writes).toBe(isLeave ? 2 : 3)
+        }
         expect(errors).toBe(0)
       } finally {
         await browser.close()

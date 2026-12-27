@@ -4854,6 +4854,38 @@ describe('Attendance self-service dashboard', () => {
     },
   )
 
+  it.each(['auto', 'explicit', 'reopen'] as const)(
+    'submits the current overtime duration after switching from leave and editing the end (%s)', async path => {
+      const { form } = await openSharedLeaveDraft()
+      setFormValue(form, '#attendance-request-type', 'overtime')
+      await flushUi()
+      if (path === 'reopen') {
+        container!.querySelector<HTMLButtonElement>('[data-selfservice-action="overtime"]')!.click()
+        await flushUi()
+        expect(container!.querySelector('[data-attendance-overtime-request-card]')).toBeTruthy()
+      }
+      setFormValue(form, '#attendance-request-overtime-rule', 'ot-default')
+      if (path === 'explicit') setFormValue(form, '#attendance-request-minutes', '90')
+      setFormValue(form, '#attendance-request-out', '2026-04-15T12:00')
+      await flushUi()
+      const minutes = path === 'explicit' ? 90 : 180
+      expect(form.querySelector<HTMLSelectElement>('#attendance-request-type')!.value).toBe('overtime')
+      expect(form.querySelector<HTMLSelectElement>('#attendance-request-overtime-rule')!.value).toBe('ot-default')
+      expect(form.querySelector<HTMLInputElement>('#attendance-request-in')!.value).toBe('2026-04-15T09:00')
+      expect(form.querySelector<HTMLInputElement>('#attendance-request-out')!.value).toBe('2026-04-15T12:00')
+      expect.soft(form.querySelector<HTMLInputElement>('#attendance-request-minutes')!.value).toBe(String(minutes))
+      findButton(form, 'Submit request').click()
+      await flushUi()
+      expect(requestPostCount()).toBe(1)
+      expect(latestRequestPostBody()).toStrictEqual({
+        requestType: 'overtime', leaveTypeId: 'leave-annual', overtimeRuleId: 'ot-default',
+        orgId: 'default', workDate: '2026-04-15',
+        requestedInAt: '2026-04-15T01:00:00.000Z', requestedOutAt: '2026-04-15T04:00:00.000Z',
+        expectedTimezoneContextFingerprint: 'c'.repeat(64), minutes,
+      })
+    },
+  )
+
   it('permits leave submission with both dates empty', async () => {
     const { card, submit } = await openSharedLeaveDraft()
     setFormValue(card, '[data-leave-card-start]', '')
