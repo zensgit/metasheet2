@@ -1436,6 +1436,71 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       expect(patch.mock.calls).toEqual([['r0', 'start', '2028-02-29T18:35:00.000Z', 1]])
     })
 
+    // jsdom does not run tab order: dispatch Tab, then move focus as a browser would.
+    // Internal moves stay open; leaving closes the panel and unchanged editor without a patch.
+    it.each([
+      { shiftKey: false, toBody: false },
+      { shiftKey: true, toBody: false },
+      { shiftKey: false, toBody: true },
+    ])('dateTime panel Tab exit (shift=$shiftKey, toBody=$toBody)', async ({ shiftKey, toBody }) => {
+      const patch = vi.fn()
+      const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, start: '2028-02-28T18:35:00.000Z' } }]
+      const root = mountGrid(rows, patch, { visibleFields: [SCORE_FIELD, field] })
+      await flushUi()
+      clickThenDblclick(cellAt(root, 0, 1))
+      await flushUi()
+      const box = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!
+      const panel = () => document.querySelector<HTMLElement>('[data-meta-datetime-picker-panel]')
+      expect(box.value).toBe('2028-02-29 00:20')
+      box.dispatchEvent(dateKey({ key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+      await flushUi()
+      expect(panel()).toBeTruthy()
+      panel()!.querySelector<HTMLButtonElement>('[data-date="2028-03-01"]')!.click()
+      await flushUi()
+      expect(panel()!.querySelector('[aria-selected="true"]')?.getAttribute('data-date')).toBe('2028-03-01')
+      expect(root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!.value).toBe('2028-02-29 00:20')
+      expect(patch).not.toHaveBeenCalled()
+
+      const clock = panel()!.querySelector<HTMLInputElement>('input')!
+      panel()!.querySelector<HTMLButtonElement>('[data-date="2028-03-01"]')!.focus()
+      clock.focus()
+      await flushUi()
+      expect(document.activeElement).toBe(clock)
+      expect(panel()).toBeTruthy()
+      expect(root.querySelector('[data-meta-datetime-input]')).toBeTruthy()
+      expect(patch).not.toHaveBeenCalled()
+
+      const stops = [...panel()!.querySelectorAll<HTMLElement>('button, input')]
+      const edge = shiftKey ? stops[0]! : stops[stops.length - 1]!
+      expect(edge).toBe(shiftKey
+        ? panel()!.querySelector('.ms-cal__nav button')
+        : panel()!.querySelector('[data-meta-datetime-picker-confirm]'))
+      edge.focus()
+      await flushUi()
+      expect(document.activeElement).toBe(edge)
+      expect(panel()).toBeTruthy()
+      expect(patch).not.toHaveBeenCalled()
+
+      const outside = document.createElement('button')
+      if (!toBody) document.body.appendChild(outside)
+      try {
+        const tab = dateKey({ key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+        edge.dispatchEvent(tab)
+        expect(tab.defaultPrevented).toBe(false)
+        if (toBody) edge.blur()
+        else outside.focus()
+        await flushUi()
+        expect(panel()).toBeNull()
+        expect(root.querySelector('[data-meta-datetime-input]')).toBeNull()
+        expect(patch).not.toHaveBeenCalled()
+        expect(document.activeElement).toBe(toBody ? document.body : outside)
+        expect(cellAt(root, 0, 1).querySelector('.meta-cell-renderer__date-time')?.textContent).toBe('2028-02-29 00:20')
+      } finally {
+        outside.remove()
+      }
+    })
+
     it('uses MsDatePicker for a real grid date', async () => {
       const root = mountDateGrid(vi.fn())
       await flushUi()

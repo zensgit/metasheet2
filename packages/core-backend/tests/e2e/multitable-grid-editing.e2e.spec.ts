@@ -145,10 +145,47 @@ test('Tab saves a number and moves focus to the next column', async ({ page, req
     await captureEditingCells(panel)
     expect(await read()).toEqual(before)
     expect(patches.count()).toBe(1)
+    const time = popup.getByLabel('Time (24-hour)', { exact: true })
+    await page.keyboard.press('Tab')
+    await expect(time).toBeFocused()
+    await expect(popup).toBeVisible()
+    await expect(clock).toHaveValue('2028-02-29 00:20')
+    expect(await read()).toEqual(before)
+    expect(patches.count()).toBe(1)
+    await panel.locator('[data-date="2028-03-01"]').focus()
     await page.keyboard.press('Enter')
     await expect(panel.locator('[data-date="2028-03-01"]')).toHaveAttribute('aria-selected', 'true')
     expect(await read()).toEqual(before)
     expect(patches.count()).toBe(1)
+    const outside = page.locator('[data-datetime-tab-target]')
+    await page.evaluate(() => {
+      const input = document.createElement('input')
+      input.type = 'text'
+      input.tabIndex = 0
+      input.dataset.datetimeTabTarget = ''
+      document.body.appendChild(input)
+    })
+    try {
+      await popup.getByRole('button', { name: 'OK', exact: true }).focus()
+      await page.keyboard.press('Tab')
+      await expect(outside).toBeFocused()
+      await expect(popup).toHaveCount(0)
+      await expect(clock).toHaveCount(0)
+      await expect(outside).toBeFocused()
+      expect(await read()).toEqual(before)
+      expect(patches.count()).toBe(1)
+    } finally {
+      await page.evaluate(() => {
+        document.querySelector('[data-datetime-tab-target]')?.remove()
+      })
+    }
+    await starts.dblclick()
+    await expect(clock).toBeFocused()
+    await page.keyboard.press('Alt+ArrowDown')
+    await expect(panel.locator('[data-date="2028-02-29"]')).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(panel.locator('[data-date="2028-03-01"]')).toBeFocused()
+    await page.keyboard.press('Enter')
     await popup.getByRole('button', { name: 'OK', exact: true }).click()
     await expect(popup).toHaveCount(0)
     await amount.click()
