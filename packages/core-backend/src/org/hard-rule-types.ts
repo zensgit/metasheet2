@@ -8,13 +8,18 @@
  *  exist yet; until then every check that needs it reports itself as pending. A parent column of `null` is resolved
  *  against the schema (the key of the parent). */
 export type ScanTableOrg =
-  | { via: 'column'; column: string; addedBy?: string; orgless?: ScanOrgless }
+  | { via: 'column'; column: string; addedBy?: string; orgless?: ScanOrgless; through?: ScanOrgThrough }
   | { via: 'parent'; parent: string; on: ReadonlyArray<readonly [child: string, parentColumn: string | null]> }
   | { via: 'none' }
 
 /** The rows of a table that have no organization by design, so that no slice will ever attribute them: `column` is one
- *  of `values`, starts with `prefix`, or is filled (`set`). */
-export type ScanOrgless = { column: string } & ({ values: ReadonlyArray<string> } | { prefix: string } | { set: true })
+ *  of `values` or starts with `prefix`. Such a row belongs to no organization, so it may take from a `sharedOnly`
+ *  table only what belongs to none either: a company's row there is a crossing. */
+export type ScanOrgless = { column: string; sharedOnly?: ReadonlyArray<string> } & ({ values: ReadonlyArray<string> } | { prefix: string })
+
+/** A row whose organization column is empty because another row says whose it is: it is of the organization of the
+ *  row of `parent` whose `key` its `column` names. */
+export interface ScanOrgThrough { column: string; parent: string; key: string }
 
 /** What a reference column points at. */
 export type ScanTarget =

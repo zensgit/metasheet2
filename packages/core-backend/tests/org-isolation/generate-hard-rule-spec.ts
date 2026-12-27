@@ -13,8 +13,8 @@ import { PERSISTED_REFERENCES } from './manifests/persisted-references'
 import { REFERENCE_COLUMNS } from './manifests/reference-columns'
 import { SCAN_JSON_PATHS, type JsonScanDecl } from './manifests/scan-json-paths'
 import {
-  SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_OPTIONAL_ORG_COLUMNS, SCAN_ORG_COLUMNS, SCAN_ORGLESS_ROWS, SCAN_PERSON_ROWS,
-  SCAN_PERSON_WHEN, SCAN_RETIRED, SCAN_TARGETS,
+  SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_OPTIONAL_ORG_COLUMNS, SCAN_ORG_COLUMNS, SCAN_ORG_THROUGH, SCAN_ORGLESS_ROWS,
+  SCAN_PERSON_ROWS, SCAN_PERSON_WHEN, SCAN_RETIRED, SCAN_TARGETS,
 } from './manifests/scan-overrides'
 import { TABLE_CLASSES } from './manifests/table-classes'
 import type { PersistedReferenceEntry, ReferenceColumnEntry, TableClassEntry } from './manifests/types'
@@ -57,8 +57,11 @@ function tableOrg(inputs: SpecInputs, table: string): ScanTableOrg {
   if (entry?.class === 'O-direct' && entry.orgColumn) {
     const toAdd = / \(to add\)$/.test(entry.orgColumn)
     const column = entry.orgColumn.replace(/ \(to add\)$/, '')
-    const orgless = SCAN_ORGLESS_ROWS[table] ? { orgless: SCAN_ORGLESS_ROWS[table] } : {}
-    return toAdd ? { via: 'column', column, addedBy: entry.owner, ...orgless } : { via: 'column', column, ...orgless }
+    const special = {
+      ...(SCAN_ORGLESS_ROWS[table] ? { orgless: SCAN_ORGLESS_ROWS[table] } : {}),
+      ...(SCAN_ORG_THROUGH[table] ? { through: SCAN_ORG_THROUGH[table] } : {}),
+    }
+    return toAdd ? { via: 'column', column, addedBy: entry.owner, ...special } : { via: 'column', column, ...special }
   }
   if (entry?.class === 'O-parent') {
     const m = entry.parent?.match(/^([a-z0-9_,]+) -> ([a-z0-9_]+)$/)
@@ -202,6 +205,7 @@ export function buildHardRuleSpec(inputs: SpecInputs = SPEC_INPUTS): ScanSpec {
     const org = tableOrg(inputs, table)
     tables[table] = org
     if (org.via === 'parent') pending.push(org.parent)
+    if (org.via === 'column' && org.through) pending.push(org.through.parent)
   }
   const sorted = Object.fromEntries(Object.keys(tables).sort().map(table => [table, tables[table]]))
   checks.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

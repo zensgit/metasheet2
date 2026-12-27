@@ -5,7 +5,7 @@
  */
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../../src/multitable/recovery-archive-contract'
 import type { ProofKind } from '../../../src/notifications/provider-notification-registry'
-import type { ScanCase, ScanOrgless, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
+import type { ScanCase, ScanOrgless, ScanOrgThrough, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
 import type { ElearningAudienceSubjectType } from '../../../src/services/elearning-audience-resolver'
 import type { TaskNotificationSourceType } from '../../../src/tasks/task-notifications'
 
@@ -108,14 +108,25 @@ export const SCAN_ORG_COLUMNS: Readonly<Record<string, string>> = {
  */
 export const SCAN_ORGLESS_ROWS: Readonly<Record<string, ScanOrgless>> = {
   // PLM mirrors never get an organization: the ruled constraint is `org_id IS NOT NULL OR id LIKE 'plm:%'`
-  // (migration zzzz20260821100000).
-  approval_instances: { column: 'id', prefix: 'plm:' },
-  // Constraint se_org: an event of system scope must name no organization.
-  security_events: { column: 'scope_kind', values: ['system'] },
+  // (migration zzzz20260821100000). One that uses a template uses a system one: an organization's template with an
+  // instance of none is the conflict ADR v5 B.3 shape 3b refuses at the isolation switch.
+  approval_instances: {
+    column: 'id', prefix: 'plm:', sharedOnly: ['approval_templates', 'approval_template_versions', 'approval_published_definitions'],
+  },
+  // Constraint se_org: an event of system scope must name no organization, so it is about no organization's objects.
+  security_events: { column: 'scope_kind', values: ['system'], sharedOnly: ['directory_integrations', 'directory_sync_runs'] },
   // Constraint ddef_org_id_by_type_check: only a membership change names one.
   directory_deprovision_effects: { column: 'effect_type', values: ['grant_changed', 'user_changed'] },
-  // Constraint dingtalk_group_destinations_scope_exclusive: a destination of one sheet must name none.
-  dingtalk_group_destinations: { column: 'sheet_id', set: true },
+}
+
+/**
+ * Tables whose organization column is empty by design in rows that another column places: `org_id` of a chat
+ * destination says who it is shared with, and one of a sheet belongs to that sheet's organization (ADR v5 B.3 shape 4,
+ * mo_dgd_owner_evidence; constraint dingtalk_group_destinations_scope_exclusive keeps `org_id` empty there). These are
+ * not rows without an organization.
+ */
+export const SCAN_ORG_THROUGH: Readonly<Record<string, ScanOrgThrough>> = {
+  dingtalk_group_destinations: { column: 'sheet_id', parent: 'meta_sheets', key: 'id' },
 }
 
 /** Organization columns that are a reference a row may not have, rather than the row's own organization. */

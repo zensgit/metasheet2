@@ -11,7 +11,8 @@
  *     `UPDATE <table> [alias] SET ... <column> = ...`; a SET whose assignments are spliced in (`SET ${clauses}`) counts
  *     every literal `<column> = …` of the enclosing function (attack round 5: ApprovalProductService.updateTemplate),
  *     and an INSERT whose column list is spliced in counts every bound column of its table. A constant that names a
- *     table or a column list is folded in. A `write` binding names one literal, not a `+` chain;
+ *     table or a column list is folded in; an INSERT with no column list (a copy of whole rows) counts every bound
+ *     column. A `write` binding names one literal, not a `+` chain;
  *   - Kysely: `.insertInto('<table>') ... .values({ <column>: ... })` and `.updateTable('<table>') ... .set({ <column>: ... })`,
  *     the table name also behind a type assertion (`'data_sources' as never`, attack round 5); values handed over as a
  *     variable count for every bound json column of the table;
@@ -38,6 +39,8 @@ export interface JsonWriterSite { key: string; file: string; fn: string; line: n
 const SQL_INSERT = /INSERT INTO (?:public\.)?"?(\w+)"?(?: AS (?:"\w+"|\w+))? ?\(([^)]*)\)/gi
 const SQL_UPDATE = /(?:^|[^\w])UPDATE (?:public\.)?"?(\w+)"?(?: (?:AS )?(?!SET\b)\w+)? SET /gi
 const SQL_CONFLICT_UPDATE = /\bON CONFLICT\b.*?\bDO UPDATE SET /gi
+// `INSERT INTO <table> SELECT …`, or `VALUES` with no column list: the rows carry every column.
+const SQL_INSERT_ALL = /INSERT INTO (?:public\.)?"?(\w+)"?(?: AS \w+)? ?(?:\(\s*)?(?=(?:SELECT|VALUES|WITH|TABLE)\b)/gi
 
 function ancestorsOf(root: string, node: ts.Node): string[] {
   const out: string[] = []
@@ -423,12 +426,14 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
         const sql = folded.text.replace(/\s+/g, ' ')
         for (const m of sql.matchAll(SQL_INSERT)) {
           const bound = columns.get(m[1].toLowerCase())
-          if (!bound) continue
+          // A parenthesized query is no column list: it is counted below, as a copy of whole rows.
+          if (!bound || /^\s*(?:SELECT|WITH)\b/i.test(m[2])) continue
           const listed = m[2].split(',').map(c => c.trim().replace(/"/g, ''))
           // A spliced column list can hold any column of the table.
           const spliced = listed.some(c => c.includes('$X'))
           for (const column of bound) if (spliced || listed.includes(column)) add(m[1].toLowerCase(), column, node)
         }
+        for (const m of sql.matchAll(SQL_INSERT_ALL)) for (const column of columns.get(m[1].toLowerCase()) ?? []) add(m[1].toLowerCase(), column, node)
         const assigns = (table: string, from: number) => {
           const bound = columns.get(table)
           if (!bound) return

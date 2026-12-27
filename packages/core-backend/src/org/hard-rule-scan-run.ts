@@ -39,8 +39,11 @@ export interface HardRuleScanOptions {
 /** `query_canceled`: the statement hit its limit, or was cancelled. */
 const CANCELLED = '57014'
 
+/** The most a cancel request may take once connected: the scan does not let go of its transaction before it ends. */
+const CANCEL_REQUEST_MS = 5_000
+
 async function cancelBackend(config: ClientConfig, pid: number): Promise<void> {
-  const canceller = new Client(config)
+  const canceller = new Client({ ...config, query_timeout: CANCEL_REQUEST_MS })
   canceller.on('error', () => undefined)
   try {
     await canceller.connect()
@@ -66,8 +69,16 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
   // The server process of this transaction, asked for inside it: behind a connection pooler the process id the
   // protocol handed out when connecting need not be it.
   let backend: number | null = null
-  const cancel = (): void => { if (backend !== null) void cancelBackend(config, backend) }
+  let cancelling: Promise<void> | null = null
+  const cancel = (): void => { if (backend !== null) cancelling = cancelBackend(config, backend) }
   signal?.addEventListener('abort', cancel, { once: true })
+  // A cancel names a server process, and behind a transaction pooler that process serves other callers as soon as this
+  // transaction ends: a request still on its way would stop one of their queries. So no further one is sent from here
+  // on, and the one sent is over before the transaction ends or the connection is given back.
+  const settleCancel = async (): Promise<void> => {
+    signal?.removeEventListener('abort', cancel)
+    await cancelling
+  }
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
   try {
     await query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -95,6 +106,7 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
         return { state: 'incomplete' }
       }
     })
+    await settleCancel()
     await query('COMMIT')
     return report
   } catch (error) {
@@ -102,7 +114,7 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
     stopIfCancelled()
     throw error
   } finally {
-    signal?.removeEventListener('abort', cancel)
+    await settleCancel()
     await client.end().catch(() => undefined)
   }
 }

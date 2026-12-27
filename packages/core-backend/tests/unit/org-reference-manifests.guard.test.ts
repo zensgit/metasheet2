@@ -247,6 +247,8 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       afterDistinctFrom: `(query: any) => query('UPDATE approval_instances SET updated_at = CASE WHEN id IS NOT DISTINCT FROM $1 THEN now() END, ${set.slice(4)}', [])`,
       tupleSet: `(query: any) => query('UPDATE approval_instances SET (status, policy_snapshot) = ($1, $2) WHERE id = $3', [])`,
       onConflict: `(query: any) => query('INSERT INTO approval_instances (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET policy_snapshot = $2', [])`,
+      // A copy of whole rows names no column, so it writes every one (the audit archive does).
+      wholeRows: `(query: any) => query('INSERT INTO approval_instances SELECT * FROM approval_instances_old', [])`,
     }
     const parts = 'packages/core-backend/src/services/zz-e11-writer-parts.ts'
     const scratch = scratchBackend()

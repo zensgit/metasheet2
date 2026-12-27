@@ -278,6 +278,14 @@ suite('MO-H0 hard-rule scan', () => {
     }, 60_000)
   })
 
+  describe('a chat destination of one sheet, before sheets have an organization', () => {
+    it('is pending, not zero', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'x:dingtalk_group_deliveries.destination_id')!
+      expect(await runHardRuleCheck(query, HARD_RULE_SPEC, await readScanCatalog(query), check))
+        .toMatchObject({ state: 'pending', slice: 'MO-H1' })
+    }, 60_000)
+  })
+
   describe('insert census: the functions the migrations leave behind', () => {
     async function functionSites(): Promise<string[]> {
       const functions = await client.query(`SELECT n.nspname || '.' || p.proname AS name, p.prosrc FROM pg_proc p
@@ -395,6 +403,46 @@ suite('MO-H0 hard-rule scan', () => {
       // Far sooner than the 30 s the statement would have slept.
       expect(Date.now() - aborted).toBeLessThan(15_000)
       await until(async () => (await backends()) === 0)
+    }, 60_000)
+
+    // A cancel names a server process. Behind a transaction pooler that process serves other callers once this
+    // transaction ends, so a request that is slow to arrive must still arrive before then.
+    it.each([
+      ['the check in flight is the last one', 1, ['cancel arrived', 'commit', 'release']],
+      ['there is a check left to start', 2, ['cancel arrived', 'release']],
+    ] as const)('holds its transaction until the cancel it sent is over, when %s', async (_name, checks, order) => {
+      const events: string[] = []
+      const scans = new WeakSet<Client>()
+      const send = Client.prototype.query as (this: Client, ...args: unknown[]) => Promise<unknown>
+      const close = Client.prototype.end as (this: Client) => Promise<void>
+      const sent = vi.spyOn(Client.prototype, 'query').mockImplementation(async function (this: Client, ...args: unknown[]) {
+        const sql = String(args[0])
+        if (sql.startsWith('BEGIN ISOLATION LEVEL REPEATABLE READ')) scans.add(this)
+        if (scans.has(this) && sql === 'COMMIT') events.push('commit')
+        if (!sql.includes('pg_cancel_backend')) return send.apply(this, args)
+        await new Promise(resolve => setTimeout(resolve, 2_500))
+        const result = await send.apply(this, args)
+        events.push('cancel arrived')
+        return result
+      } as never)
+      const closed = vi.spyOn(Client.prototype, 'end').mockImplementation(function (this: Client) {
+        if (scans.has(this)) events.push('release')
+        return close.apply(this)
+      } as never)
+      try {
+        const brief = one('t:brief', counted('0', 'FROM pg_sleep(1)'))
+        const gone = new AbortController()
+        const running = runHardRuleScan({ spec: specOf(...[brief, fast].slice(0, checks)), signal: gone.signal })
+        const outcome = running.catch(() => undefined)
+        await until(async () => (await backends(`state = 'active' AND query LIKE '%pg_sleep%'`)) === 1)
+        gone.abort()
+        await outcome
+        await until(async () => events.includes('cancel arrived'))
+        expect(events).toEqual(order)
+      } finally {
+        sent.mockRestore()
+        closed.mockRestore()
+      }
     }, 60_000)
 
     it('serves the real route through the default connection settings while other reads go on', async () => {
@@ -1119,6 +1167,20 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
     })
 
+    // The detail route carries its id as `encodeURIComponent` wrote it.
+    it.each(['h0:colon', 'h0 space', 'h0/slash%25'])('reads the approval of a detail link whose id is written escaped (%s)', async (id) => {
+      const notice = (org: string) => planted(checkOf('p-live:meta_record_subscription_notifications.user_id'), async () => {
+        await seeder.insert('approval_instances', { id, org_id: org })
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: '', event_type: 'notification.sent',
+          message: `催办\n${approvalDetailPath(id)}`, user_id: await seeder.person([A]),
+        })
+      })
+      expect(approvalDetailPath(id)).toContain('%')
+      expect(await notice(A)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+      expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
     // A `keyvalue()` over several elements raises on the first that is not an object; under `silent` that dropped the rest.
     it('reads the keys of every object in a list, whatever stands before it', async () => {
       const check = checkOf('json:integration_stock_prep_change_plan.record_set')
@@ -1129,6 +1191,70 @@ suite('MO-H0 hard-rule scan', () => {
         })
         expect(found.violations, String(before)).toBe(1)
       }
+    })
+
+    // A chat destination of one sheet keeps `org_id` empty by constraint: the sheet's organization owns it.
+    const sheetDestination = async (sheet: string): Promise<string> =>
+      String((await seeder.insert('dingtalk_group_destinations', { sheet_id: sheet, org_id: null })).id)
+
+    it('holds a rule to the organization of the sheet a one-sheet destination belongs to', async () => {
+      const rule = (sheet: () => Promise<string>) => planted(checkOf('json:automation_rules.actions'), async () => {
+        const destinationId = await sheetDestination(await sheet())
+        await seeder.row('automation_rules', A, {
+          actions: JSON.stringify([{ type: 'send_dingtalk_group_message', config: { destinationId } }]),
+        })
+      })
+      expect(await rule(() => object('meta_sheets', A))).toEqual(NOTHING)
+      expect(await rule(() => object('meta_sheets', B))).toEqual({ ...NOTHING, violations: 1 })
+      // Whose it is cannot be told: that is said, never passed over.
+      expect(await rule(async () => 'h0-gone-sheet')).toEqual({ ...NOTHING, unresolved: 1 })
+    })
+
+    it.each([
+      ['x:dingtalk_group_deliveries.record_id', 'record_id', 'meta_records'],
+      ['x:dingtalk_group_deliveries.automation_rule_id', 'automation_rule_id', 'automation_rules'],
+    ] as const)('%s: a delivery to a one-sheet destination is of the organization of that sheet', async (id, column, table) => {
+      const delivery = (org: string) => planted(checkOf(id), async () => {
+        await seeder.insert('dingtalk_group_deliveries', {
+          destination_id: await sheetDestination(await object('meta_sheets', org)), [column]: await object(table, A),
+        })
+      })
+      expect(await delivery(A)).toEqual(NOTHING)
+      expect(await delivery(B)).toEqual({ ...NOTHING, violations: 1 })
+    })
+
+    // A mirrored approval has no organization by design. The template it uses still has to be no organization's.
+    const templateOf = async (org: string | null): Promise<Record<'template' | 'version' | 'definition', unknown>> => {
+      const template = (await seeder.insert('approval_templates', { org_id: org, org_attribution: org === null ? 'system' : 'org' })).id
+      const version = (await seeder.insert('approval_template_versions', { template_id: template })).id
+      const definition = (await seeder.insert('approval_published_definitions', {
+        template_id: template, template_version_id: version, is_active: false,
+      })).id
+      return { template, version, definition }
+    }
+    it.each([
+      ['x:approval_instances.template_id', (used: Record<string, unknown>) => ({ template_id: used.template })],
+      ['x:approval_instances.template_version_id', (used: Record<string, unknown>) => ({ template_version_id: used.version })],
+      ['x:approval_instances.published_definition_id', (used: Record<string, unknown>) => ({ published_definition_id: used.definition })],
+      ['json:approval_instances.subject_snapshot', (used: Record<string, unknown>) => ({ subject_snapshot: JSON.stringify({ templateId: used.template }) })],
+    ] as const)('%s: a mirrored approval may use a system template, not the template of an organization', async (id, using) => {
+      const mirror = (owner?: string | null) => planted(checkOf(id), async () => {
+        const used = owner === undefined ? {} : using(await templateOf(owner))
+        await seeder.insert('approval_instances', { id: 'plm:h0-mirror', org_id: null, ...used })
+      })
+      expect(await mirror(), 'no template').toEqual(NOTHING)
+      expect(await mirror(null), 'a system template').toEqual(NOTHING)
+      expect(await mirror(A), 'the template of an organization').toEqual({ ...NOTHING, violations: 1 })
+    })
+
+    it('lets a system security event be about the integration of no organization', async () => {
+      const event = (scope: string, org: string | null) => planted(checkOf('x:security_events.target_id'), async () => {
+        await seeder.insert('security_events', {
+          scope_kind: scope, org_id: org, target_kind: 'integration', target_id: await object('directory_integrations', A),
+        })
+      })
+      expect(await event('system', null)).toEqual({ ...NOTHING, violations: 1 })
+      expect(await event('organization', A)).toEqual(NOTHING)
     })
 
     const jsonCases = HARD_RULE_SPEC.checks

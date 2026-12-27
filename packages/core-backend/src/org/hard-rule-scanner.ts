@@ -172,7 +172,15 @@ class Builder {
     if (depth > 8) throw new Error(`hard-rule scan: ${this.check.id}: parent chain of ${table} does not end`)
     if (spec.via === 'column') {
       if (!this.catalog.get(table)?.has(spec.column)) throw new Pending(this.addedBy(table), `${table}.${spec.column}`)
-      return `NULLIF(${alias}.${ident(spec.column)}::text, '')`
+      const own = `NULLIF(${alias}.${ident(spec.column)}::text, '')`
+      const named = spec.through
+      if (!named) return own
+      // Pending while the named row cannot say yet: an empty column must not read as "nothing to compare".
+      const source = this.next('p')
+      const inherited = this.org(named.parent, source, depth + 1)
+      if (inherited === null) return own
+      const on = this.equals(source, named.parent, named.key, `${alias}.${ident(named.column)}`, this.type(table, named.column))
+      return `COALESCE(${own}, (SELECT ${inherited} FROM public.${ident(named.parent)} ${source} WHERE ${on} LIMIT 1))`
     }
     const parent = this.next('p')
     const on = spec.on.map(([child, column]) => {
@@ -205,7 +213,7 @@ class Builder {
       const at = `${alias}.${ident(rule.column)}`
       const marked = 'values' in rule
         ? `${at}::text IN (${rule.values.map(literal).join(', ')})`
-        : 'prefix' in rule ? `starts_with(${at}::text, ${literal(rule.prefix)})` : `${at} IS NOT NULL`
+        : `starts_with(${at}::text, ${literal(rule.prefix)})`
       return `COALESCE(NULLIF(${alias}.${ident(spec.column)}::text, '') IS NULL AND ${marked}, false)`
     }
     const parent = this.next('b')
@@ -220,6 +228,13 @@ class Builder {
     return `(CASE WHEN ${isApprovalNotice(alias)}
       THEN EXISTS (SELECT 1 FROM public.approval_instances ${instance} WHERE ${instance}.id = ${noticeInstance(alias)} AND ${mirror})
       ELSE ${through ?? 'false'} END)`
+  }
+
+  /** True when the check's by-design rows may use the rows of `target` only while those belong to no organization. */
+  private sharedOnly(target: string): boolean {
+    let spec: ScanTableOrg | undefined = 'table' in this.check ? this.spec.tables[this.check.table] : undefined
+    for (let depth = 0; spec?.via === 'parent' && depth <= 8; depth += 1) spec = this.spec.tables[spec.parent]
+    return spec?.via === 'column' && (spec.orgless?.sharedOnly?.includes(target) ?? false)
   }
 
   /** `condition` (a row nobody attributed), leaving out the rows of the check's table that need no attribution. */
@@ -303,13 +318,18 @@ class Builder {
    * Counts for a reference whose row organization is `rowOrg` (null: the row's table is deployment-global, so the
    * reference is compared with `siblings`, the organizations of the row's other references).
    */
-  private countObjects(source: string, rowOrg: string | null, where: string, lookup: string, siblings: string | null): string {
+  private countObjects(source: string, rowOrg: string | null, where: string, lookup: string, siblings: string | null,
+    target: string | null = null): string {
     const ref = this.next('o')
     const compared = rowOrg ?? siblings
     // A value can name rows of several kinds, in several organizations: any one that is not the row's is a crossing.
-    const violation = compared === null
+    const other = compared === null
       ? 'false'
       : `${ref}.found AND NOT ${ref}.shared AND ${compared} IS NOT NULL AND (${ref}.low <> ${compared} OR ${ref}.high <> ${compared})`
+    // A row of no organization that must take only what is no organization's (a mirrored approval and its template).
+    const violation = target !== null && this.rowWithout !== null && this.sharedOnly(target)
+      ? `(${other}) OR (${this.rowWithout} AND ${ref}.found AND NOT ${ref}.shared AND ${ref}.low IS NOT NULL)`
+      : other
     const unresolved = rowOrg === null
       ? `${ref}.found AND NOT ${ref}.shared AND ${ref}.low IS NULL`
       : `${ref}.found AND NOT ${ref}.shared AND (${ref}.low IS NULL OR ${rowOrg} IS NULL)`
@@ -381,14 +401,14 @@ class Builder {
       if (many.from) {
         const key = scanIdentifyingPairs(target.table, target.on)[0][1] ?? this.keyOf(target.table, column)
         const lookup = this.lookup([{ table: target.table, key }], many.value, many.type, true)
-        return this.countObjects(source + many.from, rowOrg, `(${many.value})::text <> ''`, lookup, siblings)
+        return this.countObjects(source + many.from, rowOrg, `(${many.value})::text <> ''`, lookup, siblings, target.table)
       }
       const found = this.tableLookup(table, alias, target)
       const builtIn = rowOrg === null ? null : this.shared(table, alias)
-      if (!builtIn) return this.countObjects(source, rowOrg, found.present, found.lookup, siblings)
+      if (!builtIn) return this.countObjects(source, rowOrg, found.present, found.lookup, siblings, target.table)
       // A built-in row has no organization to compare; it is judged by what it points at instead.
       return sum([
-        this.countObjects(source, rowOrg, `${found.present} AND NOT ${builtIn}`, found.lookup, siblings),
+        this.countObjects(source, rowOrg, `${found.present} AND NOT ${builtIn}`, found.lookup, siblings, target.table),
         this.countBuiltInPointers(source, `${found.present} AND ${builtIn}`, found.lookup),
       ])
     }
@@ -443,7 +463,7 @@ class Builder {
         } else if (one.kind === 'table') {
           const key = one.on[0][1] ?? this.keyOf(one.table, column)
           const lookup = this.lookup([{ table: one.table, key }], text, 'text', true)
-          parts.push(this.countObjects(restricted + many.from, rowOrg, when, lookup, siblings))
+          parts.push(this.countObjects(restricted + many.from, rowOrg, when, lookup, siblings, one.table))
         } else throw new Error(`hard-rule scan: ${this.check.id}: a polymorphic case cannot be ${one.kind}`)
       } catch (error) {
         if (!(error instanceof Pending)) throw error
@@ -548,12 +568,18 @@ class Builder {
     this.type(check.table, check.column)
     const alias = this.next('r')
     const value = `${alias}.${ident(check.column)}::text`
-    // Rows with no organization by design are listed, not unresolved: they are no gap anyone will fill.
+    // A column that is empty by design is listed, not unresolved: the row has no organization, or another row says
+    // which (and the checks of that reference compare it).
     const spec = this.spec.tables[check.table]
-    const without = spec?.via === 'column' && spec.column === check.column ? this.orgless(check.table, alias) : null
-    const empty = check.optional ? 'false' : without === null ? `${value} IS NULL` : `${value} IS NULL AND NOT ${without}`
+    const own = spec?.via === 'column' && spec.column === check.column ? spec : null
+    const named = own?.through
+    if (named) this.type(check.table, named.column)
+    const byDesign = named
+      ? `${value} IS NULL AND ${alias}.${ident(named.column)} IS NOT NULL`
+      : own ? this.orgless(check.table, alias) : null
+    const empty = check.optional ? 'false' : byDesign === null ? `${value} IS NULL` : `${value} IS NULL AND NOT (${byDesign})`
     return `SELECT count(*) FILTER (WHERE ${value} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.orgs g WHERE g.org_id = ${value})) AS violations,
-      0 AS dangling, count(*) FILTER (WHERE ${empty}) AS unresolved, ${without === null ? '0' : `count(*) FILTER (WHERE ${without})`} AS listed
+      0 AS dangling, count(*) FILTER (WHERE ${empty}) AS unresolved, ${byDesign === null ? '0' : `count(*) FILTER (WHERE ${byDesign})`} AS listed
       FROM public.${ident(check.table)} ${alias}`
   }
 
@@ -600,7 +626,7 @@ class Builder {
         if (!table) throw new Error(`hard-rule scan: ${check.id}: unknown kind ${kind}`)
         try {
           const lookup = this.lookup([{ table }], 'x.v', 'text', true)
-          parts.push(this.countObjects(values, rowOrg, only, lookup, null))
+          parts.push(this.countObjects(values, rowOrg, only, lookup, null, table))
         } catch (error) {
           if (!(error instanceof Pending)) throw error
           this.partial = true
@@ -671,7 +697,17 @@ function noticeInstance(alias: string): string {
   const path = `split_part(${alias}.message, E'\\n', -1)`
   const detail = literal('^/approvals/([^/[:space:]]+)$')
   const batch = literal("^/multitable/[A-Za-z0-9%._~!*'()-]+/batch\\?batchInstance=([A-Za-z0-9_-]{1,128})$")
-  return `COALESCE(substring(${path} from ${detail}), substring(${path} from ${batch}))`
+  return `COALESCE(${percentDecoded(`substring(${path} from ${detail})`)}, substring(${path} from ${batch}))`
+}
+
+/**
+ * `encodeURIComponent` undone for the ASCII characters (`plm%3A…` names `plm:…`). Other escapes stay as written: their
+ * notice then finds no approval and is counted unresolved, where decoding half a character would fail the statement.
+ */
+function percentDecoded(value: string): string {
+  const pieces = literal('%(0[1-9A-Fa-f]|[1-7][0-9A-Fa-f])|([^%]+|%)')
+  return `(SELECT string_agg(COALESCE(chr(('x' || piece.m[1])::bit(8)::int), piece.m[2]), '' ORDER BY piece.i)
+    FROM regexp_matches(${value}, ${pieces}, 'g') WITH ORDINALITY AS piece(m, i))`
 }
 
 /** A stored id is a reference whatever its JSON type: a number names the same row or person as its digits. */
