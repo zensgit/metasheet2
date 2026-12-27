@@ -118,6 +118,7 @@ describe('send_webhook target — save-time early error', () => {
     ['http scheme', 'http://hooks.example.test/in', 'scheme-not-allowed'],
     ['loopback literal', 'https://127.0.0.1/in', 'loopback'],
     ['private literal', 'https://10.0.0.8/in', 'private'],
+    ['documentation literal', 'https://[2001:db8::1]/in', 'non-public'],
     ['link-local literal', 'https://169.254.169.254/latest', 'link-local'],
     ['internal name', 'https://localhost/in', 'loopback'],
     ['malformed', 'not a url', 'invalid-url'],

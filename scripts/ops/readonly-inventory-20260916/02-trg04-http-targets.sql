@@ -368,17 +368,18 @@ SELECT id, active, created_by
 --   test, also counted DNS names such as `10.x.example` or
 --   `localhost.example`. It is now this one pattern, stored with \gset and
 --   used as   <url> ~* :'inv_internal_target_re'
--- THE SET, class by class from
---   packages/core-backend/src/multitable/webhook-ssrf-guard.ts, which judges
---   the WHATWG-parsed `new URL(raw).hostname` (:93, :98):
---     IPv4 literal (:32-37)  0/8, 127/8, 10/8, 172.16/12 (second octet 16..31
+-- THE SET follows the original literal and name checks in
+--   packages/core-backend/src/multitable/webhook-ssrf-guard.ts.
+--   The runtime guard now also refuses ranges outside this set, including
+--   shared address space, benchmarking and documentation ranges.
+--     IPv4 literal           0/8, 127/8, 10/8, 172.16/12 (second octet 16..31
 --                            exactly), 192.168/16, 169.254/16
---     name (:78-83)          localhost, *.localhost, *.internal, *.local
+--     name                   localhost, *.localhost, *.internal, *.local
 --                            (one trailing dot stripped)
---     IPv6 literal (:43-69)  ::1, ::, ::ffff:<internal IPv4> (dotted or two
+--     IPv6 literal           ::1, ::, ::ffff:<internal IPv4> (dotted or two
 --                            hex pieces), ULA fc00::/7 (first piece
 --                            fc00-fdff), link-local fe80::/10 (fe80-febf)
---   The guard's DNS half (:109-118) is not a property of stored data.
+--   Stored data cannot show which addresses a name resolves to.
 -- URL SHAPES mirrored from the parser: any case; any run of / or \ after the
 --   scheme; optional userinfo (the LAST @ wins); optional port 0..65535
 --   (leading zeros or empty allowed). EXACT, not prefix: the host must end

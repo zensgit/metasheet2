@@ -33,9 +33,8 @@ export function createSink(status = 200) {
   }) as unknown as typeof fetch
   return {
     fetchFn,
-    // The subscription SSRF gate resolves the target name before every attempt; `sink.test` must not depend
-    // on real DNS. A TEST-NET-3 answer (RFC 5737) is public to the gate and is never dialled (fetchFn above).
-    lookup: (async () => [{ address: '203.0.113.10', family: 4 }]) as SsrfLookupFn,
+    // The guard checks this public address on each attempt. The fetch stub handles delivery.
+    lookup: (async () => [{ address: '198.20.0.0', family: 4 }]) as SsrfLookupFn,
     requests,
     to: (url: string) => requests.filter((r) => r.url === url),
     setStatus: (next: number) => {

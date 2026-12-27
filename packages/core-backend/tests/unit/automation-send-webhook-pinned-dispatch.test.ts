@@ -34,8 +34,8 @@ import { generateRuntimeSelfSignedCert } from '../helpers/runtime-self-signed-ce
 
 const CLASSB_FLAG = 'AUTOMATION_CLASSB_OUTBOUND_ENABLED'
 const TRIGGER = { recordId: 'rec_1', sheetId: 'sheet_1', actorId: 'user_1', data: {} }
-/** TEST-NET-3 (RFC 5737): public as far as the guard is concerned, never routed. */
-const CHECKED_PUBLIC = '203.0.113.10'
+// The request spy or loopback sender intercepts this pin.
+const CHECKED_PUBLIC = '198.20.0.0'
 const HOST = 'hooks.s0a-test.invalid'
 
 type Branch = 'legacy' | 'two-phase'
@@ -143,11 +143,11 @@ describe('send_webhook — DNS rebinding between check and connect', () => {
     })
   }
 
-  it('legacy retry loop: every attempt is checked again — a target that turns internal is refused before the next send', async () => {
+  it.each(['10.0.0.5', '198.18.0.0'])('refuses a retry when the name now resolves to %s', async (address) => {
     process.env.AUTOMATION_WEBHOOK_MAX_RETRIES = '1'
     const lookup = vi.fn<SsrfLookupFn>()
       .mockResolvedValueOnce([{ address: CHECKED_PUBLIC, family: 4 }])
-      .mockResolvedValue([{ address: '10.0.0.5', family: 4 }])
+      .mockResolvedValue([{ address, family: 4 }])
     const { spy } = spyHttpsRequest(503)
     const h = makeHarness({ ssrfLookupFn: lookup })
     const step = await run(h, 'legacy', { url: `https://${HOST}/hook` })
