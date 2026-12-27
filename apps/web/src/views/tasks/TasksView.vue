@@ -2250,10 +2250,9 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
       return false
     }
   }
-  // If only the reopen prompt kept the page mounted, a new version needs fresh activity.
-  if (!keep && detailResult.value.kind === 'ok' && result.kind === 'ok' && detailResult.value.task.version !== result.task.version) {
-    activityKey.value++
-  }
+  // Not every recorded change raises the version, so a page kept only for the reopen prompt always
+  // starts its activity afresh.
+  if (!keep) activityKey.value++
   childReload = childAction !== undefined
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
   childReload = false

@@ -1663,7 +1663,7 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(h_.reopenTask).not.toHaveBeenCalled()
   })
 
-  it.each([3, 4])('an editor save closes reopen all and resets activity only on a new version (read v%s)', async (version) => {
+  it.each([3, 4])('an editor save closes reopen all and starts activity afresh (read v%s)', async (version) => {
     const editable = taskDetail({
       ...DONE_ALL,
       version: 3,
@@ -1695,9 +1695,10 @@ describe('TasksView detail — reopen for every assignee (scope all)', () => {
     expect(h_.getTask).toHaveBeenCalledTimes(2)
     expect(shown(el, 'tasks-detail-title')?.textContent).toBe(version === 4 ? 'Task One renamed' : editable.title)
     const toggle = shown(el, 'tasks-detail-activity-toggle')
-    expect(toggle === activity).toBe(version === 3)
-    expect(toggle?.getAttribute('aria-expanded')).toBe(version === 3 ? 'true' : 'false')
-    expect(shown(el, 'tasks-detail-activity-event') !== null).toBe(version === 3)
+    expect(toggle).toBeTruthy()
+    expect(toggle).not.toBe(activity)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(shown(el, 'tasks-detail-activity-event')).toBeNull()
     expect(shown(el, 'tasks-detail-reopen-all-confirm')).toBeNull()
     expect(shown(el, 'tasks-detail-reopen-all-button')).toBeTruthy()
     expect(h_.reopenTask).not.toHaveBeenCalled()
