@@ -16,6 +16,8 @@ import {
 
 export const SQL_READ_REQUIRED_KIND = 'data-source:sql-readonly' as const
 export const SQL_READ_MAX_FIELDS = 50
+/** The most rows a workflow step takes; the server refuses a read that finds more. */
+export const SQL_READ_MAX_ROWS = 99
 
 const OBJECT_SEGMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const SOURCE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
@@ -152,6 +154,11 @@ export function validateSqlReadConfig(
   return problems
 }
 
+/** A list the server cut short ends with a sentence instead of one more entry. */
+function hasCutMarker(entries: readonly unknown[]): boolean {
+  return entries.some((entry) => typeof entry === 'string')
+}
+
 export function normalizeSqlReadSchema(value: unknown): { fields: SqlReadField[]; truncated: boolean } {
   const rawFields = isPlainObject(value) && Array.isArray(value.fields) ? value.fields : []
   const fields = rawFields.flatMap((entry): SqlReadField[] => {
@@ -162,18 +169,15 @@ export function normalizeSqlReadSchema(value: unknown): { fields: SqlReadField[]
       ...(typeof entry.nullable === 'boolean' ? { nullable: entry.nullable } : {}),
     }]
   })
-  return {
-    fields: fields.slice(0, SQL_READ_MAX_FIELDS),
-    truncated: rawFields.some((entry) => typeof entry === 'string') || fields.length > SQL_READ_MAX_FIELDS,
-  }
+  return { fields, truncated: hasCutMarker(rawFields) }
 }
 
 export async function loadSqlReadObjects(
   systemId: string,
   scope: IntegrationScope,
-): Promise<SqlReadObject[]> {
+): Promise<{ objects: SqlReadObject[]; truncated: boolean }> {
   const rows = await listExternalSystemObjects(systemId, scope)
-  return rows.flatMap((row): SqlReadObject[] => {
+  const objects = rows.flatMap((row): SqlReadObject[] => {
     if (!row || typeof row.name !== 'string') return []
     const kind = (row as typeof row & { kind?: unknown }).kind
     return [{
@@ -182,6 +186,7 @@ export async function loadSqlReadObjects(
       ...(kind === 'table' || kind === 'view' ? { kind } : {}),
     }]
   })
+  return { objects, truncated: hasCutMarker(rows) }
 }
 
 export async function loadSqlReadFields(

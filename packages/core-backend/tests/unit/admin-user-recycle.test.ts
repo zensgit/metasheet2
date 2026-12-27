@@ -185,6 +185,7 @@ describe('user recycle bin', () => {
     expect(db.sql.some((statement) => statement.includes('hire_date = NULL'))).toBe(true)
     expect(db.sql.some((statement) => statement.includes('cumulative_service_start_date = NULL'))).toBe(true)
     expect(db.sql.some((statement) => statement.includes('last_login_at = NULL'))).toBe(true)
+    expect(db.sql).toContain('DELETE FROM directory_member_contacts WHERE user_id = $1')
     expect(db.sql.some((statement) => statement.includes('UPDATE directory_accounts'))).toBe(true)
     expect(db.sql.some((statement) => statement.includes("THEN 'unlinked'"))).toBe(true)
     expect(db.sql.some((statement) => statement.includes('user_login_alias_collision_report'))).toBe(true)

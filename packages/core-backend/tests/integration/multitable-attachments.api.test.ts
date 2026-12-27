@@ -4,7 +4,7 @@ import os from 'os'
 import path from 'path'
 import request from 'supertest'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { answerSheetLiveness, isSheetLivenessQuery } from './sheet-liveness-mock'
+import { answerReadDenyFlag, answerSheetLiveness, isSheetLivenessQuery, READ_DENY_FLAG_SQL } from './sheet-liveness-mock'
 
 type QueryResult = {
   rows: any[]
@@ -18,6 +18,7 @@ function createMockPool(queryHandler: QueryHandler) {
     // SHEET LIVENESS (soft delete) — see ./sheet-liveness-mock.ts. Translated, not enumerated, so
     // this fixture keeps its own notion of which sheets exist.
     if (isSheetLivenessQuery(sql)) return answerSheetLiveness(queryHandler, params)
+    if (sql === READ_DENY_FLAG_SQL) return answerReadDenyFlag(queryHandler, params)
     return queryHandler(sql, params)
   })
   const transaction = vi.fn(async (fn: (client: { query: typeof query }) => Promise<unknown>) => fn({ query }))

@@ -696,6 +696,7 @@
         :manual-copy-available="manualRowsCreateAvailable"
         :bom-relations="inspectorBomRelations"
         :manual-parent="inspectorManualParent"
+        :row-fills="rowFills"
         :can-submit-approval="canSubmitApproval"
         :can-manage-automation="canOpenWorkflowDesigner"
         :field-permissions="inspectorFieldPermissions"
@@ -745,6 +746,7 @@
         @ai-preview="onAiPreviewField" @ai-run="onAiRunField"
         @run-button="onRunButton"
         @approval-submitted="onRecordApprovalSubmitted"
+        @records-changed="onRowFilled"
         @comment-submit="onSubmitComment" @comment-resolve="onResolveComment" @comment-reply="onReplyToComment" @comment-edit="onEditComment" @comment-delete="onDeleteComment" @comment-cancel-reply="onCancelCommentReply" @comment-cancel-edit="onCancelCommentEdit" @update:comment-draft="commentDraft = $event" @comment-react="onReactToComment" @comment-unreact="onUnreactToComment"
       />
     </div>
@@ -979,6 +981,7 @@
       :client="workbench.client"
       :views="workbench.views.value"
       :can-open-ding-talk-group-settings="true"
+      @updated="refreshRowFills"
       @records-changed="grid.reloadCurrentPage()"
       @close="showAutomationManager = false"
       @open-dingtalk-groups="openApiTokenManager('dingtalk-groups')"
@@ -1193,6 +1196,7 @@ import {
   type BomRelationKind,
 } from '../utils/bom-relations'
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
+import { useRowFills } from '../composables/useRowFills'
 import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { useBatchRowsScope } from '../composables/useBatchRowsScope'
@@ -1424,6 +1428,7 @@ const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBas
   bellSessionRevision.value += 1
   bases.value = []
   installingTemplateId.value = null
+  refreshRowFills()
   // A host owner change remounts us in this flush. Only the surviving instance should reload.
   void nextTick(() => { if (workbenchAlive) void loadBases({ force: true }) })
 })
@@ -1480,6 +1485,7 @@ const gridExportClosedReason = computed(() => (
   gridExportClosed.value && !capabilitiesStale.value ? wb('notice.gridExportClosed', isZh.value) : null
 ))
 const featureFlags = useFeatureFlags()
+const { rowFills, refreshRowFills } = useRowFills(workbench.client, workbench.activeSheetId)
 // The workflow designer lives at a route gated by the global `workflow` product
 // feature (appRoutes.ts requiredFeature). On deployments without that feature the
 // router guard redirects to resolveHomePath() (often /attendance), which surfaces
@@ -8492,6 +8498,13 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || denial !== recordDenials.get(recordId)
       || left !== sheetsLeft || !grid.isWriteIdentityCurrent(readIdentity)
   }
+}
+
+// As a change by someone else, in place: with a page reload a row the view no longer shows would close the drawer, and
+// the dialog in it, before the person has read the answer.
+async function onRowFilled(recordId: string): Promise<void> {
+  const shown = selectedRecordId.value === recordId || grid.rows.value.some((row) => row.id === recordId)
+  if (shown && !await mergeRemoteRecordContext(recordId)) await grid.reloadCurrentPage()
 }
 
 async function applyRemoteRecordPatchContext(payload: {

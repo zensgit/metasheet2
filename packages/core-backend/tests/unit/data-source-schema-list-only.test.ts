@@ -15,8 +15,8 @@
  *       listing must ASK for it) — and is bounded by a wall-clock budget that refuses with a coded
  *       504 BEFORE the proxy times out.
  *   (C) the route defaults to lazy and only widens on an explicit `?includeColumns=1`/`?detail=full`.
- *   (D) the plugin facade — whose consumer maps listing columns into its object schema — passes
- *       `includeColumns: true`, so no caller silently receives empty columns.
+ *   (D) the read plugin facade lists names only as well (its one consumer shows a table picker); the
+ *       write facade asks for the columns explicitly.
  */
 import express from 'express'
 import request from 'supertest'
@@ -265,6 +265,27 @@ describe('(A) getSchema default — list only, no per-table fan-out (2026-09-10 
   })
 })
 
+describe('(A2) a listing query that failed', () => {
+  it.each([
+    ['MSSQL', MSSQLAdapter],
+    ['Postgres', PostgresAdapter],
+    ['MySQL', MySQLAdapter],
+  ] as const)('%s: is an error, never an empty or half list, and does not repeat the driver text', async (type, Adapter) => {
+    const adapter = new Adapter({ id: 's', name: 's', type, connection: { host: 'db', database: 'PLM' }, options: { autoConnect: false } } as DataSourceConfig)
+    const fail = (part: RegExp) => vi.spyOn(adapter, 'query').mockImplementation(async (sql: string) => (
+      part.test(sql) ? { data: [], error: new Error('login failed for reader') } : { data: [] }
+    ))
+    const refusal = 'The data source could not list its tables or columns'
+    for (const part of [/\.tables\b/i, /\.views\b/i]) {
+      fail(part)
+      await expect(adapter.getSchema('dbo')).rejects.toThrow(new Error(refusal))
+    }
+    fail(/\.columns\b/i)
+    await expect(adapter.getColumns('orders', 'dbo')).rejects.toThrow(new Error(refusal))
+    await expect(adapter.getSchema('dbo')).resolves.toMatchObject({ tables: [], views: [] })
+  })
+})
+
 describe('(B) includeColumns budget — the server refuses before the proxy does (2026-09-10 222 PLM 504)', () => {
   it('a fan-out that outruns the budget throws a coded 504, values-free', async () => {
     // 10ms per round trip vs a 5ms budget: the two listing queries alone spend the budget, so the
@@ -417,7 +438,7 @@ describe('(C) GET /api/data-sources/:id/schema — lazy by default, full only on
   })
 })
 
-describe('(D) plugin facades ask for columns EXPLICITLY — no caller gets a silently empty listing', () => {
+describe('(D) plugin facades: the read facade lists names only, the write facade asks for columns EXPLICITLY', () => {
   function facadeRig(readOnly = true) {
     const adapter = {
       isConnected: () => true,
@@ -446,17 +467,23 @@ describe('(D) plugin facades ask for columns EXPLICITLY — no caller gets a sil
     return { adapter, manager }
   }
 
-  // plugin-integration-core's read-only source adapter maps EVERY listing entry's `columns` into the
-  // object schema its listObjects() returns. A lazy listing would hand it empty field lists — a
-  // WRONG answer ("no fields"), not merely a slow one. So the facade opts in.
-  it('read facade forwards { includeColumns: true } and OPTS OUT of the route budget', async () => {
+  // The one consumer (the plugin's listObjects(), behind GET /external-systems/:id/objects) needs names. The
+  // columns of a table are read one table at a time, through getTableInfo().
+  it('read facade runs the two listing queries only and says that no columns were loaded', async () => {
     const { adapter, manager } = facadeRig()
-    const facade = createDataSourcePluginFacade(() => manager)
-    await facade.getSchema('pg', 'owner-1', 'public')
-    expect(adapter.getSchema).toHaveBeenCalledWith('public', {
-      includeColumns: true,
-      budgetMs: SCHEMA_DETAIL_BUDGET_DISABLED,
-    })
+    const fp = routingMssqlPool()
+    const real = mssqlAdapter(fp)
+    adapter.getSchema = vi.fn((schema?: string, options?: unknown) =>
+      real.getSchema(schema, options as { includeColumns?: boolean })) as never
+
+    const schema = await createDataSourcePluginFacade(() => manager).getSchema('pg', 'owner-1', 'dbo')
+
+    expect(fp.calls).toHaveLength(2)
+    expect(perTableQueries(fp.calls)).toEqual([])
+    expect(schema.detail).toBe('list')
+    expect(schema.tables.map((table) => [table.name, table.columnsLoaded])).toEqual(
+      TABLE_ROWS.map((row) => [row.table_name, false]),
+    )
   })
 
   it('write facade forwards { includeColumns: true } and OPTS OUT of the route budget', async () => {
@@ -470,21 +497,19 @@ describe('(D) plugin facades ask for columns EXPLICITLY — no caller gets a sil
   })
 
   // The behavioural half of the assertion above: the budget is scoped to the opt-in
-  // GET /:id/schema?includeColumns=1 route. This facade is the plugin listObjects() path, which was
-  // unbounded before and sits behind a proxy configured for 300s (docker/nginx.conf:63) — a listing
-  // that used to SUCCEED must not start failing SCHEMA_DETAIL_TIMEOUT. Drop `budgetMs` in the
-  // facade and this goes red (the deployment default / env value would apply instead).
+  // GET /:id/schema?includeColumns=1 route. Drop `budgetMs` in the write facade and this goes red (the
+  // deployment default / env value would apply instead).
   it('a facade listing slower than the configured default budget still SUCCEEDS (no new hard failure)', async () => {
     const previous = process.env[SCHEMA_DETAIL_BUDGET_ENV]
     process.env[SCHEMA_DETAIL_BUDGET_ENV] = '5'
     try {
-      const { adapter, manager } = facadeRig()
+      const { adapter, manager } = facadeRig(false)
       // 10ms per round trip against a 5ms deployment budget: the listing queries alone outrun it.
       const real = mssqlAdapter(routingMssqlPool(10))
       adapter.getSchema = vi.fn((schema?: string, options?: unknown) =>
         real.getSchema(schema, options as { includeColumns?: boolean; budgetMs?: number })) as never
 
-      const schema = await createDataSourcePluginFacade(() => manager).getSchema('pg', 'owner-1', 'dbo')
+      const schema = await createDataSourceWritePluginFacade(() => manager).getSchema('pg', 'owner-1', 'dbo')
 
       expect((schema as { detail?: string }).detail).toBe('full')
       expect(schema.tables).toHaveLength(TABLE_ROWS.length)

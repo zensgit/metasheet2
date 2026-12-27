@@ -226,6 +226,7 @@
           @request-switch="requestSwitch"
           @open-settings="canManageUsers && $router.push('/admin/org-profile')"
         />
+        <DirectoryQuickSearch v-if="isLoggedIn && !isPublicRoute" :key="route.fullPath" :is-zh="isZh" />
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
              trigger showing the person's NAME, with those entries inside. The language select is
@@ -312,6 +313,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, provide, ref, watch } from 'vue'
+import DirectoryQuickSearch from './components/directory/DirectoryQuickSearch.vue'
 import { useRoute } from 'vue-router'
 import { readAuthSessionSignature } from './composables/authPrincipal'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'

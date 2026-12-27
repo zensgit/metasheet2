@@ -5003,6 +5003,42 @@ describe('AutomationService — Rule CRUD', () => {
     expect(queryFn).not.toHaveBeenCalled()
   })
 
+  it('updateRule refuses a stale edit before writing and accepts the same millisecond in another time zone', async () => {
+    const stored = makeRuleRow({ updated_at: new Date('2026-01-01T00:00:00.001Z') })
+    const edit = { name: 'Updated' }
+    dbExecuteTakeFirstResults.push(stored, stored)
+    dbExecuteResults.push([{ ...stored, ...edit }])
+
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1', '2026-01-01T00:00:00.000Z'))
+      .rejects.toMatchObject({ code: 'AUTOMATION_RULE_CHANGED' })
+    expect(dbSetCalls).toHaveLength(0)
+
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1', '2026-01-01T08:00:00.001+08:00'))
+      .resolves.toMatchObject(edit)
+    expect(dbSetCalls).toHaveLength(1)
+    expect(dbSetCalls[0]).not.toHaveProperty('expectedUpdatedAt')
+  })
+
+  it('updateRule retries a lost write only when the caller did not supply a version', async () => {
+    const version = '2026-01-01T00:00:00.000Z'
+    const stored = makeRuleRow({ updated_at: new Date(version) })
+    const changed = makeRuleRow({ updated_at: new Date('2026-01-01T00:00:00.001Z') })
+    const edit = { name: 'Updated' }
+    const getRule = vi.spyOn(service, 'getRule')
+    dbExecuteTakeFirstResults.push(stored, changed)
+    dbExecuteResults.push([], [{ ...changed, ...edit }])
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1')).resolves.toMatchObject(edit)
+    expect(getRule).toHaveBeenCalledTimes(2)
+    expect(dbSetCalls).toHaveLength(2)
+
+    dbExecuteTakeFirstResults.push(stored, changed)
+    dbExecuteResults.push([], [{ ...changed, ...edit }])
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1', version))
+      .rejects.toMatchObject({ code: 'AUTOMATION_RULE_CHANGED' })
+    expect(getRule).toHaveBeenCalledTimes(3)
+    expect(dbSetCalls).toHaveLength(3)
+  })
+
   it('A6-2: updateRule accepts wait_for_callback with workflow_job_v1', async () => {
     dbExecuteTakeFirstResults.push(makeRuleRow({
       action_type: 'update_record',

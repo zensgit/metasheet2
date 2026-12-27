@@ -1845,6 +1845,7 @@
                   </button>
                 </div>
               </div>
+              <AttendanceRoster v-if="adminTaskHomeOpen" />
               <AttendanceAdminTaskHome
                 :tr="tr"
                 :groups="adminTaskHomeGroups"
@@ -10631,6 +10632,7 @@ import {
 import { formatCalendarDate } from './attendance/dateOnlyFormat'
 import { attendanceReportDateRangeError, isAttendanceReportDateRangeValid } from './attendance/attendanceReportDateRange'
 import AttendanceAdminRail from './attendance/AttendanceAdminRail.vue'
+import AttendanceRoster from './attendance/AttendanceRoster.vue'
 import AttendanceAdminTaskHome from './attendance/AttendanceAdminTaskHome.vue'
 import { isAttendanceAdminEndpointUnavailable } from './attendance/attendanceAdminEndpointCompatibility'
 import AttendanceShiftSegmentsEditor from './attendance/AttendanceShiftSegmentsEditor.vue'

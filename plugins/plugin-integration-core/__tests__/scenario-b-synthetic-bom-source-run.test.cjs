@@ -284,11 +284,11 @@ async function testSourceIsReadOnly() {
   }
 
   // 整条 feeder 跑完，宿主只被调用过 select —— 没有任何一次写方法调用，
-  // 而且 select 只带 limit/offset（没有 SQL 文本入口）。
+  // 而且 select 只带 limit/offset 和「名称照原样」的标记（没有 SQL 文本入口）。
   await runPlmBomReadonlySource(runInput(runtime))
   assert.deepEqual([...new Set(runtime.dataSources.calls.map((call) => call.method))], ['select'])
   for (const call of runtime.dataSources.calls) {
-    assert.deepEqual(Object.keys(call.options).sort(), ['limit', 'offset'])
+    assert.deepEqual(Object.keys(call.options).sort(), ['exactNames', 'limit', 'offset'])
   }
 
   // 证据面也必须自述"没写"。A2 会把 internalWriteExecuted 翻成 true —— 那是另一刀的事。
