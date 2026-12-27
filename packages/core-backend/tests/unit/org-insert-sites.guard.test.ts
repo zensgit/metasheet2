@@ -169,6 +169,21 @@ describe('MO-H0 insert census: negative controls', () => {
     expect(planted(...lines)).toEqual([expect.stringMatching(new RegExp(`^unregistered insert at ${PLANT}:\\d+: .*'${table} \\| `))])
   })
 
+  // Attack test F3: a table handed to a call the census does not know is a site, never nothing.
+  it.each([
+    ['another query builder', ["export const plant = (knex: any) => knex('meta_sheets').insert({ id: 'x' })"]],
+    ['a builder verb the census does not read', ["export const plant = (db: any) => db.insert('meta_sheets').values({ id: 'x' })"]],
+    ['a helper it was not taught', ["export const plant = (db: any) => db.persist('meta_sheets', { id: 'x' })"]],
+    ['a helper handed the table by a constant', ["const TARGET_TABLE = 'meta_sheets'", 'export const plant = (db: any) => db.persist(TARGET_TABLE, {})']],
+  ])('sees an insert through %s', (_shape, lines) => {
+    expect(planted(...lines)).toEqual([expect.stringMatching(new RegExp(`^unregistered insert at ${PLANT}:\\d+: .*'meta_sheets \\| `))])
+  })
+
+  it('makes no site of a read, an update, or a word that only ends like a table', () => {
+    expect(planted("export const plant = (db: any, on: any) => { db.select('meta_sheets', {}); db.updateRow('meta_sheets', {}, {}); on('sync.users') }"))
+      .toEqual([])
+  })
+
   it('turns red when a row is deleted', () => {
     const [id] = Object.keys(STATEMENT_INSERT_SITES)
     const { [id]: _deleted, ...rest } = ROWS

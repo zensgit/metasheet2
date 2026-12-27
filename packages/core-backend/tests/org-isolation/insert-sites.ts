@@ -11,7 +11,9 @@
  *   - Kysely: `insertInto` / `replaceInto` / `mergeInto`, the table also behind a type assertion, values handed over as
  *     a local variable or mapped rows;
  *   - the structured helpers of the integration plugin, `insertOne` / `insertMany` / `upsertOne` /
- *     `insertOneIfAbsent`, called with the table as their first argument.
+ *     `insertOneIfAbsent`, called with the table as their first argument;
+ *   - any other call handed an organization-owned table's name as its first argument, unless the method is one known
+ *     not to insert (`NOT_INSERTS`): another query builder, or a helper the census was not taught.
  * A target that cannot be read is a site of table `?`: it is listed and registered like any other.
  *
  * A site's organization source is read from the statement when the column list names the table's organization column
@@ -37,6 +39,24 @@ export const REGISTRATION_ROOTS = [`${BACKEND}/src/db/migrations`, `${BACKEND}/m
 
 export const HELPER_METHODS: ReadonlySet<string> = new Set(['insertOne', 'insertMany', 'upsertOne', 'insertOneIfAbsent'])
 const BUILDER_METHODS: ReadonlySet<string> = new Set(['insertInto', 'replaceInto', 'mergeInto'])
+/** Methods that take a table's name, or a word that is also one, and insert nothing: reads, joins, updates, deletes. */
+export const NOT_INSERTS: ReadonlySet<string> = new Set([
+  'select', 'selectFrom', 'selectOne', 'selectOneForUpdate', 'selectOneForKeyShare', 'selectUnmatched', 'countRows',
+  'probeTableReadable', 'innerJoin', 'leftJoin', 'rightJoin', 'fullJoin', 'updateTable', 'updateRow', 'deleteFrom',
+  'deleteRows', 'includes', 'rbacGuard',
+])
+/** Helpers of one file, under names too common to pass everywhere: they read, or build a condition or a description. */
+export const NOT_INSERTS_IN: Readonly<Record<string, readonly string[]>> = {
+  [`${BACKEND}/src/org/hard-rule-scanner.ts`]: ['org', 'type'],
+  [`${BACKEND}/src/rbac/authorization-input-writers.ts`]: ['st'],
+  [`${BACKEND}/src/multitable/stock-preparation-manual-row-parent-options.ts`]: ['manualRowParentOptionsSql'],
+  [`${BACKEND}/src/routes/admin-users.ts`]: ['inviteAccountOnboardedSql'],
+  [`${BACKEND}/src/services/ApprovalBridgeService.ts`]: ['handoffApprovalOrgCondition', 'attendanceRequestPartyExclusionCondition'],
+  'plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs': ['count', 'read', 'readScoped'],
+  'plugins/plugin-integration-core/lib/stock-preparation-project-delete-sheets.cjs': ['read'],
+}
+/** The table a literal names, alone (a schema or an alias around it aside), so that `sync.users` names none. */
+const BARE_TABLE = /^(?:public\.)?"?([a-z0-9_]+)"?(?:\s+as\s+\w+)?$/i
 /** Calls that only quote or schema-qualify their last argument. */
 const QUALIFIERS: ReadonlySet<string> = new Set(['qualify', 'qualified', 'quoteIdent', 'quoteIdentifier', 'sql.table', 'sql.id', 'sql.ref'])
 
@@ -52,7 +72,7 @@ export interface InsertSite {
   file: string
   line: number
   fn: string
-  form: 'sql' | 'kysely' | 'helper'
+  form: 'sql' | 'kysely' | 'helper' | 'call'
   /** Columns the statement gives a value, as far as they can be read. */
   columns: string[]
   /** The organization source read from the statement, or null: then the manifest says it by hand. */
@@ -590,6 +610,11 @@ function censusOfFile(sources: Sources, file: string, classes: TableClasses, sco
           const statement = [builder ? chainOf(node) : node, ...deps].map(printed).join(' ;; ')
           add(table ?? '?', builder ? 'kysely' : 'helper', node, columns, statement)
         }
+      } else if (!builder && !(method !== null && (HELPER_METHODS.has(method) || NOT_INSERTS.has(method)
+        || NOT_INSERTS_IN[file]?.includes(method))) && node.arguments.length > 0) {
+        // What it writes cannot be read from a call the census does not know, so its row says where the row comes from.
+        const table = BARE_TABLE.exec(sources.constant(node.arguments[0])?.trim() ?? '')?.[1].toLowerCase()
+        if (table && scope.has(table)) add(table, 'call', node, [], printed(chainOf(node as ts.CallExpression)))
       }
     }
     ts.forEachChild(node, visit)
@@ -608,10 +633,13 @@ export function insertCensus(root: string, classes: TableClasses, overrides: Ove
     && CENSUS_ROOTS.some(dir => file.startsWith(`${dir}/`)) && !CENSUS_EXCLUDED.some(dir => file.startsWith(`${dir}/`)))
   const files = [...listed, ...added].filter(file => !only || only.includes(file)).sort()
   const found: Array<InsertSite & { base: string }> = []
+  // A source file that only names a table may still hand it to a write the census does not know.
+  const named = new RegExp(`['"\`](?:public\\.)?(?:${[...scope].join('|')})['"\`]`)
   for (const file of files) {
     const text = sources.text(file)!
-    if (!/insert|upsertOne|replaceInto|mergeInto/i.test(text)) continue
-    if (SOURCE_EXTENSIONS.has(path.posix.extname(file))) {
+    const source = SOURCE_EXTENSIONS.has(path.posix.extname(file))
+    if (!/insert|upsertOne|replaceInto|mergeInto/i.test(text) && !(source && named.test(text))) continue
+    if (source) {
       censusOfFile(sources, file, classes, scope, found)
       continue
     }

@@ -7,9 +7,11 @@
  * This finds every write of a json column whose row names a writer, in packages/core-backend/src (not
  * src/db/migrations: a migration runs once and is history) and — attack round 5 — in every plugin under plugins/ (their
  * own code, not node_modules or tests), in these shapes:
- *   - SQL text (a string or template literal): `INSERT INTO <table> [AS alias] (... <column> ...)` and
+ *   - SQL text (a string or template literal, or a `+` chain): `INSERT INTO <table> [AS alias] (... <column> ...)` and
  *     `UPDATE <table> [alias] SET ... <column> = ...`; a SET whose assignments are spliced in (`SET ${clauses}`) counts
- *     every literal `<column> = …` of the enclosing function (attack round 5: ApprovalProductService.updateTemplate);
+ *     every literal `<column> = …` of the enclosing function (attack round 5: ApprovalProductService.updateTemplate),
+ *     and an INSERT whose column list is spliced in counts every bound column of its table. A constant that names a
+ *     table or a column list is folded in. A `write` binding names one literal, not a `+` chain;
  *   - Kysely: `.insertInto('<table>') ... .values({ <column>: ... })` and `.updateTable('<table>') ... .set({ <column>: ... })`,
  *     the table name also behind a type assertion (`'data_sources' as never`, attack round 5); values handed over as a
  *     variable count for every bound json column of the table.
@@ -89,12 +91,69 @@ function pluginSources(root: string): string[] {
   return out.sort()
 }
 
+/** The string a `const` of this file, or the type checker, gives a name; null when it cannot be read. */
+function constantString(node: ts.Expression, checker: ts.TypeChecker | undefined): string | null {
+  if (ts.isStringLiteralLike(node)) return node.text
+  if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return null
+  if (ts.isIdentifier(node)) {
+    for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
+      if (!ts.isBlock(at) && !ts.isSourceFile(at) && !ts.isModuleBlock(at)) continue
+      for (const statement of at.statements) {
+        if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue
+        for (const declaration of statement.declarationList.declarations) {
+          if (!ts.isIdentifier(declaration.name) || declaration.name.text !== node.text || !declaration.initializer) continue
+          let value: ts.Expression = declaration.initializer
+          while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isParenthesizedExpression(value)) value = value.expression
+          if (ts.isStringLiteralLike(value)) return value.text
+        }
+      }
+    }
+  }
+  const type = checker?.getTypeAtLocation(node)
+  return type?.isStringLiteral() ? type.value : null
+}
+
+const isPlus = (node: ts.Node): node is ts.BinaryExpression =>
+  ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+
+const plusOperands = (node: ts.Expression): ts.Expression[] =>
+  isPlus(node) ? [...plusOperands(node.left), ...plusOperands(node.right)] : [node]
+
+/**
+ * The text a string, template or `+` chain writes, constants folded in and `$X` where a part cannot be read; null for
+ * anything else. `rest` are the parts read on their own: they can hold statements too.
+ */
+function foldedSql(node: ts.Node, checker: ts.TypeChecker | undefined): { text: string; rest: ts.Node[] } | null {
+  const rest: ts.Node[] = []
+  const hole = (expression: ts.Expression): string => {
+    const constant = constantString(expression, checker)
+    if (constant !== null) return constant
+    rest.push(expression)
+    return ' $X '
+  }
+  const part = (expression: ts.Expression): string => {
+    if (ts.isStringLiteralLike(expression)) return expression.text
+    if (ts.isTemplateExpression(expression)) {
+      return expression.head.text + expression.templateSpans.map(span => hole(span.expression) + span.literal.text).join('')
+    }
+    return ts.isParenthesizedExpression(expression) ? part(expression.expression) : hole(expression)
+  }
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
+    return { text: part(node), rest }
+  }
+  if (!isPlus(node)) return null
+  const operands = plusOperands(node)
+  // A sum of numbers is not a statement.
+  if (!operands.some(operand => ts.isStringLiteralLike(operand) || ts.isTemplateExpression(operand))) return null
+  return { text: operands.map(part).join(''), rest }
+}
+
 /** A table name behind `as …`, `<…>`, `satisfies …`, `!` or parentheses. */
-function tableLiteral(node: ts.Expression | undefined): string | null {
+function tableLiteral(node: ts.Expression | undefined, checker: ts.TypeChecker | undefined): string | null {
   let at: ts.Expression | undefined = node
   while (at && (ts.isAsExpression(at) || ts.isTypeAssertionExpression(at) || ts.isParenthesizedExpression(at)
     || ts.isSatisfiesExpression(at) || ts.isNonNullExpression(at))) at = at.expression
-  return at && ts.isStringLiteralLike(at) ? at.text.split(' ')[0] : null
+  return at ? constantString(at, checker)?.split(' ')[0] ?? null : null
 }
 
 function enclosingFunction(node: ts.Node): ts.Node | undefined {
@@ -106,7 +165,7 @@ function enclosingFunction(node: ts.Node): ts.Node | undefined {
 
 /** Every write of a bound json column in the backend source and the plugins (see the header for the shapes). */
 export function jsonWriterSites(root: string, rows: Readonly<Record<string, PersistedReferenceEntry>>, program: ts.Program): JsonWriterSite[] {
-  program.getTypeChecker() // binds every file: parent pointers for the enclosing declarations
+  const checker = program.getTypeChecker() // binds every file: parent pointers for the enclosing declarations
   const columns = new Map<string, Set<string>>()
   for (const [key, row] of Object.entries(rows)) {
     if (!row.writer) continue
@@ -148,14 +207,19 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
       }
       look(scope)
     }
+    // A plugin file the program does not hold has no types: its constants are read from the file alone.
+    const types = program.getSourceFile(source.fileName) ? checker : undefined
     const visit = (node: ts.Node): void => {
-      const text = sqlText(node)
-      if (text) {
-        const sql = text.replace(/\s+/g, ' ')
+      const folded = foldedSql(node, types)
+      if (folded) {
+        const sql = folded.text.replace(/\s+/g, ' ')
         for (const m of sql.matchAll(SQL_INSERT)) {
           const bound = columns.get(m[1].toLowerCase())
           if (!bound) continue
-          for (const column of m[2].split(',').map(c => c.trim().replace(/"/g, ''))) if (bound.has(column)) add(m[1].toLowerCase(), column, node)
+          const listed = m[2].split(',').map(c => c.trim().replace(/"/g, ''))
+          // A spliced column list can hold any column of the table.
+          const spliced = listed.some(c => c.includes('$X'))
+          for (const column of bound) if (spliced || listed.includes(column)) add(m[1].toLowerCase(), column, node)
         }
         for (const m of sql.matchAll(SQL_UPDATE)) {
           const bound = columns.get(m[1].toLowerCase())
@@ -170,7 +234,7 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
         let table: string | null = null
         while (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression)) {
           const name = inner.expression.name.text
-          if (name === 'insertInto' || name === 'updateTable') { table = tableLiteral(inner.arguments[0]); break }
+          if (name === 'insertInto' || name === 'updateTable') { table = tableLiteral(inner.arguments[0], types); break }
           inner = inner.expression.expression
         }
         const bound = table ? columns.get(table) : undefined
@@ -187,7 +251,9 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
           for (const column of bound) if (objects.length === 0 || spread || names.has(column)) add(table, column, node)
         }
       }
-      ts.forEachChild(node, visit)
+      // The literals of a folded `+` chain are not statements of their own.
+      if (folded && isPlus(node)) folded.rest.forEach(visit)
+      else ts.forEachChild(node, visit)
     }
     visit(source)
   }

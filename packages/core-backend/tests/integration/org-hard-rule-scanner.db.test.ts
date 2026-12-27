@@ -923,6 +923,52 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await run(A)).toEqual(NOTHING)
     })
 
+    // A stored id is a reference whatever its JSON type. Persons get digit ids here, as a number can only spell those.
+    let numbered = 900_000
+    async function numberedPerson(org: string): Promise<string> {
+      const id = String(++numbered)
+      await seeder.insert('users', { id })
+      await seeder.insert('user_orgs', { user_id: id, org_id: org, is_active: true })
+      return id
+    }
+    it.each([
+      ['json:approval_form_drafts.data', 'approval_form_drafts', 'data', (user: unknown) => ({ fld_assignee: user })],
+      ['json:meta_views.config', 'meta_views', 'config', (user: unknown) => ({ publicForm: { allowedUserIds: [user] } })],
+    ] as const)('%s: counts a person of another organization whose id is stored as a number', async (id, table, column, document) => {
+      const run = (org: string, spell: (id: string) => unknown) => planted(checkOf(id), async () => {
+        await seeder.row(table, A, { [column]: JSON.stringify(document(spell(await numberedPerson(org)))) })
+      })
+      expect(await run(B, String)).toEqual({ ...NOTHING, violations: 1 })
+      expect(await run(B, Number)).toEqual({ ...NOTHING, violations: 1 })
+      expect(await run(A, Number)).toEqual(NOTHING)
+    })
+
+    it.each([
+      ['x:meta_views.hidden_field_ids', 'meta_views', 'hidden_field_ids'],
+      ['json:meta_views.hidden_field_ids', 'meta_views', 'hidden_field_ids'],
+    ])('%s: counts a field of another organization whose id is stored as a number', async (id, table, column) => {
+      const run = (org: string) => planted(checkOf(id), async () => {
+        await seeder.row('meta_fields', org, { id: '900123' })
+        await seeder.row(table, A, { [column]: JSON.stringify([900123]) })
+      })
+      expect(await run(B)).toEqual({ ...NOTHING, violations: 1 })
+      expect(await run(A)).toEqual(NOTHING)
+    })
+
+    // One value, two kinds of object, two organizations: whichever the row means, one of them is not its own.
+    it.each([
+      ['its own sheet beside another organization’s dashboard', A, B, 1],
+      ['its own dashboard beside another organization’s sheet', B, A, 1],
+      ['a sheet and a dashboard of its own', A, A, 0],
+    ] as const)('judges a value that names two objects, %s', async (_name, sheetOrg, dashboardOrg, violations) => {
+      const found = await planted(checkOf('x:audit_logs.resource_id'), async () => {
+        await seeder.row('meta_sheets', sheetOrg, { id: 'h0-two-kinds' })
+        await seeder.row('multitable_dashboards', dashboardOrg, { id: 'h0-two-kinds' })
+        await seeder.row('audit_logs', A, { resource_id: 'h0-two-kinds' })
+      })
+      expect(found).toEqual({ ...NOTHING, violations })
+    })
+
     it('reads the connection a branch step reads through, in the action list and in the single-action pair', async () => {
       // A call-connection step as a branch rule stores it: a shared connection, its read config and the binding.
       const step = async (org: string): Promise<unknown> => ({ type: 'call_connection', config: {

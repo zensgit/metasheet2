@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, createPayloadProgram, payloadTypeDigest, payloadWriterDigest, type PayloadBinding } from '../org-isolation/payload-digest'
-import { unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
+import { unboundJsonWriterSiteList, unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
 import { OWNERSHIP_RESOLVERS, ownershipBasis, parentChain } from '../org-isolation/ownership'
 import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn, unboundAcceptanceProblems, unboundReasonProblems } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
@@ -224,6 +224,33 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(source.includes(from), `${file} has the anchor`).toBe(true)
     fs.writeFileSync(full, source.replace(from, to))
   }
+
+  // Attack test F4: the same write of a bound column, also where no single literal holds it.
+  it('E11 closed world: a write is a site however its statement, table or column list is spelled', () => {
+    const key = 'approval_instances.policy_snapshot'
+    const probe = 'packages/core-backend/src/services/zz-e11-writer-shapes.ts'
+    const set = 'SET policy_snapshot = $2::jsonb WHERE id = $1'
+    const shapes: Record<string, string> = {
+      aTemplate: `(query: any) => query(\`UPDATE approval_instances ${set}\`, [])`,
+      oneString: `(query: any) => query('UPDATE approval_instances ${set}', [])`,
+      anAlias: `(query: any) => query('UPDATE approval_instances AS t ${set}', [])`,
+      aBuilder: `(db: any) => db.updateTable('approval_instances').set({ policy_snapshot: '{}' }).execute()`,
+      splitByPlus: `(query: any) => query('UPDATE approval_instances SET ' + 'policy_snapshot = $2::jsonb ' + 'WHERE id = $1', [])`,
+      constantTable: `(db: any) => { const TABLE = 'approval_instances'; return db.updateTable(TABLE).set({ policy_snapshot: '{}' }).execute() }`,
+      constantInTemplate: `(query: any) => { const TABLE = 'approval_instances'; return query(\`UPDATE \${TABLE} SET policy_snapshot = '{}'\`, []) }`,
+      constantColumns: `(query: any) => { const COLUMNS = 'id, policy_snapshot'; return query(\`INSERT INTO approval_instances (\${COLUMNS}) VALUES (1, 2)\`, []) }`,
+      splicedColumns: `(query: any, columns: string[]) => query(\`INSERT INTO approval_instances (\${columns.join(', ')}) VALUES (1, 2)\`, [])`,
+    }
+    const scratch = scratchBackend()
+    try {
+      const source = Object.entries(shapes).map(([name, body]) => `export const ${name} = ${body}`).join('\n')
+      fs.writeFileSync(path.join(scratch, probe), `${source}\nexport const anotherTable = (query: any) => query('UPDATE zz_other SET policy_snapshot = 1', [])\n`)
+      const rows = { [key]: PERSISTED_REFERENCES[key] }
+      const program = createPayloadProgram(scratch, [...bindingsOf(rows).map(b => b.file), probe])
+      const found = unboundJsonWriterSiteList(scratch, rows, program).filter(site => site.file === probe).map(site => site.fn)
+      expect(found.sort()).toEqual(Object.keys(shapes).sort())
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
 
   it('E11 acceptance (field property, real writer path): a helper that adds a person field changes the output and turns the row red', () => {
     const key = 'meta_fields.property'

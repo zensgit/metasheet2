@@ -220,7 +220,7 @@ class Builder {
     if (type.startsWith('_')) return { from: ` CROSS JOIN LATERAL unnest(${at}) AS ${element}(v)`, value: `${element}.v`, type: type.slice(1) }
     if (type === 'jsonb' || type === 'json') {
       return {
-        from: ` CROSS JOIN LATERAL (SELECT j #>> '{}' AS v FROM jsonb_path_query(${at}::jsonb, 'lax $.**') AS j WHERE jsonb_typeof(j) = 'string') ${element}`,
+        from: ` CROSS JOIN LATERAL (SELECT j #>> '{}' AS v FROM jsonb_path_query(${at}::jsonb, 'lax $.**') AS j WHERE ${MAY_BE_AN_ID}) ${element}`,
         value: `${element}.v`,
         type: 'text',
       }
@@ -258,16 +258,18 @@ class Builder {
   private countObjects(source: string, rowOrg: string | null, where: string, lookup: string, siblings: string | null): string {
     const ref = this.next('o')
     const compared = rowOrg ?? siblings
+    // A value can name rows of several kinds, in several organizations: any one that is not the row's is a crossing.
     const violation = compared === null
       ? 'false'
-      : `${ref}.found AND NOT ${ref}.shared AND ${ref}.org IS NOT NULL AND ${compared} IS NOT NULL AND ${ref}.org <> ${compared}`
+      : `${ref}.found AND NOT ${ref}.shared AND ${compared} IS NOT NULL AND (${ref}.low <> ${compared} OR ${ref}.high <> ${compared})`
     const unresolved = rowOrg === null
-      ? `${ref}.found AND NOT ${ref}.shared AND ${ref}.org IS NULL`
-      : `${ref}.found AND NOT ${ref}.shared AND (${ref}.org IS NULL OR ${rowOrg} IS NULL)`
+      ? `${ref}.found AND NOT ${ref}.shared AND ${ref}.low IS NULL`
+      : `${ref}.found AND NOT ${ref}.shared AND (${ref}.low IS NULL OR ${rowOrg} IS NULL)`
     return `SELECT count(*) FILTER (WHERE ${violation}) AS violations, count(*) FILTER (WHERE NOT ${ref}.found) AS dangling,
       count(*) FILTER (WHERE ${unresolved}) AS unresolved, 0 AS listed
       FROM ${source}
-      CROSS JOIN LATERAL (SELECT count(*) > 0 AS found, min(l.org) AS org, COALESCE(bool_and(l.shared), false) AS shared
+      CROSS JOIN LATERAL (SELECT count(*) > 0 AS found, COALESCE(bool_and(l.shared), false) AS shared,
+        min(l.org) FILTER (WHERE NOT l.shared) AS low, max(l.org) FILTER (WHERE NOT l.shared) AS high
         FROM (${lookup}) l) ${ref}
       WHERE ${where}`
   }
@@ -492,7 +494,7 @@ class Builder {
     // Every (value, kind) the paths find, one per row and value.
     const found = check.paths.map(([path, kind]) =>
       // `silent`: a row of an unexpected shape (a `keyvalue()` over a null or a scalar) finds nothing instead of failing.
-      `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${path}`)}, '{}'::jsonb, true) AS j WHERE jsonb_typeof(j) = 'string'`)
+      `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${path}`)}, '{}'::jsonb, true) AS j WHERE ${MAY_BE_AN_ID}`)
     // A value two paths find is counted once, under the more telling kind: a typed path over `any`, a live capability
     // over a signature, anything over `anyHistory`.
     const values = `public.${ident(check.table)} ${alias}
@@ -583,6 +585,9 @@ class Builder {
     return { sql, partial: this.partial }
   }
 }
+
+/** A stored id is a reference whatever its JSON type: a number names the same row or person as its digits. */
+const MAY_BE_AN_ID = `jsonb_typeof(j) IN ('string', 'number')`
 
 function isText(type: string): boolean { return type === 'text' || type === 'varchar' || type === 'bpchar' }
 

@@ -299,6 +299,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.data.base.id', 'base'], ['$.data.sheets[*].id', 'sheet'], ['$.data.sheets[*].baseId', 'base'],
     ['$.data.fields[*].id', 'field'], ['$.data.fields[*].sheetId', 'sheet'], ['$.data.views[*].id', 'view'],
     ['$.data.views[*].sheetId', 'sheet'], ...installedBatchWorkflow('$.data.template.sheets[*]'),
+    // A sheet copy's answer, kept in the same ledger.
+    ['$.data.sheet.id', 'sheet'], ['$.data.sheet.baseId', 'base'], ['$.data.sheet.copiedFrom.sheetId', 'sheet'],
+    ['$.data.summary.sourceSheetId', 'sheet'], ['$.data.summary.baseId', 'base'],
+    ['$.data.summary.disclosures[*].fieldId', 'field'], ['$.data.summary.droppedViewFilterLeaves[*].viewId', 'view'],
   ] },
   'meta_record_revisions.patch': { paths: [['$.**', 'anyHistory']] },
   'meta_record_revisions.snapshot': { paths: [['$.**', 'anyHistory']] },
