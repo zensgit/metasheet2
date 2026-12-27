@@ -70,6 +70,14 @@ test('Tab saves a number and moves focus to the next column', async ({ page, req
   const { a, attachment, cell, client, date, row, sheetId } = grid
   const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   const panel = page.locator('[data-ms-calendar]')
+  const expectVisibleOutline = async (locator: Locator) => {
+    const { outlineStyle, outlineWidth } = await locator.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth }
+    })
+    expect.soft(outlineStyle).toBe('solid')
+    expect.soft(outlineWidth).toBe('2px')
+  }
   await test.step('Grid date rejects invalid text and saves a picked day once on Tab', async () => {
     const before = await read()
     await dateCell.dblclick()
@@ -86,6 +94,7 @@ test('Tab saves a number and moves focus to the next column', async ({ page, req
     await expect(panel.locator('[data-date="2026-01-01"]')).toBeFocused()
     await page.keyboard.press('ArrowLeft')
     await expect(panel.locator('[data-date="2025-12-31"]')).toBeFocused()
+    await expectVisibleOutline(panel.locator('[data-date="2025-12-31"]'))
     await expect(day).toHaveValue('2026-01-01')
     await page.keyboard.press('Escape')
     await expect(day).toBeFocused()
@@ -138,10 +147,16 @@ test('Tab saves a number and moves focus to the next column', async ({ page, req
     await expect(clock).toBeFocused()
     expect(await read()).toEqual(before)
     expect(patches.count()).toBe(1)
-    await page.keyboard.press('Alt+ArrowDown')
-    await expect(panel.locator('[data-date="2028-02-29"]')).toBeFocused()
-    await page.keyboard.press('ArrowRight')
-    await expect(panel.locator('[data-date="2028-03-01"]')).toBeFocused()
+    const openMarchDay = async () => {
+      await page.keyboard.press('Alt+ArrowDown')
+      await expect(panel.locator('[data-date="2028-02-29"]')).toBeFocused()
+      await page.keyboard.press('ArrowRight')
+      const day = panel.locator('[data-date="2028-03-01"]')
+      await expect(day).toBeFocused()
+      return day
+    }
+    const marchDay = await openMarchDay()
+    await expectVisibleOutline(marchDay)
     await captureEditingCells(panel)
     expect(await read()).toEqual(before)
     expect(patches.count()).toBe(1)
@@ -181,12 +196,20 @@ test('Tab saves a number and moves focus to the next column', async ({ page, req
     }
     await starts.dblclick()
     await expect(clock).toBeFocused()
-    await page.keyboard.press('Alt+ArrowDown')
-    await expect(panel.locator('[data-date="2028-02-29"]')).toBeFocused()
-    await page.keyboard.press('ArrowRight')
-    await expect(panel.locator('[data-date="2028-03-01"]')).toBeFocused()
+    await openMarchDay()
+    const ok = popup.getByRole('button', { name: 'OK', exact: true })
+    await ok.focus()
+    await expect(ok).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(popup).toHaveCount(0)
+    await expect(clock).toHaveCount(0)
+    expect(await read()).toEqual(before)
+    expect(patches.count()).toBe(1)
+    await starts.dblclick()
+    await expect(clock).toBeFocused()
+    await openMarchDay()
     await page.keyboard.press('Enter')
-    await popup.getByRole('button', { name: 'OK', exact: true }).click()
+    await ok.click()
     await expect(popup).toHaveCount(0)
     await amount.click()
     await expect(display).toHaveText('2028-03-01 00:20')

@@ -1439,10 +1439,13 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
     // jsdom does not run tab order: dispatch Tab, then move focus as a browser would.
     // Internal moves stay open; leaving closes the panel and unchanged editor without a patch.
     it.each([
-      { shiftKey: false, toBody: false },
-      { shiftKey: true, toBody: false },
-      { shiftKey: false, toBody: true },
-    ])('dateTime panel Tab exit (shift=$shiftKey, toBody=$toBody)', async ({ shiftKey, toBody }) => {
+      { case: 'forward', shiftKey: false },
+      { case: 'backward', shiftKey: true },
+      { case: 'no-related-target', shiftKey: false },
+      { case: 'stuck-at-edge', shiftKey: false },
+      { case: 'ctrl-tab-blur', shiftKey: false },
+      { case: 'cancelled-tab', shiftKey: false },
+    ])('dateTime panel Tab: $case', async ({ case: kind, shiftKey }) => {
       const patch = vi.fn()
       const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Kathmandu' } }
       const rows = [{ id: 'r0', version: 1, data: { score: 10, start: '2028-02-28T18:35:00.000Z' } }]
@@ -1482,20 +1485,29 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       expect(panel()).toBeTruthy()
       expect(patch).not.toHaveBeenCalled()
 
+      const hasOutside = kind === 'forward' || kind === 'backward'
       const outside = document.createElement('button')
-      if (!toBody) document.body.appendChild(outside)
+      if (hasOutside) document.body.appendChild(outside)
       try {
-        const tab = dateKey({ key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+        const tab = dateKey({ key: 'Tab', shiftKey, ctrlKey: kind === 'ctrl-tab-blur', bubbles: true, cancelable: true })
         edge.dispatchEvent(tab)
-        expect(tab.defaultPrevented).toBe(false)
-        if (toBody) edge.blur()
+        if (kind === 'cancelled-tab') tab.preventDefault()
+        expect(tab.defaultPrevented).toBe(kind === 'cancelled-tab')
+        if (kind === 'stuck-at-edge' || kind === 'cancelled-tab') {
+          edge.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+        } else if (kind === 'no-related-target' || kind === 'ctrl-tab-blur') edge.blur()
         else outside.focus()
         await flushUi()
-        expect(panel()).toBeNull()
-        expect(root.querySelector('[data-meta-datetime-input]')).toBeNull()
         expect(patch).not.toHaveBeenCalled()
-        expect(document.activeElement).toBe(toBody ? document.body : outside)
-        expect(cellAt(root, 0, 1).querySelector('.meta-cell-renderer__date-time')?.textContent).toBe('2028-02-29 00:20')
+        if (kind === 'ctrl-tab-blur' || kind === 'cancelled-tab') {
+          expect(panel()).toBeTruthy()
+          expect(root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')?.value).toBe('2028-02-29 00:20')
+        } else {
+          expect(panel()).toBeNull()
+          expect(root.querySelector('[data-meta-datetime-input]')).toBeNull()
+          expect(document.activeElement).toBe(hasOutside ? outside : document.body)
+          expect(cellAt(root, 0, 1).querySelector('.meta-cell-renderer__date-time')?.textContent).toBe('2028-02-29 00:20')
+        }
       } finally {
         outside.remove()
       }
