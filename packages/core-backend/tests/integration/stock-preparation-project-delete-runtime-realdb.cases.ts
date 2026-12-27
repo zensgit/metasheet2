@@ -45,6 +45,14 @@ export async function checkProjectDeleteRuntime(scope: Scope, service: Service, 
     [tokenKey(), token(dedicatedId, scope.projectNo)],
     [tokenKey(), token(sharedId, scope.projectNo)],
   ] as const
+  const reads = ['queued', 'running', 'paused'].map(status => job(scope, sharedId, status))
+  const writes = ['queued', 'running', 'paused', 'failed'].map(status => ({ ...checkpoint, applyJobId: randomUUID(), status }))
+  const unfinished = [
+    ...reads.map(row => [large.backgroundJobKey(row), row] as const),
+    ...writes.map(row => [large.checkpointApplyJobKey(row), row] as const),
+    [dry.dryRunJobRecordKey({ ...targetDry, principal: scope.actor, valueBearing: false }),
+      { status: 'running', targetKey: dry.dryRunJobTargetKey(targetDry) }],
+  ] as const
   const controls = [
     [large.backgroundJobKey(neighbor), neighbor],
     [dry.dryRunJobRecordKey({ ...unrelated, actionId, principal: scope.actor, valueBearing: false }), { status: 'running' }],
@@ -71,9 +79,15 @@ export async function checkProjectDeleteRuntime(scope: Scope, service: Service, 
     diagnostics, tableScopeReview: await policies.loadTableScopeConflictPolicies({ action: policyAction(sheetId, objectId), policyStore: store }),
   }).selectedPolicies.map((r: { scope: string, policy: string }) => [r.scope, r.policy])
   const policyKeys = [currentAction, sharedAction, neighborAction].map(policyKey)
-  const keys = [...owned, ...controls].map(([key]) => key).concat(policyKeys, orphanedKey, policyKey(historical), policies.__internals.policyGenerationKey(dedicatedId))
+  const ownedKeys = [...owned, ...unfinished].map(([key]) => key)
+  const keys = ownedKeys.concat(controls.map(([key]) => key), policyKeys, orphanedKey, policyKey(historical), policies.__internals.policyGenerationKey(dedicatedId))
   const rows = async (subset: string[]) => (await q('SELECT * FROM plugin_kv WHERE plugin = $1 AND key = ANY($2::text[]) ORDER BY key', [kvPlugin, subset])).rows
   const terminal = (key: string, status: string) => q("UPDATE plugin_kv SET value = jsonb_set(value, '{status}', to_jsonb($3::text)), updated_at = now() WHERE plugin = $1 AND key = $2", [kvPlugin, key, status])
+  // Legacy installations reset updated_at on UPDATE, so backdate on INSERT.
+  const backdate = (key: string, age: string) => q(`WITH job AS (
+      DELETE FROM plugin_kv WHERE plugin = $1 AND key = $2 RETURNING plugin, key, value, created_at
+    ) INSERT INTO plugin_kv (plugin, key, value, created_at, updated_at)
+      SELECT plugin, key, value, created_at, clock_timestamp() - $3::interval FROM job`, [kvPlugin, key, age])
   try {
     for (const [key, value] of [...owned, ...controls]) {
       await q('INSERT INTO plugin_kv (plugin, key, value) VALUES ($1,$2,$3::jsonb)', [kvPlugin, key, JSON.stringify(value)])
@@ -86,9 +100,16 @@ export async function checkProjectDeleteRuntime(scope: Scope, service: Service, 
     const retained = await rows(controlKeys)
     expect(retained).toHaveLength(controls.length + 2)
     expect(await review(dedicatedId)).toEqual([['table_scope', 'keep_multiple_rows']])
-    await expect(service.preview(scope)).rejects.toMatchObject({ code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY' })
+    const busy = { status: 409, code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY' }
+    await expect(service.preview(scope)).rejects.toMatchObject(busy)
     await terminal(owned[0][0], 'completed')
-    await expect(service.preview(scope)).rejects.toMatchObject({ code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY' })
+    await backdate(owned[1][0], '4 minutes 59 seconds')
+    await expect(service.preview(scope)).rejects.toMatchObject(busy)
+    await backdate(owned[1][0], '5 minutes 1 second')
+    await expect(service.preview(scope)).resolves.toBeDefined()
+    await store.set(owned[1][0], { ...checkpoint, status: 'unknown' })
+    await backdate(owned[1][0], '6 minutes')
+    await expect(service.preview(scope)).rejects.toMatchObject(busy)
     await terminal(owned[1][0], 'succeeded')
     const savedPolicy = await store.get(policyKeys[0])
     await store.set(policyKeys[0], { ...savedPolicy, targetScopeFingerprint: 'wrong-scope' })
@@ -102,11 +123,22 @@ export async function checkProjectDeleteRuntime(scope: Scope, service: Service, 
     // Older stored records may carry only the approved policies; their exact key is still attributable.
     await store.set(policyKeys[0], { policies: savedPolicy.policies })
     await expect(service.confirm({ ...scope, ...superseded })).rejects.toMatchObject({ code: 'STOCK_PREPARATION_PROJECT_DELETE_STALE' })
+    for (const [key, value] of unfinished) {
+      await store.set(key, value)
+      await expect(service.preview(scope), key).rejects.toMatchObject(busy)
+      await backdate(key, '6 minutes')
+      await expect(service.preview(scope), key).resolves.toBeDefined()
+      expect(await store.get(key)).toEqual(value)
+    }
+    // Cross the cutoff on the DB clock without changing xmin between preview and confirmation.
+    await backdate(owned[1][0], '4 minutes 59 seconds')
     const preview = await service.preview(scope)
-    expect(preview.counts.runtimeRecords).toBe(owned.length + 1)
+    expect(preview.counts.runtimeRecords).toBe(ownedKeys.length + 1)
+    await q(`SELECT pg_sleep_until(updated_at + interval '5 minutes 1 millisecond')
+      FROM plugin_kv WHERE plugin = $1 AND key = $2`, [kvPlugin, owned[1][0]])
     const done = await service.confirm({ ...scope, ...preview })
-    expect(done.counts.runtimeRecords).toBe(owned.length + 1)
-    expect(await rows(owned.map(([key]) => key))).toEqual([])
+    expect(done.counts.runtimeRecords).toBe(ownedKeys.length + 1)
+    expect(await rows(ownedKeys)).toEqual([])
     expect(await rows(controlKeys)).toEqual(retained)
     const rebuilt = await recreate()
     expect(rebuilt).toBe(dedicatedId)

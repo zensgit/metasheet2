@@ -125,14 +125,21 @@ export function defineProjectDeleteBusinessRealDbCases() {
         [sheetWriteScopeKey(sheet)])).toEqual([{ generation: 1, generation_reason: 'project_delete' }])
     }))
 
-    test('an unfinished batch writer blocks deletion and a closed child in a different project blocks both projects', () => within(async tx => {
+    test.each(['small_apply', 'large_apply'])('unfinished %s links age out but cross-project links block both projects', lane => within(async tx => {
       const { prefix, scope, sheet, sheetPlan } = fixture()
       const target = await batch(tx, scope, sheet)
       const link = prefix + '-link'
       await tx.query(`INSERT INTO integration_stock_prep_pull_batch_execution
         (id,batch_id,tenant_id,sheet_id,project_no,execution_ref,lane)
-        VALUES ($1,$2,$3,$4,$5,$1,'small_apply')`, [link, target, scope.tenantId, sheet, scope.projectNo])
-      await expect(planBusiness(tx, scope, sheetPlan)).rejects.toMatchObject({ status: 409, code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY' })
+        VALUES ($1,$2,$3,$4,$5,$1,$6)`, [link, target, scope.tenantId, sheet, scope.projectNo, lane])
+      const busy = { status: 409, code: 'STOCK_PREPARATION_PROJECT_DELETE_BUSY' }
+      const backdate = (age: string) => tx.query(`UPDATE integration_stock_prep_pull_batch_execution
+        SET joined_at = clock_timestamp() - $2::interval WHERE id = $1`, [link, age])
+      await expect(planBusiness(tx, scope, sheetPlan)).rejects.toMatchObject(busy)
+      await backdate('4 minutes 30 seconds')
+      await expect(planBusiness(tx, scope, sheetPlan)).rejects.toMatchObject(busy)
+      await backdate('6 minutes')
+      expect((await planBusiness(tx, scope, sheetPlan)).counts.pullBatchExecutions).toBe(1)
       const other = { ...scope, projectNo: 'another' }
       const otherSheet = prefix + '-other'
       await tx.query(`UPDATE integration_stock_prep_pull_batch_execution
