@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Look at the names of the staging backups (read only)
+      - name: List unused images and staging backups (read only)
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -55,14 +55,19 @@ jobs:
           export LC_ALL=C
           D="$HOME/window-runner-backups"
           echo "=== LOOK START (reads only) ==="
-          # Letters that are not in this list are printed as their number.
-          mask() { awk '{ line = $0; out = ""; while (match(line, /[A-Za-z]+/)) { w = substr(line, RSTART, RLENGTH); ok = tolower(w) ~ /^(staging|pre|post|before|after|migrate|migration|deploy|manual|w|t|z|dump|sql|gz|backup|rehearsal|grade|access|[a-f])$/; out = out substr(line, 1, RSTART - 1) (ok ? w : "<" RLENGTH ">"); line = substr(line, RSTART + RLENGTH) } print out line }'; }
-          find "$D" -maxdepth 1 -type f -printf '%TY-%Tm-%Td %TH:%TM|%s|%f\n' | sort | while IFS='|' read -r day size name; do
-            [[ "$name" =~ ^staging-2026[01][0-9][0-3][0-9]T[0-9]{6}Z-pre-migrate[.]dump$ ]] && r=usual || r="OTHER"
-            printf '%s | %6d KB | %s | %s\n' "$day" "$((size / 1024))" "$r" "$(mask <<<"$name")"
+          df -Pm "$HOME" | awk 'NR==2 {print "free MB: " $4 ", used: " $5}'
+          used="$(docker ps -aq --no-trunc | xargs -r docker inspect -f '{{.Image}}')"
+          echo "--- MetaSheet images: name:version | created | size | in use | can be downloaded again"
+          docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}' | grep -E '^ghcr[.]io/[^/ ]+/metasheet2-(backend|web):[0-9a-f]{40} ' | while read -r ref id size; do
+            grep -qxF "$id" <<<"$used" && u="IN USE" || u="unused"
+            n="$(docker image inspect -f '{{len .RepoDigests}}' "$ref")"; [[ "$n" =~ ^[1-9] ]] && k=yes || k=NO
+            printf '%s | %s | %s | %s | %s\n' "${ref##*/}" "$(docker image inspect -f '{{.Created}}' "$ref" | cut -c1-16)" "$size" "$u" "$k"
+          done | sort
+          echo "--- staging backups"
+          find "$D" -maxdepth 1 -type f -printf '%f|%s\n' | sort | while IFS='|' read -r name size; do
+            [[ "$name" =~ ^staging-2026[01][0-9][0-3][0-9]T[0-9]{6}Z-pre-migrate[.]dump$ ]] && printf 'automatic | %s | %d MB\n' "$name" "$((size / 1048576))" || printf 'by hand | %s | %d MB\n' "${name:0:16}" "$((size / 1048576))"
           done
-          echo "--- folders and other things in there"
-          find "$D" -mindepth 1 -maxdepth 1 ! -type f -printf '%TY-%Tm-%Td|%y|%f\n' | sort | while IFS='|' read -r day type name; do printf '%s | %s | %s MB | %s files | %s\n' "$day" "$type" "$(du -sm "$D/$name" | cut -f1)" "$(find "$D/$name" -type f | wc -l)" "$(mask <<<"$name")"; done
+          docker system df | awk 'NR==1 || /Images|Build/'
           echo "=== LOOK END ==="
           LOOK
           ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s < look.sh 2>&1 | cut -c1-300
