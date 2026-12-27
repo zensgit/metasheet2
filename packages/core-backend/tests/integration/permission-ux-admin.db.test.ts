@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { authService } from '../../src/auth/AuthService'
 import { query } from '../../src/db/pg'
 import { adminUsersRouter } from '../../src/routes/admin-users'
+import { usePinnedServer } from '../utils/pinned-server'
 
 // A missing DB or a general integration setup must fail before any fixtures run.
 if (process.env.EXPECT_DB !== '1' || !process.env.DATABASE_URL
@@ -19,6 +20,8 @@ if (!/^\/admin_review_synthetic(?:_[a-z0-9_]+)?$/.test(new URL(process.env.DATAB
 const app = express()
 app.use(express.json())
 app.use(adminUsersRouter())
+const pinned = usePinnedServer()
+pinned.setApp(app)
 
 const runId = randomUUID().replaceAll('-', '').slice(0, 12)
 const prefix = `ux-admin-${runId}`
@@ -68,11 +71,11 @@ function token(userId: string, tenantId?: string): string {
 }
 
 function get(actorId: string, path: string, tenantId?: string) {
-  return request(app).get(path).auth(token(actorId, tenantId), { type: 'bearer' })
+  return request(pinned.url()).get(path).auth(token(actorId, tenantId), { type: 'bearer' })
 }
 
 function post(actorId: string, path: string, body: Record<string, unknown>, tenantId?: string) {
-  return request(app).post(path).auth(token(actorId, tenantId), { type: 'bearer' }).send(body)
+  return request(pinned.url()).post(path).auth(token(actorId, tenantId), { type: 'bearer' }).send(body)
 }
 
 async function seedUser(options: { role?: string; roles?: string[]; isAdmin?: boolean; orgs?: string[] } = {}): Promise<string> {
