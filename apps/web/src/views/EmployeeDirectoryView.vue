@@ -11,6 +11,7 @@
       </select></label>
       <button :disabled="saving">查询</button>
       <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone($event)">企业手机号设置</button>
+      <button v-if="canManagePhone" type="button" class="secondary" :disabled="saving" @click="openPhone($event, undefined, true)">部门与角色规则</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="emailResult && !emailResult.memberId" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
@@ -55,7 +56,7 @@
       </nav>
     </template>
     <EmployeePhoneSettings
-      v-if="phoneEdit" :member="phoneEdit.member" :people="members"
+      v-if="phoneEdit" :groups-mode="phoneEdit.groupsMode" :member="phoneEdit.member" :people="members"
       :current="phoneEdit.current" @cancel="cancelPhoneEdit" @saved="phoneSaved" />
   </component>
 </template>
@@ -113,7 +114,7 @@ const readError = ref('')
 let retryEdit: EmailEdit | undefined
 const canPublish = ref(false)
 const canManagePhone = ref(false)
-const phoneEdit = ref<{ opener: HTMLButtonElement; member?: Member; current: () => boolean } | null>(null)
+const phoneEdit = ref<{ opener: HTMLButtonElement; member?: Member; groupsMode: boolean; current: () => boolean } | null>(null)
 const editing = ref('')
 const email = ref('')
 const missingReceipt = ref(false)
@@ -250,12 +251,12 @@ async function focusPageResult(current: () => boolean, afterSave = false) {
   el.focus({ preventScroll: true })
   if (document.activeElement === el) el.scrollIntoView?.({ block: afterSave ? 'center' : 'start', inline: 'nearest' })
 }
-function openPhone(event: Event, member?: Member) {
+function openPhone(event: Event, member?: Member, groupsMode = false) {
   const { current } = directoryRequest()
   if (!current()) return syncSession()
   message.value = ''
   emailResult.value = undefined
-  phoneEdit.value = { opener: event.currentTarget as HTMLButtonElement, member, current }
+  phoneEdit.value = { opener: event.currentTarget as HTMLButtonElement, member, groupsMode, current }
 }
 async function cancelPhoneEdit(stale: boolean) {
   const edit = phoneEdit.value
