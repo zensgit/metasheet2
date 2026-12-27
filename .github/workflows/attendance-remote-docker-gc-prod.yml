@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: List unused images and staging backups (read only)
+      - name: Remove two unused images and the oldest automatic staging backup (approved by the owner on 2026-12-27)
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -54,20 +54,27 @@ jobs:
           set -uo pipefail
           export LC_ALL=C
           D="$HOME/window-runner-backups"
-          echo "=== LOOK START (reads only) ==="
-          df -Pm "$HOME" | awk 'NR==2 {print "free MB: " $4 ", used: " $5}'
-          used="$(docker ps -aq --no-trunc | xargs -r docker inspect -f '{{.Image}}')"
-          echo "--- MetaSheet images: name:version | created | size | in use | can be downloaded again"
-          docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.Size}}' | grep -E '^ghcr[.]io/[^/ ]+/metasheet2-(backend|web):[0-9a-f]{40} ' | while read -r ref id size; do
-            grep -qxF "$id" <<<"$used" && u="IN USE" || u="unused"
-            n="$(docker image inspect -f '{{len .RepoDigests}}' "$ref")"; [[ "$n" =~ ^[1-9] ]] && k=yes || k=NO
-            printf '%s | %s | %s | %s | %s\n' "${ref##*/}" "$(docker image inspect -f '{{.Created}}' "$ref" | cut -c1-16)" "$size" "$u" "$k"
-          done | sort
-          echo "--- staging backups"
-          find "$D" -maxdepth 1 -type f -printf '%f|%s\n' | sort | while IFS='|' read -r name size; do
-            [[ "$name" =~ ^staging-2026[01][0-9][0-3][0-9]T[0-9]{6}Z-pre-migrate[.]dump$ ]] && printf 'automatic | %s | %d MB\n' "$name" "$((size / 1048576))" || printf 'by hand | %s | %d MB\n' "${name:0:16}" "$((size / 1048576))"
+          echo "=== LOOK START ==="
+          V=89d83cbcda471ce1fa1db7a37ad864e7cc7c39a7
+          F=staging-20261211T072051Z-pre-migrate.dump
+          free() { df -Pm "$HOME" | awk 'NR==2 {print $4}'; }
+          stop() { echo "STOP: $1, nothing was removed"; exit 1; }
+          echo "free before: $(free) MB"
+          mapfile -t refs < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^ghcr[.]io/[^/ ]+/metasheet2-(backend|web):$V\$")
+          [[ ${#refs[@]} == 2 ]] || stop "${#refs[@]} images instead of 2"
+          used="$(docker ps -aq --no-trunc | xargs -r docker inspect -f '{{.Image}}')" && [[ -n "$used" ]] || stop "the images in use are not known"
+          for r in "${refs[@]}"; do
+            grep -qxF "$(docker image inspect -f '{{.Id}}' "$r")" <<<"$used" && stop "an image is in use"
+            [[ "$(docker image inspect -f '{{len .RepoDigests}}' "$r")" =~ ^[1-9] ]] || stop "an image cannot be downloaded again"
           done
-          docker system df | awk 'NR==1 || /Images|Build/'
+          mapfile -t auto < <(find "$D" -maxdepth 1 -type f -name 'staging-*-pre-migrate.dump' -printf '%f\n' | sort)
+          [[ ${#auto[@]} == 11 && "${auto[0]}" == "$F" ]] || stop "the backups are not the expected ones"
+          for f in "${auto[@]:1}"; do [[ -s "$D/$f" ]] || stop "a backup that is kept is empty"; done
+          for r in "${refs[@]}"; do docker image rm "$r" >/dev/null && echo "removed image ${r##*/}"; done
+          rm -- "$D/$F" && echo "removed backup $F"
+          echo "backups left: $(find "$D" -maxdepth 1 -type f | wc -l) (expected 14)"
+          docker ps --format '{{.Image}} {{.Status}}' | grep metasheet2- | sed 's#.*/##' | cut -c1-110
+          echo "free after: $(free) MB"
           echo "=== LOOK END ==="
           LOOK
           ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s < look.sh 2>&1 | cut -c1-300
