@@ -1,8 +1,10 @@
 /**
  * Data rows (gap or sealed) that have no object-level case yet, one key per line, by family. Attendance rows are not
  * listed: their cases come with the AOI slices. Every session row already has its gate case; these still owe the object
- * assertions, and the slice that seals a row writes its case and deletes the line (decided 2026-12-25). One line per
- * row, so two branches that each add a row merge line by line instead of each rewriting a number.
+ * assertions, and the slice that seals a row writes its case and deletes the line (decided 2026-12-25). A row that was
+ * already sealed when the inventory was made, or was born sealed since, has no such slice left: those cases are MO-S3's,
+ * which needs this list empty before it opens isolation. One line per row, so two branches that each add a row merge
+ * line by line instead of each rewriting a number.
  */
 export const PENDING_OBJECT_CASES: readonly string[] = [
   // MX-01
@@ -79,6 +81,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/admin/directory/org-transfers/:transferId/scan',
   // MX-08
   'GET /api/admin/users',
+  'GET /api/admin/users/profile-options',
   // MX-10
   'DELETE /api/admin/org-profile/logo',
   'GET /api/admin/org-profile',
@@ -896,6 +899,8 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/approvals/:id/reject',
   'POST /api/approvals/:id/remind',
   'POST /api/approvals/admin/reassign',
+  'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)',
+  'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
   // MX-38
   'FORM GET /api/multitable/form-context',
   'FORM POST /api/multitable/views/:viewId/submit',
@@ -1223,6 +1228,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'subscription plugins/hello-world/dist/index.js activate core.events.on(system:startup)',
   'subscription plugins/hello-world/dist/index.js activate core.messaging.subscribe(demo.keep)',
   'subscription plugins/hello-world/dist/index.js activate core.messaging.subscribePattern(demo.*)',
+  'subscription plugins/hello-world/dist/index.js activate core.messaging.rpcHandler(rpc.hello.ping)',
   // MX-50
   'socket src/services/CollabService.ts CollabService.initialize socket.on(join-comment-inbox)',
   'socket src/services/CollabService.ts CollabService.initialize socket.on(leave-comment-inbox)',
@@ -1351,7 +1357,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer src/services/ApprovalSlaScheduler.ts ApprovalSlaScheduler.startTickLoop setInterval((function))',
   // MX-63
   'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
-  'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
   // MX-65
   'delay src/services/task-notification-delivery-worker.ts set setTimeout(callback)',
   'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
@@ -1364,6 +1369,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
   'timer src/services/task-scheduler.ts TaskScheduler.start setInterval((function))',
   'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
+  'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
   // MX-66
   'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
   'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',

@@ -569,6 +569,20 @@ describe('the static scan sees an entry however it is written', () => {
     expect(calls('await new Promise((done) => setImmediate(() => { this.write(); done() }))')).toEqual([next])
   })
 
+  it('a callback handed to a register…Listener or …Callback method, and an rpc handler', () => {
+    const registered = (body: string): string[] => scanText('packages/core-backend/src/snippet.ts', body)
+      .nonHttp.map(site => `${site.kind} ${site.callee}(${site.arg})`)
+    const card = 'client.registerCallbackListener(sdk.TOPIC_CARD, (frame) => decide(frame))'
+    const listed = 'listener client.registerCallbackListener(sdk.TOPIC_CARD)'
+    expect(registered('')).toEqual([])
+    expect(registered(card)).toEqual([listed])
+    expect(registered(`${card}\n client.registerCallbackListener(sdk.TOPIC_OTHER, onOther)`))
+      .toEqual([listed, 'listener client.registerCallbackListener(sdk.TOPIC_OTHER)'])
+    expect(registered(`core.messaging.rpcHandler('rpc.x', async (data) => data)`)).toEqual(['subscription core.messaging.rpcHandler(rpc.x)'])
+    expect(registered('process.addUncaughtExceptionCaptureCallback(capture)\n registerShutdownCallback(close)'))
+      .toEqual(['listener process.addUncaughtExceptionCaptureCallback(capture)', 'listener registerShutdownCallback(close)'])
+  })
+
   it('not a query builder\'s on, not a timer type, not a cache read', () => {
     const quiet = scanText('packages/core-backend/src/snippet.ts', `
       join.on('r.user_id', '=', userId)

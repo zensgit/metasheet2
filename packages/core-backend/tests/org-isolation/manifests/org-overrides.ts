@@ -83,6 +83,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   // MX-08
   'GET /api/admin/access-capabilities': 'none',
   'GET /api/admin/users': 'session',
+  'GET /api/admin/users/profile-options': 'session',
   'GET /api/permissions': 'none',
   'POST /api/permissions/check': 'none',
   'GET /api/permissions/health': 'none',
@@ -131,6 +132,9 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'POST /api/plm-embed/discussion/threads/:threadId/reopen': 'ticket',
   'POST /api/plm-embed/discussion/threads/:threadId/resolve': 'ticket',
   'port src/data-adapters/PLMAdapter.ts PLMAdapter.connect this.setTokenProvider({ getToken: async () => this.getYuantusToken(), onAuthError: () => this.inval...)': 'object',
+  // MX-37
+  'listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)': 'object',
+  'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()': 'object',
   // MX-39
   'GET /api/elearning-app/installation': 'session',
   'POST /api/elearning-app/installation': 'session',
@@ -231,6 +235,7 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'subscription plugins/hello-world/dist/index.js activate core.events.on(system:startup)': 'none',
   'subscription plugins/hello-world/dist/index.js activate core.messaging.subscribe(demo.keep)': 'none',
   'subscription plugins/hello-world/dist/index.js activate core.messaging.subscribePattern(demo.*)': 'none',
+  'subscription plugins/hello-world/dist/index.js activate core.messaging.rpcHandler(rpc.hello.ping)': 'none',
   // MX-50
   'start src/index.ts MetaSheetServer.startOnce collabService.initialize(this.httpServer)': 'object',
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()': 'object',

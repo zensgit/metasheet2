@@ -2,7 +2,7 @@
  * MO-S2a: what the matrix sees today, row by row (org-entry-points-matrix.db.test.ts asserts exactly this).
  *
  * Each value is [who was asked, who got through]. `b` a member of B on A's objects; `injected` the same with A named in
- * headers and query; `admin` a platform administrator of A on B's objects; `moved` someone moved from A to B on what
+ * headers and query (a write: in the headers, the query and the body, one at a time); `admin` a platform administrator of A on B's objects; `moved` someone moved from A to B on what
  * they made in A; `token` B's API token on A's objects.
  *
  * A sealed row lets nobody through. A gap row lets someone through: that is the leak, seen. The slice that closes it
@@ -179,34 +179,34 @@ export const OPEN_WRITE_CASES: Readonly<Record<string, Expectation>> = {
 
 /** Writes against sealed rows that name an object: refused 403 or 404, and the owner is not. */
 export const SEALED_WRITE_CASES: Readonly<Record<string, Expectation>> = {
-  'PATCH /api/admin/directory/integration-capabilities/:integrationId': ['b admin', ''],
-  'PUT /api/admin/directory/integrations/:integrationId': ['b admin', ''],
-  'PUT /api/admin/directory/integrations/:integrationId/approval-card-config': ['b admin', ''],
-  'POST /api/admin/directory/integrations/:integrationId/approval-card-config/secret/generate': ['b admin', ''],
-  'POST /api/admin/directory/integrations/:integrationId/disable': ['b admin', ''],
-  'PUT /api/admin/directory/integrations/:integrationId/identity': ['b admin', ''],
-  'POST /api/admin/directory/integrations/:integrationId/member-batch': ['b admin', ''],
-  'POST /api/admin/directory/integrations/:integrationId/single-member-intake': ['b admin', ''],
-  'POST /api/admin/directory/integrations/:integrationId/sync': ['b admin', ''],
-  'POST /api/admin/directory/integrations/:integrationId/sync/preview': ['b admin', ''],
-  'PUT /api/admin/directory/integrations/:integrationId/web-login': ['b admin', ''],
-  'PATCH /api/approval-template-groups/:id': ['b admin moved', ''],
-  'PATCH /api/task-lists/:id': ['b admin moved', ''],
-  'POST /api/task-lists/:id/archive': ['b admin moved', ''],
-  'POST /api/task-lists/:id/groups': ['b admin moved', ''],
-  'PUT /api/task-lists/:id/groups/order': ['b admin moved', ''],
-  'POST /api/task-lists/:id/items': ['b admin moved', ''],
-  'POST /api/task-lists/:id/members': ['b admin moved', ''],
-  'POST /api/task-lists/:id/transfer-owner': ['b admin moved', ''],
-  'POST /api/task-lists/:id/unarchive': ['b admin moved', ''],
-  'DELETE /api/tasks/:id': ['b admin moved', ''],
-  'OVERRIDE DELETE /api/tasks/:id': ['b admin moved', ''],
-  'PATCH /api/tasks/:id': ['b admin moved', ''],
-  'POST /api/tasks/:id/assignees': ['b admin moved', ''],
-  'POST /api/tasks/:id/comments': ['b admin moved', ''],
-  'POST /api/tasks/:id/complete': ['b admin moved', ''],
-  'PATCH /api/tasks/:id/completion-mode': ['b admin moved', ''],
-  'POST /api/tasks/:id/followers': ['b admin moved', ''],
-  'PATCH /api/tasks/:id/parent': ['b admin moved', ''],
-  'POST /api/tasks/:id/reopen': ['b admin moved', ''],
+  'PATCH /api/admin/directory/integration-capabilities/:integrationId': ['b injected admin', ''],
+  'PUT /api/admin/directory/integrations/:integrationId': ['b injected admin', ''],
+  'PUT /api/admin/directory/integrations/:integrationId/approval-card-config': ['b injected admin', ''],
+  'POST /api/admin/directory/integrations/:integrationId/approval-card-config/secret/generate': ['b injected admin', ''],
+  'POST /api/admin/directory/integrations/:integrationId/disable': ['b injected admin', ''],
+  'PUT /api/admin/directory/integrations/:integrationId/identity': ['b injected admin', ''],
+  'POST /api/admin/directory/integrations/:integrationId/member-batch': ['b injected admin', ''],
+  'POST /api/admin/directory/integrations/:integrationId/single-member-intake': ['b injected admin', ''],
+  'POST /api/admin/directory/integrations/:integrationId/sync': ['b injected admin', ''],
+  'POST /api/admin/directory/integrations/:integrationId/sync/preview': ['b injected admin', ''],
+  'PUT /api/admin/directory/integrations/:integrationId/web-login': ['b injected admin', ''],
+  'PATCH /api/approval-template-groups/:id': ['b injected admin moved', ''],
+  'PATCH /api/task-lists/:id': ['b injected admin moved', ''],
+  'POST /api/task-lists/:id/archive': ['b injected admin moved', ''],
+  'POST /api/task-lists/:id/groups': ['b injected admin moved', ''],
+  'PUT /api/task-lists/:id/groups/order': ['b injected admin moved', ''],
+  'POST /api/task-lists/:id/items': ['b injected admin moved', ''],
+  'POST /api/task-lists/:id/members': ['b injected admin moved', ''],
+  'POST /api/task-lists/:id/transfer-owner': ['b injected admin moved', ''],
+  'POST /api/task-lists/:id/unarchive': ['b injected admin moved', ''],
+  'DELETE /api/tasks/:id': ['b injected admin moved', ''],
+  'OVERRIDE DELETE /api/tasks/:id': ['b injected admin moved', ''],
+  'PATCH /api/tasks/:id': ['b injected admin moved', ''],
+  'POST /api/tasks/:id/assignees': ['b injected admin moved', ''],
+  'POST /api/tasks/:id/comments': ['b injected admin moved', ''],
+  'POST /api/tasks/:id/complete': ['b injected admin moved', ''],
+  'PATCH /api/tasks/:id/completion-mode': ['b injected admin moved', ''],
+  'POST /api/tasks/:id/followers': ['b injected admin moved', ''],
+  'PATCH /api/tasks/:id/parent': ['b injected admin moved', ''],
+  'POST /api/tasks/:id/reopen': ['b injected admin moved', ''],
 }

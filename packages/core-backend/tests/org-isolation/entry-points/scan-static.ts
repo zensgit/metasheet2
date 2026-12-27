@@ -17,12 +17,16 @@
  * timer behind another name or a wrapper is listed at each place it is set, not once at the wrapper.
  *
  * What it still does not see: a loop written as `while (…) { await sleep() }`; a `setTimeout` written inside a Promise,
- * which is read as a sleep or a time limit whatever its callback does; a callback assigned to a property
- * (`x.onmessage = handle`) or handed to a method of any other name (`run(onDone)`, `new Thing({ onDone })`); an
- * `onSomething` handed a function under a name that does not say it is one; a method name computed at run time on a
- * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and a timer
- * handed to another file (a wrapper called from outside the file that wraps it, or a timer function passed as an
- * argument and called there).
+ * which is read as a sleep or a time limit whatever its callback does; `queueMicrotask` and `process.nextTick`; a
+ * callback assigned to a property (`x.onmessage = handle`) or handed to a method of any other name (`run(onDone)`,
+ * `new Thing({ onDone })`); an `onSomething` handed a function under a name that does not say it is one; a consumer
+ * registered as an object with a method (one more durable-dispatch consumer, `consumer.run({ eachMessage })`); another
+ * HTTP server handed its handler (`createServer((req, res) => …)`); work started in a worker thread or a child process
+ * (`new Worker`, `fork`, `spawn`); a file watcher (`fs.watch`); a method name computed at run time on a receiver that
+ * is not a router, or spelled in brackets (`globalThis['setInterval']`); a verb on such a receiver whose path is not a
+ * literal starting with `/`; a timer handed to another file (a wrapper called from outside the file that wraps it, or a
+ * timer function passed as an argument and called there); and two timers of one shape changing places inside a function,
+ * since a site is told by its text and its order.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -150,7 +154,9 @@ const SCHEDULE_RECEIVER = /(cron|[Ss]cheduler|delayService|^this)$/
 const ROUTER_FACTORY = /^(express\.)?Router$|^express$/
 const ROUTER_TYPE = /^(express\.)?(Router|IRouter|Express|Application)$/
 const LISTEN_METHODS = new Set(['on', 'once', 'addListener', 'prependListener', 'prependOnceListener', 'addEventListener'])
-const SUBSCRIBE_METHODS = new Set(['subscribe', 'subscribePattern', 'createRpcHandler'])
+const SUBSCRIBE_METHODS = new Set(['subscribe', 'subscribePattern', 'createRpcHandler', 'rpcHandler'])
+/** `registerCallbackListener`, `addAbortListener`, `registerShutdownCallback`: the name says a function is kept to be called. */
+const REGISTERS_CALLBACK = /^(register|add)\w*(Listener|Callback)s?$/
 /** A query builder's `on…` takes a function too, and registers nothing. */
 const QUERY_CLAUSE = /^on(Conflict|DuplicateKeyUpdate|Ref)$/
 const TIMER_NAME = /^(setInterval|setTimeout|setImmediate)$/
@@ -293,6 +299,9 @@ function listenerNames(source: ts.SourceFile): Set<string> {
   visit(source)
   return names
 }
+
+/** Something other than plain data is handed over. */
+const handsOver = (call: ts.CallExpression): boolean => call.arguments.some(argument => !isData(bare(argument)))
 
 /** A function handed to an `onSomething`: written there, or named as what it is. */
 function isHandedCallback(argument: ts.Expression): boolean {
@@ -549,6 +558,7 @@ export function scanText(
         else if (name === 'setImmediate') { if (!onlyYields(node, source)) result.nonHttp.push({ kind: 'delay', ...site(target, name, first) }) }
         else if (name === 'addRoute') result.routeSites.push(site(target, name, first))
         else if (PORT_NAME.test(name)) result.nonHttp.push({ kind: 'port', ...site(target, name, first) })
+        else if (REGISTERS_CALLBACK.test(name) && handsOver(node)) result.nonHttp.push({ kind: 'listener', ...site(target, name, first) })
         else if (START_NAME.test(name) && file === 'packages/core-backend/src/index.ts') result.nonHttp.push({ kind: 'start', ...site(target, name, first) })
       } else if (ts.isPropertyAccessExpression(target)) {
         const method = target.name.text
@@ -576,7 +586,7 @@ export function scanText(
           result.nonHttp.push({ kind: 'subscription', ...here() })
         } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
           result.nonHttp.push({ kind: 'start', ...here() })
-        } else if (LISTEN_METHODS.has(method) && isListener(node)) {
+        } else if (LISTEN_METHODS.has(method) ? isListener(node) : REGISTERS_CALLBACK.test(method) && handsOver(node)) {
           result.nonHttp.push({ kind: 'listener', ...here() })
         } else if (SUBSCRIBE_METHODS.has(method) && isSubscription(node)) {
           result.nonHttp.push({ kind: 'subscription', ...here() })

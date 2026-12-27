@@ -6,7 +6,8 @@
  * - Every platform row: a member who is not a platform administrator is refused.
  * - Data rows with objects: ① ② ③ another organization's member, ④ the same naming the object's organization, ⑤ ⑥ a
  *   platform administrator of another organization, ⑦ someone who moved away. A sealed row lets nobody through; a gap
- *   row lets through exactly who matrix-expectations.ts says, so the leak is seen and not assumed.
+ *   row lets through exactly who matrix-expectations.ts says, so the leak is seen and not assumed. ④ is asked of the
+ *   reads and of the sealed writes; a write against a gap row already shows its crossing without it.
  *
  * A row entered with a token or a ticket is asked with a forged and with a genuine one (entry-points/credentials.ts).
  * A read is preceded by the same request from the object's owner: a probe that cannot see the object proves nothing and
@@ -284,10 +285,24 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
   })
 
-  async function write(actor: ActorKey, row: EntryRow, set: ObjectSet, body: unknown): Promise<Reply> {
+  /**
+   * ④: the one place of a request that names the object's organization. One at a time: a route that refuses a named
+   * organization outright in the query or the body would otherwise hide what it does with the header.
+   */
+  const NAMED_IN = ['headers', 'query', 'body'] as const
+  type NamedIn = (typeof NAMED_IN)[number]
+
+  async function write(actor: ActorKey, row: EntryRow, set: ObjectSet, body: unknown, named?: NamedIn): Promise<Reply> {
     const target = probeUrl(row.path!, fx.objects[set])!
     const { method, headers } = writeRequest(row)
-    return fx.call(actor, method, target.url, { headers, body: row.method === 'DELETE' && row.kind !== 'override' ? undefined : body })
+    const sent = row.method === 'DELETE' && row.kind !== 'override' ? undefined : body
+    if (!named) return fx.call(actor, method, target.url, { headers, body: sent })
+    const org = fx.orgs.a
+    const injected = injectOrg(target.url, org)
+    return fx.call(actor, method, named === 'query' ? injected.url : target.url, {
+      headers: named === 'headers' ? { ...headers, ...injected.headers } : headers,
+      body: named === 'body' ? { ...(body as Record<string, unknown>), orgId: org, tenantId: org } : sent,
+    })
   }
 
   describe('writes against gap rows: another organization really changes the object', () => {
@@ -342,19 +357,27 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
 
     it.each(cases.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
       const probe = SEALED_WRITES[row.key]!
-      const leaks = (['b', 'admin', 'moved'] as const).filter(leak => probeUrl(row.path!, fx.objects[ACTOR_TARGET[leak].set]) !== null)
+      const leaks = (['b', 'injected', 'admin', 'moved'] as const)
+        .filter(leak => probeUrl(row.path!, fx.objects[ACTOR_TARGET[leak].set]) !== null)
       for (const set of new Set<ObjectSet>(['a', ...leaks.map(leak => ACTOR_TARGET[leak].set)])) await probe.prepare?.(fx, set)
 
       for (const leak of leaks) {
         const { set } = ACTOR_TARGET[leak]
-        const actor = probe.actors?.[leak] ?? ACTOR_TARGET[leak].actor
+        // `injected` is `b` again (and whoever stands in for `b` here), this time naming A.
+        const actor = probe.actors?.[leak === 'injected' ? 'b' : leak] ?? ACTOR_TARGET[leak].actor
         const body = (await probe.body?.(fx, set)) ?? {}
         const unseat = await probe.seat?.(fx, actor, set, body)
         try {
-          const before = await snapshot(fx, probe.state, fx.objects[set])
-          const reply = await write(actor, row, set, body)
-          expect([reply.status, reply.code], `${leak}: ${describeReply(reply)}`).toEqual([404, probe.refusal])
-          expect(await snapshot(fx, probe.state, fx.objects[set]), `${leak}: refused, yet the rows moved`).toEqual(before)
+          for (const named of leak === 'injected' ? NAMED_IN : [undefined]) {
+            const asked = named ? `${leak} in the ${named}` : leak
+            const before = await snapshot(fx, probe.state, fx.objects[set])
+            const reply = await write(actor, row, set, body, named)
+            // A route may refuse to be told an organization at all, which it can only say of the query or the body.
+            const toldOff = (named === 'query' || named === 'body') && reply.code === 'ORG_ID_NOT_ACCEPTED'
+            expect([reply.status, reply.code], `${asked}: ${describeReply(reply)}`)
+              .toEqual(toldOff ? [400, 'ORG_ID_NOT_ACCEPTED'] : [404, probe.refusal])
+            expect(await snapshot(fx, probe.state, fx.objects[set]), `${asked}: refused, yet the rows moved`).toEqual(before)
+          }
         } finally {
           await unseat?.()
         }

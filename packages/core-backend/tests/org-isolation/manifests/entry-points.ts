@@ -19,6 +19,13 @@
  * X-HTTP-Method-Override twin), `TOKEN METHOD /path` (the `mst_` API-token way into the same handler), `FORM METHOD
  * /path` (the anonymous public-form way), and for everything that is not HTTP the kind, file, enclosing function and
  * call — except a background job, which shares its scheduler's timer and so is `job-name <file> <name>`. Families past MX-69 (retention, infrastructure, in-process bus) group entries the ADR's matrix did not list.
+ *
+ * Three things the ADR's matrix names have no row, because none is an entry of the server:
+ *
+ *   MX-64 (departure execution, MO-H9)       runs inside a directory sync; the sync's routes and schedulers are the rows
+ *   MX-69 (record subscribers, MO-H16)       a function the record and comment writes call; those routes are the rows
+ *   MX-66's scheduled pull (MO-H10)          scripts/ops/stock-preparation-scheduled-pull.mjs, run by an operator's
+ *                                            cron in a process of its own, one tenant a run; the server never loads it
  */
 export type EntryStatus = 'gap' | 'sealed' | 'platform' | 'empty'
 export type EntryTarget = 'isolate' | 'close' | 'platform' | 'empty'
@@ -133,11 +140,13 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   'MX-03': [
     'GET /api/admin/directory/accounts/:accountId',
     'POST /api/admin/directory/accounts/:accountId/admit-user',
-    ['POST /api/admin/directory/accounts/:accountId/bind', { status: 'gap', owner: 'MO-A3a' }],
+    // Refused once `single_home` enforces; MO-S3 cannot open isolation before that, so the row is its to close.
+    ['POST /api/admin/directory/accounts/:accountId/bind', { status: 'gap', owner: 'MO-S3' }],
     'GET /api/admin/directory/accounts/:accountId/review-item',
     'POST /api/admin/directory/accounts/:accountId/unbind',
     'POST /api/admin/directory/accounts/batch-admit-users',
-    ['POST /api/admin/directory/accounts/batch-bind', { status: 'gap', owner: 'MO-A3a' }],
+    // Refused once `single_home` enforces; MO-S3 cannot open isolation before that, so the row is its to close.
+    ['POST /api/admin/directory/accounts/batch-bind', { status: 'gap', owner: 'MO-S3' }],
     'POST /api/admin/directory/accounts/batch-unbind',
     'POST /api/admin/directory/alerts/:alertId/ack',
     'POST /api/admin/directory/deprovision-events/:eventId/compensate-orphan-deny',
@@ -188,7 +197,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/directory/department-bindings',
     'GET /api/admin/directory/department-bindings/suggestions',
     'POST /api/admin/directory/department-bindings/sweep',
-    ['POST /api/admin/directory/local/accounts', { status: 'gap', owner: 'MO-A3a' }],
+    // Refused once `single_home` enforces; MO-S3 cannot open isolation before that, so the row is its to close.
+    ['POST /api/admin/directory/local/accounts', { status: 'gap', owner: 'MO-S3' }],
     'PATCH /api/admin/directory/local/accounts/:accountId',
     'POST /api/admin/directory/local/accounts/:accountId/archive',
     'POST /api/admin/directory/local/departments',
@@ -297,6 +307,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/users/batch/update',
     'POST /api/admin/users/dingtalk-grants/bulk',
     'POST /api/admin/users/namespaces/:namespace/admission/bulk',
+    ['GET /api/admin/users/profile-options', { target: 'isolate', status: 'gap', owner: 'MO-H4', org: 'session' }],
     'GET /api/admin/users/recycle',
     'POST /api/admin/users/recycle/purge',
     'POST /api/admin/users/recycle/rescrub',
@@ -1464,6 +1475,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/approvals/:id/reject',
     'POST /api/approvals/:id/remind',
     'POST /api/approvals/admin/reassign',
+    // The card callback decides an approval without a session: DingTalk pushes it over the connection the start opens.
+    ['listener src/integrations/dingtalk/interactive-card-stream-sdk.ts createDingTalkInteractiveCardStreamSdkClient client.registerCallbackListener(sdk.TOPIC_CARD)', { auth: 'server', org: 'object' }],
+    ['start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()', { auth: 'server', org: 'object' }],
   ],
   // MX-38 公开表单（匿名）
   'MX-38': [
@@ -2100,6 +2114,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['subscription plugins/hello-world/dist/index.js activate core.events.on(system:startup)', { auth: 'server', org: 'none' }],
     ['subscription plugins/hello-world/dist/index.js activate core.messaging.subscribe(demo.keep)', { auth: 'server', org: 'none' }],
     ['subscription plugins/hello-world/dist/index.js activate core.messaging.subscribePattern(demo.*)', { auth: 'server', org: 'none' }],
+    ['subscription plugins/hello-world/dist/index.js activate core.messaging.rpcHandler(rpc.hello.ping)', { auth: 'server', org: 'none' }],
   ],
   // MX-50 socket.io 连接与按用户房间
   'MX-50': [
@@ -2250,7 +2265,6 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-63 钉钉个人消息与卡片发送
   'MX-63': [
     'delay src/services/NotificationService.ts NotificationServiceImpl.scheduleNotification setTimeout((function))',
-    'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
   ],
   // MX-65 任务提醒、待办镜像、考勤通知投递
   'MX-65': [
@@ -2265,6 +2279,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
     'timer src/services/task-scheduler.ts TaskScheduler.start setInterval((function))',
     'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
+    'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
   ],
   // MX-66 备料后台恢复与拉取
   'MX-66': [
@@ -2344,7 +2359,6 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'timer src/gateway/CircuitBreaker.ts CircuitBreaker.constructor setInterval((function))',
     'timer src/guards/SafetyGuard.ts SafetyGuard.startCleanupInterval setInterval((function))',
     'timer src/guards/idempotency.ts initIdempotency setInterval((function))',
-    'timer src/index.ts MetaSheetServer.startOnce setInterval((function))',
     'timer src/index.ts MetaSheetServer.startOnce setInterval((function)) #2',
     'timer src/integration/db/connection-pool.ts ConnectionPool.startMetricsCollection setInterval((function))',
     'timer src/integration/rate-limiting/token-bucket.ts TokenBucketRateLimiter.startCleanupInterval setInterval((function))',
