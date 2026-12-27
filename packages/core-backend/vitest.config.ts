@@ -276,6 +276,8 @@ export default defineConfig({
       'tests/integration/org-home-isolation.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
+      // MO-S2a entry matrix (own scratch database); approval-db lane of plugin-tests.yml.
+      'tests/integration/org-entry-points-matrix.db.test.ts',
       // MO-S1: the ways around the strict session gate (own scratch database).
       'tests/integration/strict-session-bypasses.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync

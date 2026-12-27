@@ -2977,6 +2977,7 @@ jobs:
             tests/integration/org-home.db.test.ts \
             tests/integration/org-home-isolation.db.test.ts \
             tests/integration/strict-session.db.test.ts \
+            tests/integration/org-entry-points-matrix.db.test.ts \
             tests/integration/strict-session-bypasses.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
@@ -3024,7 +3025,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-batches-list.db.test.ts \
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 186
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 187
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results
