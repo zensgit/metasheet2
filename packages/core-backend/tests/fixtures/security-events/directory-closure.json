@@ -4290,6 +4290,30 @@
     },
     {
       "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "deliver",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "26ff1e9b17b7c243e4d62c4ddbf73f765b74bf7861fd0de03b5fe5cc97c8efb8",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "deliver",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "e1f236d95c27bd1f76405a8b614e11d4ee1f03b4ae38fafe3c8af84ae310be8b",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "symbol": "notifyRuleFailure",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "9ecdea92e3c7632c2333e592e54f2e2d700ab5b5b0d223e0d422c15e11ac86cd",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
       "symbol": "resumeExecution",
       "category": "warning-or-error",
       "ordinal": 1,
