@@ -5417,6 +5417,46 @@ const transformRecordsSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   return reasons
 })
 
+// The server refuses a date reminder without its date column; say it before the request.
+const dateFieldSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  const { triggerType, triggerConfig } = draft.value
+  if (triggerType !== 'schedule.date_field') return []
+  if (typeof triggerConfig.dateFieldId === 'string' && triggerConfig.dateFieldId.trim()) return []
+  return [{
+    key: 'dateFieldId',
+    message: isZh.value ? '还没有选择日期字段。' : 'No date field is selected.',
+    anchor: '[data-field="dateFieldId"]',
+  }]
+})
+
+// A notification inside a condition branch without a recipient or a text fails at every run, and the server's
+// save check only reads the top-level actions, so say it here, as for a top-level notification.
+const branchNotificationSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  if (conditionBranchReadOnlyReason.value) return []
+  const reasons: SaveBlockReason[] = []
+  draft.value.actions.forEach(({ type, config }, index) => {
+    if (type !== 'condition_branch') return
+    const check = (branch: { actions: Array<{ type: string; userId?: string; message?: string }> }, scope: string, row: string, key: string) => {
+      branch.actions.forEach((action, actionIndex) => {
+        if (action.type !== 'send_notification') return
+        const noRecipient = parseUserIdsText(action.userId).length === 0
+        if (!noRecipient && action.message?.trim()) return
+        reasons.push({
+          key: `action-${index}-${key}-notification-${actionIndex}`,
+          message: noRecipient
+            ? (isZh.value ? '分支里的「发送通知」还没有选接收人。' : 'A notification inside a branch has no recipient.')
+            : (isZh.value ? '分支里的「发送通知」还没有写内容。' : 'A notification inside a branch has no message.'),
+          anchor: `[data-action-index="${index}"] ${scope} [${row}="${actionIndex}"]`,
+        })
+      })
+    }
+    ;(config.branches ?? []).forEach((branch, branchIndex) =>
+      check(branch, `[data-branch-index="${branchIndex}"]`, 'data-branch-action-index', `branch-${branchIndex}`))
+    if (config.defaultBranch) check(config.defaultBranch, '[data-field="default-branch"]', 'data-default-branch-action-index', 'default')
+  })
+  return reasons
+})
+
 // G-B2-22: saveBlockReasons is the single source of truth for "why can't I save" — canSave is
 // derived from it below so the button's disabled state and the reasons shown to the author can
 // never disagree. See automationSaveBlockReasons.ts for the aggregation itself; every condition
@@ -5450,7 +5490,7 @@ const saveBlockReasons = computed<SaveBlockReason[]>(() => {
     actions: saveBlockActionSnapshots.value,
     // #5742: client mirror of the backend select-option check on the approval-result writeback.
     startApprovalOutcomeValueBlocks: resultWritebackOutcomeBlocks.value,
-  }).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(transformRecordsSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
+  }).concat(branchNotificationSaveBlockReasons.value).concat(dateFieldSaveBlockReasons.value).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(transformRecordsSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
     ? [{ key: 'integrationRunFinished', message: integrationRunFinishedBlockReason.value, anchor: '[data-field="integrationRunFinishedBlockReason"]' }]
     : [])
 })

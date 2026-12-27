@@ -420,6 +420,15 @@ export type AutomationLabelKey =
   | 'recipe.stockPrepPullFailedAlertDesc'
   | 'recipe.stockPrepPullFailedAlertLocked'
   | 'recipe.stockPrepPullFailedAlertMessage'
+  | 'recipe.externalLookupFillTitle'
+  | 'recipe.externalLookupFillDesc'
+  | 'recipe.scheduledReadNotifyTitle'
+  | 'recipe.scheduledReadNotifyDesc'
+  | 'recipe.scheduledReadNotifyMessage'
+  | 'recipe.dateReminderTitle'
+  | 'recipe.dateReminderDesc'
+  | 'recipe.dateReminderMessage'
+  | 'recipe.templateLockedMissing'
   | 'manager.enabled'
   | 'manager.disabled'
   | 'manager.forEditors'
@@ -1031,6 +1040,15 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'recipe.stockPrepPullFailedAlertDesc',
   'recipe.stockPrepPullFailedAlertLocked',
   'recipe.stockPrepPullFailedAlertMessage',
+  'recipe.externalLookupFillTitle',
+  'recipe.externalLookupFillDesc',
+  'recipe.scheduledReadNotifyTitle',
+  'recipe.scheduledReadNotifyDesc',
+  'recipe.scheduledReadNotifyMessage',
+  'recipe.dateReminderTitle',
+  'recipe.dateReminderDesc',
+  'recipe.dateReminderMessage',
+  'recipe.templateLockedMissing',
   'manager.enabled',
   'manager.disabled',
   'manager.forEditors',
@@ -1793,6 +1811,15 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'recipe.stockPrepPullFailedAlertDesc': { en: 'When a stock-prep pull job ends as failed, send an in-app notification. You pick the recipients.', zh: '备料拉取作业以「失败」结束时，发站内通知。收件人由你选择。' },
   'recipe.stockPrepPullFailedAlertLocked': { en: 'Not available: the integration-run event switch (integrationAutomationRunEvent) is off.', zh: '暂不可用：集成作业完成事件的开关（integrationAutomationRunEvent）未开。' },
   'recipe.stockPrepPullFailedAlertMessage': { en: 'A stock-prep BOM pull failed. See the rule\'s recent runs.', zh: '备料 BOM 拉取失败，请查看该规则的最近执行。' },
+  'recipe.externalLookupFillTitle': { en: 'Look up by number and fill in', zh: '按编号查询并填入' },
+  'recipe.externalLookupFillDesc': { en: 'You still choose the connection, the read, the sheet column used as the number, and the columns to write back.', zh: '连接、读取、用作编号的本表列，以及要写回的列，都还要由你填写。' },
+  'recipe.scheduledReadNotifyTitle': { en: 'On a schedule, look up and notify when there are rows', zh: '定时查询，有数据就通知' },
+  'recipe.scheduledReadNotifyDesc': { en: 'You still choose the connection and who is notified; the message is fixed and contains no record values.', zh: '连接和通知对象还要由你填写；通知文字是固定的，不含记录里的值。' },
+  'recipe.scheduledReadNotifyMessage': { en: 'The scheduled lookup returned rows.', zh: '定时查询有结果。' },
+  'recipe.dateReminderTitle': { en: 'Date reminder', zh: '到期提醒' },
+  'recipe.dateReminderDesc': { en: 'You still choose the date column and who is notified.', zh: '日期列和通知对象还要由你填写。' },
+  'recipe.dateReminderMessage': { en: 'A date on this sheet is due.', zh: '本表有一个日期到期了。' },
+  'recipe.templateLockedMissing': { en: 'Not available: the switch is off ({features}).', zh: '暂不可用：开关未开（{features}）。' },
   'manager.enabled': { en: 'Enabled', zh: '已启用' },
   'manager.disabled': { en: 'Disabled', zh: '已停用' },
   'manager.forEditors': { zh: '同事可用', en: 'Available to editors' },
