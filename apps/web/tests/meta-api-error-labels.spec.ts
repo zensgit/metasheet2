@@ -109,6 +109,11 @@ describe('meta-api-error-labels', () => {
     expect(apiDefaultErrorMessage('AUTOMATION_CONDITION_VALUE_INVALID', 400, true)).not.toMatch(/fld[_-]/)
   })
 
+  it('AUTH_UNAVAILABLE: says that trying again helps', () => {
+    expect(apiCodeOwnedErrorMessage('AUTH_UNAVAILABLE', true)).toBe('服务暂时不可用，请稍后重试')
+    expect(apiCodeOwnedErrorMessage('AUTH_UNAVAILABLE', false)).toMatch(/try again/i)
+  })
+
   // Field retype slice 3b — the write was refused because its column changed type while it waited.
   it('FIELD_SCHEMA_CHANGED: one plain sentence per locale, owned by the client, values-free', () => {
     const zh = '这一列刚刚被改成了别的类型，你这次的修改没有保存。请刷新页面后重新修改。'

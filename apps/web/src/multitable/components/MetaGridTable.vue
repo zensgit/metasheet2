@@ -65,7 +65,7 @@
               @click="emit('select-record', item.row.id)"
             >
               <td v-if="enableMultiSelect" class="meta-grid__check-col" @click.stop @contextmenu="onRowContext($event, item.row.id)">
-                <input type="checkbox" :checked="selectedIds.has(item.row.id)" :disabled="!rowAllowsAnyBulkAction(item.row.id)" @change="toggleSelectRow(item.row.id)" />
+                <input type="checkbox" :checked="selectedIds.has(item.row.id)" :disabled="!rowAllowsAnyBulkAction(item.row.id)" @auxclick.prevent @change="toggleSelectRow(item.row.id)" />
               </td>
               <td
                 class="meta-grid__row-num"
@@ -230,7 +230,7 @@
               @click="emit('select-record', row.id)"
             >
               <td v-if="enableMultiSelect" class="meta-grid__check-col" :style="isFrozenRow(ri) ? { position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : undefined" @click.stop @contextmenu="onRowContext($event, row.id)">
-                <input type="checkbox" :checked="selectedIds.has(row.id)" :disabled="!rowAllowsAnyBulkAction(row.id)" @change="toggleSelectRow(row.id)" />
+                <input type="checkbox" :checked="selectedIds.has(row.id)" :disabled="!rowAllowsAnyBulkAction(row.id)" @auxclick.prevent @change="toggleSelectRow(row.id)" />
               </td>
               <td
                 class="meta-grid__row-num"
@@ -457,7 +457,7 @@
          客户反馈 2026-10-27 (R74): the footer also carries 「跳转到第 [ ] 行」 (whenever there is more than one row, NOT
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
-    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || mayAddManualRow || manualRowFilterAvailable" class="meta-grid__pagination">
+    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || mayAddManualRow || manualRowFilterAvailable" class="meta-grid__pagination" @focusin="revealFocusedControl">
       <div v-if="showFooterAdd || mayAddManualRow || manualRowFilterAvailable" class="meta-grid__footer-actions">
         <button
           v-if="showFooterAdd"
@@ -565,6 +565,7 @@ const rowsOnClipboard: { text: string | null; waiting: boolean } = { text: null,
 </script>
 
 <script setup lang="ts">
+import { revealFocusedControl } from '../utils/reveal-focused-control'
 import { canReadClipboardText, copyText, isClipboardCopySource, pasteEventText, readClipboardText } from '../../utils/clipboard'
 import ContextMenu, { type MenuItem } from '../../components/ContextMenu.vue'
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
@@ -1281,8 +1282,14 @@ function onBeforePrint() { printing.value = true }
 function onAfterPrint() { printing.value = false }
 
 onMounted(() => {
-  measureViewport()
-  tableWrap.value?.addEventListener('scroll', onTableScroll, { passive: true })
+  const wrap = tableWrap.value
+  // WebKit can mount before grid CSS loads. The unstyled wrap measures the entire table.
+  if (document.readyState !== 'complete' && wrap && getComputedStyle(wrap).overflowY === 'visible') {
+    window.addEventListener('load', measureViewport, { once: true })
+  } else {
+    measureViewport()
+  }
+  wrap?.addEventListener('scroll', onTableScroll, { passive: true })
   window.addEventListener('resize', measureViewport)
   window.addEventListener('beforeprint', onBeforePrint)
   window.addEventListener('afterprint', onAfterPrint)
@@ -1292,6 +1299,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measureViewport)
   window.removeEventListener('beforeprint', onBeforePrint)
   window.removeEventListener('afterprint', onAfterPrint)
+  window.removeEventListener('load', measureViewport)
 })
 // Re-measure when the row set or density changes (e.g. page load swaps the rows / new first-row height).
 watch([() => props.rows, () => props.rowDensity], () => {
@@ -3243,6 +3251,22 @@ thead .meta-grid__check-col {
 .meta-grid--compact .meta-grid__row-num { padding: 3px 4px; font-size: 11px; }
 .meta-grid--expanded .meta-grid__cell { padding: 10px 12px; }
 .meta-grid--expanded .meta-grid__row { contain-intrinsic-size: auto 52px; }
+@media screen and (orientation: landscape) and (max-width: 1024px) and (max-height: 480px) {
+  .meta-grid__pagination {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    gap: 6px;
+    padding-block: 4px;
+  }
+  .meta-grid__page-btn { padding-inline: 6px; }
+  .meta-grid__pagination :focus-visible {
+    outline: 2px solid var(--ms-color-primary, #2563eb);
+    outline-offset: -2px;
+  }
+  .meta-grid__pagination > * { flex-shrink: 0; }
+  .meta-grid__row-jump, .meta-grid__footer-actions { flex-wrap: nowrap; }
+}
 @media print {
   .meta-grid { overflow: visible !important; height: auto !important; }
   .meta-grid__table-wrap { overflow: visible !important; }

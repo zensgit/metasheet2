@@ -19,6 +19,7 @@ import {
   fail,
   getTask,
   listPending,
+  listTaskQueryPage,
   listTasksPage,
   parseTaskPage,
   plainDb,
@@ -34,11 +35,13 @@ import {
   leaveTask,
   listComments,
   removeAssignee,
+  replaceAssignee,
   removeFollower,
   setTaskParent,
   switchCompletionMode,
   updateComment,
 } from '../services/task-structure'
+import { createTaskInList } from '../services/task-list-records'
 import { isVersionConflict, patchTask } from '../services/task-patch'
 import { listTaskEvents } from '../services/task-events'
 import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
@@ -192,10 +195,29 @@ export function tasksRouter(): Router | null {
   })
 
   router.get('/api/tasks', authenticate, rbacGuard('tasks', 'read'), async (req, res) => {
+    const { due, sort } = req.query
+    const extended = due !== undefined || sort !== undefined
     try {
       const org = orgId(req)
       if (!org) {
         res.json({ items: [], degraded: true, reason: 'org_missing' })
+        return
+      }
+      if (extended) {
+        // A repeated or nested value is passed on as '', which every check refuses. Here that
+        // includes `view`; without `due` and `sort` such a view is still read as `assigned`.
+        const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : value === undefined ? undefined : '')
+        res.json(await listTaskQueryPage({
+          orgId: org,
+          actorId: actorId(req),
+          view: text(req.query.view) ?? 'assigned',
+          status: text(req.query.status),
+          q: text(req.query.q),
+          sort,
+          due,
+          viewerTz: validateViewerTimeZoneHeader(req.header('x-viewer-time-zone')),
+          page: { limit: req.query.limit, offset: req.query.offset, cursor: req.query.cursor },
+        }))
         return
       }
       // ASSUMPTION(task-m4): [own-10] the page is parsed before the view is checked, so an
@@ -220,8 +242,9 @@ export function tasksRouter(): Router | null {
       res.json(await listTasksPage({ orgId: org, actorId: actorId(req), view, status, q, page }))
     } catch (err) {
       const code = typeof err === 'object' && err && 'code' in err ? String((err as { code: string }).code) : ''
-      // G2-core: an unknown status is answered exactly like an unknown view.
-      if (code === 'INVALID_VIEW' || code === 'INVALID_STATUS' || (err instanceof TypeError)) {
+      // G2-core: an unknown status is answered exactly like an unknown view. With `due` or `sort`,
+      // any other TypeError is a server error, not an empty list.
+      if (code === 'INVALID_VIEW' || code === 'INVALID_STATUS' || (!extended && err instanceof TypeError)) {
         res.json({ items: [], degraded: true, reason: 'predicate_error' })
         return
       }
@@ -266,7 +289,7 @@ export function tasksRouter(): Router | null {
       }
       // RULED(2026-10-07): [R03] the date keys, `timeZone` and `remindAt` are accepted on create;
       // `description` is not (it is a PATCH field).
-      const created = await createTask({
+      const fields = {
         orgId: org,
         creatorId: actorId(req),
         title: body.title,
@@ -279,8 +302,12 @@ export function tasksRouter(): Router | null {
         timeZone: body.timeZone,
         remindAt: body.remindAt,
         ...(body.createKey !== undefined ? { createKey: body.createKey } : {}),
-        ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}),
-      })
+      }
+      // A record dispatch names no list.
+      if (source && body.listId !== undefined) fail(422, 'INVALID_LIST')
+      const created = body.listId !== undefined
+        ? await createTaskInList(fields, body.listId)
+        : await createTask({ ...fields, ...(source ? { source, dispatchKey: dispatch.dispatchKey } : {}) })
       res.status(200).json(created)
     } catch (err) {
       sendError(res, err)
@@ -415,6 +442,20 @@ export function tasksRouter(): Router | null {
         return
       }
       const result = await removeAssignee({ orgId: org, actorId: actorId(req), taskId: req.params.id, userId: req.params.userId })
+      res.json(result)
+    } catch (err) {
+      sendError(res, err)
+    }
+  })
+
+  router.post('/api/tasks/:id/assignees/:userId/replacement', authenticate, rbacGuard('tasks', 'write'), async (req, res) => {
+    try {
+      const org = orgId(req)
+      if (!org) {
+        res.status(422).json({ error: { code: 'ORG_MISSING' } })
+        return
+      }
+      const result = await replaceAssignee({ orgId: org, actorId: actorId(req), taskId: req.params.id, userId: req.params.userId, body: req.body })
       res.json(result)
     } catch (err) {
       sendError(res, err)

@@ -559,6 +559,44 @@ describe('RoleManagementView member authorization', () => {
     expect(postCalls()).toHaveLength(0)
   })
 
+  it.each([
+    ['add', 'cancel'],
+    ['remove', 'escape'],
+    ['remove', 'change-member'],
+  ])('returns focus after %s unless the selected member changes (%s)', async (action, exit) => {
+    install({
+      roles: [roleRow({ id: 'role-a', name: 'Role A', memberCount: 2 })],
+      members: () => ({
+        items: [{ id: 'user-1', displayName: '甲一' }, { id: 'user-2', displayName: '甲二' }],
+        total: 2,
+      }),
+      access: userId => jsonResponse(accessBody(userId, action === 'add' ? [] : ['role-a'])),
+    })
+    await mountView()
+    roleButton('role-a').click()
+    await flushUi()
+    await selectMember('user-1')
+    const trigger = container!.querySelector<HTMLButtonElement>(`[data-role-member-${action}]`)!
+    trigger.focus()
+    trigger.click()
+    // Chromium blurs the disabled button before the access read completes.
+    trigger.blur()
+    await flushUi()
+    expect(document.activeElement).toBe(container!.querySelector('[data-testid="admin-authorization-dialog"]'))
+
+    if (exit === 'cancel') cancelButton().click()
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    if (exit === 'change-member') {
+      memberRow('user-2').focus()
+      memberRow('user-2').click()
+    }
+    await flushUi()
+    expect(dialogText()).toBe('')
+    expect(document.activeElement).toBe(exit === 'change-member' ? memberRow('user-2') : trigger)
+    expect(feedback()).toBe('')
+    expect(postCalls().map(call => call.url)).toEqual([PREVIEW_PATH])
+  })
+
   it('does not post until confirm, and cancel or a wrong platform-admin phrase writes nothing', async () => {
     install({
       roles: [

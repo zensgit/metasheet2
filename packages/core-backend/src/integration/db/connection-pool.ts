@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PoolClient, PoolConfig, QueryResult, QueryResultRow } from 'pg';
 import { Pool } from 'pg'
 import { noteSettlementCoordinationMainPoolAccessV1 } from '../../attendance/coordination/settlement-coordination-context'
+import { getRequestContextStorage } from '../../context/request-context'
 import { Logger } from '../../core/logger'
 import type { RecoveryArchiveTransactionDepthProbe } from '../../multitable/recovery-archive-crypto'
 import { secretManager } from '../../security/SecretManager'
@@ -29,12 +30,6 @@ type TransactionQuery = <T extends QueryResultRow = QueryResultRow>(
 export interface ConnectionPoolOptions extends PoolConfig {
   slowQueryMs?: number
   name?: string
-  /**
-   * For a pool whose borrowed connection holds a session lock that guards writes made on OTHER
-   * connections. PostgreSQL drops the lock with the connection and those writes cannot notice, so the
-   * process must still end then. An idle connection holds no lock; losing one stays harmless.
-   */
-  exitWhenBorrowedConnectionIsLost?: boolean
 }
 
 // Type guard to check if pool has internal statistics
@@ -118,40 +113,32 @@ export class ConnectionPool {
     this.slowMs = opts.slowQueryMs || parseInt(process.env.DB_SLOW_MS || '500', 10)
     this.name = opts.name || 'main'
     this.logger = new Logger(`ConnectionPool:${this.name}`)
-    this.surviveLostConnections(opts.exitWhenBorrowedConnectionIsLost === true)
+    this.surviveLostIdleConnections()
 
     // Start metrics collection
     this.startMetricsCollection()
   }
 
   /**
-   * A database restart, `pg_terminate_backend` or a reset socket makes pg emit 'error', and an
-   * 'error' nobody listens for ends the whole process. Two listeners are needed: pg-pool re-emits on
-   * the pool only for an IDLE connection and removes its own listener while a connection is borrowed,
-   * so a borrowed connection lost between two statements needs one of its own.
+   * A database restart, `pg_terminate_backend` or a reset socket makes pg emit 'error', and an 'error'
+   * nobody listens for ends the whole process. pg-pool passes on that of an IDLE connection and discards
+   * the connection; reporting it is enough.
    *
-   * Nothing is swallowed: pg-pool discards the connection, and a borrower's next statement rejects.
-   * Only the pool name and the error code are logged; the message can carry the host and user.
+   * A BORROWED connection gets no listener on purpose. Lost while a statement runs, the statement rejects
+   * and the borrower knows. Lost between two statements, nobody would know, so the process must still end:
+   * some transactions hold a lock while the writes that it guards run on other connections, and PostgreSQL
+   * drops the lock with the connection. They are withActiveRowLocked and tryWithOverviewLock of the project
+   * sheets, the grants to stock-preparation members, the registration of an enterprise and the activity
+   * pool below.
+   *
+   * Only the pool name and the error code are logged: the message can carry the host and user. The listener
+   * runs in the context of the request that once opened the connection, and leaves it.
    */
-  private surviveLostConnections(idleOnly: boolean): void {
-    const report = (error: unknown) => {
+  private surviveLostIdleConnections(): void {
+    this.pool.on('error', (error) => getRequestContextStorage().exit(() => {
       coreMetrics.increment('db_pool_connection_lost_total')
-      this.logger.warn('Database connection lost', { pool: this.name, code: connectionErrorCode(error) })
-    }
-    if (idleOnly) {
-      this.pool.on('error', report)
-      return
-    }
-    this.pool.on('connect', (client) => {
-      let reported = false
-      client.on('error', (error: unknown) => {
-        if (reported) return
-        reported = true
-        report(error)
-      })
-    })
-    // The idle connection's own listener above has already reported it.
-    this.pool.on('error', () => {})
+      this.logger.logWithoutRequestContext('warn', 'Database connection lost', { pool: this.name, code: connectionErrorCode(error) })
+    }))
   }
 
   /**
@@ -361,7 +348,6 @@ export class PoolManager {
       min: 0,
       max: Math.min(4, this.mainOptions.max ?? 20),
       application_name: name,
-      exitWhenBorrowedConnectionIsLost: true,
     })
   }
 

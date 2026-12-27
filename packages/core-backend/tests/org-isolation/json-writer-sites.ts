@@ -7,7 +7,7 @@
  * This finds every write of a json column whose row names a writer, in packages/core-backend/src (not
  * src/db/migrations: a migration runs once and is history) and — attack round 5 — in every plugin under plugins/ (their
  * own code, not node_modules or tests), in these shapes:
- *   - SQL text (a string or template literal): `INSERT INTO <table> (... <column> ...)` and
+ *   - SQL text (a string or template literal): `INSERT INTO <table> [AS alias] (... <column> ...)` and
  *     `UPDATE <table> [alias] SET ... <column> = ...`; a SET whose assignments are spliced in (`SET ${clauses}`) counts
  *     every literal `<column> = …` of the enclosing function (attack round 5: ApprovalProductService.updateTemplate);
  *   - Kysely: `.insertInto('<table>') ... .values({ <column>: ... })` and `.updateTable('<table>') ... .set({ <column>: ... })`,
@@ -35,7 +35,7 @@ const siteText = (node: ts.Node, source: ts.SourceFile): string => {
   return (sql ?? printer.printNode(ts.EmitHint.Unspecified, node, source)).replace(/\s+/g, ' ').trim()
 }
 
-const SQL_INSERT = /INSERT INTO (?:public\.)?"?(\w+)"? ?\(([^)]*)\)/gi
+const SQL_INSERT = /INSERT INTO (?:public\.)?"?(\w+)"?(?: AS (?:"\w+"|\w+))? ?\(([^)]*)\)/gi
 const SQL_UPDATE = /(?:^|[^\w])UPDATE (?:public\.)?"?(\w+)"?(?: (?:AS )?(?!SET\b)\w+)? SET (.*?)(?= WHERE | RETURNING | FROM |$)/gi
 
 function sqlText(node: ts.Node): string | null {

@@ -3,6 +3,7 @@
     v-if="model"
     ref="rootRef"
     class="tasks-group-board"
+    :class="{ 'tasks-group-board--compact': narrow }"
     data-testid="tasks-list"
     :data-scope="scope"
     :aria-busy="pending ? 'true' : 'false'"
@@ -12,16 +13,28 @@
     <p v-if="reorderOffNotice" class="tasks-group-board__message" data-testid="tasks-groups-reorder-off" role="status">
       {{ t.groupsReorderOff }}
     </p>
-    <p v-if="hiddenCount > 0 && !truncated" class="tasks-group-board__message" data-testid="tasks-groups-hidden-by-filter" role="status">
-      {{ rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount) }}
+    <!-- A named list counts unplaced tasks too, so its page reports the total. -->
+    <p v-if="scope === 'user' && hiddenCount > 0 && !truncated" class="tasks-group-board__message" data-testid="tasks-groups-hidden-by-filter" role="status">
+      {{
+        rowsDueFiltered === true ? fmt.groupsHiddenByDueFilter(hiddenCount)
+          : rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount)
+      }}
     </p>
     <div class="tasks-group-board__toolbar">
-      <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
+      <button
+        ref="refreshRef"
+        type="button"
+        data-testid="tasks-groups-refresh"
+        :disabled="pending"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+        @click="onRefresh"
+      >{{ t.groupsRefresh }}</button>
     </div>
 
     <section
       v-for="(group, groupIndex) in boardGroups"
       :key="groupKey(group)"
+      :id="narrow ? `tasks-group-${groupIndex}` : undefined"
       class="tasks-group"
       data-testid="tasks-group"
       :data-group-id="group.id ?? ''"
@@ -34,6 +47,17 @@
         <h3 :id="`tasks-group-heading-${groupIndex}`" class="tasks-group__name" data-testid="tasks-group-name">{{ group.name }}</h3>
         <span class="tasks-group__count" data-testid="tasks-group-count">{{ fmt.groupsItemCount(countOf(group)) }}</span>
         <template v-if="canManage">
+          <button
+            v-if="narrow && countOf(group)"
+            type="button"
+            class="tasks-view__toggle"
+            data-testid="tasks-group-organize"
+            :aria-controls="`tasks-group-${groupIndex}`"
+            :aria-describedby="`tasks-group-heading-${groupIndex}`"
+            :aria-expanded="!collapsed(groupKey(group))"
+            :disabled="pending"
+            @click="toggleGroup(groupKey(group), $event)"
+          >{{ t.organize }}</button>
           <TaskGroupOrderControls
             :group-name="group.name"
             :up-disabled="!groupOrderEnabled || groupIndex === 0"
@@ -102,9 +126,17 @@
                 data-testid="tasks-group-delete-confirm-yes"
                 aria-describedby="tasks-group-delete-prompt"
                 :disabled="pending"
+                @keydown.enter="$event.repeat && $event.preventDefault()"
+                @keydown.esc="cancelOnEscape($event, () => cancelDeleteConfirm(group))"
                 @click="onDelete(group)"
               >{{ t.groupsDeleteConfirm }}</button>
-              <button type="button" data-testid="tasks-group-delete-confirm-cancel" :disabled="pending" @click="cancelDeleteConfirm(group)">
+              <button
+                type="button"
+                data-testid="tasks-group-delete-confirm-cancel"
+                :disabled="pending"
+                @keydown.esc="cancelOnEscape($event, () => cancelDeleteConfirm(group))"
+                @click="cancelDeleteConfirm(group)"
+              >
                 {{ t.cancel }}
               </button>
             </span>
@@ -118,18 +150,19 @@
         </template>
       </header>
 
-      <ol class="tasks-group__items" data-testid="tasks-group-items">
+      <ol class="tasks-group__items" data-testid="tasks-group-items" @keydown.capture="onListRemoveKey">
         <li
           v-for="(taskId, index) in orderedIds(group)"
           :key="taskId"
           class="tasks-group-board__row"
           :data-testid="rowTestid"
           :data-task-id="taskId"
+          :aria-label="titleOf(taskId)"
           @dragover="onDragOver"
           @drop.stop="onDropOnRow(groupKey(group), taskId, $event)"
         >
           <span
-            v-if="canManage"
+            v-if="canManage && !collapsed(groupKey(group))"
             class="tasks-group-board__handle"
             data-testid="tasks-group-drag-handle"
             role="img"
@@ -138,8 +171,8 @@
             @dragstart="onDragStart(taskId, $event)"
             @dragend="onDragEnd"
           ></span>
-          <slot name="row" :item="rowOf(taskId)" />
-          <span v-if="canManage" class="tasks-group-board__moves">
+          <slot name="row" :item="rowOf(taskId)" :collapsed="collapsed(groupKey(group))" />
+          <span v-if="canManage && !collapsed(groupKey(group))" class="tasks-group-board__moves">
             <button
               type="button"
               data-testid="tasks-group-move-up"
@@ -178,6 +211,7 @@
           class="tasks-group__items"
           data-testid="tasks-group-unsorted"
           :aria-labelledby="`tasks-group-unsorted-heading-${groupIndex}`"
+          @keydown.capture="onListRemoveKey"
         >
           <li
             v-for="taskId in tailIds"
@@ -185,11 +219,12 @@
             class="tasks-group-board__row"
             :data-testid="rowTestid"
             :data-task-id="taskId"
+            :aria-label="titleOf(taskId)"
             @dragover="onDragOver"
             @drop.stop="onDropOnRow(DEFAULT_GROUP_KEY, taskId, $event)"
           >
-            <slot name="row" :item="rowOf(taskId)" />
-            <span v-if="canManage" class="tasks-group-board__moves">
+            <slot name="row" :item="rowOf(taskId)" :collapsed="collapsed(DEFAULT_GROUP_KEY)" />
+            <span v-if="canManage && !collapsed(DEFAULT_GROUP_KEY)" class="tasks-group-board__moves">
               <button
                 type="button"
                 data-testid="tasks-group-add-to-order"
@@ -248,9 +283,37 @@
     <p v-if="showUnavailable" class="tasks-group-board__message" data-testid="tasks-groups-unavailable" role="status">
       {{ t.groupsUnavailable }}
     </p>
-    <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid">
-      <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id">
-        <slot name="row" :item="item" />
+    <div v-if="showUnavailable" class="tasks-group-board__toolbar">
+      <button
+        ref="refreshRef"
+        type="button"
+        data-testid="tasks-groups-refresh"
+        :disabled="pending"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+        @click="onRefresh"
+      >{{ t.groupsRefresh }}</button>
+    </div>
+    <button
+      v-if="narrow && canManage && items.length"
+      type="button"
+      class="tasks-view__toggle"
+      data-testid="tasks-group-organize"
+      aria-controls="tasks-group-flat"
+      :aria-expanded="!collapsed(null)"
+      :disabled="pending"
+      @click="toggleGroup(null, $event)"
+    >{{ t.organize }}</button>
+    <ul
+      v-if="items.length > 0"
+      ref="rootRef"
+      :id="narrow ? 'tasks-group-flat' : undefined"
+      class="tasks-group-board__flat"
+      :class="{ 'tasks-group-board--compact': narrow }"
+      :data-testid="flatTestid"
+      @keydown.capture="onListRemoveKey"
+    >
+      <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id" :aria-label="item.title">
+        <slot name="row" :item="item" :collapsed="collapsed(null)" />
       </li>
     </ul>
   </template>
@@ -277,8 +340,8 @@
  * G2-core: when the host filtered the rows by status (`rowsFiltered`), a placement whose task is not
  * a row is a hidden entry instead — counted in the move's position, not shown, and named by a
  * status line — so the filter alone never turns moves off.
- * After a keyboard move, focus returns to the same control of the same task, or to the task's group
- * select when that control is disabled or gone.
+ * If focus stayed put during a keyboard move and its reload, it returns to the same control of
+ * the same task, or to the task's group select when that control is disabled or gone.
  *
  * Group writes (create, rename, delete, column order) wait for the server, then for the host's re-read. The
  * default group has no delete; the personal default group cannot be renamed before its row exists.
@@ -312,6 +375,7 @@ import {
 } from '../../tasks/tasksApi'
 import { checkGroupName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import { reorderTaskListGroups, reorderUserGroups } from '../../tasks/tasksGroupOrderApi'
 import { applyGroupOrder, planGroupOrderStep } from '../../tasks/tasksGroupOrder'
 import { useTaskGroupBoardRefresh } from '../../tasks/useTaskGroupBoardRefresh'
@@ -333,6 +397,7 @@ import {
 
 const props = defineProps<{
   scope: TaskGroupScope
+  narrow?: boolean
   identityHolds: () => boolean
   /** Host interactions also supersede an automatic read that started before them. */
   hostInteractionGeneration?: () => number
@@ -353,6 +418,9 @@ const props = defineProps<{
   /** The rows are also narrowed by the list page's title search, so the line about hidden entries
    *  names the search rather than the status filter. */
   rowsSearched?: boolean
+  /** The rows are also narrowed by the due filter: the line then names the filters as a whole, since
+   *  any of them may be what hides an entry. */
+  rowsDueFiltered?: boolean
   /** Group writes and moves are offered. */
   canManage: boolean
   /** Shared with the host through `v-model:pending`. */
@@ -368,10 +436,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:pending': [value: boolean]
   'org-missing': []
+  'refresh-unmount': []
+  'board-ready': [refresh: HTMLButtonElement | null]
 }>()
 
 // [fe-33] each row's content is the host's: the flat list and the board render the same slot.
-defineSlots<{ row(props: { item: TaskListItem }): unknown }>()
+defineSlots<{ row(props: { item: TaskListItem; collapsed: boolean }): unknown }>()
 
 const { isZh } = useLocale()
 const t = computed<TasksText>(() => (isZh.value ? TASKS_ZH : TASKS_EN))
@@ -382,6 +452,7 @@ type MoveControl = 'up' | 'down' | 'join' | 'group'
 type Banner = { kind: 'not_found' } | { kind: 'forbidden' } | { kind: 'error' } | { kind: 'code'; code: string }
 
 const rootRef = ref<HTMLElement | null>(null)
+const refreshRef = ref<HTMLButtonElement | null>(null)
 /** A move's order, shown from the click until the re-read it waits for is back. */
 const override = ref<BoardModel | null>(null)
 const banner = ref<Banner | null>(null)
@@ -415,14 +486,29 @@ const baseModel = computed<BoardModel | null>(() =>
 )
 const model = computed<BoardModel | null>(() => override.value ?? baseModel.value)
 const boardGroups = computed<TaskGroup[]>(() => model.value?.groups ?? [])
-const tailIds = computed<string[]>(() => model.value?.tail ?? [])
+const tailIds = computed<string[]>(() => (model.value?.tail ?? []).filter(isLoaded))
 
 // [fe-37] groups that cannot hold a board read as unavailable.
 const showUnavailable = computed(
   () => props.unavailable || (props.groups !== null && props.placements !== null && baseModel.value === null),
 )
 
+// The rows can arrive before the group reads decide which toolbar to show.
+watch(refreshRef, (button) => {
+  if (button && !props.pending) emit('board-ready', model.value ? button : null)
+})
+
 const rowsById = computed(() => new Map(props.items.map((item) => [item.id, item])))
+
+// The pending order cannot show rows that were absent when the move started.
+watch(rowsById, (_rows, previous) => {
+  if (override.value && props.items.some((item) => !previous.has(item.id))) override.value = null
+})
+
+/** A move in flight shows the order it started from, and the rows may be read again meanwhile. */
+function isLoaded(taskId: string): boolean {
+  return rowsById.value.has(taskId)
+}
 
 function rowOf(taskId: string): TaskListItem {
   return rowsById.value.get(taskId) as TaskListItem
@@ -434,7 +520,7 @@ function titleOf(taskId: string): string {
 
 /** The group's placed rows as shown: its order without the hidden entries. */
 function orderedIds(group: TaskGroup): string[] {
-  return model.value === null ? [] : shownIds(model.value, groupKey(group))
+  return model.value === null ? [] : shownIds(model.value, groupKey(group)).filter(isLoaded)
 }
 
 /** Placements kept in the index space but not shown, because the rows are status-filtered. */
@@ -443,6 +529,50 @@ const hiddenCount = computed(() => model.value?.hidden.length ?? 0)
 function countOf(group: TaskGroup): number {
   return orderedIds(group).length + (group.isDefault ? tailIds.value.length : 0)
 }
+
+// The flat list has no group key. The unsorted tail shares the default group's key.
+const openGroups = ref(new Set<string | null>())
+
+function collapsed(key: string | null): boolean {
+  return props.narrow === true && !openGroups.value.has(key)
+}
+
+function toggleGroup(key: string | null, event: MouseEvent): void {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  if (openGroups.value.has(key)) openGroups.value.delete(key)
+  else openGroups.value.add(key)
+}
+
+function revealTask(taskId: string): void {
+  if (!model.value) openGroups.value.add(null)
+  else {
+    const location = locateTask(model.value, taskId)
+    if (location) openGroups.value.add(location.key)
+  }
+}
+
+// Disabling the confirm button can blur it before the rows change.
+function pendingRemoval(): Element | null {
+  return props.pending ? rootRef.value?.querySelector('[data-testid="tasks-list-detail-item-remove-confirm"]') ?? null : null
+}
+
+watch(() => props.canManage, () => openGroups.value.clear())
+
+watch(() => props.narrow, async (small) => {
+  const active = document.activeElement
+  if (small && props.canManage) {
+    if (!props.pending) openGroups.value.clear()
+    const control = pendingRemoval() ?? (active?.matches('button, select') ? active : null)
+    const taskId = control?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+    if (taskId) revealTask(taskId)
+  } else if (active?.matches('[data-testid="tasks-group-organize"]')) {
+    const group = document.getElementById(active.getAttribute('aria-controls') ?? '')
+    await nextTick()
+    if (document.activeElement !== document.body) return
+    const first = group?.querySelector<HTMLElement>('[data-task-id] :is(button:enabled, select:enabled)')
+    ;(first ?? group?.querySelector<HTMLElement>('a[href]'))?.focus()
+  }
+})
 
 // [fe-35] the board's index space must be the server's for a move to count right. Under a status
 // filter the hidden entries keep it so (`tasks/tasksGroupBoard.ts`, G2-core design §4.1).
@@ -549,13 +679,14 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
   const from = locateTask(board, move.taskId)
   const token = beginWrite()
   if (token === null) return
+  if (control !== null) watchMoveFocus(move.taskId, control)
+  if (props.scope === 'list') openGroups.value.add(move.key)
   const applied = applyMove(board, move)
   // The place the user sees: the shown index, which the PUT position exceeds by the hidden entries
   // before it.
   const shownPlace = shownIds(applied, move.key).indexOf(move.taskId) + 1
   override.value = applied
   liveMessage.value = t.value.groupsSaving
-  let moved = false
   try {
     const result =
       props.scope === 'list'
@@ -571,7 +702,6 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
         from !== null && from.key === move.key
           ? fmt.value.groupsMovedTo(shownPlace)
           : fmt.value.groupsMovedToGroup(groupNameOf(board, move.key), shownPlace)
-      moved = true
       return
     }
     override.value = null
@@ -585,14 +715,17 @@ async function runMove(move: PlannedMove | null, control: MoveControl | null): P
     await applyFailure(result, () => undefined)
   } finally {
     endWrite(token)
-    if (moved && control !== null) void restoreFocus(move.taskId, control)
+    // A failed move can return to another group after the user has focused something else.
+    if (token === writeToken && props.scope === 'list' && props.canManage) revealTask(move.taskId)
+    if (control !== null) void restoreFocus(token, move.taskId, control)
   }
 }
 
 /** [fe-38] after a keyboard move: the same control of the same task, or the task's group select
  *  when that control is disabled or gone. */
-async function restoreFocus(taskId: string, control: MoveControl): Promise<void> {
+async function restoreFocus(token: number, taskId: string, control: MoveControl): Promise<void> {
   await nextTick()
+  if (!takeMoveFocus(token)) return
   const root = rootRef.value
   if (root === null) return
   const row = Array.from(root.querySelectorAll<HTMLElement>('[data-task-id]')).find(
@@ -604,8 +737,41 @@ async function restoreFocus(taskId: string, control: MoveControl): Promise<void>
   target?.focus()
 }
 
-async function restoreGroupFocus(groupId: string, step: -1 | 1): Promise<void> {
+watch(() => model.value !== null, async (shown) => {
+  const active = document.activeElement
+  if (props.pending && props.canManage && props.scope === 'list') {
+    const prompt = pendingRemoval()
+    const removing = prompt?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+    if (removing) revealTask(removing)
+    else if (shown && openGroups.value.has(null)) {
+      for (const group of boardGroups.value) if (countOf(group)) openGroups.value.add(groupKey(group))
+    } else if (!shown && openGroups.value.size) openGroups.value.add(null)
+    // The list restores focus after removal finishes.
+    if (prompt?.contains(active)) return
+  }
+  // An automatic refresh can replace the focused button without a click.
+  if (active && active === refreshRef.value && !props.pending) {
+    await nextTick()
+    if (document.activeElement === document.body) refreshRef.value?.focus()
+    return
+  }
+  if (!shown) return
+  // Keep the task, or the first position if none of the old tasks survived the reload.
+  const taskId = active?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+  if (taskId === undefined) return
+  const first = active?.hasAttribute('data-focus-first')
   await nextTick()
+  if (document.activeElement !== document.body) return
+  const rows = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
+  const row = first ? rows[0] : rows.find((element) => element.dataset.taskId === taskId)
+  if (row === undefined) return
+  row.tabIndex = -1
+  row.focus()
+})
+
+async function restoreGroupFocus(token: number, groupId: string, step: -1 | 1): Promise<void> {
+  await nextTick()
+  if (!takeMoveFocus(token)) return
   const root = rootRef.value
   if (root === null) return
   const section = Array.from(root.querySelectorAll<HTMLElement>('[data-group-id]')).find(
@@ -626,9 +792,9 @@ async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
   if (plan === null) return
   const token = beginWrite()
   if (token === null) return
+  watchMoveFocus(groupId, step)
   override.value = applyGroupOrder(board, plan.order)
   liveMessage.value = t.value.groupsSaving
-  let moved = false
   try {
     const result = props.scope === 'list'
       ? await reorderTaskListGroups(props.listId ?? '', { expectedOrder: plan.expectedOrder, order: plan.order })
@@ -639,7 +805,6 @@ async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
       if (!writeIsCurrent(token)) return
       override.value = null
       liveMessage.value = fmt.value.groupsColumnMovedTo(group.name, plan.order.indexOf(groupId) + 1)
-      moved = true
       return
     }
     override.value = null
@@ -652,7 +817,7 @@ async function runGroupOrder(group: TaskGroup, step: -1 | 1): Promise<void> {
     await applyFailure(result, () => undefined)
   } finally {
     endWrite(token)
-    if (moved) void restoreGroupFocus(groupId, step)
+    void restoreGroupFocus(token, groupId, step)
   }
 }
 
@@ -800,6 +965,25 @@ function cancelDeleteConfirm(group: TaskGroup): void {
   void focusAfterSwap(() => rootRef.value, 'tasks-group-delete', sectionOf(group))
 }
 
+function cancelOnEscape(event: KeyboardEvent, cancel: () => void): void {
+  if (props.pending || writing || isInputMethodKey(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  cancel()
+}
+
+// The list page supplies its own remove confirmation through the row slot in both layouts.
+function onListRemoveKey(event: KeyboardEvent): void {
+  if (props.scope !== 'list' || !(event.target instanceof HTMLButtonElement)) return
+  if (event.key === 'Enter' && event.repeat && event.target.dataset.testid === 'tasks-list-detail-item-remove-confirm-yes') {
+    event.preventDefault()
+  }
+  if (event.key !== 'Escape') return
+  const prompt = event.target.closest('[data-testid="tasks-list-detail-item-remove-confirm"]')
+  const cancel = prompt?.querySelector<HTMLButtonElement>('[data-testid="tasks-list-detail-item-remove-confirm-cancel"]')
+  if (cancel) cancelOnEscape(event, () => cancel.click())
+}
+
 async function onRename(group: TaskGroup): Promise<void> {
   const groupId = group.id
   if (groupId === null) return
@@ -853,14 +1037,55 @@ async function onDelete(group: TaskGroup): Promise<void> {
   }
 }
 
-// Manual refresh re-reads the rows, the groups and the placements under the shared write flag.
-async function onRefresh(): Promise<void> {
+// Focus may move elsewhere and back to the body before the reply arrives.
+let restoreFor: 'refresh' | 'move' | null = null
+function watchFocus(action: 'refresh' | 'move'): void {
+  restoreFor = action
+  document.addEventListener('focusin', cancelFocusRestore, true)
+  if (action === 'move') {
+    // Some browsers don't focus clicked buttons. Capture skips the click that started this move.
+    document.addEventListener('click', cancelFocusRestore, true)
+    window.addEventListener('blur', cancelFocusRestore)
+  }
+}
+
+function cancelFocusRestore(): void {
+  restoreFor = null
+  document.removeEventListener('focusin', cancelFocusRestore, true)
+  document.removeEventListener('click', cancelFocusRestore, true)
+  window.removeEventListener('blur', cancelFocusRestore)
+}
+
+function watchMoveFocus(id: string, control: MoveControl | -1 | 1): void {
+  const active = document.activeElement
+  const onControl = typeof control === 'string'
+    ? active?.getAttribute('data-move') === control &&
+      active.closest<HTMLElement>('[data-task-id]')?.dataset.taskId === id
+    : active?.getAttribute('data-column-move') === (control < 0 ? 'up' : 'down') &&
+      active.closest<HTMLElement>('[data-group-id]')?.dataset.groupId === id
+  if (active === document.body || (onControl && rootRef.value?.contains(active))) watchFocus('move')
+}
+
+function takeMoveFocus(token: number): boolean {
+  if (token !== writeToken || restoreFor !== 'move') return false
+  cancelFocusRestore()
+  return props.identityHolds()
+}
+
+async function onRefresh(event: MouseEvent): Promise<void> {
   const token = beginWrite()
   if (token === null) return
+  if (event.currentTarget === document.activeElement) watchFocus('refresh')
   try {
     await props.reload({ items: true })
   } finally {
     endWrite(token)
+    // The new button may still be disabled while the rows load.
+    await nextTick()
+    if (restoreFor === 'refresh' && document.activeElement === document.body) {
+      refreshRef.value?.focus()
+    }
+    cancelFocusRestore()
   }
 }
 
@@ -874,6 +1099,8 @@ useTaskGroupBoardRefresh({
 })
 
 onBeforeUnmount(() => {
+  if (restoreFor === 'refresh') emit('refresh-unmount')
+  cancelFocusRestore()
   noteInteraction()
   writeToken += 1
   // A write still in flight hands the shared flag back here: its answer never reaches the host.
@@ -1028,5 +1255,22 @@ onBeforeUnmount(() => {
   flex-basis: 100%;
   margin: 0;
   color: var(--el-color-danger, #c45656);
+}
+
+@media (max-width: 640px) {
+  .tasks-group-board--compact {
+    overflow-wrap: anywhere;
+  }
+
+  .tasks-group-board--compact .tasks-group-board__row {
+    gap: 4px 8px;
+    padding: 4px 0;
+  }
+
+  .tasks-group-board--compact .tasks-group__rename,
+  .tasks-group-board--compact .tasks-group__column-moves {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
 }
 </style>

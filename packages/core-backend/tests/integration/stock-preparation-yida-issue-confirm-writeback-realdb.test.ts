@@ -10,6 +10,7 @@
 // The YiDa tables, the ACL rows, the registry and the lease live in a private schema; the multitable sheet, its fields
 // and records, and the D21 version rows live in the migrated PUBLIC schema (the send-approvals real-DB precedent).
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -449,6 +450,7 @@ databaseSuite('Y9 issue-confirm write-back wiring — real host runtime, send po
     // migrated PUBLIC copy); afterwards the path falls back to PUBLIC for meta_* and the D21 version rows.
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
+    await owner.query(YIDA_TARGET_REANCHORS_UP_SQL)
     await owner.query(`
       CREATE TABLE users (id text PRIMARY KEY, role text, permissions jsonb, is_active boolean,
         activation_status text, local_password_set boolean, is_admin boolean);

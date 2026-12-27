@@ -54,7 +54,7 @@ test('regression workflow can write nightly artifact pull requests', () => {
   const raw = readWorkflow('.github/workflows/phase5-nightly-validation-regression.yml')
 
   assert.match(raw, /\npermissions:\n  contents: write\n  pull-requests: write\n/)
-  assert.match(raw, /uses: peter-evans\/create-pull-request@v5/)
+  assert.match(raw, /uses: peter-evans\/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8\.1\.4/)
 })
 
 test('regression workflow limits nightly artifact PR contents', () => {
@@ -68,6 +68,7 @@ test('regression workflow limits nightly artifact PR contents', () => {
 test('baseline rotation workflow pins pnpm before installing dependencies', () => {
   const raw = readWorkflow('.github/workflows/phase5-baseline-rotation.yml')
 
+  assert.match(raw, /uses: peter-evans\/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8\.1\.4/)
   assert.match(raw, /node-version:\s+'18'/)
   assert.match(raw, /corepack enable/)
   assert.match(raw, /corepack prepare pnpm@10\.16\.1 --activate/)

@@ -29,6 +29,7 @@ export type MetaRecordLabelKey =
   | 'record.watchTitle' | 'record.unwatchTitle'
   | 'record.comments'
   | 'record.workflow' | 'record.workflowTitle'
+  | 'record.rowFill'
   | 'record.permissions' | 'record.permissionsTitle'
   // --- Record locking (design #2278 follow-up) ---
   | 'record.locked' | 'record.lockedBy' | 'record.lockedAt'
@@ -94,6 +95,7 @@ export type MetaRecordLabelKey =
   | 'notification.eventRecordUpdated' | 'notification.eventCommentCreated'
   // B1-S1 D0-A: durable button-delivered notification (custom message render).
   | 'notification.eventNotificationSent'
+  | 'notification.unread'
   // --- MetaFormView multi-page nav chrome (A4) ---
   | 'form.previousPage' | 'form.nextPage'
   // --- T8-2 Reset UI T-source picker (R5b strict-zero closeout; W2 exact-anchor: manual/free-time keys
@@ -221,6 +223,7 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
   'notification.eventRecordUpdated': { en: 'Record updated', zh: '记录有更新' },
   'notification.eventCommentCreated': { en: 'New comment', zh: '新增评论' },
   'notification.eventNotificationSent': { en: 'Notification', zh: '通知' },
+  'notification.unread': { en: 'Unread', zh: '未读' },
   'record.title': { en: 'Record Detail', zh: '记录详情' },
   'record.previous': { en: 'Previous record', zh: '上一条记录' },
   'record.next': { en: 'Next record', zh: '下一条记录' },
@@ -230,6 +233,7 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
   'record.unwatchTitle': { en: 'Unwatch this record', zh: '取消关注此记录' },
   'record.comments': { en: 'Comments', zh: '评论' },
   'record.workflow': { en: 'Workflow', zh: '工作流' },
+  'record.rowFill': { zh: '从外部填入', en: 'Fill from external source' },
   'record.workflowTitle': { en: 'Open workflow designer', zh: '打开工作流设计器' },
   'record.permissions': { en: 'Permissions', zh: '权限' },
   'record.permissionsTitle': { en: 'Record Permissions', zh: '记录权限' },

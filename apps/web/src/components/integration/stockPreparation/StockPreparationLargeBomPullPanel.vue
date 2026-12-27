@@ -95,6 +95,8 @@ import type { IntegrationScope } from '../../../services/integration/workbench'
 import { stockPrepPullBatchOutcomeLine } from '../../../services/integration/stockPreparation/pullBatch'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
+  STOCK_PREP_ERROR_GENERIC,
+  STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN,
   stockPrepIdentityChangesWaitText,
   stockPrepLargeBomErrorPlain,
   stockPrepLargeBomPhasePlain,
@@ -183,14 +185,17 @@ let cancelled = false
 // FAILED renders through `stockPrepLargeBomErrorPlain`: the SAME lookup every other failure on this
 // workbench uses (`stockPrepErrorPlain`, which fails soft to the generic "did not save" sentence for a
 // null or unmapped code), except for the few codes the large lane reads differently (PR #6501: a
-// superseded plan means 「重新展开」 here) — never the raw code itself. Every other phase renders through
-// STOCK_PREP_LARGE_BOM_PHASE_PLAIN.
+// superseded plan means 「重新展开」 here), and per reason — never the raw code itself. Every other phase
+// renders through STOCK_PREP_LARGE_BOM_PHASE_PLAIN.
+const failurePlain = computed(() => {
+  const plain = stockPrepLargeBomErrorPlain(state.errorCode ?? '', state.errorReason)
+  // Start only queues the job. Even the first chunk can write before its reply is lost.
+  return state.applyJobId && plain === STOCK_PREP_ERROR_GENERIC ? STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN : plain
+})
+
 const statusText = computed<string>(() => {
   if (state.phase === 'failed') {
-    // PR #6501 (P1-b): the large lane's own reading first (a superseded plan means 「重新展开」 here); round 6
-    // (N1): per reason, so an expansion / job left over by an older version is not called "a newer write".
-    const reason = stockPrepLargeBomErrorPlain(state.errorCode ?? '', state.errorReason)
-    return bi(reason.zh, reason.en)
+    return bi(failurePlain.value.zh, failurePlain.value.en)
   }
   const plain = stockPrepLargeBomPhasePlain(state.phase)
   return plain ? bi(plain.zh, plain.en) : ''
@@ -207,8 +212,8 @@ const FAILURES_WITH_NEXT_STEP: readonly string[] = [
 
 const statusNext = computed<string>(() => {
   if (state.phase === 'failed') {
-    if (!state.errorCode || !FAILURES_WITH_NEXT_STEP.includes(state.errorCode)) return ''
-    const plain = stockPrepLargeBomErrorPlain(state.errorCode, state.errorReason)
+    const plain = failurePlain.value
+    if (plain !== STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN && !FAILURES_WITH_NEXT_STEP.includes(state.errorCode ?? '')) return ''
     return bi(plain.zhNext ?? '', plain.enNext ?? '')
   }
   const plain = stockPrepLargeBomPhasePlain(state.phase)

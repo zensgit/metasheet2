@@ -1,7 +1,7 @@
 import express from 'express'
 import request from 'supertest'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { answerSheetLiveness, isSheetLivenessQuery } from './sheet-liveness-mock'
+import { answerReadDenyFlag, answerSheetLiveness, isSheetLivenessQuery, READ_DENY_FLAG_SQL } from './sheet-liveness-mock'
 
 type QueryResult = {
   rows: any[]
@@ -15,6 +15,7 @@ function createMockPool(queryHandler: QueryHandler) {
     // SHEET LIVENESS (soft delete) — see ./sheet-liveness-mock.ts for why this translates rather
     // than enumerates. Each test keeps its own notion of which sheets exist.
     if (isSheetLivenessQuery(sql)) return answerSheetLiveness(queryHandler, params)
+    if (sql === READ_DENY_FLAG_SQL) return answerReadDenyFlag(queryHandler, params)
     if (sql.includes('FROM spreadsheet_permissions')) {
       return { rows: [], rowCount: 0 }
     }

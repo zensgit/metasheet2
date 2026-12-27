@@ -3,6 +3,7 @@
 // native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -337,6 +338,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     schema = 'yida_owner_port_' + randomUUID().replaceAll('-', '')
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL + '\n' + YIDA_SEND_RETRY_EVENTS_UP_SQL)
+    await owner.query(YIDA_TARGET_REANCHORS_UP_SQL)
     // Only the six consumed ACL table shapes, not all user/auth migrations.
     await owner.query(`
       CREATE TABLE users (id text PRIMARY KEY, role text, permissions jsonb, is_active boolean,

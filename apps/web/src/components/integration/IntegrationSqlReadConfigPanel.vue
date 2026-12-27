@@ -145,7 +145,10 @@
         </p>
         <template v-else-if="probeResult.ok">
           <p v-if="probeResult.recordCount === 0" data-testid="sql-probe-empty">{{ bi('能连上，但没有读到数据', 'The connection works, but no data was read.') }}</p>
-          <p v-else-if="probeResult.capReached" data-testid="sql-probe-capped">{{ bi(`试读成功。试读只读前 ${probeResult.recordCount} 条，数据可能更多。流程里一次最多读 ${SQL_READ_MAX_ROWS} 条，超过就会停下；数据更多时，请改成按编号查一条，或换一个更小的视图。`, `Test succeeded. A test reads the first ${probeResult.recordCount} records only; there may be more. A workflow reads at most ${SQL_READ_MAX_ROWS} at a time and stops above that. If you have more, find one record by ID, or use a smaller view.`) }}</p>
+          <p v-else-if="probeResult.capReached" data-testid="sql-probe-capped">{{ bi(
+            `试读成功。试读只读前 ${probeResult.recordCount} 条，数据可能更多。流程默认一次最多读 ${SQL_READ_MAX_ROWS} 条。管理员开启大批量读取后，列表上限为 ${SQL_LARGE_READ_MAX_ROWS} 条，写回行的规则仍为 ${SQL_READ_MAX_ROWS} 条。超过上限会整次失败，请改成按编号查一条，或换一个更小的视图。`,
+            `Test succeeded. The test reads only the first ${probeResult.recordCount} records. There may be more. Workflows read up to ${SQL_READ_MAX_ROWS} records at a time by default. If an administrator enables large reads, the list limit rises to ${SQL_LARGE_READ_MAX_ROWS.toLocaleString('en-US')}. Rules that write back to a row stay at ${SQL_READ_MAX_ROWS}. Above the limit the whole read fails. Find one record by ID or use a smaller view.`,
+          ) }}</p>
           <p v-else data-testid="sql-probe-count">{{ bi(`试读成功，读到 ${probeResult.recordCount} 条`, `Test succeeded. ${probeResult.recordCount} record(s) read.`) }}</p>
         </template>
         <template v-else>
@@ -194,6 +197,7 @@ import {
   probeSqlReadConfig,
   saveSqlReadConfig,
   SQL_READ_MAX_ROWS,
+  SQL_LARGE_READ_MAX_ROWS,
   sqlReadErrorCode,
   sqlReadErrorReason,
   validateSqlReadConfig,

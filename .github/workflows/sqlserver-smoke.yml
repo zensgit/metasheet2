@@ -15,6 +15,8 @@ on:
     branches: [main, develop]
     paths:
       - 'packages/core-backend/src/data-adapters/**'
+      - 'packages/core-backend/tests/integration/data-source-read-deadline.ts'
+      - 'packages/core-backend/tests/integration/data-source-sqlserver-deadline-realdb.test.ts'
       - 'packages/core-backend/scripts/smoke-sqlserver*.ts'
       - 'packages/core-backend/package.json'
       - '.github/workflows/sqlserver-smoke.yml'
@@ -22,6 +24,8 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/src/data-adapters/**'
+      - 'packages/core-backend/tests/integration/data-source-read-deadline.ts'
+      - 'packages/core-backend/tests/integration/data-source-sqlserver-deadline-realdb.test.ts'
       - 'packages/core-backend/scripts/smoke-sqlserver*.ts'
       - '.github/workflows/sqlserver-smoke.yml'
 
@@ -101,3 +105,9 @@ jobs:
           MSSQL_TABLE: smoke_probe
           MSSQL_SHOWN_TABLE: dbo.smoke_shown
         run: pnpm --filter @metasheet/core-backend smoke:sqlserver
+
+      - name: Check SQL Server read cancellation
+        env:
+          EXPECT_DB: sqlserver
+          MSSQL_DATABASE: smoke_db
+        run: pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run tests/integration/data-source-sqlserver-deadline-realdb.test.ts --reporter=verbose

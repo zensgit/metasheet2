@@ -35,9 +35,12 @@
  * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = an allowlist (comma-separated by default); like 'numeric'/'enum'
  *   it is NOT a boolean, so isActivated()/isMisconfiguredTruthy() return false for it by construction and it
  *   can never participate in a dependsOn/conflicts rule (those evaluate activation).
- * @property {'json-array'} [listEncoding] - count structured entries without printing their identifiers
+ * @property {'json-array'|'comma-or-space-set'} [listEncoding] - count structured entries without printing their identifiers
  * @property {string} activationValue - exact string that activates a boolean flag (ignored for numeric/enum)
  * @property {boolean} [caseInsensitive] - true only for flags whose source call site lowercases+trims (e.g. PIT_RESET/PIT_UNDELETE/SHEET_REVERT)
+ * @property {string[]} [activationValues] - for a reader that takes several words (trimmed, lowercased) as on
+ * @property {string[]} [offValues] - for a reader that is on unless one of these words (trimmed, lowercased) is set
+ * @property {{ key: string, values: string[] }} [inactiveWhen] - the reader is off whenever `key` is exactly one of `values`
  * @property {string[]} dependsOn - other flag keys that MUST also be active for this flag's gated effect to be safe/whole
  * @property {string[]} conflictsWith - other flag keys that MUST NOT be active at the same time as this one
  * @property {'low'|'medium'|'high'} danger
@@ -202,6 +205,26 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       id: 'selected-reductions-without-dispatch-capture',
       description: 'Selected sandbox reductions require preview archiving to be exactly true.',
     }],
+  },
+  {
+    key: 'LOCAL_MEMBER_PROFILE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allows administrators to register a default organization member profile and use its primary department in directory phone rules.',
+    source: 'packages/core-backend/src/directory/local-member-profile-flag.ts#localMemberProfileEnabled',
+  },
+  {
+    key: 'EMPLOYEE_DIRECTORY_PHONE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Enables separate organization phone publication, visibility rules and viewer-specific directory responses.',
+    source: 'packages/core-backend/src/employee-directory/phone-policy.ts#directoryPhoneEnabled',
   },
   {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
@@ -1329,6 +1352,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-execution-ledger.ts#isClassAExecutionClaimEnabled',
   },
   {
+    key: 'AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Default OFF, exact literal 'true' only. After logging a final failure of a live automation run, notify the rule creator in the app if they are still an active sheet member. At most one notice per rule per fixed six-hour window, with no external delivery. When OFF, this check adds no queries.",
+    source: 'packages/core-backend/src/multitable/automation-service.ts#notifyRuleFailure',
+  },
+  {
     key: 'AUTOMATION_WEBHOOK_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; clamped to [1000, 30000]; unset or non-integer = default)',
@@ -1416,8 +1450,19 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF; and by core whenever a rule carrying a call_connection action is saved, left enabled or retried, on every run of the step, and at every check of a manual steps preview (routes/automation.ts steps-preview, which returns the rows to the rule's owner) (packages/core-backend/src/multitable/automation-call-connection.ts, action CHECK zzzz20261223120000). Off: callRead answers action_disabled before any lookup, and such a save is refused 403 CALL_CONNECTION_DISABLED. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows per call), never a write. A run while OFF is skipped(action_disabled), which stops the rule. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
+      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF; and by core whenever a rule carrying a call_connection action is saved, left enabled or retried, on every run of the step, and at every check of a manual steps preview (routes/automation.ts steps-preview, which returns the rows to the rule's owner) (packages/core-backend/src/multitable/automation-call-connection.ts, action CHECK zzzz20261223120000). Off: callRead answers action_disabled before any lookup, and such a save is refused 403 CALL_CONNECTION_DISABLED. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows by default or up to 1,000 for eligible lists with INTEGRATION_AUTOMATION_LARGE_READS_ENABLED), never a write. A run while OFF is skipped(action_disabled), which stops the rule. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
     source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_LARGE_READS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF. Core checks for the exact literal 'true' once per execution. Approved SQL table lists can return up to 1,000 rows in one query. Legacy lists and rules with row write-back stay at 99. Requires INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED to read. Existing scheduled rules may now reach actions that previously stopped at the row limit.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isLargeReadEnabled',
   },
   {
     key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
@@ -1440,6 +1485,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "iPaaS R-115 ② — a person may confirm that the one row a steps preview read is written to the picked row (packages/core-backend/src/integration/automation-row-writeback.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 ROW_WRITEBACK_DISABLED for a rule carrying rowInput.writeBack), at every preview (OFF: no write is offered) and at the confirmation (OFF: 404, nothing is read or written). The write is the person's own edit, with their field and record rights; no schedule or automation run reaches it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing. danger=high: ON lets data read from an external system be written to business rows.",
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "A rule creator can let row editors run an approved external read with the creator's access. When exactly one row matches, editors see only the proposed field changes and can confirm them as their own edit. Requires INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED, AUTOMATION_STEP_OUTPUTS_ENABLED and INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED. Default OFF, exact literal 'true' only.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowFillEnabled',
   },
   {
     key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',
@@ -1618,12 +1674,138 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     key: 'MULTI_ORG_ENABLED',
     type: 'boolean',
     activationValue: 'true',
+    dependsOn: [
+      'MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED',
+      'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
+      'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
+    ],
+    conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'],
+    danger: 'high',
+    purpose:
+      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Strict (MO-S1): a session request acts in the organization of its verified claim only (no x-tenant-id backfill), a request without an active organization is refused, and suspended or closed organizations are not issued. ENABLE_PLM is on when unset, except under PRODUCT_MODE=attendance, where PLM is off whatever it says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions. MO-A3a: it also gates POST /api/admin/orgs/rules/single-home (the persisted `single_home` rule between shadow and enforcing); off, that route answers 409 MULTI_ORG_DISABLED.",
+    source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
+    rules: [
+      {
+        kind: 'requires',
+        id: 'multi-org-without-prerequisites',
+        description:
+          'MULTI_ORG_ENABLED is on but the stock-preparation tenant claim, integration-scoped DingTalk credentials or realtime revalidation is not: strict mode would leave an organization selector or a shared credential in place.',
+      },
+      {
+        kind: 'conflicts',
+        id: 'multi-org-with-unscoped-login-or-bypass',
+        description:
+          'MULTI_ORG_ENABLED is on together with DingTalk e-mail auto-link, auto-provision, RBAC_BYPASS, PLM or the metrics stream: each admits or authorizes people, or serves data, without regard to organization.',
+      },
+    ],
+  },
+  // ── MO-S1: the older switches the strict-mode readiness report reads (MULTI_ORG_ENABLED is registered above) ──
+  {
+    key: 'DINGTALK_AUTH_AUTO_LINK_EMAIL',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['1', 'true', 'yes', 'on', 'enabled'],
     dependsOn: [],
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions. MO-A3a: it also gates POST /api/admin/orgs/rules/single-home (the persisted `single_home` rule between shadow and enforcing); off, that route answers 409 MULTI_ORG_DISABLED.",
-    source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
+      "DingTalk sign-in links to an existing local account by e-mail. Default OFF; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be off under MULTI_ORG_ENABLED.",
+    source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldAutoLinkEmail',
+  },
+  {
+    key: 'DINGTALK_AUTH_AUTO_PROVISION',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['1', 'true', 'yes', 'on', 'enabled'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "DingTalk sign-in creates a local account for an unknown person. Default OFF; trimmed, case-folded 1/true/yes/on/enabled turn it on. Must be off under MULTI_ORG_ENABLED.",
+    source: 'packages/core-backend/src/auth/dingtalk-account-admission-flags.ts#shouldAutoProvision',
+  },
+  {
+    key: 'DINGTALK_ALLOWED_CORP_IDS',
+    type: 'list',
+    listEncoding: 'comma-or-space-set',
+    activationValue: 'comma-separated DingTalk enterprise ids; empty or unset = no allowlist',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      'Allowlist of DingTalk enterprises for sign-in; auto-provision refuses to create an account while it is empty. The value identifies enterprises, so only its count is ever printed.',
+    source: 'packages/core-backend/src/integrations/dingtalk/runtime-policy.ts#readDingTalkAllowedCorpIds',
+  },
+  {
+    key: 'DINGTALK_CONTAINER_LOGIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['true', '1', 'yes'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      'In-container DingTalk sign-in (POST /api/auth/login/dingtalk/container). Default OFF; trimmed, case-folded true/1/yes turn it on.',
+    source: 'packages/core-backend/src/auth/dingtalk-container-login-flag.ts#isDingTalkContainerLoginEnabled',
+  },
+  {
+    key: 'DIRECTORY_DEPROVISION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    activationValues: ['true', '1', 'yes'],
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Directory sync carries out departures (disables access) instead of only queueing them for review. Default OFF; trimmed, case-folded true/1/yes turn it on.',
+    source: 'packages/core-backend/src/directory/deprovision-flag.ts#isDirectoryDeprovisionEnabled',
+  },
+  {
+    key: 'APPROVAL_S1_ORG_PIN_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    caseInsensitive: true,
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Approval instance reads are pinned to the instance's organization. Default OFF; trimmed, case-folded 'true'.",
+    source: 'packages/core-backend/src/services/approval-instance-readability.ts#isOrgPinEnabled',
+  },
+  {
+    key: 'ENABLE_PLM',
+    type: 'boolean',
+    activationValue: 'true',
+    offValues: ['0', 'false', 'no', 'off', 'disabled'],
+    inactiveWhen: { key: 'PRODUCT_MODE', values: ['attendance', 'attendance-focused'] },
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      'PLM surfaces. ON when unset or unrecognised; only trimmed, case-folded 0/false/no/off/disabled turn it off (PRODUCT_MODE=attendance also turns it off). Must be off under MULTI_ORG_ENABLED.',
+    source: 'packages/core-backend/src/config/product-mode.ts#isPlmEnabled',
+  },
+  {
+    key: 'RBAC_BYPASS',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Test and development bypass of permission checks in the attendance plugin, the exact literal 'true'. Must not be set on a deployment, and never together with MULTI_ORG_ENABLED.",
+    source: 'plugins/plugin-attendance/index.cjs#RBAC_BYPASS',
+  },
+  {
+    key: 'ENABLE_METRICS_STREAM',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Pushes process-wide metrics over a socket namespace; it has no organization scope. Default OFF; the exact literal 'true'.",
+    source: 'packages/core-backend/src/services/metrics-stream-flag.ts#isMetricsStreamEnabled',
   },
 ])
 
@@ -1642,6 +1824,9 @@ export const GLOBAL_HISTORY_FLAG_KEYS = Object.freeze(GLOBAL_HISTORY_FLAG_MANIFE
 export function isActivated(spec, rawValue) {
   if (spec.type !== 'boolean') return false
   const value = String(rawValue ?? '')
+  // Older readers: on unless switched off (`offValues`), or on for any of several words (`activationValues`).
+  if (spec.offValues) return !spec.offValues.includes(value.trim().toLowerCase())
+  if (spec.activationValues) return spec.activationValues.includes(value.trim().toLowerCase())
   if (spec.caseInsensitive) return value.trim().toLowerCase() === spec.activationValue
   return value === spec.activationValue
 }
@@ -1673,6 +1858,8 @@ export function isMisconfiguredTruthy(spec, rawValue) {
  */
 export function countListEntries(rawValue, encoding) {
   if (typeof rawValue !== 'string') return 0
+  // A reader that splits on commas and white space and keeps each entry once (the DingTalk enterprise allowlist).
+  if (encoding === 'comma-or-space-set') return new Set(rawValue.split(/[\s,]+/).filter(Boolean)).size
   if (encoding === 'json-array') {
     try {
       const entries = JSON.parse(rawValue)
@@ -1721,6 +1908,20 @@ export function isValueRedactedType(spec) {
 }
 
 /**
+ * Keys that are not switches but that the reader of a switch also looks at (`inactiveWhen`). The status helper observes
+ * them for the rules; they are not listed as flags.
+ */
+export const GLOBAL_HISTORY_CONTEXT_KEYS = Object.freeze([
+  ...new Set(GLOBAL_HISTORY_FLAG_MANIFEST.flatMap((spec) => (spec.inactiveWhen ? [spec.inactiveWhen.key] : []))),
+])
+
+/** `isActivated` with the whole environment: a switch its reader ignores under another setting is not on. */
+export function isActivatedIn(spec, flags) {
+  if (spec.inactiveWhen && spec.inactiveWhen.values.includes(String(flags[spec.inactiveWhen.key] ?? ''))) return false
+  return isActivated(spec, flags[spec.key])
+}
+
+/**
  * Evaluate every `requires`/`requires-exact`/`conflicts` rule in the manifest against a flat env-like flag map
  * (`{ [key]: string | null | undefined }`). Returns a list of violations; empty = no illegal
  * combination present. `requires-exact` compares the dependency's raw value with its
@@ -1732,13 +1933,13 @@ export function evaluateFlagRules(flags) {
     const rules = spec.rules || []
     for (const rule of rules) {
       if (rule.kind === 'requires' || rule.kind === 'requires-exact') {
-        const selfOn = isActivated(spec, flags[spec.key])
+        const selfOn = isActivatedIn(spec, flags)
         if (!selfOn) continue
         const unmet = spec.dependsOn.filter((depKey) => {
           const depSpec = GLOBAL_HISTORY_FLAG_BY_KEY[depKey]
           return depSpec && (rule.kind === 'requires-exact'
             ? flags[depKey] !== depSpec.activationValue
-            : !isActivated(depSpec, flags[depKey]))
+            : !isActivatedIn(depSpec, flags))
         })
         if (unmet.length > 0) {
           violations.push({
@@ -1749,11 +1950,11 @@ export function evaluateFlagRules(flags) {
           })
         }
       } else if (rule.kind === 'conflicts') {
-        const selfOn = isActivated(spec, flags[spec.key])
+        const selfOn = isActivatedIn(spec, flags)
         if (!selfOn) continue
         const active = spec.conflictsWith.filter((otherKey) => {
           const otherSpec = GLOBAL_HISTORY_FLAG_BY_KEY[otherKey]
-          return otherSpec && isActivated(otherSpec, flags[otherKey])
+          return otherSpec && isActivatedIn(otherSpec, flags)
         })
         if (active.length > 0) {
           violations.push({

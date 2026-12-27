@@ -249,7 +249,7 @@ test('F7: all three Q7 predicates use ONE \\gset host pattern, defined outside a
   assert.equal(depth, 0, 'the \\gset must not sit inside an \\if block')
 })
 
-test('F7: the guard-derived case table covers every host class at its exact edges', () => {
+test('F7: the case table covers the edges of the stored host pattern', () => {
   const counted = new Set(INTERNAL_TARGET_CASES.filter(c => c[1]).map(c => c[0]))
   const skipped = new Set(INTERNAL_TARGET_CASES.filter(c => !c[1]).map(c => c[0]))
   for (const u of ['https://172.16.0.0/', 'https://172.31.255.255/', 'https://fake-svc.internal/x',
@@ -264,6 +264,10 @@ test('F7: the guard-derived case table covers every host class at its exact edge
     'https://[::ffff:c0a9:0]/', 'https://[::ffff:b00:1]/', 'https://[::ffff:7eff:1]/',
     'https://[::ffff:a9ff:1]/']) {
     assert.ok(skipped.has(u), `case table must NOT count ${u}`)
+  }
+  for (const ip of ['::2', '::7f00:1', 'fec0::1', '2001:db8::1']) {
+    const url = `https://[${ip}]/`
+    assert.deepEqual(INTERNAL_TARGET_CASES.find(([u]) => u === url), [url, false, 'floor'])
   }
 })
 

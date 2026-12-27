@@ -5,6 +5,8 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
 import { installTodoReturn } from './todo/todoReturn'
+import { installTaskListReturn } from './tasks/taskListReturn'
+import './styles/tasks-touch.css'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 // MetaSheet design tokens (single source of truth per the UI foundation
@@ -19,6 +21,7 @@ import './styles/calendar-source-palette.css'
 // `style="width: …"` / `style="margin-…"` attributes purged from the
 // approval/workflow surface set so the no-static-style= gate has a home.
 import './styles/form-layout-utilities.css'
+import './styles/employee-mobile.css'
 import App from './App.vue'
 import { probeDeleteTransport } from './utils/delete-fallback'
 import { installPermissionSnapshotRefresh, useAuth } from './composables/useAuth'
@@ -56,6 +59,7 @@ const router = createRouter({
   routes: appRoutes,
 })
 installTodoReturn(router)
+installTaskListReturn(router)
 
 function requiresPasswordChange(user: unknown): boolean {
   if (!user || typeof user !== 'object') return false
