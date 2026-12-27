@@ -1027,6 +1027,22 @@ describe('useAuth', () => {
     })
   })
 
+  it.each([0, 503])('keeps the token and checks again after session status %s', async status => {
+    const auth = useAuth()
+    auth.setToken('existing-token')
+    const fetchMock = vi.fn()
+    if (status === 0) fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    else fetchMock.mockResolvedValueOnce(Response.json({ success: false, code: 'AUTH_UNAVAILABLE' }, { status }))
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await auth.bootstrapSession()).toMatchObject({ ok: false, status })
+    expect(auth.getToken()).toBe('existing-token')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await auth.bootstrapSession()).toMatchObject({ ok: true, status: 200 })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('clears stale tokens when bootstrap session receives 401', async () => {
     store.auth_token = 'stale-token'
     store.user_roles = JSON.stringify(['admin'])

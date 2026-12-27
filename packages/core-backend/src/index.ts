@@ -5407,7 +5407,7 @@ export class MetaSheetServer {
     try {
       const collabService = this.injector.get(ICollabService)
       collabService.setTokenVerifier(async (token: string) => {
-        const user = await authService.verifyToken(token, ...this.strictTokenOptions())
+        const user = await authService.verifyToken(token, { ...this.strictTokenOptions()[0], throwOnReadFailure: true })
         return user?.id?.toString() ?? null
       })
       collabService.setSheetRoomAuthChecker(async ({ sheetId, userId }) => {

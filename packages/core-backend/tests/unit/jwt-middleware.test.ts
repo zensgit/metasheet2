@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import type { Request, Response, NextFunction } from 'express'
-import { describe, expect, it, vi } from 'vitest'
+import * as jwt from 'jsonwebtoken'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const authServiceMocks = vi.hoisted(() => ({
   verifyToken: vi.fn(),
@@ -8,6 +10,14 @@ const authServiceMocks = vi.hoisted(() => ({
 const metricsMocks = vi.hoisted(() => ({
   jwtAuthFail: { inc: vi.fn() },
   authFailures: { inc: vi.fn() },
+}))
+
+const db = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn(), getInternalPool: () => null }))
+vi.mock('../../src/integration/db/connection-pool', () => ({ poolManager: { get: () => db } }))
+vi.mock('../../src/security/SecretManager', () => ({ secretManager: { get: () => process.env.JWT_SECRET } }))
+vi.mock('../../src/rbac/service', () => ({
+  isAdmin: async () => false,
+  listUserPermissions: async () => ['attendance:read'],
 }))
 
 vi.mock('../../src/auth/AuthService', () => ({
@@ -19,6 +29,7 @@ vi.mock('../../src/metrics/metrics', () => ({
 }))
 
 import { isPublicFormAuthBypass, isWhitelisted, jwtAuthMiddleware, optionalJwtAuthMiddleware } from '../../src/auth/jwt-middleware'
+import { markRequestStrict } from '../../src/org/multi-org-mode'
 
 describe('jwt auth whitelist', () => {
   it('does not whitelist metrics endpoints anymore', () => {
@@ -111,7 +122,7 @@ describe('jwt auth middleware', () => {
 
     await jwtAuthMiddleware(req, res, next)
 
-    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('tenant-token')
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('tenant-token', { throwOnReadFailure: true })
     expect(req.user).toMatchObject({
       id: 'user-1',
       tenantId: 'tenant_42',
@@ -385,12 +396,11 @@ describe('jwt auth middleware', () => {
     expect(next).not.toHaveBeenCalled()
   })
 
-  it('ignores stale bearer tokens on public form routes so DingTalk re-auth can start', async () => {
+  it.each(['expired token', 'lost connection'])('public form with a stored sign-in after an %s', async (reason) => {
     metricsMocks.jwtAuthFail.inc.mockClear()
     metricsMocks.authFailures.inc.mockClear()
-    const expiredError = new Error('jwt expired')
-    expiredError.name = 'TokenExpiredError'
-    authServiceMocks.verifyToken.mockRejectedValue(expiredError)
+    if (reason === 'expired token') authServiceMocks.verifyToken.mockResolvedValue(null)
+    else authServiceMocks.verifyToken.mockRejectedValue(new Error('Connection lost'))
 
     const req = {
       method: 'GET',
@@ -409,10 +419,16 @@ describe('jwt auth middleware', () => {
     await optionalJwtAuthMiddleware(req, res, next)
 
     expect(req.user).toBeUndefined()
-    expect(res.status).not.toHaveBeenCalled()
     expect(metricsMocks.jwtAuthFail.inc).not.toHaveBeenCalled()
     expect(metricsMocks.authFailures.inc).not.toHaveBeenCalled()
-    expect(next).toHaveBeenCalledTimes(1)
+    if (reason === 'expired token') {
+      expect(res.status).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledTimes(1)
+    } else {
+      // Going on without a user would throw the filled-in form away, or store it without its sender.
+      expect(res.status).toHaveBeenCalledWith(503)
+      expect(next).not.toHaveBeenCalled()
+    }
   })
 
   it('optional public form auth bypass does not fail when no bearer token is present', async () => {
@@ -432,4 +448,93 @@ describe('jwt auth middleware', () => {
     expect(authServiceMocks.verifyToken).not.toHaveBeenCalled()
     expect(next).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('production session checks', () => {
+  const key = randomUUID()
+  const claims = { userId: randomUUID(), sid: randomUUID(), tenantId: randomUUID() }
+  const user = { id: claims.userId, role: 'user', is_active: true, activation_status: 'activated' }
+  let auth: import('../../src/auth/AuthService').AuthService
+
+  beforeEach(async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('JWT_SECRET', key)
+    const { AuthService } = await vi.importActual<typeof import('../../src/auth/AuthService')>('../../src/auth/AuthService')
+    auth = new AuthService()
+    authServiceMocks.verifyToken.mockImplementationOnce(auth.verifyToken.bind(auth))
+    metricsMocks.jwtAuthFail.inc.mockClear()
+    metricsMocks.authFailures.inc.mockClear()
+    db.query.mockReset()
+    db.transaction.mockReset()
+  })
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  async function check(token: string, multiOrgStrict = false) {
+    const req = { headers: { authorization: `Bearer ${token}`, 'x-tenant-id': randomUUID() } } as unknown as Request
+    if (multiOrgStrict) markRequestStrict(req, true)
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Response
+    const next = vi.fn()
+    await jwtAuthMiddleware(req, res, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(req.user).toBeUndefined()
+    expect(req.authenticatedTenantId).toBeUndefined()
+    return res
+  }
+
+  it.each([
+    'users', 'user_session_revocations', 'user_sessions', 'user_orgs', 'orgs', 'strict transaction',
+  ])(
+    'returns 503 without a bad-token metric on a failed %s read', async (source) => {
+      const strict = source === 'strict transaction'
+      const failure = Object.assign(new Error('Read failed'), { code: source === 'orgs' ? '42P01' : '08006' })
+      db.transaction.mockRejectedValue(failure)
+      db.query.mockImplementation(async (sql: string) => {
+        if (sql.includes(`FROM ${source}`)) throw failure
+        if (sql.includes('FROM users')) return { rows: [user] }
+        if (sql.includes('FROM user_sessions')) return { rows: [{ active: true }] }
+        return { rows: [] }
+      })
+      const payload = strict ? { ...claims, sid: `xs.${claims.sid}`, xa: true } : claims
+      const token = jwt.sign(payload, key)
+      const res = await check(token, source === 'orgs')
+      if (strict) expect(db.transaction).toHaveBeenCalledOnce()
+      else expect(db.query.mock.calls.at(-1)?.[0]).toContain(`FROM ${source}`)
+      if (source === 'orgs') {
+        expect(authServiceMocks.verifyToken).toHaveBeenLastCalledWith(token, { multiOrgStrict: true, throwOnReadFailure: true })
+        const legacy = await auth.verifyToken(token, { multiOrgStrict: true })
+        expect(legacy?.id).toBe(user.id)
+        expect(legacy?.tenantId).toBeUndefined()
+      }
+      expect(res.status).toHaveBeenCalledWith(503)
+      expect(res.json).toHaveBeenCalledWith({
+        ok: false, error: { code: 'AUTH_UNAVAILABLE', message: '系统暂时无法确认您的登录，请稍后再试。' },
+      })
+      expect(metricsMocks.jwtAuthFail.inc).not.toHaveBeenCalled()
+      expect(metricsMocks.authFailures.inc).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ['missing user', 1], ['inactive user', 1], ['revoked', 2], ['ended', 3],
+    ['bad signature', 0], ['expired', 0], ['wrong kind', 0],
+  ] as const)(
+    'still refuses %s with 401', async (reason, reads) => {
+      const payload = reason === 'wrong kind' ? { ...claims, type: 'invite' } : claims
+      const token = jwt.sign(payload, reason === 'bad signature' ? randomUUID() : key, {
+        expiresIn: reason === 'expired' ? -1 : 60,
+      })
+      const now = new Date()
+      db.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM users')) return { rows: reason === 'missing user' ? [] : [{ ...user, is_active: reason !== 'inactive user' }] }
+        if (sql.includes('FROM user_session_revocations')) return { rows: reason === 'revoked' ? [{ revoked_after: now, updated_at: now }] : [] }
+        return { rows: [{ active: reason !== 'ended' }] }
+      })
+      const res = await check(token)
+      expect(db.query).toHaveBeenCalledTimes(reads)
+      expect(res.status).toHaveBeenCalledWith(401)
+      expect(metricsMocks.jwtAuthFail.inc).toHaveBeenCalledWith({ reason: 'invalid_token' })
+      expect(metricsMocks.authFailures.inc).toHaveBeenCalledOnce()
+      await expect(auth.verifyToken(token)).resolves.toBeNull()
+    },
+  )
 })

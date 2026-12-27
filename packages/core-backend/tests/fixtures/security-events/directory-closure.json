@@ -2461,7 +2461,7 @@
       "symbol": "login",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "86b03ccb21b4e0a5f6656684e653c986f0cb5412cddc24bd44e24d745f5f7e13",
+      "sha256": "9b0f7c1ff2cea5d344f524215523157f3d658d54259146a9099eb560f0430956",
       "coverage": "pending_other_source"
     },
     {
