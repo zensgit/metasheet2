@@ -237,6 +237,15 @@ describe('SQL Server read deadline', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('reports the stricter request timeout of the source as a timeout, only for a bounded read', async () => {
+    const { reader, request } = sqlServer()
+    const own = Object.assign(new Error('driver limit'), { code: 'ETIMEOUT' })
+    request.query.mockRejectedValueOnce(own).mockRejectedValueOnce(own)
+    expect(await reader.select('items', options)).toMatchObject(timeout)
+    expect((await reader.select('items', { limit: 100 })).error).toBe(own)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('ends a queued request and releases a late checkout without sending SQL', async () => {
     const checkout = deferred<object>()
     const sent = vi.fn()

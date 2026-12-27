@@ -373,7 +373,9 @@ export class MSSQLAdapter extends BaseDataAdapter {
         }
       }
     } catch (error) {
-      return { data: [], error: timedOut ? new SqlReadTimeout() : error as Error }
+      // The source's own, stricter request timeout can end a bounded read first (driver code ETIMEOUT).
+      const expired = timedOut || (deadline !== undefined && (error as { code?: string })?.code === 'ETIMEOUT')
+      return { data: [], error: expired ? new SqlReadTimeout() : error as Error }
     } finally {
       if (timer !== undefined) clearTimeout(timer)
     }
