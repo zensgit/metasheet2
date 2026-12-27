@@ -1569,6 +1569,11 @@ onMounted(() => {
 .meta-cell-editor__date :deep(.ms-date),
 .meta-cell-editor__date :deep(.ms-date__field) { width: 100%; max-width: 100%; }
 .meta-cell-editor__date :deep(.ms-date__input) { width: auto; flex: 1; min-width: 0; }
+/* Cross-month .focus() does not match :focus-visible in Firefox or WebKit. */
+.meta-cell-editor__date :deep(.ms-cal__day:focus) {
+  outline: 2px solid var(--ms-color-primary, #2563eb);
+  outline-offset: 1px;
+}
 .meta-cell-editor__datetime-wrap { position: relative; display: flex; align-items: center; gap: 4px; width: 100%; }
 .meta-cell-editor__datetime-wrap :deep(.meta-datetime-input) { flex: 1; min-width: 0; width: auto; }
 .meta-cell-editor__input--invalid { border-color: #d14343 !important; }
