@@ -48,7 +48,7 @@ function reasonOfThrown(error) {
   return 'source_error'
 }
 
-/** The database driver's dates become the text the HTTP route's JSON body already shows for the same read. */
+/** A moment, from a column that keeps one, becomes ISO text; days and clock times without a zone already come as text. */
 function withTextDates(row) {
   return Object.fromEntries(Object.entries(row).map(([column, cell]) => [
     column,

@@ -38,7 +38,11 @@ const CREATOR = `u_cc_creator_${RUN}`
 const OWNER = `u_cc_owner_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
-const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const ENV = [
+  'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
+  'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+  'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV,
+]
 const q = (sqlText: string, params?: unknown[]) => poolManager.get().query(sqlText, params)
 
 /** The row's own workspace, whatever hint the client sent. */
@@ -389,6 +393,8 @@ describeIfDatabase('call_connection rules on real tables', () => {
       const confirm = ({ recordVersion, digest }: { recordVersion: number; digest: string }) => post('/write-back', { recordId: RECORD, recordVersion, digest })
       const row = async () => (await q(`SELECT version, data FROM meta_records WHERE id = $1`, [RECORD])).rows[0] as { version: number; data: Record<string, unknown> }
 
+      const privateRule = await supertest(app).post(`/sheets/${SHEET}/row-fills/${rule.id}`).send({ recordId: RECORD })
+      expect([privateRule.status, privateRule.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
       const first = await offer()
       expect(first).toMatchObject({ ready: true, changes: [{ fieldId: RESULT, column: 'code', current: 'before', value: FOUND }] })
       expect((await row()).data[RESULT], 'a preview writes nothing').toBe('before')
@@ -427,6 +433,30 @@ describeIfDatabase('call_connection rules on real tables', () => {
     await expect(db.transaction().execute((trx) => transformDown(trx as never))).rejects.toThrow('transform_records rules still exist')
     expect(await constraintDef()).toContain('transform_records')
     await q(`DELETE FROM automation_rules WHERE id = $1`, [rule.id])
+  })
+
+  it('neither migration is undone while a branch holds its step; json that is no step does not count', async () => {
+    const undo = (migration: typeof down) => db.transaction().execute(async (trx) => {
+      await migration(trx as never)
+      throw new Error('undone') // rolls the narrower constraint back
+    })
+    for (const [type, migration] of [['call_connection', down], ['transform_records', transformDown]] as const) {
+      const actions = [{ type, config: {} }]
+      for (const [actionConfig, list, outcome] of [
+        [{ branches: [{ key: 'a', actions }] }, null, `${type} rules still exist`],
+        [{}, [{ type: 'record_click', config: {} }, { type: 'condition_branch', config: { branches: [], defaultBranch: { key: 'd', actions } } }], `${type} rules still exist`],
+        [{ note: type }, type, 'undone'],
+        [null, null, 'undone'],
+      ] as const) {
+        await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+        await q(
+          `INSERT INTO automation_rules (id, sheet_id, trigger_type, action_type, action_config, actions) VALUES ($1, $2, 'record.created', 'condition_branch', $3::jsonb, $4::jsonb)`,
+          [`rule_nested_${RUN}`, SHEET, JSON.stringify(actionConfig), list && JSON.stringify(list)],
+        )
+        await expect(undo(migration), JSON.stringify([actionConfig, list])).rejects.toThrow(outcome)
+      }
+    }
+    await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
   })
 
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {

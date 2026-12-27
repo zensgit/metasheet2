@@ -15,6 +15,7 @@
             </button>
           </div>
           <div v-if="loadingSchedule" class="directory-admin__empty">自动同步观测加载中...</div>
+          <p v-else-if="scheduleLoadFailed" class="directory-admin__status directory-admin__status--error">自动同步观测加载失败</p>
           <div v-else-if="!scheduleSnapshot" class="directory-admin__empty">暂无自动同步观测</div>
           <article v-else class="directory-admin__schedule-card">
             <div class="directory-admin__chips">
@@ -68,6 +69,7 @@
             </div>
           </div>
           <div v-if="loadingAlerts" class="directory-admin__empty">最近告警加载中...</div>
+          <p v-else-if="alertsLoadFailed" class="directory-admin__status directory-admin__status--error">最近告警加载失败</p>
           <div v-else-if="filteredAlerts.length === 0" class="directory-admin__empty">暂无告警</div>
           <article v-for="alert in filteredAlerts" :key="alert.id" class="directory-admin__alert">
             <div class="directory-admin__alert-head">
@@ -85,6 +87,9 @@
               </div>
             </div>
             <p>{{ alert.message }}</p>
+            <p v-if="unconfirmedAlertIds.has(alert.id) && !alert.acknowledgedAt" role="alert" class="directory-admin__status directory-admin__status--error">
+              无法确认告警处理结果，请刷新告警列表核对
+            </p>
             <p v-if="alert.acknowledgedAt" class="directory-admin__hint">
               确认时间：{{ formatDateTime(alert.acknowledgedAt) }}{{ alert.acknowledgedBy ? ` · ${alert.acknowledgedBy}` : '' }}
             </p>
@@ -92,10 +97,10 @@
               <button
                 class="directory-admin__button directory-admin__button--secondary"
                 type="button"
-                :disabled="acknowledgingAlertId === alert.id || Boolean(alert.acknowledgedAt)"
+                :disabled="acknowledgingAlertIds.has(alert.id) || Boolean(alert.acknowledgedAt)"
                 @click="void acknowledgeAlert(alert)"
               >
-                {{ acknowledgingAlertId === alert.id ? '确认中...' : alert.acknowledgedAt ? '已确认' : '确认告警' }}
+                {{ acknowledgingAlertIds.has(alert.id) ? '确认中...' : alert.acknowledgedAt ? '已确认' : '确认告警' }}
               </button>
             </div>
           </article>
@@ -108,8 +113,10 @@ import { directoryManagementKey } from './useDirectoryManagement'
 
 const {
   acknowledgeAlert,
-  acknowledgingAlertId,
+  acknowledgingAlertIds,
+  unconfirmedAlertIds,
   alertCounts,
+  alertsLoadFailed,
   alertFilter,
   alertFilterOptions,
   filteredAlerts,
@@ -123,6 +130,7 @@ const {
   readObservationStatusClass,
   readObservationStatusLabel,
   readTriggerSourceLabel,
+  scheduleLoadFailed,
   scheduleSnapshot,
   selectedIntegration,
   updateAlertFilter,

@@ -437,7 +437,9 @@ describe('the enterprise switcher in the application shell', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-switch-available]')?.textContent).toBe('true'))
     const chip = root.querySelector('[data-testid="shell-org-chip"]')
     expect(chip?.previousElementSibling?.getAttribute('data-shell-nav-menu')).toBe('recent')
-    expect(chip?.nextElementSibling?.getAttribute('data-shell-nav-menu')).toBe('account')
+    const directory = chip?.nextElementSibling
+    expect(directory?.getAttribute('aria-label')).toBe('通讯录')
+    expect(directory?.nextElementSibling?.getAttribute('data-shell-nav-menu')).toBe('account')
     await click(root, '[data-testid="org-chip-trigger"]')
     expect(root.querySelector('[data-testid="org-chip-settings"]')).toBeNull()
     shell.capabilities.isPlatformAdmin = true
@@ -560,6 +562,79 @@ const CURRENT_BY_LOCATION: Array<[string, string]> = [
 ]
 
 describe('attendance sections on the platform top bar', () => {
+  it.each(['folded', 'inside', 'header', 'dialog', 'expanded', 'desktop', 'moved', 'reopened', 'route'])('restores directory focus only to a folded navigation bar (%s)', async state => {
+    const screen = Object.assign(new EventTarget(), { matches: state === 'expanded' })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(max-width: 768px)' ? screen : Object.assign(new EventTarget(), { matches: false }),
+    )
+    const fetch = vi.spyOn(api, 'apiFetch').mockImplementation(async () =>
+      Response.json({ ok: true, data: { items: [], departments: [], total: 0, pageSize: 30 } }))
+    try {
+      const root = await mountShell()
+      const burger = root.querySelector<HTMLButtonElement>('.nav-burger')!
+      if (state === 'expanded') burger.click()
+      const trigger = root.querySelector<HTMLButtonElement>('.nav-actions button[aria-haspopup="dialog"]')!
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-labelledby="directory-dialog-title"]')!
+      dialog.showModal = () => { dialog.open = true }
+      trigger.click()
+      await flush()
+      expect(dialog.open).toBe(true)
+      expect(dialog.querySelector('.results')).not.toBeNull()
+      if (state !== 'desktop' && state !== 'expanded') {
+        screen.matches = true
+        screen.dispatchEvent(new Event('change'))
+        await flush()
+        expect(burger.getAttribute('aria-expanded')).toBe('false')
+      }
+
+      // Native close restores focus before it queues the close event.
+      dialog.open = false
+      trigger.blur()
+      // Both engines can leave focus in the results until Vue unmounts them.
+      if (state === 'inside') dialog.querySelector('.results')!.appendChild(document.createElement('input')).focus()
+      if (state === 'header') dialog.querySelector<HTMLButtonElement>('header button')!.focus()
+      if (state === 'dialog') {
+        dialog.tabIndex = -1
+        dialog.focus()
+      }
+      const other = root.appendChild(document.createElement('button'))
+      if (state === 'moved') other.focus()
+      if (state === 'reopened') trigger.click()
+      if (state === 'route') await goTo('/login')
+      await flush()
+      const previous = document.activeElement
+      expect(previous).not.toBe(burger)
+      if (['inside', 'header', 'dialog'].includes(state)) expect(dialog.contains(previous)).toBe(true)
+      dialog.dispatchEvent(new Event('close'))
+      await flush()
+      const shouldRestore = ['folded', 'inside', 'header', 'dialog'].includes(state)
+      expect(document.activeElement === burger).toBe(shouldRestore)
+      if (!shouldRestore) expect(document.activeElement).toBe(previous)
+      expect(dialog.isConnected).toBe(state !== 'route')
+      expect(!!document.querySelector('dialog[aria-labelledby="directory-dialog-title"] .results')).toBe(state === 'reopened')
+      if (state === 'folded') {
+        burger.blur()
+        dialog.dispatchEvent(new Event('close'))
+        await flush()
+        expect(document.activeElement).toBe(document.body)
+      }
+    } finally {
+      fetch.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('places directory search beside the account and hides it on login', async () => {
+    const root = await mountShell()
+    const trigger = root.querySelector('.nav-actions button[aria-haspopup="dialog"]')
+    expect(trigger?.textContent?.trim()).toBe('')
+    expect(trigger?.getAttribute('aria-label')).toBe('通讯录')
+    expect(trigger?.getAttribute('title')).toBe('通讯录')
+    expect(trigger?.nextElementSibling).toBe(root.querySelector('.nav-account'))
+    await goTo('/login')
+    expect(root.querySelector('.nav-actions button[aria-haspopup="dialog"]')).toBeNull()
+  })
+
   it('offers 考勤 as a menu, first on the row, where the single link to /attendance used to be', async () => {
     applyFlags({ attendanceAdmin: true, workflow: true })
     const root = await mountShell()

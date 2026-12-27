@@ -168,10 +168,10 @@ describe('integration workbench service', () => {
   })
 
   it('requests only the automation connection view with the current scope', async () => {
-    apiFetchMock.mockResolvedValue(jsonResponse([{ id: 'sys_shared', access: 'shared' }]))
+    apiFetchMock.mockResolvedValue(jsonResponse([{ id: 'sys_shared', access: 'shared', name: 'ERP' }]))
     const result = await listAutomationConnections({ tenantId: 'default', workspaceId: 'ws_1' })
     expect({ result, calls: apiFetchMock.mock.calls }).toEqual({
-      result: [{ id: 'sys_shared', access: 'shared' }],
+      result: [{ id: 'sys_shared', access: 'shared', name: 'ERP' }],
       calls: [['/api/integration/external-systems?tenantId=default&workspaceId=ws_1&view=automation&limit=500']],
     })
   })
@@ -635,6 +635,7 @@ describe('externalSystemScopeWriteBlock (回退来的行在当前作用域内改
   it('文案必须说出测试连接仍会写这行 —— 置灰的量 ≠ 实际写不动的量', () => {
     const message = externalSystemScopeWriteBlock({ workspaceId: null }, { workspaceId: 'default' })
     expect(message).toContain('测试连接')
+    expect(message).toContain('SQL 连接只有所有者能测')
     expect(message).toContain('测试结果会更新这条共享连接')
     expect(message).toContain('实施人员在「实施设置」里修改')
     expect(message).not.toMatch(/409|404|status|清空/)

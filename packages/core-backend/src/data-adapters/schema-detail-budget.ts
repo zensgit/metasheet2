@@ -24,7 +24,7 @@ export const SCHEMA_DETAIL_BUDGET_ENV = 'DATA_SOURCE_SCHEMA_DETAIL_BUDGET_MS'
  * a caller that opts into the several-hundred-round-trip listing gets a coded, explainable refusal
  * quickly instead of holding a pooled connection for minutes. Raise it per deployment with
  * DATA_SOURCE_SCHEMA_DETAIL_BUDGET_MS (or pass budgetMs explicitly; <= 0 disables it, which is what
- * the plugin facade does to keep its pre-existing unbounded behaviour — see data-source-plugin-facade.ts).
+ * the write plugin facade does to keep its pre-existing unbounded behaviour — see data-source-plugin-facade.ts).
  */
 export const DEFAULT_SCHEMA_DETAIL_BUDGET_MS = 25_000
 

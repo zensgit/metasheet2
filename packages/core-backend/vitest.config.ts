@@ -274,6 +274,10 @@ export default defineConfig({
       // MO-A3a home organization: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/org-home.db.test.ts',
       'tests/integration/org-home-isolation.db.test.ts',
+      // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/strict-session.db.test.ts',
+      // MO-S1: the ways around the strict session gate (own scratch database).
+      'tests/integration/strict-session-bypasses.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -573,6 +577,9 @@ export default defineConfig({
       // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
       // report it green.
       'tests/integration/server-stop-open-connections.db.test.ts',
+      // API token issuance fence: writers race create and rotate on a real PostgreSQL; excluded from
+      // the no-DB job so describe.skip cannot report them green.
+      'tests/integration/api-token-issuance-fence.db.test.ts',
       // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
       // excluded from the no-DB job so describe.skip cannot report them green.
       'tests/integration/yjs-control-migration.db.test.ts',

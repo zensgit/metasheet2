@@ -60,6 +60,7 @@
       <div class="role-members__actions">
         <button
           class="role-members__add"
+          ref="addButton"
           data-role-member-add
           type="button"
           :disabled="memberActionDisabled"
@@ -69,6 +70,7 @@
         </button>
         <button
           class="role-members__remove"
+          ref="removeButton"
           data-role-member-remove
           type="button"
           :disabled="memberActionDisabled"
@@ -82,11 +84,16 @@
         class="role-members__operation"
         data-testid="role-member-authorization-status"
       >
-        <p data-testid="role-member-authorization-phase">{{ operationStatusText }}</p>
+        <p
+          data-testid="role-member-authorization-phase"
+          :class="{ 'role-members__feedback': feedbackInStatus }"
+          :data-tone="feedbackInStatus ? feedbackTone : undefined"
+        >{{ operationStatusText }}</p>
         <p v-if="operationPreviewText" data-testid="role-member-authorization-preview">{{ operationPreviewText }}</p>
         <button
           class="role-members__reread"
           type="button"
+          ref="rereadButton"
           data-testid="role-member-authorization-reread"
           :disabled="!rereadAllowed || submitting"
           @click="void rereadAuthorization()"
@@ -106,7 +113,7 @@
       </div>
     </div>
 
-    <p v-if="feedback" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
+    <p v-if="feedback && !feedbackInStatus" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
 
     <h4 class="role-members__roster">当前成员</h4>
     <p v-if="loading" class="role-members__status">正在加载成员...</p>
@@ -157,7 +164,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import type { AdminAuthorizationOperationPhase } from '../composables/useAdminAuthorizationOperation'
 import { useAuth } from '../composables/useAuth'
@@ -243,6 +250,9 @@ const phrase = ref('')
 const writeBusy = ref(false)
 const submitting = ref(false)
 const dialogVisible = ref(false)
+const addButton = ref<HTMLButtonElement | null>(null)
+const removeButton = ref<HTMLButtonElement | null>(null)
+const rereadButton = ref<HTMLButtonElement | null>(null)
 const accessGeneration = ref(0)
 const epoch = ref(0)
 const frozenHeldRoleIds = ref<string[]>([])
@@ -528,6 +538,10 @@ const showOperationStatus = computed(() => {
   return dialogVisible.value && phase === 'awaiting_confirmation'
 })
 
+const feedbackInStatus = computed(() => (
+  showOperationStatus.value && Boolean(feedback.value) && feedback.value === operationStatusText.value
+))
+
 function contextStill(token: number, userId: string, roleId: string): boolean {
   return token === epoch.value && selectedUserId.value === userId && props.roleId === roleId && !disposed
 }
@@ -740,21 +754,34 @@ function cancelAuthorization(): void {
     || phase === 'unverified_no_read'
     || phase === 'committing'
   ) return
-  closePendingAuthorization()
+  dismissAuthorization()
 }
 
 function dismissAuthorization(): void {
   if (dialogBusy.value) return
-  dialogVisible.value = false
-  const phase = operation.phase.value
-  if (
-    phase === 'pending'
-    || phase === 'committed'
-    || phase === 'verified'
-    || phase === 'unverified_no_read'
-  ) return
-  authorizationDraft.value = null
-  phrase.value = ''
+  if (operationPhase.value === 'awaiting_confirmation' && feedback.value === operationStatusText.value) feedback.value = ''
+  // The access read disables the opener before the dialog can remember it.
+  const trigger = authorizationDraft.value?.kind === 'assign-role' ? addButton.value : removeButton.value
+  const token = epoch.value
+  const userId = selectedUserId.value
+  const roleId = props.roleId
+  closePendingAuthorization()
+  void nextTick(() => {
+    if (!contextStill(token, userId, roleId) || props.actionsLocked || dialogVisible.value) return
+    const target = rereadAllowed.value
+      ? rereadButton.value
+      : memberActionDisabled.value ? null : trigger
+    if (!target) return
+    target.focus({ preventScroll: true })
+    // WebKit can scroll the dismissed input's container one frame after Escape.
+    requestAnimationFrame(() => {
+      if (disposed) return
+      requestAnimationFrame(() => {
+        if (!contextStill(token, userId, roleId) || document.activeElement !== target) return
+        target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      })
+    })
+  })
 }
 
 async function rereadAuthorization(): Promise<void> {
@@ -853,7 +880,9 @@ watch(selectedUserId, () => {
   clearMemberWriteRefusal()
   accessGeneration.value += 1
   epoch.value += 1
-  closePendingAuthorization('确认对象已变化，本次未写入。')
+  feedback.value = ''
+  const previewOnly = operationPhase.value === 'previewing' || operationPhase.value === 'awaiting_confirmation'
+  closePendingAuthorization(previewOnly ? '确认对象已变化，本次未写入。' : undefined)
   operation.syncContext()
   void recoverSelectedReceipt()
 })
@@ -928,16 +957,23 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
 }
 
 .role-members__write {
+  flex-wrap: wrap;
   align-items: flex-start;
 }
 
 .role-members__operation {
-  flex: 1;
+  flex: 1 1 22rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   justify-content: flex-start;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   padding: 8px 10px;
+}
+
+.role-members__operation p {
+  margin: 0;
 }
 
 .role-members__query {

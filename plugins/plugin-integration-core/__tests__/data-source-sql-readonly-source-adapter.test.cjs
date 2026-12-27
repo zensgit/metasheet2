@@ -133,6 +133,10 @@ async function main() {
       offset: 5,
       where: { FileCode: 'P-001', active: true, optional: null },
     })
+    // The approved reads ask for the names as spelled. The options of a stored pipeline cannot.
+    await a.read({ object: 'public.Items', limit: 25, options: { exactNames: true } })
+    await a.read({ object: 'public.Items', limit: 25, exactNames: true })
+    assert.deepEqual(f.calls.select.slice(1).map((call) => call.options), [{ limit: 25, offset: 0 }, { limit: 25, offset: 0, exactNames: true }])
   }
 
   // 4c. Filters are equality-only primitives. Structured operators/arrays remain out of scope for
@@ -827,13 +831,15 @@ async function main() {
   // 9. listObjects maps tables + views; getSchema(object) maps columns.
   {
     const f = fakeFacade({
-      getSchema: () => ({ tables: [{ name: 't', schema: 'public', columns: [] }], views: [{ name: 'v', columns: [] }] }),
+      getSchema: () => ({ tables: [{ name: 't', schema: 'public', columns: [], columnsLoaded: false }], views: [{ name: 'v', columns: [] }] }),
     })
     const a = adapterWith(f)
     const objs = await a.listObjects()
     assert.equal(objs.length, 2)
     assert.equal(objs[0].name, 'public.t')
     assert.equal(objs[0].kind, 'table')
+    assert.equal('schema' in objs[0], false, 'columns nobody read are left out, not shown as none')
+    assert.deepEqual(objs[1].schema, [])
     assert.equal(objs[1].name, 'v')
     assert.equal(objs[1].kind, 'view')
     const schema = await a.getSchema({ object: 'public.t' })

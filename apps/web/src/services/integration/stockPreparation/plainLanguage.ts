@@ -2342,6 +2342,13 @@ export const STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN: Record<string, StockPrepPl
   }),
 })
 
+export const STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN: StockPrepPlainEntry = Object.freeze({
+  zh: '没有收到写入结果,可能已经写入一部分或全部行。',
+  en: 'We didn’t receive the write result. Some or all rows may already be saved.',
+  zhNext: '请先看项目里的数据,再决定要不要重新拉取。',
+  enNext: 'Check the project data before deciding whether to pull again.',
+})
+
 export function stockPrepLargeBomErrorPlain(code: string, reason?: string | null): StockPrepPlainEntry {
   return (reason ? lookup(STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN, `${code}/${reason}`) : undefined)
     ?? lookup(STOCK_PREP_LARGE_BOM_ERROR_PLAIN, code)

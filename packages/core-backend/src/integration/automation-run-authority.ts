@@ -78,6 +78,13 @@ function activeMember({ users, memberships }: MemberRows, binding: Binding, isAd
   return { role }
 }
 
+export async function checkConnectionOwnerMembershipOnTransaction(
+  trx: { query: RbacPermissionQueryFn },
+  binding: Binding,
+): Promise<'principal_unauthorized' | null> {
+  return activeMember(await lockMemberRows(trx, binding), binding, false) ? null : 'principal_unauthorized'
+}
+
 /** A shared connection lends the owner's data identity, never their automation or integration rights. */
 export async function checkConnectionOwnerMembership(
   transaction: MemberTransaction | undefined,
@@ -85,11 +92,10 @@ export async function checkConnectionOwnerMembership(
 ): Promise<'principal_unauthorized' | 'authority_unavailable' | null> {
   if (!transaction) return 'authority_unavailable'
   try {
-    const member = await transaction(async (trx) => {
+    return await transaction(async (trx) => {
       await trx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-      return activeMember(await lockMemberRows(trx, binding), binding, false)
+      return checkConnectionOwnerMembershipOnTransaction(trx, binding)
     })
-    return member ? null : 'principal_unauthorized'
   } catch {
     return 'authority_unavailable'
   }

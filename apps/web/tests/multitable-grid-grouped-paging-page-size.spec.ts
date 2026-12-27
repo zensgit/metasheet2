@@ -749,6 +749,20 @@ function focusedRowNumber(root: HTMLElement): string | null {
 }
 
 describe('MetaGridTable footer row jump (客户反馈 2026-10-27)', () => {
+  it('reveals the focused jump button when the pager overflows horizontally', async () => {
+    const root = mountGrid({ infiniteScroll: true, currentPage: 1, totalPages: 4, totalRows: 200, pageSize: 50, pageSizeOptions: GRID_PAGE_SIZE_OPTIONS })
+    await nextTick()
+    const pager = root.querySelector('.meta-grid__pagination')!
+    const go = root.querySelector<HTMLButtonElement>('[data-testid="grid-row-jump-go"]')!
+    go.scrollIntoView = vi.fn()
+    Object.defineProperty(pager, 'scrollWidth', { value: 520 })
+    Object.defineProperty(pager, 'clientWidth', { value: 440 })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    go.focus()
+    expect(go.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(go.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+  })
+
   it('shows on the flat page 1 without the pager when there is more than one row; hidden at one row or without a total', async () => {
     let root = mountGrid({ infiniteScroll: true, currentPage: 1, totalPages: 4, totalRows: 200, pageSize: 50, pageSizeOptions: GRID_PAGE_SIZE_OPTIONS })
     await nextTick()
