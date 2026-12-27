@@ -584,6 +584,10 @@ describe('census of statements that write directory_integrations', () => {
       'admin/authorization-operation-fence.ts',
       'auth/strict-login-grant-store.ts',
       'directory/pull-source-rule.ts',
+      // MO-H0: the hard-rule readiness scan names the tables whose cross-organization references it counts and builds
+      // SELECT counts from those names; org-hard-rule-spec.guard.test.ts refuses a write statement in these modules.
+      'org/hard-rule-kinds.ts',
+      'org/hard-rule-spec-generated.ts',
       'rbac/authorization-input-writers.ts',
       'security/encrypted-store-probe.ts',
     ])
