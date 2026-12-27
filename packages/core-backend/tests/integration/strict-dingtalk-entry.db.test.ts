@@ -28,6 +28,7 @@ import { createAdminGrantProofService, retainAdminGrantBrowserContext } from '..
 import type { AuthenticatedSessionContext } from '../../src/auth/security-action-proof'
 import { assessSecurityActionPrivilege } from '../../src/auth/security-action-privilege'
 import { authService } from '../../src/auth/AuthService'
+import { markRequestStrict } from '../../src/org/multi-org-mode'
 import {
   STRICT_DINGTALK_ENTRY_GATES,
   STRICT_SESSION_MAX_AGE_ENV,
@@ -1222,6 +1223,60 @@ describeDb('strict dingtalk entry native', () => {
     })).toBe(false)
     expect(await sessionText(fixture.pool, web.sid)).toEqual(before)
   }, 60_000)
+
+  it('a strict multi-organization server gets nothing from a suspended organization: not carried, signed, renewed or switched', async () => {
+    const fixture = await ready()
+    const web = held.web
+    if (!web) throw new Error('STRICT_ENTRY_NATIVE_WEB_SESSION_ABSENT')
+    const { seeded, binding, calls, pool } = fixture
+    const payload = authService.readTokenPayload(web.token)
+    const savedAge = process.env[STRICT_SESSION_MAX_AGE_ENV]
+    process.env[STRICT_SESSION_MAX_AGE_ENV] = '300'
+    // The registry is not part of this fixture: the one column the check reads.
+    await pool.query('CREATE TABLE orgs (org_id text PRIMARY KEY, status text NOT NULL)')
+    try {
+      await pool.query(`INSERT INTO orgs (org_id, status) VALUES ($1, 'active')`, [seeded.orgId])
+      expect((await authService.verifyToken(web.token, { multiOrgStrict: true }))?.tenantId).toBe(seeded.orgId)
+      await pool.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [seeded.orgId])
+      const before = await sessionText(pool, web.sid)
+
+      // The session still says who the caller is, for the session endpoints; the organization is not on them.
+      const carried = await authService.verifyToken(web.token, { multiOrgStrict: true })
+      expect([carried?.id, carried?.tenantId]).toEqual([seeded.userId, undefined])
+      expect((await authService.verifyToken(web.token))?.tenantId).toBe(seeded.orgId)
+
+      await expect(binding.signInWeb({
+        code: WEB_CODE, selector: { connectionId: seeded.connectionId }, env: ageEnv('300'), requireActiveOrg: true,
+      })).rejects.toMatchObject({ code: 'STRICT_LOGIN_REFUSED', httpStatus: 403 })
+
+      // Through the routes: a strict server's requests carry the mode to all three calls.
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => { markRequestStrict(req, true); next() })
+      app.use('/api/auth', await createLocalStrictDingTalkAuthRouter({
+        env: { ...ageEnv('300'), DINGTALK_CLIENT_ID: MATERIAL.appKey },
+        fetchFn: providerFetch(seeded, calls),
+      }))
+      const renewed = await request(app).post('/api/auth/refresh-token').send({ token: web.token })
+      expect([renewed.status, renewed.body.data?.token]).toEqual([401, undefined])
+      const switched = await request(app).post('/api/auth/session-org')
+        .set('authorization', `Bearer ${web.token}`).send({ orgId: seeded.orgId })
+      expect([switched.status, switched.body.code]).toEqual([403, 'SESSION_ORG_NOT_MEMBER'])
+      const signed = await request(app).post('/api/auth/dingtalk/callback')
+        .send({ code: WEB_CODE, state: await generateState({ intent: 'login' }) })
+      expect([signed.status, signed.body.data?.token]).toEqual([403, undefined])
+      expect(await sessionText(pool, web.sid)).toEqual(before)
+
+      // Compatibility mode renews as before.
+      expect(await withCaller(pool, (caller) => binding.refreshStrictSession({
+        caller, payload, env: ageEnv('300'),
+      }))).not.toBeNull()
+    } finally {
+      if (savedAge === undefined) delete process.env[STRICT_SESSION_MAX_AGE_ENV]
+      else process.env[STRICT_SESSION_MAX_AGE_ENV] = savedAge
+      await pool.query('DROP TABLE orgs')
+    }
+  }, 180_000)
 
   it('issues the qualified web session and keeps container admission closed', async () => {
     const { seeded, calls, pool } = await ready()

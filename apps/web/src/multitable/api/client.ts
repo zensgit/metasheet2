@@ -868,6 +868,20 @@ export type AutomationRowWriteBackOffer =
   | { ready: true; recordVersion: number; digest: string; row: Array<{ fieldId: string; value: unknown }>; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
   | { ready: false; reason: string; fieldIds?: string[] }
 
+type RowWriteConfirmation = { recordId: string; recordVersion: number; digest: string }
+type RowFillValue = string | number | boolean | null
+export type RowFillRule = { id: string; name: string }
+export type RowFillResult =
+  | {
+      ready: true
+      recordVersion: number
+      digest: string
+      row: Array<{ fieldId: string; value: RowFillValue }>
+      changes: Array<{ fieldId: string; value: RowFillValue; current: RowFillValue }>
+    }
+  | { ready: false; reason: 'nothing_found' | 'not_writable' | 'row_unavailable' | 'busy' | 'unavailable' }
+  | { ready: false; reason: 'wrong_kind'; fieldIds: string[] }
+
 export interface AutomationIntegrationPreviewRequest {
   planId: string
   fixtureId: string
@@ -5121,13 +5135,36 @@ export class MultitableApiClient implements CommentsApiClient {
   async confirmAutomationRowWriteBack(
     sheetId: string,
     ruleId: string,
-    confirmation: { recordId: string; recordVersion: number; digest: string },
+    confirmation: RowWriteConfirmation,
   ): Promise<{ recordVersion: number }> {
     const res = await this.fetch(
       `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview/write-back`,
       { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(confirmation) },
     )
     return (await this.parseJson<{ written: { recordVersion: number } }>(res)).written
+  }
+
+  async listRowFills(sheetId: string): Promise<RowFillRule[]> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/row-fills`, { cache: 'no-store' })
+    return (await this.parseJson<{ rules: RowFillRule[] }>(res)).rules
+  }
+
+  async readRowFill(sheetId: string, ruleId: string, recordId: string, signal: AbortSignal): Promise<RowFillResult> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/row-fills/${encodeURIComponent(ruleId)}`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId }), signal },
+    )
+    return (await this.parseJson<{ fill: RowFillResult }>(res)).fill
+  }
+
+  async confirmRowFill(sheetId: string, ruleId: string, { recordId, recordVersion, digest }: RowWriteConfirmation): Promise<{ recordVersion: number }> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/row-fills/${encodeURIComponent(ruleId)}/confirm`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId, recordVersion, digest }) },
+    )
+    const result = await this.parseJson<{ ok: true; written: { recordVersion: number } }>(res)
+    if (result?.ok !== true || typeof result.written?.recordVersion !== 'number') throw new Error('Missing row fill confirmation')
+    return result.written
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {

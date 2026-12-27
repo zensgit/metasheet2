@@ -29,6 +29,7 @@ export type MetaRecordLabelKey =
   | 'record.watchTitle' | 'record.unwatchTitle'
   | 'record.comments'
   | 'record.workflow' | 'record.workflowTitle'
+  | 'record.rowFill'
   | 'record.permissions' | 'record.permissionsTitle'
   // --- Record locking (design #2278 follow-up) ---
   | 'record.locked' | 'record.lockedBy' | 'record.lockedAt'
@@ -230,6 +231,7 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
   'record.unwatchTitle': { en: 'Unwatch this record', zh: '取消关注此记录' },
   'record.comments': { en: 'Comments', zh: '评论' },
   'record.workflow': { en: 'Workflow', zh: '工作流' },
+  'record.rowFill': { zh: '从外部填入', en: 'Fill from external source' },
   'record.workflowTitle': { en: 'Open workflow designer', zh: '打开工作流设计器' },
   'record.permissions': { en: 'Permissions', zh: '权限' },
   'record.permissionsTitle': { en: 'Record Permissions', zh: '记录权限' },

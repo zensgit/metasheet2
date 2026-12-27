@@ -14,7 +14,7 @@
 
 import { execFileSync } from 'node:child_process'
 
-import { GLOBAL_HISTORY_FLAG_KEYS, GLOBAL_HISTORY_FLAG_BY_KEY, countListEntries, evaluateFlagRules, isActivated, isMisconfiguredTruthy, isValueRedactedType, renderFlagValueForOperator } from './global-history-flag-manifest.mjs'
+import { GLOBAL_HISTORY_CONTEXT_KEYS, GLOBAL_HISTORY_FLAG_KEYS, GLOBAL_HISTORY_FLAG_BY_KEY, countListEntries, evaluateFlagRules, isActivatedIn, isMisconfiguredTruthy, isValueRedactedType, renderFlagValueForOperator } from './global-history-flag-manifest.mjs'
 
 const FLAG_KEYS = GLOBAL_HISTORY_FLAG_KEYS
 
@@ -120,7 +120,8 @@ function collectFlagMapFromEnvText(text) {
     const eq = line.indexOf('=')
     if (eq <= 0) continue
     const key = line.slice(0, eq)
-    if (!allowed.has(key)) continue
+    // Context keys (PRODUCT_MODE) are kept when present, for the rules; they are not flags and are not listed.
+    if (!allowed.has(key) && !GLOBAL_HISTORY_CONTEXT_KEYS.includes(key)) continue
     flags[key] = line.slice(eq + 1)
   }
   return flags
@@ -239,7 +240,7 @@ function renderText(snapshot, assessment) {
     // "inactive" would misread as "not set" / "off" to a hurried operator.
     const suffix =
       spec && spec.type === 'boolean'
-        ? ` [activates='${spec.activationValue}' danger=${spec.danger} ${isActivated(spec, snapshot.flags[key]) ? 'ACTIVE' : 'inactive'}]`
+        ? ` [activates='${spec.activationValue}' danger=${spec.danger} ${isActivatedIn(spec, snapshot.flags) ? 'ACTIVE' : 'inactive'}]`
         : spec
           ? ` [${spec.type}: ${spec.activationValue} danger=${spec.danger}]`
           : ''
@@ -267,7 +268,7 @@ function renderText(snapshot, assessment) {
  * `renderText` is deliberately handed the RAW snapshot and calls the same per-key renderer itself,
  * rather than being fed this redacted copy: one definition (renderFlagValueForOperator), two call
  * sites, and no invariant of the form "redaction happens to be the identity for the booleans that
- * `isActivated` still reads".
+ * `isActivatedIn` still reads".
  */
 function buildJsonPayload(snapshot, assessment) {
   const flags = Object.fromEntries(
@@ -340,7 +341,7 @@ export {
   GLOBAL_HISTORY_FLAG_BY_KEY,
   countListEntries,
   evaluateFlagRules,
-  isActivated,
+  isActivatedIn,
   isMisconfiguredTruthy,
   isValueRedactedType,
   renderFlagValueForOperator,

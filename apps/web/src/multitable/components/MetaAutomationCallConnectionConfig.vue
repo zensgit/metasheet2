@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ElCheckbox } from 'element-plus'
 import { ReadSourceApiError, listReadSourceConfigs } from '../../services/integration/readSourceConfigs'
 import { getDefaultIntegrationScope, listAutomationConnections } from '../../services/integration/workbench'
 import {
@@ -13,6 +14,7 @@ import {
   PICKED_ROW_FIELD_TYPES,
   ROW_INPUT_MAX_COLUMNS,
   rowReferenceColumn,
+  writeBackRowsIncomplete,
   type CallConnectionDraft,
   type CallConnectionReadRow,
   type CallConnectionRowColumn,
@@ -42,6 +44,7 @@ const props = defineProps<{
   isFirstRead: boolean
   /** The deployment lets a confirmed preview be written to the picked row. */
   writeBackOn: boolean
+  rowFillOn: boolean
   /** Columns of the rule's last read or convert step: what a preview shows. */
   resultColumns: readonly string[]
   /** Columns of the steps some later step reads together with the picked row. */
@@ -142,6 +145,9 @@ function rowFieldOptions(currentId: string): Array<{ id: string; label: string }
 const writeBack = computed(() => (Array.isArray(cfg.ccWriteBack) ? cfg.ccWriteBack : []))
 const showWriteBack = computed(() => props.isFirstRead && (writeBack.value.length > 0 || (props.writeBackOn && rowColumns.value.length > 0)))
 const writeBackDisabled = computed(() => rowControlsDisabled.value || !props.writeBackOn)
+watch(() => writeBack.value.length, (length) => {
+  if (length === 0) cfg.ccForEditors = false
+})
 const writeBackColumns = (current: string) => (!current || props.resultColumns.includes(current) ? props.resultColumns : [current, ...props.resultColumns])
 /** A field can take one column only, so one that is already chosen on another line is left out. */
 function writeBackFields(current: string): Array<{ id: string; label: string }> {
@@ -483,7 +489,7 @@ onMounted(() => {
 
     <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">
       <div class="ms-cc__label">{{ automationLabel('callConnection.rowSection', isZh) }}</div>
-      <div v-if="showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionRowPreviewOnly">
+      <div v-if="showRowPreview && !cfg.ccForEditors" class="ms-cc__note" role="status" data-field="callConnectionRowPreviewOnly">
         {{ automationLabel('callConnection.rowPreviewOnly', isZh) }}
       </div>
       <div v-if="!rowInputOn" class="ms-cc__note" role="status" data-field="callConnectionRowOff">
@@ -559,6 +565,17 @@ onMounted(() => {
       >
         {{ automationLabel('callConnection.writeBackAdd', isZh) }}
       </button>
+      <template v-if="rowFillOn || cfg.ccForEditors">
+        <el-checkbox
+          data-field="callConnectionForEditors"
+          :disabled="controlsDisabled || writeBack.length === 0 || (!cfg.ccForEditors && (writeBackDisabled || writeBackRowsIncomplete(writeBack)))"
+          :model-value="cfg.ccForEditors === true"
+          @update:model-value="cfg.ccForEditors = $event === true"
+        >
+          {{ automationLabel('callConnection.forEditors', isZh) }}
+        </el-checkbox>
+        <div class="ms-cc__note">{{ automationLabel('callConnection.forEditorsNote', isZh) }}</div>
+      </template>
     </section>
   </div>
 </template>
