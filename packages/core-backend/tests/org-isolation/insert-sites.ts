@@ -47,7 +47,7 @@ export const NOT_INSERTS: ReadonlySet<string> = new Set([
 ])
 /** Helpers of one file, under names too common to pass everywhere: they read, or build a condition or a description. */
 export const NOT_INSERTS_IN: Readonly<Record<string, readonly string[]>> = {
-  [`${BACKEND}/src/org/hard-rule-scanner.ts`]: ['org', 'type'],
+  [`${BACKEND}/src/org/hard-rule-scanner.ts`]: ['org', 'orgless', 'type'],
   [`${BACKEND}/src/rbac/authorization-input-writers.ts`]: ['st'],
   [`${BACKEND}/src/multitable/stock-preparation-manual-row-parent-options.ts`]: ['manualRowParentOptionsSql'],
   [`${BACKEND}/src/routes/admin-users.ts`]: ['inviteAccountOnboardedSql'],

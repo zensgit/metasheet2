@@ -527,7 +527,7 @@ class Builder {
     return `COALESCE((${ended.join(' OR ')}), false)`
   }
 
-  /** True when the revision `at` names is no longer the current one of its head (unknown revisions stay live). */
+  /** True when the head of the revision `at` names has another current one. A head with none has replaced nothing. */
   private superseded(at: string, condition: ScanRetired): string {
     const { table, parent, head, current } = condition.revision!
     this.type(table, parent)
@@ -535,7 +535,7 @@ class Builder {
     const v = this.next('v')
     const h = this.next('h')
     return `EXISTS (SELECT 1 FROM public.${ident(table)} ${v} JOIN public.${ident(head)} ${h} ON ${h}.id = ${v}.${ident(parent)}
-      WHERE ${v}.id = ${at} AND ${h}.${ident(current)} IS DISTINCT FROM ${v}.id)`
+      WHERE ${v}.id = ${at} AND ${h}.${ident(current)} IS NOT NULL AND ${h}.${ident(current)} <> ${v}.id)`
   }
 
   /** The single active membership of a person, or NULL. */

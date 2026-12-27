@@ -469,12 +469,21 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
         'module.exports = { literalRow, builtRow, unreadRow, manyRows, otherColumn, wrap, unreadTable }',
         '',
       ].join('\n'))
+      // An ES module imports the same names; no row binds any of these files, so no types describe them.
+      const esm = 'plugins/plugin-e11-probe/ports.mjs'
+      fs.writeFileSync(path.join(scratch, esm), [
+        "import tables from './tables.cjs'",
+        'const { TABLES } = tables',
+        "export async function importedRow(db) { await db.insertOneIfAbsent(TABLES.run, { details: {} }, { conflictColumns: ['id'] }) }",
+        '',
+      ].join('\n'))
       const key = 'integration_runs.details'
       const rows = { [key]: PERSISTED_REFERENCES[key] }
       const program = programOf(scratch, rows)
       const unread: string[] = []
       const found = jsonWriterSites(scratch, rows, program, unread).filter(site => site.file === probe).map(site => site.fn)
       expect(found.sort()).toEqual(['builtRow', 'literalRow', 'manyRows', 'unreadRow'])
+      expect(jsonWriterSites(scratch, rows, program).filter(site => site.file === esm).map(site => site.fn)).toEqual(['importedRow'])
       expect(unread.filter(line => line.startsWith(probe)).map(line => line.split(' | ')[1])).toEqual(['unreadTable'])
       // A `write` binding holds a helper write as it holds any other.
       const site = unboundJsonWriterSiteList(scratch, rows, program).find(one => one.file === probe && one.fn === 'literalRow')!

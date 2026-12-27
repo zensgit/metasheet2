@@ -644,8 +644,9 @@ suite('MO-H0 hard-rule scan', () => {
       const check = referenceChecks.find(one => one.id === 'x:elearning_scope_revision_rules.subject_ref')!
       const rule = (current: boolean): Promise<HardRuleCounts> => planted(check, async () => {
         const [scope, revision, newer] = [randomUUID(), randomUUID(), randomUUID()]
-        await seeder.row('elearning_scope_revisions', A, { id: revision, scope_id: scope })
+        // The head first: planting a revision plants a missing head, which would name no current one.
         await seeder.row('elearning_scopes', A, { id: scope, active_revision_id: current ? revision : newer })
+        await seeder.row('elearning_scope_revisions', A, { id: revision, scope_id: scope })
         await source(check, { subject_type: 'user', subject_ref: await seeder.person([B]), scope_revision_id: revision })
       })
       expect(await rule(true)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })

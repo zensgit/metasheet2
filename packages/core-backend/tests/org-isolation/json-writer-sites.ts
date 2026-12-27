@@ -29,7 +29,7 @@ import path from 'node:path'
 import ts from 'typescript'
 import type { PersistedReferenceEntry } from './manifests/types'
 import {
-  closureEntry, createPayloadProgram, enclosingName, helperWriteName, isHelperWrite, payloadWriterClosure, setAssignments, siteText,
+  closureEntry, enclosingName, helperWriteName, isHelperWrite, payloadWriterClosure, setAssignments, siteText,
   sqlText, writeId, type PayloadBinding, type PayloadWriter,
 } from './payload-digest'
 
@@ -150,27 +150,105 @@ function constantString(node: ts.Expression, checker: ts.TypeChecker | undefined
   const initializer = ts.isIdentifier(at) ? constantInitializer(at, checker) : null
   if (initializer) return constantString(initializer, checker, depth + 1)
   const type = checker?.getTypeAtLocation(at)
-  if (type?.isStringLiteral()) return type.value
-  const member = checker && memberInitializer(at, checker)
-  return member ? constantString(member, checker, depth + 1) : null
+  return type?.isStringLiteral() ? type.value : null
 }
 
-/** What `tables.run`, or a destructured `run`, is initialized with in the object it comes from. */
-function memberInitializer(at: ts.Identifier | ts.PropertyAccessExpression, checker: ts.TypeChecker): ts.Expression | null {
-  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(at) ? at.name : at)
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
-  for (const declaration of symbol?.declarations ?? []) {
-    if (ts.isPropertyAssignment(declaration)) return declaration.initializer
-    if (ts.isShorthandPropertyAssignment(declaration)) {
-      const value = checker.getShorthandAssignmentValueSymbol(declaration)?.valueDeclaration
-      if (value && ts.isVariableDeclaration(value)) return value.initializer ?? null
+/** A plugin source file by its absolute path, among the files given. */
+type ReadSource = (file: string) => ts.SourceFile | undefined
+
+/** What a name stands for, as far as the syntax says: an expression, or (a source file) everything that file exports. */
+type SyntaxValue = ts.Expression | ts.SourceFile
+
+/** The file a relative specifier names, seen from the file of `at`. */
+function moduleAt(at: ts.Node, specifier: string, read: ReadSource): ts.SourceFile | null {
+  if (!specifier.startsWith('.')) return null
+  const from = path.resolve(path.dirname(at.getSourceFile().fileName), specifier)
+  const endings = ['', '.cjs', '.js', '.mjs', '.ts', '/index.cjs', '/index.js', '/index.ts']
+  return endings.map(ending => read(from + ending)).find(Boolean) ?? null
+}
+
+/**
+ * What an expression of a plugin file is initialized with, read from the syntax alone: a `const`, a destructured or
+ * imported name, a property of an object (also behind `Object.freeze`), and what a relative module exports. A plugin
+ * file that no row binds has no types in the program, and the helper's table names are mostly constants of another file.
+ */
+function syntaxValue(node: ts.Expression, read: ReadSource, depth = 0): SyntaxValue | null {
+  if (depth > 8) return null
+  let at = unwrapped(node)
+  if (ts.isCallExpression(at) && ts.isPropertyAccessExpression(at.expression) && at.expression.name.text === 'freeze' && at.arguments[0]) {
+    at = unwrapped(at.arguments[0])
+  }
+  if (ts.isStringLiteralLike(at) || ts.isObjectLiteralExpression(at)) return at
+  if (ts.isCallExpression(at)) {
+    const [first] = at.arguments
+    return ts.isIdentifier(at.expression) && at.expression.text === 'require' && first && ts.isStringLiteralLike(first)
+      ? moduleAt(at, first.text, read) : null
+  }
+  if (ts.isPropertyAccessExpression(at)) {
+    const base = syntaxValue(at.expression, read, depth + 1)
+    return base && memberValue(base, at.name.text, read, depth + 1)
+  }
+  if (!ts.isIdentifier(at)) return null
+  for (let scope: ts.Node | undefined = at.parent; scope; scope = scope.parent) {
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue
+    for (const statement of scope.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier)) {
+        const clause = statement.importClause
+        const module = () => moduleAt(statement, (statement.moduleSpecifier as ts.StringLiteral).text, read)
+        if (clause?.name?.text === at.text) return module()
+        const named = clause?.namedBindings && ts.isNamedImports(clause.namedBindings)
+          ? clause.namedBindings.elements.find(one => one.name.text === at.text) : undefined
+        if (named) {
+          const from = module()
+          return from && memberValue(from, (named.propertyName ?? named.name).text, read, depth + 1)
+        }
+      }
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (!initializer) continue
+        if (ts.isIdentifier(name)) { if (name.text === at.text) return syntaxValue(initializer, read, depth + 1) }
+        if (!ts.isObjectBindingPattern(name)) continue
+        const element = name.elements.find(one => ts.isIdentifier(one.name) && one.name.text === at.text)
+        if (!element) continue
+        const key = element.propertyName ?? element.name
+        const base = syntaxValue(initializer, read, depth + 1)
+        return base && ts.isIdentifier(key) ? memberValue(base, key.text, read, depth + 1) : null
+      }
     }
-    if (ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)) {
-      const name = declaration.propertyName ?? declaration.name
-      if (!ts.isIdentifier(name)) continue
-      const property = checker.getTypeAtLocation(declaration.parent).getProperty(name.text)
-      for (const source of property?.declarations ?? []) if (ts.isPropertyAssignment(source)) return source.initializer
+  }
+  return null
+}
+
+/** The property `name` of an object literal, or what a file exports under `name`. */
+function memberValue(base: SyntaxValue, name: string, read: ReadSource, depth: number): SyntaxValue | null {
+  if (depth > 8) return null
+  if (!ts.isSourceFile(base)) {
+    if (!ts.isObjectLiteralExpression(base)) return null
+    for (const property of [...base.properties].reverse()) {
+      if (ts.isSpreadAssignment(property)) {
+        const spread = syntaxValue(property.expression, read, depth + 1)
+        const found = spread && memberValue(spread, name, read, depth + 1)
+        if (found) return found
+      } else if (propertyKey(property.name) === name) {
+        if (ts.isPropertyAssignment(property)) return syntaxValue(property.initializer, read, depth + 1)
+        return ts.isShorthandPropertyAssignment(property) ? syntaxValue(property.name, read, depth + 1) : null
+      }
     }
+    return null
+  }
+  for (const statement of base.statements) {
+    if (ts.isVariableStatement(statement) && statement.modifiers?.some(one => one.kind === ts.SyntaxKind.ExportKeyword)) {
+      const declared = statement.declarationList.declarations.find(one => ts.isIdentifier(one.name) && one.name.text === name)
+      if (declared?.initializer) return syntaxValue(declared.initializer, read, depth + 1)
+    }
+    if (!ts.isExpressionStatement(statement) || !ts.isBinaryExpression(statement.expression)
+      || statement.expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue
+    const target = statement.expression.left.getText(base)
+    if (target === 'module.exports') {
+      const all = syntaxValue(statement.expression.right, read, depth + 1)
+      return all && memberValue(all, name, read, depth + 1)
+    }
+    if (target === `exports.${name}` || target === `module.exports.${name}`) return syntaxValue(statement.expression.right, read, depth + 1)
   }
   return null
 }
@@ -305,18 +383,17 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
     if (!fileName.startsWith(src) || fileName.startsWith(migrations) || source.isDeclarationFile) continue
     sources.push(source)
   }
-  // The plugins are read with types of their own, so a table name imported from another plugin file is known whether
-  // or not a row binds the file that writes it. (Their declarations print the same as in the closures.)
-  const plugins = pluginSources(root)
-  const pluginProgram = createPayloadProgram(root, plugins.map(file => path.relative(root, file)))
-  const pluginChecker = pluginProgram.getTypeChecker()
-  const pluginFiles = new Set<ts.SourceFile>()
-  for (const fileName of plugins) {
-    const source = pluginProgram.getSourceFile(fileName)
-    if (!source) throw new Error(`json writer sites: cannot read ${fileName}`)
-    pluginFiles.add(source)
+  const pluginFiles = new Map<string, ts.SourceFile>()
+  for (const fileName of pluginSources(root)) {
+    // A plugin file the program holds (a bound writer) is read from it, so its declarations print as in the closures.
+    const held = program.getSourceFile(fileName)
+    const kind = /\.ts$/.test(fileName) ? ts.ScriptKind.TS : ts.ScriptKind.JS
+    const source = held ?? ts.createSourceFile(fileName, fs.readFileSync(fileName, 'utf8'), ts.ScriptTarget.ES2022, true, kind)
+    pluginFiles.set(path.resolve(fileName), source)
     sources.push(source)
   }
+  const inPlugins = new Set(pluginFiles.values())
+  const readPlugin: ReadSource = file => pluginFiles.get(file)
   const boundColumns = new Set([...columns.values()].flatMap(set => [...set]))
   const sites: JsonWriterSite[] = []
   for (const source of sources) {
@@ -337,8 +414,9 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
       }
       look(scope)
     }
-    const inPlugin = pluginFiles.has(source)
-    const types = inPlugin ? pluginChecker : checker
+    const inPlugin = inPlugins.has(source)
+    // A plugin file the program does not hold has no types: its constants are read from the syntax.
+    const types = program.getSourceFile(source.fileName) ? checker : undefined
     const visit = (node: ts.Node): void => {
       const folded = foldedSql(node, types)
       if (folded) {
@@ -392,7 +470,9 @@ export function jsonWriterSites(root: string, rows: Readonly<Record<string, Pers
         }
       }
       if (inPlugin && isHelperWrite(node)) {
+        const value = syntaxValue(node.arguments[0], readPlugin)
         const table = tableLiteral(node.arguments[0], types)
+          ?? (value && !ts.isSourceFile(value) && ts.isStringLiteralLike(value) ? value.text : null)
         if (table === null) {
           if (!forwards(node, boundColumns)) unread.push(`${file} | ${enclosingName(node, source)} | ${writeId(siteText(node, source))}`)
         } else {
