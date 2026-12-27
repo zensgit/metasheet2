@@ -61,8 +61,12 @@ function admitConfiguredRead({ row, system, systemConfig, principalId, pageIndex
   const { lookupProjection } = systemConfig || {}
   // A projection replaces the approved read with a join of its own, capped below what this caller asks for.
   if (lookupProjection !== undefined && lookupProjection !== null) return refuse('system_overrides_request')
+  // Which table a bare name means is up to the connection's own settings, so editing those would move the read.
+  if (kind.ownerBound && config.readPath === undefined && !config.object.includes('.')) return refuse('system_overrides_request')
   const principal = resolveReadPrincipal({ kind: system.kind, systemConfig, requesterId: principalId, grant })
   if (!principal.ok) return principal
+  // A share lends the owner's database account, so only the owner decides which tables it opens.
+  if (principal.grantId && row.updatedBy !== principal.principalId) return refuse('operation_not_shared')
   return {
     ok: true,
     ...(principal.grantId ? { share: { grantId: principal.grantId, ownerId: principal.principalId } } : {}),

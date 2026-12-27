@@ -1,4 +1,5 @@
 import { EventEmitter } from 'eventemitter3'
+import { messageWithoutSecrets } from './connection-secrets'
 
 // Type for connection pool (varies by adapter implementation)
 export type ConnectionPool = unknown
@@ -76,6 +77,13 @@ export interface QueryOptions {
   // an offset>0 read to be refused without an orderBy for THIS one call — regardless of what the
   // connection itself is configured with — sets this; every other adapter ignores it.
   strictOffsetOrdering?: boolean
+  /** Cells as the source itself shows them instead of the driver's own values; see shown-cells.ts. SQL adapters only. */
+  cellsAsShown?: boolean
+  /**
+   * The table and column names are spelled as the source's catalogue has them. PostgreSQL reads a bare name in lower
+   * case, so `Sales.orders` would silently be `sales.orders`; the other SQL adapters always quote.
+   */
+  exactNames?: boolean
 }
 
 /**
@@ -261,6 +269,13 @@ export abstract class BaseDataAdapter extends EventEmitter {
   abstract update<T = Record<string, DbValue>>(table: string, data: Record<string, DbValue>, where: WhereClause): Promise<QueryResult<T>>
   abstract delete<T = Record<string, DbValue>>(table: string, where: WhereClause): Promise<QueryResult<T>>
 
+  /** Rows of a query on the catalogue. `query()` hands a failure back as a value, and no rows would read as "there are none". */
+  protected listed<T>(result: QueryResult<T>): T[] {
+    // Fixed text: routes pass it on, and the driver's own can name hosts and accounts.
+    if (result.error) throw new Error('The data source could not list its tables or columns')
+    return result.data
+  }
+
   // Schema operations
   // `options` is optional everywhere: OMITTING it means the cheap list-only listing (2026-09-10 222 PLM 504 — a
   // per-table fan-out on a several-hundred-table PLM/ERP database ran past nginx's
@@ -373,8 +388,11 @@ export abstract class BaseDataAdapter extends EventEmitter {
     return this.sanitizeIdentifier(key)
   }
 
-  protected buildWhereClause(where: WhereClause): { sql: string; params: DbValue[] } {
-    const result = this.buildWhereConditions(where, 1)
+  protected buildWhereClause(
+    where: WhereClause,
+    identifier = (key: string): string => this.whereIdentifier(key)
+  ): { sql: string; params: DbValue[] } {
+    const result = this.buildWhereConditions(where, 1, identifier)
     return {
       sql: result.conditions.length > 0 ? `WHERE ${result.conditions.join(' AND ')}` : '',
       params: result.params
@@ -383,7 +401,8 @@ export abstract class BaseDataAdapter extends EventEmitter {
 
   private buildWhereConditions(
     where: WhereClause,
-    startParamIndex: number
+    startParamIndex: number,
+    identifier: (key: string) => string
   ): { conditions: string[]; params: DbValue[]; nextParamIndex: number } {
     const conditions: string[] = []
     const params: DbValue[] = []
@@ -403,7 +422,7 @@ export abstract class BaseDataAdapter extends EventEmitter {
           if (!clause || typeof clause !== 'object' || Array.isArray(clause)) {
             throw new Error(`${key} entries must be where clause objects`)
           }
-          const nested = this.buildWhereConditions(clause, paramIndex)
+          const nested = this.buildWhereConditions(clause, paramIndex, identifier)
           paramIndex = nested.nextParamIndex
           params.push(...nested.params)
           if (nested.conditions.length === 0) {
@@ -413,11 +432,11 @@ export abstract class BaseDataAdapter extends EventEmitter {
         }
         conditions.push(`(${nestedParts.join(key === '$or' ? ' OR ' : ' AND ')})`)
       } else if (value === null) {
-        conditions.push(`${this.whereIdentifier(key)} IS NULL`)
+        conditions.push(`${identifier(key)} IS NULL`)
       } else if (Array.isArray(value)) {
         const list = value as DbValue[]
         const placeholders = list.map(() => `$${paramIndex++}`).join(', ')
-        conditions.push(`${this.whereIdentifier(key)} IN (${placeholders})`)
+        conditions.push(`${identifier(key)} IN (${placeholders})`)
         params.push(...list)
       } else if (isWhereOperator(value)) {
         // Handle operators like { $gt: 5, $lt: 10 }
@@ -429,26 +448,26 @@ export abstract class BaseDataAdapter extends EventEmitter {
                 throw new Error(`${op} must be a non-empty array`)
               }
               const placeholders = val.map(() => `$${paramIndex++}`).join(', ')
-              conditions.push(`${this.whereIdentifier(key)} ${operator} (${placeholders})`)
+              conditions.push(`${identifier(key)} ${operator} (${placeholders})`)
               params.push(...val)
             } else if (op === '$between') {
               if (!Array.isArray(val) || val.length !== 2) {
                 throw new Error('$between must be a two-value array')
               }
-              conditions.push(`${this.whereIdentifier(key)} BETWEEN $${paramIndex++} AND $${paramIndex++}`)
+              conditions.push(`${identifier(key)} BETWEEN $${paramIndex++} AND $${paramIndex++}`)
               params.push(...val)
             } else {
-              conditions.push(`${this.whereIdentifier(key)} ${operator} $${paramIndex++}`)
+              conditions.push(`${identifier(key)} ${operator} $${paramIndex++}`)
               params.push(val)
             }
           }
         }
       } else if (typeof value === 'object' && value !== null) {
         // Handle nested objects as JSON equality
-        conditions.push(`${this.whereIdentifier(key)} = $${paramIndex++}`)
+        conditions.push(`${identifier(key)} = $${paramIndex++}`)
         params.push(value)
       } else {
-        conditions.push(`${this.whereIdentifier(key)} = $${paramIndex++}`)
+        conditions.push(`${identifier(key)} = $${paramIndex++}`)
         params.push(value)
       }
     }
@@ -498,25 +517,7 @@ export abstract class BaseDataAdapter extends EventEmitter {
   // A3: scrub configured secret values + common secret patterns out of a message before it can be
   // returned to a client or logged. Defense-in-depth: a connection error must never carry a password.
   protected redactSecrets(message: string): string {
-    let out = message
-    const creds = this.config.credentials ?? {}
-    const conn = this.config.connection ?? {}
-    const secretValues = [creds.password, creds.token, creds.apiKey, creds.secret, conn.password]
-      .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    for (const secret of secretValues) {
-      out = out.split(secret).join('***')
-    }
-    // key=value / key: value with a single-token value.
-    out = out.replace(
-      /(\b(?:password|pwd|pass|token|api[_-]?key|secret)\b\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;,)]+)/gi,
-      '$1***'
-    )
-    // Authorization carries a scheme + token (e.g. "Bearer xyz"); consume the whole credential so the
-    // token after the scheme is not left behind (a single-token rule would leave "Bearer ***  xyz").
-    return out.replace(
-      /(\bauthorization\b\s*[=:]\s*)(?:bearer|basic|digest|negotiate)?\s*[^\s;,)]+/gi,
-      '$1***'
-    )
+    return messageWithoutSecrets(message, this.config)
   }
 
   // Lifecycle hooks

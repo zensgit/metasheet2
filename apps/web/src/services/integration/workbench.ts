@@ -1201,11 +1201,12 @@ export async function deleteWorkbenchExternalSystem(
 
 export type AutomationConnectionAccess = 'own' | 'shared' | 'none' | 'inactive' | 'unsupported'
 
-export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess }[]> {
+/** `name` comes with the person's own and shared connections only. */
+export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess; name?: string }[]> {
   return fetchEveryIntegrationPage(async (page) => {
     const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'automation', ...page })
     const response = await apiFetch(`/api/integration/external-systems${suffix}`)
-    const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess }[]>(response)
+    const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess; name?: string }[]>(response)
     return Array.isArray(data) ? data : []
   })
 }
@@ -1915,8 +1916,8 @@ export function externalSystemScopeWriteBlock(
   if (rowScope === hint) return NO_SCOPE_WRITE_BLOCK
   const text = rowScope === null
     ? {
-      zh: '所有工作区共用这条连接，不能在这里改名、编辑、停用、启用或删除。「测试连接」仍可用，测试结果会更新这条共享连接。请联系实施人员在「实施设置」里修改。',
-      en: 'All workspaces share this connection. You cannot rename, edit, disable, enable or delete it here. “Test connection” still works and updates the shared result. Ask an implementer to change it in “Implementer settings”.',
+      zh: '所有工作区共用这条连接，不能在这里改名、编辑、停用、启用或删除。「测试连接」仍可用（SQL 连接只有所有者能测），测试结果会更新这条共享连接。请联系实施人员在「实施设置」里修改。',
+      en: 'All workspaces share this connection. You cannot rename, edit, disable, enable or delete it here. “Test connection” still works (for a SQL connection, only for its owner) and updates the shared result. Ask an implementer to change it in “Implementer settings”.',
     }
     : {
       zh: '这条连接属于另一个工作区，不能在这里编辑、停用、启用或删除。',

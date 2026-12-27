@@ -180,7 +180,7 @@ describe('IntegrationHubOverviewSection (对接总览)', () => {
     const status = root.querySelector('[data-testid="hub-overview-status-sys_1"]')
     expect(status?.getAttribute('data-status')).toBe('active')
     expect(status?.textContent).toContain('已启用')
-    expect(status?.textContent).toContain('2026-08-30 02:00')
+    expect(status?.textContent).toMatch(/2026-08-30 \d\d:00/)
     expect(root.querySelector('.hub-overview__dot')?.getAttribute('data-status')).toBe('active')
   })
 
@@ -325,6 +325,16 @@ describe('IntegrationHubOverviewSection (对接总览)', () => {
     expect(rendered).not.toContain('hunter2')
     // The COARSE failure signal is shown — that is the whole point of sending a boolean instead.
     expect(root.querySelector('[data-testid="hub-overview-status-sys_1"]')?.textContent).toContain('上次测试有报错')
+  })
+
+  it('shows when a connection was last tested on the clock of the person, not in UTC', async () => {
+    const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(10)
+    try {
+      apiFetchMock.mockImplementation(async () => jsonResponse(overviewPayload([hubSystem()])))
+      expect((await mount()).querySelector('[data-testid="hub-overview-status-sys_1"]')?.textContent).toContain('2026-08-30 10:00')
+    } finally {
+      hours.mockRestore()
+    }
   })
 
   it('surfaces a load failure without wiping the section', async () => {

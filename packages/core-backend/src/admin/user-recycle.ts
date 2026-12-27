@@ -806,6 +806,9 @@ export async function scrubPurgedUserIdentity(
   const aliases = [input.email, input.username, input.mobile]
     .map((value) => (value ? value.trim().toLowerCase() : ''))
     .filter((value) => value.length > 0)
+  if (await relationExists(client, 'directory_member_contacts')) {
+    await client.query('DELETE FROM directory_member_contacts WHERE user_id = $1', [input.userId])
+  }
   if (await relationExists(client, 'directory_account_links')) {
     if (await relationExists(client, 'directory_accounts')) {
       await client.query(
@@ -829,7 +832,9 @@ export async function scrubPurgedUserIdentity(
            SELECT directory_account_id
            FROM directory_account_links
            WHERE local_user_id = $1
-             AND link_status = 'linked'
+             AND (link_status = 'linked' OR (
+               account.provider = 'local' AND link_status = 'profile' AND match_strategy = 'local_member_profile'
+             ))
          )`,
         [input.userId, USER_TOMBSTONE_NAME, input.at],
       )
@@ -837,7 +842,9 @@ export async function scrubPurgedUserIdentity(
     await client.query(
       `UPDATE directory_account_links
        SET local_user_id = NULL,
-           link_status = CASE WHEN link_status = 'linked' THEN 'unlinked' ELSE link_status END,
+           link_status = CASE WHEN link_status = 'linked'
+             OR (link_status = 'profile' AND match_strategy = 'local_member_profile')
+             THEN 'unlinked' ELSE link_status END,
            updated_at = $2::timestamptz
        WHERE local_user_id = $1`,
       [input.userId, input.at],

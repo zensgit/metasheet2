@@ -38,6 +38,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import express, { type Express } from 'express'
 import request from 'supertest'
+import { Logger } from '../../src/core/logger'
 import { isAdmin } from '../../src/rbac/service'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -406,6 +407,19 @@ describe('boundaries: only the binding constraint on data_sources becomes a 409'
     // No pre-check query was issued at all: `live_id` cannot change, so the FK cannot trip.
     expect(state.selects).toEqual([])
     expect(state.mutations).toEqual([{ kind: 'update', table: 'data_sources' }])
+  })
+
+  it('a PUT is logged with the names of its fields, never with their values', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn')
+    await bulkUpdate({
+      table: 'data_sources',
+      updates: { config: { credentials: { password: 'fixture-secret' } } },
+      filters: { id: SOURCE_ID },
+    })
+
+    expect(warn).toHaveBeenCalledWith('Bulk data update requested', expect.objectContaining({ fields: ['config'] }))
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('fixture-secret')
+    warn.mockRestore()
   })
 
   it('a PUT that CLEARS deleted_at (null) is likewise not pre-checked', async () => {

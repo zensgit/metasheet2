@@ -158,6 +158,38 @@ describe('#6155 — switching an existing record-deleted rule back on through th
     vi.resetModules()
   })
 
+  it.each([
+    { name: 'My edit' },
+    // A partial action edit would otherwise fail validation against the new stored config.
+    { actionType: 'send_dingtalk_group_message' },
+  ])('PATCH rejects a stale edit %j with 409 and leaves the rule unchanged', async (edit) => {
+    const { table, setAutomationServiceInstance } = await mountApp(storedRow())
+    cleanup = () => setAutomationServiceInstance(null)
+
+    const res = await request(pinned.url()).patch(RULE_URL).send({
+      ...edit,
+      expectedUpdatedAt: '2026-09-19T23:59:59.999Z',
+    })
+    expect(res.status).toBe(409)
+    expect(res.body.error.code).toBe('AUTOMATION_RULE_CHANGED')
+    expect(table.sets()).toHaveLength(0)
+  })
+
+  it('PATCH treats expectedUpdatedAt as a date string and never as a field to update', async () => {
+    const { table, setAutomationServiceInstance } = await mountApp(storedRow())
+    cleanup = () => setAutomationServiceInstance(null)
+
+    const empty = await request(pinned.url()).patch(RULE_URL).send({ expectedUpdatedAt: storedRow().updated_at })
+    expect(empty.status).toBe(400)
+    expect(empty.body.error).toEqual({ code: 'VALIDATION_ERROR', message: 'No fields to update' })
+    for (const expectedUpdatedAt of ['invalid', 123, null]) {
+      const res = await request(pinned.url()).patch(RULE_URL).send({ name: 'My edit', expectedUpdatedAt })
+      expect(res.status).toBe(400)
+      expect(res.body.error.code).toBe('VALIDATION_ERROR')
+    }
+    expect(table.sets()).toHaveLength(0)
+  })
+
   it('the customer sequence: on → PATCH { enabled:false } 200 → PATCH { enabled:true } 200, and the stored flag is true again', async () => {
     const { table, setAutomationServiceInstance } = await mountApp(storedRow({ enabled: true }))
     cleanup = () => setAutomationServiceInstance(null)

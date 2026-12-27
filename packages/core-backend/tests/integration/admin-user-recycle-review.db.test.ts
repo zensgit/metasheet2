@@ -132,6 +132,55 @@ describe('recycle review against a fresh migrated synthetic PostgreSQL database'
     }])
   })
 
+  it('scrubs a local member profile without treating it as a login binding', async () => {
+    const userId = await seedUser()
+    const integrationId = randomUUID()
+    const accountId = randomUUID()
+    await query("INSERT INTO directory_integrations(id, org_id, provider, name, corp_id, sync_enabled) VALUES ($1::uuid, $1::text, 'local', $1::text, 'local:' || $1::text, FALSE)", [integrationId])
+    await query(`INSERT INTO directory_accounts(id, integration_id, provider, external_user_id, external_key, name, is_active)
+      VALUES ($1, $2::uuid, 'local', $3, $2::text || ':' || $3, 'Synthetic', FALSE)`, [accountId, integrationId, userId])
+    await query(`INSERT INTO directory_account_links(directory_account_id, local_user_id, link_status, match_strategy)
+      VALUES ($1, $2, 'profile', 'local_member_profile')`, [accountId, userId])
+    expect((await move(userId)).ok).toBe(true)
+    const purged = await transaction(client => applyRecyclePurge(client, {
+      userId, actorId: 'synthetic-operator', index: 0, passwordHash: 'synthetic-unusable',
+    }))
+    expect(purged.ok).toBe(true)
+    expect((await query(`SELECT a.name, a.is_active, l.link_status, l.local_user_id
+      FROM directory_accounts a JOIN directory_account_links l ON l.directory_account_id = a.id
+      WHERE a.id = $1`, [accountId])).rows).toEqual([{
+      name: '已清除用户', is_active: false, link_status: 'unlinked', local_user_id: null,
+    }])
+  })
+
+  it('retains published work emails on restore and removes only the purged user’s contacts across organizations', async () => {
+    const userId = await seedUser()
+    const otherId = await seedUser()
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    await query(`INSERT INTO user_orgs (user_id, org_id, is_active)
+      VALUES ($1, $3, TRUE), ($1, $4, FALSE), ($2, $3, TRUE)`, [userId, otherId, orgA, orgB])
+    await query(
+      `INSERT INTO directory_member_contacts (user_id, org_id, work_email)
+       VALUES ($1, $3, 'first@example.test'), ($1, $4, 'former@example.test'), ($2, $3, 'other@example.test')`,
+      [userId, otherId, orgA, orgB],
+    )
+    const contacts = async (id: string) => (await query(
+      'SELECT org_id, work_email FROM directory_member_contacts WHERE user_id = $1 ORDER BY work_email', [id],
+    )).rows
+    const input = { userId, actorId: 'synthetic-operator', index: 0 }
+    expect((await move(userId)).ok).toBe(true)
+    expect((await transaction(client => applyRecycleRestore(client, input))).ok).toBe(true)
+    expect(await contacts(userId)).toEqual([
+      { org_id: orgA, work_email: 'first@example.test' },
+      { org_id: orgB, work_email: 'former@example.test' },
+    ])
+    expect((await move(userId)).ok).toBe(true)
+    expect((await transaction(client => applyRecyclePurge(client, { ...input, passwordHash: 'synthetic-unusable' }))).ok).toBe(true)
+    expect(await contacts(userId)).toEqual([])
+    expect(await contacts(otherId)).toEqual([{ org_id: orgA, work_email: 'other@example.test' }])
+  })
+
   it('revokes tokens on recycling and fails closed on a recycled or purged creator even if active', async () => {
     const service = new ApiTokenService(db)
     const userId = await seedUser()

@@ -14,6 +14,7 @@ import { useLocale } from '../src/composables/useLocale'
 import type {
   ApiToken,
   DingTalkGroupDelivery,
+  DingTalkGroupDeliveryListItem,
   DingTalkGroupDestination,
   Webhook,
   WebhookDelivery,
@@ -117,7 +118,7 @@ function mockClient(
   webhooks: Webhook[] = [],
   deliveries: WebhookDelivery[] = [],
   dingTalkGroups: DingTalkGroupDestination[] = [],
-  dingTalkDeliveries: DingTalkGroupDelivery[] = [],
+  dingTalkDeliveries: DingTalkGroupDeliveryListItem[] = [],
 ) {
   let currentDingTalkDeliveries = [...dingTalkDeliveries]
 
@@ -958,9 +959,10 @@ describe('MetaApiTokenManager', () => {
   })
 
   it('shows organization catalog DingTalk groups as read-only and loads deliveries without sheet scope', async () => {
+    const { subject: _subject, content: _content, ...deliveryWithoutSubject } = fakeDingTalkDelivery()
     const { client, fetchFn } = mockClient([], [], [], [
       fakeDingTalkGroup({ scope: 'org', sheetId: undefined, orgId: 'org_1' }),
-    ], [fakeDingTalkDelivery()])
+    ], [deliveryWithoutSubject])
     mount({ visible: true, client })
     await flushPromises()
 
@@ -981,6 +983,9 @@ describe('MetaApiTokenManager', () => {
     await flushPromises()
 
     expect(fetchFn.mock.calls.some(([url]) => String(url) === '/api/multitable/dingtalk-groups/dt_1/deliveries')).toBe(true)
+    const row = document.querySelector('[data-dingtalk-delivery-id]')
+    expect(row?.textContent).toContain('HTTP 200')
+    expect(row?.textContent).not.toContain('undefined')
   })
 
   it('refreshes open DingTalk delivery history after test send', async () => {
