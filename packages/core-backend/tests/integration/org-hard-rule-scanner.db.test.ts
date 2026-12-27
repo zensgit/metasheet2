@@ -1268,6 +1268,23 @@ suite('MO-H0 hard-rule scan', () => {
       expect((await bound(async () => JSON.stringify(['h0-role', await seeder.person([B])]))).violations).toBe(1)
       expect((await bound(async () => JSON.stringify(['h0-role', 'h0-nobody-at-all']))).dangling).toBe(1)
       expect((await bound(async () => 'h0-not-a-pair')).unresolved).toBe(1)
+
+      // The writer is `JSON.stringify`: a quote or a backslash in an id is escaped in the key, not part of the id.
+      const escaped = async (org: string): Promise<string> => {
+        const id = `h0-"quoted"\\${org}`
+        await seeder.insert('users', { id })
+        await seeder.insert('user_orgs', { user_id: id, org_id: org, is_active: true })
+        return JSON.stringify(['h0-role', id])
+      }
+      expect(await bound(() => escaped(A))).toMatchObject({ violations: 0, dangling: 0, unresolved: 0 })
+      expect(await bound(() => escaped(B))).toMatchObject({ violations: 1, dangling: 0, unresolved: 0 })
+      // Not a key the writer can write: unresolved, and the scan goes on.
+      for (const key of [
+        '["h0-role","bad\\q"]', '["h0-role","\\u0000"]', '["h0-role","\\ud800"]', '["h0-role","raw\ttab"]',
+        '["h0-role","one","two"]',
+      ]) {
+        expect(await bound(async () => key), key).toMatchObject({ violations: 0, dangling: 0, unresolved: 1 })
+      }
     })
 
     // A `keyvalue()` over several elements raises on the first that is not an object; under `silent` that dropped the rest.

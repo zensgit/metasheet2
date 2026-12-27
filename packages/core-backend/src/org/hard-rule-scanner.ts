@@ -667,7 +667,8 @@ class Builder {
         parts.push(`SELECT 0 AS violations, count(*) AS dangling, 0 AS unresolved, 0 AS listed FROM ${values} WHERE ${only} AND NOT ${exists}`)
       } else if (kind === 'pairUser') {
         // A key without a readable person says nothing: unresolved, never passed over.
-        const held = `substring(x.v from ${literal('^\\["(?:[^"\\\\]|\\\\.)*","((?:[^"\\\\]|\\\\.)*)"\\]$')})`
+        // Read back as JSON, so an id with a quote or a backslash in it is the id the writer meant.
+        const held = `(CASE WHEN x.v ~ ${literal(STRING_PAIR)} THEN x.v::jsonb ->> 1 END)`
         const user = this.next('u')
         const known = `EXISTS (SELECT 1 FROM public.users ${user} WHERE ${user}.id = ${held})`
         parts.push(this.people(values, rowOrg, `${only} AND ${known}`, held))
@@ -777,6 +778,14 @@ function percentDecoded(value: string): string {
 
 /** A stored id is a reference whatever its JSON type: a number names the same row or person as its digits. */
 const MAY_BE_AN_ID = `jsonb_typeof(j) IN ('string', 'number')`
+
+/**
+ * A string as `JSON.stringify` writes one: no raw control character, only JSON's escapes, and no escape for U+0000 or
+ * a surrogate. Postgres cannot hold those characters, so the cast of a matching key to jsonb never raises.
+ */
+const JSON_STRING = String.raw`"(?:[^"\\\x01-\x1f]|\\["\\/bfnrt]|\\u(?!0000|[dD][89a-fA-F])[0-9a-fA-F]{4})*"`
+/** A key that is `JSON.stringify([role, person])`. */
+const STRING_PAIR = String.raw`^\[${JSON_STRING},${JSON_STRING}\]$`
 
 /** `keyvalue()` raises on anything but an object, and under `silent` that also drops what the other elements hold. */
 const objectsOnly = (path: string): string => path.replace(/\.keyvalue\(\)/g, ' ? (@.type() == "object").keyvalue()')
