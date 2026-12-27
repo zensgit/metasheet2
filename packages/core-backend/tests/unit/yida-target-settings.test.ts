@@ -40,6 +40,7 @@ function product(control: string, extra: Row = {}, slot = 1) {
 // Exercise the actual save/read projections against JSON storage. No network, external store or send port.
 function fixture(type = 'string', slot = 2, stored?: Row) {
   let operation: Row | undefined
+  let generation = 1
   const data = { key: 'synthetic-key', column: '备料' }
   const query: Queryable['query'] = async (sql, params = []) => {
     let rows: Row[] = []
@@ -51,6 +52,10 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     else if (/FROM users\b/u.test(sql)) rows = [{ id: actor.actorId, role: 'admin', is_active: true, activation_status: 'activated', permissions: [] }]
     else if (/FROM user_orgs\b/u.test(sql)) rows = [{ user_id: actor.actorId, org_id: actor.tenantId, is_active: true }]
     else if (sql.includes('integration_yida_initialization_anchor')) rows = [{ command_id: 'synthetic-command' }]
+    else if (sql.includes('JOIN public.integration_yida_credential_materials')) {
+      expect(params).toEqual([scope.targetRef, slot, actor.tenantId, actor.actorId])
+      rows = [{ generation }]
+    }
     else if (sql.includes('FROM public.integration_yida_target_settings')) rows = stored ? [structuredClone(stored)] : []
     else if (/^(INSERT INTO|UPDATE) public.integration_yida_target_settings/u.test(sql)) {
       stored = { target_ref: params[3], version: Number(stored?.version ?? 0) + 1, enabled: params[4],
@@ -64,7 +69,7 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     else throw new Error('Unexpected synthetic query')
     return { rows, rowCount: rows.length }
   }
-  const verifyTargetConnection = vi.fn(async () => ({ connectionVersion: 1 }))
+  const verifyTargetConnection = vi.fn(async () => ({ connectionVersion: 1, credentialGeneration: generation }))
   const hasVerifiedFormRead = vi.fn(() => true)
   const prepare = vi.fn(async () => ({ operationId: 'synthetic-operation' }))
   const settings = createYidaTargetSettings({
@@ -83,7 +88,7 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     loadRecord: async () => [{ id: 'record', data }], readableRecordIds: async () => new Set(['record']),
   } as unknown as YidaSheetSourceDependencies
   const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
-    [{ slot, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
+    [{ slot, targetRef: scope.targetRef, ...target, credentialGeneration: generation }], action, new AbortController().signal, prepare)
   // The production router over the same settings and storage. Only the ports around it are synthetic.
   const post = async (path: 'list' | 'save' | 'state' | 'draft', body: Row) => {
     const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
@@ -92,8 +97,8 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     let status = 0
     const router = createIntegrationYidaOwnerRouter(
       { sendEnabled: () => true, multiTargetEnabled: () => true } as unknown as YidaOwnerHttpPort,
-      { targets: async () => ({ targets: [{ slot: 1, targetRef: connectionId, appType: target.appType, formUuid: 'FORM-ONE' },
-        { slot: 2, targetRef: scope.targetRef, ...target }], registered: null, canSend: false, tokenIssued: false,
+      { targets: async () => ({ targets: [{ slot: 1, targetRef: connectionId, appType: target.appType, formUuid: 'FORM-ONE', credentialGeneration: 1 },
+        { slot: 2, targetRef: scope.targetRef, ...target, credentialGeneration: generation }], registered: null, canSend: false, tokenIssued: false,
       externalWriteAttempted: false }) } as unknown as YidaInitializationHttpPort,
       { connectionTestEnabled: () => true, formFieldsReadEnabled: () => true, savedConnectionsEnabled: () => true } as unknown as YidaConnectionTestHttpPort, sheet, undefined,
       { enabled: () => true } as unknown as YidaSavedConnectionHttpPort, undefined, settings)
@@ -106,6 +111,7 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     return { status, result, reason: headers['x-yida-setting-reason'] }
   }
   return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead,
+    changeCredentials() { generation++ },
     save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
 }
 
@@ -140,9 +146,22 @@ describe('YiDa target settings v2 choice catalogue', () => {
     const input = definition('checkbox', { selection: mapped })
     f.hasVerifiedFormRead.mockReturnValueOnce(false)
     await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_FORM_READ_REQUIRED' })
-    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2 })
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2, credentialGeneration: 1 })
     await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+  })
+
+  it('rechecks the verified generation on save, even when the saved connection version stays the same', async () => {
+    const f = fixture(), input = definition('select')
+    f.verifyTargetConnection.mockImplementationOnce(async () => {
+      f.changeCredentials()
+      return { connectionVersion: 1, credentialGeneration: 1 }
+    })
+    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
+    expect(f.hasVerifiedFormRead).not.toHaveBeenCalled()
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+    // A successful verification at generation two works and stores the same definition.
+    expect(await f.save(input)).toEqual({ ...scope, ...input, version: 1, enabled: true })
   })
 
   it('names the actionable causes of a refused save in a header, behind the unchanged generic conflict', async () => {
@@ -152,7 +171,7 @@ describe('YiDa target settings v2 choice catalogue', () => {
     const conflict = (reason?: string) => ({ status: 409, result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONFLICT' } }, reason })
     f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONFLICT'))
     expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_TARGET_MISMATCH'))
-    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2 })
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2, credentialGeneration: 1 })
     expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_CONNECTION_CHANGED'))
     // Nothing stored for a version the page claims to have edited: no more precise cause to give.
     expect(await f.post('save', body(3))).toEqual(conflict())

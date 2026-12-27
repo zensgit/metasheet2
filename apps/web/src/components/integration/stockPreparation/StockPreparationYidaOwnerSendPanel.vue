@@ -10,7 +10,9 @@
       <label>宜搭目标
         <select v-model="selectedTargetRef" data-testid="sp-yida-owner-target-select" :disabled="busy || !!draft || locked || !targets.length">
           <option value="">请选择</option>
-          <option v-for="target in targets" :key="target.targetRef" :value="target.targetRef">目标 {{ target.slot }} · {{ target.appType }} / {{ target.formUuid }}</option>
+          <option v-for="target in targets" :key="target.targetRef" :value="target.targetRef" :disabled="target.credentialUnavailable">
+            目标 {{ target.slot }} · {{ target.appType }} / {{ target.formUuid }}{{ target.credentialUnavailable ? '（凭据不可用）' : '' }}
+          </option>
         </select>
       </label>
       <fieldset data-testid="sp-yida-owner-source" :disabled="busy || !!draft || locked">
@@ -250,7 +252,7 @@ function loadTargets(): void {
   if (!props.multiTarget || draft.value || locked.value) return
   void perform(current => current.targets(), result => {
     targets.value = result
-    if (!result.some(target => target.targetRef === selectedTargetRef.value)) selectedTargetRef.value = ''
+    if (!result.some(target => target.targetRef === selectedTargetRef.value && !target.credentialUnavailable)) selectedTargetRef.value = ''
   })
 }
 function sheetSource(): YidaOwnerSheetSource | null {

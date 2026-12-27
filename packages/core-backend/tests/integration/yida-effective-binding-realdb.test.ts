@@ -157,6 +157,11 @@ realdb('YiDa effective binding with live ACL and native stores', () => {
     await client.query(`UPDATE integration_yida_credential_materials SET status='revoked',material_encrypted=NULL
       WHERE credential_ref IN (SELECT credential_ref FROM integration_yida_target_registrations)`)
     await expect(read({ kind: 'target', targetRef: registered!.targetRef })).rejects.toThrow('YIDA_BINDING_UNAVAILABLE')
+    const listed = [targets[0], { ...targets[1], credentialUnavailable: true }]
+    expect((await runtime.targets(actor)).targets).toEqual(listed)
+    const added = await runtime.registerTarget(actor, input(randomUUID(), 'FORM-THIRD'))
+    expect(added.targets).toEqual([...listed, { slot: 3, targetRef: added.registered!.targetRef,
+      appType: targets[0].appType, formUuid: 'FORM-THIRD' }])
   })
   it('rejects a native target without its receipt, another admin, another tenant and lost authority', async () => {
     const producer = binding.createInitializationProducer(actor)
@@ -184,6 +189,7 @@ realdb('YiDa effective binding with live ACL and native stores', () => {
       expect(result).toEqual({ targetRef: target.targetRef, credentialRef: target.credentialRef,
         credentialGeneration: generation, commandId: request.commandId })
       expect(await read(selector)).toEqual({ ...target, credentialGeneration: generation })
+      expect((await runtime.targets(actor)).targets.map(item => item.credentialGeneration)).toEqual([undefined, generation])
       expect(await matches(request.material)).toBe(true)
       for (const prior of old) expect(await matches(prior)).toBe(false)
       old.push(request.material)
@@ -232,6 +238,11 @@ realdb('YiDa effective binding with live ACL and native stores', () => {
       await append(third, three.evidence_encrypted)
     })
     await expect(read(selector)).rejects.toThrow('YIDA_BINDING_UNAVAILABLE')
+    const { targets } = await runtime.targets(actor)
+    expect(targets).toMatchObject([{ slot: 1, targetRef: first.targetRef }, { slot: 2, targetRef: target.targetRef, credentialUnavailable: true }])
+    expect(targets[0]).not.toHaveProperty('credentialUnavailable')
+    expect(targets[1]).not.toHaveProperty('credentialGeneration')
+    expect(targets[1]).not.toHaveProperty('credentialChangedAt')
     const next = change(target, fault === 'ahead' ? 1 : 3)
     await expect(transaction(trx => reanchor(trx, identity, next))).rejects.toThrow('YIDA_APPROVED_TARGET_UNAVAILABLE')
     expect(await read({ kind: 'first' })).toEqual(first)

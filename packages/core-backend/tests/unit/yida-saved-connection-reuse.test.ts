@@ -5,6 +5,7 @@ import { createYidaConnectionTestRuntime, YIDA_CONNECTION_TEST_COOLDOWN_MS, YIDA
   type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
+import type { YidaBindingVerifier } from '../../src/integration/yida-effective-binding'
 import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 
@@ -46,7 +47,7 @@ function aclAnswer(text: string, params: unknown[] | undefined): Row[] {
 describe('connection test with a saved connection (mode saved)', () => {
   function fixture(options: { saved?: unknown; formFields?: unknown; connection?: YidaSavedConnectionResolved | null
     seededInitialization?: boolean; resolvedError?: Error; initial?: Row; target?: Row | null; source?: Row
-    beforeCommit?: () => void } = {}) {
+    verifyBinding?: YidaBindingVerifier; beforeCommit?: () => void } = {}) {
     let saved: unknown = Object.hasOwn(options, 'saved') ? options.saved : 'true'
     const queries: string[] = []
     const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
@@ -56,6 +57,8 @@ describe('connection test with a saved connection (mode saved)', () => {
         rows = [{ slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null }]
       } else if (text.includes('FROM integration_yida_initializations')) {
         rows = options.seededInitialization ? [{ ...slot, command_id: commandId, ...options.initial }] : []
+      } else if (text.includes('locator_digest=')) {
+        rows = [] // The fixture probes a second, unregistered form.
       } else if (text.includes('FROM integration_yida_approved_target')) {
         rows = options.seededInitialization && options.target !== null
           ? [{ ...slot, evidence_version: 1, status: 'manually_confirmed', ...options.target }] : []
@@ -75,6 +78,7 @@ describe('connection test with a saved connection (mode saved)', () => {
       return String(url) === OAUTH ? tokenResponse() : definitionsResponse()
     }) as unknown as typeof globalThis.fetch
     const runtime = createYidaConnectionTestRuntime({ database, fetch,
+      verifyBinding: options.verifyBinding,
       readEnablement: () => 'true',
       readFormFieldsEnablement: () => Object.hasOwn(options, 'formFields') ? options.formFields : 'true',
       readSavedConnectionsEnablement: () => saved,
@@ -93,7 +97,8 @@ describe('connection test with a saved connection (mode saved)', () => {
     form: { appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-02' }, ...overrides })
   const rejected = (promise: Promise<unknown>, code: string) => expect(promise).rejects.toMatchObject({ code: `YIDA_CONNECTION_TEST_${code}` })
   const slot = { slot: 1, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null, credential_generation: 1,
-    target_ref: 'synthetic-target', operation_id: 'synthetic-operation', credential_ref: 'synthetic-seal' }
+    target_ref: '00000000-0000-4000-8000-000000000002', operation_id: '00000000-0000-4000-8000-000000000003',
+    credential_ref: '00000000-0000-4000-8000-000000000004' }
   const addition = () => {
     const { appKey, appSecret, systemToken, userId } = resolvedMaterial()
     return { commandId, mode: 'candidate' as const, purpose: 'add-connection' as const,
@@ -131,6 +136,27 @@ describe('connection test with a saved connection (mode saved)', () => {
     expect(f.runtime.hasVerifiedFormRead(actor, draft, true)).toBe(false)
   })
 
+  it('admits another candidate only after authenticating the exact changed slot, never probing the stored material', async () => {
+    const draftTargetRef = '00000000-0000-4000-8000-000000000005'
+    const source = { generation: 2, draft_target_ref: draftTargetRef, updated_at: new Date() }
+    const changed = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId, slot: 1,
+      targetRef: slot.target_ref, operationId: slot.operation_id, credentialRef: slot.credential_ref, draftTargetRef,
+      credentialGeneration: 2, reanchorCommandId: '00000000-0000-4000-8000-000000000006', evidenceVersion: 1 as const }
+    const verifyBinding = vi.fn(async () => changed)
+    const f = await active({ seededInitialization: true, source, verifyBinding })
+    for (const patch of [{ credentialGeneration: 3 }, { credentialRef: connectionId }, { reanchorCommandId: '' },
+      { slot: 2 }, { tenantId: 'other' }, { ownerId: 'other' }]) {
+      verifyBinding.mockResolvedValueOnce({ ...changed, ...patch })
+      await rejected(f.runtime.test(actor, addition()), 'CONFLICT')
+    }
+    expect(f.fetchCalls).toHaveLength(0)
+    expect(await f.runtime.test(actor, addition())).toMatchObject({ outcome: 'ok', formRead: { outcome: 'ok' } })
+    expect(verifyBinding).toHaveBeenCalledWith(expect.anything(),
+      { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId }, slot.target_ref)
+    expect(f.fetchCalls).toHaveLength(2)
+    expect(JSON.parse(String(f.fetchCalls[0].init?.body))).toEqual(addition().material)
+  })
+
   it.each([
     ['not initialized', { seededInitialization: false }, 'CONFLICT'],
     ['missing approval', { target: null }, 'CONFLICT'],
@@ -141,6 +167,8 @@ describe('connection test with a saved connection (mode saved)', () => {
     ['different registration', { target: { target_ref: 'other' } }, 'CONFLICT'],
     ['stale approval', { target: { evidence_version: 2 } }, 'CONFLICT'],
     ['wrong generation', { target: { credential_generation: 2 } }, 'CONFLICT'],
+    ['changed receipt', { initial: { credential_generation: 2 } }, 'CONFLICT'],
+    ['unverified successor', { source: { generation: 2 } }, 'CONFLICT'],
     ['inactive source', { source: { status: 'revoked' } }, 'CONFLICT'],
     ['saved connections disabled', { saved: true }, 'DISABLED'],
     ['form definitions disabled', { formFields: 'false' }, 'DISABLED'],

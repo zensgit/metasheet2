@@ -11,6 +11,7 @@ import ts from 'typescript'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as effectiveBinding from '../../src/integration/yida-effective-binding'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding, type YidaInitializationInput } from '../../src/integration/yida-initialization-runtime'
 import * as encryptedSecrets from '../../src/security/encrypted-secrets'
@@ -198,6 +199,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     new Function('require', 'exports', code)((specifier: string) => {
       if (specifier === 'node:util') return { types }
       if (specifier === './automation-live-authority') return authority
+      if (specifier === './yida-effective-binding') return effectiveBinding
       if (specifier === './yida-initialization-bootstrap') return bootstrap
       if (specifier === '../security/encrypted-secrets') return encryptedSecrets
       if (specifier === '../context/request-context') return requestContext
@@ -286,19 +288,31 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     await rejected(runtime.initialize(actor, input(anchor.commandId)), 'UNAVAILABLE')
     expect(await counts()).toEqual([1, 1, 1, 1, 2, 1, 1, 1, 0]); await noSend()
   })
-  it('host rejects forged row metadata even after actual producer writes, rolling back all tables', async () => {
+  it.each(['row metadata', 'receipt generation', 'material generation'])('host rejects forged %s at creation, rolling back all tables', async forged => {
     const anchor = await provision(), underlying = createBinding({ security: {
       encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } })
-    const binding: YidaInitializationRuntimeBinding = { createInitializationProducer(context) {
+    let generations: unknown[] = []
+    const binding: YidaInitializationRuntimeBinding = { ...underlying, createInitializationProducer(context) {
       const producer = underlying.createInitializationProducer(context)
       return { inspectDraftInTransaction: producer.inspectDraftInTransaction,
         async initializeInTransaction(trx, supplied) {
           const actual = await producer.initializeInTransaction(trx, supplied)
+          if (forged === 'receipt generation') return { ...actual, credentialGeneration: 2 }
+          if (forged === 'material generation') {
+            const updated = await trx.query(`UPDATE integration_yida_credential_materials
+              SET generation=2 WHERE credential_ref=$1 RETURNING generation`, [actual.credentialRef])
+            generations = [actual.credentialGeneration, updated.rows[0].generation]
+            return actual
+          }
           return { ...actual, draft: { ...(actual.draft as Row), rows: [{ rowKey: randomUUID(), index: 0 }] } }
         } }
     } }
     const { runtime } = await active({}, security, createYidaInitializationRuntime, binding)
     await rejected(runtime.initialize(actor, input(anchor.commandId)), 'UNAVAILABLE')
+    if (forged === 'material generation') {
+      expect(generations).toEqual([1, 2])
+      expect(sql.some(text => text.includes('FROM integration_yida_credential_materials'))).toBe(true)
+    }
     expect(await counts()).toEqual(Array(9).fill(0)); await noSend()
   })
   it('lost actual COMMIT acknowledgement is unavailable; explicit later status recovers initialized without retry', async () => {
