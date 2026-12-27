@@ -74,8 +74,10 @@ module.exports = {
       autorestart: true,
       watch: false,
       max_memory_restart: '1024M',
+      // Without `--env production`, as a site's own start file may call PM2, the mode app.env names still
+      // counts. Development mode opens routes that a real server must never offer.
       env: {
-        NODE_ENV: 'development',
+        NODE_ENV: process.env.NODE_ENV || 'development',
       },
       env_production: {
         NODE_ENV: 'production',
