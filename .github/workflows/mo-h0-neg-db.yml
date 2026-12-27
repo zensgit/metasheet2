@@ -1,0 +1,66 @@
+name: MO-H0 negative probe (db)
+# Attack probe for PR #7503 (MO-H0): the hard-rule scan against shapes the shipped suite does not
+# plant (JSON numbers, a value naming objects of two organizations). Synthetic data only: a scratch
+# database migrated with the production db:migrate, plants inside a rolled-back transaction.
+on:
+  push:
+    branches: ['probe/mo-h0-neg-db']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  probe-db:
+    name: hard-rule scan probe (scratch database)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+
+      - name: Create the test database
+        run: |
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      - name: Run the MO-H0 negative probe (hard-rule scan, scratch DB, synthetic data)
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          EXPECT_DB: '1'
+        run: |
+          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts \
+            tests/integration/org-hard-rule-scanner-negative-probe.db.test.ts
