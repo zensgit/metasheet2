@@ -113,6 +113,14 @@ export const NOT_RUN: ReadonlyArray<{ why: string; takes: (file: string) => bool
   },
   { why: 'needs a Redis server; writes no database', takes: named('redis-runtime-stores.integration.test.ts') },
   {
+    why: 'needs an outside MySQL server, which no lane has; b1b-capability-spike.yml runs it',
+    takes: named('data-source-mysql-deadline-realdb.test.ts'),
+  },
+  {
+    why: 'needs an outside SQL Server, which no lane has; sqlserver-smoke.yml runs it',
+    takes: named('data-source-sqlserver-deadline-realdb.test.ts'),
+  },
+  {
     why: 'needs a dedicated server on its own port and user; no CI lane runs it',
     takes: named('stock-preparation-selected-append-realdb.test.ts'),
   },
