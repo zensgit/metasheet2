@@ -59,7 +59,9 @@ const audienceSubjects: Record<ElearningAudienceSubjectType, ScanCase> = {
 const eventSources: Record<(typeof SOURCE_KINDS)[number], ScanCase> = {
   sync_run: table('directory_sync_runs'),
   deprovision_effect: table('directory_deprovision_effects'),
-  // Correlation keys of a request, a command, a window or a probe: rows of no table.
+  // Keys the scan does not take apart. Most correlate a request, a command, a window or a probe; two of them do name
+  // rows and are not compared, with no writer yet: `admin_grant_command` (audit row id and time; the audit tables get an
+  // organization column in MO-H12) and the `account_linked` observation (`runtime_probe`, first part a directory account).
   auth_operation: null,
   admin_grant_command: null,
   request: null,
@@ -75,7 +77,10 @@ const GOVERNANCE_STEPS = [
 // Events whose source their source_kind does not describe (security-events/validation.ts).
 const eventSourceExceptions: ReadonlyArray<ScanException> = [
   // A strict revocation is filed under the effect kind, but its source is a key: run, account, organization, user.
-  { where: { event_type: ['deprovision.strict_grant_revoked'] satisfies EventType[] }, encoded: ['directory_sync_runs', 'directory_accounts'] },
+  {
+    where: { event_type: ['deprovision.strict_grant_revoked'] satisfies EventType[] },
+    encoded: ['directory_sync_runs', 'directory_accounts'], last: 'subject_user_id',
+  },
   // A governance observation has system scope and names the sync run that saw it.
   {
     where: { event_type: ['directory.projection_observed'] satisfies EventType[], source_step: GOVERNANCE_STEPS },

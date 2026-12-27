@@ -479,7 +479,10 @@ class Builder {
     for (const [index, one] of (target.except ?? []).entries()) {
       const when = `${present} AND ${excepted[index]}`
       try {
-        if ('encoded' in one) parts.push(...this.encodedKey(restricted + many.from, rowOrg, when, text, one.encoded, siblings))
+        if ('encoded' in one) {
+          this.type(table, one.last)
+          parts.push(...this.encodedKey(restricted + many.from, rowOrg, when, text, one.encoded, `${alias}.${ident(one.last)}::text`, siblings))
+        }
         else {
           const lookup = this.lookup([{ table: one.table, key: this.keyOf(one.table, column) }], text, 'text', true)
           // No target is passed: naming it from a row without an organization is what the design says, not a crossing.
@@ -498,11 +501,12 @@ class Builder {
   }
 
   /**
-   * A key put together from several ids (`<bytes>:<id>` each): the leading ones are uuids naming rows, which are of the
-   * row's organization, and the part after them is that organization. A key that does not read that way says nothing.
+   * A key put together from several parts (`<bytes>:<value>` each): uuids naming rows, which are of the row's
+   * organization, then that organization, then `last`, a value of the row itself, and nothing more. A key that is not
+   * whole in that way says nothing about its organization: it is unresolved.
    */
   private encodedKey(source: string, rowOrg: string | null, where: string, key: string, tables: ReadonlyArray<string>,
-    siblings: string | null): string[] {
+    last: string, siblings: string | null): string[] {
     if (rowOrg === null) throw new Error(`hard-rule scan: ${this.check.id}: an encoded key needs a row organization`)
     const id = '[0-9a-fA-F-]{36}'
     const part = (index: number): string => `substring(${key} from ${literal(`^${`36:${id}`.repeat(index)}36:(${id})`)})`
@@ -510,13 +514,17 @@ class Builder {
       const lookup = this.lookup([{ table, key: this.keyOf(table, 'id') }], part(index), 'text', true)
       return this.countObjects(source, rowOrg, `${where} AND ${part(index)} IS NOT NULL`, lookup, siblings, table)
     })
-    const unreadable = tables.map((_, index) => `${part(index)} IS NULL`).join(' OR ')
+    const written = (value: string): string => `octet_length(${value})::text || ':' || ${value}`
     const rest = `substr(${key}, ${tables.length * 39 + 1})`
-    const named = `starts_with(${rest}, octet_length(${rowOrg})::text || ':' || ${rowOrg})`
+    const ending = written(last)
+    const organization = `left(${rest}, length(${rest}) - length(${ending}))`
+    const whole = `COALESCE(${tables.map((_, index) => `${part(index)} IS NOT NULL`).join(' AND ')}
+      AND right(${rest}, length(${ending})) = ${ending} AND ${organization} ~ '^[1-9][0-9]{0,3}:'
+      AND split_part(${organization}, ':', 1) = octet_length(substr(${organization}, strpos(${organization}, ':') + 1))::text, false)`
     return [
       ...parts,
-      `SELECT count(*) FILTER (WHERE NOT (${unreadable}) AND ${rowOrg} IS NOT NULL AND NOT ${named}) AS violations,
-        0 AS dangling, count(*) FILTER (WHERE ${unreadable}) AS unresolved, 0 AS listed FROM ${source} WHERE ${where}`,
+      `SELECT count(*) FILTER (WHERE ${whole} AND ${rowOrg} IS NOT NULL AND ${organization} <> ${written(rowOrg)}) AS violations,
+        0 AS dangling, count(*) FILTER (WHERE NOT ${whole}) AS unresolved, 0 AS listed FROM ${source} WHERE ${where}`,
     ]
   }
 
@@ -657,6 +665,14 @@ class Builder {
         // A live capability of a user id nobody holds is a broken reference.
         parts.push(this.people(values, rowOrg, `${only} AND ${exists}`, 'x.v'))
         parts.push(`SELECT 0 AS violations, count(*) AS dangling, 0 AS unresolved, 0 AS listed FROM ${values} WHERE ${only} AND NOT ${exists}`)
+      } else if (kind === 'pairUser') {
+        // A key without a readable person says nothing: unresolved, never passed over.
+        const held = `substring(x.v from ${literal('^\\["(?:[^"\\\\]|\\\\.)*","((?:[^"\\\\]|\\\\.)*)"\\]$')})`
+        const user = this.next('u')
+        const known = `EXISTS (SELECT 1 FROM public.users ${user} WHERE ${user}.id = ${held})`
+        parts.push(this.people(values, rowOrg, `${only} AND ${known}`, held))
+        parts.push(`SELECT 0 AS violations, count(*) FILTER (WHERE ${held} IS NOT NULL) AS dangling,
+          count(*) FILTER (WHERE ${held} IS NULL) AS unresolved, 0 AS listed FROM ${values} WHERE ${only} AND NOT ${known}`)
       } else if (kind === 'actor') parts.push(this.history(values, rowOrg, `${only} AND ${exists}`, 'x.v'))
       else if (kind === 'org') parts.push(this.namedOrg(values, rowOrg, only))
       else if (kind === 'projectHandle') {

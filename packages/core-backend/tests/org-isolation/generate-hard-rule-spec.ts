@@ -98,7 +98,7 @@ export function normalizedPath(value: string): string {
   return value
     // a jsonpath filter (parentheses nest), then the prose note after a `refs` path
     .replace(/ \? \((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, '')
-    .replace(/ \([^)]*\)$/, '')
+    .replace(/ \((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)$/, '')
     .replace(/\.keyvalue\(\)\.key$/, '.*')
     .replace(/<[^>]*>/g, '*')
     .trim()

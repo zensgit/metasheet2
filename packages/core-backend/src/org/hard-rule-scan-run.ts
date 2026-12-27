@@ -7,6 +7,7 @@
  * cuts short is reported as incomplete, and the report is then not clean.
  */
 import { Client, type ClientConfig } from 'pg'
+import { createLogger } from '../core/logger'
 import { databaseConnectionConfig } from '../integration/db/connection-config'
 import { secretManager } from '../security/SecretManager'
 import { HARD_RULE_SPEC, readHardRuleScan, runHardRuleCheck, type HardRuleReport } from './hard-rule-scanner'
@@ -36,6 +37,8 @@ export interface HardRuleScanOptions {
   spec?: ScanSpec
 }
 
+const logger = createLogger('hard-rule-scan')
+
 /** `query_canceled`: the statement hit its limit, or was cancelled. */
 const CANCELLED = '57014'
 
@@ -55,6 +58,28 @@ async function cancelBackend(config: ClientConfig, pid: number): Promise<boolean
     return false
   } finally {
     await canceller.end().catch(() => undefined)
+  }
+}
+
+/** The server saying the process was told to end, a connection exception, or a socket that broke (no SQLSTATE, or a
+ *  system error name): what ending one's own process looks like when it works. */
+const connectionGone = (code: unknown): boolean =>
+  typeof code !== 'string' || code === '57P01' || code.startsWith('08') || code.startsWith('E')
+
+/**
+ * Ends the server process the scan's transaction runs in. One message, so that a pooler keeps the process ours until
+ * all of it is answered; it also leaves a transaction a failed statement has aborted. A process that could not be ended
+ * goes back to the pool with a cancel possibly still on its way, so that is logged.
+ */
+async function endOwnProcess(client: Client): Promise<void> {
+  const failed = (why: string): void => logger.error(`an unanswered cancel request could not be fenced off: ${why}`)
+  try {
+    const answers = await client.query('ROLLBACK; SELECT pg_terminate_backend(pg_backend_pid()) AS ended') as unknown as
+      Array<{ rows: Array<{ ended?: boolean }> }>
+    if (answers[1]?.rows[0]?.ended !== true) failed('the server did not end the process')
+  } catch (error) {
+    const code = (error as { code?: unknown }).code
+    if (!connectionGone(code)) failed(`SQLSTATE ${String(code)}`)
   }
 }
 
@@ -78,14 +103,12 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
   // A cancel names a server process, and behind a transaction pooler that process serves other callers as soon as this
   // transaction ends: a request still on its way would stop one of their queries. So no further one is sent from here
   // on, and the one sent is answered before the transaction ends. When nobody can say it ran (the wait ran out, or the
-  // connection broke), the process is ended instead and never serves anyone else. True when it was.
+  // connection broke), the process is ended instead, so that it serves nobody else. True when that was called for.
   let settled: Promise<boolean> | null = null
   const settleCancel = (): Promise<boolean> => settled ??= (async () => {
     signal?.removeEventListener('abort', cancel)
     if (cancelling === null || await cancelling) return false
-    // One message, so that a pooler keeps the process ours until all of it is answered; it also leaves a transaction
-    // a failed statement has aborted.
-    await client.query('ROLLBACK; SELECT pg_terminate_backend(pg_backend_pid())').catch(() => undefined)
+    await endOwnProcess(client)
     return true
   })()
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])

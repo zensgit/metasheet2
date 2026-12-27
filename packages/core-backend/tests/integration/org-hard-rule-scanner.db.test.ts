@@ -40,6 +40,7 @@ import {
 import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
+import { Logger } from '../../src/core/logger'
 import { strictRevocationSource } from '../../src/security-events/validation'
 import { approvalDetailPath } from '../../src/services/approval-remind-notification'
 import { batchPostPath } from '../../src/services/approval-batch-inbox'
@@ -187,7 +188,7 @@ function steps(jsonPath: string): Step[] {
   let rest = jsonPath.slice(1)
   while (rest.length) {
     let m: RegExpMatchArray | null
-    if ((m = rest.match(/^\.keyvalue\(\)\.key/))) out.push({ keys: true })
+    if ((m = rest.match(/^\.keyvalue\(\)(?: \? \(@\.key != "[^"]+"\))?\.key/))) out.push({ keys: true })
     else if ((m = rest.match(/^ \? \(@\.(\w+) == "([^"]+)"\)/))) out.push({ filter: [m[1], m[2]] })
     else if ((m = rest.match(/^ \? \(!\(exists\(@\.\w+\)\) \|\| @\.\w+ != "[^"]+"\)/))) {
       // "not a role node": a node that does not say its type satisfies it, so the document needs no step for it.
@@ -487,6 +488,38 @@ suite('MO-H0 hard-rule scan', () => {
       } finally {
         sent.mockRestore()
         closed.mockRestore()
+      }
+    }, 60_000)
+
+    // Ending its own process breaks the connection, which is expected. A refusal is not, and must not pass in silence.
+    it.each([
+      ['the server refuses', () => Promise.reject(Object.assign(new Error('permission denied'), { code: '42501' })), 'SQLSTATE 42501'],
+      ['the server answers that it did not', () => Promise.resolve([{ rows: [] }, { rows: [{ ended: false }] }]), 'did not end the process'],
+      ['the connection breaks', () => Promise.reject(new Error('Connection terminated unexpectedly')), null],
+      ['the server says it was told to end', () => Promise.reject(Object.assign(new Error('terminating'), { code: '57P01' })), null],
+    ] as const)('after an unanswered cancel, when %s, logs what was not expected', async (_name, answer, logged) => {
+      const send = Client.prototype.query as (this: Client, ...args: unknown[]) => Promise<unknown>
+      const errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+      const sent = vi.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+        const sql = String(args[0])
+        if (sql.includes('pg_cancel_backend')) return Promise.reject(new Error('Query read timeout'))
+        if (sql.includes('pg_terminate_backend')) return answer()
+        return send.apply(this, args)
+      } as never)
+      try {
+        const gone = new AbortController()
+        const running = runHardRuleScan({ spec: specOf(one('t:brief', counted('0', 'FROM pg_sleep(1)'))), signal: gone.signal })
+        const outcome = expect(running).rejects.toBeInstanceOf(HardRuleScanCancelledError)
+        await until(async () => (await backends(`state = 'active' AND query LIKE '%pg_sleep(1)%'`)) === 1)
+        gone.abort()
+        await outcome
+        const messages = errors.mock.calls.map(call => String(call[0])).filter(message => message.includes('cancel request'))
+        if (logged === null) expect(messages).toEqual([])
+        else expect(messages).toEqual([expect.stringContaining(logged)])
+        await until(async () => (await backends()) === 0)
+      } finally {
+        sent.mockRestore()
+        errors.mockRestore()
       }
     }, 60_000)
 
@@ -1226,6 +1259,17 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
     })
 
+    it('reads the person of a role confirmation from its key, and says when a key holds none', async () => {
+      const check = checkOf('json:directory_phone_policies.group_bindings')
+      const bound = (key: () => Promise<string>) => planted(check, async () => {
+        await seeder.row('directory_phone_policies', A, { group_bindings: JSON.stringify({ [await key()]: 'h0-stamp' }) })
+      })
+      expect(await bound(async () => JSON.stringify(['h0-role', await seeder.person([A])]))).toMatchObject({ violations: 0, unresolved: 0 })
+      expect((await bound(async () => JSON.stringify(['h0-role', await seeder.person([B])]))).violations).toBe(1)
+      expect((await bound(async () => JSON.stringify(['h0-role', 'h0-nobody-at-all']))).dangling).toBe(1)
+      expect((await bound(async () => 'h0-not-a-pair')).unresolved).toBe(1)
+    })
+
     // A `keyvalue()` over several elements raises on the first that is not an object; under `silent` that dropped the rest.
     it('reads the keys of every object in a list, whatever stands before it', async () => {
       const check = checkOf('json:integration_stock_prep_change_plan.record_set')
@@ -1319,13 +1363,15 @@ suite('MO-H0 hard-rule scan', () => {
 
     // The source of an event is what the product writes for it, which is not always a row of its kind's table.
     it('reads the key of a strict revocation by its parts, not as an effect', async () => {
-      const revocation = (over: { run?: string; account?: string; named?: string; key?: string }) => planted(checkOf('x:security_events.source_id'), async () => {
+      type Over = { run?: string; account?: string; named?: string; key?: string; broken?: (key: string) => string }
+      const revocation = (over: Over) => planted(checkOf('x:security_events.source_id'), async () => {
         const run = over.run === 'gone' ? randomUUID() : await object('directory_sync_runs', over.run ?? A)
         const account = await object('directory_accounts', over.account ?? A)
         const user = await seeder.person([A])
         await seeder.insert('security_events', {
           org_id: A, scope_kind: 'organization', event_type: 'deprovision.strict_grant_revoked', source_step: 'strict_revoked',
-          source_kind: 'deprovision_effect', source_id: over.key ?? strictRevocationSource(run, account, over.named ?? A, user),
+          source_kind: 'deprovision_effect', subject_user_id: user,
+          source_id: over.key ?? (over.broken ?? (key => key))(strictRevocationSource(run, account, over.named ?? A, user)),
         })
       })
       expect(await revocation({})).toEqual(NOTHING)
@@ -1334,6 +1380,13 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await revocation({ named: B }), 'a key that names another').toEqual({ ...NOTHING, violations: 1 })
       expect(await revocation({ run: 'gone' })).toEqual({ ...NOTHING, dangling: 1 })
       expect(await revocation({ key: 'h0-not-a-key' })).toEqual({ ...NOTHING, unresolved: 1 })
+      // A key that is not whole says nothing about its organization: cut short, without its last part, or with more.
+      for (const [name, broken] of [
+        ['cut inside the last part', (key: string) => key.slice(0, -1)],
+        ['cut inside the organization', (key: string) => key.slice(0, 78 + 4)],
+        ['no last part', (key: string) => key.replace(/[1-9]\d*:[^:]*$/, '')],
+        ['something after it', (key: string) => `${key}x`],
+      ] as const) expect(await revocation({ broken }), name).toEqual({ ...NOTHING, unresolved: 1 })
     })
 
     it('lets a governance observation of system scope name the sync run that saw it', async () => {
@@ -1368,16 +1421,17 @@ suite('MO-H0 hard-rule scan', () => {
     it.each(jsonCases)('%s at %s (%s)', async (_id, jsonPath, kind, check) => {
       const ownOrg = hasOrg(check.table)
       const put = async (value: string, beside?: string): Promise<void> => {
-        let doc = documentFor(jsonPath, value)
+        const written = (held: string): string => (kind === 'pairUser' ? JSON.stringify(['h0-role', held]) : held)
+        let doc = documentFor(jsonPath, written(value))
         // A row of a global table is wrong when its document names two organizations.
         if (beside !== undefined) {
-          const second = documentFor(jsonPath, beside)
+          const second = documentFor(jsonPath, written(beside))
           // A member step reads through an array (lax mode); an element step needs one array holding both.
           doc = Array.isArray(doc) ? [...doc, ...(second as unknown[])] : [doc, second]
         }
         await seeder.row(check.table, A, { [check.column]: JSON.stringify(doc) })
       }
-      const personKind = kind === 'user' || kind === 'actor'
+      const personKind = kind === 'user' || kind === 'actor' || kind === 'pairUser'
       const idFor = async (org: string): Promise<string> => {
         if (personKind) return seeder.person([org])
         if (kind === 'org') return org

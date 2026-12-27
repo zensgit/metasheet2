@@ -29,10 +29,10 @@ export interface ScanOrgThrough {
 
 /** Rows of a polymorphic column that their kind does not describe: each column of `where` holds one of its values.
  *  `table`: the value names a row there, by design also from a row that has no organization.
- *  `encoded`: the value is a length-prefixed key whose leading ids name rows of these tables, followed by the row's
- *  own organization. */
+ *  `encoded`: the value is a length-prefixed key: ids naming rows of these tables, then the row's own organization,
+ *  then what the row's column `last` holds, and nothing more. */
 export type ScanException = { where: Readonly<Record<string, ReadonlyArray<string>>> }
-  & ({ table: string } | { encoded: ReadonlyArray<string> })
+  & ({ table: string } | { encoded: ReadonlyArray<string>; last: string })
 
 /** What a reference column points at. */
 export type ScanTarget =

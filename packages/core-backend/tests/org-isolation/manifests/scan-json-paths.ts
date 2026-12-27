@@ -18,6 +18,8 @@ export type JsonKind =
   | 'refreshHold' | 'continuation' | 'scopeTemplate' | 'loginGrant' | 'identity' | 'evidence' | 'attachment'
   | 'file' | 'comment' | 'approvalComment' | 'chart' | 'historyGrant' | 'projectHandle'
   | 'assignment' | 'assignmentMember' | 'courseVersion' | 'learningSession' | 'adminScope' | 'connectionShare'
+  // A key that joins a role and a person, `JSON.stringify([role, person])`: the person is its second string.
+  | 'pairUser'
 
 /** `[path, kind]`; `none` and `open` are whole-row declarations. `skip` names a `refs` path (in normalized form) that
  *  is deliberately not compared, and why. */
@@ -210,6 +212,15 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     paths: [['$.identityVerification.checkedBy', 'actor']],
     skip: { '$.memberGroupDefaultRoleIds[*]': roleCatalog },
   },
+  'directory_member_contacts.phone_rule': { paths: [['$.viewers[*].id', 'user']] },
+  // Role selectors name roles of the global catalog; departments and the confirmed people are an organization's.
+  'directory_phone_policies.group_bindings': { paths: [
+    ['$.source', 'integration'], ['$.keyvalue() ? (@.key != "source").key', 'pairUser'],
+  ] },
+  'directory_phone_policies.group_rules': { paths: [
+    ['$[*].owner ? (@.kind == "department").id', 'department'], ['$[*].owner.members[*]', 'user'],
+    ['$[*].viewers[*] ? (@.kind == "department").id', 'department'], ['$[*].viewers[*].members[*]', 'user'],
+  ] },
   'directory_sync_runs.meta': { paths: [['$.transferId', 'transfer']] },
   // What one run did: history, so the people are `actor` (a deprovisioned one has left the organization).
   'directory_sync_runs.stats': { paths: [
