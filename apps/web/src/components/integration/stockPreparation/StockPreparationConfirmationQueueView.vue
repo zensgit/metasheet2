@@ -543,6 +543,7 @@
         <code class="stock-prep-confirm__token">{{ unsavedDraft.decisionId }}</code>
       </p>
       <dl>
+        <template v-if="unsavedDraft.action !== 'keep_multiple_rows'"><dt>{{ bi('处理办法', 'What to do') }}</dt><dd>{{ decisionActionLabel(unsavedDraft.action) }}</dd></template>
         <template v-if="unsavedDraft.value"><dt>{{ bi('填的值', 'The value entered') }}</dt><dd>{{ unsavedDraft.value }}</dd></template>
         <template v-if="unsavedDraft.aux"><dt>{{ bi('附带的值', 'The extra value') }}</dt><dd>{{ unsavedDraft.aux }}</dd></template>
         <template v-if="unsavedDraft.notes"><dt>{{ bi('备注', 'Note') }}</dt><dd>{{ unsavedDraft.notes }}</dd></template>
@@ -1009,15 +1010,24 @@ const valueEntry = computed<StockPreparationDecisionValueEntry | null>(() => {
 const selected = ref<StockPreparationDecisionRow | null>(null)
 /** The row that was being decided and could not be: marked in the list, so its result can be found. */
 const refusedDecisionId = ref<string | null>(null)
-/** What was typed for a row whose form closed before it was saved. It stays on this page until dismissed. */
-const unsavedDraft = ref<{ projectNo: string; decisionId: string; value: string; aux: string; notes: string } | null>(null)
+/** Keep the closed form until dismissed or the same decision revision is reopened. */
+const unsavedDraft = ref<{
+  projectNo: string
+  decisionId: string
+  inputFingerprint: string | null
+  action: StockPreparationResolutionAction
+  value: string
+  aux: string
+  notes: string
+} | null>(null)
 const formEl = ref<HTMLFormElement | null>(null)
 const resolutionAction = ref<StockPreparationResolutionAction>('keep_multiple_rows')
 const resolvedValue = ref('')
 const resolvedAuxValue = ref('')
 const notes = ref('')
-const editingDecision = () => !!selected.value && Boolean(resolvedValue.value.trim() || resolvedAuxValue.value.trim()
+const decisionChanged = () => Boolean(resolvedValue.value.trim() || resolvedAuxValue.value.trim()
   || notes.value.trim() || resolutionAction.value !== 'keep_multiple_rows')
+const editingDecision = () => !!selected.value && decisionChanged()
 const hasDraft = () => !!unsavedDraft.value || editingDecision()
 useWorkbenchDraft(hasDraft)
 
@@ -1716,19 +1726,25 @@ function selectRow(row: StockPreparationDecisionRow): void {
   refusedDecisionId.value = null
   if (failure.value && ROW_CHANGED_CODES.includes(failure.value.code)) failure.value = null
   selected.value = row
-  resolutionAction.value = 'keep_multiple_rows'
-  resolvedValue.value = ''
-  resolvedAuxValue.value = ''
-  notes.value = ''
+  const retained = unsavedDraft.value
+  const draft = retained?.projectNo === projectNo.value.trim() && retained.decisionId === row.decisionId
+    && retained.inputFingerprint === row.inputFingerprint ? retained : null
+  resolutionAction.value = draft?.action ?? 'keep_multiple_rows'
+  resolvedValue.value = draft?.value ?? ''
+  resolvedAuxValue.value = draft?.aux ?? ''
+  notes.value = draft?.notes ?? ''
+  if (draft) unsavedDraft.value = null
   // The form opens below the list, which can be off screen.
   void nextTick(() => formEl.value?.scrollIntoView?.({ block: 'nearest' }))
 }
 
 /** The form closes with its row. What was typed there is shown once more instead of being lost without a word. */
 function keepUnsavedDraft(row: StockPreparationDecisionRow, ofProject: string): void {
-  const draft = { projectNo: ofProject, decisionId: row.decisionId ?? '', value: resolvedValue.value.trim(), aux: resolvedAuxValue.value.trim(), notes: notes.value.trim() }
-  if (!draft.value && !draft.aux && !draft.notes) return
-  unsavedDraft.value = draft
+  if (!decisionChanged()) return
+  unsavedDraft.value = {
+    projectNo: ofProject, decisionId: row.decisionId ?? '', inputFingerprint: row.inputFingerprint,
+    action: resolutionAction.value, value: resolvedValue.value, aux: resolvedAuxValue.value, notes: notes.value,
+  }
   refusedDecisionId.value = row.decisionId
 }
 

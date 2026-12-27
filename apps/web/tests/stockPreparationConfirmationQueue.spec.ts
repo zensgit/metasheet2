@@ -1004,11 +1004,12 @@ describe('数据冲突确认 says what it is for, what happens otherwise, and wh
     })
   }
 
-  async function mount(permissions: string[], props: Record<string, unknown> = {}): Promise<void> {
+  async function mount(permissions: string[], props: Record<string, unknown> = {}) {
     shellState.permissions = permissions
     app = createApp(StockPreparationConfirmationQueueView as Component, { scope: { tenantId: 'default' }, projectNo: PROJECT_NO, ...props })
-    app.mount(container!)
+    const view = app.mount(container!) as InstanceType<typeof StockPreparationConfirmationQueueView>
     await flush()
+    return view
   }
 
   async function show(): Promise<void> {
@@ -1552,6 +1553,39 @@ describe('数据冲突确认 says what it is for, what happens otherwise, and wh
     expect(q('stock-prep-confirmation-form')).toBeNull()
     // Nothing had been typed, so there is nothing to give back.
     expect(q('stock-prep-confirmation-unsaved')).toBeNull()
+  })
+
+  it('restores a filtered action and note and stops guarding them after save', async () => {
+    startProjectSheets()
+    const view = await mount(PULLER, { projectNo: CONFLICT })
+    const select = async () => {
+      q('stock-prep-confirmation-select')!.click()
+      await nextTick()
+    }
+    const reopen = async () => {
+      await filterBy('confirmed')
+      await show()
+      expect(q('stock-prep-confirmation-form')).toBeNull()
+      await filterBy('')
+      await show()
+      await select()
+    }
+    await show()
+    await select()
+    const action = () => q('stock-prep-confirmation-action-select') as HTMLSelectElement
+    action().value = 'manual_hold'
+    action().dispatchEvent(new Event('change'))
+    await reopen()
+    expect(action().value).toBe('manual_hold')
+    const note = () => q('stock-prep-confirmation-notes-input') as HTMLInputElement
+    note().value = '先按样品做'
+    note().dispatchEvent(new Event('input'))
+    await reopen()
+    expect(note().value).toBe('先按样品做')
+    await save()
+    expect(decisions[CONFLICT][0]).toMatchObject({ status: 'confirmed', resolutionAction: 'manual_hold' })
+    expect(q('stock-prep-confirmation-unsaved')).toBeNull()
+    expect(view.mayLeave()).toBe(true)
   })
 
   it('shows what was typed once more when its row stops waiting before it was saved', async () => {

@@ -247,8 +247,12 @@ const editableCodes = computed<string[]>(() => {
 
 function syncEdits(): void {
   for (const role of view.value?.customRoles ?? []) {
+    const pending = role.editable && edits[role.id] ? rolePatch(role.id) : null
     const codes = role.permissionCodes.filter((code) => editableCodes.value.includes(code))
-    edits[role.id] = { name: role.name ?? '', codes: [...codes] }
+    edits[role.id] = {
+      name: pending?.name !== undefined ? edits[role.id].name : role.name ?? '',
+      codes: pending?.permissionCodes ?? codes,
+    }
     baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes] }
     tableTicks[role.id] = []
   }
@@ -351,6 +355,8 @@ function saveRole(roleId: string): void {
   }
   void run(async () => {
     await updateStockPrepCustomRole(roleId, patch)
+    if (patch.name !== undefined) baselines[roleId].name = patch.name
+    if (patch.permissionCodes !== undefined) baselines[roleId].codes = patch.permissionCodes
     return { zh: '已保存。', en: 'Saved.' }
   })
 }

@@ -2300,6 +2300,35 @@ describe('StockPreparationWorkspace shell', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ tab: 'material-rules', projectNo }))
   })
 
+  it('keeps a project note when Back reaches Members before its availability read finishes', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:admin']
+    let finish!: (response: Response) => void
+    const members = new Promise<Response>(resolve => { finish = resolve })
+    const ok = (data: unknown) => Response.json({ ok: true, data })
+    h.apiFetch.mockImplementation(async (url: string) => {
+      const path = url.split('?')[0]
+      if (path.endsWith('/members')) return members
+      if (path.endsWith('/target')) return ok({ status: 'active', may: { create: false, archive: false, restore: false } })
+      if (path.endsWith('/project-fields')) return ok({ status: 'active', fields: {}, may: { update: true } })
+      return Response.json({ ok: false }, { status: 404 })
+    })
+    const query = { projectNo: 'SYN-OLD-1' }
+    const { root, router } = await mountRouted(query, { ...query, tab: 'members' })
+    const note = await waitForSelector(root, '[data-testid="stock-prep-project-fields-note"]:enabled') as HTMLInputElement
+    note.value = 'edited draft'
+    note.dispatchEvent(new Event('input'))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      await historyStep(router, 'back')
+      finish(ok({ enabled: true, actor: {}, builtInRoles: [], customRoles: [] }))
+      await waitForSelector(root, '[data-testid="stock-prep-tab-members"]')
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual(query))
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(root.contains(note)).toBe(true)
+      expect(note.value).toBe('edited draft')
+    } finally { confirm.mockRestore() }
+  })
+
   it('keeps a conflict draft and its URL when staying and leaves a clean form without prompting', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     answerListReads()
@@ -2389,6 +2418,30 @@ describe('StockPreparationWorkspace shell', () => {
     await waitForSelector(root, '[data-testid="stock-prep-operator-home-card"]')
     expect(h.router.replace).toHaveBeenLastCalledWith({ query: { tab: 'home', keep: 'context' } })
     expect(listed(root)).toHaveLength(3)
+  })
+
+  it('returns to the original search and selection after switching projects on the board', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    answerListReads()
+    const first = 'SYN-OLD-1'
+    const { root, router } = await mountRouted({ tab: 'home', q: first, sel: first })
+    const click = async (id: string) => {
+      const button = await waitForSelector(root, `[data-testid="stock-prep-${id}"]:enabled`)
+      ;(button as HTMLButtonElement).click()
+      await nextTick()
+    }
+    await click('project-summary-open-board')
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: first }))
+    await click('project-board-switch')
+    const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-board-input"]')!
+    input.value = 'SYN-OLD-2'
+    input.dispatchEvent(new Event('input'))
+    await click('project-board-open')
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: 'SYN-OLD-2' }))
+    await click('project-board-back-home')
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ q: first, sel: first }))
+    await vi.waitFor(() => expect(listed(root)).toEqual([first]))
+    expect(root.querySelector('[data-testid="stock-prep-project-summary"]')?.getAttribute('data-project-no')).toBe(first)
   })
 
   it.each(['project-query', 'home'])('leaving the list clears a bare `?tab=%s` — no filter key left is not "clean"', async (tab) => {

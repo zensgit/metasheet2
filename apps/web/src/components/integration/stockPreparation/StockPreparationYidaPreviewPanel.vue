@@ -733,6 +733,7 @@ function archiveRuleDraft(input: YidaOwnerDraftInput): void {
     archivedName.value = name
   } catch { archivedName.value = '' }
 }
+let submittedText = ''
 async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
   const active = generation, hadDrafts = draftsOn.value
@@ -749,6 +750,8 @@ async function save(): Promise<void> {
         attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, ...suppliedOrganization(), executionIdentity: material.userId } })
     // The request owns its detached strings; the inputs no longer hold them.
     clearPrivate()
+    // Steps 2 and 3 remain editable while initialization or its status reread is pending.
+    submittedText = JSON.stringify(draftContent())
     const result = await pending
     if (active !== generation) return
     state.value = result; uncertain.value = false
@@ -1040,7 +1043,8 @@ const setupDone = ref(false)
 watch(initialized, done => {
   if (done) {
     setupDone.value = true
-    rememberSavedInputs()
+    lastSavedText = submittedText
+    submittedText = ''
   }
 }, { flush: 'sync' })
 const legacyOpen = ref(false)

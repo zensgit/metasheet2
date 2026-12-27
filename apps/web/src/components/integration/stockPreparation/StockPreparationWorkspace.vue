@@ -831,7 +831,14 @@ const membersPageAvailable = computed<boolean>(() => (
 async function readMembersPosture(): Promise<void> {
   if (!canOpenStockPrepMembersPage(auth.getAccessSnapshot())) return
   try {
-    membersOutcome.value = await readStockPrepMembers()
+    const outcome = await readStockPrepMembers()
+    // A Members link can still be showing an editable board while this read is pending.
+    if (outcome.kind !== 'disabled' && first(workspaceQuery.value.tab) === 'members' && !mayLeave()) {
+      const query = { ...workspaceQuery.value }
+      delete query.tab
+      replaceQuery(query)
+    }
+    membersOutcome.value = outcome
   } catch {
     // An unreadable page stays hidden.
     membersOutcome.value = null
@@ -1002,8 +1009,12 @@ function handleProjectNoSelect(projectNo: string): void {
   setProjectNo(query, projectNo)
   if (effectiveKey.value !== 'material-rules') {
     if (query.tab !== 'project-board' || !projectNo) delete query.tab
-    if (!projectNo && returnList) setListQuery(query, returnList)
-    returnList = projectNo && effectiveKey.value === 'home' && !stockReviewKey.value ? listQuery.value : null
+    if (!projectNo) {
+      if (returnList) setListQuery(query, returnList)
+      returnList = null
+    } else if (effectiveKey.value === 'home' && !stockReviewKey.value) {
+      returnList = listQuery.value
+    }
   }
   replaceQuery(query)
 }

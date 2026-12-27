@@ -54,7 +54,9 @@ async function tokenRgb(page: Page, token: string): Promise<string> {
   return page.evaluate((name) => {
     const probe = document.createElement('span')
     probe.style.color = `var(${name})`
-    document.body.appendChild(probe)
+    // The workbench defines its own readable greens; resolve tokens where they apply.
+    const scope = document.querySelector('.stock-prep') ?? document.body
+    scope.appendChild(probe)
     const value = getComputedStyle(probe).color
     probe.remove()
     return value
@@ -614,8 +616,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // 第三态不许借用绿/红:'unknown' 的字色既不是 success 也不是 danger。
     const glyphColor = await deniedState.locator('.stock-prep-gs__glyph').first()
       .evaluate((el) => getComputedStyle(el).color)
-    expect(glyphColor).not.toBe(await tokenRgb(page, '--ms-color-success'))
-    expect(glyphColor).not.toBe(await tokenRgb(page, '--ms-color-danger'))
+    expect(glyphColor).not.toBe(await tokenRgb(page, '--sp-success'))
+    expect(glyphColor).not.toBe(await tokenRgb(page, '--sp-danger'))
     // 而地图上的第⑤步也读 unknown,不是「没完成」。
     await expect(page.locator('[data-testid="stock-prep-getting-started-step"][data-step="grant-access"]'))
       .toHaveAttribute('data-badge', 'unknown')
@@ -672,7 +674,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await expect(preflightCell).toHaveAttribute('data-cell-status', 'idle')
     await expect(preflightCell).toContainText('未检查')
 
-    const success = await tokenRgb(page, '--ms-color-success')
+    const success = await tokenRgb(page, '--sp-success')
     const danger = await tokenRgb(page, '--ms-color-danger')
     const badge = preflightCell.locator('.sp-ops__cell-badge')
     const badgeColor = await badge.evaluate((el) => getComputedStyle(el).color)
