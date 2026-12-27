@@ -25,6 +25,7 @@ import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-po
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 import { FAMILY_ORG, ORG_OVERRIDES } from '../org-isolation/manifests/org-overrides'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
+import { TRANSPORT_CLEANUP } from '../org-isolation/manifests/transport-cleanup'
 
 /**
  * A developer's shell or a lane with a database has `DATABASE_URL` set. Set before the imports below run, so that any
@@ -285,9 +286,14 @@ describe('the source and the walk agree (no route hides behind a switch or an un
 describe('everything that is not HTTP: timers, socket events, subscriptions, starts, ports, pushes, plugin surfaces', () => {
   const declared = (): string[] => entryRows().filter(row => row.kind === 'non-http').map(row => row.key)
 
-  it('every one has a row', () => {
-    const missing = difference(nonHttpEntryIds(scan, runtime), declared())
-    expect(missing, 'name the new background entry in the manifest, under the family that owns its boundary').toEqual([])
+  /** What is in the source and has no row: exactly the callbacks listed as transport clean-up, one by one. */
+  it('every one has a row, but the listed transport clean-up callbacks', () => {
+    const unlisted = difference(nonHttpEntryIds(scan, runtime), declared())
+    const exempt = Object.keys(TRANSPORT_CLEANUP)
+    expect(difference(unlisted, exempt), 'name the new background entry in the manifest, under the family that owns its boundary').toEqual([])
+    expect(difference(exempt, unlisted), 'exempt callbacks that are gone, or have a row now: delete the lines').toEqual([])
+    // A timer, a subscription or a job is never clean-up.
+    expect(exempt.filter(id => !id.startsWith('listener '))).toEqual([])
   })
 
   it('no row outlives its entry', () => {
@@ -468,15 +474,33 @@ describe('the static scan sees an entry however it is written', () => {
       ['queue jobs.process', 'listener emitter.on', 'subscription emitter.subscribe', 'listener socket.on'])
   })
 
-  it('a lifecycle event name on something that is not a stream, connection or process', () => {
-    const own = scanText('packages/core-backend/src/snippet.ts', `adapter.on('error', persist)`)
-    expect(own.nonHttp.map(site => `${site.kind} ${site.callee}`)).toEqual(['listener adapter.on'])
+  it('a listener is listed whatever it is on and whatever the event: an exemption is per callback', () => {
+    const listeners = scanText('packages/core-backend/src/snippet.ts', `
+      adapter.on('error', persist)
+      res.on('finish', record)
+      client.on('end', fail)
+      process.on('SIGTERM', stop)
+    `)
+    expect(listeners.nonHttp.map(site => `${site.kind} ${site.callee}(${site.arg})`)).toEqual(
+      ['listener adapter.on(error)', 'listener res.on(finish)', 'listener client.on(end)', 'listener process.on(SIGTERM)'])
   })
 
-  it('not a stream\'s lifecycle, not a query builder\'s on, not a timer type', () => {
+  it('a timer handed on under another name: each call that schedules is listed, not only the shared wrapper', () => {
+    const scheduler = (body: string): string[] => scanText('packages/core-backend/src/snippet.ts', `
+      class Sweeper {
+        constructor(deps) { this.setTimer = deps.setTimer ?? ((handler, ms) => setTimeout(handler, ms)) }
+        later(handler, ms) { this.setTimer(() => handler(), ms) }
+        ${body}
+      }
+    `).nonHttp.filter(site => site.kind === 'timer-call').map(site => `${site.within} ${site.callee}`)
+    const wrapper = 'Sweeper.later this.setTimer'
+    expect(scheduler('arm() { this.setTimer(() => this.sweep(), 1000) }')).toEqual([wrapper, 'Sweeper.arm this.setTimer'])
+    expect(scheduler('retry() { this.later(() => this.attempt(), 5) }')).toEqual([wrapper, 'Sweeper.retry this.later'])
+    expect(scheduler('')).toEqual([wrapper])
+  })
+
+  it('not a query builder\'s on, not a timer type, not a cache read', () => {
     const quiet = scanText('packages/core-backend/src/snippet.ts', `
-      stream.on('error', reject)
-      process.on('SIGTERM', stop)
       join.on('r.user_id', '=', userId)
       let handle: ReturnType<typeof setTimeout>
       interface Timers { setTimeout(callback: () => void, ms: number): unknown }

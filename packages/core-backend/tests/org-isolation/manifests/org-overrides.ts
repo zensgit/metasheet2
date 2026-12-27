@@ -88,9 +88,14 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'GET /api/permissions/health': 'none',
   'GET /api/permissions/me': 'none',
   'POST /api/permissions/v2/business-check': 'session',
+  // MX-09
+  'listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)': 'none',
+  // MX-11
+  'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)': 'none',
   // MX-18
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()': 'object',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)': 'object',
+  'timer-call src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker schedule((function))': 'object',
   // MX-25
   'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(connected)': 'object',
   'listener src/data-adapters/DataSourceManager.ts DataSourceManager.addDataSourceInternal adapter.on(disconnected)': 'object',
@@ -178,6 +183,10 @@ export const ORG_OVERRIDES: Readonly<Record<string, EntryOrg>> = {
   'timer src/services/AttendanceScheduler.ts AttendanceScheduler.startTickLoop setInterval((function))': 'object',
   'workday-provider plugin-attendance': 'object',
   'timer-alias plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler setTimeout(setTimer = setTimeout)': 'object',
+  'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm later((function))': 'object',
+  'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm later((function)) #2': 'object',
+  'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm.later setTimer((function))': 'object',
+  'timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.load setTimer((function))': 'object',
   // MX-42
   'plugin-api after-sales-approval-bridge.getRefundApproval': 'object',
   'plugin-api after-sales-approval-bridge.submitRefundApproval': 'object',

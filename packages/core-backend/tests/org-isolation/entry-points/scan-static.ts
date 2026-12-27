@@ -13,12 +13,12 @@
  *
  * Shapes are matched by what is called, not by who is called, and err towards reporting: an entry written another way
  * (a route through `context.app`, a bound or destructured verb, a timer kept under another name, a queue or an emitter
- * held in a variable) has to show up, and what turns out not to be an entry is named with its reason by the guard.
+ * held in a variable) has to show up, and what turns out not to be an entry is named with its reason by the guard. A
+ * timer behind another name or a wrapper is listed at each place it is set, not once at the wrapper.
  *
  * What it still does not see: a loop written as `while (…) { await sleep() }`; a method name computed at run time on a
- * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and a listener
- * for a lifecycle event (`LIFECYCLE_EVENT`) on a stream, connection or process (`TRANSPORT_RECEIVER`), outside the files
- * that have a socket library.
+ * receiver that is not a router; a verb on such a receiver whose path is not a literal starting with `/`; and calls of
+ * a timer wrapper from another file than the one that wraps it.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -39,7 +39,7 @@ export interface SourceSite {
 }
 
 export type NonHttpKind =
-  | 'timer' | 'delay' | 'timer-alias' | 'queue' | 'schedule' | 'scheduler-lib' | 'socket' | 'listener' | 'subscription'
+  | 'timer' | 'delay' | 'timer-alias' | 'timer-call' | 'queue' | 'schedule' | 'scheduler-lib' | 'socket' | 'listener' | 'subscription'
   | 'start' | 'port' | 'job' | 'push'
 
 export interface StaticScan {
@@ -146,12 +146,10 @@ const SCHEDULE_RECEIVER = /(cron|[Ss]cheduler|delayService|^this)$/
 const ROUTER_FACTORY = /^(express\.)?Router$|^express$/
 const ROUTER_TYPE = /^(express\.)?(Router|IRouter|Express|Application)$/
 const LISTEN_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
-/** Events every stream, connection and process has: on one of those, nothing enters the server through them. */
-const LIFECYCLE_EVENT = /^(error|data|end|close|finish|drain|open|timeout|aborted|connect|ready|SIG[A-Z]+)$/
-/** Only for these: the same event names on anything else (a data source adapter's `error`) run code of our own. */
-const TRANSPORT_RECEIVER = /^(this\.)?(res|req|socket|client|server|httpServer|process|pool|redis|connection|conn|raw|target|listening)$|[Ss]tream!?$/
 const SUBSCRIBE_METHODS = new Set(['subscribe', 'subscribePattern', 'createRpcHandler'])
 const TIMER_NAME = /^(setInterval|setTimeout|setImmediate)$/
+/** A wrapper so named is a timer wherever it is called; one named `set` or `run` only when it is handed a function. */
+const TIMER_WORD = /timer|timeout|interval|later|delay|schedule/i
 const SCHEDULER_LIBRARY = /^(cron|node-cron|croner|node-schedule|bull|bullmq|agenda|bree|toad-scheduler)$/
 const START_NAME = /^(start|boot|subscribe|resume|recover|reconcile|requeue|schedule)([A-Z]|$)|^initialize$/
 const PORT_NAME = /^(register[A-Z]\w*(Port|Provider|Resolver|Source|Handler|Sink)|set[A-Z]\w*(Checker|Broadcaster|Resolver|Provider|Port|Interceptor))$/
@@ -180,12 +178,87 @@ const isHeldElsewhere = (node: ts.Node | undefined): boolean => !!node
 const startsWithSlash = (node: ts.Node | undefined): boolean => !!node
   && ((ts.isStringLiteralLike(node) && node.text.startsWith('/')) || (ts.isTemplateExpression(node) && node.head.text.startsWith('/')))
 
-/** `emitter.on(event, handler)`: the handler second, so a query builder's `.on(column, '=', value)` is not one. */
-function isListener(call: ts.CallExpression, receiver: string): boolean {
+/**
+ * `emitter.on(event, handler)`: the handler second, so a query builder's `.on(column, '=', value)` is not one. Every
+ * event counts, the ones any stream has among them: a `finish` can write an audit row. Which callbacks only look after
+ * their own connection is said one by one, by the guard.
+ */
+function isListener(call: ts.CallExpression): boolean {
   const [event, handler] = call.arguments
-  if (!event || !handler) return false
-  if (!(isFunction(handler) || ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler))) return false
-  return !(ts.isStringLiteralLike(event) && LIFECYCLE_EVENT.test(event.text) && TRANSPORT_RECEIVER.test(receiver))
+  return !!event && !!handler && (isFunction(handler) || ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler))
+}
+
+/** The last name of `a`, `a.b` or `a.b!`. */
+const lastName = (node: ts.Node): string | undefined => {
+  if (ts.isIdentifier(node)) return node.text
+  if (ts.isPropertyAccessExpression(node)) return node.name.text
+  return ts.isNonNullExpression(node) ? lastName(node.expression) : undefined
+}
+
+/** What a binding can end up holding: each side of `??` and `||`, each branch of `?:`. */
+function heldValues(node: ts.Expression): ts.Expression[] {
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return heldValues(node.expression)
+  if (ts.isConditionalExpression(node)) return [...heldValues(node.whenTrue), ...heldValues(node.whenFalse)]
+  if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+    || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return [...heldValues(node.left), ...heldValues(node.right)]
+  return [node]
+}
+
+/** A function that puts what it was handed on a timer: the parameter itself, or a callback that calls it. */
+function timesItsArgument(node: ts.Node, timers: ReadonlySet<string>): boolean {
+  if (!ts.isFunctionLike(node)) return false
+  const body = (node as ts.FunctionLikeDeclaration).body
+  if (!body) return false
+  const parameters = new Set(node.parameters.map(parameter => parameter.name.getText()))
+  const some = (from: ts.Node, test: (child: ts.Node) => boolean): boolean =>
+    test(from) || ts.forEachChild(from, child => some(child, test) || undefined) === true
+  return some(body, (child) => {
+    if (!ts.isCallExpression(child)) return false
+    const callee = lastName(child.expression)
+    const [first] = child.arguments
+    if (!callee || !first || !(TIMER_NAME.test(callee) || timers.has(callee))) return false
+    if (ts.isIdentifier(first)) return parameters.has(first.text)
+    return isFunction(first) && some(first, inner =>
+      ts.isCallExpression(inner) && ts.isIdentifier(inner.expression) && parameters.has(inner.expression.text))
+  })
+}
+
+/**
+ * The other names this file sets timers under: a timer function kept in a variable, a parameter, a property or a field;
+ * a wrapper that times what it is handed; and either of those kept under a further name.
+ */
+function timerNames(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>()
+  const add = (name: string | undefined): void => {
+    if (name && !TIMER_NAME.test(name)) names.add(name)
+  }
+  const isTimer = (value: ts.Expression): boolean => {
+    const name = lastName(value)
+    if (name) return TIMER_NAME.test(name) || names.has(name)
+    if (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) && value.expression.name.text === 'bind') {
+      return isTimer(value.expression.expression)
+    }
+    return timesItsArgument(value, names)
+  }
+  const visit = (node: ts.Node): void => {
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isBindingElement(node)
+      || ts.isPropertyAssignment(node)) && node.initializer && heldValues(node.initializer).some(isTimer)) {
+      add(node.name.getText(source))
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && heldValues(node.right).some(isTimer)) {
+      add(lastName(node.left))
+    }
+    if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name && timesItsArgument(node, names)) {
+      add(node.name.getText(source))
+    }
+    ts.forEachChild(node, visit)
+  }
+  // Again until nothing is added: a name can be built on one declared further down.
+  for (let before = -1; before !== names.size;) {
+    before = names.size
+    visit(source)
+  }
+  return names
 }
 
 /**
@@ -293,6 +366,7 @@ export function scanText(
   const jobMakers = factories ?? jobFactories(source, new Map())
   const usesSockets = /socket\.io|from 'ws'|require\('ws'\)|WebSocketServer/.test(text)
   const routers = routerNames(source)
+  const timers = timerNames(source)
   const isRouter = (receiver: string): boolean => routers.has(receiver) || ROUTER_RECEIVER.test(receiver)
   const scope: string[] = []
 
@@ -345,6 +419,7 @@ export function scanText(
     if (ts.isCallExpression(node)) {
       const target = node.expression
       const [first] = node.arguments
+      const listedBefore = result.nonHttp.length
       if (ts.isIdentifier(target)) {
         const name = target.text
         const position = jobMakers.get(name)
@@ -382,7 +457,7 @@ export function scanText(
           result.nonHttp.push({ kind: 'subscription', ...here() })
         } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
           result.nonHttp.push({ kind: 'start', ...here() })
-        } else if (LISTEN_METHODS.has(method) && isListener(node, receiver)) {
+        } else if (LISTEN_METHODS.has(method) && isListener(node)) {
           result.nonHttp.push({ kind: 'listener', ...here() })
         } else if (SUBSCRIBE_METHODS.has(method) && node.arguments.some(isFunction)) {
           result.nonHttp.push({ kind: 'subscription', ...here() })
@@ -394,6 +469,11 @@ export function scanText(
         if (isRouter(receiver) && node.arguments.length >= 2) {
           result.routeSites.push(site(target.argumentExpression, `${receiver}[${textOf(target.argumentExpression, source)}]`, first))
         }
+      }
+      const called = lastName(target)
+      if (result.nonHttp.length === listedBefore && called && timers.has(called) && first
+        && (TIMER_WORD.test(called) || isFunction(first))) {
+        result.nonHttp.push({ kind: 'timer-call', ...site(target, textOf(target, source), first) })
       }
     }
     ts.forEachChild(node, visit)

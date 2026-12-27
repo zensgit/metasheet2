@@ -94,6 +94,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'GET /api/admin/audit-activity',
   'GET /api/admin/audit-activity/export.csv',
   'GET /api/audit-logs',
+  'listener src/audit/AuditService.ts AuditService.middleware res.on(finish)',
   // MX-12
   'DELETE /api/approvals/:id/comments/:commentId',
   'GET /api/approval-card-deliveries/:deliveryId',
@@ -413,6 +414,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'PUT /api/univer-meta/views/:viewId/personal-config',
   'start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()',
   'timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)',
+  'timer-call src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker schedule((function))',
   // MX-19
   'DELETE /api/multitable/sheets/:sheetId/charts/:id',
   'DELETE /api/multitable/sheets/:sheetId/dashboards/:id',
@@ -904,6 +906,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'TOKEN POST /api/comments',
   'TOKEN POST /api/multitable/patch',
   'TOKEN POST /api/multitable/records',
+  'listener src/multitable/oapi-write-audit.ts oapiWriteAuditBoundary res.on(finish)',
   // MX-40
   'DELETE /api/integration/external-systems/:id',
   'DELETE /api/integration/external-systems/:id/share',
@@ -1226,6 +1229,18 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()',
   'subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))',
   'subscription src/realtime-authz/protected-connections.ts ProtectedConnections.constructor this.protection.subscribe((function))',
+  'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function))',
+  'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function)) #2',
+  'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.fail this.schedule((function))',
+  'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.probe this.schedule((function))',
+  'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(notification)',
+  'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(error)',
+  'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(end)',
+  'timer-call src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.schedule this.setTimer((function))',
+  'timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.armExpiry this.setTimer((function))',
+  'timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer this.setTimer(tick)',
+  'timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer.tick this.setTimer(tick)',
+  'timer-call src/realtime-authz/protection.ts createRealtimeProtection.schedule setTimer((function))',
   // MX-51
   'port src/index.ts MetaSheetServer.startOnce collabService.setCommentRoomAuthChecker((function))',
   'port src/index.ts MetaSheetServer.startOnce collabService.setSheetRoomAuthChecker((function))',
@@ -1309,6 +1324,10 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'timer src/multitable/automation-durable-dispatch-loop.ts processClaimedRow setInterval((function))',
   'timer src/multitable/automation-durable-dispatch-loop.ts startDurableDispatchLoop setInterval((function))',
   'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
+  'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
+  'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',
+  'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
+  'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.runWithRetry this.armRuleTimer(rule.id)',
   // MX-62
   'start src/index.ts MetaSheetServer.startOnce attachmentRuntime.startWorkers()',
   'start src/index.ts MetaSheetServer.startOnce bootApprovalAttachmentRuntime({ db: poolManager.get(), logger: this.logger })',
@@ -1334,6 +1353,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
   'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
   'timer src/services/task-scheduler.ts TaskScheduler.start setInterval((function))',
+  'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
   // MX-66
   'start src/index.ts MetaSheetServer.startOnce startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies())',
   'start src/index.ts MetaSheetServer.startOnce startHandoffNoticeRecovery(noticePool.query.bind(noticePool))',

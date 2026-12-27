@@ -339,6 +339,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/attendance/records/:recordId/calculation-detail',
     'GET /api/attendance-admin/roster',
     'PUT /api/attendance-admin/roster/:id/department',
+    ['listener src/middleware/attendance-production.ts attendanceAuditMiddleware res.on(finish)', { auth: 'server', org: 'none' }],
   ],
   // MX-10 企业档案
   'MX-10': [
@@ -359,6 +360,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/admin/audit-activity',
     'GET /api/admin/audit-activity/export.csv',
     'GET /api/audit-logs',
+    ['listener src/audit/AuditService.ts AuditService.middleware res.on(finish)', { auth: 'server', org: 'none' }],
   ],
   // MX-12 审批读取面
   'MX-12': [
@@ -799,6 +801,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['POST /api/univer-meta/views/:viewId/submit', { aliasOf: 'POST /api/multitable/views/:viewId/submit' }],
     ['start src/index.ts MetaSheetServer.startOnce this.recoveryArchiveApplication.startWorker()', { auth: 'server', org: 'object' }],
     ['timer src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker setInterval(tick)', { auth: 'server', org: 'object' }],
+    ['timer-call src/multitable/recovery-archive-restore-worker.ts bootRecoveryArchiveRestoreWorker schedule((function))', { auth: 'server', org: 'object' }],
   ],
   // MX-19 图表与仪表盘
   'MX-19': [
@@ -1481,6 +1484,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'TOKEN PATCH /api/multitable/records/:recordId',
     'TOKEN GET /api/multitable/sheets/:sheetId/view-aggregate',
     'TOKEN GET /api/multitable/view',
+    ['listener src/multitable/oapi-write-audit.ts oapiWriteAuditBoundary res.on(finish)', { auth: 'server' }],
   ],
   // MX-40 integration-core（含备料）
   'MX-40': [
@@ -1985,6 +1989,10 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['timer src/services/AttendanceScheduler.ts AttendanceScheduler.startTickLoop setInterval((function))', { auth: 'server', org: 'object' }],
     ['workday-provider plugin-attendance', { auth: 'server', org: 'object' }],
     ['timer-alias plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler setTimeout(setTimer = setTimeout)', { auth: 'server', org: 'object' }],
+    ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm later((function))', { auth: 'server', org: 'object' }],
+    ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm later((function)) #2', { auth: 'server', org: 'object' }],
+    ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.arm.later setTimer((function))', { auth: 'server', org: 'object' }],
+    ['timer-call plugins/plugin-attendance/lib/attendance-daily-calendar.cjs createDailyCalendarScheduler.load setTimer((function))', { auth: 'server', org: 'object' }],
   ],
   // MX-42 售后插件
   'MX-42': [
@@ -2096,6 +2104,18 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['start src/index.ts MetaSheetServer.startOnce this.realtimeProtection.protection.start()', { auth: 'server', org: 'object' }],
     ['subscription src/services/CollabService.ts CollabService.setRealtimeProtection protection.subscribe((function))', { auth: 'server', org: 'object' }],
     ['subscription src/realtime-authz/protected-connections.ts ProtectedConnections.constructor this.protection.subscribe((function))', { auth: 'server' }],
+    ['schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function))', { auth: 'server' }],
+    ['schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function)) #2', { auth: 'server' }],
+    ['schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.fail this.schedule((function))', { auth: 'server' }],
+    ['schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.probe this.schedule((function))', { auth: 'server' }],
+    ['listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(notification)', { auth: 'server' }],
+    ['listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(error)', { auth: 'server' }],
+    ['listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(end)', { auth: 'server' }],
+    ['timer-call src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.schedule this.setTimer((function))', { auth: 'server' }],
+    ['timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.armExpiry this.setTimer((function))', { auth: 'server' }],
+    ['timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer this.setTimer(tick)', { auth: 'server' }],
+    ['timer-call src/realtime-authz/protected-connections.ts ProtectedConnections.syncSweepTimer.tick this.setTimer(tick)', { auth: 'server' }],
+    ['timer-call src/realtime-authz/protection.ts createRealtimeProtection.schedule setTimer((function))', { auth: 'server' }],
   ],
   // MX-51 表房间与评论房间
   'MX-51': [
@@ -2195,6 +2215,10 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'timer src/multitable/automation-durable-dispatch-loop.ts processClaimedRow setInterval((function))',
     'timer src/multitable/automation-durable-dispatch-loop.ts startDurableDispatchLoop setInterval((function))',
     'timer src/multitable/automation-scheduler.ts AutomationScheduler.register setInterval((function))',
+    'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armLongInterval this.armRuleTimer(rule.id)',
+    'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.armRuleTimer this.armRuleTimer(ruleId)',
+    'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.registerCron this.armRuleTimer(rule.id)',
+    'timer-call src/multitable/automation-scheduler.ts AutomationScheduler.runWithRetry this.armRuleTimer(rule.id)',
   ],
   // MX-62 审批超时提醒与投影
   'MX-62': [
@@ -2226,6 +2250,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',
     'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',
     'timer src/services/task-scheduler.ts TaskScheduler.start setInterval((function))',
+    'timer-call src/services/task-notification-delivery-worker.ts TaskNotificationDeliveryWorker.firstInterrupt this.timers.set((function))',
   ],
   // MX-66 备料后台恢复与拉取
   'MX-66': [
@@ -2291,10 +2316,6 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'delay src/routes/business-assistant.ts BoardChatTickets.start setTimeout((function))',
     'delay src/routes/fallback-test.ts (module) setTimeout((function))',
     'delay src/routes/fallback-test.ts (module) setTimeout((function)) #2',
-    'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function))',
-    'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce this.schedule((function)) #2',
-    'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.fail this.schedule((function))',
-    'schedule src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.probe this.schedule((function))',
     ['socket src/services/CollabService.ts CollabService.initialize socket.on(disconnect)', { auth: 'session' }],
     ['socket src/services/CollabService.ts CollabService.initialize socket.on(ping)', { auth: 'session' }],
     'start src/index.ts (module) server.start()',
@@ -2330,14 +2351,18 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'timer src/services/WebhookRetryScheduler.ts WebhookRetryScheduler.startRenewalLoop setInterval((function))',
     'timer src/workflow/BPMNWorkflowEngine.ts BPMNWorkflowEngine.startHealthCheck setInterval((function))',
     'listener src/lifecycle/client-connection-shutdown.ts createClientConnectionShutdown.arm server.on(upgrade)',
-    'listener src/realtime-authz/pg-invalidation-listener.ts PgInvalidationListener.attemptOnce client.on(notification)',
     'listener src/services/qian-endpoints.ts qianFetch req.on(upgrade)',
     'timer-alias plugins/plugin-integration-core/lib/stock-preparation-project-write-lock.cjs createStockPreparationProjectWriteLock setInterval(setInterval)',
     'timer-alias plugins/plugin-integration-core/lib/stock-preparation-project-write-lock.cjs createStockPreparationProjectWriteLock setInterval(timers.setInterval)',
     'listener src/data-adapters/DataSourceManager.ts DataSourceManager.testEphemeralConnection adapter.on(error)',
-    ['listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)', { auth: 'session' }],
-    ['listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)', { auth: 'session' }],
+    'listener src/services/CollabService.ts CollabService.onConnection socket.once(disconnect)',
+    'listener src/services/CollabService.ts CollabService.runPluginHandlerAtBaseline socket.once(disconnect)',
     'scheduler-lib src/workflow/BPMNWorkflowEngine.ts (module) require(node-cron)',
+    'timer-call plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs openProjectSourceCheckLimit limitTimer((function))',
+    'listener src/services/task-scheduler.ts TaskScheduler.tick client.on(error)',
+    'listener src/index.ts MetaSheetServer.registerProcessSignals process.on(SIGINT)',
+    'listener src/index.ts MetaSheetServer.registerProcessSignals process.on(SIGTERM)',
+    'listener src/routes/workflow.ts (module) process.on(SIGTERM)',
   ],
   // MX-71 进程内总线与宿主服务对象（组织由调用它的入口决定）
   'MX-71': [
