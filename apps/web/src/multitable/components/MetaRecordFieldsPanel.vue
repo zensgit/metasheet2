@@ -211,6 +211,7 @@
               :key="`${record?.id ?? ''}:${field.id}`"
               class="meta-record-drawer__input"
               :model-value="dateControlText(controlValue(field.id))"
+              :context-key="dateReverts?.[field.id] ?? 0"
               :today="businessTodayKey()"
               :aria-invalid="fieldAriaInvalid(field.id)"
               :aria-describedby="fieldAriaDescribedBy(field.id)"
@@ -510,6 +511,8 @@ const props = withDefaults(defineProps<{
   mentionSearch?: MetaCommentMentionSearch | null
   /** Server rejection messages for the current record, owned by the workbench. */
   fieldErrors?: Record<string, string> | null
+  /** Per field, a number that moves when a date box must go back to the record's own value. */
+  dateReverts?: Record<string, number>
   /** Optional view-ordered sections; absent keeps the legacy flat path. */
   inspectorFieldLayout?: MetaRecordInspectorFieldLayout | null
   /** Record inspector v3 (PR-B1 §1.3 hide-empty): the inspector's session-only toggle state. */
@@ -522,6 +525,7 @@ const props = withDefaults(defineProps<{
   aiAvailable: false,
   buttonRunPending: () => [],
   fieldErrors: null,
+  dateReverts: undefined,
   inspectorFieldLayout: null,
   hideEmpty: false,
   fetchRecord: undefined,

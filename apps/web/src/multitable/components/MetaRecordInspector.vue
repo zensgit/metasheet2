@@ -456,6 +456,7 @@
           :mention-suggestions="mentionSuggestions"
           :mention-search="mentionSearch"
           :field-errors="fieldErrors"
+          :date-reverts="dateReverts"
           @patch="relayPatch"
           @ai-preview="(field) => emit('ai-preview', field)"
           @ai-run="(field) => emit('ai-run', field)"
@@ -866,6 +867,7 @@ const props = withDefaults(defineProps<{
    *  IF that row is rendered right now: the workbench asks `canAnchorFieldError` (exposed below)
    *  before writing an entry and toasts instead when the answer is no (round 2). */
   fieldErrors?: Record<string, string> | null
+  dateReverts?: Record<string, number>
 }>(), {
   recordIds: () => [],
   aiAvailable: false,
@@ -894,6 +896,7 @@ const props = withDefaults(defineProps<{
   inspectorFieldLayout: null,
   fetchRecord: undefined,
   fieldErrors: null,
+  dateReverts: undefined,
   canSubmitApproval: false,
   manualCopyAvailable: false,
   bomRelations: null,

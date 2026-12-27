@@ -1031,8 +1031,12 @@ const showPageSizeSelect = computed(() => {
   return props.totalPages > 1 || props.pageSize !== options[0]
 })
 function onPageSizeChange(event: Event) {
-  const value = Number((event.target as HTMLSelectElement | null)?.value)
-  if (Number.isFinite(value) && value !== props.pageSize) emit('set-page-size', value)
+  const select = event.target as HTMLSelectElement
+  const value = Number(select.value)
+  if (!Number.isFinite(value) || value === props.pageSize) return
+  emit('set-page-size', value)
+  // A refused change leaves the prop alone, so nothing would redraw the box.
+  void nextTick(() => { select.value = String(props.pageSize) })
 }
 
 // ── Footer 「+ 新建记录」 and 「跳转到第 [ ] 行」 (客户反馈 2026-10-27, R74) ─────────────────────────────────────────

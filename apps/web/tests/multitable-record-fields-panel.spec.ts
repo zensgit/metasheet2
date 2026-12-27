@@ -1075,6 +1075,35 @@ describe('MetaRecordFieldsPanel — a text box keeps its typing across its own c
     expect(onPatch).not.toHaveBeenCalled()
   })
 
+  it('a failed save puts the date back, so choosing the same day saves again', async () => {
+    const onPatch = vi.fn()
+    const { container, set } = mountBoundPanel({
+      fields: [{ id: 'fld_day', name: 'Day', type: 'date' }, { id: 'fld_other', name: 'Other', type: 'date' }] as MetaField[],
+      record: { id: 'rec_A', version: 1, data: { fld_day: '2026-12-25', fld_other: '2031-02-02' } } as MetaRecord,
+      onPatch,
+    })
+    await flushUi()
+    const box = (id: string) => container.querySelector<HTMLInputElement>(`#drawer_field_${id}`)!
+    const type = async (id: string, text: string) => {
+      box(id).value = text
+      box(id).dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+    }
+    const choose = async () => {
+      await type('fld_day', '2026-12-26')
+      box('fld_day').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+    }
+    await choose()
+    await type('fld_other', '2027-0')
+    set({ dateReverts: { fld_day: 1 } })
+    await flushUi()
+    expect(box('fld_day').value).toBe('2026-12-25')
+    expect(box('fld_other').value).toBe('2027-0')
+    await choose()
+    expect(onPatch.mock.calls.filter(([id]) => id === 'fld_day')).toEqual([['fld_day', '2026-12-26'], ['fld_day', '2026-12-26']])
+  })
+
   it('cancels a keyboard date edit without closing the drawer or losing focus', async () => {
     const onPatch = vi.fn()
     const { container } = mountBoundPanel({
