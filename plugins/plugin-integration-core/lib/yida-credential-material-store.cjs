@@ -127,11 +127,11 @@ function createCredentialInternals({ db, security, context } = {}) {
       || !BINDING_KEYS.every(key => envelope[key] === binding(row)[key])) fail('UNAVAILABLE')
     return bundle
   }
-  async function audit(trx, row, event) {
+  async function audit(trx, row, event, actorId = fixed.ownerId) {
     const entry = first(await trx.insertOne(AUDIT, { id: randomUUID(), credential_ref: row.credential_ref,
-      generation: row.generation, event, status: row.status, actor_id: fixed.ownerId }))
+      generation: row.generation, event, status: row.status, actor_id: actorId }))
     if (!entry || entry.credential_ref !== row.credential_ref || entry.generation !== row.generation
-      || entry.event !== event || entry.status !== row.status || entry.actor_id !== fixed.ownerId) fail('UNAVAILABLE')
+      || entry.event !== event || entry.status !== row.status || entry.actor_id !== actorId) fail('UNAVAILABLE')
   }
   function expected(input, hasMaterial = false) {
     const parsed = record(input, ['credentialRef', 'expectedGeneration', ...(hasMaterial ? ['material'] : [])])
@@ -162,20 +162,48 @@ function createCredentialInternals({ db, security, context } = {}) {
     const bundle = createInput(input)
     return transaction(trx => createInTransaction(trx, input, bundle))
   }
+  async function replaceLocked(trx, row, bundle, actorId) {
+    if (row.generation === MAX_GENERATION) fail('CONFLICT')
+    const next = row.generation + 1
+    const encrypted = await seal(row.credential_ref, next, bundle)
+    const updated = first(await trx.updateRow(MATERIALS, { generation: next, status: 'current', material_encrypted: encrypted },
+      { ...where(row.credential_ref), generation: row.generation, status: row.status }))
+    if (!updated || updated.generation !== next || updated.status !== 'current') fail('UNAVAILABLE')
+    await audit(trx, updated, 'rotate', actorId)
+    return { updated, encrypted }
+  }
   async function rotate(input) {
     const parsed = expected(input, true)
     return transaction(async trx => {
       const row = await locked(trx, parsed.credentialRef)
       assertGeneration(row, parsed.expectedGeneration)
-      if (row.generation === MAX_GENERATION) fail('CONFLICT')
-      const next = row.generation + 1
-      const updated = first(await trx.updateRow(MATERIALS, { generation: next, status: 'current',
-        material_encrypted: await seal(row.credential_ref, next, parsed.material) },
-      { ...where(row.credential_ref), generation: row.generation, status: row.status }))
-      if (!updated || updated.generation !== next || updated.status !== 'current') fail('UNAVAILABLE')
-      await audit(trx, updated, 'rotate')
+      const { updated } = await replaceLocked(trx, row, parsed.material, fixed.ownerId)
       return metadata(updated)
     })
+  }
+  // The target reader already holds this scoped material row FOR UPDATE. Keep
+  // the replacement tied to that exact generation and transaction, across draft replay.
+  async function openLockedForTarget(trx, row) {
+    try {
+      if (row.status !== 'current' || !Object.entries(where(opaque(row.credential_ref)))
+        .every(([key, value]) => row[key] === value)) fail('UNAVAILABLE')
+      generation(row.generation)
+      const { userId } = await unseal(row)
+      return { current: metadata(row), executionIdentity: userId, async replace(input, actingUserId) {
+        try {
+          const bundle = material(input)
+          // Match captureMaterial in the initialization producer, including
+          // the byte limit used when comparing a saved connection later.
+          if (Buffer.byteLength(JSON.stringify(bundle), 'utf8') > 16 * 1024) fail('INPUT')
+          const { updated, encrypted } = await replaceLocked(trx, row, bundle, opaque(actingUserId))
+          if (updated.material_encrypted !== encrypted
+            || !Object.entries(where(row.credential_ref)).every(([key, value]) => updated[key] === value)) fail('UNAVAILABLE')
+          const opened = await unseal(updated)
+          if (!MATERIAL_KEYS.every(key => opened[key] === bundle[key])) fail('UNAVAILABLE')
+          return updated.material_encrypted
+        } catch { fail('UNAVAILABLE') }
+      } }
+    } catch { fail('UNAVAILABLE') }
   }
   async function revoke(input) {
     const parsed = expected(input)
@@ -248,7 +276,7 @@ function createCredentialInternals({ db, security, context } = {}) {
     } catch (error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
   }
   return { publicStore: Object.freeze({ create, rotate, revoke, inspect, loadTokenCredential }),
-    assertCurrentInTransaction, readExecutionMaterialInTransaction,
+    assertCurrentInTransaction, readExecutionMaterialInTransaction, openLockedForTarget,
     async createInTransaction(trx, input) {
       try { return await createInTransaction(trx, input) }
       catch (error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
@@ -285,6 +313,11 @@ function createInternalYidaCredentialTransactionWriter(options = {}) {
   } catch (error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
 }
 
-module.exports = { createYidaCredentialMaterialStore, YidaCredentialMaterialError,
+// Private composition with yida-approved-target-store only. Never a public store method.
+function createInternalYidaLockedTargetMaterial(options) {
+  return createCredentialInternals(record(options, ['security', 'context'])).openLockedForTarget
+}
+
+module.exports = { createYidaCredentialMaterialStore, YidaCredentialMaterialError, createInternalYidaLockedTargetMaterial,
   createInternalYidaCredentialCurrentAsserter, createInternalYidaCredentialExecutionReader,
   createInternalYidaCredentialTransactionWriter }

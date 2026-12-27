@@ -299,6 +299,15 @@ export const ENCRYPTED_STORE_CATALOG: readonly EncryptedStoreCatalogEntry[] = Ob
     sql: `SELECT evidence_encrypted AS value FROM integration_yida_approved_target WHERE evidence_encrypted <> '' LIMIT $1`,
   }),
   catalogEntry({
+    store: 'integration_yida_target_reanchors',
+    field: 'evidence_encrypted',
+    scheme: 'platform-enc',
+    prefixOn: 'raw',
+    columns: ['evidence_encrypted'],
+    maxRows: YIDA_MAX_ROWS,
+    sql: `SELECT evidence_encrypted AS value FROM integration_yida_target_reanchors WHERE evidence_encrypted <> '' LIMIT $1`,
+  }),
+  catalogEntry({
     store: 'integration_yida_send_approvals',
     field: 'snapshot_encrypted',
     scheme: 'platform-enc',
