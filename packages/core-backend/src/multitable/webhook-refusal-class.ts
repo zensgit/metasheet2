@@ -46,6 +46,8 @@ export type WebhookRefusalClass =
   | 'unique-local'
   /** 0.0.0.0/8 "this host" or IPv6 `::`. */
   | 'unspecified'
+  /** Other IP literals refused by the shared egress classifier. */
+  | 'non-public'
   /** An internal-by-name host: `*.internal` / `*.local`. */
   | 'internal-name'
   /** The name is public-looking but DNS returned at least one internal address. */
@@ -227,10 +229,7 @@ export function classifyWebhookFailure(input: WebhookFailureInput): WebhookFailu
 /** The guard's dotted-quad literal test — kept identical so we classify exactly what it classified. */
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/
 
-/**
- * Shape of an IPv4 literal. `null` = not internal (public) — the classifier's callers never expect
- * that, but returning it keeps this a pure description rather than a second decision.
- */
+/** Shape of an IPv4 literal. A null result leaves the label to the guard reason. */
 function ipv4Class(ip: string): WebhookRefusalClass | null {
   const parts = ip.trim().split('.')
   const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : NaN))
@@ -305,7 +304,7 @@ export function webhookHostFamily(rawUrl: unknown): WebhookRefusalHostFamily {
 
 /**
  * Label an ALREADY-REFUSED webhook target. `guardReason` is the guard's rejection reason and is used
- * ONLY to distinguish outcomes that cannot be read off the URL (scheme / DNS); it is never returned,
+ * ONLY to distinguish outcomes without a more specific host label. It is never returned,
  * logged, or persisted by this function.
  *
  * Precedence: an internal HOST SHAPE wins over the reason, so `http://127.0.0.1` (which the guard
@@ -327,13 +326,15 @@ export function classifyWebhookRefusal(rawUrl: unknown, guardReason?: string): W
   const hostname = parsed.hostname.replace(/^\[/, '').replace(/\]$/, '')
   const isV4Literal = IPV4_LITERAL.test(hostname)
   const isV6Literal = hostname.includes(':')
+  const ipFallback: WebhookRefusalClass | null = guardReason === 'target IP is internal' ? 'non-public' : null
 
   if (isV4Literal) {
-    const cls = ipv4Class(hostname)
+    const cls = ipv4Class(hostname) ?? ipFallback
     if (cls) return wrap(cls, 'ipv4')
   } else if (isV6Literal) {
     const { refusalClass, hostFamily } = ipv6Class(hostname)
-    if (refusalClass) return wrap(refusalClass, hostFamily)
+    const cls = refusalClass ?? ipFallback
+    if (cls) return wrap(cls, hostFamily)
   } else {
     const byName = internalNameClass(hostname)
     if (byName) return wrap(byName, 'name')
