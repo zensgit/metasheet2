@@ -87,6 +87,7 @@ import { AutomationExecutor, AUTOMATION_NO_RECIPIENTS_ERROR, normalizeNotificati
 // F9c: the save-time recipient gate resolves the SAME roster as the execution path and the button
 // route (one resolver, zero drift) — see assertNotificationRecipientsAtSave.
 import { loadSheetMemberUserIdSet } from './permission-service'
+import { insertRecordSubscriptionNotifications } from './record-subscription-service'
 import { ALL_ACTION_TYPES, type AutomationAction } from './automation-actions'
 import type { AutomationTrigger } from './automation-triggers'
 import {
@@ -98,7 +99,7 @@ import {
 } from './automation-scheduler'
 import { RedisLeaderLock, type RedisLeaderLockClient } from './redis-leader-lock'
 import { getRedisClient } from '../db/redis'
-import { poolManager } from '../integration/db/connection-pool'
+import { poolManager, type QueryOptions } from '../integration/db/connection-pool'
 import { randomBytes } from 'crypto'
 import { AutomationLogService } from './automation-log-service'
 import { AutomationJobService } from './automation-job-service'
@@ -220,6 +221,8 @@ import {
 } from '../integration/automation-run-authority'
 
 const logger = new Logger('AutomationService')
+const RULE_FAILURE_NOTIFY_WINDOW_MS = 6 * 60 * 60 * 1000
+const RULE_FAILURE_NOTIFY_BUDGET_MS = 2_000
 
 const MAX_AUTOMATION_DEPTH = 3
 
@@ -1526,6 +1529,7 @@ export type AutomationRule = {
 export type AutomationQueryFn = (
   sql: string,
   params?: unknown[],
+  options?: QueryOptions,
 ) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 
 export type AutomationEventPayload = {
@@ -4703,6 +4707,7 @@ export class AutomationService {
   ): Promise<AutomationExecution> {
     const persistJobs = rule.executionMode === 'workflow_job_v1'
     const rootExecutionId = executionIdentity?.rootExecutionId ?? retryMeta?.rootExecutionId
+    const ledgerKind = executionIdentity?.ledgerKind ?? 'execution'
     // A6-1: ONLY opted-in rules ('workflow_job_v1') get a per-action job lifecycle. Legacy rules
     // pass no factory → executor writes zero job rows (opt-out path is byte-identical to today).
     // This is the single place the path is chosen, so a retry of an opt-in rule also writes jobs.
@@ -4713,7 +4718,7 @@ export class AutomationService {
           triggerEvent,
           rootExecutionId,
           dispatchMode,
-          executionIdentity?.ledgerKind ?? 'execution',
+          ledgerKind,
         )
       : undefined
     // #4196: thread the retry lineage root into the executor so its ExecutionContext.rootExecutionId keys
@@ -4725,7 +4730,7 @@ export class AutomationService {
       jobLifecycleFactory,
       rootExecutionId,
       dispatchMode,
-      executionIdentity?.ledgerKind ?? 'execution',
+      ledgerKind,
     )
     if (retryMeta) {
       // A5: stamp retry provenance onto the NEW execution before persistence.
@@ -4741,10 +4746,63 @@ export class AutomationService {
       } else {
         await this.logService.record(persistedExecution)
       }
+      this.notifyRuleFailure(rule, execution, ledgerKind, dispatchMode)
     } catch (err) {
       logger.error('Automation execution log persistence failed', err instanceof Error ? err : undefined)
     }
     return execution
+  }
+
+  /** A normal resume also has initiatedBy. Only rerunOfExecutionId identifies a manual retry. */
+  private notifyRuleFailure(
+    rule: Pick<ExecutorRule, 'id' | 'name' | 'sheetId' | 'createdBy'> | null,
+    execution: Pick<AutomationExecution, 'status' | 'triggeredBy' | 'rerunOfExecutionId' | 'dryRun'>,
+    ledgerKind: ExecutionLedgerKind,
+    dispatchMode: AutomationDispatchMode = 'live',
+  ): void {
+    if (process.env.AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED !== 'true'
+      || dispatchMode !== 'live' || ledgerKind !== 'execution' || execution.dryRun
+      || execution.status !== 'failed' || execution.rerunOfExecutionId != null
+      || ['manual_test', 'integration_preview', 'steps_preview', 'row_fill', 'button'].includes(execution.triggeredBy)
+    ) return
+
+    const deliver = async (): Promise<void> => {
+      const creator = rule?.createdBy?.trim()
+      if (!rule || !creator || !rule.sheetId?.trim()) {
+        logger.warn('Automation failure notice skipped because the creator or sheet is missing')
+        return
+      }
+      const { id, sheetId, name } = rule
+      const started = Date.now()
+      const query: AutomationQueryFn = (text, params) => {
+        const timeoutMs = RULE_FAILURE_NOTIFY_BUDGET_MS - (Date.now() - started)
+        if (timeoutMs <= 0) throw new Error('Automation failure notice timed out')
+        return this.queryFn(text, params, { timeoutMs })
+      }
+      const members = await loadSheetMemberUserIdSet(query, sheetId)
+      if (!members.has(creator)) {
+        logger.warn('Automation failure notice skipped because the creator is outside the active sheet roster')
+        return
+      }
+
+      const clean = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()
+      const label = Array.from(clean).slice(0, 60).join('').trimEnd() || '未命名'
+      await insertRecordSubscriptionNotifications(query, {
+        idempotencyKey: `automation-rule-failure:${id}:${Math.floor(started / RULE_FAILURE_NOTIFY_WINDOW_MS)}`,
+        userIds: [creator],
+        sheetId,
+        recordId: '',
+        actorId: null,
+        eventType: 'notification.sent',
+        message: `自动化规则「${label}」运行失败，请到「更多 → 自动化运行」查看。`,
+      })
+    }
+
+    // Approval continuations can finish after producer drain. Track the full DB task on the
+    // consumer barrier without making the run wait for it or emitting another automation event.
+    this.trackLifecycleTask(this.completionConsumerInFlight, deliver(), () => {
+      logger.warn('Automation failure notice skipped because the roster lookup or inbox write failed')
+    })
   }
 
   private buildJobLifecycle(
@@ -5194,6 +5252,7 @@ export class AutomationService {
       : await this.executor.continueExecution(execution, execRule, context, suspension.stepIndex, jobLifecycle)
     try {
       await this.logService.updateRecordedExecution(continued)
+      this.notifyRuleFailure(execRule, continued, suspension.ledgerKind)
     } catch (err) {
       logger.error('Resume execution log persistence failed', err instanceof Error ? err : undefined)
     }
@@ -5369,6 +5428,7 @@ export class AutomationService {
     )
     try {
       await this.logService.updateRecordedExecution(continued)
+      this.notifyRuleFailure(execRule, continued, bridge.ledgerKind)
     } catch (err) {
       logger.error('Approval bridge execution log persistence failed', err instanceof Error ? err : undefined)
     }
@@ -6067,6 +6127,7 @@ export class AutomationService {
     }
     try {
       await this.logService.updateRecordedExecution(execution)
+      this.notifyRuleFailure(execRule, execution, bridge.ledgerKind)
     } catch (err) {
       logger.error('Approval bridge failed-execution persistence failed', err instanceof Error ? err : undefined)
     }
