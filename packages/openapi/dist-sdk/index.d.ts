@@ -21695,6 +21695,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/assignees/{userId}/replacement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hand an assignee's open part over to someone else */
+        post: operations["replaceTaskAssignee"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/completion-mode": {
         parameters: {
             query?: never;
@@ -28919,7 +28936,7 @@ export interface components {
             count: number;
             sources: components["schemas"]["TodoSources"];
         };
-        TaskRow: {
+        TaskNamedListRow: {
             id: string;
             title: string;
             /** @enum {string} */
@@ -28938,10 +28955,60 @@ export interface components {
                 total: number;
             };
         };
+        TaskRow: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completion_mode: "all" | "any";
+            created_by: string;
+            /** Format: date-time */
+            due_at: string | null;
+            /** Format: date */
+            due_date: string | null;
+            due_time: string | null;
+            time_zone: string | null;
+            subtask_progress: {
+                done: number;
+                total: number;
+            };
+            /**
+             * Format: date-time
+             * @description When the whole task was completed.
+             */
+            readonly completed_at: string | null;
+            /** @description The number of assignees who have completed their part and the total number of assignees. */
+            readonly assignee_progress: {
+                done: number;
+                total: number;
+            };
+            /** @description True only when the viewer is an assignee who has completed their part, regardless of the task's status. */
+            readonly viewerCompleted: boolean;
+            /** @description Whether the viewer is an assignee of the task. */
+            readonly viewerAssigned: boolean;
+        };
+        TaskNamedListPage: {
+            items: components["schemas"]["TaskNamedListRow"][];
+            total: number;
+            nextCursor: string | null;
+        };
         TaskPage: {
             items: components["schemas"]["TaskRow"][];
             total: number;
             nextCursor: string | null;
+        };
+        /** @description The page of a request with due or sort. applied names what the server used. */
+        TaskQueryPage: {
+            items: components["schemas"]["TaskRow"][];
+            total: number;
+            nextCursor: string | null;
+            applied: {
+                /** @enum {string|null} */
+                sort: "updated_desc" | "created_desc" | "due_asc" | null;
+                /** @enum {string} */
+                due: "any" | "overdue" | "today" | "tomorrow" | "week" | "none" | "done_week";
+            };
         };
         TaskDegradedPage: {
             items: components["schemas"]["TaskRow"][];
@@ -29108,10 +29175,22 @@ export interface components {
             dispatchKey?: string;
             /** @description Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey. */
             createKey?: string;
+            /** @description Create the task as an item of this list; both are written or neither is. Never combine with source. */
+            listId?: string;
         };
         TaskCreated: {
             id: string;
             version: number;
+            /**
+             * @description Present when the reminder time had already passed at creation, so no reminder will be sent. A resend with the same createKey omits it.
+             * @enum {boolean}
+             */
+            reminderMissed?: true;
+            /**
+             * @description Present when the request named a list and the task was created in it.
+             * @enum {boolean}
+             */
+            listed?: true;
         };
         TaskCreatedWithSource: {
             id: string;
@@ -29204,6 +29283,11 @@ export interface components {
         };
         TaskCommentInput: {
             body: string;
+        };
+        TaskCommentCreate: {
+            body: string;
+            /** @description Retry identity for one comment. Reuse it only with the same text after an uncertain response. A resend returns the comment already made, as it is now. */
+            createKey?: string;
         };
         TaskComment: {
             id: string;
@@ -39883,7 +39967,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPage"];
+                    "application/json": components["schemas"]["TaskNamedListPage"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -40904,8 +40988,15 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 cursor?: string;
+                /** @description Due-date filter in the viewer's time zone; done_week is the tasks completed this week (from Monday) whatever their due date. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow, week and done_week, the same time zone. */
+                due?: "any" | "overdue" | "today" | "tomorrow" | "week" | "none" | "done_week";
+                /** @description Order of the rows. Without it they are ordered as updated_desc. */
+                sort?: "updated_desc" | "created_desc" | "due_asc";
             };
-            header?: never;
+            header?: {
+                /** @description IANA zone that decides the day for due. When missing or invalid, each task's own zone is used. */
+                "X-Viewer-Time-Zone"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -40917,7 +41008,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskDegradedPage"];
+                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskQueryPage"] | components["schemas"]["TaskDegradedPage"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -40980,6 +41071,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description The listId names a list the caller cannot add to; no task was created */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
                 };
             };
             /** @description The create key belongs to a different payload or a deleted task */
@@ -41885,6 +41985,79 @@ export interface operations {
             };
         };
     };
+    replaceTaskAssignee: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskMemberInput"];
+            };
+        };
+        responses: {
+            /** @description Task status, completion mode and assignees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMembership"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description The assignees have changed, or the task or this assignee's part is already completed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
     updateTaskCompletionMode: {
         parameters: {
             query?: never;
@@ -42203,11 +42376,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TaskCommentInput"];
+                "application/json": components["schemas"]["TaskCommentCreate"];
             };
         };
         responses: {
-            /** @description Created comment */
+            /** @description Created comment, or the one an earlier send with this createKey made */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -42235,7 +42408,16 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description The createKey stands for another text or for a deleted comment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity, including an invalid createKey */
             422: {
                 headers: {
                     [name: string]: unknown;

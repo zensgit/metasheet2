@@ -271,6 +271,8 @@ describe('app-level approval todo badge', () => {
     const footer = root.querySelector('[data-testid="nav-work-center-reminder"]') as HTMLElement
     if (badgeScope === 'off') expect(footer.style.display).toBe('none')
     else expect(footer.textContent).toContain(badgeScope === 'overdue' ? '逾期' : '今天到期')
+    expect(root.querySelector('[data-testid="nav-work-center-reminder-link"]')?.getAttribute('href') ?? null)
+      .toBe(badgeScope === 'off' ? null : badgeScope === 'overdue' ? '/todo?due=overdue' : '/todo?due=due_now')
     expect(total(root)).toBe('8')
   })
 

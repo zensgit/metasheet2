@@ -15301,7 +15301,7 @@ components:
           type: integer
         sources:
           $ref: '#/components/schemas/TodoSources'
-    TaskRow:
+    TaskNamedListRow:
       type: object
       additionalProperties: false
       required:
@@ -15359,6 +15359,119 @@ components:
             total:
               type: integer
               minimum: 0
+    TaskRow:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - status
+        - completion_mode
+        - created_by
+        - due_at
+        - due_date
+        - due_time
+        - time_zone
+        - subtask_progress
+        - assignee_progress
+        - completed_at
+        - viewerCompleted
+        - viewerAssigned
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+          enum:
+            - open
+            - done
+        completion_mode:
+          type: string
+          enum:
+            - all
+            - any
+        created_by:
+          type: string
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+        due_date:
+          type: string
+          format: date
+          nullable: true
+        due_time:
+          type: string
+          nullable: true
+        time_zone:
+          type: string
+          nullable: true
+        subtask_progress:
+          type: object
+          additionalProperties: false
+          required:
+            - done
+            - total
+          properties:
+            done:
+              type: integer
+              minimum: 0
+            total:
+              type: integer
+              minimum: 0
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: When the whole task was completed.
+        assignee_progress:
+          type: object
+          readOnly: true
+          description: >-
+            The number of assignees who have completed their part and the total
+            number of assignees.
+          additionalProperties: false
+          required:
+            - done
+            - total
+          properties:
+            done:
+              type: integer
+              minimum: 0
+            total:
+              type: integer
+              minimum: 0
+        viewerCompleted:
+          type: boolean
+          readOnly: true
+          description: >-
+            True only when the viewer is an assignee who has completed their
+            part, regardless of the task's status.
+        viewerAssigned:
+          type: boolean
+          readOnly: true
+          description: Whether the viewer is an assignee of the task.
+    TaskNamedListPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - total
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskNamedListRow'
+        total:
+          type: integer
+          minimum: 0
+        nextCursor:
+          type: string
+          nullable: true
     TaskPage:
       type: object
       additionalProperties: false
@@ -15377,6 +15490,53 @@ components:
         nextCursor:
           type: string
           nullable: true
+    TaskQueryPage:
+      type: object
+      additionalProperties: false
+      description: >-
+        The page of a request with due or sort. applied names what the server
+        used.
+      required:
+        - items
+        - total
+        - nextCursor
+        - applied
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskRow'
+        total:
+          type: integer
+          minimum: 0
+        nextCursor:
+          type: string
+          nullable: true
+        applied:
+          type: object
+          additionalProperties: false
+          required:
+            - sort
+            - due
+          properties:
+            sort:
+              type: string
+              nullable: true
+              enum:
+                - updated_desc
+                - created_desc
+                - due_asc
+                - null
+            due:
+              type: string
+              enum:
+                - any
+                - overdue
+                - today
+                - tomorrow
+                - week
+                - none
+                - done_week
     TaskDegradedPage:
       type: object
       additionalProperties: false
@@ -15897,8 +16057,17 @@ components:
             Retry identity for one ordinary create. Reuse only the identical
             normalized payload after an uncertain response. Never combine with
             source or dispatchKey.
+        listId:
+          type: string
+          minLength: 1
+          description: >-
+            Create the task as an item of this list; both are written or neither
+            is. Never combine with source.
       not:
         anyOf:
+          - required:
+              - listId
+              - source
           - required:
               - dispatchKey
             not:
@@ -15921,6 +16090,20 @@ components:
           type: string
         version:
           type: integer
+        reminderMissed:
+          type: boolean
+          enum:
+            - true
+          description: >-
+            Present when the reminder time had already passed at creation, so no
+            reminder will be sent. A resend with the same createKey omits it.
+        listed:
+          type: boolean
+          enum:
+            - true
+          description: >-
+            Present when the request named a list and the task was created in
+            it.
     TaskCreatedWithSource:
       type: object
       additionalProperties: false
@@ -16171,6 +16354,20 @@ components:
       properties:
         body:
           type: string
+    TaskCommentCreate:
+      type: object
+      required:
+        - body
+      properties:
+        body:
+          type: string
+        createKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+          description: >-
+            Retry identity for one comment. Reuse it only with the same text
+            after an uncertain response. A resend returns the comment already
+            made, as it is now.
     TaskComment:
       type: object
       additionalProperties: false
@@ -50587,7 +50784,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TaskPage'
+                $ref: '#/components/schemas/TaskNamedListPage'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -51547,6 +51744,40 @@ paths:
           schema:
             type: string
             maxLength: 512
+        - name: due
+          in: query
+          description: >-
+            Due-date filter in the viewer's time zone; done_week is the tasks
+            completed this week (from Monday) whatever their due date. With due
+            or sort the answer is a TaskQueryPage, whose cursor continues only
+            the same due and sort and, for overdue, today, tomorrow, week and
+            done_week, the same time zone.
+          schema:
+            type: string
+            enum:
+              - any
+              - overdue
+              - today
+              - tomorrow
+              - week
+              - none
+              - done_week
+        - name: sort
+          in: query
+          description: Order of the rows. Without it they are ordered as updated_desc.
+          schema:
+            type: string
+            enum:
+              - updated_desc
+              - created_desc
+              - due_asc
+        - name: X-Viewer-Time-Zone
+          in: header
+          description: >-
+            IANA zone that decides the day for due. When missing or invalid,
+            each task's own zone is used.
+          schema:
+            type: string
       responses:
         '200':
           description: Task page or degraded empty page
@@ -51555,6 +51786,7 @@ paths:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/TaskPage'
+                  - $ref: '#/components/schemas/TaskQueryPage'
                   - $ref: '#/components/schemas/TaskDegradedPage'
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -51611,6 +51843,14 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: >-
+            The listId names a list the caller cannot add to; no task was
+            created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '409':
           description: The create key belongs to a different payload or a deleted task
           content:
@@ -52435,6 +52675,74 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/TaskError'
                   - $ref: '#/components/schemas/ElearningError'
+  /api/tasks/{id}/assignees/{userId}/replacement:
+    post:
+      summary: Hand an assignee's open part over to someone else
+      operationId: replaceTaskAssignee
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskMemberInput'
+      responses:
+        '200':
+          description: Task status, completion mode and assignees
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskMembership'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: >-
+            The assignees have changed, or the task or this assignee's part is
+            already completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
   /api/tasks/{id}/completion-mode:
     patch:
       summary: Update the completion mode of a task
@@ -52727,10 +53035,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TaskCommentInput'
+              $ref: '#/components/schemas/TaskCommentCreate'
       responses:
         '200':
-          description: Created comment
+          description: Created comment, or the one an earlier send with this createKey made
           content:
             application/json:
               schema:
@@ -52751,8 +53059,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskError'
+        '409':
+          description: The createKey stands for another text or for a deleted comment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
-          description: Unprocessable entity
+          description: Unprocessable entity, including an invalid createKey
           content:
             application/json:
               schema:

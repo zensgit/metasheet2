@@ -421,6 +421,7 @@ export const appRoutes: RouteRecordRaw[] = [
     path: '/todo',
     name: 'todo-center',
     component: () => import('../todo/views/TodoCenterView.vue'),
+    props: to => ({ dueLink: typeof to.query.due === 'string' ? to.query.due : undefined }),
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
   },
   {

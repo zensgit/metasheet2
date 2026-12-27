@@ -21,8 +21,10 @@ import {
   listTasks,
   listTaskListItems,
   reopenTask,
+  replaceAssignee,
 } from '../src/tasks/tasksApi'
 import { listTaskActivity } from '../src/tasks/taskActivityApi'
+import { createTaskAttempt } from '../src/tasks/taskCreateAttempt'
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -116,6 +118,96 @@ describe('listTasks', () => {
     expect(result).toEqual({
       kind: 'ok',
       items: [{ id: 't1', title: 'x', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }],
+    })
+  })
+
+  it('done_week sends the viewer zone and keeps status, search, order and cursor', async () => {
+    const query = { due: 'done_week', sort: 'due_asc' } as const
+    const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Taipei' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0, nextCursor: null, applied: query }))
+      await expect(listTasks('created', { cursor: 'a/b' }, 'all', 'part', query))
+        .resolves.toEqual({ kind: 'ok', items: [], total: 0, nextCursor: null })
+      expect(lastCall()).toEqual([
+        '/api/tasks?view=created&status=all&q=part&due=done_week&sort=due_asc&limit=100&cursor=a%2Fb',
+        { headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function) },
+      ])
+    } finally {
+      zone.mockRestore()
+    }
+  })
+
+  it('done_week is unsupported when refused, ignored or replaced with week', async () => {
+    const query = { due: 'done_week', sort: null } as const
+    for (const reply of [
+      jsonResponse(422, { error: { code: 'INVALID_DUE' } }),
+      jsonResponse(200, { items: [] }),
+      jsonResponse(200, { items: [], total: 0, nextCursor: null, applied: { due: 'week', sort: null } }),
+    ]) {
+      h.apiFetch.mockResolvedValueOnce(reply)
+      await expect(listTasks('assigned', undefined, 'done', '', query)).resolves.toEqual({ kind: 'unsupported' })
+    }
+  })
+
+  it('completed_at keeps old rows and valid instants alongside malformed fields', async () => {
+    const old = { id: 'old', title: 'Task', status: 'done', completion_mode: 'all', created_by: 'u1', due_at: null }
+    const valid = { ...old, id: 'new', completed_at: '2026-12-25T01:23:45.000Z' }
+    const missing = { ...old, id: 'missing', completed_at: null }
+    const bad = { ...old, id: 'bad' }
+    const items = [old, valid, missing, { ...bad, completed_at: [valid.completed_at] }]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: 5, nextCursor: 'next' }))
+    await expect(listTasks('assigned')).resolves.toStrictEqual({
+      kind: 'ok', items: [old, valid, missing, bad], total: 5, nextCursor: 'next',
+    })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [{ ...bad, completed_at: 'invalid' }, valid] }))
+    await expect(listTasks('assigned')).resolves.toMatchObject({ kind: 'ok', items: [bad, valid] })
+  })
+
+  it('createTask passes on a missed reminder only when the server says true', async () => {
+    for (const reminderMissed of [true, 'true', undefined]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, reminderMissed }))
+      expect(await createTask({ title: 'A' })).toEqual({ kind: 'ok', id: 't1', version: 1, ...(reminderMissed === true ? { reminderMissed } : {}) })
+    }
+  })
+
+  it('viewerCompleted | keeps a mixed page and treats non-booleans as false', async () => {
+    const old = { id: 'old', title: 'Task', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+    const rows = [true, false, 'true', 1, null, {}, []].map((viewerCompleted, index) => ({
+      ...old, id: String(index), viewerCompleted,
+    }))
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [old, ...rows], total: 12, nextCursor: 'next' }))
+    await expect(listTasks('assigned')).resolves.toEqual({
+      kind: 'ok', total: 12, nextCursor: 'next',
+      items: [old, ...rows.map((row, index) => ({ ...row, viewerCompleted: index === 0 }))],
+    })
+  })
+
+  it('assignee_progress | preserves counts in both modes alongside older rows and subtask counts', async () => {
+    const old = { id: 'old', title: 'Task', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+    const items = [
+      old,
+      { ...old, id: 'all', assignee_progress: { done: 2, total: 3 }, subtask_progress: { done: 1, total: 4 } },
+      { ...old, id: 'any', completion_mode: 'any', assignee_progress: { done: 0, total: 2 } },
+      { ...old, id: 'none', assignee_progress: { done: 0, total: 0 } },
+    ]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: 7, nextCursor: 'next' }))
+    await expect(listTasks('created')).resolves.toStrictEqual({ kind: 'ok', items, total: 7, nextCursor: 'next' })
+  })
+
+  it('assignee_progress | drops only malformed counts and keeps the page', async () => {
+    const row = { id: 'valid', title: 'Task', status: 'open', completion_mode: 'any', created_by: 'u1', due_at: null }
+    const valid = { ...row, assignee_progress: { done: 0, total: 2 } }
+    const invalid = [
+      null, [], '0/2', { total: 3 }, { done: 1 }, { done: -1, total: 2 }, { done: 3, total: 2 },
+      { done: 1.5, total: 2 }, { done: 1, total: 2.5 }, { done: '1', total: 2 }, { done: 1, total: '2' },
+      { done: 0, total: Number.MAX_SAFE_INTEGER + 1 }, { done: 0, total: 2, userId: 'u1' },
+    ]
+    const rows = invalid.map((assignee_progress, index) => ({ ...row, id: String(index), assignee_progress }))
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [valid, ...rows], total: rows.length + 1, nextCursor: null }))
+    await expect(listTasks('assigned')).resolves.toStrictEqual({
+      kind: 'ok', total: rows.length + 1, nextCursor: null,
+      items: [valid, ...rows.map(({ id }) => ({ ...row, id }))],
     })
   })
 
@@ -220,6 +312,31 @@ describe('getTask', () => {
     expect(h.apiFetch.mock.calls).toEqual([
       ['/api/tasks/t1', { assertSession }],
       ['/api/tasks/t1/complete', { method: 'POST', assertSession, body: JSON.stringify({ pending }) }],
+    ])
+  })
+
+  it('keeps the original detail, complete and reopen requests byte-for-byte without options', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, fullTaskBody()))
+      .mockResolvedValue(jsonResponse(200, { done: true }))
+    await getTask('t 1')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201', undefined])
+    await completeTask('t 1')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201/complete', { method: 'POST' }])
+    await reopenTask('t 1', 'self')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201/reopen', { method: 'POST', body: '{"scope":"self"}' }])
+    await reopenTask('t 1', 'all')
+    expect(lastCall()).toStrictEqual(['/api/tasks/t%201/reopen', { method: 'POST', body: '{"scope":"all"}' }])
+  })
+
+  it('forwards the guard without adding a completion body or retrying a reopen conflict', async () => {
+    const assertSession = vi.fn()
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { done: false }))
+      .mockResolvedValueOnce(jsonResponse(409, null))
+    await expect(completeTask('t1', { assertSession })).resolves.toEqual({ kind: 'ok', done: false })
+    await expect(reopenTask('t1', 'self', assertSession)).resolves.toEqual({ kind: 'error', status: 409 })
+    expect(h.apiFetch.mock.calls).toStrictEqual([
+      ['/api/tasks/t1/complete', { method: 'POST', assertSession }],
+      ['/api/tasks/t1/reopen', { method: 'POST', body: '{"scope":"self"}', assertSession }],
     ])
   })
 
@@ -332,6 +449,48 @@ describe('createTask', () => {
     await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'error', status: 409 })
   })
 
+  it('sends listId with createKey and reads listed on both create and replay', async () => {
+    const input = { title: 'x', listId: 'tlst_1', createKey: 'list-key' }
+    for (const response of [{ listed: true }, { listed: true, reused: true }, {}]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, ...response }))
+      await expect(createTask(input)).resolves.toStrictEqual({
+        kind: 'ok', id: 't1', version: 1, ...('listed' in response ? { listed: true } : {}),
+      })
+      expect(JSON.parse(lastCall()[1]?.body as string)).toStrictEqual(input)
+    }
+  })
+
+  it('keeps malformed list confirmations unconfirmed', async () => {
+    for (const listed of [false, 'true', 1, null]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, listed }))
+      await expect(createTask({ title: 'x', listId: 'tlst_1', createKey: 'list-key' }))
+        .resolves.toEqual({ kind: 'error', status: 200 })
+    }
+  })
+
+  it('recognizes a missing or invalid list on create', async () => {
+    const input = { title: 'x', listId: 'tlst_1', createKey: 'list-key' }
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(404, null))
+    await expect(createTask(input)).resolves.toEqual({ kind: 'not_found' })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_LIST' } }))
+    await expect(createTask(input)).resolves.toEqual({ kind: 'validation', code: 'INVALID_LIST' })
+  })
+
+  it('keeps ordinary and record creates independent of list fields', async () => {
+    for (const input of [
+      { title: 'x', createKey: 'ordinary-key' },
+      { title: 'x', source: { sheetId: 's1', recordId: 'r1' }, dispatchKey: 'dispatch-key' },
+    ]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, listed: true, sourceLinked: true }))
+      await expect(createTask(input)).resolves.toStrictEqual({
+        kind: 'ok', id: 't1', version: 1, ...(input.source ? { sourceLinked: true } : {}),
+      })
+      expect(JSON.parse(lastCall()[1]?.body as string)).toStrictEqual(input)
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_LIST' } }))
+      await expect(createTask(input)).resolves.toEqual({ kind: 'error', status: 422 })
+    }
+  })
+
   it('C3 rejects malformed keyed success bodies and preserves normal keyed and keyless success', async () => {
     for (const body of [
       { id: ' \t ', version: 1 },
@@ -387,6 +546,59 @@ describe('createTask', () => {
   it('resolves error when apiFetch rejects (network failure)', async () => {
     h.apiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
     await expect(createTask({ title: 'x' })).resolves.toEqual({ kind: 'error', status: 0 })
+  })
+})
+
+describe('replaceAssignee', () => {
+  const done = { userId: 'done', completedAt: '2026-12-18T00:00:00Z' }
+  const next = { userId: 'new / 名', completedAt: null }
+  const task = { id: 't / 1', status: 'open', completionMode: 'all', assignees: [done, next] }
+  const replace = () => replaceAssignee(task.id, 'old / 人', next.userId)
+
+  it('posts one replacement and preserves the returned roster and completion times', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, task))
+    await expect(replace()).resolves.toEqual({ kind: 'ok', task })
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+    const [path, options] = lastCall()
+    expect(path).toBe('/api/tasks/t%20%2F%201/assignees/old%20%2F%20%E4%BA%BA/replacement')
+    expect(options?.method).toBe('POST')
+    expect(JSON.parse(options?.body as string)).toEqual({ userId: next.userId })
+    expect(options?.assertAuthSession).toEqual(expect.any(Function))
+  })
+
+  it('rejects invalid ids and replacing someone with themselves before sending', async () => {
+    await expect(replaceAssignee('..', 'old', 'new')).resolves.toEqual({ kind: 'not_found' })
+    for (const [from, to] of [['.', 'new'], ['old', ''], ['old', 'old']]) {
+      await expect(replaceAssignee('t', from, to)).resolves.toEqual({ kind: 'validation', code: 'INVALID_ASSIGNEES' })
+    }
+    expect(h.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [409, 'ASSIGNEES_CHANGED', 'conflict'],
+    [409, 'ASSIGNEE_COMPLETED', 'conflict'],
+    [422, 'INACTIVE_ORG_MEMBER', 'validation'],
+    [422, 'ASSIGNEE_TASK_ACCESS_REQUIRED', 'validation'],
+  ] as const)('preserves %i %s', async (status, code, kind) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(status, { error: { code } }))
+    await expect(replace()).resolves.toEqual({ kind, code })
+  })
+
+  it('reports a 404 or an unknown outcome without sending another write', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(404, null)).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(replace()).resolves.toEqual({ kind: 'not_found' })
+    await expect(replace()).resolves.toEqual({ kind: 'error', status: 0 })
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { ...task, id: 'other' },
+    { ...task, assignees: [done] },
+    { ...task, assignees: [next, { userId: 'old / 人', completedAt: null }] },
+    { ...task, assignees: [next, { userId: 'done' }] },
+  ])('treats an unconfirmed replacement as unknown %#', async (body) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, body))
+    await expect(replace()).resolves.toEqual({ kind: 'error', status: 200 })
   })
 })
 
@@ -616,5 +828,19 @@ describe('paged list names', () => {
     const body = { id: 'tlst_1', members: [{ userId: 'u1', role: 'owner' }, { userId: 'u2', role: 'edit' }] }
     h.apiFetch.mockResolvedValue(jsonResponse(200, body))
     await expect(addTaskListMember('tlst_1', 'u2', 'edit')).resolves.toEqual({ kind: 'ok', ...body })
+  })
+})
+
+describe('createTaskAttempt', () => {
+  it('reuses a pending key only for the same draft and list', () => {
+    let next = 0
+    const attempt = createTaskAttempt(() => String(++next))
+    const draft = { title: 'Plan', listId: 'tl_1' }
+    const first = attempt.keyFor(draft)
+    attempt.settle(first, { kind: 'error', status: 503 })
+    const second = attempt.keyFor({ ...draft, listId: 'tl_2' })
+    expect(second).not.toBe(first)
+    expect([first, second]).not.toContain(attempt.keyFor({ title: draft.title }))
+    expect(attempt.keyFor({ ...draft })).toBe(first)
   })
 })

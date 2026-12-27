@@ -1,13 +1,20 @@
 <template>
   <div ref="root" class="todo-center" data-testid="todo-center">
-    <h1 class="todo-center__title">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
+    <h1 class="todo-center__title" tabindex="-1">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
 
-    <p v-if="notice" class="todo-center__status todo-center__notice" role="status" data-testid="todo-quick-notice">
-      <template v-if="notice === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
-      <template v-else-if="notice === 'personal'">{{ isZh ? '你已完成，其他负责人仍需处理' : 'You completed your part. Other assignees are still working.' }}</template>
-      <template v-else-if="notice === 'uncertain'">{{ isZh ? '无法确认结果，请先核对任务状态' : 'Could not confirm the result. Check the task before trying again.' }}</template>
-      <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
-    </p>
+    <div role="status">
+      <p v-if="notice" class="todo-center__status todo-center__notice" data-testid="todo-quick-notice">
+        <template v-if="notice.kind === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
+        <template v-else-if="notice.kind === 'personal'">{{ isZh ? '你已完成，其他负责人仍需处理' : 'You completed your part. Other assignees are still working.' }}</template>
+        <template v-else-if="notice.kind === 'uncertain'">{{ isZh ? '无法确认结果，请先核对任务状态' : 'Could not confirm the result. Check the task before trying again.' }}</template>
+        <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
+        <router-link
+          v-if="notice.kind !== 'changed'"
+          :to="notice.href"
+          @click.capture="rememberPosition($event, notice.href)"
+        >{{ isZh ? '查看详情' : 'View details' }} · {{ notice.title }}</router-link>
+      </p>
+    </div>
 
     <QuickApproval ref="decision" :is-zh="isZh" @refresh="refresh" />
 
@@ -60,6 +67,7 @@
               <option value="tomorrow">{{ isZh ? '明天' : 'Tomorrow' }}</option>
               <option value="week">{{ isZh ? '本周' : 'This week' }}</option>
               <option value="overdue">{{ isZh ? '已逾期' : 'Overdue' }}</option>
+              <option value="due_now">{{ isZh ? '逾期与今天到期' : 'Overdue or due today' }}</option>
               <option value="date">{{ isZh ? '指定日期' : 'Specific date' }}</option>
             </select>
           </label>
@@ -128,7 +136,10 @@
           {{ isZh ? '暂无待办' : 'Nothing pending' }}
         </p>
         <ul v-else class="todo-center__items">
-          <li v-for="item in group.items" :key="`${item.source}:${item.id}`" class="todo-center__item">
+          <li
+            v-for="item in group.items" :key="`${item.source}:${item.id}`"
+            class="todo-center__item" :data-todo-key="`${item.source}:${item.id}`"
+          >
             <span v-if="group.source === 'all'" class="todo-center__source">{{ sourceLabel(item.source) }}</span>
             <!-- P3-6 (gate `impl-gate-B2-round1-20260918.md`): a source-produced href that is not a
                  site-relative path renders INERT (this branch), never a `<router-link>` that would
@@ -206,21 +217,25 @@
               >{{ isZh ? '仅查看' : 'View only' }}</span>
             </router-link>
             <template v-if="canFinish(item)">
-              <template v-if="confirmId === item.id">
+              <span v-if="confirmId === item.id" class="todo-center__confirmation">
                 <button
                   type="button" class="todo-center__complete" data-testid="todo-quick-confirm"
                   :aria-label="(isZh ? '确认完成整项任务 ' : 'Confirm for everyone ') + item.title"
-                  @click="finish(item, true)"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="quickAction($event, item, 'confirm')"
                 >{{ isZh ? '确认完成整项任务' : 'Confirm for everyone' }}</button>
                 <button
-                  type="button" class="todo-center__complete" data-testid="todo-quick-cancel" @click="reset"
+                  type="button" class="todo-center__complete" data-testid="todo-quick-cancel"
+                  @keydown.enter="ignoreHeldKey"
+                  @click="quickAction($event, item, 'cancel')"
                 >{{ isZh ? '取消' : 'Cancel' }}</button>
-              </template>
+              </span>
               <button
                 v-else type="button" class="todo-center__complete"
                 data-testid="todo-quick-complete" :disabled="activeId !== null"
                 :aria-label="(isZh ? '完成任务 ' : 'Complete task ') + item.title"
-                @click="finish(item, false)"
+                @keydown.enter="ignoreHeldKey"
+                @click="quickAction($event, item, 'complete')"
               >
                 {{ activeId === item.id ? (isZh ? '提交中…' : 'Saving…') : (isZh ? '完成' : 'Complete') }}
               </button>
@@ -228,7 +243,7 @@
           </li>
         </ul>
       </section>
-      <nav v-if="totalPages > 1" class="todo-center__pager" :aria-label="isZh ? '待办分页' : 'To-do pages'">
+      <nav v-if="totalPages > 1 && !waitingForReminder" class="todo-center__pager" :aria-label="isZh ? '待办分页' : 'To-do pages'">
         <button type="button" data-testid="todo-previous" :disabled="page === 1" @click="goToPage(page - 1)">
           {{ isZh ? '上一页' : 'Previous' }}
         </button>
@@ -306,7 +321,7 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { rememberTodoPosition, takeTodoPosition, type TodoPosition } from '../todoReturn'
 import { compareTodoItems } from '../todoSort'
 import { civilIso, localTodayIso } from '../../shared/date/calendarDate'
@@ -426,7 +441,7 @@ const { isZh } = useLocale()
 const auth = useAuth()
 
 const features = useFeatureFlags()
-const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(refresh)
+const { activeId, confirmId, notice, complete, reset, retireUnlessEligible } = useQuickTask(readTodos)
 let listSession = readAuthSessionSignature()
 
 function canFinish(item: RenderableItem): boolean {
@@ -435,9 +450,9 @@ function canFinish(item: RenderableItem): boolean {
     && canDispatchTasks({ ...features, hasPermission: auth.hasPermission })
 }
 
-function finish(item: RenderableItem, confirmed: boolean): void {
+function finish(item: RenderableItem, confirmed: boolean): Promise<void> {
   const signature = listSession
-  void complete(item, () => auth.getCurrentUserId(false, { revalidate: true }), () => {
+  return complete(item, () => auth.getCurrentUserId(false, { revalidate: true }), () => {
     if (signature === 'invalid' || signature !== readAuthSessionSignature() || !canFinish(item)) {
       throw new Error('TODO_ACCESS_CHANGED')
     }
@@ -457,6 +472,78 @@ const dueDate = ref(civilIso(restore?.dueDate ?? '') ?? '')
 const dueInvalid = ref(false)
 const incomplete = ref(false)
 const loading = ref(true)
+const waitingForReminder = ref(false)
+// The first page can be shown while the reminder still needs more pages or a retry.
+let reminderPending = false
+
+let quickFocus: AbortController | null = null
+
+function cancelQuickFocus(): void {
+  quickFocus?.abort()
+  quickFocus = null
+}
+
+watch([source, sort, query, due, dueDate, dueInvalid], cancelQuickFocus, { flush: 'sync' })
+watch([source, due], () => { reminderPending = false }, { flush: 'sync' })
+
+function focusNeighbor(order: string[], key: string): void {
+  // A mixed list can become a single-source list, replacing even the surviving rows.
+  const controls = new Map<string, HTMLElement>()
+  for (const row of Array.from(root.value?.querySelectorAll<HTMLElement>('[data-todo-key]') ?? [])) {
+    const target = row.querySelector<HTMLElement>('button:enabled') ?? row.querySelector<HTMLElement>('a[href]')
+    if (target && row.dataset.todoKey !== key) controls.set(row.dataset.todoKey!, target)
+  }
+  const at = order.indexOf(key)
+  // The next page may have been unknown when the user completed the last visible task.
+  const replacement = sorted.value[at]
+  if (replacement) order.push(`${replacement.source}:${replacement.id}`)
+  for (const id of [...order.slice(at + 1), ...order.slice(0, at).reverse(), ...controls.keys()]) {
+    const target = controls.get(id)
+    if (target) return target.focus()
+  }
+  root.value?.querySelector<HTMLElement>('.todo-center__title')?.focus()
+}
+
+function ignoreHeldKey(event: KeyboardEvent): void {
+  if (event.repeat) event.preventDefault()
+}
+
+async function quickAction(event: MouseEvent, item: RenderableItem, action: 'complete' | 'confirm' | 'cancel'): Promise<void> {
+  const row = (event.currentTarget as HTMLElement).closest('li')
+  const mine = generation
+  const focus = row?.contains(document.activeElement) ? new AbortController() : null
+  const order = focus && action !== 'cancel' ? sorted.value.map(entry => `${entry.source}:${entry.id}`) : []
+  if (focus) {
+    quickFocus = focus
+    // A later render may remove the control the user moved to, leaving focus on the body again.
+    const options = { capture: true, signal: focus.signal }
+    document.addEventListener('focusin', cancelQuickFocus, options)
+    document.addEventListener('pointerdown', cancelQuickFocus, options)
+    document.addEventListener('click', cancelQuickFocus, options)
+    window.addEventListener('blur', cancelQuickFocus, { signal: focus.signal })
+  }
+  if (action === 'cancel') reset()
+  else await finish(item, action === 'confirm')
+  await nextTick()
+  if (!focus || focus.signal.aborted || !row) return
+  const completed = notice.value?.kind === 'completed' || notice.value?.kind === 'personal'
+  const restoreFocus = () => {
+    cancelQuickFocus()
+    if (listSession !== readAuthSessionSignature()) return
+    if (document.activeElement !== document.body && !row.contains(document.activeElement)) return
+    if (completed && !loadFailed.value) {
+      focusNeighbor(order, row.dataset.todoKey!)
+    } else if (generation === mine) {
+      const target = action === 'cancel' ? 'todo-quick-complete' : 'todo-quick-confirm'
+      row.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
+    }
+  }
+  // A task signal can start a newer read before the completion read returns.
+  if (completed && loading.value) {
+    const stop = watch(loading, restoreFocus, { flush: 'post' })
+    focus.signal.addEventListener('abort', stop)
+  } else restoreFocus()
+}
 
 function rememberPosition(event: MouseEvent, href: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -648,6 +735,28 @@ function onDueFilterChange(): void {
   goToPage(1)
 }
 
+// `/todo?due=…` from the Work Center reminder: show exactly the tasks it counts. The query is dropped
+// once applied, so a reload or the way back does not override what the viewer chose afterwards.
+const props = defineProps<{ dueLink?: string }>()
+const router = getCurrentInstance()?.appContext.config.globalProperties.$router
+watch(() => props.dueLink, (link) => {
+  if (link !== 'overdue' && link !== 'due_now') return
+  restore = null
+  source.value = 'task'
+  query.value = ''
+  dueDate.value = ''
+  due.value = link
+  onDueFilterChange()
+  reminderPending = true
+  // The first visit already reads on mount. A later reminder can be newer than the open list.
+  if (root.value && acceptPushes) {
+    closeTaskSignalWindow()
+    waitingForReminder.value = true
+    void refresh()
+  }
+  void router?.replace('/todo')
+}, { immediate: true })
+
 function onDueInvalid(invalid: boolean): void {
   dueInvalid.value = invalid
   if (invalid) goToPage(1)
@@ -668,6 +777,7 @@ function goToPage(next: number): void {
 
 // A search or due filter has one empty state. Keep unavailable notices visible in both modes.
 const visibleGroups = computed<TodoGroup[]>(() => {
+  if (waitingForReminder.value) return []
   if (dueDateBlocked.value) return selected.value.filter(group => group.status !== 'ok')
   const items = sorted.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
   const empty = selected.value.filter(g => g.status !== 'ok'
@@ -678,6 +788,7 @@ const visibleGroups = computed<TodoGroup[]>(() => {
 })
 
 function applyResult(response: TodoItemsResponse | null): void {
+  waitingForReminder.value = false
   // A failed refresh also hides the row. Keep an already settled write's notice.
   if (response?.sources.task !== 'ok' && !notice.value) reset()
   if (response === null) {
@@ -755,7 +866,12 @@ function retireIneligibleQuickApproval(): void {
 let generation = 0
 let disposed = false
 
-async function refresh(): Promise<void> {
+function refresh(): Promise<void> {
+  cancelQuickFocus()
+  return readTodos()
+}
+
+async function readTodos(): Promise<void> {
   generation += 1
   const mine = generation
   loading.value = true
@@ -774,6 +890,8 @@ async function refresh(): Promise<void> {
     const result = await getTodoItems()
     if (!current()) return
     incomplete.value = false
+    // A task reminder cannot be answered by falling back to the other sources.
+    if (reminderPending && !result.sources.task) return applyResult(null)
     const tasks = result.sources.task === 'ok' ? result.items.filter(item => item?.source === 'task') : []
     if (tasks.length) {
       const others = result.items.filter(item => item?.source !== 'task')
@@ -786,6 +904,7 @@ async function refresh(): Promise<void> {
       if (!current()) return
       incomplete.value = more.incomplete
       if (more.denied) {
+        if (reminderPending) return applyResult(null)
         const sources = { ...result.sources }
         delete sources.task
         applyResult({ items: others, sources })
@@ -795,6 +914,7 @@ async function refresh(): Promise<void> {
     } else {
       applyResult(result)
     }
+    if (!incomplete.value && result.sources.task === 'ok') reminderPending = false
     if (!filters.value.includes(source.value)) chooseSource('all')
     // Only the final unfiltered list can establish that a later-page task has disappeared.
     if (!incomplete.value) retireIneligibleQuickTask()
@@ -831,7 +951,7 @@ function handleCountsUpdated(_payload: TodoCountsUpdatedPayload): void {
 
 // Task signals and reconnects share one window. A task write sends one signal per recipient, so a bulk
 // write is a burst. The first signal opens a window of `TASKS_SIGNAL_WINDOW_MS`, signals inside it are
-// absorbed, and one `refresh()` runs when it closes. Same length as the tasks badge's window; the badge
+// absorbed, and one read runs when it closes. Same length as the tasks badge's window; the badge
 // keeps its own.
 let taskSignalWindow: ReturnType<typeof setTimeout> | null = null
 
@@ -846,7 +966,7 @@ function handleTasksCountsUpdated(): void {
   if (!acceptPushes || taskSignalWindow !== null) return
   taskSignalWindow = setTimeout(() => {
     taskSignalWindow = null
-    void refresh()
+    void readTodos()
   }, TASKS_SIGNAL_WINDOW_MS)
 }
 
@@ -859,6 +979,7 @@ try {
 }
 
 const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
+  cancelQuickFocus()
   acceptPushes = false
   closeTaskSignalWindow()
   decision.value?.retire()
@@ -901,6 +1022,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelQuickFocus()
   window.removeEventListener('focus', refreshProcessSteps)
   disposed = true
   generation += 1
@@ -1067,6 +1189,11 @@ defineExpose({ refresh })
   color: var(--el-text-color-regular, #475569);
 }
 
+.todo-center__notice a {
+  margin-inline-start: 0.5em;
+  overflow-wrap: anywhere;
+}
+
 .todo-center__complete {
   flex-shrink: 0;
   max-width: 40%;
@@ -1088,11 +1215,35 @@ defineExpose({ refresh })
   cursor: default;
 }
 
+.todo-center__confirmation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.todo-center__confirmation .todo-center__complete {
+  max-width: 100%;
+  white-space: nowrap;
+}
+
 .todo-center__item {
   display: flex;
   align-items: center;
   gap: 14px;
   border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
+}
+
+@media (max-width: 520px) {
+  .todo-center__item:has(.todo-center__confirmation) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 10px;
+  }
+
+  .todo-center__confirmation {
+    flex-basis: 100%;
+  }
 }
 
 .todo-center__item-link {

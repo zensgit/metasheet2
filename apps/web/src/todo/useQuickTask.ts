@@ -2,7 +2,9 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { getTask, completeTask } from '../tasks/tasksApi'
 import { notifyTasksChanged } from '../tasks/tasksBadgeBus'
 
-type Notice = 'completed' | 'personal' | 'changed' | 'uncertain'
+type Notice =
+  | { kind: 'completed' | 'personal' | 'uncertain', title: string, href: string }
+  | { kind: 'changed' }
 
 export function useQuickTask(refresh: () => Promise<void>) {
   const activeId = ref<string | null>(null)
@@ -36,7 +38,7 @@ export function useQuickTask(refresh: () => Promise<void>) {
     if (!item.id || activeId.value !== null) return
     if (confirmed !== (confirmation.value?.id === item.id)) return
     const mine = ++generation
-    const { id } = item
+    const { id, title } = item
     const prior = confirmation.value
     confirmation.value = null
     notice.value = null
@@ -47,9 +49,9 @@ export function useQuickTask(refresh: () => Promise<void>) {
       if (mine !== generation) throw new Error('TODO_ACTION_RETIRED')
       assertCurrent()
     }
-    async function settle(kind: Notice): Promise<void> {
+    async function settle(kind: Notice['kind']): Promise<void> {
       guard()
-      notice.value = kind
+      notice.value = kind === 'changed' ? { kind } : { kind, title, href: `/tasks/${id}` }
       notifyTasksChanged()
       await refresh()
     }
@@ -64,7 +66,7 @@ export function useQuickTask(refresh: () => Promise<void>) {
       if (loaded.kind !== 'ok') return await settle('changed')
       const { task } = loaded
       const { version, completionMode } = task
-      if (task.id !== id || task.title !== item.title || task.status !== 'open' || !task.canComplete
+      if (task.id !== id || task.title !== title || task.status !== 'open' || !task.canComplete
         || !version || !task.assignees.some(row => row.userId === viewer && row.completedAt === null)) {
         return await settle('changed')
       }

@@ -101,9 +101,13 @@ export interface TaskCursor {
 }
 
 /** SQL emits UTC text so microseconds never pass through a JavaScript Date. */
-export const TASK_CURSOR_COLUMN = `to_char(tasks.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at`
+export function cursorTimestampSql(instant: string): string {
+  return `to_char(${instant} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+}
 
-function isCursorTimestamp(value: unknown): value is string {
+export const TASK_CURSOR_COLUMN = `${cursorTimestampSql('tasks.updated_at')} AS cursor_updated_at`
+
+export function isCursorTimestamp(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/.exec(value)
   if (!match) return false
@@ -114,24 +118,36 @@ function isCursorTimestamp(value: unknown): value is string {
     && hour < 24 && minute < 60 && second < 60
 }
 
+export function isCursorId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value)
+}
+
+export function writeCursorJson(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
+}
+
+/** The JSON value a cursor carries; `undefined` for anything that is not a canonical encoding of one. */
+export function readCursorJson(value: unknown): unknown {
+  if (typeof value !== 'string' || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) return undefined
+  try {
+    const bytes = Buffer.from(value, 'base64url')
+    if (bytes.toString('base64url') !== value) return undefined
+    const text = bytes.toString('utf8')
+    if (!Buffer.from(text, 'utf8').equals(bytes)) return undefined
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
 export function encodeTaskCursor(cursor: TaskCursor): string {
-  return Buffer.from(JSON.stringify([cursor.updatedAt, cursor.id]), 'utf8').toString('base64url')
+  return writeCursorJson([cursor.updatedAt, cursor.id])
 }
 
 export function decodeTaskCursor(value: unknown): TaskCursor | null {
-  if (typeof value !== 'string' || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) return null
-  try {
-    const bytes = Buffer.from(value, 'base64url')
-    if (bytes.toString('base64url') !== value) return null
-    const text = bytes.toString('utf8')
-    if (!Buffer.from(text, 'utf8').equals(bytes)) return null
-    const parsed: unknown = JSON.parse(text)
-    if (!Array.isArray(parsed) || parsed.length !== 2 || !isCursorTimestamp(parsed[0])
-      || typeof parsed[1] !== 'string' || parsed[1].trim() === '' || /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(parsed[1])) return null
-    return { updatedAt: parsed[0], id: parsed[1] }
-  } catch {
-    return null
-  }
+  const parsed = readCursorJson(value)
+  if (!Array.isArray(parsed) || parsed.length !== 2 || !isCursorTimestamp(parsed[0]) || !isCursorId(parsed[1])) return null
+  return { updatedAt: parsed[0], id: parsed[1] }
 }
 
 /** The extra row establishes continuation under the same visibility predicate and snapshot. */
