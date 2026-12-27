@@ -105,7 +105,8 @@
           </template>
           <template v-else>
             <h2 v-if="mobilePlatform">{{ isZh ? '全部' : 'All' }}</h2>
-            <NavOrder :grid="mobilePlatform" :order="mobilePlatform
+            <NavOrder
+              :grid="mobilePlatform" :order="mobilePlatform
               ? ['work', 'attendance', 'stock', 'tables', 'workflows', 'more', 'organization']
               : ['attendance', 'tables', 'workflows', 'work', 'stock', 'organization', 'more']">
             <template #attendance="{ tile }">
