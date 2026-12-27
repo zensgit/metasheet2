@@ -341,7 +341,7 @@
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
           :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
-          :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
+          :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels" :read-cell="readYidaCell"
         />
         <div
           v-if="workbench.activeSheetId.value && !showDashboardView && !recordViewDenied && !capabilitiesStale && canSubmitApproval"
@@ -688,6 +688,7 @@
         :manual-copy-available="manualRowsCreateAvailable"
         :bom-relations="inspectorBomRelations"
         :manual-parent="inspectorManualParent"
+        :row-fills="rowFills"
         :can-submit-approval="canSubmitApproval"
         :can-manage-automation="canOpenWorkflowDesigner"
         :field-permissions="inspectorFieldPermissions"
@@ -737,6 +738,7 @@
         @ai-preview="onAiPreviewField" @ai-run="onAiRunField"
         @run-button="onRunButton"
         @approval-submitted="onRecordApprovalSubmitted"
+        @records-changed="onRowFilled"
         @comment-submit="onSubmitComment" @comment-resolve="onResolveComment" @comment-reply="onReplyToComment" @comment-edit="onEditComment" @comment-delete="onDeleteComment" @comment-cancel-reply="onCancelCommentReply" @comment-cancel-edit="onCancelCommentEdit" @update:comment-draft="commentDraft = $event" @comment-react="onReactToComment" @comment-unreact="onUnreactToComment"
       />
     </div>
@@ -971,6 +973,7 @@
       :client="workbench.client"
       :views="workbench.views.value"
       :can-open-ding-talk-group-settings="true"
+      @updated="refreshRowFills"
       @records-changed="grid.reloadCurrentPage()"
       @close="showAutomationManager = false"
       @open-dingtalk-groups="openApiTokenManager('dingtalk-groups')"
@@ -1184,6 +1187,7 @@ import {
   type BomRelationKind,
 } from '../utils/bom-relations'
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
+import { useRowFills } from '../composables/useRowFills'
 import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { useBatchRowsScope } from '../composables/useBatchRowsScope'
@@ -1412,6 +1416,7 @@ const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBas
   demandDateSessionEpoch.value += 1
   bases.value = []
   installingTemplateId.value = null
+  refreshRowFills()
   void loadBases({ force: true })
 })
 const workbench = useMultitableWorkbench({
@@ -1467,6 +1472,7 @@ const gridExportClosedReason = computed(() => (
   gridExportClosed.value && !capabilitiesStale.value ? wb('notice.gridExportClosed', isZh.value) : null
 ))
 const featureFlags = useFeatureFlags()
+const { rowFills, refreshRowFills } = useRowFills(workbench.client, workbench.activeSheetId)
 // The workflow designer lives at a route gated by the global `workflow` product
 // feature (appRoutes.ts requiredFeature). On deployments without that feature the
 // router guard redirects to resolveHomePath() (often /attendance), which surfaces
@@ -7631,6 +7637,7 @@ const stockPrepFillPage = computed<StockPrepFillPage | null>(() => {
   }
   return { selected: !!selection.size, rows, fields: fields.map(({ id, name }) => ({ id, name })) }
 })
+const yidaPageRecords = computed(() => new Map(grid.rows.value.map(row => [row.id, row])))
 const yidaAvailableRows = computed(() => {
   const viewId = workbench.activeViewId.value
   if (!canOpenYidaTargets.value || !grid.rowsMatchQuery.value || workbench.loading.value || workbench.error.value
@@ -7639,7 +7646,7 @@ const yidaAvailableRows = computed(() => {
   const displayed: readonly Pick<MetaRecord, 'id' | 'version'>[] | undefined = gridTableRef.value?.displayedRecords
   if (!displayed?.length) return []
   const primary = resolvePrimaryField(visiblePageFields.value)
-  const records = new Map(grid.rows.value.map(row => [row.id, row]))
+  const records = yidaPageRecords.value
   // Replacing the page or committing a non-title edit must also invalidate a preview.
   return displayed.flatMap(({ id, version }) => {
     const row = records.get(id)
@@ -7650,6 +7657,19 @@ const yidaAvailableRows = computed(() => {
 })
 const yidaRowLabels = computed(() => Object.fromEntries(yidaAvailableRows.value.map(row => [row.id, row.label])))
 const yidaGridSelection = computed(() => handoffSelection.value.filter(id => Object.hasOwn(yidaRowLabels.value, id)))
+function readYidaCell(recordId: string, fieldId: string) {
+  const row = Object.hasOwn(yidaRowLabels.value, recordId) ? yidaPageRecords.value.get(recordId) : undefined
+  if (!row) return
+  // A column hidden by this view still arrives with its row. One without a value stays unknown: it may be a column this account cannot read.
+  const known = Object.hasOwn(row.data, fieldId)
+  const hidden = known && viewHiddenFieldIds.value.has(fieldId)
+  const field = (hidden ? propertyVisibleGridFields : visiblePageFields).value.find(field => field.id === fieldId)
+  if (!field) return
+  const dates = effectiveDemandDates.value
+  const calculated = dates?.fieldId === fieldId && dates.byRecord.get(recordId)?.status === 'calculated'
+  return { name: field.name, value: known ? row.data[fieldId] : undefined,
+    note: hidden && !scopedGridFields.value.some(field => field.id === fieldId) ? '当前视图已隐藏' : calculated ? '表里显示的是自动计算的日期' : undefined }
+}
 // A new handoff must reflect the current page's checkboxes.
 watch(() => grid.rows.value, () => { handoffSelection.value = [] })
 // Follow-up replaces the grid without necessarily changing the loaded page.
@@ -8403,6 +8423,13 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || denial !== recordDenials.get(recordId)
       || left !== sheetsLeft || !grid.isWriteIdentityCurrent(readIdentity)
   }
+}
+
+// As a change by someone else, in place: with a page reload a row the view no longer shows would close the drawer, and
+// the dialog in it, before the person has read the answer.
+async function onRowFilled(recordId: string): Promise<void> {
+  const shown = selectedRecordId.value === recordId || grid.rows.value.some((row) => row.id === recordId)
+  if (shown && !await mergeRemoteRecordContext(recordId)) await grid.reloadCurrentPage()
 }
 
 async function applyRemoteRecordPatchContext(payload: {

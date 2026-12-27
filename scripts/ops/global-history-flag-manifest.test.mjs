@@ -649,6 +649,7 @@ function globalHistoryFlagsInSource() {
   const strictSessionLifetime = grepFlagTokens('EXTERNAL_LOGIN_STRICT_SESSION_MAX_AGE_SECONDS')
   const externalNotifications = grepFlagTokens('EXTERNAL_NOTIFICATION_[A-Z_0-9]+_ENABLED')
   const directoryDeprovision = grepFlagTokens('DIRECTORY_DEPROVISION_[A-Z_0-9]+_ENABLED')
+  const employeeDirectory = grepFlagTokens('EMPLOYEE_DIRECTORY_[A-Z_0-9]+_ENABLED')
   // Continuous authorization of established realtime connections: one family by name shape.
   const realtimeRevalidation = grepFlagTokens('EXTERNAL_LOGIN_REALTIME_[A-Z_0-9]+_ENABLED')
   // #4196 Class-B outbound two-phase ledger switch (S0-c, AGENTS.md: every new env flag is registered
@@ -675,7 +676,7 @@ function globalHistoryFlagsInSource() {
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
     ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
   ]
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianEndpoints, ...qianPublicModels, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...stockPrepSandboxFlagsInSource(), ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...employeeDirectory, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun, ...integrationAutomationCall, ...integrationConnection])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -1941,6 +1942,16 @@ test('row write-back: one exact-literal reader, read at save, at the preview and
   assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
 })
 
+test('row fill is high risk, off by default and enabled only by the exact literal', () => {
+  const key = 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.danger, 'high')
+  assert.equal(flag.source, `${CALL_CONNECTION_MODULE}#isRowFillEnabled`)
+  assert.equal(isActivated(flag, 'true'), true)
+  for (const value of [undefined, '', 'false', '1', 'TRUE', ' true', 'true ']) assert.equal(isActivated(flag, value), false, String(value))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+})
+
 test('branch conditions on a step result: one exact-literal reader, read at save and when the branch is decided', () => {
   const key = 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED'
   const home = 'packages/core-backend/src/multitable/automation-step-condition-values.ts'
@@ -2570,6 +2581,22 @@ test('account center read flag is independent and exact true', () => {
   assert.equal(spec.source, 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled')
   assert.match(readFileSync(path.join(REPO_ROOT, spec.source.split('#')[0]), 'utf8'), /export function isAccountCenterReadEnabled\(/)
   for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false)
+  assert.equal(isActivated(spec, 'true'), true)
+})
+
+test('employee directory phone publication requires exact true', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.EMPLOYEE_DIRECTORY_PHONE_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.danger, 'high')
+  assert.equal(spec.source, 'packages/core-backend/src/employee-directory/phone-policy.ts#directoryPhoneEnabled')
+  const source = readRepoSource(spec.source.split('#')[0])
+  assert.match(source, /export function directoryPhoneEnabled\(\): boolean \{\s*return process\.env\.EMPLOYEE_DIRECTORY_PHONE_ENABLED === 'true'\s*\}/)
+  for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1']) assert.equal(isActivated(spec, value), false)
   assert.equal(isActivated(spec, 'true'), true)
 })
 

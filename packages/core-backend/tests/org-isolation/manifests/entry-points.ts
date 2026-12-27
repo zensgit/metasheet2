@@ -337,6 +337,8 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'GET /api/attendance/decision-trace',
     'GET /api/attendance/groups/:groupId/effective-policy',
     'GET /api/attendance/records/:recordId/calculation-detail',
+    'GET /api/attendance-admin/roster',
+    'PUT /api/attendance-admin/roster/:id/department',
   ],
   // MX-10 企业档案
   'MX-10': [
@@ -346,6 +348,11 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['OVERRIDE DELETE /api/admin/org-profile/logo', { aliasOf: 'DELETE /api/admin/org-profile/logo' }],
     'PUT /api/admin/org-profile/logo',
     'GET /api/org-profiles/mine',
+    'GET /api/employee-directory',
+    'GET /api/employee-directory/phone-settings',
+    'POST /api/employee-directory/phone-settings/preview',
+    'PUT /api/employee-directory/:id/work-email',
+    'PUT /api/employee-directory/phone-settings',
   ],
   // MX-11 审计读取
   'MX-11': [
@@ -840,6 +847,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['PATCH /api/univer-meta/sheets/:sheetId/automations/:ruleId', { aliasOf: 'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId' }],
     ['GET /api/univer-meta/sheets/:sheetId/automations/:ruleId/dingtalk-group-deliveries', { aliasOf: 'GET /api/multitable/sheets/:sheetId/automations/:ruleId/dingtalk-group-deliveries' }],
     ['GET /api/univer-meta/sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries', { aliasOf: 'GET /api/multitable/sheets/:sheetId/automations/:ruleId/dingtalk-person-deliveries' }],
+    'GET /api/multitable/sheets/:sheetId/row-fills',
+    'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId',
+    'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId/confirm',
   ],
   // MX-21 多维表其余入口（AI、按钮、复制表、记录审批、业务助手、批量推送）
   'MX-21': [
@@ -2459,6 +2469,8 @@ export const MIDDLEWARE_LAYERS: Readonly<Record<string, number>> = {
   '/api/admin/safety/rules protectionRulesRateLimit src/routes/protection-rules.ts': 1,
   '/api/approval/attachments jwtAuthMiddleware src/services/approval-attachment-runtime.ts': 1,
   '/api/attendance-admin <anonymous> src/routes/attendance-admin.ts': 1,
+  '/api/attendance-admin/roster <anonymous> src/routes/attendance-roster.ts': 2,
+  '/api/attendance-admin/roster jwtAuthMiddleware src/routes/attendance-roster.ts': 1,
   '/api/attendance/import <anonymous> src/index.ts': 1,
   '/api/attendance/import jsonParser src/index.ts': 1,
   '/api/auth/security-actions securityActionParseErrorHandler src/index.ts': 1,
@@ -2471,6 +2483,8 @@ export const MIDDLEWARE_LAYERS: Readonly<Record<string, number>> = {
   '/api/elearning-app/installation invalidJson src/routes/elearning-app-installation.ts': 1,
   '/api/elearning-app/installation jwtAuthMiddleware src/routes/elearning-app-installation.ts': 1,
   '/api/elearning/media jwtAuthMiddleware src/services/elearning-media-runtime.ts': 1,
+  '/api/employee-directory <anonymous> src/routes/employee-directory.ts': 2,
+  '/api/employee-directory jwtAuthMiddleware src/routes/employee-directory.ts': 1,
   '/api/events <anonymous> src/routes/events.ts': 1,
   '/api/events jwtAuthMiddleware src/routes/events.ts': 1,
   '/api/integration/yida-owner-send <anonymous> src/routes/integration-yida-owner.ts': 1,

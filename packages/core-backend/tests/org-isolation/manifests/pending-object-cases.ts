@@ -85,6 +85,11 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'OVERRIDE DELETE /api/admin/org-profile/logo',
   'PUT /api/admin/org-profile',
   'PUT /api/admin/org-profile/logo',
+  'GET /api/employee-directory',
+  'GET /api/employee-directory/phone-settings',
+  'POST /api/employee-directory/phone-settings/preview',
+  'PUT /api/employee-directory/:id/work-email',
+  'PUT /api/employee-directory/phone-settings',
   // MX-11
   'GET /api/admin/audit-activity',
   'GET /api/admin/audit-activity/export.csv',
@@ -435,6 +440,9 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status',
   'POST /api/multitable/sheets/:sheetId/automations/fwb/confirm',
   'POST /api/univer-meta/sheets/:sheetId/automations',
+  'GET /api/multitable/sheets/:sheetId/row-fills',
+  'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId',
+  'POST /api/multitable/sheets/:sheetId/row-fills/:ruleId/confirm',
   // MX-21
   'DELETE /api/multitable/business-assistant/model-center/models/:id',
   'DELETE /api/univer-meta/business-assistant/model-center/models/:id',

@@ -780,12 +780,14 @@
         >
           <div class="meta-automation__card-header">
             <strong class="meta-automation__card-name">{{ rule.name }}</strong>
+            <el-tag v-if="firstReadConfig(rule)?.rowInput?.forEditors === true" size="small">{{ l('manager.forEditors') }}</el-tag>
             <!-- #6155: keyed by toggleRenderEpoch so a failed toggle re-creates the control; otherwise the native
                  input keeps the checked state the click gave it while `rule.enabled` (and the text) did not move. -->
             <el-checkbox
               :key="`toggle-${toggleRenderEpoch}`"
               class="meta-automation__toggle"
               :model-value="rule.enabled"
+              :disabled="switchingRules.has(rule.id) || isRuleBeingSaved(rule.id)"
               data-automation-toggle="true"
               @change="onToggle(rule)"
             >
@@ -948,7 +950,7 @@
 import MetaBatchResultConfig from './MetaBatchResultConfig.vue'
 import { copyText } from '../../utils/clipboard'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus'
+import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElTag } from 'element-plus'
 import {
   forEachWithConcurrency,
   RECIPIENT_NAME_LOOKUP_CONCURRENCY,
@@ -1044,6 +1046,7 @@ import {
   type AutomationRuleTemplateSeed,
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
+import { firstReadConfig } from '../automationFlowView'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
 import { callConnectionErrorText } from '../callConnectionStepView'
 import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'

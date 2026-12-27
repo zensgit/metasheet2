@@ -74,6 +74,7 @@ const port = {
   refuse: null as string | null,
   denyKeyedFor: null as string | null,
   share: undefined as unknown,
+  sharedConfigId: undefined as string | undefined,
   ownerId: undefined as string | undefined,
 }
 
@@ -180,20 +181,21 @@ beforeEach(() => {
   authority.unavailable = false
   authority.asked = []
   authority.owner = 'active'
-  Object.assign(port, { described: [], reads: 0, refuse: null, denyKeyedFor: null, share: undefined, ownerId: undefined })
+  Object.assign(port, { described: [], reads: 0, refuse: null, denyKeyedFor: null, share: undefined, sharedConfigId: undefined, ownerId: undefined })
   registerConnectionCallPort('plugin-integration-core', {
     async describeRead({ context, operation, acceptShared }) {
       const user = context.user.id
       port.described.push({ user, configId: operation.configId, workspaceId: operation.workspaceId })
       if (port.denyKeyedFor === user && operation.configId === 'cfg_keyed') return { ok: false, reason: 'principal_unauthorized' }
       if (port.refuse) return { ok: false, reason: port.refuse }
-      if (port.share && !acceptShared) return { ok: false, reason: 'system_unavailable' }
+      const share = !port.sharedConfigId || port.sharedConfigId === operation.configId ? port.share : undefined
+      if (share && !acceptShared) return { ok: false, reason: 'system_unavailable' }
       if (!COLUMNS[operation.configId]) return { ok: false, reason: 'operation_not_found' }
       return {
         ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: 'ws_row',
         contentKey: `content-${operation.configId}`, mode: 'list_page', rowSource: 'adapter_records',
         requiredNamedInputs: operation.configId === 'cfg_keyed' ? ['key'] : [], columns: COLUMNS[operation.configId],
-        ...(port.share && port.ownerId !== user ? { share: port.share } : {}),
+        ...(share && port.ownerId !== user ? { share } : {}),
       }
     },
     async callRead() { port.reads += 1; return {} },
@@ -493,6 +495,77 @@ describe('a rule that reads from a picked row', () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', value)
       const h = makeService()
       expect(await refusal(h, h.create(body([back({ fld_item: 'name' })], off)))).toMatch(/^ROW_WRITEBACK_DISABLED: /)
+    })
+
+    describe('row fill', () => {
+      const flag = 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED'
+      const input = { ...rowInput, writeBack: { fld_item: 'name' }, forEditors: true }
+      const fill = byRow({ rowInput: input })
+      beforeEach(() => { vi.stubEnv(flag, 'true') })
+
+      it('keeps the opt-in through save, reload and serialization', async () => {
+        const h = makeService()
+        const { id } = await h.create(body([fill], off))
+        const rule = serializeAutomationRule((await h.service.getRule(id))!)
+        expect(rule.actionConfig.rowInput).toEqual(input)
+        expect(parsePersistedCallConnectionConfig(rule.actions?.[0].config)?.rowInput).toEqual(input)
+      })
+
+      it.each([
+        ...[false, 'true', 1, null].map((forEditors) => ({ ...input, forEditors })),
+        { ...rowInput, forEditors: true },
+        { ...input, writeBack: {} },
+      ])('refuses %j both on save and on reload', async (rowInput) => {
+        const h = makeService()
+        expect(await refusal(h, h.create(body([byRow({ rowInput })], off)))).toMatch(/^VALIDATION_ERROR: .*rowInput\./)
+        expect(parsePersistedCallConnectionConfig(stamped('cfg_keyed', { rowInput }))).toBeNull()
+      })
+
+      it.each([undefined, 'false', 'TRUE', '1', ' true'])('refuses an opt-in while its switch is %j', async (value) => {
+        vi.stubEnv(flag, value)
+        const h = makeService()
+        expect(await refusal(h, h.create(body([fill], off)))).toMatch(/^ROW_FILL_DISABLED: /)
+        expect(port.described).toHaveLength(0)
+        await h.create(body([back(input.writeBack)], off))
+      })
+
+      it('refuses a share on a later read even when the first is private', async () => {
+        const h = makeService()
+        port.share = SHARE
+        port.sharedConfigId = 'cfg_list'
+        const first = byRow({ rowInput: { ...input, writeBack: { fld_item: 'qty' } } })
+        expect(await refusal(h, h.create(body([first, call()], off)))).toMatch(/^ROW_FILL_SHARED_CONNECTION: /)
+        expect(port.described.map(({ configId }) => configId)).toEqual(['cfg_keyed', 'cfg_list'])
+      })
+
+      it.each([COLLEAGUE, null])('only the creator may opt in or edit any step while opted in (actor %j)', async (actor) => {
+        const h = makeService()
+        h.seed(off)
+        expect(await refusal(h, h.patch({ actions: [fill] }, actor))).toMatch(/^ROW_FILL_CREATOR_ONLY: /)
+        await h.patch({ actions: [fill] })
+        expect(await refusal(h, h.patch({ actions: [fill, notify()] }, actor))).toMatch(/^ROW_FILL_CREATOR_ONLY: /)
+      })
+
+      it('compares a pair-only edit to the first snapshot even if the trigger check sees the requested actions', async () => {
+        const h = makeService()
+        h.seed({ ...off, actions: null })
+        const before = await h.service.getRule('atr_1')
+        await h.patch({ actionConfig: fill.config })
+        vi.spyOn(h.service, 'getRule').mockResolvedValueOnce(before)
+        expect(await refusal(h, h.patch({ actionConfig: fill.config, triggerConfig: CRON }, COLLEAGUE))).toMatch(/^ROW_FILL_CREATOR_ONLY: /)
+      })
+
+      it('lets a colleague rename, resave unchanged actions or remove the opt-in', async () => {
+        const h = makeService()
+        h.seed(off)
+        await h.patch({ actions: [fill] })
+        expect(await h.patch({ actions: [fill] }, COLLEAGUE)).toMatchObject({ action_config: { rowInput: input } })
+        vi.stubEnv(flag, 'false')
+        expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^ROW_FILL_DISABLED: /)
+        expect(await h.patch({ name: 'renamed' }, COLLEAGUE)).toMatchObject({ name: 'renamed' })
+        const rule = await h.patch({ actions: [back(input.writeBack)] }, COLLEAGUE)
+        expect(rule?.action_config?.rowInput).toEqual({ ...rowInput, writeBack: input.writeBack })
+      })
     })
   })
 

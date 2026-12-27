@@ -1,6 +1,6 @@
 /**
- * The whole server, started for real in a child process without a database (DATABASE_URL points to
- * an unreachable port), stopped with a stop signal through the product's own signal handler
+ * The whole server, started for real in a child process without a database (no DATABASE_URL,
+ * unreachable PGPORT), stopped with a stop signal through the product's own signal handler
  * (tests/helpers/server-process-harness.ts). Unlike C1, the connections are taken over by the
  * realtime server the product attaches in start(), so the tracking armed in start() is exercised:
  * a websocket client, an engine.io websocket session that never answers a close frame, and a
@@ -26,7 +26,7 @@ afterEach(async () => {
 
 describe('the whole server started without a database, stopped with connections open', () => {
   it('a websocket, a silent engine.io websocket and a keep-alive request crossing the stop: exit 0 in less than 3 000 ms, the pool closed', async () => {
-    const server = await startServerProcess({ env: { DATABASE_URL: 'postgres://127.0.0.1:1/none', SERVER_PROCESS_NO_DATABASE: 'true' } })
+    const server = await startServerProcess({ env: { DATABASE_URL: '', PGHOST: '', PGPORT: '1', SERVER_PROCESS_NO_DATABASE: 'true' } })
     // The started server serves exactly the fence the unit tests pin (U4c pins it as a const that is
     // never reassigned): nothing between construction and start() swapped or wrapped it.
     expect(await server.fenceSource()).toBe(true)

@@ -132,6 +132,34 @@ describe('recycle review against a fresh migrated synthetic PostgreSQL database'
     }])
   })
 
+  it('retains published work emails on restore and removes only the purged user’s contacts across organizations', async () => {
+    const userId = await seedUser()
+    const otherId = await seedUser()
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    await query(`INSERT INTO user_orgs (user_id, org_id, is_active)
+      VALUES ($1, $3, TRUE), ($1, $4, FALSE), ($2, $3, TRUE)`, [userId, otherId, orgA, orgB])
+    await query(
+      `INSERT INTO directory_member_contacts (user_id, org_id, work_email)
+       VALUES ($1, $3, 'first@example.test'), ($1, $4, 'former@example.test'), ($2, $3, 'other@example.test')`,
+      [userId, otherId, orgA, orgB],
+    )
+    const contacts = async (id: string) => (await query(
+      'SELECT org_id, work_email FROM directory_member_contacts WHERE user_id = $1 ORDER BY work_email', [id],
+    )).rows
+    const input = { userId, actorId: 'synthetic-operator', index: 0 }
+    expect((await move(userId)).ok).toBe(true)
+    expect((await transaction(client => applyRecycleRestore(client, input))).ok).toBe(true)
+    expect(await contacts(userId)).toEqual([
+      { org_id: orgA, work_email: 'first@example.test' },
+      { org_id: orgB, work_email: 'former@example.test' },
+    ])
+    expect((await move(userId)).ok).toBe(true)
+    expect((await transaction(client => applyRecyclePurge(client, { ...input, passwordHash: 'synthetic-unusable' }))).ok).toBe(true)
+    expect(await contacts(userId)).toEqual([])
+    expect(await contacts(otherId)).toEqual([{ org_id: orgA, work_email: 'other@example.test' }])
+  })
+
   it('revokes tokens on recycling and fails closed on a recycled or purged creator even if active', async () => {
     const service = new ApiTokenService(db)
     const userId = await seedUser()
