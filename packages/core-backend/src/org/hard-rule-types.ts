@@ -8,9 +8,13 @@
  *  exist yet; until then every check that needs it reports itself as pending. A parent column of `null` is resolved
  *  against the schema (the key of the parent). */
 export type ScanTableOrg =
-  | { via: 'column'; column: string; addedBy?: string }
+  | { via: 'column'; column: string; addedBy?: string; orgless?: ScanOrgless }
   | { via: 'parent'; parent: string; on: ReadonlyArray<readonly [child: string, parentColumn: string | null]> }
   | { via: 'none' }
+
+/** The rows of a table that have no organization by design, so that no slice will ever attribute them: `column` is one
+ *  of `values`, starts with `prefix`, or is filled (`set`). */
+export type ScanOrgless = { column: string } & ({ values: ReadonlyArray<string> } | { prefix: string } | { set: true })
 
 /** What a reference column points at. */
 export type ScanTarget =
@@ -52,8 +56,9 @@ export interface ScanRetired {
 export type ScanPerson = { kind: 'user' } | { kind: 'row'; table: string; key: string; userColumn: string }
 
 export type ScanCheck =
-  /** The row's own organization column names a registered organization. */
-  | { id: string; kind: 'org'; table: string; column: string; owner: string }
+  /** The row's own organization column names a registered organization. `optional`: the column is a reference the row
+   *  may simply not have, so an empty one is no gap. */
+  | { id: string; kind: 'org'; table: string; column: string; owner: string; optional?: true }
   /** The referenced object is of the row's organization. */
   | { id: string; kind: 'x'; table: string; column: string; owner: string; target: ScanTarget }
   /** The person holding a live capability is a member of the row's organization. */

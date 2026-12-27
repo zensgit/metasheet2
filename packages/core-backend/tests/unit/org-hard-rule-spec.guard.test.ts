@@ -10,6 +10,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../src/multitable/recovery-archive-contract'
 import { PROOF_KINDS } from '../../src/notifications/provider-notification-registry'
+import { HARD_RULE_SCAN_BUDGET } from '../../src/org/hard-rule-scan-run'
 import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec-generated'
 import { ELEARNING_AUDIENCE_SUBJECT_TYPES } from '../../src/services/elearning-audience-resolver'
 import { TASK_NOTIFICATION_SOURCE_TYPES } from '../../src/tasks/task-notifications'
@@ -43,6 +44,13 @@ describe('MO-H0 hard-rule scan specification', () => {
     const declared = Object.fromEntries(HARD_RULE_SPEC.checks.flatMap(check =>
       check.kind === 'x' && check.target.kind === 'polymorphic' ? [[check.id, Object.keys(check.target.cases).sort()]] : []))
     expect(declared).toEqual(Object.fromEntries(Object.entries(product).map(([id, values]) => [id, [...values].sort()])))
+  })
+
+  // A report that takes longer than the proxy waits for is never seen.
+  it('gives the whole scan clearly less time than the reverse proxy gives an API request', () => {
+    const nginx = fs.readFileSync(path.resolve(__dirname, '../../../../docker/nginx.conf'), 'utf8')
+    const seconds = Number(nginx.slice(nginx.indexOf('location ^~ /api/')).match(/proxy_read_timeout (\d+)s;/)![1])
+    expect(HARD_RULE_SCAN_BUDGET.totalMs).toBeLessThanOrEqual(seconds * 1000 - 60_000)
   })
 
   it('gives a reason wherever there is nothing to compare', () => {

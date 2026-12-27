@@ -5,7 +5,7 @@
  */
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../../src/multitable/recovery-archive-contract'
 import type { ProofKind } from '../../../src/notifications/provider-notification-registry'
-import type { ScanCase, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
+import type { ScanCase, ScanOrgless, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
 import type { ElearningAudienceSubjectType } from '../../../src/services/elearning-audience-resolver'
 import type { TaskNotificationSourceType } from '../../../src/tasks/task-notifications'
 
@@ -99,6 +99,28 @@ export const SCAN_ANCHORS: Readonly<Record<string, string>> = {
 /** Organization columns of tables whose class does not carry one (the membership relation). */
 export const SCAN_ORG_COLUMNS: Readonly<Record<string, string>> = {
   user_orgs: 'org_id',
+}
+
+/**
+ * The exception list of rows with no organization by design: each is kept empty by a database constraint or a ratified
+ * ruling, so no slice will attribute it. The scan lists such rows instead of counting them unresolved. A column that is
+ * merely not filled yet does not belong here.
+ */
+export const SCAN_ORGLESS_ROWS: Readonly<Record<string, ScanOrgless>> = {
+  // PLM mirrors never get an organization: the ruled constraint is `org_id IS NOT NULL OR id LIKE 'plm:%'`
+  // (migration zzzz20260821100000).
+  approval_instances: { column: 'id', prefix: 'plm:' },
+  // Constraint se_org: an event of system scope must name no organization.
+  security_events: { column: 'scope_kind', values: ['system'] },
+  // Constraint ddef_org_id_by_type_check: only a membership change names one.
+  directory_deprovision_effects: { column: 'effect_type', values: ['grant_changed', 'user_changed'] },
+  // Constraint dingtalk_group_destinations_scope_exclusive: a destination of one sheet must name none.
+  dingtalk_group_destinations: { column: 'sheet_id', set: true },
+}
+
+/** Organization columns that are a reference a row may not have, rather than the row's own organization. */
+export const SCAN_OPTIONAL_ORG_COLUMNS: Readonly<Record<string, string>> = {
+  'approval_metrics.sla_calendar_org_id': 'set only for a service level counted on a business calendar',
 }
 
 const ownKey = 'the column is the key of the row itself'

@@ -7,9 +7,10 @@
  *   - violations: a reference to an object of another organization, or a live capability (assignee, recipient, grant
  *     subject, owner) held by someone who is a member of another organization only;
  *   - dangling: the referenced row does not exist;
- *   - unresolved: the row or the referenced row has no organization to compare (not yet attributed);
- *   - listed: a person who is a member of no organization, or a historical signature of a non-member. Counted, never
- *     a violation (who acted then stays attributed to them).
+ *   - unresolved: the row or the referenced row has no organization to compare (not yet attributed), or a sibling
+ *     column names a kind no case declares;
+ *   - listed: a person who is a member of no organization, a historical signature of a non-member, or a row that has no
+ *     organization by design. Counted, never a violation (who acted then stays attributed to them).
  * A check whose tables or organization columns the database does not have yet is reported as pending, by the slice that
  * adds them; it starts running by itself once they exist.
  *
@@ -39,6 +40,8 @@ export interface HardRuleReport extends HardRuleCounts {
   partial: number
   /** Checks a time limit cut short, or that the total budget did not reach. */
   incomplete: number
+  /** Their ids: what this report says nothing about. */
+  unfinished: string[]
   /** True when every check ran in full and nothing is a violation, dangling or unresolved. */
   clean: boolean
   /** The checks with any count above zero. */
@@ -121,6 +124,8 @@ interface Built { sql: string; partial: boolean }
 class Builder {
   private alias = 0
   private partial = false
+  /** True for a row of the check's table that has no organization by design: it is not a row yet to be attributed. */
+  private rowWithout: string | null = null
 
   constructor(private readonly spec: ScanSpec, private readonly catalog: ScanCatalog, private readonly check: ScanCheck) {}
 
@@ -179,12 +184,55 @@ class Builder {
     const through = `(SELECT ${inherited} FROM public.${ident(spec.parent)} ${parent} WHERE ${on.join(' AND ')} LIMIT 1)`
     if (table !== APPROVAL_NOTICES) return through
     const instance = this.next('n')
-    const path = `split_part(${alias}.message, E'\\n', -1)`
-    const notice = `substring(${path} from '^/approvals/([^/[:space:]]+)$')`
     const instanceOrg = this.org('approval_instances', instance, depth + 1)
-    return `(CASE WHEN ${alias}.sheet_id = '' AND ${alias}.record_id = '' AND ${alias}.event_type = 'notification.sent'
-      THEN (SELECT ${instanceOrg} FROM public.approval_instances ${instance} WHERE ${instance}.id = ${notice})
+    return `(CASE WHEN ${isApprovalNotice(alias)}
+      THEN (SELECT ${instanceOrg} FROM public.approval_instances ${instance} WHERE ${instance}.id = ${noticeInstance(alias)})
       ELSE ${through} END)`
+  }
+
+  /**
+   * True for a row that has no organization by design (`ScanOrgless`), or hangs under one; `null` when its table has
+   * no such rows. A row that does name an organization is never one of them.
+   */
+  orgless(table: string, alias: string, depth = 0): string | null {
+    const spec: ScanTableOrg | undefined = this.spec.tables[table]
+    if (!spec || spec.via === 'none' || depth > 8) return null
+    if (spec.via === 'column') {
+      const rule = spec.orgless
+      if (!rule) return null
+      this.type(table, rule.column)
+      this.type(table, spec.column)
+      const at = `${alias}.${ident(rule.column)}`
+      const marked = 'values' in rule
+        ? `${at}::text IN (${rule.values.map(literal).join(', ')})`
+        : 'prefix' in rule ? `starts_with(${at}::text, ${literal(rule.prefix)})` : `${at} IS NOT NULL`
+      return `COALESCE(NULLIF(${alias}.${ident(spec.column)}::text, '') IS NULL AND ${marked}, false)`
+    }
+    const parent = this.next('b')
+    const inherited = this.orgless(spec.parent, parent, depth + 1)
+    const on = (): string => spec.on.map(([child, column]) =>
+      this.equals(parent, spec.parent, column ?? this.keyOf(spec.parent, child), `${alias}.${ident(child)}`, this.type(table, child))).join(' AND ')
+    const through = inherited === null ? null : `EXISTS (SELECT 1 FROM public.${ident(spec.parent)} ${parent} WHERE ${on()} AND ${inherited})`
+    if (table !== APPROVAL_NOTICES) return through
+    const instance = this.next('n')
+    const mirror = this.orgless('approval_instances', instance, depth + 1)
+    if (mirror === null) return through
+    return `(CASE WHEN ${isApprovalNotice(alias)}
+      THEN EXISTS (SELECT 1 FROM public.approval_instances ${instance} WHERE ${instance}.id = ${noticeInstance(alias)} AND ${mirror})
+      ELSE ${through ?? 'false'} END)`
+  }
+
+  /** `condition` (a row nobody attributed), leaving out the rows of the check's table that need no attribution. */
+  private unattributed(condition: string): string {
+    return this.rowWithout === null ? condition : `(${condition}) AND NOT ${this.rowWithout}`
+  }
+
+  /** A referenced row every organization may point at: a platform built-in, or a row that has none by design. */
+  private sharedTarget(table: string, alias: string, org: string | null): string {
+    if (org === null) return 'true'
+    const builtIn = this.shared(table, alias) ?? 'false'
+    const without = this.orgless(table, alias)
+    return without === null ? builtIn : `(${builtIn} OR ${without})`
   }
 
   /**
@@ -240,7 +288,7 @@ class Builder {
         const column = key ?? this.keyOf(table, 'id')
         const where = this.equals(alias, table, column, value, type)
         const org = this.org(table, alias)
-        const builtIn = org === null ? 'true' : this.shared(table, alias) ?? 'false'
+        const builtIn = this.sharedTarget(table, alias, org)
         branches.push(`SELECT ${org ?? 'NULL::text'} AS org, ${builtIn} AS shared FROM public.${ident(table)} ${alias} WHERE ${where}`)
       } catch (error) {
         if (!(error instanceof Pending) || strict) throw error
@@ -266,7 +314,7 @@ class Builder {
       ? `${ref}.found AND NOT ${ref}.shared AND ${ref}.low IS NULL`
       : `${ref}.found AND NOT ${ref}.shared AND (${ref}.low IS NULL OR ${rowOrg} IS NULL)`
     return `SELECT count(*) FILTER (WHERE ${violation}) AS violations, count(*) FILTER (WHERE NOT ${ref}.found) AS dangling,
-      count(*) FILTER (WHERE ${unresolved}) AS unresolved, 0 AS listed
+      count(*) FILTER (WHERE ${this.unattributed(unresolved)}) AS unresolved, 0 AS listed
       FROM ${source}
       CROSS JOIN LATERAL (SELECT count(*) > 0 AS found, COALESCE(bool_and(l.shared), false) AS shared,
         min(l.org) FILTER (WHERE NOT l.shared) AS low, max(l.org) FILTER (WHERE NOT l.shared) AS high
@@ -315,7 +363,7 @@ class Builder {
       return this.equals(t, target.table, remote ?? this.keyOf(target.table, column), `${alias}.${ident(column)}`, type)
     })
     const org = this.org(target.table, t)
-    const builtIn = org === null ? 'true' : this.shared(target.table, t) ?? 'false'
+    const builtIn = this.sharedTarget(target.table, t, org)
     return {
       lookup: `SELECT ${org ?? 'NULL::text'} AS org, ${builtIn} AS shared FROM public.${ident(target.table)} ${t} WHERE ${on.join(' AND ')}`,
       present: present.join(' AND '),
@@ -415,7 +463,7 @@ class Builder {
     const compared = rowOrg ?? siblings
     const violation = compared === null ? 'false' : `${compared} IS NOT NULL AND ${anywhere} AND NOT ${this.member(user, compared)}`
     return `SELECT count(*) FILTER (WHERE ${violation}) AS violations, 0 AS dangling,
-      count(*) FILTER (WHERE ${rowOrg === null ? 'false' : `${rowOrg} IS NULL AND ${anywhere}`}) AS unresolved,
+      count(*) FILTER (WHERE ${rowOrg === null ? 'false' : this.unattributed(`${rowOrg} IS NULL AND ${anywhere}`)}) AS unresolved,
       count(*) FILTER (WHERE NOT ${anywhere}) AS listed
       FROM ${source} WHERE ${where}`
   }
@@ -426,7 +474,8 @@ class Builder {
     const many = this.values(check.table, check.column, alias)
     const present = [`${many.value} IS NOT NULL`, `(${many.value})::text <> ''`]
     const anchor = this.spec.anchors[check.table]
-    let rowOrg = this.org(check.table, alias)
+    const rowOrg = this.org(check.table, alias)
+    this.rowWithout = this.orgless(check.table, alias)
     let siblings: string | null = null
     if (rowOrg === null) siblings = anchor && anchor !== check.column ? this.homeOf(`${alias}.${ident(anchor)}`) : this.siblings(check.table, alias)
     let user = `(${many.value})::text`
@@ -499,8 +548,12 @@ class Builder {
     this.type(check.table, check.column)
     const alias = this.next('r')
     const value = `${alias}.${ident(check.column)}::text`
+    // Rows with no organization by design are listed, not unresolved: they are no gap anyone will fill.
+    const spec = this.spec.tables[check.table]
+    const without = spec?.via === 'column' && spec.column === check.column ? this.orgless(check.table, alias) : null
+    const empty = check.optional ? 'false' : without === null ? `${value} IS NULL` : `${value} IS NULL AND NOT ${without}`
     return `SELECT count(*) FILTER (WHERE ${value} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.orgs g WHERE g.org_id = ${value})) AS violations,
-      0 AS dangling, count(*) FILTER (WHERE ${value} IS NULL) AS unresolved, 0 AS listed
+      0 AS dangling, count(*) FILTER (WHERE ${empty}) AS unresolved, ${without === null ? '0' : `count(*) FILTER (WHERE ${without})`} AS listed
       FROM public.${ident(check.table)} ${alias}`
   }
 
@@ -508,12 +561,12 @@ class Builder {
     this.type(check.table, check.column)
     const alias = this.next('r')
     const column = `${alias}.${ident(check.column)}::jsonb`
-    let rowOrg: string | null
-    rowOrg = this.org(check.table, alias)
+    const rowOrg = this.org(check.table, alias)
+    this.rowWithout = this.orgless(check.table, alias)
     // Every (value, kind) the paths find, one per row and value.
     const found = check.paths.map(([path, kind]) =>
       // `silent`: a row of an unexpected shape (a `keyvalue()` over a null or a scalar) finds nothing instead of failing.
-      `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${path}`)}, '{}'::jsonb, true) AS j WHERE ${MAY_BE_AN_ID}`)
+      `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${objectsOnly(path)}`)}, '{}'::jsonb, true) AS j WHERE ${MAY_BE_AN_ID}`)
     // A value two paths find is counted once, under the more telling kind: a typed path over `any`, a live capability
     // over a signature, anything over `anyHistory`.
     const values = `public.${ident(check.table)} ${alias}
@@ -599,14 +652,33 @@ class Builder {
     else {
       const alias = this.next('r')
       this.type(check.table, check.column)
-      sql = this.reference(check.table, check.column, alias, this.org(check.table, alias), check.target)
+      const rowOrg = this.org(check.table, alias)
+      this.rowWithout = this.orgless(check.table, alias)
+      sql = this.reference(check.table, check.column, alias, rowOrg, check.target)
     }
     return { sql, partial: this.partial }
   }
 }
 
+/** The notifications of an approval, which live in the sheets' notification table with no sheet and no record. */
+function isApprovalNotice(alias: string): string {
+  return `${alias}.sheet_id = '' AND ${alias}.record_id = '' AND ${alias}.event_type = 'notification.sent'`
+}
+
+/** The approval a notice is about, from the internal route on its last line: the detail page, or the batch filling
+ *  page of a pending task (the two forms of tests/org-isolation/ownership.ts). */
+function noticeInstance(alias: string): string {
+  const path = `split_part(${alias}.message, E'\\n', -1)`
+  const detail = literal('^/approvals/([^/[:space:]]+)$')
+  const batch = literal("^/multitable/[A-Za-z0-9%._~!*'()-]+/batch\\?batchInstance=([A-Za-z0-9_-]{1,128})$")
+  return `COALESCE(substring(${path} from ${detail}), substring(${path} from ${batch}))`
+}
+
 /** A stored id is a reference whatever its JSON type: a number names the same row or person as its digits. */
 const MAY_BE_AN_ID = `jsonb_typeof(j) IN ('string', 'number')`
+
+/** `keyvalue()` raises on anything but an object, and under `silent` that also drops what the other elements hold. */
+const objectsOnly = (path: string): string => path.replace(/\.keyvalue\(\)/g, ' ? (@.type() == "object").keyvalue()')
 
 function isText(type: string): boolean { return type === 'text' || type === 'varchar' || type === 'bpchar' }
 
@@ -655,12 +727,16 @@ export async function readHardRuleScan(
 ): Promise<HardRuleReport> {
   const catalog = await readScanCatalog(query)
   const report: HardRuleReport = {
-    checks: spec.checks.length, ran: 0, pending: {}, partial: 0, incomplete: 0, clean: false,
+    checks: spec.checks.length, ran: 0, pending: {}, partial: 0, incomplete: 0, unfinished: [], clean: false,
     violations: 0, dangling: 0, unresolved: 0, listed: 0, findings: [],
   }
   for (const check of spec.checks) {
     const run = await execute(check, catalog)
-    if (run.state === 'incomplete') { report.incomplete += 1; continue }
+    if (run.state === 'incomplete') {
+      report.incomplete += 1
+      report.unfinished.push(check.id)
+      continue
+    }
     if (run.state === 'pending') {
       report.pending[run.slice] = (report.pending[run.slice] ?? 0) + 1
       continue

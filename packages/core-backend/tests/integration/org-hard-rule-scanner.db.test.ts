@@ -40,6 +40,8 @@ import {
 import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
+import { approvalDetailPath } from '../../src/services/approval-remind-notification'
+import { batchPostPath } from '../../src/services/approval-batch-inbox'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 import {
   installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, RECORD_MISSING_ORG_FUNCTION, reportOfDatabase,
@@ -261,7 +263,7 @@ suite('MO-H0 hard-rule scan', () => {
       expect((await readReadiness(query)).hardRules).toBeNull()
       const report = await readHardRuleScan(query)
       expect(Object.keys(report).sort()).toEqual(
-        ['checks', 'clean', 'dangling', 'findings', 'incomplete', 'listed', 'partial', 'pending', 'ran', 'unresolved', 'violations'])
+        ['checks', 'clean', 'dangling', 'findings', 'incomplete', 'listed', 'partial', 'pending', 'ran', 'unfinished', 'unresolved', 'violations'])
       for (const finding of report.findings) {
         expect(Object.keys(finding).sort()).toEqual(['dangling', 'id', 'listed', 'owner', 'unresolved', 'vectors', 'violations'])
       }
@@ -354,7 +356,7 @@ suite('MO-H0 hard-rule scan', () => {
 
     it('reports a check its limit cut short as incomplete, and runs the ones after it', async () => {
       expect(await runHardRuleScan({ spec: specOf(slow, fast), budget: { checkMs: 200 } }))
-        .toMatchObject({ checks: 2, ran: 1, incomplete: 1, clean: false })
+        .toMatchObject({ checks: 2, ran: 1, incomplete: 1, unfinished: ['t:slow'], clean: false })
     }, 60_000)
 
     // Every check ran in full: what the counts say decides, and only a listed signature leaves the report clean.
@@ -369,7 +371,7 @@ suite('MO-H0 hard-rule scan', () => {
 
     it('starts no check once the total budget is spent', async () => {
       expect(await runHardRuleScan({ spec: specOf(fast, fast), budget: { totalMs: 0 } }))
-        .toMatchObject({ checks: 2, ran: 0, incomplete: 2, clean: false })
+        .toMatchObject({ checks: 2, ran: 0, incomplete: 2, unfinished: ['t:fast', 't:fast'], clean: false })
     }, 60_000)
 
     it('refuses to run beside another scan of the same database, and runs once that one is done', async () => {
@@ -1064,6 +1066,68 @@ suite('MO-H0 hard-rule scan', () => {
         await seeder.insert('approval_attachments', { instance_id: 'h0-without-org', org_id: null })
       })
       expect(found).toEqual({ violations: 0, dangling: 0, unresolved: 1, listed: 0 })
+    })
+
+    // Rows that no slice will ever attribute are listed; any other row without an organization is a gap.
+    it.each([
+      ['approval_instances', { id: 'plm:h0-mirror' }, { id: 'h0-unattributed' }],
+      ['security_events', { scope_kind: 'system' }, { scope_kind: 'organization' }],
+      ['directory_deprovision_effects', { effect_type: 'user_changed' }, { effect_type: 'membership_changed' }],
+      ['dingtalk_group_destinations', { sheet_id: 'h0-sheet' }, {}],
+    ] as const)('%s: a row with no organization by design is listed, another one is unresolved', async (table, marked, other) => {
+      const check = checkOf(`org:${table}.org_id`)
+      const found = (row: Row) => planted(check, async () => { await seeder.insert(table, { ...row, org_id: null }) })
+      expect(await found(marked)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 1 })
+      expect(await found(other)).toEqual({ violations: 0, dangling: 0, unresolved: 1, listed: 0 })
+    })
+
+    it('asks nothing of a row that hangs under a by-design row, or points at one', async () => {
+      const seat = (id: string) => planted(checkOf('p-live:approval_assignments.assignee_id'), async () => {
+        await seeder.insert('approval_instances', { id, org_id: null })
+        await seeder.insert('approval_assignments', { instance_id: id, assignee_id: await seeder.person([A]), assignment_type: 'user' })
+      })
+      const link = (id: string) => planted(checkOf('x:approval_attachments.instance_id'), async () => {
+        await seeder.insert('approval_instances', { id, org_id: null })
+        await seeder.insert('approval_attachments', { instance_id: id, org_id: A })
+      })
+      for (const read of [seat, link]) {
+        expect(await read('plm:h0-mirror')).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+        expect((await read('h0-unattributed')).unresolved).toBe(1)
+      }
+    })
+
+    it('counts no gap where an optional organization reference is simply empty', async () => {
+      const found = await planted(checkOf('org:approval_metrics.sla_calendar_org_id'), async () => {
+        await seeder.insert('approval_metrics', { sla_calendar_org_id: null })
+      })
+      expect(found).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    // The two internal routes a notice of an approval ends in (approval-remind and batch filling).
+    it.each([
+      ['the detail page', (id: string) => approvalDetailPath(id)],
+      ['the batch filling page', (id: string) => batchPostPath('h0 sheet', id)],
+    ] as const)('reads the approval of a notice that links to %s', async (_route, link) => {
+      const notice = (org: string) => planted(checkOf('p-live:meta_record_subscription_notifications.user_id'), async () => {
+        const instance = await object('approval_instances', org)
+        await seeder.insert('meta_record_subscription_notifications', {
+          sheet_id: '', record_id: '', event_type: 'notification.sent', message: `待办\n${link(instance)}`, user_id: await seeder.person([A]),
+        })
+      })
+      expect(await notice(A)).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+      expect(await notice(B)).toEqual({ violations: 1, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    // A `keyvalue()` over several elements raises on the first that is not an object; under `silent` that dropped the rest.
+    it('reads the keys of every object in a list, whatever stands before it', async () => {
+      const check = checkOf('json:integration_stock_prep_change_plan.record_set')
+      for (const before of [null, 'text', 7]) {
+        const found = await planted(check, async () => {
+          const field = await object('meta_fields', B)
+          await seeder.row(check.table as string, A, { record_set: JSON.stringify([{ fields: before }, { fields: { [field]: 1 } }]) })
+        })
+        expect(found.violations, String(before)).toBe(1)
+      }
     })
 
     const jsonCases = HARD_RULE_SPEC.checks

@@ -12,7 +12,10 @@ import type { ScanCheck, ScanSpec, ScanTableOrg, ScanTarget } from '../../src/or
 import { PERSISTED_REFERENCES } from './manifests/persisted-references'
 import { REFERENCE_COLUMNS } from './manifests/reference-columns'
 import { SCAN_JSON_PATHS, type JsonScanDecl } from './manifests/scan-json-paths'
-import { SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_ORG_COLUMNS, SCAN_PERSON_ROWS, SCAN_PERSON_WHEN, SCAN_RETIRED, SCAN_TARGETS } from './manifests/scan-overrides'
+import {
+  SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_OPTIONAL_ORG_COLUMNS, SCAN_ORG_COLUMNS, SCAN_ORGLESS_ROWS, SCAN_PERSON_ROWS,
+  SCAN_PERSON_WHEN, SCAN_RETIRED, SCAN_TARGETS,
+} from './manifests/scan-overrides'
 import { TABLE_CLASSES } from './manifests/table-classes'
 import type { PersistedReferenceEntry, ReferenceColumnEntry, TableClassEntry } from './manifests/types'
 
@@ -54,7 +57,8 @@ function tableOrg(inputs: SpecInputs, table: string): ScanTableOrg {
   if (entry?.class === 'O-direct' && entry.orgColumn) {
     const toAdd = / \(to add\)$/.test(entry.orgColumn)
     const column = entry.orgColumn.replace(/ \(to add\)$/, '')
-    return toAdd ? { via: 'column', column, addedBy: entry.owner } : { via: 'column', column }
+    const orgless = SCAN_ORGLESS_ROWS[table] ? { orgless: SCAN_ORGLESS_ROWS[table] } : {}
+    return toAdd ? { via: 'column', column, addedBy: entry.owner, ...orgless } : { via: 'column', column, ...orgless }
   }
   if (entry?.class === 'O-parent') {
     const m = entry.parent?.match(/^([a-z0-9_,]+) -> ([a-z0-9_]+)$/)
@@ -144,7 +148,7 @@ export function buildHardRuleSpec(inputs: SpecInputs = SPEC_INPUTS): ScanSpec {
     const special = /^(polymorphic|handle):/.test(row.target)
     const override = inputs.targets[key]
     if (kind === 'org') {
-      checks.push({ ...base, kind: 'org' })
+      checks.push({ ...base, kind: 'org', ...(SCAN_OPTIONAL_ORG_COLUMNS[key] ? { optional: true as const } : {}) })
     } else if (kind === 'p-live') {
       const retired = SCAN_RETIRED[table] ? { retired: SCAN_RETIRED[table] } : {}
       if (row.target.startsWith('polymorphic:users')) {

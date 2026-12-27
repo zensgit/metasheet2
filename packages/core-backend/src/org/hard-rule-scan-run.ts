@@ -14,8 +14,9 @@ import type { ScanSpec } from './hard-rule-types'
 
 export interface HardRuleScanBudget { checkMs: number; totalMs: number }
 
-/** A check gets as long as a statement of the application gets; the whole run is cut off after five minutes. */
-export const HARD_RULE_SCAN_BUDGET: HardRuleScanBudget = { checkMs: 30_000, totalMs: 300_000 }
+/** A check gets as long as a statement of the application gets. The whole run stops after four minutes, so that the
+ *  report still gets through the reverse proxy, which gives a request five (`proxy_read_timeout` in docker/nginx.conf). */
+export const HARD_RULE_SCAN_BUDGET: HardRuleScanBudget = { checkMs: 30_000, totalMs: 240_000 }
 
 /** The advisory lock that allows one scan at a time on a database. */
 export const HARD_RULE_SCAN_LOCK = 'metasheet.hard-rule-scan'
@@ -62,11 +63,16 @@ export async function runHardRuleScan(options: HardRuleScanOptions = {}): Promis
   const client = new Client(config)
   client.on('error', () => undefined)
   await client.connect()
-  const cancel = (): void => { void cancelBackend(config, (client as unknown as { processID: number }).processID) }
+  // The server process of this transaction, asked for inside it: behind a connection pooler the process id the
+  // protocol handed out when connecting need not be it.
+  let backend: number | null = null
+  const cancel = (): void => { if (backend !== null) void cancelBackend(config, backend) }
   signal?.addEventListener('abort', cancel, { once: true })
   const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
   try {
     await query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    backend = Number((await query('SELECT pg_backend_pid() AS pid')).rows[0]?.pid)
+    stopIfCancelled()
     const lock = await query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS got', [HARD_RULE_SCAN_LOCK])
     if (lock.rows[0]?.got !== true) throw new HardRuleScanBusyError()
     await query('SET LOCAL jit = off')
