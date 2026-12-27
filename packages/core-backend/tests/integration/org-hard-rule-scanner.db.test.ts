@@ -1247,6 +1247,17 @@ suite('MO-H0 hard-rule scan', () => {
       expect(await mirror(A), 'the template of an organization').toEqual({ ...NOTHING, violations: 1 })
     })
 
+    // A source or a target that is no row of the table first guessed for it is no broken reference.
+    it('reads the source and the target of a security event by their kinds', async () => {
+      const event = (column: 'source' | 'target', kind: string) => planted(checkOf(`x:security_events.${column}_id`), async () => {
+        await seeder.insert('security_events', { org_id: A, scope_kind: 'organization', [`${column}_kind`]: kind, [`${column}_id`]: 'h0-no-row' })
+      })
+      for (const kind of ['runtime_probe', 'request_window', 'auth_operation']) expect(await event('source', kind), kind).toEqual(NOTHING)
+      for (const kind of ['user', 'component', 'grant']) expect(await event('target', kind), kind).toEqual(NOTHING)
+      expect(await event('source', 'sync_run')).toEqual({ ...NOTHING, dangling: 1 })
+      expect(await event('target', 'run')).toEqual({ ...NOTHING, dangling: 1 })
+    })
+
     it('lets a system security event be about the integration of no organization', async () => {
       const event = (scope: string, org: string | null) => planted(checkOf('x:security_events.target_id'), async () => {
         await seeder.insert('security_events', {

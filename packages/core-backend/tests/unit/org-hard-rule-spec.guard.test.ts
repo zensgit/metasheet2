@@ -10,6 +10,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../src/multitable/recovery-archive-contract'
 import { PROOF_KINDS } from '../../src/notifications/provider-notification-registry'
+import { SOURCE_KINDS } from '../../src/security-events/registry'
 import { HARD_RULE_SCAN_BUDGET } from '../../src/org/hard-rule-scan-run'
 import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec-generated'
 import { ELEARNING_AUDIENCE_SUBJECT_TYPES } from '../../src/services/elearning-audience-resolver'
@@ -35,7 +36,13 @@ describe('MO-H0 hard-rule scan specification', () => {
 
   // A case under a value the product never writes counts nothing for ever and looks like a clean result.
   it('keys every polymorphic check by exactly the values the product writes', () => {
+    // The kinds a security event's target may have are a constraint of its table.
+    const migration = fs.readFileSync(path.resolve(__dirname, '../../src/db/migrations/zzzz20261122140000_security_events.ts'), 'utf8')
+    const targetKinds = [...migration.match(/se_target_kind CHECK \(target_kind IN \(([^)]*)\)/)![1].matchAll(/'(\w+)'/g)].map(m => m[1])
+    expect(targetKinds.length).toBeGreaterThan(5)
     const product: Record<string, readonly string[]> = {
+      'x:security_events.source_id': SOURCE_KINDS,
+      'x:security_events.target_id': targetKinds,
       'x:elearning_scope_revision_rules.subject_ref': ELEARNING_AUDIENCE_SUBJECT_TYPES,
       'x:meta_recovery_archive_coverage_items.source_id': RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS,
       'x:task_notification_deliveries.source_id': TASK_NOTIFICATION_SOURCE_TYPES,

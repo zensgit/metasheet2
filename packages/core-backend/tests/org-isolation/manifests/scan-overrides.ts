@@ -6,6 +6,8 @@
 import { RECOVERY_ARCHIVE_COVERAGE_SOURCE_KINDS } from '../../../src/multitable/recovery-archive-contract'
 import type { ProofKind } from '../../../src/notifications/provider-notification-registry'
 import type { ScanCase, ScanOrgless, ScanOrgThrough, ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
+import type { SOURCE_KINDS } from '../../../src/security-events/registry'
+import type { EventCandidate } from '../../../src/security-events/validation'
 import type { ElearningAudienceSubjectType } from '../../../src/services/elearning-audience-resolver'
 import type { TaskNotificationSourceType } from '../../../src/tasks/task-notifications'
 
@@ -54,6 +56,28 @@ const audienceSubjects: Record<ElearningAudienceSubjectType, ScanCase> = {
   user: { kind: 'person', retired: [supersededRevision] },
 }
 
+const eventSources: Record<(typeof SOURCE_KINDS)[number], ScanCase> = {
+  sync_run: table('directory_sync_runs'),
+  deprovision_effect: table('directory_deprovision_effects'),
+  // Correlation keys of a request, a command, a window or a probe: rows of no table.
+  auth_operation: null,
+  admin_grant_command: null,
+  request: null,
+  runtime_probe: null,
+  request_window: null,
+}
+
+const eventTargets: Record<NonNullable<EventCandidate['target_kind']>, ScanCase> = {
+  integration: table('directory_integrations'),
+  run: table('directory_sync_runs'),
+  // A person in an event is history, like `subject_user_id`; the rest are global objects or names of components.
+  user: null,
+  membership: null,
+  grant: null,
+  operation: null,
+  component: null,
+}
+
 /** `table.column` -> target. In a `table` case the empty column name stands for the polymorphic column itself. */
 export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
   'audit_data_changes.record_id': object,
@@ -65,6 +89,8 @@ export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
   'task_notification_deliveries.source_id': { kind: 'polymorphic', by: 'source_type', cases: taskSources },
   'user_notification_endpoints.proof_id': { kind: 'polymorphic', by: 'proof_kind', cases: proofKinds },
   'elearning_scope_revision_rules.subject_ref': { kind: 'polymorphic', by: 'subject_type', cases: audienceSubjects },
+  'security_events.source_id': { kind: 'polymorphic', by: 'source_kind', cases: eventSources },
+  'security_events.target_id': { kind: 'polymorphic', by: 'target_kind', cases: eventTargets },
   'integration_external_systems.project_id': { kind: 'project-handle' },
   'integration_pipelines.project_id': { kind: 'project-handle' },
   'integration_stock_prep_audit.project_id': { kind: 'project-handle' },
