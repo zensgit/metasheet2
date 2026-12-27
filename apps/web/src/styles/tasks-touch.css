@@ -1,7 +1,7 @@
 /*
  * Task pages on a phone, held in a hand. iOS Safari draws a native button that has its own
  * background or radius without side padding and with 11px text, so a two-character button came out
- * 24px wide; and it zooms the page in when a field with text under 16px takes the focus.
+ * 24px wide and the text of a select ran over its round ends; and it zooms the page in when a field with text under 16px takes the focus.
  * `pointer: coarse` keeps a narrow desktop window as it is.
  */
 @media (pointer: coarse) and (max-width: 960px) {
@@ -12,6 +12,8 @@
   }
 
   :is(.tasks-view, .tasks-list-page, .tasks-lists, .tasks-settings, .tasks-list-members__backdrop, .task-people-picker, .task-picker__overlay) :is(input:not([type='checkbox'], [type='radio']), select, textarea) {
+    box-sizing: border-box;
+    padding-inline: 10px;
     font-size: 16px;
   }
 

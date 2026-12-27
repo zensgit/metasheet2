@@ -16,6 +16,6 @@ describe('task pages on touch phones', () => {
 
   it('gives buttons a 44px width and fields the 16px text that keeps iOS from zooming in', () => {
     expect(rules).toMatch(/\) button\s*\{[^}]*min-width: 44px;/)
-    expect(rules).toMatch(/select, textarea\)\s*\{\s*font-size: 16px;\s*\}/)
+    expect(rules).toMatch(/select, textarea\)\s*\{[^}]*padding-inline: 10px;[^}]*font-size: 16px;/)
   })
 })
