@@ -67,7 +67,7 @@
         <p v-if="connectionAppMismatch" data-testid="sp-yida-connection-app-mismatch">当前填写的宜搭应用与所选连接不一致：请选择与该应用匹配的连接，或取消连接并为该应用输入自己的凭据重新验证。</p>
         <p v-if="usingConnection" data-testid="sp-yida-connection-hint">使用已保存连接：只需填写表单 ID（formUuid），字段映射按这张表单独配置。</p>
         <div v-if="selectedConnection && !initialized" class="sp-yida-setup__connection-actions">
-          <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换凭据</button>
+          <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换已保存连接的凭据</button>
           <template v-else>
             <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="showRefusal(replaceConnection, true)">保存更换（{{ selectedConnection.appType }}）</button>
             <button type="button" data-testid="sp-yida-connection-replace-cancel" :disabled="busy" @click="cancelReplace">取消更换</button>
@@ -192,7 +192,7 @@
       </section>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <div class="sp-yida-setup__save-action">
-        <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
+        <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位，不能删除或改绑其他表单。负责人账号永久固定。表单凭据可由负责人另行更换，该功能默认关闭。本次仅保存配置，不向宜搭发送数据。</p>
         <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="showRefusal(save)">确认并保存启用</button>
       </div>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
@@ -818,7 +818,7 @@ async function replaceConnection(): Promise<void> {
       material: { appKey: sendable('appKey'), appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId } })
     if (active !== generation) return
     connections.value = connections.value.map(candidate => candidate.connectionId === replaced.connectionId ? replaced : candidate)
-    connectionNotice.value = `已更换 ${replaced.name} 的凭据（第 ${replaced.version} 代）。旧凭据不再被使用。`
+    connectionNotice.value = `已更换连接「${replaced.name}」的凭据（第 ${replaced.version} 代）。已登记表单的凭据不会随之更换。`
     replacingConnection.value = false; forgetTestedPair(); clearPrivate()
     await loadConnections()
   } catch (error) {

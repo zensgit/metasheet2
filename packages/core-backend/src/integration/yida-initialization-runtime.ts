@@ -312,9 +312,9 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
   const readFormFields = dependencies.readFormFieldsEnablement ?? (() => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED)
   const hasVerifiedFormRead = dependencies.hasVerifiedFormRead
   const { readRotationEnablement, hasVerifiedRotationForm } = dependencies
+  const credentialRotationEnabled = () => { try { return readRotationEnablement?.() === 'true' } catch { return false } }
   function requireRotationEnabled() {
-    try { if (readRotationEnablement?.() === 'true') return } catch { /* closed */ }
-    fail('DISABLED')
+    if (!credentialRotationEnabled()) fail('DISABLED')
   }
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
   function drain(state: Registration): Promise<void> {
@@ -695,6 +695,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     rotateCredentials(actor: YidaInitializationActor, input: YidaRotationInput, options: { signal?: AbortSignal } = {}) {
       return execute(actor, input, options, 'rotate') as Promise<YidaRotationResult>
     },
+    credentialRotationEnabled,
     // Y2, multi-target switch ON only: list the anchor owner's targets / register one more (slot 2..16).
     targets(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}) { return execute(actor, undefined, options, 'targets') as Promise<YidaTargetsView> },
     registerTarget(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'register') as Promise<YidaTargetsView> },

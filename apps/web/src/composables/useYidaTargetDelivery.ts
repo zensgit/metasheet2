@@ -115,7 +115,10 @@ function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {
 }
 
 function revocable(item: YidaDelivery) {
-  return item.grant?.status === 'approved' && !item.grant.revoked && !item.uncertain && !item.observed?.delivery
+  // Rotation reports an unused grant as expired, but it still reserves the row until its original deadline.
+  const grant = item.grant
+  return !!grant && (grant.status === 'approved' || (grant.status === 'expired' && grant.expiresAt > Date.now()))
+    && !grant.revoked && !item.uncertain && !item.observed?.delivery
 }
 
 function retain(item: YidaDelivery) {
@@ -193,6 +196,12 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   }
   watch(() => JSON.stringify([props.selectedIds, props.settings.map(s => [s.sheetId, s.targetRef, s.version, s.enabled])]), reset, { flush: 'sync' })
 
+  function credentialsChanged(targetRef: string) {
+    reset()
+    // Keep known grants for revocation. For lost replies only the server can check the reservation.
+    history.value = history.value.filter(item => item.setting.targetRef !== targetRef || !item.approvalUnknown)
+  }
+
   function current(item: YidaDelivery) {
     const setting = selectedTargets.value.get(item.setting.targetRef)
     return selectedRows.value.has(item.recordId) && setting?.sheetId === item.setting.sheetId && setting.version === item.setting.version
@@ -231,7 +240,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (item.excluded === 'duplicate') return '重复，已跳过'
     if (item.excluded === 'denied') return '无权'
     if (item.excluded) return '待核对'
-    if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，重新预览前请先撤销' : '不在本次清单'
+    if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，撤销或等到原授权到期后才能重新预览' : '不在本次清单'
     if (item.hideContent && revocable(item)) return '请撤销原授权后重新预览'
     if (item.grant) return sendable(item) ? '已授权，待发送' : '请核对授权状态'
     return item.preview ? '可授权' : '正在生成预览'
@@ -426,5 +435,5 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     })
   }
   return { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-    current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
+    credentialsChanged, current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
 }

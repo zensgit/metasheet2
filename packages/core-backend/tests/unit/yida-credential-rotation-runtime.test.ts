@@ -62,9 +62,11 @@ describe('YiDa owner rotation inside the initialization runtime', () => {
     await f.start()
     for (const value of [undefined, true, 'TRUE', 'true ', ' true', '1', 'false']) {
       f.state.flag = value
+      expect(f.runtime.credentialRotationEnabled()).toBe(false)
       await expect(f.runtime.rotateCredentials(actor, request)).rejects.toThrow('YIDA_INITIALIZATION_DISABLED')
     }
     f.state.flag = 'true'
+    expect(f.runtime.credentialRotationEnabled()).toBe(true)
     const get = vi.fn(() => request.executor)
     for (const invalid of [{ ...request, executor: ' trimmed ' }, { ...request, expectedGeneration: 0 },
       { ...request, material }, Object.defineProperty({ ...request }, 'executor', { get })]) {
