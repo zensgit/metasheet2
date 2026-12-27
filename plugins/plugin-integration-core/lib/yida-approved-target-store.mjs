@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import canonical from './gip-canonical-json.cjs'
 import credentials from './credential-store.cjs'
+import database from './db.cjs'
 import credentialMaterials from './yida-credential-material-store.cjs'
 import { createInternalYidaDraftTransactionReader } from './yida-draft-plan-store.mjs'
 
@@ -229,7 +230,7 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
     }
     fail('CONFLICT')
   }
-  async function readVerifiedInTransaction(trx, requireCurrentMaterial, targetRef) {
+  async function readVerifiedInTransaction(trx, readCurrent, targetRef) {
     try {
       if (!trx || ['select', 'selectOne', 'selectOneForUpdate'].some(key => typeof trx[key] !== 'function')) fail('UNAVAILABLE')
       // No targetRef: the original permanent slot-1 read, byte for byte. A targetRef (Y2, multi-target
@@ -241,9 +242,9 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
       owned(row, 'NOT_FOUND', targetRef !== undefined)
       if (targetRef !== undefined && row.target_ref !== targetRef) fail('NOT_FOUND')
       const envelope = await unseal(row)
-      const current = requireCurrentMaterial
-        ? await assertCurrent(trx, { credentialRef: row.credential_ref, credentialGeneration: row.credential_generation })
-        : await material(trx, row.credential_ref)
+      const current = readCurrent === null
+        ? await material(trx, row.credential_ref)
+        : await readCurrent(trx, { credentialRef: row.credential_ref, credentialGeneration: row.credential_generation })
       const checked = await replay(trx, { operationId: row.operation_id })
       if (checked.operation.plan_digest !== row.plan_digest || checked.target.target_ref !== row.draft_target_ref
         || checked.compiled.source.config.intent !== 'create') fail('UNAVAILABLE')
@@ -254,7 +255,7 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
   async function inspect(input = {}) {
     record(input, [])
     return transaction(async trx => {
-      const { target, current } = await readVerifiedInTransaction(trx, false)
+      const { target, current } = await readVerifiedInTransaction(trx, null)
       return view(target, current)
     })
   }
@@ -325,7 +326,20 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
     return deepCloneFrozenCanonical(targets)
   }
   return { publicStore: Object.freeze({ register, inspect }),
-    readVerifiedInTransaction: (trx, targetRef) => readVerifiedInTransaction(trx, true, targetRef),
+    readVerifiedInTransaction: (trx, targetRef) => readVerifiedInTransaction(trx, assertCurrent, targetRef),
+    async verifyBindingInTransaction(trx, targetRef) {
+      // Authenticate the executor under the same material lock, without a second read after draft replay.
+      const readExecution = credentialMaterials.createInternalYidaCredentialExecutionReader({ security, context: fixed })
+      async function readExecutor(locked, binding) {
+        if (binding.credentialGeneration !== 1) fail('UNAVAILABLE')
+        return (await readExecution(locked, binding)).userId
+      }
+      const { target, envelope, current: executor } = await readVerifiedInTransaction(trx, readExecutor, targetRef)
+      if (executor !== envelope.attestation.executionIdentity) fail('UNAVAILABLE')
+      return Object.freeze({ ...fixed, slot: target.slot, targetRef: target.target_ref, draftTargetRef: target.draft_target_ref,
+        operationId: target.operation_id, credentialRef: target.credential_ref, credentialGeneration: target.credential_generation,
+        evidenceVersion: target.evidence_version })
+    },
     async registerAdditionalInTransaction(trx, input) {
       try { return await registerAdditionalInTransaction(trx, input) } catch (error) { fail(ownErrors.get(error) || 'UNAVAILABLE') }
     },
@@ -354,6 +368,18 @@ export function createYidaApprovedTargetStore(options = {}) {
 // current material and authenticates its full envelope without returning it.
 export function createInternalYidaApprovedTargetTransactionReader({ security, context } = {}) {
   return createApprovedTargetInternals({ security, context }).readVerifiedInTransaction
+}
+
+// Private host composition only. Even slot one must be named by its receipt.
+export function createInternalYidaBindingVerifier(options) {
+  const { security } = record(options, ['security'])
+  return async (trx, context, targetRef) => {
+    try {
+      if (targetRef === undefined) fail('INPUT')
+      const { verifyBindingInTransaction } = createApprovedTargetInternals({ security, context })
+      return await verifyBindingInTransaction(database.createDb({ database: trx }), targetRef)
+    } catch { fail('UNAVAILABLE') }
+  }
 }
 
 // Internal persistence capability only. Actual host ACL and a server-owned

@@ -89,6 +89,64 @@ test('real three writers use only actual db.cjs CRUD and inspect real persisted 
   for (const secret of Object.values(request.material)) assert.equal(output.includes(secret), false)
   assert.equal(f.statements.some(sql => /integration_yida_(send_|delivery_|create_fence)/u.test(sql)), false)
 })
+test('private generation-one verifier returns only frozen metadata and locks material once before replay', async () => {
+  const { createInternalYidaBindingVerifier } = await import('../lib/yida-approved-target-store.mjs')
+  const [{ createYidaInitializationBinding }] = await modules, f = fixture(), request = await input()
+  const context = { tenantId: actor().tenantId, workspaceId: null, ownerId: actor().actorId }
+  const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+  const first = await producer.initializeInTransaction(f.raw, request)
+  request.draft.config.target.formUuid = 'FORM-SECOND'
+  delete request.attestation.organizationId
+  const second = await producer.registerTargetInTransaction(f.raw, request)
+  const verify = createInternalYidaBindingVerifier({ security: f.security })
+  for (const made of [first, second]) {
+    f.statements.length = 0
+    const verified = await verify(f.raw, context, made.targetRef)
+    assert.ok(Object.isFrozen(verified))
+    assert.deepEqual(verified, { ...context, slot: made.slot ?? 1, targetRef: made.targetRef,
+      operationId: made.draft.operationId, draftTargetRef: made.draft.targetRef,
+      credentialRef: made.credentialRef, credentialGeneration: 1, evidenceVersion: 1 })
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+    assert.deepEqual(f.statements.filter(sql => sql.endsWith('FOR UPDATE')).map(sql => /FROM "([^"]+)"/u.exec(sql)[1]),
+      ['integration_yida_approved_target', 'integration_yida_credential_materials', 'integration_yida_draft_targets', 'integration_yida_draft_operations'])
+  }
+  for (const ref of [undefined, commandId, first.draft.targetRef]) await assert.rejects(verify(f.raw, context, ref))
+  for (const patch of [{ tenantId: 'other' }, { ownerId: 'other' }]) {
+    await assert.rejects(verify(f.raw, { ...context, ...patch }, first.targetRef))
+  }
+})
+
+test('private binding refuses corrupt seals, changed executor, stale material and mismatched original draft evidence', async () => {
+  const { createInternalYidaBindingVerifier } = await import('../lib/yida-approved-target-store.mjs')
+  const [{ createYidaInitializationBinding }] = await modules
+  const context = { tenantId: actor().tenantId, workspaceId: null, ownerId: actor().actorId }
+  for (const cause of ['seal', 'scope', 'locator', 'key', 'executor', 'draft', 'material', 'revoked', 'stale', 'unsupported']) {
+    const f = fixture(), producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+    const made = await producer.initializeInTransaction(f.raw, await input())
+    const verify = createInternalYidaBindingVerifier({ security: f.security })
+    const target = f.rows.get('integration_yida_approved_target')[0], stored = f.rows.get('integration_yida_credential_materials')[0]
+    const seal = JSON.parse(await f.security.decrypt(target.evidence_encrypted))
+    if (cause === 'scope') seal.ownerId = 'other-owner'
+    if (cause === 'locator') seal.locator.formUuid = 'OTHER-FORM'
+    if (cause === 'key') seal.keyDefinition = {}
+    if (cause === 'executor') seal.attestation.executionIdentity = 'other-executor'
+    if (cause === 'draft') f.rows.get('integration_yida_draft_rows').pop()
+    if (cause === 'material') stored.material_encrypted = 'enc:invalid'
+    if (cause === 'revoked') stored.status = 'revoked'
+    if (cause === 'stale') stored.generation++
+    if (cause === 'unsupported') {
+      const bundle = JSON.parse(await f.security.decrypt(stored.material_encrypted))
+      bundle.credentialGeneration = stored.generation = seal.credentialGeneration = target.credential_generation = 2
+      stored.material_encrypted = await f.security.encrypt(JSON.stringify(bundle))
+    }
+    target.evidence_encrypted = cause === 'seal' ? 'enc:invalid' : await f.security.encrypt(JSON.stringify(seal))
+    f.statements.length = 0
+    await assert.rejects(verify(f.raw, context, made.targetRef), { code: 'YIDA_APPROVED_TARGET_UNAVAILABLE' }, cause)
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+    if (cause === 'unsupported') assert.equal(f.statements.some(sql => sql.includes('integration_yida_credential_materials')), false)
+  }
+})
+
 test('#7250 private reader authenticates slot 1 only and preserves its optional organization and executor', async () => {
   const [{ createYidaInitializationBinding }] = await modules
   for (const withOrganization of [true, false]) {
