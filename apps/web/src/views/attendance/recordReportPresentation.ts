@@ -19,6 +19,11 @@ export function presentRecordInstantClock(value: string, timeZone: string | null
   return formatAttendanceClockTime(trimmed, timeZone)
 }
 
+/** The instants a report cell value holds (`… / …` is read part by part); a date alone is not one. */
+export function recordReportInstantParts(value: string | null | undefined): string[] {
+  return String(value ?? '').split(' / ').map(part => part.trim()).filter(part => INSTANT_RE.test(part))
+}
+
 function presentToken(value: string, timeZone: string | null): string {
   const clock = presentRecordInstantClock(value, timeZone)
   if (clock) return clock

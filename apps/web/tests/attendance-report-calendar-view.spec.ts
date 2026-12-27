@@ -71,7 +71,24 @@ describe('report calendar uses loaded record timezone', () => {
     }
     expect(container.querySelector('[data-report-calendar-basis]')?.textContent).toContain('Range selected using record timezone: -08:00 · America/Los_Angeles')
     expect(container.querySelector('[data-report-calendar-basis]')?.textContent).not.toMatch(/utc|gmt/i)
-    expect(urls().some(url => url.includes('/rules/me'))).toBe(false)
+    // One read, for the company zone sentence only; the range follows the loaded records' zone.
+    expect(urls().filter(url => url.includes('/rules/me'))).toEqual(['/api/attendance/rules/me'])
+  })
+
+  it('keeps the record-zone range when the company zone differs', async () => {
+    const base = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => String(input).includes('/rules/me')
+      ? response({ orgId: 'default', attendanceTimeContext: {
+        resolvedForInstant: '2026-03-01T01:30:00.000Z', effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'system_default',
+        mode: 'default_only', policyVersion: 0, referenceId: 'company-default', version: 1,
+        currentLocalDate: '2026-03-01', nextEffectiveBoundary: null,
+      } })
+      : base(input, init))
+    await mount()
+    expect(range()).toEqual({ from: '2026-01-29', to: '2026-02-28' })
+    expect(container.querySelector('[data-report-calendar-basis]')?.textContent).toContain('Range selected using record timezone: -08:00 · America/Los_Angeles')
+    expect(container.querySelector('[data-attendance-records-zone-hint]')?.textContent)
+      .toContain('Times below are in the company timezone: +08:00 · Asia/Shanghai')
   })
 
   it.each([

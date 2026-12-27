@@ -886,9 +886,21 @@ export interface AttendanceDecisionTraceDisplay {
   basis: AttendanceTraceBasisEnvDisplay[]
 }
 
-function formatTraceTimestamp(value: string): string {
+/**
+ * How the host page shows a trace instant: in the company zone with its offset label, a placeholder
+ * while that zone is read, or the labeled device zone. Null for a value it cannot read.
+ */
+export type AttendanceTraceInstantFormatter = (value: string) => string | null
+
+const TRACE_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+function formatTraceTimestamp(value: string, formatInstant?: AttendanceTraceInstantFormatter): string {
+  // A date (`2026-12-31`) names a day, not an instant: no zone may move it.
+  if (TRACE_DATE_ONLY.test(value.trim())) return value.trim()
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
+  const formatted = formatInstant?.(value)
+  if (formatted) return formatted
   const pad = (n: number): string => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
@@ -924,7 +936,11 @@ function postureDisplay(
   }
 }
 
-function deriveBasisDisplay(basis: AttendanceTraceBasisEnv[], tr: TranslateFn): AttendanceTraceBasisEnvDisplay[] {
+function deriveBasisDisplay(
+  basis: AttendanceTraceBasisEnv[],
+  tr: TranslateFn,
+  formatInstant?: AttendanceTraceInstantFormatter,
+): AttendanceTraceBasisEnvDisplay[] {
   return basis.map((env, index) => {
     const posture = postureDisplay(env.version.posture, tr)
     return {
@@ -937,12 +953,12 @@ function deriveBasisDisplay(basis: AttendanceTraceBasisEnv[], tr: TranslateFn): 
       postureLabel: posture.label,
       mayDifferNote: posture.mayDifferNote,
       undeterminableNote: posture.undeterminableNote,
-      asOfLabel: env.version.asOf ? formatTraceTimestamp(env.version.asOf) : null,
+      asOfLabel: env.version.asOf ? formatTraceTimestamp(env.version.asOf, formatInstant) : null,
       snapshotVersionLabel: env.version.snapshotVersion ? tr(`v${env.version.snapshotVersion}`, `版本 ${env.version.snapshotVersion}`) : null,
       audit: env.auditRef
         ? {
             kindLabel: attendanceTraceAuditKindLabel(env.auditRef.kind, tr),
-            atLabel: formatTraceTimestamp(env.auditRef.at),
+            atLabel: formatTraceTimestamp(env.auditRef.at, formatInstant),
             actorLabel: env.auditRef.actor ? env.auditRef.actor.displayLabel : null,
           }
         : null,
@@ -958,6 +974,7 @@ function booleanLabel(value: boolean | null, tr: TranslateFn, yes: [string, stri
 export function deriveAttendanceDecisionTraceDisplay(
   parsed: AttendanceDecisionTraceParsed,
   tr: TranslateFn,
+  formatInstant?: AttendanceTraceInstantFormatter,
 ): AttendanceDecisionTraceDisplay {
   const base = {
     category: parsed.category,
@@ -965,7 +982,7 @@ export function deriveAttendanceDecisionTraceDisplay(
     confidence: parsed.confidence,
     confidenceLabel: attendanceTraceConfidenceLabel(parsed.confidence, tr),
     confidenceFailClosed: parsed.confidence === 'undeterminable',
-    basis: deriveBasisDisplay(parsed.basis, tr),
+    basis: deriveBasisDisplay(parsed.basis, tr, formatInstant),
   }
 
   if (parsed.category === 'today_status') {
@@ -1129,16 +1146,16 @@ export function deriveAttendanceDecisionTraceDisplay(
           lot.sourceResolution === 'mapped'
             ? attendanceTraceLotReasonLabel(lot.reasonCode, tr)
             : attendanceTraceUndeterminableCopy(tr),
-        grantedAtLabel: formatTraceTimestamp(lot.grantedAt),
+        grantedAtLabel: formatTraceTimestamp(lot.grantedAt, formatInstant),
         // §3.3⑤E1: expiry is a materialized fact ("授予时定为 X 到期") — never re-derived.
-        expiresAtLabel: lot.expiresAt === null ? tr('No expiry recorded', '未记录到期日') : formatTraceTimestamp(lot.expiresAt),
+        expiresAtLabel: lot.expiresAt === null ? tr('No expiry recorded', '未记录到期日') : formatTraceTimestamp(lot.expiresAt, formatInstant),
         overtimeSourceLabel: lot.overtimeSource !== undefined ? lot.overtimeSource : null,
       })),
       events: c.events.map((event, index) => ({
         key: `${index}-${event.occurredAt}`,
         typeLabel: attendanceTraceEventTypeLabel(event.eventType, tr),
         deltaLabel: tr(`${event.deltaMinutes} min`, `${event.deltaMinutes} 分钟`),
-        atLabel: formatTraceTimestamp(event.occurredAt),
+        atLabel: formatTraceTimestamp(event.occurredAt, formatInstant),
       })),
       retentionDisclosure: attendanceCompTimeRetentionDisclosure(tr),
       steps: null,

@@ -37,9 +37,10 @@ import {
 /**
  * `request`: the zone a request was saved in (`申请时区` / `Request zone`). It is never called
  * `考勤时区`, which the hero clock uses for the company zone itself. `attendance`: a record's own
- * attendance zone. `destination`: a business-trip destination.
+ * attendance zone. `destination`: a business-trip destination. `punch`: the zone one raw punch was
+ * made in (`打卡时区` / `Punch zone`), next to its day's zone.
  */
-export type AttendanceSecondaryZoneKind = 'attendance' | 'destination' | 'request'
+export type AttendanceSecondaryZoneKind = 'attendance' | 'destination' | 'request' | 'punch'
 
 /** Shown in place of an attendance time while the company zone is still being read. */
 export const COMPANY_ZONE_LOADING_PLACEHOLDER = '…'
@@ -143,6 +144,9 @@ export function zoneSecondaryLine(
   }
   if (kind === 'request') {
     return isZh ? `申请时区 ${text}（${label}）` : `Request zone: ${text} (${label})`
+  }
+  if (kind === 'punch') {
+    return isZh ? `打卡时区 ${text}（${label}）` : `Punch zone: ${text} (${label})`
   }
   return isZh ? `考勤时区 ${text}（${label}）` : `Attendance timezone: ${text} (${label})`
 }
@@ -344,6 +348,51 @@ export function companyZonePageHint(zone: string | null | undefined, at: Date, i
   }
   const label = pageZoneLabel(normalized, at, isZh)
   return isZh ? `以下时间为公司时区 ${label}` : `Times below are in the company timezone: ${label}`
+}
+
+/**
+ * The label beside clock times without a date (a report cell, today's punches) that are shown in
+ * their day's own zone: `+09:00 · 东京`. Null when every clock has the company offset at its own
+ * instant, so the page sentence already describes it. Without a company zone to compare with, the
+ * label is always given. Clocks on two sides of a clock change carry both labels, in order:
+ * `-04:00 · 纽约 / -05:00 · 纽约`.
+ */
+export function zoneClockLabel(
+  values: ReadonlyArray<string | null | undefined>,
+  zone: string | null | undefined,
+  companyZone: string | null | undefined,
+  isZh: boolean,
+): string | null {
+  const own = normalizeAttendanceTimeZone(zone)
+  const instants = values.map(parseInstant).filter((value): value is Date => value !== null)
+  if (!own || instants.length === 0) return null
+  const labels = [...new Set(instants.map(instant => formatTimezoneOptionLabel(own, instant, labelLocale(isZh))))]
+  if (labels.length === 1 && normalizeAttendanceTimeZone(companyZone)
+    && !instants.some(instant => offsetsDiffer(own, companyZone, instant))) return null
+  return labels.join(' / ')
+}
+
+/**
+ * The sentence above the report records. Each stored day keeps the zone it was saved in, so when a
+ * listed day was saved in another zone (and carries its label) the sentence says so. Null without a company zone.
+ */
+export function companyZoneRecordsHint(
+  zone: string | null | undefined,
+  at: Date,
+  isZh: boolean,
+  hasOtherZoneDays: boolean,
+): string | null {
+  if (!normalizeAttendanceTimeZone(zone)) return null
+  const hint = companyZonePageHint(zone, at, isZh)
+  if (!hasOtherZoneDays) return hint
+  return isZh ? `${hint}，旁边标注了其他时区的除外` : `${hint}, except where another timezone is shown beside the time`
+}
+
+/** The records sentence when no company zone was chosen: every day then shows its own zone. */
+export function companyZoneRecordsUnsetHint(isZh: boolean): string {
+  return isZh
+    ? '公司时区尚未设置，以下时间按各记录的考勤时区显示'
+    : "The company timezone is not set yet. Times below use each record's attendance timezone."
 }
 
 /**

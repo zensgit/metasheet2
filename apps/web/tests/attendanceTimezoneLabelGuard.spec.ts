@@ -15,6 +15,8 @@ import {
   companyZoneCountHint,
   companyZonePageHint,
   companyZoneStatusHint,
+  companyZoneRecordsHint,
+  companyZoneRecordsUnsetHint,
   companyZoneUnsetHint,
   deviceLocalLine,
   deviceZonePageHint,
@@ -22,6 +24,7 @@ import {
   formatCompanyInstant,
   formatDeviceInstant,
   otherZoneItems,
+  zoneClockLabel,
   zoneSecondaryLine,
   zoneSecondaryRangeLine,
 } from '../src/views/attendance/attendanceCompanyZoneDisplay'
@@ -121,6 +124,10 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
             companyZoneUnsetHint(isZh),
             deviceZonePageHint(other, sample.instant, isZh),
             formatAttendanceRowInstant(value, locale, 'org-a', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
+            zoneSecondaryLine(value, locale, other, sample.zone, isZh, 'punch'),
+            zoneClockLabel([value], other, null, isZh),
+            companyZoneRecordsHint(sample.zone, sample.instant, isZh, true),
+            companyZoneRecordsUnsetHint(isZh),
             formatAttendanceRowInstant(value, locale, 'org-b', { zone: sample.zone, orgId: 'org-a', state: 'ready' }, other),
             // From March to November, so a zone with daylight saving time shows its two offsets.
             ...(['clock', 'request'] as const).flatMap(style =>

@@ -5,6 +5,7 @@ import AttendanceView from '../src/views/AttendanceView.vue'
 import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
 import { ATTENDANCE_RECORD_REQUEST_PREFILL_KEY } from '../src/views/attendance/attendanceRecordRequestPrefill'
+import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from '../src/views/attendance/rulesMeContract'
 
 const authMockState = vi.hoisted(() => ({ sessionOrgId: '' }))
 
@@ -243,7 +244,9 @@ describe('Attendance record timeline', () => {
     expect(rows[0]).toContain('Asia/Shanghai')
     expect(rows[0]).toContain('9:01:00 AM')
     expect(rows[1]).toContain('6:05:00 PM')
-    expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).includes('/rules/me'))).toBe(false)
+    // The page reads the company zone once, for itself: no asOf, no subject or org override headers.
+    const zoneReads = vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('/rules/me'))
+    expect(zoneReads).toEqual([['/api/attendance/rules/me', { omitHeaders: ATTENDANCE_RULES_ME_OMIT_HEADERS }]])
     expect(rows[1]).toContain('Check out')
 
     findButton(container!, 'Hide').click()

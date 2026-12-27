@@ -142,7 +142,9 @@ describe('mounted report range entries and response ownership', () => {
     const flaggedButton = container.querySelector<HTMLButtonElement>('[data-report-kpi="flagged"]')!
     expect(recordsBody().textContent).toContain('Approved overtime only')
     expect(flaggedButton.querySelector('strong')?.textContent).toBe('0')
-    expect(recordsCard.textContent).toMatch(/Records timezone context:\s*\+00:00/)
+    // rules/me is not answered in this file, so the sentence points at each record's own zone.
+    expect(recordsCard.querySelector('[data-attendance-records-zone-hint]')?.textContent)
+      .toContain("Times below use each record's attendance timezone.")
     expect(recordsCard.textContent).not.toContain('Some report record timezones are unavailable')
 
     emitRecords([normal, overtimeOnly, { ...row('2026-10-03'), status: 'late', workday_context: null }])

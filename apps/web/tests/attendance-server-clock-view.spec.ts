@@ -801,8 +801,11 @@ describe('AttendanceView server clock and aligned rules', () => {
   })
   it.each(['admin', 'reports'])('does not add employee self-rules sampling to %s', async mode => {
     await mount(mode)
+    // One company-zone read on mount, without asOf; the clock never samples here.
+    const reads = () => requests.filter(url => url.pathname === '/api/attendance/rules/me').map(url => url.search)
+    expect(reads()).toEqual([''])
     await tick(60_000)
-    expect(requests.filter(url => url.pathname === '/api/attendance/rules/me')).toEqual([])
+    expect(reads()).toEqual([''])
   })
 
   // #7113 follow-up: the timezone-policy panel is mounted in admin mode and the overview calendar
