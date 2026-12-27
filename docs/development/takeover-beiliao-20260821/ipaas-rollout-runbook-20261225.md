@@ -55,9 +55,9 @@ $env:NODE_ENV = 'production'; $env:LC_ALL = 'C'
 SET default_transaction_read_only = on;
 ```
 
-## 2. 九个开关
+## 2. 十个开关
 
-九个都默认关着。只有小写的 `true` 算打开，写成 `True` 或 `1` 都算关。升级不会替你加上它们，也不会打开它们。
+十个都默认关着。只有小写的 `true` 算打开，写成 `True` 或 `1` 都算关。升级不会替你加上它们，也不会打开它们。
 
 | 编号 | 开关 | 打开后 |
 |---|---|---|
@@ -70,8 +70,9 @@ SET default_transaction_read_only = on;
 | 7 | `INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED` | 一次读取失败后，后面的读取继续。这次运行仍算失败，规则里的写入和发送步骤不会再执行 |
 | 8 | `INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED` | 人看过预览并点确认后，结果写回点选的那一行。**会改业务数据** |
 | 9 | `INTEGRATION_AUTOMATION_ROW_FILL_ENABLED` | 建规则的人勾选之后，同事也能从外部读取，填进自己能改的那一行。**读取用的是建规则的人的账号，也会改业务数据** |
+| 10 | `INTEGRATION_AUTOMATION_LARGE_READS_ENABLED` | SQL 列表一次最多读 1,000 行。写回行的规则仍限 99 行。启用前请看第 9 节 |
 
-**打开的顺序：1 和 2 一起；5、6、7 需要时再开；然后是 3；然后是 4；然后是 8；9 放最后。**
+**打开的顺序：1 和 2 一起；5、6、7、10 需要时再开；然后是 3；然后是 4；然后是 8；9 放最后。**
 只开 1 不开 2，什么都预览不了。9 要在 1、2、8 都开着时才起作用。8 和 9 会写业务数据，所以最后开。
 
 还有两个名字会碰到：
@@ -224,7 +225,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
 3. 预检只出计划，不会升级。计划得到同意后，才运行执行那一条。
 4. 看到 `PACKAGE_MIGRATION_RECOVERY_REQUIRED`，说明升级中途出了错，数据库多半已经改过。留在新版本，不要换回旧程序，找开发人员。
 
-## 5. 升级之后：九个开关先都关着
+## 5. 升级之后：十个开关先都关着
 
 1. 在操作窗口里看后端是否正常，应该看到 `status` 是 `ok`：
 
@@ -235,13 +236,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
 2. 看这些开关现在的值：
 
    ```powershell
-   Select-String -LiteralPath $envFile -Pattern '^\s*(INTEGRATION_AUTOMATION_(CALL|STEP|BRANCH|ROW)_|INTEGRATION_CONNECTION_SHARING_|AUTOMATION_STEP_OUTPUTS_|MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED)' | ForEach-Object Line
+   Select-String -LiteralPath $envFile -Pattern '^\s*(INTEGRATION_AUTOMATION_(CALL|STEP|BRANCH|ROW|LARGE)_|INTEGRATION_CONNECTION_SHARING_|AUTOMATION_STEP_OUTPUTS_|MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED)' | ForEach-Object Line
    ```
 
-   应该只有 `MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED=true` 一行，另外九个没有出现，或者是 `false`。以前打开过某个开关、后来又删掉它那一行的，后端可能还在用旧值，按第 6 节第 5 步再看一眼。
+   应该只有 `MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED=true` 一行，另外十个没有出现，或者是 `false`。以前打开过某个开关、后来又删掉它那一行的，后端可能还在用旧值，按第 6 节第 5 步再看一眼。
 3. 打开备料工作台、一张项目表和一条已有的自动化规则，应该都能正常用。
 
-九个开关都关着，下面这些也会变，都是正常的。这里只写和外部连接、自动化有关的；备料等其他页面的改动，看那个版本的发布说明。
+十个开关都关着，下面这些也会变，都是正常的。这里只写和外部连接、自动化有关的；备料等其他页面的改动，看那个版本的发布说明。
 
 **「数据工厂」页面**
 
@@ -326,6 +327,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
    | 7 | `integrationAutomationStepOnError` |
    | 8 | `integrationAutomationRowWriteBack` |
    | 9 | `integrationAutomationRowFill` |
+   | 10 | 只在后端生效。用第 9 节的练习数据验证 |
 
 6. 告诉正在用的人刷新页面，不刷新看不到变化。
 
@@ -489,10 +491,13 @@ $src = "$root\plugins\plugin-integration-core\fixtures\stock-preparation-synthet
 
 ## 9. 一次能读多少
 
-- 一次最多 99 行。更多就整次失败，不会给一部分。
-- 外部数据库 5 秒内没有答复，就算超时。
+- 默认一次最多读 99 行，等待 5 秒。开启开关 10 后，用「设置读取」配置的 SQL 列表一次最多读 1,000 行。连接和查询合计限 8 秒，整次读取限 14 秒。超过行数上限会整次失败，不返回部分结果。
+- 按编号查一条、旧版读取配置沿用原限制。规则里只要有写回行的设置，所有读取和转换都沿用原限制，预览、确认写回和「从外部填入」都一样。
+- 单步结果最多 1 MiB，一次执行合计最多 4 MiB。结果太大时，少选几列或用更小的视图。
 - 同一个连接一次只给一个自动化读取。定时的会排队，连等带读一共最多 30 秒；预览不排队，会直接请你稍后再试。
 - 每人每分钟最多预览 20 次。「从外部填入」也算在里面：打开一张表、读一次、写一次，各算一次。
+
+**开启开关 10 之前**，先检查已经启用的定时规则。以前因读到 100 至 1,000 行而停止的规则，下次可能继续执行分支里的动作，无需重新保存。确认对应数据库的超时测试通过后，用练习库的窄列表试一次。刚好 1,000 行时预览应显示总数和前 100 行，增加到 1,001 行时应提示超过上限，结果为空。按第 6 节关掉开关 10 即可恢复原上限。
 
 更细的见[开发与使用说明](./ipaas-first-release-dev-guide-20261223.md)第 4 节。
 

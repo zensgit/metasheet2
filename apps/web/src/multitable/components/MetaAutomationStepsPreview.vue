@@ -47,10 +47,13 @@
       <template v-if="result.rows && result.columns">
         <p v-if="result.rows.length === 0" data-steps-preview-empty="true">{{ t('empty') }}</p>
         <div v-else class="meta-steps-preview__scroll">
+          <p v-if="result.rows.length > displayLimit" class="meta-steps-preview__note" data-steps-preview-total="true">
+            {{ isZh ? `共 ${result.rows.length} 行，仅显示前 ${displayLimit} 行。` : `Showing the first ${displayLimit} of ${result.rows.length} rows.` }}
+          </p>
           <table class="meta-steps-preview__table" data-steps-preview-rows="true">
             <thead><tr><th>#</th><th v-for="column in result.columns" :key="column">{{ column }}</th></tr></thead>
             <tbody>
-              <tr v-for="(row, index) in result.rows" :key="index">
+              <tr v-for="(row, index) in result.rows.slice(0, displayLimit)" :key="index">
                 <td>{{ index + 1 }}</td>
                 <td v-for="column in result.columns" :key="column">{{ display(row[column]) }}</td>
               </tr>
@@ -91,6 +94,7 @@ const props = defineProps<{ visible: boolean; sheetId: string; rules: Automation
 const emit = defineEmits<{ (e: 'records-changed'): void }>()
 
 const { isZh } = useLocale()
+const displayLimit = 100
 const flags = useFeatureFlags()
 const LABELS = {
   title: ['预览读取结果', 'Preview what is read'],

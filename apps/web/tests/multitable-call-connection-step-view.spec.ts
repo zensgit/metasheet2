@@ -58,6 +58,7 @@ describe('the sentence', () => {
     [{ ...stopped, errorClass: 'READ_SOURCE_PROBE_AUTH_FAILED' }, '执行失败：数据库拒绝了登录。请检查这个连接的账号和密码。', "Failed: The database refused the login. Check this connection's account and password."],
     [{ ...stopped, errorClass: 'READ_SOURCE_PROBE_NETWORK_FAILED' }, '执行失败：连不上数据库。请检查数据库是否开着、网络是否通。', 'Failed: The database could not be reached. Check that it is running and that the network is open.'],
     [{ ...stopped, errorClass: undefined, reason: 'row_cap_reached' }, '执行失败：数据太多，超过一次读取的上限。请换成更小的视图，或改成按编号查一条。', 'Failed: too many rows for one read. Use a smaller view, or find one record by ID.'],
+    [{ ...stopped, errorClass: undefined, reason: 'output_too_large' }, '执行失败：结果太大。请少选几列，或换一个更小的视图。', 'Failed: the result is too large. Select fewer columns or use a smaller view.'],
     [{ outcome: 'skipped', reason: SENTINEL }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ outcome: 'skipped', reason: 'constructor' }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ dryRun: true, dispatched: false, plan: {} }, '试运行：不会真正读取', 'Trial run: nothing is read'],

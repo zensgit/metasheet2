@@ -661,7 +661,7 @@ function globalHistoryFlagsInSource() {
   // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
   // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
-  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_(CALL|ROW|STEP|BRANCH)_[A-Z_0-9]+_ENABLED'))
+  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_(CALL|ROW|STEP|BRANCH|LARGE)_[A-Z_0-9]+_ENABLED'))
   const integrationConnection = grepPluginFlagTokens('INTEGRATION_CONNECTION_[A-Z_0-9]+_ENABLED')
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
@@ -1942,6 +1942,19 @@ test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, p
   const service = readRepoSource('plugins/plugin-integration-core/lib/connection-call-service.cjs')
   assert.match(service, /if \(!isCallConnectionEnabled\(env\)\) return settle\('action_disabled'\)/)
   assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED=false\n/)
+})
+
+test('large SQL reads are enabled by the exact literal in core only', () => {
+  const key = 'INTEGRATION_AUTOMATION_LARGE_READS_ENABLED'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.danger, 'high')
+  assert.equal(flag.source, `${CALL_CONNECTION_MODULE}#isLargeReadEnabled`)
+  assert.ok(readRepoSource(CALL_CONNECTION_MODULE).includes(`return env.${key} === 'true'`))
+  assert.equal(grepPluginFlagTokens('INTEGRATION_AUTOMATION_[A-Z_0-9]+_ENABLED').includes(key), false)
+  for (const value of ['true', undefined, '', 'false', '1', 'TRUE', ' true', 'true ']) {
+    assert.equal(isActivated(flag, value), value === 'true')
+  }
+  assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_LARGE_READS_ENABLED=false\n/)
 })
 
 test('row write-back: one exact-literal reader, read at save, at the preview and at the confirmation', () => {

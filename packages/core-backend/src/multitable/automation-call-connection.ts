@@ -31,6 +31,10 @@ export function isCallConnectionActionEnabled(env: NodeJS.ProcessEnv = process.e
   return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED === 'true'
 }
 
+export function isLargeReadEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_LARGE_READS_ENABLED === 'true'
+}
+
 export function isAutomationStepOutputsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.AUTOMATION_STEP_OUTPUTS_ENABLED === 'true'
 }

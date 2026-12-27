@@ -53,7 +53,7 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   row_cap_reached: { zh: '数据太多，超过一次读取的上限。请换成更小的视图，或改成按编号查一条。', en: 'too many rows for one read. Use a smaller view, or find one record by ID.' },
   source_incomplete: { zh: '数据没有读全', en: 'the source has more rows than were read' },
   output_not_scalar: { zh: '有单元格不是普通的文字或数字', en: 'a cell is not plain text or a number' },
-  output_too_large: { zh: '结果太大', en: 'the result is too large' },
+  output_too_large: { zh: '结果太大。请少选几列，或换一个更小的视图。', en: 'the result is too large. Select fewer columns or use a smaller view.' },
   transform_failed: { zh: '有一行没能转换', en: 'a row could not be converted' },
   yida_plan_rejected: { zh: '宜搭草稿规则没有接受这批数据', en: 'the Yida draft rules did not accept these rows' },
   draft_refused: { zh: '草稿没有存下', en: 'the draft was not saved' },

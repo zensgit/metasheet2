@@ -60,6 +60,8 @@ export interface DataSourceConfig {
 }
 
 export interface QueryOptions {
+  /** Remaining milliseconds for one structured SQL read, including pool checkout. */
+  deadlineMs?: number
   limit?: number
   offset?: number
   orderBy?: Array<{ column: string; direction: 'asc' | 'desc' }>
