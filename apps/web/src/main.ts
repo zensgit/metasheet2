@@ -6,6 +6,7 @@ import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
 import { installTodoReturn } from './todo/todoReturn'
 import { installTaskListReturn } from './tasks/taskListReturn'
+import './styles/tasks-touch.css'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 // MetaSheet design tokens (single source of truth per the UI foundation
