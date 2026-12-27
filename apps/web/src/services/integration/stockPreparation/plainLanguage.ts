@@ -3302,8 +3302,8 @@ export const STOCK_PREP_RECONCILE_BUTTON_NOTE: StockPrepPlainText = Object.freez
 
 /** The `ledger_missing` empty state's new P0 button — the death-end fix (D2/§2.3). */
 export const STOCK_PREP_LEDGER_MISSING_ACTION: StockPrepPlainText = Object.freeze({
-  zh: '去装:开始使用',
-  en: 'Go install: Getting started',
+  zh: '去「部署」',
+  en: 'Go to Deployment',
 })
 
 /**

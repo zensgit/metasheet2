@@ -25,10 +25,7 @@ import {
 // 下面凡是用 `getComputedStyle` 的断言,都是只有真浏览器能回答的那一类;其余几条是把「不切 tab」
 // 「三行免责常驻」这种流程事实钉在真实网络时序上。
 //
-// D2 的落地裁决在文件末尾单列 —— 它是这条 lane 里最容易被一次改动悄悄推翻的东西。
-// `STOCK_PREP_LANDING_KEYS` 是四个键,所以那里是四态各一条(getting-started / ops / home /
-// confirmation-queue)+ 深链一态 + 两条 rail 组成(工作台管理员、只读观察者)。曾经只写了三态,
-// 而没写的那一个正好是 fixture 里造好却没人进去的世界(`readerOnly` / `reader`);
+// 文件末尾覆盖不同权限的落地页、深链和菜单。
 // scripts/ops/stock-prep-browser-ci-wiring.test.mjs 现在有一条机械断言钉住「每个夹具世界、每个
 // 夹具身份都至少被一条用例打开过」,免得再长出这种死码。
 //
@@ -333,6 +330,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     for (const key of ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
+    await expect(page.getByTestId('stock-prep-tab-getting-started')).toHaveText('部署')
     // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
     // seven legacy ones are outside it until 深度工具 is opened. `aria-owns` is what keeps that
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
@@ -727,17 +725,6 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
 
 test.describe('形态回归(jsdom 能写,只是没人写)', () => {
   test('R-01 wizard 形态下,defaults 读 500 时报错条与「复制这条报错」都看得见', async ({ page }) => {
-    // 这条曾经真的错过:报错条本来包在 `mode !== 'wizard'` 里,于是 D2 把新部署的管理员送到的
-    // 那一个形态,恰好是唯一不说「为什么读不到」的形态。
-    //
-    // 分类要说准:这不是 jsdom 盲区。`mode` 是 StockPreparationInstallView.vue 上一个普通的
-    // props('full' | 'wizard' | 'review',默认 'full'),jsdom 完全可以 `mount({ mode: 'wizard' })`
-    // 然后断言 `[data-testid=stock-prep-install-error]` 存在;把报错条包回 `mode !== 'wizard'`
-    // 之后的失败信息是「元素不存在」,纯 DOM 缺席,与层叠无关。真正只有浏览器能答的是 R-02 与
-    // P1-01。这一条留在这条 lane 里的理由,是它 CHECKS THE COMPOSITION —— D2 把哪个账号送到哪个
-    // 形态、那个形态在真实层叠下这一屏上有没有,是壳+路由+组件一起决定的;而
-    // apps/web/tests/StockPreparationInstallView.spec.ts 里今天没有任何一处以 mode:'wizard'
-    // 挂载,所以在 jsdom 侧补一条同类用例,才是它长期该待的地方。
     const log = await openStockPrepHarness(page, {
       actor: 'platform',
       scenario: 'defaults500',
@@ -791,22 +778,20 @@ test.describe('jsdom 盲区回归(只有真层叠能答)', () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// D2 落地裁决 —— 四态,各一条
-// ---------------------------------------------------------------------------
-
-test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', () => {
-  test('落地 · 平台管理员 + 未装完 → 开始使用', async ({ page }) => {
+test.describe('工作台落地页', () => {
+  test('落地 · 平台管理员 + 未装完 → 项目列表', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh' })
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'getting-started')
-    await expect(page.locator('[data-testid="stock-prep-getting-started"]')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    await expect(page.getByTestId('stock-prep-operator-home').getByRole('heading', { name: '备料工作台' })).toBeVisible()
+    expect(log.count('GET', '/stock-preparation/preflight')).toBe(0)
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 平台管理员 + 已装完 → 记录与排查', async ({ page }) => {
+  test('落地 · 平台管理员 + 已装完 → 项目列表', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
-    await expect(page.locator('[data-testid="stock-prep-ops-panel"]')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
+    expect(log.count('GET', '/stock-preparation/preflight')).toBe(0)
     expectNoUnmockedRoutes(log)
   })
 
@@ -860,14 +845,12 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
   })
 
   test('落地 · 只读队列观察者(只有 stock-prep:read)→ 数据冲突确认,rail 只剩 数据冲突确认 + 帮助', async ({ page }) => {
-    // `STOCK_PREP_LANDING_KEYS` 的第四个键。这是四态里最容易被漏掉的一个:它是 `stockPrepLandingKey`
-    // 的 fallback 分支 —— 既不是管理员、也不满足 operate ∧ read 的那个人。
     const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'confirmation-queue')
     await expect(page.locator('[data-testid="stock-prep-confirmation-queue"]')).toBeVisible()
 
     // R-11「可见即可用」在最窄的主体上:能看见的只有他真能开的两项。这也是反向断言 —— 只读账号
-    // 若看得见 今天要处理 / 开始使用,就是「可见但一点就 403」。
+    // 若看得见「项目列表」或「部署」,就是「可见但一点就 403」。
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(2)
     for (const visible of ['confirmation-queue', 'help']) {
@@ -886,10 +869,9 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
   })
 
   test('落地 · 工作台管理员(stock-prep:admin)→ 与平台管理员同判定,但 rail 里没有深度工具', async ({ page }) => {
-    // 同一条 D2 分支(`canOpenStockPrepInstallView` → deploymentReady ? ops : getting-started),
-    // 不同的 rail 组成:legacy MVP 那七项是 platform-admin 门,`stock-prep:admin` 够不着。
     const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready' })
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    expect(log.count('GET', '/stock-preparation/preflight')).toBe(0)
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 物料变更确认 随码而来。

@@ -536,9 +536,9 @@
             </div>
           </div>
           <!-- `@navigate-stage` is the composed queue's ONE surviving navigation in embedded mode:
-               the `ledger_missing` empty state's 去装:开始使用 (its 「回到上面再同步一次」 sibling
+               the `ledger_missing` empty state's 去「部署」 (its 「回到上面再同步一次」 sibling
                routes through `embedded-resync` instead). Forwarded verbatim, exactly the way the sync
-               panel above forwards its own, so the button lands on 开始使用 rather than emitting into
+               panel above forwards its own, so the button lands on 「部署」 rather than emitting into
                nothing. One argument, like this view's own emit — the second one the queue can pass is
                a project number, and the only branch that carries it is the non-embedded one. -->
           <StockPreparationConfirmationQueueView
@@ -3371,7 +3371,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: var(--ms-space-3);
   margin: 0;
-  font-size: clamp(20px, 2.5vw, 26px);
+  font-size: 15px;
   line-height: 1.3;
 }
 
@@ -3397,11 +3397,11 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.sp-board__posture--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--ms-color-warning); }
-.sp-board__posture--danger { background: color-mix(in srgb, var(--ms-color-danger) 16%, transparent); color: var(--ms-color-danger); }
-.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--sp-accent, var(--ms-color-primary)); }
-.sp-board__posture--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--ms-color-success); }
-.sp-board__posture--info { background: color-mix(in srgb, var(--ms-color-info) 20%, transparent); color: var(--ms-color-info); }
+.sp-board__posture--warning { background: color-mix(in srgb, var(--ms-color-warning) 10%, var(--ms-bg-card)); color: var(--sp-warning); }
+.sp-board__posture--danger { background: color-mix(in srgb, var(--ms-color-danger) 10%, var(--ms-bg-card)); color: var(--sp-danger); }
+.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 8%, var(--ms-bg-card)); color: var(--sp-accent, var(--ms-color-primary)); }
+.sp-board__posture--success { background: color-mix(in srgb, var(--ms-color-success) 10%, var(--ms-bg-card)); color: var(--sp-success); }
+.sp-board__posture--info { background: color-mix(in srgb, var(--ms-color-info) 12%, var(--ms-bg-card)); color: var(--ms-text-2); }
 .sp-board__posture--neutral { background: var(--ms-bg-page); color: var(--ms-text-3); }
 
 .sp-board__back {

@@ -466,22 +466,17 @@
 
            GATED ON WHO CAN ACTUALLY ARRIVE (R-11「可见即可用」). `ledger_missing` is reachable by any
            caller who can read the directory — an operator on a half-installed deployment sees this
-           empty state too — but 开始使用 is filtered out of `visibleViews` for anyone without
+           empty state too — but 「部署」 is filtered out of `visibleViews` for anyone without
            `stock-prep:admin`, so for them `activeKey='getting-started'` silently falls back to their landing
            tab. A button that teleports an operator to the project board is a NEW dead end, not a
            closed one. Ungated, they keep the empty state's own zhNext:「得先请管理员建这张表」. -->
       <!-- P1-2: STAYS in embedded mode, and it works there — unlike the two `admin-action` buttons
            above, this one rides `navigate-stage`, which the host (项目备料页) already emits to the
            shell for its own reasons and now re-emits verbatim for this view. So the click still lands
-           on 开始使用. It is gated on `canOpenInstallView`, so only a caller whose shell actually
+           on 「部署」. It is gated on `canOpenInstallView`, so only a caller whose shell actually
            renders that tab ever sees it — in either mode. -->
-      <!-- P1-1: THE DESTINATION IS 开始使用, and now it is named that. It always meant the wizard —
-           设计稿 §2.3's minimal fix for A1 is 「把落在空队列上的管理员送到向导」 — and while the wizard
-           was a passenger on the install page's first screen, `'install'` was how you got there. P1-1
-           gave it its own rail item and made the install page render `mode="review"` (no wizard), so
-           a button labelled 「去装:开始使用」 would have arrived on a page with no 开始使用 on it. The
-           gate is unchanged: `getting-started` rides the same `canOpenStockPrepInstallView` the
-           install tab does, so a caller whose shell does not render it still never sees this. -->
+      <!-- P1-1: 「部署」 opens the wizard via `getting-started`. The `install` tab shares its
+           permission gate but renders only the review page. -->
       <button
         v-if="emptyState === 'ledger_missing' && canOpenInstallView"
         type="button"
@@ -618,7 +613,7 @@
              `admin-action` of its own to re-emit and giving it one would mean editing
              StockPreparationWorkspace.vue, which this wave does not touch. Rendering them here would
              therefore put two buttons a platform admin can press and nothing would happen — worse than
-             absent, and exactly what the seven lines above the 去装 button exist to prevent. They are
+             absent, and exactly what the gate on the 去「部署」 button exists to prevent. They are
              unchanged and fully live on the confirmation-queue tab, which is where the shell listens.
              (Neither belongs in 「等您拿主意」 anyway: ensure PROVISIONS the ledger, and reconcile runs
              per FACTORY, not per project — see the note's own words.) -->
@@ -808,7 +803,7 @@ const props = defineProps<{
    *   · 建账本 / 重新扫描 + 那条说明 — their `admin-action` emit is answered by the SHELL, and the
    *     host is not the shell; rendered here they would be buttons that do nothing (R-11).
    * WHAT IT DOES NOT HIDE: 刷新列表, 检查是否准备好, 刷新我的项目 (all act on this view alone), the
-   * rows and the confirm form (the point of the panel), the empty states, and 去装:开始使用 — that
+   * rows and the confirm form (the point of the panel), the empty states, and 去「部署」 — that
    * one rides `navigate-stage`, which the host re-emits to the shell.
    * It also reroutes the closed-loop 「回到上面再同步一次」 button to an emit instead of a tab switch,
    * because the host already IS "上面", and gives it the wireframe's own longer label to say so.
@@ -828,7 +823,7 @@ const props = defineProps<{
  */
 const emit = defineEmits<{
   (event: 'admin-action', action: 'ensure' | 'reconcile', projectNo: string): void
-  // P0-7 / D2: the `ledger_missing` empty state's [去装:开始使用] button, and now (P0-9) the
+  // P0-7 / D2: the `ledger_missing` empty state's [去「部署」] button, and now (P0-9) the
   // `nothing_pending` empty state's [再同步一次] button too. Reuses the SAME event/handler
   // `StockPreparationWorkspace.vue` already wires for the dashboard tab's own stepper
   // (`handleNavigateStage`) — this view stays a pure emitter, exactly like `admin-action` above; the
@@ -1783,7 +1778,7 @@ async function submitConfirm(): Promise<void> {
 // `loadDirectory` joins `loadQueue` here for the SECOND half of P0-8's 「任一管理动作完成 → 动作 →
 // 结果 → 自动重读」: 建立确认账本 changes exactly one fact this view renders — `ledgerReady` — and that
 // fact lives in the DIRECTORY payload, not the queue. Without this the admin who just created the
-// ledger kept staring at 「记录确认结果的表还没建好」 and its 去装 button until they refreshed by hand:
+// ledger kept staring at 「记录确认结果的表还没建好」 and its 去「部署」 button until they refreshed by hand:
 // the dead end this wave closed, re-opened one action later. The shell calls it; nothing else does.
 defineExpose({ can, loadQueue, loadDirectory })
 </script>
@@ -1791,11 +1786,11 @@ defineExpose({ can, loadQueue, loadDirectory })
 <style scoped>
 /* Type sizes, spacing and card treatment follow StockPreparationOperatorHome. */
 .stock-prep-confirm {
-  --ink: var(--ms-text-1, #19283d);
-  --sub: var(--ms-text-2, #596b82);
-  --line: var(--ms-border-light, #e3e9f1);
-  --paper: var(--ms-bg-card, #fff);
-  --blue: var(--sp-accent, var(--ms-color-primary, #245dce));
+  --ink: var(--ms-text-1);
+  --sub: var(--ms-text-2);
+  --line: var(--ms-border-light);
+  --paper: var(--ms-bg-card);
+  --blue: var(--ms-color-primary);
   --wash: color-mix(in srgb, var(--blue) 6%, var(--paper));
   container: confirm / inline-size;
   display: flex;
@@ -1812,23 +1807,23 @@ defineExpose({ can, loadQueue, loadDirectory })
 .stock-prep-confirm :is(h2, h3, dl, dd, ul) { margin: 0; }
 
 .stock-prep-confirm__header { display: grid; gap: 6px; margin-bottom: 4px; }
-.stock-prep-confirm__header h2 { font-size: clamp(22px, 2.1vw, 29px); font-weight: 700; line-height: 1.35; }
-.stock-prep-confirm__lead { max-width: 52em; font-size: 16px; }
+.stock-prep-confirm__header h2 { font-size: var(--ms-font-size-page-title); font-weight: 700; line-height: 1.35; }
+.stock-prep-confirm__lead { max-width: 52em; }
 .stock-prep-confirm__readonly { font-weight: 600; }
 .stock-prep-confirm__other { color: var(--sub); }
 
 .stock-prep-confirm__card {
   box-sizing: border-box;
   min-width: 0;
-  padding: 18px clamp(14px, 2vw, 24px);
+  padding: var(--ms-space-4);
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--paper);
 }
-.stock-prep-confirm h3 { font-size: 17px; font-weight: 650; }
+.stock-prep-confirm h3 { font-size: var(--ms-font-size-section-title); font-weight: 650; }
 
 .stock-prep-confirm__bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 14px; }
-.stock-prep-confirm__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; min-height: 40px; }
+.stock-prep-confirm__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; min-height: var(--ms-control-height); }
 .stock-prep-confirm__card > .stock-prep-confirm__tools { margin-inline-start: auto; }
 
 .stock-prep-confirm__field { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--sub); font-size: 13px; }
@@ -1836,22 +1831,22 @@ defineExpose({ can, loadQueue, loadDirectory })
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 40px;
-  padding: 0 12px;
+  height: var(--ms-control-height);
+  padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--sub) 30%, var(--line));
   border-radius: 8px;
   background: var(--paper);
   color: var(--ink);
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
 }
-.stock-prep-confirm__bar .stock-prep-confirm__field { width: 230px; }
-.stock-prep-confirm__bar .stock-prep-confirm__field + .stock-prep-confirm__field { width: 170px; }
+.stock-prep-confirm__bar .stock-prep-confirm__field { width: 210px; }
+.stock-prep-confirm__bar .stock-prep-confirm__field + .stock-prep-confirm__field { width: 150px; }
 .stock-prep-confirm__field :is(input, select):focus-visible { outline: 0; border-color: var(--blue); box-shadow: 0 0 0 3px var(--wash); }
 
 .stock-prep-confirm__btn {
-  min-height: 40px;
-  padding: 7px 16px;
+  min-height: var(--ms-control-height);
+  padding: 4px 12px;
   border: 1px solid color-mix(in srgb, var(--sub) 30%, var(--line));
   border-radius: 8px;
   background: var(--paper);
@@ -1861,9 +1856,9 @@ defineExpose({ can, loadQueue, loadDirectory })
   cursor: pointer;
 }
 .stock-prep-confirm__btn:enabled:hover { border-color: var(--blue); color: var(--blue); }
-.stock-prep-confirm__btn--tinted { border-color: transparent; background: color-mix(in srgb, var(--blue) 10%, var(--paper)); color: var(--blue); }
+.stock-prep-confirm__btn--tinted { border-color: transparent; background: color-mix(in srgb, var(--blue) 8%, var(--paper)); color: var(--blue); }
 .stock-prep-confirm__btn--solid,
-.stock-prep-confirm__btn--solid:enabled:hover { border-color: var(--ms-color-primary, #245dce); background: var(--ms-color-primary, #245dce); color: #fff; }
+.stock-prep-confirm__btn--solid:enabled:hover { border-color: var(--ms-color-primary); background: var(--ms-color-primary); color: #fff; }
 .stock-prep-confirm__btn--solid:enabled:hover { filter: brightness(.93); }
 .stock-prep-confirm__btn--start { align-self: flex-start; }
 .stock-prep-confirm__quiet {
@@ -1882,13 +1877,13 @@ defineExpose({ can, loadQueue, loadDirectory })
 .stock-prep-confirm__error {
   padding: 11px 14px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--ms-color-danger, #c45656) 9%, var(--paper));
-  color: var(--ms-color-danger, #c45656);
+  background: color-mix(in srgb, var(--ms-color-danger) 8%, var(--paper));
+  color: var(--sp-danger);
 }
 .stock-prep-confirm__error .stock-prep-confirm__hint { display: block; color: var(--ink); }
 
 .stock-prep-confirm__notice { padding: 10px 14px; border-radius: 8px; background: var(--wash); }
-.stock-prep-confirm__notice--warn { background: color-mix(in srgb, #eb9b18 12%, var(--paper)); }
+.stock-prep-confirm__notice--warn { background: color-mix(in srgb, var(--ms-color-warning) 12%, var(--paper)); }
 
 /* A grep-able identifier that is no longer the point of the line: still selectable and copyable,
    visibly subordinate to the sentence beside it. */
@@ -1904,7 +1899,7 @@ defineExpose({ can, loadQueue, loadDirectory })
   align-items: baseline;
   gap: 4px 10px;
   width: 100%;
-  padding: 12px 14px;
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: transparent;
@@ -1916,29 +1911,29 @@ defineExpose({ can, loadQueue, loadDirectory })
 .stock-prep-confirm__worklist-item:enabled:hover,
 .stock-prep-confirm__worklist-item[aria-pressed='true'] { border-color: var(--blue); background: var(--wash); }
 .stock-prep-confirm__worklist-item:disabled { cursor: default; opacity: .6; }
-.stock-prep-confirm__worklist-name { font-size: 16px; font-weight: 650; }
+.stock-prep-confirm__worklist-name { font-size: 15px; font-weight: 650; }
 .stock-prep-confirm__worklist-no { color: var(--sub); font-size: 13px; }
-.stock-prep-confirm__worklist-count { margin-inline-start: auto; color: light-dark(#985300, #f8c36c); font-weight: 600; }
+.stock-prep-confirm__worklist-count { margin-inline-start: auto; color: var(--sp-warning); font-weight: 600; }
 .stock-prep-confirm__worklist-count small { margin-inline-start: 6px; color: var(--sub); font-size: 13px; font-weight: 400; }
 
 .stock-prep-confirm__elsewhere { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; color: var(--sub); }
 
-.stock-prep-confirm__empty { padding: 26px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); font-size: 15px; text-align: center; }
+.stock-prep-confirm__empty { padding: 20px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); text-align: center; }
 .stock-prep-confirm__empty .stock-prep-confirm__hint { display: block; margin-top: 4px; }
 .stock-prep-confirm__empty .stock-prep-confirm__btn { display: block; margin: 14px auto 0; }
 
-.stock-prep-confirm__counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; color: var(--sub); font-size: 15px; }
-.stock-prep-confirm__counts strong { color: var(--ink); font-size: 20px; }
+.stock-prep-confirm__counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; color: var(--sub); }
+.stock-prep-confirm__counts strong { color: var(--ink); font-size: var(--ms-font-size-section-title); }
 .stock-prep-confirm__counts small { font-size: 13px; }
 
 .stock-prep-confirm__table { width: 100%; border: 1px solid var(--line); border-radius: 12px; border-spacing: 0; background: var(--paper); }
-.stock-prep-confirm__table :is(th, td) { padding: 14px 16px; border-top: 1px solid var(--line); text-align: start; vertical-align: top; }
-.stock-prep-confirm__table th { padding-block: 11px; border-top: 0; color: var(--sub); font-weight: 500; }
+.stock-prep-confirm__table :is(th, td) { padding: 9px 12px; border-top: 1px solid var(--line); text-align: start; vertical-align: top; }
+.stock-prep-confirm__table th { border-top: 0; color: var(--sub); font-weight: 500; }
 .stock-prep-confirm__table th:nth-child(1) { width: 32%; }
 .stock-prep-confirm__table th:nth-child(2) { width: 17%; }
 .stock-prep-confirm__table th:nth-child(3) { width: 15%; }
 .stock-prep-confirm__table tr.is-selected td { background: var(--wash); }
-.stock-prep-confirm__what { font-size: 15px; font-weight: 600; }
+.stock-prep-confirm__what { font-weight: 600; }
 .stock-prep-confirm__choice { display: block; margin-top: 4px; color: var(--sub); font-size: 13px; }
 .stock-prep-confirm__ref .stock-prep-confirm__token { margin: 0; }
 .stock-prep-confirm__act .stock-prep-confirm__quiet { margin-inline-start: 14px; }
@@ -1949,15 +1944,16 @@ defineExpose({ can, loadQueue, loadDirectory })
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 2px 8px;
+  font-size: 13px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--tone) 9%, var(--paper));
   color: var(--tone);
   font-weight: 500;
 }
 .stock-prep-confirm__badge::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.stock-prep-confirm__badge[data-status='pending'] { --tone: light-dark(#985300, #f8c36c); }
-.stock-prep-confirm__badge[data-status='confirmed'] { --tone: light-dark(#067451, #72dfb0); }
+.stock-prep-confirm__badge[data-status='pending'] { --tone: var(--ms-color-warning); color: var(--sp-warning); }
+.stock-prep-confirm__badge[data-status='confirmed'] { --tone: var(--ms-color-success); color: var(--sp-success); }
 
 /* The reason a row cannot be decided here sits under its disabled button. */
 .stock-prep-confirm .stock-prep-confirm__row-hint { max-width: 36em; margin-top: 6px; color: var(--sub); font-size: 13px; }
@@ -1988,7 +1984,6 @@ defineExpose({ can, loadQueue, loadDirectory })
 .stock-prep-confirm__fold-body > :is(p, small) { flex-basis: 100%; }
 
 @container confirm (max-width: 760px) {
-  .stock-prep-confirm__lead { font-size: 15px; }
   .stock-prep-confirm__bar .stock-prep-confirm__field,
   .stock-prep-confirm__bar .stock-prep-confirm__field + .stock-prep-confirm__field { flex: 1 1 140px; width: auto; }
   .stock-prep-confirm__card > .stock-prep-confirm__tools { flex-basis: 100%; margin: 0; min-height: 0; }

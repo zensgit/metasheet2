@@ -192,16 +192,7 @@ describe('P0-8 — 对账(reconcile)成功后队列自动重读,失败不重读'
     vi.clearAllMocks()
   })
 
-  /**
-   * Mount the shell and put 数据冲突确认 on screen.
-   *
-   * THE TAB CLICK IS NOT DECORATION. This block's actor holds `integration:admin`, and since PR #5555
-   * the workbench counts that as a platform admin exactly as the server always has — so D2 lands them
-   * on 开始使用 (a not-installed deployment) rather than on the queue. The queue is still one click
-   * away and is still theirs; these tests are about what 对账 / 建立确认账本 do once it is open, so
-   * they open it. Asserting the landing is stockPrepPermissionMatrix.spec.ts / StockPreparationRail
-   * .spec.ts's job, not this file's.
-   */
+  // This administrator starts on 项目列表. Open 数据冲突确认 to exercise its admin controls.
   async function mountShellOnTheQueue(): Promise<void> {
     app = createApp(StockPreparationWorkspace as Component)
     app.mount(container!)
@@ -309,7 +300,7 @@ describe('P0-8 — 对账(reconcile)成功后队列自动重读,失败不重读'
 
   // I-18 says 「任一管理动作完成 → 动作 → 结果 → 自动重读」, and 建立确认账本 is the action whose result is
   // most visible: it flips `ledgerReady`, which is what the `ledger_missing` empty state (and its
-  // 去装 button) hangs off. That flag arrives in the DIRECTORY payload, so the DIRECTORY is what has
+  // 去「部署」 button) hangs off. That flag arrives in the DIRECTORY payload, so the DIRECTORY is what has
   // to be re-read — reloading the queue would leave the dead end sitting there until a manual refresh.
   it('P0-8: a successful 建立确认账本 re-reads the directory, so the ledger_missing dead end does not survive its own fix', async () => {
     shellState.permissions = ['integration:admin', 'stock-prep:read', 'stock-prep:operate']

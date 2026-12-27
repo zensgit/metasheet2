@@ -736,7 +736,7 @@ onBeforeUnmount(() => {
 
 .sp-recovery__title {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--ms-font-size-section-title);
   color: var(--ms-text-1);
 }
 

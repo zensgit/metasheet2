@@ -1,4 +1,4 @@
-// BOM备料 接入向导「开始使用」— 七步地图的纯派生逻辑 (P0-4; ① 拆成 ①a/①b 于 2026-09-10).
+// BOM备料 接入向导「部署」— 七步地图的纯派生逻辑 (P0-4; ① 拆成 ①a/①b 于 2026-09-10).
 //
 // ARCHITECTURE: this module is PURE and issues no read of its own. Five of the six badges are derived
 // from data the install page already fetches through EXISTING calls (the manifest, the deployment
@@ -383,7 +383,7 @@ export function stockPrepGettingStartedEvidence(
   // returns nothing — the badge already says 「? 看不到」 and inventing a cause would be this page
   // claiming to know why. A 401/403 is different: the SERVER said why, and this step's most likely
   // reader is exactly the principal it happens to — a `stock-prep:admin` holder, who opens
-  // 「开始使用」 by design and holds no `data_sources:read`, so ①a is `unknown` for them EVERY
+  // 「部署」 by design and holds no `data_sources:read`, so ①a is `unknown` for them EVERY
   // time and their progress tops out at 6/7. Leaving that unexplained is a permanent unexplained
   // shrug on the page's own primary audience.
   if (key === 'source-register' && input.dataSourceRegistry) {

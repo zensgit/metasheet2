@@ -152,10 +152,7 @@ async function waitForSelector(container: HTMLElement, selector: string, cycles 
   throw new Error(`Timed out waiting for selector: ${selector}`)
 }
 
-// O1' §附 narrowed this page to the CONFIRMATION-QUEUE workbench, so 'confirmation-queue' leads the
-// strip and is the landing tab. The keys below it are the legacy MVP tabs, which the same ruling
-// did not revive and which stay PLATFORM-ADMIN gated end to end — they render only for this spec's
-// default (admin) actor, never for a stock-prep operator. 旧「备料行」(prep-line) 与 旧「异常队列」
+// Legacy views stay platform-admin only. 旧「备料行」(prep-line) 与 旧「异常队列」
 // (exception-queue) were retired on 2026-10-27 (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and
 // 「单位换算确认」(unit-conversion) on 2026-12-24 — see RETIRED_LEGACY_VIEW_KEYS.
 const LEGACY_MVP_VIEW_KEYS = [
@@ -669,8 +666,12 @@ describe('StockPreparationWorkspace shell', () => {
     vi.clearAllMocks()
   })
 
-  async function mountShell(): Promise<HTMLDivElement> {
+  async function mountShell(record?: object): Promise<HTMLDivElement> {
     app = createApp(StockPreparationWorkspace as Component)
+    if (record) {
+      Object.assign(h.route, { matched: [record] })
+      app.provide(matchedRouteKey, ref(record) as never)
+    }
     app.mount(container!)
     await flushUi()
     return container!
@@ -860,6 +861,32 @@ describe('StockPreparationWorkspace shell', () => {
       } finally { confirm.mockRestore() }
     })
 
+    it('guards the application link back to /stock-prep before leaving an edited rules tab', async () => {
+      maySet = true
+      const record = { leaveGuards: new Set(), updateGuards: new Set<(to: unknown) => unknown>() }
+      const root = await mountShell(record)
+      const [update] = record.updateGuards
+      const quantity = '[data-testid="stock-prep-rule-quantity_increase"]'
+      const input = await waitForSelector(root, quantity) as HTMLSelectElement
+      input.value = 'choose'
+      input.dispatchEvent(new Event('change'))
+      await nextTick()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        expect(update({ query: {} })).toBe(false)
+        await nextTick()
+        expect(root.querySelector(quantity)).toBe(input)
+        expect(input.value).toBe('choose')
+        confirm.mockReturnValue(true)
+        expect(update({ query: {} })).toBe(true)
+        await flushUi()
+        expect(confirm).toHaveBeenCalledTimes(2)
+        expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+        expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
+        expect(h.router.replace).not.toHaveBeenCalled()
+      } finally { confirm.mockRestore() }
+    })
+
     it('asks once before a menu click or an opened sheet drops an unsaved shared plan', async () => {
       maySet = true
       h.permissions = ['stock-prep:admin']
@@ -897,13 +924,7 @@ describe('StockPreparationWorkspace shell', () => {
       async function editInProject(record?: object): Promise<HTMLDivElement> {
         maySet = true
         h.route.query = { projectNo: registration.projectNo }
-        app = createApp(StockPreparationWorkspace as Component)
-        if (record) {
-          Object.assign(h.route, { matched: [record] })
-          app.provide(matchedRouteKey, ref(record) as never)
-        }
-        app.mount(container!)
-        const root = container!
+        const root = await mountShell(record)
         ;(await waitForSelector(root, '[data-testid="stock-prep-project-material-rules-toggle"]') as HTMLButtonElement).click()
         const input = await waitForSelector(root, quantity) as HTMLSelectElement
         input.value = 'choose'
@@ -981,17 +1002,6 @@ describe('StockPreparationWorkspace shell', () => {
     })
   })
 
-  /**
-   * Mount the shell and put 数据冲突确认 on screen.
-   *
-   * THE CLICK IS NOT DECORATION. Since PR #5555 this file's default actor (`integration:admin` +
-   * `stock-prep:read`) is a PLATFORM ADMIN on the workbench, exactly as it always was on the server:
-   * `workbenchAccess.ts` now decides on a `{ roles, permissions }` snapshot with the server's own
-   * literal ladder instead of on this file's exact-code `hasPermission` double. D2 therefore lands
-   * them on 开始使用 (nothing here answers the preflight, and 「读不到」 lands on the wizard). The
-   * queue is one click away and still theirs; the cases below are about what 建立确认账本 / 对账 do
-   * once it is open, and the landing itself is asserted in its own case above.
-   */
   async function mountShellOnTheQueue(): Promise<HTMLDivElement> {
     const root = await mountShell()
     const tab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
@@ -1042,10 +1052,6 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(2)
     expect(root.querySelector('[data-testid="stock-prep-tab-help"]')).not.toBeNull()
     // ...and the panel really is the confirmation queue, not a legacy panel wearing its title.
-    //
-    // D2=A LEAVES THIS ONE ALONE, and that is the ruling working rather than an omission: this actor
-    // is below the workbench-admin ceiling (so no 开始使用 / 记录与排查 landing) and below the
-    // operator tier (so no 今天要处理). 数据冲突确认 is what is left, which is where they landed before.
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
     expect(panel.getAttribute('data-active')).toBe('confirmation-queue')
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
@@ -1068,7 +1074,7 @@ describe('StockPreparationWorkspace shell', () => {
     const adminRoot = await mountShell()
     expect(adminRoot.querySelector('[data-testid="stock-prep-tab-install"]')).not.toBeNull()
     // P1-1: 2 -> 5 -> 7. The workbench-admin code opens the WHOLE 【部署与接入】 group, not just the
-    // install page: 开始使用 (the wizard, promoted off the install page's first screen) and
+    // install page: 部署 (the wizard, promoted off the install page's first screen) and
     // 记录与排查 (the ops panel, which shipped mounted-but-unreachable) ride exactly the same
     // `canOpenStockPrepInstallView` gate the install tab always did. Plus 数据冲突确认 and 【帮助】.
     // 5 -> 7 is PR #5555: `stock-prep:admin` satisfies read AND operate on the server's ladder, and
@@ -1087,17 +1093,29 @@ describe('StockPreparationWorkspace shell', () => {
     for (const key of LEGACY_MVP_VIEW_KEYS) {
       expect(adminRoot.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must stay hidden`).toBeNull()
     }
-    // D2=A: 'confirmation-queue' -> 'getting-started'. THIS IS THE RULING, and this is the actor it
-    // is about — a workbench admin. Landing them on an empty confirmation queue was the dead end the
-    // whole redesign opened with (设计稿 §2.3 A1): the page never said "you have to install this
-    // first". They now land on 开始使用 because the preflight could not be read here (this test's
-    // apiFetch is reset, so the read rejects) — and 「读不到」 lands on the wizard, never on the health
-    // page, since 「看不到」 is not 「装完了」. The installed case lands on 记录与排查; both are
-    // asserted directly against the predicate in the D2 block further down this file.
     const panel = adminRoot.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
-    expect(panel.getAttribute('data-active')).toBe('getting-started')
-    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(true)
+    expect(panel.getAttribute('data-active')).toBe('home')
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(false)
   })
+
+  it('keeps a snapshot deep link scoped to its project id', async () => {
+    mockStockPrepReads()
+    h.route.query = { tab: 'bom-snapshot-diff', projectId: 'proj-alpha' }
+    const root = await mountShell()
+    await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('bom-snapshot-diff')
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('projectId=proj-alpha'))).toBe(true)
+    expect(h.router.replace).not.toHaveBeenCalled()
+  })
+
+  it.each([{ bomReview: 'syn-review' }, { tab: 'project-board', bomReview: 'syn-review' }])(
+    'renders a BOM review instead of the project list for %j', async query => {
+      h.route.query = query
+      const root = await mountShell()
+      expect(root.querySelector('[data-testid="stock-prep-occurrence-review"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+      expect(h.router.replace).not.toHaveBeenCalled()
+    })
 
   describe('site default for /stock-prep', () => {
     let meta: HTMLMetaElement
@@ -1185,7 +1203,7 @@ describe('StockPreparationWorkspace shell', () => {
       }), { status: 200 })))
 
     const root = await mountShell()
-    // P1-1: 9 -> 12. The queue, the whole 【部署与接入】 group (开始使用 / 安装 · 体检 / 记录与排查),
+    // P1-1: 9 -> 12. The queue, the whole 【部署与接入】 group (部署 / 数据来源与体检 / 记录与排查),
     // 【帮助】, and the seven legacy MVP tabs — now folded into 深度工具 ▾ but still rendered, so
     // still counted. This actor holds no `stock-prep:operate`, so 今天要处理 and 项目备料 stay hidden.
     // 12 -> 14 (PR #5555): this actor holds `stock-prep:admin` AND a bare `integration:admin`, and
@@ -1241,7 +1259,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   it.each([
-    ['getting-started', '开始使用', '正式验收由随版本发布的脚本判定'],
+    ['getting-started', '部署', '正式验收由随版本发布的脚本判定'],
     ['install', '数据来源与体检', '可以在多维表里改成贵司习惯的叫法'],
   ])('%s titles itself once, and its longer explanations are in the help drawer', async (tab, title, moved) => {
     h.permissions = ['stock-prep:read', 'stock-prep:admin']
@@ -1252,6 +1270,7 @@ describe('StockPreparationWorkspace shell', () => {
     expect(Array.from(panel.querySelectorAll('h1, h2, h3')).filter((node) => node.textContent?.trim() === title)).toHaveLength(1)
     expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
     const dialog = root.querySelector('[data-testid="stock-prep-workbench-help-dialog"]')!
+    expect(dialog.querySelector('h3')?.textContent).toBe(title)
     expect(dialog.querySelector(`[data-testid="stock-prep-desc-${tab}"]`)).not.toBeNull()
     expect(dialog.querySelector('[data-testid="stock-prep-help-notes"]')?.textContent).toContain(moved)
   })
@@ -1411,20 +1430,10 @@ describe('StockPreparationWorkspace shell', () => {
     expect(boundary.textContent).toContain('PLM and ERP/K3 access is read-only')
   })
 
-  // O1' §附 moved the landing tab: this page is now the confirmation-queue workbench, so the queue —
-  // not the MVP dashboard — is what an operator sees on arrival. The dashboard remains reachable for
-  // a platform admin via its tab, asserted immediately below.
-  //
-  // D2=A DOES MOVE THIS ONE, as of PR #5555. The actor holds a bare `integration:admin`, which the
-  // SERVER has always counted as a platform admin; the workbench now counts it the same way instead
-  // of through this file's exact-code `hasPermission` double, so D2's posture rule applies to them.
-  // Nothing here answers the preflight, and 「读不到」 lands on 开始使用, never on 记录与排查.
-  // THE QUEUE IS STILL THEIRS — one click away — which is the second half of this case rather than
-  // an assertion dropped.
-  it('lands where D2 sends a platform admin (开始使用), with the queue one click away', async () => {
+  it('opens the project list for a platform admin, with the queue one click away', async () => {
     const root = await mountShell()
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
-    expect(panel.getAttribute('data-active')).toBe('getting-started')
+    expect(panel.getAttribute('data-active')).toBe('home')
     const queueTab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement
     expect(queueTab).not.toBeNull()
     queueTab.click()
@@ -1433,8 +1442,6 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
   })
 
-  // O1' §附's claim itself, kept and pointed at the tier it is actually about: the values-free
-  // `stock-prep:read` queue watcher, whose landing neither D2 nor this PR touched.
   it('lands on the confirmation queue for the read-only tier (O1\': the page this workbench was adopted to be)', async () => {
     h.permissions = ['stock-prep:read']
     const root = await mountShell()
@@ -1630,8 +1637,9 @@ describe('StockPreparationWorkspace shell', () => {
       .map((call: unknown[]) => String(call[0]))
       .filter((url: string) => url.includes('/operator/projects'))
 
+    // Start on a view without its own directory read, so this isolates the shell's lazy lookup.
+    h.route.query = { tab: 'help' }
     const root = await mountShell()
-    // THE COST ASSERTION: the tab this actor lands on pays nothing for a handle it has no button for.
     expect(directoryCalls()).toHaveLength(0)
 
     ;(root.querySelector('[data-testid="stock-prep-tab-project-workspace"]') as HTMLButtonElement).click()
@@ -1958,11 +1966,9 @@ describe('StockPreparationWorkspace shell', () => {
   // tab, no panel, no read of either route — and a stale `?tab=` deep link folds back to the landing
   // instead of opening a page that no longer exists.
   it('retired legacy tabs: no rail item, and a stale ?tab= deep link folds to the landing', async () => {
-    // Nothing answers the preflight here, so this platform admin's landing is 开始使用 (D2, asserted in
-    // its own case above); read it from a plain mount rather than restating it.
     const landingRoot = await mountShell()
     const landing = landingRoot.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
-    expect(landing).toBe('getting-started')
+    expect(landing).toBe('home')
 
     for (const key of RETIRED_LEGACY_VIEW_KEYS) {
       app?.unmount()
@@ -1991,8 +1997,8 @@ describe('StockPreparationWorkspace shell', () => {
     { name: '只读', permissions: ['stock-prep:read'], landing: 'confirmation-queue' },
     { name: '一线', permissions: ['stock-prep:read', 'stock-prep:operate'], landing: 'home' },
     { name: '拉取人员', permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'], landing: 'home' },
-    { name: '备料管理员', permissions: ['stock-prep:admin'], landing: 'getting-started' },
-    { name: '平台管理员', permissions: ['integration:admin', 'stock-prep:read'], landing: 'getting-started' },
+    { name: '备料管理员', permissions: ['stock-prep:admin'], landing: 'home' },
+    { name: '平台管理员', permissions: ['integration:admin', 'stock-prep:read'], landing: 'home' },
   ])('旧链接 ?tab=material-mapping / unit-conversion 落到$name自己的落地页,不报错、不空白', async ({ permissions, landing }) => {
     h.permissions = permissions
     for (const tab of ['material-mapping', 'unit-conversion']) {
@@ -2167,9 +2173,6 @@ describe('StockPreparationWorkspace shell', () => {
   // Neither shows up in an assertion about the notice text or the request, which is why the five
   // cases above all passed while this was broken.
 
-  // D2 lands this actor on 开始使用 (see the landing case above), so the queue is opened explicitly —
-  // the claim is about the CHAIN under a real tab, and 数据冲突确认 is the tab whose branch lost its
-  // `v-else` when this broke.
   it('the container placeholder never renders under a real tab (the notice must not split the chain)', async () => {
     answerQueueReads()
     const root = await mountShellOnTheQueue()
@@ -2289,10 +2292,6 @@ describe('StockPreparationWorkspace shell', () => {
     h.permissions = ['integration:admin', 'stock-prep:read', 'stock-prep:admin']
     answerQueueReads()
     const root = await mountShell()
-    // NOT one of the nine: a NAVIGATION step, added because D2 moved this actor's landing off the
-    // queue and onto 开始使用. The claim under test (a notice sits beside its panel and dies with the
-    // tab) is about the queue's two admin buttons, so the test has to be ON the queue to press one.
-    // Nothing was weakened — every assertion below is the one that was there.
     ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
     await flushUi()
     ;(root.querySelector('[data-testid="stock-prep-confirmation-ensure"]') as HTMLButtonElement).click()
