@@ -325,7 +325,7 @@ function timerNames(source: ts.SourceFile): Set<string> {
     if ((ts.isBindingElement(node) || ts.isImportSpecifier(node)) && node.propertyName && ts.isIdentifier(node.name)
       && isTimerName(node.propertyName.getText(source))
       && !(ts.isImportSpecifier(node) && /promises/.test(node.parent.parent.parent.moduleSpecifier.getText(source)))) {
-      add(node.name.text)
+      add(node.name.getText(source))
     }
     // Handed in from outside, and said to be a timer by its type.
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isPropertySignature(node))

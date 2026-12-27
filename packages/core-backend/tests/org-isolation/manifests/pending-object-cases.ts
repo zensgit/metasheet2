@@ -67,6 +67,7 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'POST /api/admin/directory/local/accounts/:accountId/archive',
   'POST /api/admin/directory/local/departments',
   'POST /api/admin/directory/local/departments/:departmentId/archive',
+  'POST /api/admin/directory/local/member-profiles',
   'POST /api/admin/directory/local/memberships',
   // MX-05
   'GET /api/admin/directory/org-transfers/:transferId',

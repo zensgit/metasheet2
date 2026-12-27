@@ -194,6 +194,9 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/directory/local/departments',
     'PATCH /api/admin/directory/local/departments/:departmentId',
     'POST /api/admin/directory/local/departments/:departmentId/archive',
+    // Born closed (#7258), not by a slice: platform admin, behind its own switch, and only for a session of the default
+    // organization; the target user and the department have to be that organization's.
+    ['POST /api/admin/directory/local/member-profiles', { owner: '—' }],
     'POST /api/admin/directory/local/memberships',
     'PATCH /api/admin/directory/local/memberships/:membershipId',
     'GET /api/admin/directory/routing-policy',
