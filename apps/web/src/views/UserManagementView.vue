@@ -218,7 +218,7 @@
       class="user-admin__modal"
       :class="{ 'user-admin__modal--open': inviteOpen }"
       role="dialog"
-      aria-modal="true"
+      :aria-modal="inviteOpen || undefined"
       :aria-label="onboardingTitle"
       :aria-hidden="inviteOpen ? 'false' : 'true'"
     >

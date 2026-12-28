@@ -6906,6 +6906,18 @@ describe('UserManagementView', () => {
     expect(style).toMatch(/\.user-admin__role-actions,\n\.user-admin__role-list \{\n {2}display: flex;\n {2}flex-wrap: wrap;/)
   })
 
+  it.each(['创建用户', '邀请用户'])('only marks %s as modal while open so Escape can reach mobile navigation', async (label) => {
+    await mountMembers()
+    const dialog = container!.querySelector<HTMLElement>('.user-admin__modal')!
+    expect(dialog.hasAttribute('aria-modal')).toBe(false)
+    findButtonByText(container!, label).click()
+    await settleRendered()
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    dialog.querySelector<HTMLButtonElement>('.onboarding-close')!.click()
+    await settleRendered()
+    expect(dialog.hasAttribute('aria-modal')).toBe(false)
+  })
+
   it('keeps invite and editing off the member table until the admin opens them', async () => {
     app = createApp(UserManagementView)
     registerRouterLink(app, true)
