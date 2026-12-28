@@ -288,3 +288,45 @@ for (const entry of ['首页', '项目内'] as const) {
     expect(steps).toEqual([...asked, 'start', 'write'])
   })
 }
+
+test('大项目还在写入时按浏览器后退：先问一次，留下就继续写，写完再后退不问', async ({ page }) => {
+  await installProjectPull(page, true)
+  await page.route('**/table-actions/*/dry-run-jobs*', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: { ok: true, data: { status: 'succeeded', result: { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} } } } })
+    : route.fallback())
+  let releaseWrite!: () => void
+  const written = new Promise<void>(resolve => { releaseWrite = resolve })
+  await page.route('**/large-bom/expansion-jobs**', async route => {
+    const path = new URL(route.request().url()).pathname
+    const job = { jobId: 'syn-large', status: 'completed', authoritative: true }
+    if (path.endsWith('/syn-write/run')) await written
+    const data = path.endsWith('/syn-write/run') ? { jobId: 'syn-write', status: 'succeeded', counts: { created: 5 } }
+      : path.endsWith('/apply-jobs') ? { jobId: 'syn-write', status: 'queued', counts: {} }
+        : path.endsWith('/plan') ? { ...job, evidence: { plan: { counts: { add: 5, update: 0, skip: 0, inactive: 0, manual_confirm: 0 } } } } : job
+    return route.fulfill({ json: { ok: true, data } })
+  })
+  const questions: string[] = []
+  page.on('dialog', async dialog => {
+    questions.push(dialog.message())
+    await dialog.dismiss()
+  })
+  await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&harnessBrowserHistory=true&tab=home`)
+  await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+  await page.evaluate(no => { window.location.hash = '#/stock-prep?projectNo=' + no }, projectNo)
+  await page.getByTestId(sync + 'run').click()
+  await page.getByTestId(prompt + '-confirm').click()
+  const channel = page.getByTestId('stock-prep-large-bom-pull')
+  await expect(channel).toHaveAttribute('data-phase', 'applying')
+  const address = page.url()
+
+  await page.evaluate(() => window.history.back())
+  await expect.poll(() => questions).toEqual(['还在拉取数据，现在离开会停在半路，备料表可能不完整，要重新拉取才能补齐。确定离开吗？'])
+  await expect(page).toHaveURL(address)
+  await expect(channel).toHaveAttribute('data-phase', 'applying')
+  releaseWrite()
+  await expect(channel).toHaveAttribute('data-phase', 'done')
+
+  await page.evaluate(() => window.history.back())
+  await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+  expect(questions).toHaveLength(1)
+})

@@ -181,7 +181,8 @@ function close() {
   open.value = false
   stop()
 }
-defineExpose({ saving, mayLeave, close })
+const dirty = computed(() => !!panel.value?.dirty)
+defineExpose({ saving, dirty, mayLeave, close })
 function toggle() {
   if (open.value) { if (mayLeave()) close(); return }
   open.value = true

@@ -405,7 +405,7 @@ function closeHelp(): void {
   if (helpDialog.value?.open) helpDialog.value.close()
 }
 
-const confirmDrafts = provideWorkbenchDrafts(bi)
+const { confirmLeave: confirmDrafts } = provideWorkbenchDrafts(bi)
 function mayLeave(): boolean {
   return !sessionCurrent() || (confirmDrafts()
     && (refreshQueue.value?.confirmRuleLeave() ?? true)
@@ -855,6 +855,7 @@ const router = useRouter()
 // summary and immediately opening its rules). History and links use the same parser.
 const workspaceQuery = shallowRef<LocationQuery>(route.query ?? {})
 const panelVersion = ref(0)
+/** The filtered list a project was opened from. Kept while its other pages are open, until the list is shown again. */
 let returnList: StockPrepListQuery | null = null
 
 function first(raw: LocationQuery[string] | undefined): string {
@@ -915,7 +916,7 @@ function applyQuery(query: LocationQuery): void {
   if (expired.value) return
   if (changesPanel(query)) {
     panelVersion.value++
-    returnList = null
+    if (readWorkspace(query).view?.key === 'home') returnList = null
     closeHelp()
   }
   workspaceQuery.value = query

@@ -2444,6 +2444,234 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-summary"]')?.getAttribute('data-project-no')).toBe(first)
   })
 
+  it.each(['refresh-queue', 'confirmation-queue'])('returns to the filtered list after a visit to %s, once, and not after the menu', async (queue) => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
+    answerListReads()
+    const projectNo = 'SYN-OLD-1'
+    const filters = { q: projectNo, status: 'pending_decision', source: 'mvp', removed: '1', sel: projectNo }
+    const { root, router } = await mountRouted({ tab: 'home', ...filters })
+    const click = async (id: string) => {
+      ;(await waitForSelector(root, `[data-testid="stock-prep-${id}"]:enabled`) as HTMLButtonElement).click()
+      await flushUi()
+    }
+    const query = () => router.currentRoute.value.query
+    const shown = query()
+    const openAndVisit = async () => {
+      await click('project-summary-open-board')
+      await vi.waitFor(() => expect(query()).toEqual({ projectNo }))
+      await click(`tab-${queue}`)
+      await vi.waitFor(() => expect(query()).toEqual({ tab: queue, projectNo }))
+    }
+    await openAndVisit()
+    await router.push({ query: { projectNo } })
+    await click('project-board-back-home')
+    const { tab: _tab, ...restored } = shown
+    await vi.waitFor(() => expect(query()).toEqual(restored))
+    await vi.waitFor(() => expect(listed(root)).toEqual([projectNo]))
+    expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!.value).toBe(projectNo)
+    expect(root.querySelector('[data-testid="stock-prep-project-summary"]')?.getAttribute('data-project-no')).toBe(projectNo)
+
+    // The menu shows the plain list, and that is then the list to come back to.
+    await openAndVisit()
+    await click('tab-home')
+    await vi.waitFor(() => expect(query()).toEqual({ tab: 'home' }))
+    await router.push({ query: { projectNo } })
+    await click('project-board-back-home')
+    await vi.waitFor(() => expect(query()).toEqual({}))
+    await vi.waitFor(() => expect(listed(root)).toHaveLength(3))
+  })
+
+  describe('leaving while a pull is not finished', () => {
+    const first = 'SYN-OLD-1'
+    const other = 'SYN-OLD-2'
+    const running = '还在拉取数据，现在离开会停在半路，备料表可能不完整，要重新拉取才能补齐。确定离开吗？'
+    const waiting = '拉取正在等您确认，现在离开就停在这里，还没写入的数据要重新拉取才有。确定离开吗？'
+    const actions = '/api/integration/table-actions/'
+    const activeTarget = { projectNo: first, status: 'active', sheetId: 'syn-sheet', viewId: 'syn-view', rowCount: 3, activeRowCount: 3,
+      rowCountBounded: false, may: { create: false, archive: false, restore: false } }
+    let confirm: ReturnType<typeof vi.spyOn>
+    let target: Record<string, unknown> | null
+    let finishRead: () => void
+    let finishWrite: () => void
+    let chunks: number
+
+    beforeEach(() => {
+      h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
+      answerListReads()
+      target = null
+      chunks = 0
+      confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      const read = new Promise<void>(resolve => { finishRead = resolve })
+      const written = new Promise<void>(resolve => { finishWrite = resolve })
+      const lists = h.apiFetch.getMockImplementation()!
+      const ok = (data: unknown) => Response.json({ ok: true, data })
+      h.apiFetch.mockImplementation(async (url: string, options?: RequestInit) => {
+        const path = url.split('?')[0]
+        if (path.endsWith('/target')) {
+          return target ? ok(target) : Response.json({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }, { status: 404 })
+        }
+        if (path.endsWith('/project-fields')) return ok({ status: 'active', fields: {}, may: { update: true } })
+        if (!path.startsWith(actions)) return lists(url, options)
+        if (path.endsWith('/dry-run-jobs')) {
+          // Before the press the page only looks for an earlier trial.
+          if (options?.method === 'POST') return ok({ jobId: 'syn-trial', status: 'running' })
+          if (!h.apiFetch.mock.calls.some(([called, sent]) => called.includes('/dry-run-jobs') && sent?.method === 'POST')) {
+            return Response.json({ ok: false, error: { code: 'NOT_FOUND' } }, { status: 404 })
+          }
+          await read
+          return ok({ status: 'succeeded', result: { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} } })
+        }
+        const job = { jobId: 'syn-large', status: 'completed', authoritative: true }
+        if (path.endsWith('/apply-jobs')) return ok({ jobId: 'syn-write', status: 'queued', counts: {} })
+        if (path.endsWith('/syn-write/run')) {
+          chunks += 1
+          await written
+          return ok({ jobId: 'syn-write', status: 'succeeded', counts: { created: 5 } })
+        }
+        if (path.endsWith('/plan')) return ok({ ...job, evidence: { plan: { counts: { add: 5, update: 0, skip: 0, inactive: 0, manual_confirm: 0 } } } })
+        if (path.includes('/large-bom/')) return ok(job)
+        return Response.json({ ok: false }, { status: 404 })
+      })
+    })
+    afterEach(() => confirm.mockRestore())
+
+    const phase = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')
+    const press = async (root: HTMLElement, id: string) => {
+      ;(await waitForSelector(root, `[data-testid="stock-prep-${id}"]:enabled`) as HTMLButtonElement).click()
+      await flushUi()
+    }
+    const closing = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    async function pull() {
+      const mounted = await mountRouted({ projectNo: first }, { projectNo: other })
+      await press(mounted.root, 'project-sync-run')
+      return mounted
+    }
+    async function pullUntilWriting() {
+      const mounted = await pull()
+      finishRead()
+      await vi.waitFor(() => expect(phase(mounted.root)).toBe('applying'))
+      await vi.waitFor(() => expect(chunks).toBe(1))
+      return mounted
+    }
+    async function openOther(root: HTMLElement) {
+      await press(root, 'project-board-switch')
+      const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-board-input"]')!
+      input.value = other
+      input.dispatchEvent(new Event('input'))
+      await press(root, 'project-board-open')
+    }
+
+    it('asks once on every way out of a background write; staying keeps the page and the write', async () => {
+      const { root, router } = await pullUntilWriting()
+      const panel = root.querySelector('[data-testid="stock-prep-large-bom-pull"]')
+      const ways: Array<() => unknown> = [
+        () => historyStep(router, 'back'),
+        () => router.push('/stock-prep'),
+        () => router.push({ query: { projectNo: other } }),
+        () => router.push({ query: { bomReview: 'syn-review' } }),
+        () => router.push('/elsewhere'),
+        () => press(root, 'tab-refresh-queue'),
+        () => press(root, 'tab-home'),
+        () => press(root, 'project-board-back-home'),
+      ]
+      for (const [index, leave] of ways.entries()) {
+        await leave()
+        await flushUi()
+        expect(confirm, `way ${index}`).toHaveBeenCalledTimes(index + 1)
+        expect(confirm).toHaveBeenLastCalledWith(running)
+        expect(router.currentRoute.value.query, `way ${index}`).toEqual({ projectNo: first })
+        expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]'), `way ${index}`).toBe(panel)
+      }
+      expect(closing()).toBe(true)
+      // The address names the same page, so nothing stops.
+      await router.replace({ query: { projectNo: first, tab: 'project-board' } })
+      expect(confirm).toHaveBeenCalledTimes(ways.length)
+
+      finishWrite()
+      await vi.waitFor(() => expect(phase(root)).toBe('done'))
+      expect(closing()).toBe(false)
+      await historyStep(router, 'back')
+      expect(router.currentRoute.value.query).toEqual({ projectNo: other })
+      expect(confirm).toHaveBeenCalledTimes(ways.length)
+    })
+
+    it('leaves on a yes, without a second question', async () => {
+      const { root, router } = await pullUntilWriting()
+      confirm.mockReturnValue(true)
+      await press(root, 'project-board-back-home')
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({}))
+      expect(confirm.mock.calls).toEqual([[running]])
+      expect(phase(root)).toBeUndefined()
+      expect(closing()).toBe(false)
+    })
+
+    it('does not ask when another project is opened beside a write that goes on', async () => {
+      const { root, router } = await pullUntilWriting()
+      await openOther(root)
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: other }))
+      expect(confirm).not.toHaveBeenCalled()
+      expect(phase(root)).toBe('applying')
+      // This page still writes the first project, so leaving it does ask.
+      await router.push('/stock-prep')
+      expect(confirm.mock.calls).toEqual([[running]])
+      finishWrite()
+      await vi.waitFor(() => expect(phase(root)).toBe('done'))
+    })
+
+    it('names the unsaved edits in the same question while PLM is still being read', async () => {
+      target = activeTarget
+      const { root, router } = await mountRouted({ projectNo: first }, { projectNo: other })
+      const note = await waitForSelector(root, '[data-testid="stock-prep-project-fields-note"]:enabled') as HTMLInputElement
+      note.value = 'edited draft'
+      note.dispatchEvent(new Event('input'))
+      await press(root, 'project-sync-run')
+      await press(root, 'project-sync-target-prompt-confirm')
+      await historyStep(router, 'back')
+      expect(confirm.mock.calls).toEqual([[running.replace('。确定', '；没保存的修改也会丢失。确定')]])
+      expect(router.currentRoute.value.query).toEqual({ projectNo: first })
+      expect(root.contains(note)).toBe(true)
+      expect(note.value).toBe('edited draft')
+      confirm.mockReturnValue(true)
+      await historyStep(router, 'back')
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(router.currentRoute.value.query).toEqual({ projectNo: other })
+      expect(chunks).toBe(0)
+    })
+
+    it('keeps an open question on a no, also when another project is opened', async () => {
+      target = activeTarget
+      const { root, router } = await pull()
+      const question = await waitForSelector(root, '[data-testid="stock-prep-project-sync-target-prompt"]')
+      await historyStep(router, 'back')
+      await openOther(root)
+      expect(confirm.mock.calls).toEqual([[waiting], [waiting]])
+      expect(router.currentRoute.value.query).toEqual({ projectNo: first })
+      expect(root.contains(question)).toBe(true)
+      expect(closing()).toBe(true)
+      await press(root, 'project-sync-target-prompt-cancel')
+      expect(closing()).toBe(false)
+      await historyStep(router, 'back')
+      expect(router.currentRoute.value.query).toEqual({ projectNo: other })
+      expect(confirm).toHaveBeenCalledTimes(2)
+    })
+
+    it('guards a pull started on the list, and opens its project without a question', async () => {
+      const { root, router } = await mountRouted({ tab: 'home', q: first }, { tab: 'help' })
+      await press(root, 'home-pull-project')
+      const address = router.currentRoute.value.fullPath
+      await historyStep(router, 'back')
+      expect(confirm.mock.calls).toEqual([[running]])
+      expect(router.currentRoute.value.fullPath).toBe(address)
+      finishRead()
+      await vi.waitFor(() => expect(router.currentRoute.value.query.projectNo).toBe(first))
+      expect(confirm).toHaveBeenCalledOnce()
+      await press(root, 'project-sync-target-prompt-confirm')
+      await vi.waitFor(() => expect(chunks).toBe(1))
+      finishWrite()
+      await vi.waitFor(() => expect(phase(root)).toBe('done'))
+    })
+  })
+
   it.each(['project-query', 'home'])('leaving the list clears a bare `?tab=%s` — no filter key left is not "clean"', async (tab) => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.route.query = { tab, keep: 'context' }

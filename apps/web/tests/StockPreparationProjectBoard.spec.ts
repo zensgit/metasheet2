@@ -2663,6 +2663,27 @@ describe('项目备料页 — the operator project board', () => {
       else expect(projectNo.value).toBe(way === 'home' ? '' : 'SYN-OTHER')
     })
 
+    it('asks one question for a pull that waits for an answer and the edits of both editors', async () => {
+      routeRules()
+      const { root, projectNo } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) }, { syncApi: syncApiDouble() })
+      const choice = await editRules(root)
+      const name = await editYida(root)
+      await runPullPanel(root)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]')).not.toBeNull()
+      const question = '拉取正在等您确认，现在离开就停在这里，还没写入的数据要重新拉取才有；没保存的修改也会丢失。确定离开吗？'
+      await wayOut.home(root)
+      await wayOut.address(root, projectNo)
+      expect(confirm.mock.calls).toEqual([[question], [question]])
+      expect(projectNo.value).toBe(PROJECT_NO)
+      expect(root.querySelector(ruleChoice)).toBe(choice)
+      expect(root.querySelector(yidaName)).toBe(name)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]')).not.toBeNull()
+      confirm.mockReset().mockReturnValue(true)
+      await wayOut.home(root)
+      expect(confirm.mock.calls).toEqual([[question]])
+      expect(projectNo.value).toBe('')
+    })
+
     it.each(['rules', 'YiDa'])('asks nothing while the %s part is saving, and keeps the other part’s edits', async saving => {
       let answer!: (response: Response) => void
       const write = () => new Promise<Response>(resolve => { answer = resolve })
