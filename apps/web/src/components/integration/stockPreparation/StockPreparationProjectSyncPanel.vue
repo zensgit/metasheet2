@@ -201,15 +201,18 @@
           <strong>{{ bi(keptDuplicatesPrompt.zh, keptDuplicatesPrompt.en) }}</strong>
           <span>{{ bi(keptDuplicatesPrompt.zhNext ?? '', keptDuplicatesPrompt.enNext ?? '') }}</span>
         </div>
-        <!-- Parts renamed in PLM: the same rule. The rest of the write is in the preview line above. -->
+        <!-- Parts renamed in PLM, and old rows that nobody can pair with today's lines: the same rule. The rest of the write
+             is in the preview line above. -->
         <div
-          v-if="identityChangesPrompt"
+          v-if="identityChangesPrompts.length > 0"
           ref="identityChangesEl"
           class="sp-sync__kept"
           data-testid="stock-prep-project-sync-target-prompt-identity-changes"
         >
-          <strong>{{ bi(identityChangesPrompt.zh, identityChangesPrompt.en) }}</strong>
-          <span>{{ bi(identityChangesPrompt.zhNext ?? '', identityChangesPrompt.enNext ?? '') }}</span>
+          <template v-for="(text, index) in identityChangesPrompts" :key="index">
+            <strong>{{ bi(text.zh, text.en) }}</strong>
+            <span>{{ bi(text.zhNext ?? '', text.enNext ?? '') }}</span>
+          </template>
         </div>
         <div class="sp-sync__target-actions">
           <button
@@ -785,6 +788,7 @@ import {
   stockPrepProjectTargetPlain,
   stockPrepProjectTargetRowCountText,
   stockPrepProjectTargetWritePreviewText,
+  stockPrepReplacedRowsPromptText,
   stockPrepStepOutcomeText,
   stockPrepSyncReasonPlain,
   stockPrepSyncVerdictPlain,
@@ -1319,11 +1323,15 @@ const keptDuplicatesPrompt = computed<StockPrepPlainEntry | null>(() => {
   if (!request || request.kind !== 'write' || !request.keptDuplicates) return null
   return stockPrepKeptDuplicatesPromptText(request.keptDuplicates, submittedProjectNo.value, request.planned)
 })
-/** Parts renamed in PLM in this write: the note's two sentences, or null when the plan holds none. */
-const identityChangesPrompt = computed<StockPrepPlainEntry | null>(() => {
+/** Parts renamed in PLM, and old rows that nobody can pair, in this write: two sentences for each, none when the plan holds none. */
+const identityChangesPrompts = computed<StockPrepPlainEntry[]>(() => {
   const request = targetPrompt.value?.request
-  if (!request || request.kind !== 'write' || !request.identityChanges) return null
-  return stockPrepIdentityChangesPromptText(request.identityChanges)
+  if (!request || request.kind !== 'write' || !request.identityChanges) return []
+  const { rowCount, replacedRowCount = 0, replacedLineCount = 0 } = request.identityChanges
+  return [
+    ...(rowCount > 0 ? [stockPrepIdentityChangesPromptText(request.identityChanges)] : []),
+    ...(replacedRowCount > 0 ? [stockPrepReplacedRowsPromptText({ replacedRowCount, replacedLineCount })] : []),
+  ]
 })
 /** 批次标识 BI-3 (§4.4, P-4): the create path's write prompt says whether the write will be recorded as a pull batch. */
 const pullBatchPromptText = computed<string>(() => {

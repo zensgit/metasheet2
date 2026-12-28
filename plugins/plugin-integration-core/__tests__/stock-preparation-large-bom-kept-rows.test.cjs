@@ -15,6 +15,17 @@
 //         was; a new expansion with the yes writes only the missing rows
 //   KR-5  a plan without kept rows: approved on an empty body, its stored approval has no new key
 //
+// AND WHAT A PERSON FILLED IN STAYS WITH ITS LINE, on both lanes over the same sheet:
+//
+//   KR-6  one line, two, one, two: a row stays the row of its line, the other one comes and goes, and pulling again
+//         writes nothing
+//   KR-7  rows that cannot be paired: held, with the numbers; written only under a yes that repeats the number of old rows;
+//         the entries stay in the inactive rows
+//   KR-8  large lane: a run that breaks off after a yes never gives an old row to a line, and the pull-batch plan covers
+//         the rows that only the yes adds
+//
+//   KR-9  sheets written by the old planner keep their active replacement row after an upgrade
+//
 // Synthetic values only.
 
 const assert = require('node:assert/strict')
@@ -34,11 +45,12 @@ const plain = (value) => JSON.parse(JSON.stringify(value === undefined ? null : 
 
 /** `lines` order lines of ONE part: more than one is one material group that only a saved choice can tell apart. */
 async function world({ lines = 3 } = {}, run) {
+  let orderLines = Array.from({ length: lines }, (_, index) => [(index + 1) * 10, index + 2])
   const source = harness.makeSourceAdapter(PROJECT)
   const readBase = source.adapter.read
   source.adapter.read = async (input = {}) => {
     if (input.object !== 'DN_PDM_OrderDetailInfo') return readBase(input)
-    const rows = Array.from({ length: lines }, (_, index) => ({ order_id: 'ORDER-SYN', part_id: 'PART-SYN', quantity: String(index + 2), sort_id: String((index + 1) * 10) }))
+    const rows = orderLines.map(([sortId, quantity]) => ({ order_id: 'ORDER-SYN', part_id: 'PART-SYN', quantity: String(quantity), sort_id: String(sortId) }))
     return { records: rows.filter((row) => Object.entries(input.filters || {}).every(([field, wanted]) => row[field] === wanted)), nextCursor: null, done: true }
   }
   const h = harness.mountProjectSheetRoutes({
@@ -49,6 +61,7 @@ async function world({ lines = 3 } = {}, run) {
   const call = (method, routePath, { params = {}, body = {}, query = {} } = {}) => harness.call(h.routes, method, routePath, {
     user: ADMIN, params: { actionId: ACTION_ID, ...params }, body, query: { tenantId: TENANT, ...query },
   })
+  const patches = harness.replayPatches(h.records)
   const storage = h.context.storage
   const applyJobs = () => Array.from(storage.entries()).filter(([key]) => String(key).startsWith('stock-preparation:large-bom:apply:'))
   const w = {
@@ -68,6 +81,30 @@ async function world({ lines = 3 } = {}, run) {
     },
     approve: (jobId, body) => call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId }, body }),
     chunk: (jobId, applyJobId) => call('POST', `${JOBS_PATH}/:jobId/apply-jobs/:applyJobId/run`, { params: { jobId, applyJobId } }),
+    setLines: (next) => { orderLines = next },
+    rows: async () => (await h.records.queryRecords({ sheetId: w.sheetId })).map((record) => ({
+      id: record.id, ...Object.fromEntries(Object.entries(record.data).map(([key, value]) => [key.replace(/^fld_[^_]+_/, ''), value])),
+    })),
+    /** What a person types into a row: here the quantity it stood for, so a test sees when an entry changes its line. */
+    async fill() {
+      for (const record of await h.records.queryRecords({ sheetId: w.sheetId })) {
+        const prefix = Object.keys(record.data).find((key) => key.endsWith('_rawQuantity')).slice(0, -'rawQuantity'.length)
+        if (!record.data[`${prefix}notes`]) patches.push({ recordId: record.id, sheetId: w.sheetId, changes: { [`${prefix}notes`]: `for ${record.data[`${prefix}rawQuantity`]}` } })
+      }
+    },
+    state: async () => (await w.rows()).map((row) => `${row.active === false ? '-' : ''}${Number(row.rawQuantity)}: ${row.notes || ''}`).sort(),
+    /** One pull of one lane, with the yes to kept rows where the page would send it. */
+    async pull(lane, confirm = {}) {
+      const body = (plan) => ({ ...(plan.duplicateExpandedKeyResolution?.resolvedGroupCount ? { acceptDuplicateResolution: true } : {}), ...confirm })
+      if (lane === 'small') {
+        const parameters = { projectNo: PROJECT }
+        const { evidence: { plan }, dryRunToken } = (await call('POST', '/api/integration/table-actions/:actionId/dry-run', { body: { parameters } })).body.data
+        return { plan, res: await call('POST', '/api/integration/table-actions/:actionId/apply', { body: { parameters, confirm: { dryRunToken, ...body(plan) } } }) }
+      }
+      const { jobId, plan } = await w.planned()
+      const res = await w.approve(jobId, { confirm: body(plan) })
+      return { plan, res: res.statusCode === 202 ? await w.chunk(jobId, res.body.data.jobId) : res }
+    },
     async keepAll() {
       const { plan } = await w.planned()
       const { fingerprint } = plan.duplicateExpandedKeyDiagnostics.groups[0]
@@ -80,7 +117,7 @@ async function world({ lines = 3 } = {}, run) {
     },
   }
   try {
-    h.seedRegistryRow(PROJECT)
+    w.sheetId = h.seedRegistryRow(PROJECT).sheetId
     await run(w)
   } finally {
     h.restore()
@@ -200,6 +237,151 @@ test('KR-5 a plan without kept rows is approved on an empty body and its stored 
       const ran = await w.chunk(jobId, approved.body.data.jobId)
       assert.equal(ran.body.data.status, 'succeeded', JSON.stringify(ran.body))
       assert.equal(w.writes(), 1)
+    })
+  }
+})
+
+const LANES = ['small', 'large']
+function assertPulled({ plan, res }, counts, label) {
+  assert.equal(res.statusCode < 300 && res.body.data.status, 'succeeded', `${label}: ${JSON.stringify(res.body)}`)
+  assert.deepEqual([plan.counts.add, plan.counts.update, plan.counts.inactive, plan.counts.manual_confirm], counts, label)
+}
+
+test('KR-6 one line, two, one, two: each row stays the row of its line, and a second pull writes nothing', async () => {
+  const [one, two] = [[[10, 2]], [[10, 2], [20, 3]]]
+  for (const lane of LANES) {
+    await world({}, async (w) => {
+      w.setLines(two)
+      await w.keepAll()
+      w.setLines(one)
+      assertPulled(await w.pull(lane), [1, 0, 0, 0], lane)
+      await w.fill()
+      const [first] = await w.rows()
+      const steps = [
+        [two, [1, 0, 0, 0], ['2: for 2', '3: ']],
+        [one, [0, 0, 1, 0], ['-3: for 3', '2: for 2']],
+        [two, [0, 1, 0, 0], ['2: for 2', '3: for 3']],
+        [[[20, 3]], [0, 0, 1, 0], ['-2: for 2', '3: for 3']],
+      ]
+      for (const [lines, counts, state] of steps) {
+        w.setLines(lines)
+        assertPulled(await w.pull(lane), counts, `${lane} ${JSON.stringify(lines)}`)
+        assert.deepEqual(await w.state(), state, `${lane} ${JSON.stringify(lines)}`)
+        const writes = w.writes()
+        assertPulled(await w.pull(lane), [0, 0, 0, 0], `${lane} again`)
+        assert.equal(w.writes(), writes, `${lane}: nothing written`)
+        await w.fill()
+      }
+      const rows = await w.rows()
+      assert.equal(rows[0].id, first.id)
+      assert.equal(rows[0].idempotencyKey, first.idempotencyKey, 'the row written alone kept its key')
+      assert.equal(new Set(rows.map((row) => row.idempotencyKey)).size, rows.length)
+    })
+  }
+})
+
+test('KR-7 rows that nobody can pair with a line are written only under a yes with their number, and no entry changes its line', async () => {
+  for (const lane of LANES) {
+    await world({ lines: 2 }, async (w) => {
+      await w.keepAll()
+      assertPulled(await w.pull(lane), [2, 0, 0, 0], lane)
+      await w.fill()
+      // The first line went and the second took its number, or the second went and the first changed.
+      w.setLines([[10, 3]])
+      const writes = w.writes()
+      for (const confirm of [{}, { acceptIdentityUpdates: true }, { acceptIdentityUpdates: true, replacedRowCount: 1 }, { acceptIdentityUpdates: 'true', replacedRowCount: 2 }, { replacedRowCount: 2 }]) {
+        const { plan, res } = await w.pull(lane, confirm)
+        assert.deepEqual(plan.identityChanges, { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 2, replacedLineCount: 1, onlyHolds: true })
+        assert.deepEqual([res.statusCode, res.body.error.code], [409, lane === 'small' ? 'TABLE_ACTION_MANUAL_CONFIRM_REQUIRED' : 'LARGE_BOM_APPLY_MANUAL_CONFIRM_ACK_REQUIRED'], JSON.stringify(confirm))
+        assert.equal(JSON.stringify(plan).includes(PROJECT) || JSON.stringify(plan).includes('SYN-0001'), false, 'values-free')
+      }
+      assert.equal(w.writes(), writes, `${lane}: nothing written without the yes`)
+
+      const { res } = await w.pull(lane, { acceptIdentityUpdates: true, replacedRowCount: 2 })
+      assert.equal(res.statusCode < 300 && res.body.data.status, 'succeeded', JSON.stringify(res.body))
+      if (lane === 'large') assert.equal(w.applyJobs().at(-1)[1].approval.acceptIdentityUpdates, true, 'the yes is recorded')
+      assert.deepEqual(await w.state(), ['-2: for 2', '-3: for 3', '3: '], lane)
+      assertPulled(await w.pull(lane), [0, 0, 0, 0], `${lane} again`)
+    })
+  }
+})
+
+test('KR-8 a large run that breaks off after the yes gives no old row to a line, and the pull-batch plan covers what the yes adds', async () => {
+  for (const landed of [0, 1, 2]) {
+    await world({ lines: 2 }, async (w) => {
+      await w.keepAll()
+      assertPulled(await w.pull('large'), [2, 0, 0, 0], 'first')
+      await w.fill()
+      w.setLines([[10, 3]])
+      const { jobId } = await w.planned()
+      const approved = await w.approve(jobId, { confirm: { acceptIdentityUpdates: true, replacedRowCount: 2 } })
+      const [key, job] = w.applyJobs().at(-1)
+      assert.deepEqual(job.plan.decisions.map((entry) => entry.decision), ['inactive', 'inactive', 'add'], 'the old rows go first')
+      if (landed) {
+        await w.storage.set(key, { ...plain(job), plan: { ...plain(job.plan), decisions: plain(job.plan.decisions).slice(0, landed) } })
+        assert.equal((await w.chunk(jobId, approved.body.data.jobId)).body.data.status, 'succeeded')
+      }
+      // Somebody pulls again instead of going on with that run.
+      const { plan } = await w.planned()
+      const confirm = plan.counts.manual_confirm ? { acceptIdentityUpdates: true, replacedRowCount: plan.identityChanges.replacedRowCount } : {}
+      assert.equal(Boolean(plan.counts.manual_confirm), landed < 2, 'an old row that is still active is asked about again')
+      assert.equal((await w.pull('large', confirm)).res.body.data.status, 'succeeded')
+      assert.deepEqual(await w.state(), ['-2: for 2', '-3: for 3', '3: '], `broken off after ${landed}`)
+    })
+  }
+  const { planLargeBomBackgroundExpansionJob } = require('../lib/stock-preparation-large-bom-jobs.cjs')
+  await world({ lines: 2 }, async (w) => {
+    await w.keepAll()
+    await w.pull('large')
+    w.setLines([[10, 3]])
+    const { jobId } = await w.planned()
+    const [key, job] = Array.from(w.storage.entries()).find(([, value]) => value && value.jobId === jobId)
+    const seen = []
+    await planLargeBomBackgroundExpansionJob({
+      storage: w.storage, tenantId: job.tenantId, workspaceId: job.workspaceId, projectId: job.projectId, actionId: ACTION_ID, jobId, existingRows: (await w.rows()).map((row) => ({ ...row, rawQuantity: Number(row.rawQuantity) })),
+      pullBatchPlanFor: ({ plan }) => { seen.push(plan.decisions.filter((entry) => entry.decision === 'add').length); return null },
+    })
+    assert.ok(key)
+    assert.deepEqual(seen, [1], 'the writer refuses an added row that the stored pull-batch plan does not cover')
+  })
+})
+
+test('KR-9 a single replacement row filled in after an old-server shrink stays active after upgrade', async () => {
+  for (const lane of LANES) {
+    await world({ lines: 2 }, async (w) => {
+      await w.keepAll()
+      assertPulled(await w.pull(lane), [2, 0, 0, 0], lane)
+      await w.fill()
+      // Before the fix a 2 -> 1 pull wrote one clean row and retired both originals during that same run.
+      const records = await w.h.records.queryRecords({ sheetId: w.sheetId })
+      const prefix = Object.keys(records[0].data).find((key) => key.endsWith('_rawQuantity')).slice(0, -'rawQuantity'.length)
+      const stamp = { [prefix + 'lastPlmRefreshRunId']: 'old-shrink', [prefix + 'lastPlmRefreshAt']: '2026-12-25T09:00:00.000Z' }
+      for (const { id } of records) {
+        await w.h.records.patchRecord({
+          recordId: id, sheetId: w.sheetId,
+          changes: { ...stamp, [prefix + 'active']: false, [prefix + 'lastPlmRefreshDecision']: 'inactive' },
+        })
+      }
+      const first = records.find(({ data }) => Number(data[prefix + 'rawQuantity']) === 2).data
+      const replacement = await w.h.records.createRecord({
+        sheetId: w.sheetId,
+        data: {
+          ...first, ...stamp, [prefix + 'idempotencyKey']: first[prefix + 'idempotencyKey'].split('::duplicate:')[0],
+          [prefix + 'notes']: 'filled again', [prefix + 'lastPlmRefreshDecision']: 'add',
+        },
+      })
+      for (const [lines, counts] of [
+        [[[10, 2]], [0, 0, 0, 0]],
+        [[[10, 5]], [0, 1, 0, 0]],
+        [[[10, 5], [20, 3]], [0, 1, 0, 0]],
+      ]) {
+        w.setLines(lines)
+        assertPulled(await w.pull(lane), counts, lane)
+        const live = (await w.rows()).filter((entry) => entry.active)
+        assert.equal(live.length, lines.length)
+        const refilled = live.find((entry) => entry.id === replacement.id)
+        assert.deepEqual([Number(refilled.rawQuantity), refilled.notes], [lines[0][1], 'filled again'])
+      }
     })
   }
 })

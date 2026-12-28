@@ -391,6 +391,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
   it.each([
     ['', undefined],
     [', and says how many of them are parts renamed in PLM', { rowCount: 2, changedFieldCounts: { componentName: 2 }, onlyHolds: false }],
+    [', and says how many of them nobody can pair', { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 1, replacedLineCount: 1, onlyHolds: false }],
   ])('D-04: a plan holding rows for a person renders confirm_required, honestly, with no deep link%s', async (_label, identityChanges) => {
     const api = doneApi({
       planExpansion: vi.fn().mockResolvedValue(expansionJob({

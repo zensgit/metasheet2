@@ -38,7 +38,9 @@
 // PARTS RENAMED IN PLM ARE ASKED ABOUT IN THE PULL ITSELF. A row whose part kept its place but got another name,
 // code, material or version is held like the others, and the 数据冲突确认 tab does not take it. When such rows are
 // ALL the plan holds, the run asks the person before the write, with the numbers (`identityChangesOf`), and only
-// their yes sends `acceptIdentityUpdates`. The rule above stands: a held plan is still never applied silently.
+// their yes sends `acceptIdentityUpdates`. The rule above stands: a held plan is still never applied silently. The same
+// question covers a specification that left with the PLM name, and the rows of a part with several lines that nobody can
+// pair with today's lines.
 //
 // STEP 4 IS NEVER ALLOWED TO SINK THE IMPORT. `mvp-persist` is flag-gated
 // (MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED) and is a SEPARATE consumer of the source.
@@ -692,11 +694,17 @@ export function plannedCountsOf(counts: Record<string, number> | undefined | nul
   }
 }
 
-/** What a yes to the renamed parts writes: the server plans exactly those held rows as updates. */
+/** What a yes writes: the server plans the renamed parts as updates, old rows without a line as inactive, new lines as added. */
 export function plannedWithIdentityUpdates(
   planned: ReturnType<typeof plannedCountsOf>, renamed: StockPreparationIdentityChanges | null,
 ): ReturnType<typeof plannedCountsOf> {
-  return renamed ? { ...planned, update: planned.update + renamed.rowCount, manualConfirm: 0 } : planned
+  return renamed ? {
+    ...planned,
+    add: planned.add + (renamed.replacedLineCount ?? 0),
+    update: planned.update + renamed.rowCount,
+    inactive: planned.inactive + (renamed.replacedRowCount ?? 0),
+    manualConfirm: 0,
+  } : planned
 }
 
 /** The apply counts — a DIFFERENT vocabulary from the plan's, so never share a reader. */
@@ -1265,17 +1273,21 @@ export function keptDuplicatesOf(
   return rowCount >= groupCount * 2 ? { state: 'kept', groupCount, rowCount } : { state: 'unreadable' }
 }
 
-/** The four columns PLM names a part by (server stock-preparation-conflict-planner.cjs `IDENTITY_FIELD_IDS`). */
-const STOCK_PREP_IDENTITY_FIELD_IDS = ['componentName', 'componentCode', 'material', 'sourceVersion'] as const
+/** The four columns PLM names a part by, and the specification that its name carried (server stock-preparation-conflict-planner.cjs `heldIdentityChangesOf`). */
+const STOCK_PREP_IDENTITY_FIELD_IDS = ['componentName', 'componentCode', 'material', 'sourceVersion', 'componentSpec'] as const
 
 /**
- * Rows whose part kept its place but changed in one of the four columns, how many rows changed in each, and in how many
- * of them a yes also empties the specification (absent: none).
+ * Rows whose part kept its place but changed in one of these columns, how many rows changed in each, and in how many
+ * of them a yes also empties the specification (absent: none). Next to them, both absent for none: the old rows of parts
+ * with several lines that nobody can pair with today's lines, and those lines. A yes makes the rows inactive and adds the
+ * lines blank.
  */
 export interface StockPreparationIdentityChanges {
   rowCount: number
   fields: readonly { fieldId: typeof STOCK_PREP_IDENTITY_FIELD_IDS[number]; rowCount: number }[]
   clearedSpecCount?: number
+  replacedRowCount?: number
+  replacedLineCount?: number
 }
 
 /**
@@ -1288,25 +1300,35 @@ export function identityChangesOf(
 ): StockPreparationIdentityChanges | null {
   const raw = plan?.evidence?.plan?.identityChanges
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const stanza = raw as { rowCount?: unknown; changedFieldCounts?: unknown; clearedSpecCount?: unknown; onlyHolds?: unknown }
+  const stanza = raw as { rowCount?: unknown; changedFieldCounts?: unknown; clearedSpecCount?: unknown; replacedRowCount?: unknown; replacedLineCount?: unknown; onlyHolds?: unknown }
+  const noneWhenAbsent = (count: unknown): number | null => (count === undefined ? 0 : nonNegativeIntegerOrNull(count))
   const rowCount = nonNegativeIntegerOrNull(stanza.rowCount)
-  if (stanza.onlyHolds !== true || !rowCount || rowCount !== plan?.counts?.manual_confirm) return null
-  const clearedSpecCount = stanza.clearedSpecCount === undefined ? 0 : nonNegativeIntegerOrNull(stanza.clearedSpecCount)
+  const replacedRowCount = noneWhenAbsent(stanza.replacedRowCount)
+  const replacedLineCount = noneWhenAbsent(stanza.replacedLineCount)
+  if (stanza.onlyHolds !== true || rowCount === null || replacedRowCount === null || replacedLineCount === null) return null
+  const heldCount = rowCount + replacedRowCount + replacedLineCount
+  if (heldCount === 0 || heldCount !== plan?.counts?.manual_confirm || (replacedRowCount === 0) !== (replacedLineCount === 0)) return null
+  const clearedSpecCount = noneWhenAbsent(stanza.clearedSpecCount)
   if (clearedSpecCount === null || clearedSpecCount > rowCount) return null
   const counts = stanza.changedFieldCounts
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null
   const entries = counts as Record<string, unknown>
   const fields = STOCK_PREP_IDENTITY_FIELD_IDS.filter((fieldId) => entries[fieldId] !== undefined)
     .map((fieldId) => ({ fieldId, rowCount: nonNegativeIntegerOrNull(entries[fieldId]) ?? 0 }))
-  if (fields.length === 0 || fields.length !== Object.keys(entries).length) return null
+  if ((fields.length === 0) !== (rowCount === 0) || fields.length !== Object.keys(entries).length) return null
   if (!fields.every((field) => field.rowCount > 0 && field.rowCount <= rowCount)) return null
-  return { rowCount, fields, ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}) }
+  return {
+    rowCount,
+    fields,
+    ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}),
+    ...(replacedRowCount > 0 ? { replacedRowCount, replacedLineCount } : {}),
+  }
 }
 
-/** Renamed parts that wait behind other held rows: for a sentence on the page, never for a yes. */
+/** All the held rows that the pull itself asks about: for a sentence on the page, never for a yes. */
 export function waitingIdentityRowsOf(plan: Pick<StockPreparationProjectSyncPlan, 'counts' | 'evidence'> | null | undefined): number {
-  const raw = plan?.evidence?.plan?.identityChanges as { rowCount?: unknown } | null | undefined
-  return Math.min(intOf(raw?.rowCount), intOf(plan?.counts?.manual_confirm))
+  const raw = plan?.evidence?.plan?.identityChanges as { rowCount?: unknown; replacedRowCount?: unknown; replacedLineCount?: unknown } | null | undefined
+  return Math.min(intOf(raw?.rowCount) + intOf(raw?.replacedRowCount) + intOf(raw?.replacedLineCount), intOf(plan?.counts?.manual_confirm))
 }
 
 /** The preview's two hold counts and an explicit reopen reason, or null when absent. */
@@ -1481,13 +1503,16 @@ export interface StockPreparationProjectSyncApi {
 export interface StockPreparationWriteAcknowledgements {
   acceptDuplicateResolution?: true
   acceptIdentityUpdates?: true
-  /** Goes with `acceptIdentityUpdates`: how many specifications the operator was told this empties. Absent for none. */
+  /** Go with `acceptIdentityUpdates`: how many specifications the operator was told this empties, and how many old rows it makes inactive. Absent for none. */
   clearedSpecCount?: number
+  replacedRowCount?: number
 }
 
 /** The operator's yes to the shown rows, as the server asks for it. */
-export function identityUpdatesYes({ clearedSpecCount }: { clearedSpecCount?: number }): StockPreparationWriteAcknowledgements {
-  return { acceptIdentityUpdates: true, ...(clearedSpecCount ? { clearedSpecCount } : {}) }
+export function identityUpdatesYes(
+  { clearedSpecCount, replacedRowCount }: { clearedSpecCount?: number; replacedRowCount?: number },
+): StockPreparationWriteAcknowledgements {
+  return { acceptIdentityUpdates: true, ...(clearedSpecCount ? { clearedSpecCount } : {}), ...(replacedRowCount ? { replacedRowCount } : {}) }
 }
 
 /** The reconcile's counts, and the held rows it could not put on 「数据冲突确认」 (counts per conflict type). */
@@ -1749,7 +1774,7 @@ function missingComponentsFallbackReason(error: unknown): StockPreparationMissin
 // the run
 // ---------------------------------------------------------------------------
 
-/** What a plan writes only on a yes that names it: rows kept apart, and parts renamed in PLM. */
+/** What a plan writes only on a yes that names it: rows kept apart, and rows that changed in PLM. */
 export interface StockPreparationWriteNotes {
   keptDuplicates?: StockPreparationKeptDuplicates
   identityChanges?: StockPreparationIdentityChanges
@@ -1764,7 +1789,9 @@ export type StockPreparationWriteAnswer = boolean | ({ confirmed: true } & Stock
 
 /** Is this the same note: the same rows, changed in the same columns? */
 function sameIdentityChanges(named: StockPreparationIdentityChanges | undefined, shown: StockPreparationIdentityChanges): boolean {
-  return named?.rowCount === shown.rowCount && named.clearedSpecCount === shown.clearedSpecCount && named.fields.length === shown.fields.length
+  return named?.rowCount === shown.rowCount && named.clearedSpecCount === shown.clearedSpecCount
+    && named.replacedRowCount === shown.replacedRowCount && named.replacedLineCount === shown.replacedLineCount
+    && named.fields.length === shown.fields.length
     && named.fields.every((field, index) => field.fieldId === shown.fields[index].fieldId && field.rowCount === shown.fields[index].rowCount)
 }
 
@@ -1789,16 +1816,16 @@ export async function writeNotesStop(
 }
 
 /**
- * The held rows the reconcile could not put on 「数据冲突确认」, counted per conflict type. The renamed parts are counted
- * apart: the pull asks about those itself once nothing else is held.
+ * The held rows the reconcile could not put on 「数据冲突确认」, counted per conflict type. Renamed parts and rows that
+ * nobody can pair are counted apart: the pull asks about those itself once nothing else is held.
  */
 function heldWithoutPageOf(evidence: StockPreparationReconcileAnswer['evidence']) {
   const anonymous = evidence?.anonymousHoldIdentity as { deferredByFamily?: unknown } | null | undefined
   const byType = [evidence?.outOfScopeManualConfirm, anonymous?.deferredByFamily]
     .flatMap((counts) => (counts && typeof counts === 'object' ? Object.entries(counts) : []))
-  const { component_identity_conflict: identityRows = 0, ...withoutPage } = Object.fromEntries(byType.filter(([type, count]) => (
+  const { component_identity_conflict: renamed = 0, unmatched_duplicate_row: unmatched = 0, ...withoutPage } = Object.fromEntries(byType.filter(([type, count]) => (
     /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(type) && intOf(count) > 0))) as Record<string, number>
-  return { identityRows, withoutPage }
+  return { identityRows: renamed + unmatched, withoutPage }
 }
 
 /**
@@ -1940,7 +1967,7 @@ export async function runStockPreparationProjectSync(
   if (identityChanges) {
     // Not reconciled: the ledger does not take these rows, and nothing else is held. The question comes with the write.
     pendingConfirmCount = 0
-    record(result(2, 'confirm-queue', 'skip', 'CONFIRMATIONS_ASKED_AT_WRITE', { identityRows: identityChanges.rowCount }))
+    record(result(2, 'confirm-queue', 'skip', 'CONFIRMATIONS_ASKED_AT_WRITE', { identityRows: waitingIdentityRowsOf(plan) }))
   } else if (!held) {
     record(result(2, 'confirm-queue', 'skip', 'NOTHING_TO_CONFIRM', { manualConfirm: 0 }))
   } else {
@@ -2018,7 +2045,7 @@ export async function runStockPreparationProjectSync(
     if (stop) {
       record(result(3, 'apply', STOCK_PREP_WRITE_DECLINED_REASONS.includes(stop) ? 'skip' : 'fail', stop, {
         ...(kept ? { keptGroups: kept.groupCount, keptRows: kept.rowCount } : {}),
-        ...(identityChanges ? { identityRows: identityChanges.rowCount } : {}),
+        ...(identityChanges ? { identityRows: waitingIdentityRowsOf(plan) } : {}),
       }))
       record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
       return done()

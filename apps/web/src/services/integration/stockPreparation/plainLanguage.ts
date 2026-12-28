@@ -3843,8 +3843,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'While there are such rows, nothing in the project is written this time. Steps 2 and 3 say what to do.',
   }),
   PLAN_IDENTITY_CHANGES: Object.freeze({
-    zh: '算好了,其中有几行在 PLM 里改了名称、图号、材料或源版本',
-    en: 'Planned; some rows got another name, code, material or version in PLM',
+    zh: '算好了,其中有几行在 PLM 里改了内容',
+    en: 'Planned; some rows changed in PLM',
     zhNext: '写入前会先请您确认这几行,不用去「数据冲突确认」。',
     enNext: 'You are asked about these rows before anything is written; there is nothing to do in “Data Conflicts”.',
   }),
@@ -5407,17 +5407,22 @@ export function stockPrepProjectTargetWritePreviewText(planned: {
  */
 export function stockPrepKeptDuplicatesPromptText(
   kept: { groupCount: number; rowCount: number }, projectNo: string,
-  planned: { add: number; update: number; inactive: number },
+  planned: { add: number; update: number; inactive: number; skip: number },
 ): StockPrepPlainEntry {
   if (planned.add === 0 && planned.update === 0 && planned.inactive === 0) return {
     zh: `选了「几条都留着」的 ${kept.groupCount} 组物料共 ${kept.rowCount} 行，已在项目 ${projectNo} 的备料表里。`,
     en: `All ${kept.rowCount} rows in the ${kept.groupCount} “keep them all” groups are already in project ${projectNo}’s sheet.`,
   }
+  // The preview has totals, not the line numbers of individual groups. Keep the advice conditional
+  // and show it only when new lines can occur alongside an existing (even unchanged) row.
+  const mayMatchExisting = planned.add > 0 && (planned.update > 0 || planned.skip > 0)
+  const matchZh = mayMatchExisting ? '缺少行号时，系统会按数量等信息匹配旧行。如果同时新增了行又改了数量，请先核对已填内容对应哪一行。' : ''
+  const matchEn = mayMatchExisting ? 'Without line numbers, the system uses quantities and other details to match existing rows. If lines were added and quantities changed together, check which line each previous entry belongs to before writing. ' : ''
   return {
     zh: `有 ${kept.groupCount} 组物料是按「几条都留着」写入的,共 ${kept.rowCount} 行,会写进项目 ${projectNo} 的备料表。`,
     en: `${kept.groupCount} group(s) of materials are written under “keep them all”: ${kept.rowCount} rows in total, into project ${projectNo}’s preparation sheet.`,
-    zhNext: '这些行会一行一行分开写,数量各算各的,不会合并;表里已经有的不会重复写。请确认它们都要备料;拿不准就点「先不写」,这次什么都不会写入。',
-    enNext: 'Each row is written on its own with its own quantity; nothing is merged, and rows already in the sheet are not written twice. Make sure all of them are needed. If you are not sure, press “Not now” and nothing is written this time.',
+    zhNext: `各行数量分开算，表里已有的行不会重复写。请确认每行都要备料。${matchZh}拿不准就点「先不写」，这次什么都不会写入。`,
+    enNext: `Each row keeps its own quantity. Existing rows are not written twice. Make sure every row is needed. ${matchEn}If you are unsure, press “Not now” and nothing will be written.`,
   }
 }
 
@@ -5426,6 +5431,20 @@ export function stockPrepIdentityChangesWaitText(rowCount: number): StockPrepPla
   return {
     zh: `另外还有 ${rowCount} 行在 PLM 里改了内容,不用去别处找:等别的行不再拦着,拉取时会直接在这里问您。`,
     en: `Another ${rowCount} row(s) changed in PLM. You need not look for them elsewhere: once no other row holds the project, the pull asks you about them here.`,
+  }
+}
+
+/**
+ * The write prompt's note about old rows that nobody can pair with the lines PLM has now: what becomes of them and of what
+ * people filled in there.
+ */
+export function stockPrepReplacedRowsPromptText(changes: { replacedRowCount: number; replacedLineCount: number }): StockPrepPlainEntry {
+  const { replacedRowCount: rows, replacedLineCount: lines } = changes
+  return {
+    zh: `PLM 里有零件的行变了,系统分不清表里的 ${rows} 行现在对应 PLM 的哪一行。`,
+    en: `The lines of some parts changed in PLM, and the system cannot tell which PLM line ${rows} row(s) in the sheet belong to now.`,
+    zhNext: `确认后,这 ${rows} 行会标成无效,填过的内容还留在里面,要看请换一个能看到无效行的视图;另外新增 ${lines} 行空白的,由人填写的列要重新填。系统不会自己搬填过的内容。拿不准就点「先不写」,这次什么都不会写入。`,
+    enNext: `If you confirm, these ${rows} row(s) are marked inactive. What people filled in stays in them; use a view that shows inactive rows to read it. ${lines} new row(s) are added, and the columns that people fill in have to be filled in again there. The system does not move any entry by itself. If you are not sure, press “Not now” and nothing is written this time.`,
   }
 }
 
