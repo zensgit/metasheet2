@@ -936,6 +936,26 @@ describe('workbench calendar day marks', () => {
     }
   })
 
+  it('hides loaded marks and holiday chips on read immediately after silent session loss', async () => {
+    const scope = effectScope()
+    let owned = true
+    const read = vi.spyOn(calendarApi, 'fetchEffectiveCalendar').mockResolvedValue(october)
+    try {
+      const loader = scope.run(() => useCalendarHolidays(ref('viewer'), () => owned))!
+      await loader.load(visible)
+      expect(loader.calendarDayMarks.value.size).toBe(1)
+      expect(loader.calendarHolidays.value).toHaveLength(1)
+
+      owned = false
+      expect(loader.calendarDayMarks.value.size).toBe(0)
+      expect(loader.calendarHolidays.value).toEqual([])
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      scope.stop()
+      read.mockRestore()
+    }
+  })
+
   it('ignores an earlier month and rejects a late response after a silent owner change', async () => {
     const scope = effectScope()
     let owned = true
