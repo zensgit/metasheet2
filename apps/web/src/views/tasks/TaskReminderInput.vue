@@ -8,6 +8,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import MsDateTimePicker from '../../shared/date/MsDateTimePicker.vue'
 
 const props = defineProps<{
@@ -88,7 +89,7 @@ function readInstant(value: string): void {
 }
 
 function cancelSkippedTime(event: KeyboardEvent): void {
-  if (!slotInvalid.value || event.isComposing) return
+  if (!slotInvalid.value || isInputMethodKey(event)) return
   event.preventDefault()
   event.stopPropagation()
   readInstant(props.remindAt)
@@ -124,8 +125,18 @@ watch(() => props.remindAt, (value) => {
   lastEmitted = null
 }, { immediate: true })
 
+// The picker only reconfirms a held draft that resolves to the accepted date. Publish drops that
+// pinned instant, while a reload may already have moved or cleared the draft underneath.
+function onDateReconfirm(date: string): void {
+  if (!timePart.value) return
+  const next = compose(date, timePart.value)
+  if (next === null) return
+  emit('update:remindAt', next)
+}
+
 const dateAttrs = computed(() => ({
   dateWords: true,
+  onReconfirm: onDateReconfirm,
   id: 'tasks-detail-editor-remind-at-input',
   'data-testid': 'tasks-detail-editor-remind-at-input',
   'aria-invalid': markedInvalid.value,
