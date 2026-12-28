@@ -3,6 +3,7 @@ import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getEncryptionMaterialIssues } from '../security/encrypted-secrets'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { resolveYidaIdentity, yidaFixedActor } from './yida-owner-identity'
 import { YidaInitializationError, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import { getYidaSealMaterialIssues } from './yida-initialization-runtime'
 
@@ -28,7 +29,7 @@ export type YidaSavedConnectionResolved = Readonly<{
 }>
 export type YidaSavedConnectionSecurity = { encrypt(value: string): Promise<string>; decrypt(value: string): Promise<string> }
 // Host-only writer. The initialization runtime supplies authenticated slot-1 data in its own transaction.
-export type YidaInitializedConnectionWriter = (trx: Queryable, actor: YidaSavedConnectionActor, source: Readonly<{
+export type YidaInitializedConnectionWriter = (trx: Queryable, fixedActor: YidaSavedConnectionActor, source: Readonly<{
   targetRef: string; name: string; appType: string; organizationId?: string; material: YidaSavedConnectionMaterial
 }>) => Promise<YidaSavedConnectionSummary>
 export type YidaSavedConnectionRuntimeDependencies = {
@@ -36,7 +37,7 @@ export type YidaSavedConnectionRuntimeDependencies = {
   security: YidaSavedConnectionSecurity
   readEnablement?: () => unknown
   /** Host-only evidence from the connection-test runtime: this exact material just read a form of appType. */
-  hasVerifiedConnection?: (actor: YidaSavedConnectionActor, input: { appType: string; material: YidaSavedConnectionMaterial
+  hasVerifiedConnection?: (operator: YidaSavedConnectionActor, input: { appType: string; material: YidaSavedConnectionMaterial
     operation: 'save' | 'replace'; commandId: string }) => boolean
 }
 type Code = 'INPUT' | 'DISABLED' | 'DENIED' | 'NOT_FOUND' | 'CONFLICT' | 'VERIFY_REQUIRED' | 'ENCRYPTION_NOT_READY' | 'UNAVAILABLE'
@@ -171,8 +172,8 @@ export function createYidaSavedConnectionResolver(security: YidaSavedConnectionS
 }
 
 /** Anchor owner + live integration admin, in the caller's RC transaction (the same authority as 测试连接). */
-async function authorize(trx: Queryable, actor: YidaSavedConnectionActor): Promise<string> {
-  try { await assertAutomationIntegrationActor(trx, actor) }
+async function authorize(trx: Queryable, operator: YidaSavedConnectionActor) {
+  try { await assertAutomationIntegrationActor(trx, operator) }
   catch (error) {
     if (error && typeof error === 'object' && !types.isProxy(error)
       && Object.getPrototypeOf(error) === AutomationActorAuthorityError.prototype
@@ -182,9 +183,10 @@ async function authorize(trx: Queryable, actor: YidaSavedConnectionActor): Promi
   const anchors = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
   const anchor = anchors.rows[0] as Row | undefined
   if (anchors.rows.length !== 1 || !anchor || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
-  if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')
+  const identity = resolveYidaIdentity(trx, operator, anchor)
+  if (!identity) fail('DENIED')
   if (typeof anchor.command_id !== 'string' || !UUID.test(anchor.command_id)) fail('UNAVAILABLE')
-  return anchor.command_id
+  return { commandId: anchor.command_id, fixedActor: yidaFixedActor(identity) }
 }
 function captureActor(value: unknown): YidaSavedConnectionActor {
   const row = record(value, ['actorId', 'tenantId', 'workspaceId'])
@@ -197,9 +199,9 @@ function isUniqueViolation(error: unknown): boolean {
 
 // One durable import per immutable slot-1 target. UUIDv8 keeps these ids disjoint from ordinary
 // randomUUID() connections. A revoke leaves the same primary key reserved even after erasing the material.
-function initializedConnectionId(actor: YidaSavedConnectionActor, targetRef: string): string {
+function initializedConnectionId(fixedActor: YidaSavedConnectionActor, targetRef: string): string {
   const bytes = createHash('sha256').update(JSON.stringify([
-    'yida-initialized-connection-v1', actor.tenantId, actor.actorId, uuid(targetRef),
+    'yida-initialized-connection-v1', fixedActor.tenantId, fixedActor.actorId, uuid(targetRef),
   ])).digest()
   bytes[6] = (bytes[6] & 0x0f) | 0x80
   bytes[8] = (bytes[8] & 0x3f) | 0x80
@@ -225,10 +227,10 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
   function requireEncryptionReady(): void {
     if (getEncryptionMaterialIssues(process.env).length + getYidaSealMaterialIssues(process.env).length !== 0) fail('ENCRYPTION_NOT_READY')
   }
-  function requireVerified(actor: YidaSavedConnectionActor, app: string, material: YidaSavedConnectionMaterial,
+  function requireVerified(operator: YidaSavedConnectionActor, app: string, material: YidaSavedConnectionMaterial,
     operation: 'save' | 'replace', commandId: string): void {
     let verified = false
-    try { verified = hasVerifiedConnection?.(actor, { appType: app, material, operation, commandId }) === true } catch { verified = false }
+    try { verified = hasVerifiedConnection?.(operator, { appType: app, material, operation, commandId }) === true } catch { verified = false }
     if (!verified) fail('VERIFY_REQUIRED')
   }
   async function run<T>(work: (trx: Queryable) => Promise<T>): Promise<T> {
@@ -237,20 +239,20 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
       closeError(error)
     }
   }
-  async function insert(trx: Queryable, actor: YidaSavedConnectionActor, connectionId: string,
+  async function insert(trx: Queryable, fixedActor: YidaSavedConnectionActor, connectionId: string,
     shown: string, app: string, organizationId: string | null, material: YidaSavedConnectionMaterial) {
     const taken = await trx.query(`SELECT connection_id FROM integration_yida_saved_connections
-      WHERE tenant_id=$1 AND name=$2 AND status='active'`, [actor.tenantId, shown])
+      WHERE tenant_id=$1 AND name=$2 AND status='active'`, [fixedActor.tenantId, shown])
     if (taken.rows.length !== 0) fail('CONFLICT')
-    const sealed = await seal(security, { connectionId, tenantId: actor.tenantId, appType: app, version: 1, material })
+    const sealed = await seal(security, { connectionId, tenantId: fixedActor.tenantId, appType: app, version: 1, material })
     const appHint = maskYidaSavedConnectionHint(material.appKey), executorHint = maskYidaSavedConnectionHint(material.userId)
     requireEnabled()
     const inserted = await trx.query(`INSERT INTO integration_yida_saved_connections
       (connection_id,tenant_id,created_by,updated_by,name,app_type,organization_id,app_key_hint,executor_hint,version,status,material_encrypted)
       VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,1,'active',$9) RETURNING ${COLUMNS}`,
-    [connectionId, actor.tenantId, actor.actorId, shown, app, organizationId, appHint, executorHint, sealed])
+    [connectionId, fixedActor.tenantId, fixedActor.actorId, shown, app, organizationId, appHint, executorHint, sealed])
     if (inserted.rows.length !== 1) fail('UNAVAILABLE')
-    const saved = summary(inserted.rows[0] as Row, actor.tenantId)
+    const saved = summary(inserted.rows[0] as Row, fixedActor.tenantId)
     if (saved.connectionId !== connectionId || saved.version !== 1 || saved.name !== shown || saved.appType !== app
       || (saved.organizationId ?? null) !== organizationId || saved.appKeyHint !== appHint || saved.executorHint !== executorHint) fail('UNAVAILABLE')
     return saved
@@ -258,21 +260,21 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
   // #7250. The caller already holds the live actor, initialization, target and material locks.
   // A replay must still be the untouched active copy of that exact source. Never restore a revoked
   // connection, overwrite a replacement or claim an unrelated connection that happens to share a name.
-  const saveFromInitializedInTransaction: YidaInitializedConnectionWriter = async (trx, actor, source) => {
+  const saveFromInitializedInTransaction: YidaInitializedConnectionWriter = async (trx, fixedActor, source) => {
     try {
       requireEnabled()
       requireEncryptionReady()
-      const connectionId = initializedConnectionId(actor, source.targetRef)
+      const connectionId = initializedConnectionId(fixedActor, source.targetRef)
       const shown = name(source.name), app = appType(source.appType)
       const organizationId = Object.hasOwn(source, 'organizationId') ? id(source.organizationId) : null
       const material = captureYidaSavedConnectionMaterial(source.material)
       const selected = await trx.query(`SELECT ${COLUMNS},created_by,material_encrypted FROM integration_yida_saved_connections
-        WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, actor.tenantId])
-      if (!selected.rows.length) return await insert(trx, actor, connectionId, shown, app, organizationId, material)
+        WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, fixedActor.tenantId])
+      if (!selected.rows.length) return await insert(trx, fixedActor, connectionId, shown, app, organizationId, material)
       const row = selected.rows[0] as Row
-      if (selected.rows.length !== 1 || row.created_by !== actor.actorId || row.connection_id !== connectionId) fail('UNAVAILABLE')
+      if (selected.rows.length !== 1 || row.created_by !== fixedActor.actorId || row.connection_id !== connectionId) fail('UNAVAILABLE')
       if (row.status !== 'active' || row.version !== 1 || row.name !== shown) fail('CONFLICT')
-      const saved = summary(row, actor.tenantId)
+      const saved = summary(row, fixedActor.tenantId)
       if (saved.appType !== app || row.organization_id !== organizationId
         || saved.appKeyHint !== maskYidaSavedConnectionHint(material.appKey)
         || saved.executorHint !== maskYidaSavedConnectionHint(material.userId)) fail('UNAVAILABLE')
@@ -290,17 +292,17 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
   return Object.freeze({
     enabled, saveFromInitializedInTransaction,
     async list(actorInput: unknown): Promise<Readonly<{ connections: readonly YidaSavedConnectionSummary[] }>> {
-      const actor = captureActor(actorInput)
+      const operator = captureActor(actorInput)
       requireEnabled()
       return run(async trx => {
-        await authorize(trx, actor)
+        const { fixedActor } = await authorize(trx, operator)
         const rows = await trx.query(`SELECT ${COLUMNS} FROM integration_yida_saved_connections WHERE tenant_id=$1 AND status='active'
-          ORDER BY name, connection_id LIMIT ${YIDA_SAVED_CONNECTION_LIST_LIMIT}`, [actor.tenantId])
-        return Object.freeze({ connections: Object.freeze(rows.rows.map(row => summary(row as Row, actor.tenantId))) })
+          ORDER BY name, connection_id LIMIT ${YIDA_SAVED_CONNECTION_LIST_LIMIT}`, [fixedActor.tenantId])
+        return Object.freeze({ connections: Object.freeze(rows.rows.map(row => summary(row as Row, fixedActor.tenantId))) })
       })
     },
     async save(actorInput: unknown, supplied: unknown): Promise<YidaSavedConnectionSummary> {
-      const actor = captureActor(actorInput)
+      const operator = captureActor(actorInput)
       // organizationId is optional: absent = saved without one (NULL). A present value stays an id, so null, '',
       // padding or an over-long value is refused before any DB work.
       const input = record(supplied, ['name', 'appType', 'organizationId', 'material'], ['name', 'appType', 'material'])
@@ -309,55 +311,55 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
       const material = captureYidaSavedConnectionMaterial(input.material)
       requireEnabled()
       return run(async trx => {
-        const commandId = await authorize(trx, actor)
-        requireVerified(actor, app, material, 'save', commandId)
+        const { commandId, fixedActor } = await authorize(trx, operator)
+        requireVerified(operator, app, material, 'save', commandId)
         requireEncryptionReady()
-        return insert(trx, actor, randomUUID(), shown, app, organizationId, material)
+        return insert(trx, fixedActor, randomUUID(), shown, app, organizationId, material)
       })
     },
     /** 更换: new material for the SAME application, verified by a read-only test first; version + 1. */
     async replace(actorInput: unknown, connectionIdInput: unknown, supplied: unknown): Promise<YidaSavedConnectionSummary> {
-      const actor = captureActor(actorInput), connectionId = uuid(connectionIdInput)
+      const operator = captureActor(actorInput), connectionId = uuid(connectionIdInput)
       const input = record(supplied, ['expectedVersion', 'material'])
       const expected = version(input.expectedVersion), material = captureYidaSavedConnectionMaterial(input.material)
       requireEnabled()
       return run(async trx => {
-        const commandId = await authorize(trx, actor)
+        const { commandId, fixedActor } = await authorize(trx, operator)
         const selected = await trx.query(`SELECT ${COLUMNS} FROM integration_yida_saved_connections
-          WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, actor.tenantId])
+          WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, fixedActor.tenantId])
         const row = selected.rows[0] as Row | undefined
         if (!row || row.status !== 'active') fail('NOT_FOUND')
-        const current = summary(row, actor.tenantId)
+        const current = summary(row, fixedActor.tenantId)
         if (current.version !== expected || current.version === MAX_VERSION) fail('CONFLICT')
-        requireVerified(actor, current.appType, material, 'replace', commandId)
+        requireVerified(operator, current.appType, material, 'replace', commandId)
         requireEncryptionReady()
         const next = current.version + 1
-        const sealed = await seal(security, { connectionId, tenantId: actor.tenantId, appType: current.appType, version: next, material })
+        const sealed = await seal(security, { connectionId, tenantId: fixedActor.tenantId, appType: current.appType, version: next, material })
         const updated = await trx.query(`UPDATE integration_yida_saved_connections SET version=$3, material_encrypted=$4,
           app_key_hint=$5, executor_hint=$6, updated_by=$7 WHERE connection_id=$1 AND tenant_id=$2 AND version=$8 AND status='active'
-          RETURNING ${COLUMNS}`, [connectionId, actor.tenantId, next, sealed, maskYidaSavedConnectionHint(material.appKey),
-          maskYidaSavedConnectionHint(material.userId), actor.actorId, current.version])
+          RETURNING ${COLUMNS}`, [connectionId, fixedActor.tenantId, next, sealed, maskYidaSavedConnectionHint(material.appKey),
+          maskYidaSavedConnectionHint(material.userId), fixedActor.actorId, current.version])
         if (updated.rows.length !== 1) fail('CONFLICT')
-        const result = summary(updated.rows[0] as Row, actor.tenantId)
+        const result = summary(updated.rows[0] as Row, fixedActor.tenantId)
         if (result.version !== next || result.connectionId !== connectionId) fail('UNAVAILABLE')
         return result
       })
     },
     /** 撤销: the material is erased; the row stays as evidence and leaves the list. */
     async revoke(actorInput: unknown, connectionIdInput: unknown, supplied: unknown): Promise<Readonly<{ connectionId: string; revoked: true }>> {
-      const actor = captureActor(actorInput), connectionId = uuid(connectionIdInput)
+      const operator = captureActor(actorInput), connectionId = uuid(connectionIdInput)
       const expected = version(record(supplied, ['expectedVersion']).expectedVersion)
       requireEnabled()
       return run(async trx => {
-        await authorize(trx, actor)
+        const { fixedActor } = await authorize(trx, operator)
         const selected = await trx.query(`SELECT ${COLUMNS} FROM integration_yida_saved_connections
-          WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, actor.tenantId])
+          WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, fixedActor.tenantId])
         const row = selected.rows[0] as Row | undefined
         if (!row || row.status !== 'active') fail('NOT_FOUND')
-        if (summary(row, actor.tenantId).version !== expected) fail('CONFLICT')
+        if (summary(row, fixedActor.tenantId).version !== expected) fail('CONFLICT')
         const updated = await trx.query(`UPDATE integration_yida_saved_connections SET status='revoked', material_encrypted=NULL,
           revoked_at=NOW(), updated_by=$3 WHERE connection_id=$1 AND tenant_id=$2 AND version=$4 AND status='active'
-          RETURNING connection_id,status`, [connectionId, actor.tenantId, actor.actorId, expected])
+          RETURNING connection_id,status`, [connectionId, fixedActor.tenantId, fixedActor.actorId, expected])
         if (updated.rows.length !== 1 || (updated.rows[0] as Row).status !== 'revoked') fail('CONFLICT')
         return Object.freeze({ connectionId, revoked: true as const })
       })

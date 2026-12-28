@@ -13,6 +13,7 @@ import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz202612
 import * as authority from '../../src/integration/automation-live-authority'
 import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
 import * as effectiveBinding from '../../src/integration/yida-effective-binding'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding, type YidaInitializationInput } from '../../src/integration/yida-initialization-runtime'
 import * as encryptedSecrets from '../../src/security/encrypted-secrets'
@@ -192,15 +193,18 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
   it('actual second-admin empty-slot GET isolates and kills removal of the runtime anchor equality guard', async () => {
     await provision()
     const source = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-initialization-runtime.ts'), 'utf8')
-    const guard = "if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')"
+    // Bypass just the owner comparison after the second admin's own live checks.
+    const guard = 'resolveYidaIdentity(trx, operator, anchor)'
+    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor)'
     expect(source.split(guard)).toHaveLength(2)
-    const code = ts.transpileModule(source.replace(guard, '// mutation: remove anchor comparison'), { compilerOptions: {
+    const code = ts.transpileModule(source.replace(guard, bypass), { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const exports: { createYidaInitializationRuntime?: typeof createYidaInitializationRuntime } = {}
     new Function('require', 'exports', code)((specifier: string) => {
       if (specifier === 'node:util') return { types }
       if (specifier === './automation-live-authority') return authority
       if (specifier === './yida-effective-binding') return effectiveBinding
+      if (specifier === './yida-owner-identity') return ownerIdentity
       if (specifier === './yida-credential-rotation-runtime') return credentialRotation
       if (specifier === './yida-initialization-bootstrap') return bootstrap
       if (specifier === '../security/encrypted-secrets') return encryptedSecrets

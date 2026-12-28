@@ -4,6 +4,7 @@ import { lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz
 import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor } from './automation-live-authority'
+import { resolveYidaIdentity, type YidaIdentity, type YidaOwnerScope } from './yida-owner-identity'
 import {
   lockYidaInitializationSlot, YidaInitializationError, type YidaInitializationDatabase,
   type YidaInitializationCode, yidaInitializationErrorCode,
@@ -20,9 +21,9 @@ type Dependencies = HistoryDependencies & {
   database: YidaInitializationDatabase
   enabled(): boolean
   resolveSavedConnection: YidaSavedConnectionResolver
-  verifyTargetConnection(actor: Actor, input: { targetRef: string; connectionId: string; config: unknown },
+  verifyTargetConnection(operator: Actor, input: { targetRef: string; connectionId: string; config: unknown },
     options: { signal: AbortSignal }): Promise<Readonly<{ connectionVersion: number; credentialGeneration: number }>>
-  hasVerifiedFormRead(actor: Actor, input: YidaInitializationInput): boolean
+  hasVerifiedFormRead(operator: Actor, input: YidaInitializationInput): boolean
 }
 const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
 function fail(code: YidaInitializationCode = 'INPUT'): never { throw new YidaInitializationError(code) }
@@ -165,16 +166,16 @@ function setting(row: Row, sheetId: string, targets: readonly YidaTargetSummary[
 }
 
 /** What a mapping may use: every column this account can read, whether or not a view hides it. */
-async function readableColumns(actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, capabilities: unknown) {
+async function readableColumns(operator: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, capabilities: unknown) {
   const fields = await sheet.loadFields(sheetId)
-  return { fields, allowed: await sheet.readableFieldIds(sheetId, actor.actorId, fields, capabilities) }
+  return { fields, allowed: await sheet.readableFieldIds(sheetId, operator.actorId, fields, capabilities) }
 }
-async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
+async function access(req: Request, operator: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
   const rights = await sheet.resolveAccess(req, sheetId)
-  if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')
+  if (rights.userId !== operator.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')
   if (!await sheet.resolveProjectSheet?.(req, sheetId)) fail('DENIED')
   if (!config) return rights
-  const { fields, allowed } = await readableColumns(actor, sheet, sheetId, rights.capabilities)
+  const { fields, allowed } = await readableColumns(operator, sheet, sheetId, rights.capabilities)
   const keys = fields.filter(isKeyColumn)
   if (keys.length !== 1 || !allowed.has(keys[0].id)) fail('DENIED')
   for (const c of config.columns) {
@@ -193,7 +194,7 @@ type Action = HistoryAction | { kind: 'list'; sheetId: string; withColumns?: tru
   | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
   | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
 export function createYidaTargetSettings(deps: Dependencies) {
-  async function transaction<T>(actor: Actor, signal: AbortSignal, work: (trx: Queryable, command: string) => Promise<T>,
+  async function transaction<T>(operator: Actor, signal: AbortSignal, work: (trx: Queryable, identity: YidaIdentity, command: string) => Promise<T>,
     mode?: HistoryAction['kind']) {
     const check = () => {
       if (signal.aborted) fail('CANCELLED')
@@ -203,21 +204,25 @@ export function createYidaTargetSettings(deps: Dependencies) {
     return deps.database.transaction(async trx => {
       // As with draft previews, roll back any local permission-version initialization on reads.
       if (mode === 'history') await trx.query('SAVEPOINT yida_history')
-      if (mode) await lockSubjectAuthorizationVersionForAdmission(trx, actor.actorId)
-      await assertAutomationIntegrationActor(trx, actor)
+      if (mode) await lockSubjectAuthorizationVersionForAdmission(trx, operator.actorId)
+      await assertAutomationIntegrationActor(trx, operator)
       await lockYidaInitializationSlot(trx)
-      const anchor = await trx.query(`SELECT command_id FROM public.integration_yida_initialization_anchor
-        WHERE slot=1 AND tenant_id=$1 AND owner_id=$2 AND workspace_id IS NULL FOR SHARE`, [actor.tenantId, actor.actorId])
+      // Keep the owner predicate on the locking read, including for denied callers.
+      const candidate = resolveYidaIdentity(trx, operator, 'candidate') ?? fail('DENIED')
+      const anchor = await trx.query(`SELECT command_id,owner_id,tenant_id FROM public.integration_yida_initialization_anchor
+        WHERE slot=1 AND tenant_id=$1 AND owner_id=$2 AND workspace_id IS NULL FOR SHARE`, [candidate.tenantId, candidate.fixedOwnerId])
       if (anchor.rows.length !== 1) fail('DENIED')
+      const identity = resolveYidaIdentity(trx, operator, anchor.rows[0])
+      if (!identity) fail('DENIED')
       check()
-      const result = await work(trx, text(anchor.rows[0].command_id))
+      const result = await work(trx, identity, text(anchor.rows[0].command_id))
       check()
       if (mode === 'history') await trx.query('ROLLBACK TO SAVEPOINT yida_history')
       return result
     })
   }
   return {
-    async execute(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, targets: readonly YidaTargetSummary[],
+    async execute(req: Request, operator: Actor, sheet: YidaSheetSourceDependencies, targets: readonly YidaTargetSummary[],
       action: Action, signal: AbortSignal, prepare: (input: { targetRef: string; config: unknown; rowsText: string;
         allocation: { mode: 'original' }; sourceBinding: unknown }) => Promise<{ operationId: string }>) {
       const sheetId = text(action.sheetId)
@@ -226,10 +231,10 @@ export function createYidaTargetSettings(deps: Dependencies) {
       if (target?.credentialUnavailable && (action.kind === 'save' || action.kind === 'state' || action.kind === 'draft')) fail('UNAVAILABLE')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
       if (next && target!.slot === 1 && identityAltered(next.config)) fail()
-      const { capabilities } = await access(req, actor, sheet, sheetId, next)
+      const { capabilities } = await access(req, operator, sheet, sheetId, next)
       // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
       // replacement between this check and the settings transaction must not silently redirect the form read.
-      const verified = next ? await deps.verifyTargetConnection(actor, {
+      const verified = next ? await deps.verifyTargetConnection(operator, {
         targetRef: target!.targetRef, connectionId: next.connectionId, config: next.config,
       }, { signal }).catch((error: unknown) => {
         // The caller's own target list was read just before, so a conflict here is the sealed comparison: another
@@ -237,8 +242,8 @@ export function createYidaTargetSettings(deps: Dependencies) {
         if (yidaInitializationErrorCode(error) === 'YIDA_INITIALIZATION_CONFLICT') conflict('YIDA_SETTING_TARGET_MISMATCH')
         throw error
       }) : null
-      const scope = [actor.tenantId, actor.actorId, sheetId]
-      const rows = await transaction(actor, signal, async (trx, command) => {
+      const rows = await transaction(operator, signal, async (trx, { tenantId, fixedOwnerId }, command) => {
+        const scope = [tenantId, fixedOwnerId, sheetId]
         const prior = await trx.query(`SELECT target_ref,version,enabled,definition FROM public.integration_yida_target_settings
           WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 ORDER BY target_ref FOR UPDATE`, scope)
         const settings = prior.rows.map(row => setting(row, sheetId, targets))
@@ -257,7 +262,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
         }
         if (!existing && (!next || action.expectedVersion !== 0)) fail('CONFLICT')
         if (next) {
-          const connection = await deps.resolveSavedConnection(trx, actor.tenantId, next.connectionId)
+          const connection = await deps.resolveSavedConnection(trx, tenantId, next.connectionId)
           if (!connection) fail('CONNECTION_REVOKED')
           if (connection.appType !== target!.appType) fail('APP_MISMATCH')
           if (connection.version !== verified?.connectionVersion) conflict('YIDA_SETTING_CONNECTION_CHANGED')
@@ -268,11 +273,11 @@ export function createYidaTargetSettings(deps: Dependencies) {
             WHERE t.target_ref=$1 AND t.slot=$2 AND t.tenant_id=$3 AND t.owner_id=$4 AND t.workspace_id IS NULL
               AND t.status='manually_confirmed' AND t.evidence_version=1 AND t.credential_generation=1
               AND m.tenant_id=t.tenant_id AND m.owner_id=t.owner_id AND m.workspace_id IS NULL AND m.status='current'`,
-          [target!.targetRef, target!.slot, actor.tenantId, actor.actorId])
+          [target!.targetRef, target!.slot, tenantId, fixedOwnerId])
           if (!verified || !Number.isInteger(verified.credentialGeneration) || verified.credentialGeneration < 1
             || verified.credentialGeneration > 2147483647 || current.rows.length !== 1
             || current.rows[0].generation !== verified.credentialGeneration) conflict('YIDA_SETTING_CONNECTION_CHANGED')
-          if (!deps.hasVerifiedFormRead(actor, { commandId: command, material: connection.material,
+          if (!deps.hasVerifiedFormRead(operator, { commandId: command, material: connection.material,
             draft: { config: next.config }, attestation: {} })) fail('FORM_READ_REQUIRED')
         }
         const written = existing
@@ -290,7 +295,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
       })
       if (action.kind === 'list') {
         if (!action.withColumns) return { settings: rows }
-        return { settings: rows, columnIds: [...(await readableColumns(actor, sheet, sheetId, capabilities)).allowed] }
+        return { settings: rows, columnIds: [...(await readableColumns(operator, sheet, sheetId, capabilities)).allowed] }
       }
       if (action.kind === 'history' || action.kind === 'review') {
         const current = rows[0]
@@ -298,8 +303,8 @@ export function createYidaTargetSettings(deps: Dependencies) {
         // Pool-backed grid reads happen outside the lock transaction. Inside it we recheck
         // the exact source, mapping, authority and filter before disclosing any delivery.
         const reads = await readYidaHistoryPage(req, current, sheet, ids, current.version)
-        return transaction(actor, signal, trx =>
-          projectYidaHistory(trx, deps, actor, current, sheet.filter, action, reads), action.kind)
+        return transaction(operator, signal, (trx, identity) =>
+          projectYidaHistory(trx, deps, identity, current, sheet.filter, action, reads), action.kind)
       }
       if (action.kind !== 'draft') return rows[0]
       const current = rows[0]
@@ -309,12 +314,12 @@ export function createYidaTargetSettings(deps: Dependencies) {
       const draft = await prepare({ targetRef: current.targetRef, config: current.config, allocation: { mode: 'original' },
         rowsText: read.rowsText, sourceBinding: read.binding })
       // Until this association is committed a managed sheet/target pair cannot be approved.
-      await transaction(actor, signal, async trx => {
+      await transaction(operator, signal, async (trx, identity) => {
         await trx.query(`INSERT INTO public.integration_yida_setting_operations
           (tenant_id,owner_id,sheet_id,target_ref,version,record_id,operation_id,source_digest)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
-        [...scope, current.targetRef, current.version, action.recordId, draft.operationId, read.sourceDigest])
-        if (!await checkYidaSetting(trx, actor, current.targetRef, draft.operationId, { sheetId, recordId: action.recordId })) fail('CONFLICT')
+        [identity.tenantId, identity.fixedOwnerId, sheetId, current.targetRef, current.version, action.recordId, draft.operationId, read.sourceDigest])
+        if (!await checkYidaSetting(trx, identity, current.targetRef, draft.operationId, { sheetId, recordId: action.recordId })) fail('CONFLICT')
       })
       return { matched: true, draft }
     },
@@ -326,9 +331,10 @@ export type YidaTargetSettings = ReturnType<typeof createYidaTargetSettings>
 // Called inside the same target transaction as preview, approval, admission and execution. A repeated
 // draft must not attach a newer configuration to an older operation. Generic draft calls cannot
 // bypass an existing managed sheet/target pair by omitting the operation association.
-export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: string, operationId: string,
+export async function checkYidaSetting(trx: Queryable, owner: YidaOwnerScope,
+  targetRef: string, operationId: string,
   binding?: { sheetId: string; recordId: string } | null, requireManaged = false, beforeRecord?: () => Promise<void>): Promise<boolean> {
-  const scope = [actor.tenantId, actor.actorId, targetRef]
+  const scope = [owner.tenantId, owner.fixedOwnerId, targetRef]
   const result = await trx.query(`SELECT o.sheet_id,o.record_id,o.source_digest,o.version,s.enabled,
       s.version AS current_version,s.definition->>'viewId' AS view_id
     FROM public.integration_yida_setting_operations o JOIN public.integration_yida_target_settings s

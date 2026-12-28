@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { Request, Response } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime,
@@ -191,6 +192,25 @@ describe('YiDa saved connections — runtime', () => {
     await rejected(f.runtime.replace(actor, first.connectionId, { material: material(), expectedVersion: first.version }), 'VERIFY_REQUIRED')
     expect(f.verify).toHaveBeenLastCalledWith(actor, { operation: 'replace', commandId, appType: first.appType, material: material() })
     expect([...f.table.values()][0].version).toBe(1)
+  })
+  it('binds a successful probe to the operator and keeps the saved connection under the fixed owner', async () => {
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
+      tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: operator.actorId,
+    })
+    try {
+      const f = fixture()
+      const first = await f.runtime.save(operator, saved())
+      const row = f.table.get(first.connectionId)
+      expect(row).toMatchObject({ created_by: actor.actorId, updated_by: actor.actorId })
+      await f.runtime.replace(operator, first.connectionId, { expectedVersion: first.version, material: material() })
+      expect(row?.updated_by).toBe(actor.actorId)
+      await f.runtime.revoke(operator, first.connectionId, { expectedVersion: 2 })
+      expect(row).toMatchObject({ updated_by: actor.actorId, status: 'revoked' })
+      for (const operation of ['save', 'replace']) expect(f.verify).toHaveBeenCalledWith(operator, expect.objectContaining({ operation }))
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
+        .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
+    } finally { resolve.mockRestore() }
   })
   it('saves one active connection: masked hints only, the material sealed under the row binding', async () => {
     const f = fixture()

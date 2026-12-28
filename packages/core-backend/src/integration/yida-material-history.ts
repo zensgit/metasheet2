@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { YidaInitializationError } from './yida-initialization-bootstrap'
-import type { YidaInitializationActor as Actor } from './yida-initialization-runtime'
+import { yidaOperator, type YidaIdentity } from './yida-owner-identity'
 import type { YidaSourceBindingReauthorizer, YidaSourceRowBinding } from './yida-send-approval-service'
 import {
   selectedSourceDigest, type readYidaSelectedRow, type YidaSheetSourceDependencies, type YidaSheetSourceInput,
@@ -65,7 +65,7 @@ function value(row: Row, key: string): Value {
 
 // Only the original server-selected, single-row projection may be compared. Do not return
 // the snapshot, credentials, business keys, other columns, raw remote responses or payloads.
-async function changesFor(deps: HistoryDependencies, actor: Actor, setting: Setting, delivery: Row,
+async function changesFor(deps: HistoryDependencies, identity: YidaIdentity, setting: Setting, delivery: Row,
   binding: YidaSourceRowBinding, rowsText: string): Promise<Change[] | null> {
   try {
     const sealed = delivery.snapshot_encrypted
@@ -75,10 +75,10 @@ async function changesFor(deps: HistoryDependencies, actor: Actor, setting: Sett
     const source = selection.source
     const prior = selection.sourceBinding
     if (envelope.purpose !== 'yida-send-approval' || envelope.schemaVersion !== 1
-      || envelope.tenantId !== actor.tenantId || envelope.workspaceId !== null || envelope.ownerId !== actor.actorId
-      || envelope.actorId !== actor.actorId || envelope.grantId !== delivery.grant_id
-      || envelope.executionPayloadDigest !== delivery.payload_digest || selection.tenantId !== actor.tenantId
-      || selection.workspaceId !== null || selection.ownerId !== actor.actorId || selection.targetRef !== setting.targetRef
+      || envelope.tenantId !== identity.tenantId || envelope.workspaceId !== null || envelope.ownerId !== identity.fixedOwnerId
+      || envelope.actorId !== identity.fixedOwnerId || envelope.grantId !== delivery.grant_id
+      || envelope.executionPayloadDigest !== delivery.payload_digest || selection.tenantId !== identity.tenantId
+      || selection.workspaceId !== null || selection.ownerId !== identity.fixedOwnerId || selection.targetRef !== setting.targetRef
       || selection.operationId !== delivery.operation_id || selection.rowKey !== delivery.row_key
       || selection.planDigest !== delivery.plan_revision || selection.sourceRecordDigest !== delivery.source_record_digest
       || source.allocation.mode !== 'original' || source.sourceBinding.profileDigest !== delivery.source_digest
@@ -101,11 +101,11 @@ async function changesFor(deps: HistoryDependencies, actor: Actor, setting: Sett
   }
 }
 
-async function reviewReceipt(trx: Queryable, action: HistoryAction, actor: Actor, item: Item, recordVersion: number) {
+async function reviewReceipt(trx: Queryable, action: HistoryAction, identity: YidaIdentity, item: Item, recordVersion: number) {
   // The record revision also fences an ABA change (10 -> 12 -> 13 -> 12).
-  const token = createHash('sha256').update(JSON.stringify(['material-review-v1', actor.tenantId, actor.actorId,
+  const token = createHash('sha256').update(JSON.stringify(['material-review-v1', identity.tenantId, identity.fixedOwnerId,
     action.sheetId, action.targetRef, action.version, item.recordId, recordVersion, item.ledgerId, item.changes])).digest('hex')
-  const args = [item.ledgerId, token, actor.actorId]
+  const args = [item.ledgerId, token, identity.fixedOwnerId]
   if (action.kind === 'review') {
     if (action.reviewToken !== token || action.ledgerId !== item.ledgerId) refuse()
     await trx.query(`INSERT INTO public.integration_yida_material_reviews
@@ -163,10 +163,10 @@ const deliveries = `SELECT o.record_id, o.version, o.operation_id, o.source_dige
     AND o.record_id=ANY($5::text[]) AND ($6::text IS NULL OR l.id=$6)
   ORDER BY l.updated_at DESC, l.id DESC LIMIT 101`
 
-export async function projectYidaHistory(trx: Queryable, deps: HistoryDependencies, actor: Actor, setting: Setting,
+export async function projectYidaHistory(trx: Queryable, deps: HistoryDependencies, identity: YidaIdentity, setting: Setting,
   filter: YidaSheetSourceDependencies['filter'], action: HistoryAction, reads: { recordId: string; read: Read }[]) {
   const { sheetId, targetRef, version } = setting
-  const scope = [actor.tenantId, actor.actorId, sheetId, targetRef]
+  const scope = [identity.tenantId, identity.fixedOwnerId, sheetId, targetRef]
   const filterInfo = await lockSetting(trx, scope, setting)
   const parsed = filterInfo && filter.parse(filterInfo)
   const filterFields = parsed ? filter.leaves(parsed).map(leaf => leaf.fieldId) : []
@@ -192,7 +192,7 @@ export async function projectYidaHistory(trx: Queryable, deps: HistoryDependenci
       continue
     }
     // Use the CURRENT readable binding, not the original authorization as a standing grant.
-    const verdict = await deps.reauthorizeSourceBinding(trx, actor, binding)
+    const verdict = await deps.reauthorizeSourceBinding(trx, yidaOperator(identity), binding)
     if (!isDeepStrictEqual(verdict, { authorized: true })) refuse('DENIED')
     const locked = await trx.query('SELECT version, data FROM public.meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE',
       [sheetId, recordId])
@@ -212,11 +212,11 @@ export async function projectYidaHistory(trx: Queryable, deps: HistoryDependenci
         if (delivery.source_digest !== read.sourceDigest) item.sourceChanged = true
       }
       if (item.status === 'acknowledged') {
-        const changes = await changesFor(deps, actor, setting, delivery, binding, read.rowsText)
+        const changes = await changesFor(deps, identity, setting, delivery, binding, read.rowsText)
         item.comparison = changes === null ? 'unavailable' : 'unchanged'
         if (changes?.length) {
           item.changes = changes
-          await reviewReceipt(trx, action, actor, item, row.version)
+          await reviewReceipt(trx, action, identity, item, row.version)
         }
       }
       items.push(item)

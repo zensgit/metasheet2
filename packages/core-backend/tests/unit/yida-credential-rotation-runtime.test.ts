@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import { createYidaConnectionTestRuntime, YIDA_CONNECTION_TEST_SAVE_WINDOW_MS } from '../../src/integration/yida-connection-test-runtime'
+import type { YidaBindingVerifier } from '../../src/integration/yida-effective-binding'
 import { createYidaInitializationRuntime } from '../../src/integration/yida-initialization-runtime'
+import * as identity from '../../src/integration/yida-owner-identity'
 
 const actor = { actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null }
 const commandId = randomUUID(), connectionId = randomUUID()
@@ -18,7 +20,7 @@ const target = { slot: 1, targetRef: request.targetRef, operationId: receipt.ope
   credentialGeneration: 1, command: 'new', ...form }
 const enabled = () => 'true'
 const security = { encrypt: vi.fn(), decrypt: vi.fn() }
-function fixture() {
+function fixture(operator = actor, verifyBinding?: YidaBindingVerifier) {
   const statements: string[] = []
   const state = { initialized: true, confirmed: true, flag: 'true' as unknown }
   const trx: Queryable = { async query(sql) {
@@ -26,9 +28,10 @@ function fixture() {
     let rows: Record<string, unknown>[] = []
     if (sql.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
     else if (sql.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-xid' }]
-    else if (sql.includes('FROM users')) rows = [{ id: actor.actorId, role: 'admin', is_active: true, activation_status: 'activated' }]
-    else if (sql.includes('FROM user_orgs')) rows = [{ user_id: actor.actorId, org_id: actor.tenantId, is_active: true }]
+    else if (sql.includes('FROM users')) rows = [{ id: operator.actorId, role: 'admin', is_active: true, activation_status: 'activated' }]
+    else if (sql.includes('FROM user_orgs')) rows = [{ user_id: operator.actorId, org_id: operator.tenantId, is_active: true }]
     else if (sql.includes('FROM integration_yida_initialization_anchor')) rows = [anchor]
+    else if (sql.includes('locator_digest') && verifyBinding) rows = [{ slot: 1, target_ref: request.targetRef }]
     else if (sql.includes('FROM integration_yida_initializations')) rows = state.initialized ? [receipt] : []
     else if (sql.includes('FROM integration_yida_delivery_ledger')) rows = [{ sending: false, authorized: false }]
     else if (sql.includes('FROM integration_yida_target_reanchors')) rows = state.confirmed ? [{}] : []
@@ -37,26 +40,55 @@ function fixture() {
   const database = { async transaction<T>(work: (trx: Queryable) => Promise<T>) { return work(trx) } }
   const resolveSavedConnection = vi.fn(async () => saved)
   const shared = { database, readSavedConnectionsEnablement: enabled, resolveSavedConnection }
-  const probe = createYidaConnectionTestRuntime({ ...shared, fetch: vi.fn(), readEnablement: enabled, readFormFieldsEnablement: enabled })
+  const probe = createYidaConnectionTestRuntime({ ...shared, verifyBinding, fetch: vi.fn(), readEnablement: enabled, readFormFieldsEnablement: enabled })
   const runtime = createYidaInitializationRuntime({ ...shared, security, readRotationEnablement: () => state.flag,
     hasVerifiedRotationForm: probe.hasVerifiedRotationForm })
   const read = vi.fn(async (): Promise<unknown> => target)
   const write = vi.fn(async (): Promise<unknown> => ({ ...answer, credentialRef: receipt.credential_ref }))
+  const createInitializationProducer = vi.fn(() => ({
+    initializeInTransaction: vi.fn(), inspectDraftInTransaction: vi.fn(),
+    readRotationTargetInTransaction: read, rotateCredentialsInTransaction: write,
+  }))
   async function start() {
-    await runtime.createPluginCapability().activate({ createInitializationProducer: () => ({
-      initializeInTransaction: vi.fn(), inspectDraftInTransaction: vi.fn(),
-      readRotationTargetInTransaction: read, rotateCredentialsInTransaction: write,
-    }) })
+    await runtime.createPluginCapability().activate({ createInitializationProducer })
     await probe.createPluginCapability().activate({ createConnectionProbe: () => ({ probe: vi.fn(),
       async probeForm() { return Object.freeze({ outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields: Object.freeze([]) }) }) },
     }) })
   }
-  const test = () => probe.test(actor, { commandId, mode: 'saved', connectionId, form })
-  return { runtime, probe, state, statements, read, write, start, resolveSavedConnection, test }
+  const test = () => probe.test(operator, { commandId, mode: 'saved', connectionId, form })
+  return { runtime, probe, state, statements, read, write, start, resolveSavedConnection, test, trx, createInitializationProducer }
 }
 
 describe('YiDa owner rotation inside the initialization runtime', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
+  it('checks the operator on both calls and binds the registered form and rotation to the fixed owner', async () => {
+    vi.stubEnv('ENCRYPTION_KEY', randomBytes(32).toString('hex'))
+    vi.stubEnv('ENCRYPTION_SALT', randomBytes(32).toString('hex'))
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const resolve = vi.spyOn(identity, 'resolveYidaIdentity').mockReturnValue({
+      fixedOwnerId: anchor.owner_id, operatorId: operator.actorId, tenantId: actor.tenantId,
+    })
+    const scope = { ownerId: anchor.owner_id, tenantId: actor.tenantId, workspaceId: null }
+    const verifyBinding = vi.fn(async () => ({ ...scope, slot: 1, targetRef: request.targetRef, draftTargetRef: randomUUID(),
+      operationId: receipt.operation_id, credentialRef: receipt.credential_ref, credentialGeneration: 1, evidenceVersion: 1 as const }))
+    const f = fixture(operator, verifyBinding)
+    const query = vi.spyOn(f.trx, 'query')
+    await f.start()
+    await f.test()
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('locator_digest'), [actor.tenantId, anchor.owner_id, expect.any(String)])
+    expect(verifyBinding).toHaveBeenCalledWith(expect.anything(), scope, request.targetRef)
+    expect(f.probe.hasVerifiedRotationForm(operator, commandId, form.formUuid, saved)).toBe(true)
+    expect(f.probe.hasVerifiedRotationForm(actor, commandId, form.formUuid, saved)).toBe(false)
+    expect(await f.runtime.rotateCredentials(operator, request)).toEqual(answer)
+    expect(f.createInitializationProducer).toHaveBeenCalledWith(actor)
+    expect(f.write).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM integration_yida_target_reanchors'),
+      [request.commandId, request.targetRef, receipt.credential_ref, 2, actor.tenantId, anchor.owner_id, 2])
+    expect(resolve).toHaveBeenCalledTimes(2)
+    for (const args of resolve.mock.calls) expect(args).toEqual([expect.anything(), operator, anchor])
+    expect(query.mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
+      .toEqual([[operator.actorId], [operator.actorId]])
+  })
   it('refuses a disabled switch and malformed input before the first query', async () => {
     const f = fixture()
     await f.start()

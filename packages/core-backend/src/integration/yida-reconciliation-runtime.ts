@@ -1,6 +1,7 @@
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { resolveYidaIdentity, yidaFixedActor } from './yida-owner-identity'
 import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
 
 // R-71 ⑦.5 cut-over reconciliation (design baseline v2.3 §8): the FOURTH host-private YiDa runtime, beside the
@@ -204,7 +205,7 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
   function execute<T>(actorInput: unknown, options: unknown, capture: () => T,
     work: (port: Port, captured: T, lifetime: AbortSignal) => Promise<unknown>, expectedRunId?: (captured: T) => string | undefined): Promise<YidaReconciliationView> {
     try {
-      const actor = captureActor(actorInput), captured = capture(), caller = signal(options), state = active
+      const operator = captureActor(actorInput), captured = capture(), caller = signal(options), state = active
       if (terminal || !state || state.closed) fail('INACTIVE')
       // Gate-1 rule: the caller's signal is read once, at entry. After that only the host lifetime (deactivate
       // / stop) aborts an in-flight read; a committed page is never rolled back because a browser went away.
@@ -221,9 +222,9 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
       run.pending = Promise.resolve().then(async () => {
         try {
           checkpoint()
-          await transaction(async raw => {
+          const fixedActor = await transaction(async raw => {
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => { checkpoint(); return raw.query(sql, params) } })
-            try { await assertAutomationIntegrationActor(trx, actor) }
+            try { await assertAutomationIntegrationActor(trx, operator) }
             catch (error) {
               checkpoint()
               if (error && typeof error === 'object' && !types.isProxy(error)
@@ -234,12 +235,14 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
             const anchors = await trx.query('SELECT slot,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
             const anchor = anchors.rows[0]
             if (anchors.rows.length !== 1 || anchor.slot !== 1 || anchor.workspace_id !== null) fail('DENIED')
-            if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')
+            const identity = resolveYidaIdentity(trx, operator, anchor)
+            if (!identity) fail('DENIED')
             checkpoint()
+            return yidaFixedActor(identity)
           })
           // COMMITTED. No network happened above.
           checkpoint(); enabled()
-          const port = record(state.createPort(Object.freeze({ context: actor,
+          const port = record(state.createPort(Object.freeze({ context: fixedActor,
             // Charged to this run and aborted with it (host deactivate / stop).
             fetch: ((request, init) => { checkpoint(); return fetcher(request, init) }) as typeof fetch,
             readEnablement, timeoutMs })), ['step', 'inspect', 'abandon'])

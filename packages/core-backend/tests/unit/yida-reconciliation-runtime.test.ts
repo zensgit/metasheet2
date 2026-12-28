@@ -4,6 +4,7 @@ import {
   type YidaReconciliationInput, type YidaReconciliationRuntimeBinding,
 } from '../../src/integration/yida-reconciliation-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
+import * as identity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 
 // R-71 ⑦.5 reconciliation host runtime (RC18): switch, live-ACL + anchor-owner authorization, closed input and
@@ -60,13 +61,33 @@ function fixture(options: { anchor?: Row | null; denied?: boolean; enablement?: 
   }
   const runtime = createYidaReconciliationRuntime({ database, fetch, readEnablement: () => enablement,
     readMultiTargetEnablement: () => options.multiTarget ?? 'false' })
-  return { runtime, binding, portInputs, abandonInputs, created, fetch, transactions: () => transactions, setEnablement: (value: unknown) => { enablement = value } }
+  return { runtime, binding, portInputs, abandonInputs, created, fetch, query, transactions: () => transactions, setEnablement: (value: unknown) => { enablement = value } }
 }
 async function code(promise: Promise<unknown>): Promise<string | undefined> {
   try { await promise; return 'resolved' } catch (error) { return yidaReconciliationErrorCode(error) ?? 'foreign' }
 }
 
 describe('YiDa ⑦.5 reconciliation host runtime', () => {
+  it('checks the operator and gives the reconciliation plugin only the fixed owner on each entry', async () => {
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const resolve = vi.spyOn(identity, 'resolveYidaIdentity').mockReturnValue({
+      fixedOwnerId: actor.actorId, operatorId: operator.actorId, tenantId: actor.tenantId,
+    })
+    try {
+      const f = fixture()
+      await f.runtime.createPluginCapability().activate(f.binding)
+      await f.runtime.step(operator, input())
+      await f.runtime.inspect(operator, { runId })
+      await f.runtime.abandon(operator, {})
+      expect(resolve).toHaveBeenCalledTimes(3)
+      for (const args of resolve.mock.calls) expect(args).toEqual([expect.anything(), operator,
+        expect.objectContaining({ owner_id: actor.actorId, tenant_id: actor.tenantId })])
+      expect(f.created.map(config => (config as Row).context)).toEqual([actor, actor, actor])
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
+        .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
+    } finally { resolve.mockRestore() }
+  })
+
   it('authorizes, then hands the actor context and a closed input to the plugin port and returns a closed view', async () => {
     const f = fixture()
     await f.runtime.createPluginCapability().activate(f.binding)

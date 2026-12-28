@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { captureYidaSetupDraftContent, createYidaSetupDraftRuntime, YIDA_SETUP_DRAFT_MAX_AGE_DAYS } from '../../src/integration/yida-setup-draft-runtime'
@@ -81,7 +82,7 @@ function fixture(options: { enablement?: unknown; allowed?: boolean; initialized
   const security = { encrypt: vi.fn(async (value: string) => `enc:${Buffer.from(value, 'utf8').toString('base64')}`),
     decrypt: vi.fn(async (value: string) => Buffer.from(value.slice(4), 'base64').toString('utf8')) }
   const runtime = createYidaSetupDraftRuntime({ database, security, readEnablement: () => enablement, now: () => options.now ?? clock })
-  return { runtime, security, sql, table, active,
+  return { runtime, security, sql, table, active, query,
     get transactions() { return transactions }, set enablement(value: unknown) { enablement = value },
     set allowed(value: boolean) { allowed = value }, set initialized(value: boolean) { initialized = value },
     set owner(value: string) { owner = value }, set clock(value: number) { clock = value } }
@@ -115,6 +116,23 @@ describe('YiDa setup drafts — runtime', () => {
     const second = await write(f, 1, { reviewRef: 'REVIEW-SYN-2' })
     expect(second.version).toBe(2)
     expect((await f.runtime.read(actor)).draft).toMatchObject({ version: 2, content: content({ reviewRef: 'REVIEW-SYN-2' }) })
+  })
+  it('uses the fixed owner for draft storage and sealing and the operator for live checks', async () => {
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
+      tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: operator.actorId,
+    })
+    try {
+      const f = fixture()
+      await write(f, 0, {}, operator)
+      expect([...f.table.values()]).toMatchObject([{ owner_id: actor.actorId }])
+      expect(JSON.parse(f.security.encrypt.mock.calls[0][0]).ownerId).toBe(actor.actorId)
+      expect((await f.runtime.read(operator)).draft?.content).toEqual(content())
+      await f.runtime.discard(operator, { commandId })
+      expect(f.table.size).toBe(0)
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
+        .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
+    } finally { resolve.mockRestore() }
   })
   it('the stored row is one sealed envelope bound to tenant, owner, command and version (no plaintext column)', async () => {
     const f = fixture()

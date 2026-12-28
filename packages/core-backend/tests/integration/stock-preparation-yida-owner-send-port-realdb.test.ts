@@ -12,7 +12,9 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Pool, type PoolClient } from 'pg'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
+import type { YidaOwnerActor, YidaOwnerRuntimeBinding, YidaOwnerRuntimeDependencies } from '../../src/integration/yida-owner-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { createYidaSendApprovalService, YidaSendApprovalMetadata } from '../../src/integration/yida-send-approval-service'
 
@@ -62,6 +64,7 @@ type FetchDouble = { fetch: (url: string, init: RequestInit) => Promise<Response
   requestValid: boolean; formPayload: Row | null; tokenCommitted: boolean; gateToken(): Gate; gateForm(): Gate; release(): void }
 type Stage = 'admission' | 'claim' | 'other' | 'retry'
 type Session = { client: PoolClient; pid: number; db: unknown; authority: Authority; draft: DraftStore
+  database: YidaOwnerRuntimeDependencies['database']
   target: TargetStore; material: MaterialStore; ledger: LedgerStore; statements: string[]
   port(http: FetchDouble, enablement?: (() => unknown) | null, timeoutMs?: number): Port
   gateCommit(stage: Stage): Gate; gateRead(table: string, occurrence?: number): Gate; release(): void; loseCommit(stage: Stage): void }
@@ -259,7 +262,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     } } : real), ...overrides }
     const authority = createAuthority({ database, security, context: { actorId: scope.ownerId, tenantId: scope.tenantId, workspaceId: null },
       primitives, ...switches })
-    const value: Session = { client, pid, db, authority, statements, draft: createDraft(config), target: createTarget(config),
+    const value: Session = { client, pid, db, database, authority, statements, draft: createDraft(config), target: createTarget(config),
       material: createMaterial(config), ledger: createLedger({ db }),
       port(fake, enablement = () => 'true', timeoutMs = 10000) {
         return createPort({ db, context: { ...scope, actorId: scope.ownerId }, authority, fetch: fake.fetch,
@@ -377,6 +380,59 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       if (owner) { if (schema) await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); owner.release() }
       await pool?.end()
     } finally { for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value } }
+  })
+
+  it('locks the live operator and audits their actions while the plugin and all send records keep the fixed owner', async () => {
+    const { tenantId, ownerId: fixedOwnerId } = context()
+    const operatorId = 'synthetic-other-actor', operator = { actorId: operatorId, tenantId, workspaceId: null }
+    const draft = await slot()
+    // A presence check on the registered account must fail even though all sealed rows belong to it.
+    await owner.query('UPDATE users SET is_active=false WHERE id=$1', [fixedOwnerId])
+    const { createYidaOwnerRuntime } = await import('../../src/integration/yida-owner-runtime')
+    const fake = http()
+    const runtime = createYidaOwnerRuntime({ database: first.database, security, readEnablement: () => 'true',
+      readMultiTargetEnablement: () => 'true', fetch: (url, init) => fake.fetch(String(url), init ?? {}) })
+    const factory = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-owner-runtime-factory.mjs')).href)
+    const native: YidaOwnerRuntimeBinding = factory.createYidaOwnerRuntimeBinding({ db: first.db,
+      security: { encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } })
+    const primitives: YidaOwnerActor[] = [], ports: YidaOwnerActor[] = []
+    await runtime.createPluginCapability().activate({
+      createPrimitives(actor) { primitives.push(actor); return native.createPrimitives(actor) },
+      createSendPort(options) { ports.push(options.context); return native.createSendPort(options) },
+    })
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockImplementation((trx, actor, registration) => {
+      if (actor.actorId !== operatorId || actor.tenantId !== tenantId) return null
+      if (registration !== 'candidate'
+        && (!trx || registration.owner_id !== fixedOwnerId || registration.tenant_id !== tenantId)) return null
+      return { fixedOwnerId, operatorId, tenantId }
+    })
+    try {
+      const approve = () => runtime.approve(operator, { operationId: draft.operationId,
+        rowKey: draft.rows[0].rowKey, confirmationId: randomUUID() }) as Promise<Approval>
+      const revoked = await approve()
+      await runtime.revoke(operator, { grantId: revoked.grantId })
+      const { grantId } = await approve()
+      await expect(runtime.submit(operator, { grantId, submissionId: randomUUID() })).resolves.toMatchObject({ status: 'acknowledged' })
+      expect([fake.token, fake.form, fake.requestValid]).toEqual([1, 1, true])
+      const fixed = { actorId: fixedOwnerId, tenantId, workspaceId: null }
+      expect(primitives.length).toBeGreaterThan(0)
+      for (const actor of primitives) expect(actor).toEqual(fixed)
+      expect(ports).toEqual([fixed])
+      const liveChecks = first.statements.filter(sql => sql.includes('FROM users') && sql.includes('FOR SHARE'))
+      expect(liveChecks.length).toBeGreaterThan(4) // Includes the execution-time rechecks.
+      expect(resolve.mock.calls.filter(([trx, , registration]) => trx && registration !== 'candidate')).toHaveLength(liveChecks.length)
+      expect((await tableRows('subject_authorization_versions')).map(row => row.subject_id)).toEqual([operatorId])
+      expect((await tableRows(APPROVAL)).map(row => row.owner_id)).toEqual([fixedOwnerId, fixedOwnerId])
+      expect(await tableRows(REVOCATION)).toMatchObject([{ grant_id: revoked.grantId, actor_id: fixedOwnerId }])
+      expect(await tableRows(ADMISSION)).toMatchObject([{ grant_id: grantId, actor_id: fixedOwnerId }])
+      expect(await tableRows(LEDGER)).toMatchObject([{ owner_id: fixedOwnerId, claim_actor_id: fixedOwnerId }])
+      const events = await tableRows(AUDIT)
+      expect(events.map(row => row.event).sort()).toEqual(['admit', 'approve', 'approve', 'revoke'])
+      for (const row of events) expect(row.actor_id).toBe(operatorId)
+    } finally {
+      resolve.mockRestore()
+      await runtime.stop()
+    }
   })
 
   it.each(['original', 'equal_integer', 'equal_decimal_exact'])('confirmed admission drives one actual token/claim/form/ACK, then refresh only observes: %s', async mode => {

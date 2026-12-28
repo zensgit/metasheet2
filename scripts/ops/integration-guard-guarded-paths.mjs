@@ -102,6 +102,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'packages/core-backend/src/integration/yida-initialization-runtime.ts',
   'packages/core-backend/src/integration/yida-issue-confirm-writeback-authority.ts',
   'packages/core-backend/src/integration/yida-owner-http-observation.ts',
+  'packages/core-backend/src/integration/yida-owner-identity.ts',
   'packages/core-backend/src/integration/yida-owner-runtime.ts',
   'packages/core-backend/src/integration/yida-reconciliation-runtime.ts',
   'packages/core-backend/src/integration/yida-saved-connection-runtime.ts',

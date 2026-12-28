@@ -2,13 +2,14 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { registeredYidaReceipt } from './yida-effective-binding'
 import { YidaInitializationError, yidaInitializationRecord as record, type YidaInitializationCode } from './yida-initialization-bootstrap'
 import type { YidaInitializationActor } from './yida-initialization-runtime'
+import { yidaOperator, type YidaIdentity } from './yida-owner-identity'
 import type { YidaSavedConnectionMaterial, YidaSavedConnectionResolved, YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
 
 export type YidaRotationInput = Readonly<{
   commandId: string; targetRef: string; connectionId: string; expectedGeneration: number; executor: string; confirm: true
 }>
 export type YidaRotationResult = Readonly<{ commandId: string; targetRef: string; credentialGeneration: number }>
-export type YidaRotationFormCheck = (actor: YidaInitializationActor, anchorCommand: string,
+export type YidaRotationFormCheck = (operator: YidaInitializationActor, anchorCommand: string,
   formUuid: string, saved: YidaSavedConnectionResolved) => boolean
 export type YidaRotationProducer = {
   readRotationTargetInTransaction(trx: Queryable, input: YidaRotationInput): Promise<unknown>
@@ -38,14 +39,15 @@ async function requireIdle(trx: Queryable, targetRef: string) {
 }
 
 // The initialization runtime owns the transaction, live authority, slot lock and cancellation.
-export async function rotateYidaCredentials(trx: Queryable, actor: YidaInitializationActor, anchorCommand: string,
+export async function rotateYidaCredentials(trx: Queryable, identity: YidaIdentity, anchorCommand: string,
   input: YidaRotationInput, dependencies: YidaRotationProducer & {
     resolveSaved: YidaSavedConnectionResolver; verified: YidaRotationFormCheck
     requireEnabled: () => void; requireSeal: () => void
   }): Promise<YidaRotationResult> {
   const { readRotationTargetInTransaction, rotateCredentialsInTransaction, resolveSaved, verified, requireEnabled, requireSeal } = dependencies
   const { commandId, targetRef, connectionId, expectedGeneration, executor } = input
-  const scope = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId }
+  const { fixedOwnerId, tenantId } = identity
+  const scope = { tenantId, workspaceId: null, ownerId: fixedOwnerId }
   const receipt = await registeredYidaReceipt(trx, scope, anchorCommand, targetRef)
   if (!receipt) fail('TARGET_UNAVAILABLE')
   const required = ['slot', 'targetRef', 'operationId', 'credentialRef', 'credentialGeneration', 'command', 'appType', 'formUuid']
@@ -65,7 +67,7 @@ export async function rotateYidaCredentials(trx: Queryable, actor: YidaInitializ
       JOIN integration_yida_credential_materials m ON m.credential_ref=r.credential_ref
       WHERE r.command_id=$1 AND r.target_ref=$2 AND r.credential_ref=$3 AND r.new_generation=$4
         AND r.tenant_id=$5 AND r.owner_id=$6 AND r.actor_id=$6 AND m.status='current' AND m.generation=$7`,
-    [commandId, targetRef, credentialRef, credentialGeneration, actor.tenantId, actor.actorId, current])
+    [commandId, targetRef, credentialRef, credentialGeneration, tenantId, fixedOwnerId, current])
     if (audit.rows.length !== 1) fail('UNAVAILABLE')
     requireEnabled()
     return Object.freeze({ commandId, targetRef, credentialGeneration })
@@ -74,7 +76,7 @@ export async function rotateYidaCredentials(trx: Queryable, actor: YidaInitializ
   if (target.command === 'conflict') fail('COMMAND_CONFLICT')
   if (target.command !== 'new') fail('UNAVAILABLE')
   if (target.credentialGeneration !== expectedGeneration) fail('GENERATION_CHANGED')
-  const saved = await resolveSaved(trx, actor.tenantId, connectionId)
+  const saved = await resolveSaved(trx, tenantId, connectionId)
   if (!saved) fail('CONNECTION_REVOKED')
   if (saved.connectionId !== connectionId) fail('UNAVAILABLE')
   if (target.appType !== saved.appType) fail('APP_MISMATCH')
@@ -83,7 +85,7 @@ export async function rotateYidaCredentials(trx: Queryable, actor: YidaInitializ
   if (executor !== saved.material.userId) fail('EXECUTOR_MISMATCH')
   await requireIdle(trx, targetRef)
   requireEnabled()
-  if (verified(actor, anchorCommand, target.formUuid, saved) !== true) fail('CONNECTION_TEST_REQUIRED')
+  if (verified(yidaOperator(identity), anchorCommand, target.formUuid, saved) !== true) fail('CONNECTION_TEST_REQUIRED')
   requireSeal()
   const written = await rotateCredentialsInTransaction(trx, Object.freeze({
     commandId, targetRef, credentialRef, connectionId, expectedGeneration, executionIdentity: executor, material: saved.material,

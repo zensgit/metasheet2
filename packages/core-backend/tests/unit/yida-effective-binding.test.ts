@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { createYidaBindingResolver } from '../../src/integration/yida-effective-binding'
 import { YIDA_INITIALIZATION_LOCK_NS } from '../../src/integration/yida-initialization-bootstrap'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 
 const actor = { actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null }
@@ -39,6 +40,24 @@ function fixture() {
 }
 
 describe('private effective YiDa binding', () => {
+  it('keeps the registration and verifier scope separate from the operator of a binding', async () => {
+    const f = fixture()
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const split = { tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: operator.actorId }
+    expect(ownerIdentity.resolveYidaIdentity(f.trx, actor, f.anchor)).toEqual({ ...split, operatorId: actor.actorId })
+    expect(ownerIdentity.resolveYidaIdentity(f.trx, operator, f.anchor)).toBeNull()
+    expect(ownerIdentity.resolveYidaIdentity(null, actor, f.anchor)).toBeNull()
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue(split)
+    const query = vi.spyOn(f.trx, 'query')
+    try {
+      const result = await f.resolve(f.trx, operator, { kind: 'first' }, 'use')
+      expect(result).toMatchObject({ ...identity, actingUserId: operator.actorId })
+      expect(resolve).toHaveBeenCalledWith(f.trx, operator, f.anchor)
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM users'), [operator.actorId])
+      expect(f.verify).toHaveBeenCalledWith(f.trx, context, f.first.target_ref)
+    } finally { resolve.mockRestore() }
+  })
+
   it('authorizes before the initialization barrier and inspects the anchor without a target', async () => {
     const f = fixture()
     f.receipts.length = 0

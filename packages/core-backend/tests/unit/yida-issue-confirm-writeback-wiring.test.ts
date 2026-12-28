@@ -10,15 +10,21 @@
 // The real-PG proofs are tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts.
 import { EventEmitter } from 'node:events'
 import type { Request, Response } from 'express'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
+import * as live from '../../src/integration/automation-live-authority'
+import * as versions from '../../src/multitable/authz-version-protocol'
+import * as permissions from '../../src/multitable/permission-service'
+import { deriveCapabilities } from '../../src/multitable/access'
 import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware, type YidaOwnerHttpPort } from '../../src/routes/integration-yida-owner'
 import { createYidaOwnerRuntime, YidaOwnerRuntimeError } from '../../src/integration/yida-owner-runtime'
 import {
   YIDA_ISSUE_CONFIRM_WRITE_CONDITION_CODES, YIDA_ISSUE_CONFIRM_WRITE_PROJECT_SQL, createYidaIssueConfirmWriteCondition,
-  issueConfirmRoleGrantSatisfied, prepareYidaIssueConfirmWriteCondition, yidaIssueConfirmLiveRecheck,
+  issueConfirmRoleGrantSatisfied, prepareYidaIssueConfirmWriteCondition, recordYidaIssueConfirmWriteTrace, yidaIssueConfirmLiveRecheck,
 } from '../../src/integration/yida-issue-confirm-writeback-authority'
 
 const actor = Object.freeze({ actorId: 'synthetic-wb-owner', tenantId: 'synthetic-wb-tenant', workspaceId: null })
+const identity = Object.freeze({ fixedOwnerId: actor.actorId, operatorId: actor.actorId, tenantId: actor.tenantId, workspaceId: null })
 const LEDGER = '55555555-5555-4555-8555-555555555555'
 // A sweep cursor as the host sees it: opaque base64url text (the plugin core decodes and judges it).
 const CURSOR = Buffer.from(JSON.stringify({ v: 2, s: '0123456789abcdef0123456789abcdef', t: '66666666-6666-4666-8666-666666666666',
@@ -349,6 +355,23 @@ async function until(predicate: () => boolean, ms = 2000) {
 }
 
 describe('owner runtime: the post-ACK write-back is a tracked run AFTER submit returned (D5 a)', () => {
+  it('retains the signed-in operator when a receipt starts a new writeback run', async () => {
+    const operator = { ...actor, actorId: 'synthetic-wb-operator' }
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
+      fixedOwnerId: actor.actorId, operatorId: operator.actorId, tenantId: actor.tenantId,
+    })
+    const f = hookFixture()
+    try {
+      await f.runtime.createPluginCapability().activate(f.binding as never)
+      await f.runtime.submit(operator, { grantId: GRANT, submissionId: 'synthetic-wb-submission' })
+      await until(() => f.calls.runs.length === 1)
+      expect(f.calls.contexts).toEqual([actor])
+      for (const [, signedIn] of resolve.mock.calls) expect(signedIn).toEqual(operator)
+    } finally {
+      await f.runtime.stop()
+      resolve.mockRestore()
+    }
+  })
   it('result first: the send resolves while the hook is still parked, and the hook starts only after the send settled', async () => {
     const gate = deferred()
     const f = hookFixture({ run: async () => { await gate.promise; return { enabled: true, results: [] } } })
@@ -560,11 +583,11 @@ describe('D13 a live re-check', () => {
     const database = { async transaction() { transactions++; throw new Error('NO') } }
     for (const input of [null, {}, { tenantId: 'other', ownerId: actor.actorId, sheetId: 's' }, { tenantId: actor.tenantId, ownerId: 'other', sheetId: 's' },
       { tenantId: actor.tenantId, ownerId: actor.actorId, sheetId: ' s' }]) {
-      await expect(yidaIssueConfirmLiveRecheck(database, actor, input)).rejects.toMatchObject({ code: 'YIDA_ISSUE_CONFIRM_AUTHORITY_UNAVAILABLE' })
+      await expect(yidaIssueConfirmLiveRecheck(database, identity, input)).rejects.toMatchObject({ code: 'YIDA_ISSUE_CONFIRM_AUTHORITY_UNAVAILABLE' })
     }
     expect(transactions).toBe(0)
     // A failing transaction is UNAVAILABLE, not a "false" verdict.
-    await expect(yidaIssueConfirmLiveRecheck(database, actor, { tenantId: actor.tenantId, ownerId: actor.actorId, sheetId: 's' }))
+    await expect(yidaIssueConfirmLiveRecheck(database, identity, { tenantId: actor.tenantId, ownerId: actor.actorId, sheetId: 's' }))
       .rejects.toMatchObject({ code: 'YIDA_ISSUE_CONFIRM_AUTHORITY_UNAVAILABLE' })
     expect(transactions).toBe(1)
   })
@@ -577,21 +600,85 @@ describe('the write condition (re-decided inside the record write transaction)',
     outcome: 'written', date: '2026-11-26', timeZone: 'Asia/Shanghai' }
   const scope = { ...bindingScope, ...trace }
   const codes = YIDA_ISSUE_CONFIRM_WRITE_CONDITION_CODES
+  it('keeps the ledger owner in the plugin and trace but locks the operator for both writeback verdicts', async () => {
+    const operator = { ...actor, actorId: 'synthetic-wb-operator' }
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
+      fixedOwnerId: actor.actorId, operatorId: operator.actorId, tenantId: actor.tenantId,
+    })
+    const present = vi.spyOn(live, 'assertAutomationIntegrationActor').mockResolvedValue(undefined)
+    const lock = vi.spyOn(versions, 'lockAuthorizationVersionsForAdmission').mockResolvedValue({
+      sheetVersions: [], subjectVersion: { subjectId: operator.actorId, version: 1 }, record: null, lockOrder: [],
+      authority: { roleIds: ['admin'], rolePermissions: [{ roleId: 'admin', permissionCode: 'stock-prep:admin' }],
+        directPermissionCodes: [], user: null, membership: null, integrationAdmission: null, permissionCodes: [], isAdmin: true },
+    })
+    const sheetAccess = vi.spyOn(permissions, 'resolveSheetCapabilitiesForAccess').mockImplementation(async (_query, _sheet, access) => ({
+      access, capabilities: deriveCapabilities([], true), sheetLiveness: 'live' as const,
+      capabilityOrigin: { source: 'admin' as const, hasSheetAssignments: false },
+    }))
+    const query = vi.fn(async (sql: string, _params?: unknown[]) => {
+      if (sql.startsWith('SET TRANSACTION')) return { rows: [], rowCount: null }
+      if (sql.includes('FROM integration_yida_approved_target')) return { rows: [{ slot: 1, target_ref: trace.targetRef,
+        tenant_id: actor.tenantId, workspace_id: null, owner_id: actor.actorId, status: 'manually_confirmed', evidence_version: 1 }], rowCount: 1 }
+      if (sql === YIDA_ISSUE_CONFIRM_WRITE_PROJECT_SQL) return { rows: [{ status: 'active', sheet_id: scope.sheetId }], rowCount: 1 }
+      if (sql.includes('INSERT INTO "integration_yida_issue_confirm_writeback"')) return { rows: [{ ledger_id: trace.ledgerId }], rowCount: 1 }
+      throw new Error('Unexpected query')
+    })
+    const runtime = createYidaOwnerRuntime({ database: { transaction: work => work({ query }) },
+      security: { encrypt: vi.fn(), decrypt: vi.fn() }, fetch: vi.fn() })
+    const contexts: unknown[] = []
+    let condition: unknown
+    try {
+      await runtime.createPluginCapability().activate({
+        createPrimitives(context) {
+          contexts.push(context)
+          return {
+            resolveSelectionInTransaction: vi.fn(), executionPayloadDigest: vi.fn(), sendBudget: vi.fn(),
+            sealGeneratedLayoutInTransaction: vi.fn(), prepareInTransaction: vi.fn(),
+            loadExecutionMaterialInTransaction: vi.fn(), prepareDraftInTransaction: vi.fn(),
+          }
+        },
+        createSendPort: vi.fn(), issueConfirmWritebackEnabled: () => true,
+        createIssueConfirmWriteback({ context, recheck, writeCondition }) {
+          contexts.push(context)
+          return { async run() {
+            expect(await recheck(bindingScope)).toBe(true)
+            condition = writeCondition(scope)
+            const check = await prepareYidaIssueConfirmWriteCondition(query, condition, { fenced: true, sheetId: scope.sheetId })
+            await check!()
+            await recordYidaIssueConfirmWriteTrace(query, condition, scope.recordId)
+            return { enabled: true, results: [] }
+          } }
+        },
+      })
+      await runtime.issueConfirmWriteback(operator, { ledgerIds: [scope.ledgerId] })
+      expect(contexts).toEqual([actor, actor])
+      expect(condition).toEqual({ ...bindingScope, trace })
+      expect(present.mock.calls.map(([, who]) => who)).toEqual([operator, operator, operator])
+      expect(lock.mock.calls.map(([, input]) => input.actorId)).toEqual([operator.actorId, operator.actorId])
+      expect(sheetAccess.mock.calls.map(([, , input]) => input.userId)).toEqual([operator.actorId, operator.actorId])
+      expect(resolve.mock.calls.filter(([trx]) => trx)).toHaveLength(3)
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM integration_yida_delivery_ledger'),
+        [trace.ledgerId, actor.tenantId, actor.actorId, trace.targetRef, scope.sheetId, trace.outcome, trace.date, trace.timeZone])
+    } finally {
+      vi.restoreAllMocks()
+      await runtime.stop()
+    }
+  })
   it('is minted only for the authenticated owner, frozen, with exactly the four scope fields', () => {
-    const condition = createYidaIssueConfirmWriteCondition(actor, scope)
+    const condition = createYidaIssueConfirmWriteCondition(identity, scope)
     expect(Object.isFrozen(condition)).toBe(true)
     expect({ ...condition }).toEqual({ ...bindingScope, trace })
     for (const input of [null, {}, { ...scope, tenantId: 'other' }, { ...scope, ownerId: 'other' }, { ...scope, sheetId: ' s' }, { ...scope, projectNo: '' }]) {
-      expect(() => createYidaIssueConfirmWriteCondition(actor, input)).toThrow(expect.objectContaining({ code: 'YIDA_ISSUE_CONFIRM_AUTHORITY_UNAVAILABLE' }))
+      expect(() => createYidaIssueConfirmWriteCondition(identity, input)).toThrow(expect.objectContaining({ code: 'YIDA_ISSUE_CONFIRM_AUTHORITY_UNAVAILABLE' }))
     }
-    expect(() => createYidaIssueConfirmWriteCondition({ ...actor, workspaceId: 'w' as never }, scope))
+    expect(() => createYidaIssueConfirmWriteCondition({ ...identity, workspaceId: 'w' as never }, scope))
       .toThrow(expect.objectContaining({ code: 'YIDA_ISSUE_CONFIRM_AUTHORITY_UNAVAILABLE' }))
   })
   it('absent → no statement; a value the host did not mint, another sheet or a write without a fence → NOT_ALLOWED before any statement', async () => {
     const statements: string[] = []
     const query = async (sql: string) => { statements.push(sql); return { rows: [] } }
     expect(await prepareYidaIssueConfirmWriteCondition(query, undefined, { sheetId: scope.sheetId, fenced: false })).toBeUndefined()
-    const minted = createYidaIssueConfirmWriteCondition(actor, scope)
+    const minted = createYidaIssueConfirmWriteCondition(identity, scope)
     for (const [condition, binding] of [[{ ...scope }, { sheetId: scope.sheetId, fenced: true }], [null, { sheetId: scope.sheetId, fenced: true }],
       [minted, { sheetId: 'sheet_other', fenced: true }], [minted, { sheetId: scope.sheetId, fenced: false }]] as const) {
       await expect(prepareYidaIssueConfirmWriteCondition(query, condition, binding)).rejects.toMatchObject({ code: codes.NOT_ALLOWED, status: 403 })
@@ -599,7 +686,7 @@ describe('the write condition (re-decided inside the record write transaction)',
     expect(statements).toEqual([])
   })
   it('the registry row FIRST, FOR SHARE: absent, archived, two rows or another sheet → PROJECT_INACTIVE, no authority statement', async () => {
-    const minted = createYidaIssueConfirmWriteCondition(actor, scope)
+    const minted = createYidaIssueConfirmWriteCondition(identity, scope)
     for (const rows of [[], [{ status: 'archived', sheet_id: scope.sheetId }], [{ status: 'active', sheet_id: 'sheet_moved' }],
       [{ status: 'active', sheet_id: scope.sheetId }, { status: 'active', sheet_id: scope.sheetId }]]) {
       const statements: Array<[string, unknown[] | undefined]> = []
@@ -611,7 +698,7 @@ describe('the write condition (re-decided inside the record write transaction)',
     expect(YIDA_ISSUE_CONFIRM_WRITE_PROJECT_SQL).toMatch(/ FOR SHARE$/)
   })
   it('an active registry row hands on to the live verdict on the SAME transaction; a fault there is UNAVAILABLE (503), never a pass', async () => {
-    const minted = createYidaIssueConfirmWriteCondition(actor, scope)
+    const minted = createYidaIssueConfirmWriteCondition(identity, scope)
     const statements: string[] = []
     const query = async (sql: string) => {
       statements.push(sql)

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authority from '../../src/integration/automation-live-authority'
 import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
 import * as effectiveBinding from '../../src/integration/yida-effective-binding'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import * as encryptedSecrets from '../../src/security/encrypted-secrets'
 import * as requestContext from '../../src/context/request-context'
@@ -64,6 +65,7 @@ function loadMutant(source: string, logger = coreLogger): typeof import('../../s
     if (specifier === 'node:util') return { types }
     if (specifier === './automation-live-authority') return authority
     if (specifier === './yida-effective-binding') return effectiveBinding
+    if (specifier === './yida-owner-identity') return ownerIdentity
     if (specifier === './yida-credential-rotation-runtime') return credentialRotation
     if (specifier === './yida-initialization-bootstrap') return bootstrap
     if (specifier === '../security/encrypted-secrets') return encryptedSecrets
@@ -383,9 +385,11 @@ describe('initialization host control and exact persistence query contracts', ()
   })
   it('kills only the anchor equality guard with a qualified second-admin empty-slot status control', async () => {
     const source = readFileSync(path.resolve(__dirname, '../../src/integration/yida-initialization-runtime.ts'), 'utf8')
-    const guard = "if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')"
+    // Bypass just the owner comparison after the second admin's own live checks.
+    const guard = 'resolveYidaIdentity(trx, operator, anchor)'
+    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor)'
     expect(source.split(guard)).toHaveLength(2)
-    const { f } = await active({ createRuntime: loadMutant(source.replace(guard, '// mutation: anchor equality removed')).createYidaInitializationRuntime })
+    const { f } = await active({ createRuntime: loadMutant(source.replace(guard, bypass)).createYidaInitializationRuntime })
     // This MUST become unauthorized ready. No producer/FK/error can mask removal.
     expect((await f.runtime.status(secondAdmin)).status).toBe('ready')
     expect(f.createProducer).not.toHaveBeenCalled()

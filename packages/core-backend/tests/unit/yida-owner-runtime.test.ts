@@ -1,3 +1,4 @@
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -68,6 +69,7 @@ function loadRuntime(factory: Factory, source = originalSource, ownCoreErrors = 
   const exports = {}
   new Function('require', 'exports', compiled)((specifier: string) => {
     if (specifier === 'node:util') return { types }
+    if (specifier === './yida-owner-identity') return ownerIdentity
     if (specifier === './yida-send-approval-service') return {
       createInternalYidaSendExecutionAuthority: factory,
       yidaSendApprovalErrorCode: (error: unknown) => ownCoreErrors.get(error as object),

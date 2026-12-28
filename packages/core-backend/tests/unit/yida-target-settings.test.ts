@@ -5,6 +5,7 @@ import type { Queryable } from '../../src/multitable/automation-durable-dispatch
 import { YidaInitializationError } from '../../src/integration/yida-initialization-bootstrap'
 import { createIntegrationYidaOwnerRouter, type YidaConnectionTestHttpPort, type YidaInitializationHttpPort,
   type YidaOwnerHttpPort, type YidaSavedConnectionHttpPort } from '../../src/routes/integration-yida-owner'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import { createYidaTargetSettings } from '../../src/integration/yida-target-settings'
 import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
 
@@ -38,7 +39,7 @@ function product(control: string, extra: Row = {}, slot = 1) {
 }
 
 // Exercise the actual save/read projections against JSON storage. No network, external store or send port.
-function fixture(type = 'string', slot = 2, stored?: Row) {
+function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
   let operation: Row | undefined
   let generation = 1
   const data = { key: 'synthetic-key', column: '备料' }
@@ -49,9 +50,11 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     else if (sql.includes('pg_advisory_xact_lock')) rows = [{}]
     else if (/FROM user_roles\b/u.test(sql)) rows = [{ role_id: 'admin' }]
     else if (/FROM (role_permissions|user_permissions|user_namespace_admissions)\b/u.test(sql)) rows = []
-    else if (/FROM users\b/u.test(sql)) rows = [{ id: actor.actorId, role: 'admin', is_active: true, activation_status: 'activated', permissions: [] }]
-    else if (/FROM user_orgs\b/u.test(sql)) rows = [{ user_id: actor.actorId, org_id: actor.tenantId, is_active: true }]
-    else if (sql.includes('integration_yida_initialization_anchor')) rows = [{ command_id: 'synthetic-command' }]
+    else if (sql.includes('subject_authorization_versions')) rows = [{ subject_id: operator.actorId, version: 1 }]
+    else if (/FROM users\b/u.test(sql)) rows = [{ id: operator.actorId, role: 'admin', is_active: true, activation_status: 'activated', permissions: [] }]
+    else if (/FROM user_orgs\b/u.test(sql)) rows = [{ user_id: operator.actorId, org_id: actor.tenantId, is_active: true }]
+    else if (sql.includes('integration_yida_initialization_anchor')) rows = [{ command_id: 'synthetic-command',
+      owner_id: actor.actorId, tenant_id: actor.tenantId }]
     else if (sql.includes('JOIN public.integration_yida_credential_materials')) {
       expect(params).toEqual([scope.targetRef, slot, actor.tenantId, actor.actorId])
       rows = [{ generation }]
@@ -63,36 +66,40 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
       rows = [structuredClone(stored)]
     } else if (sql.includes('INSERT INTO public.integration_yida_setting_operations')) {
       operation = { sheet_id: params[2], version: params[4], record_id: params[5], source_digest: params[7] }
+    } else if (sql.includes('JOIN public.integration_yida_delivery_ledger')) {
+      rows = [{ ...operation, id: 'synthetic-ledger', status: 'prepared', updated_at: new Date() }]
     } else if (sql.includes('FROM public.integration_yida_setting_operations')) {
       rows = [{ ...operation, current_version: stored?.version, enabled: stored?.enabled, view_id: null }]
-    } else if (sql.includes('FROM public.meta_records')) rows = [{ data }]
-    else throw new Error('Unexpected synthetic query')
+    } else if (sql.includes('FROM public.meta_records')) rows = [{ data, version: 1 }]
+    else if (!sql.includes('SAVEPOINT yida_history')) throw new Error('Unexpected synthetic query')
     return { rows, rowCount: rows.length }
   }
   const verifyTargetConnection = vi.fn(async () => ({ connectionVersion: 1, credentialGeneration: generation }))
   const hasVerifiedFormRead = vi.fn(() => true)
   const prepare = vi.fn(async () => ({ operationId: 'synthetic-operation' }))
+  const recorded = vi.fn(query)
+  const reauthorizeSourceBinding = vi.fn(async () => Object.freeze({ authorized: true }))
   const settings = createYidaTargetSettings({
-    enabled: () => true, database: { transaction: work => work({ query }) }, verifyTargetConnection, hasVerifiedFormRead,
+    enabled: () => true, database: { transaction: work => work({ query: recorded }) }, verifyTargetConnection, hasVerifiedFormRead,
     resolveSavedConnection: async () => ({ connectionId, appType: target.appType, version: 1,
       material: { appKey: 'synthetic', appSecret: 'synthetic', systemToken: 'synthetic', userId: 'synthetic' } }),
     security: { decrypt: async () => { throw new Error('No history read') } },
-    reauthorizeSourceBinding: async () => { throw new Error('No history read') },
+    reauthorizeSourceBinding,
   })
   const sheet = {
-    resolveAccess: async () => ({ userId: actor.actorId, live: true, canRead: true, canExport: true, bounded: false }),
+    resolveAccess: async () => ({ userId: operator.actorId, live: true, canRead: true, canExport: true, bounded: false }),
     resolveProjectSheet: async () => ({ projectNo: 'SYN' }),
     loadFields: async () => [{ id: 'key', type: 'string', property: { stockPreparation: { key: true } } }, { id: 'column', type },
       ...identity.map(source => ({ id: 'f_' + source, type: 'string' })), { id: 'f_quantity', type: 'number' }],
     readableFieldIds: async () => new Set(['key', 'column', 'f_quantity', ...identity.map(source => 'f_' + source)]),
     loadRecord: async () => [{ id: 'record', data }], readableRecordIds: async () => new Set(['record']),
   } as unknown as YidaSheetSourceDependencies
-  const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
+  const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, operator, sheet,
     [{ slot, targetRef: scope.targetRef, ...target, credentialGeneration: generation }], action, new AbortController().signal, prepare)
   // The production router over the same settings and storage. Only the ports around it are synthetic.
   const post = async (path: 'list' | 'save' | 'state' | 'draft', body: Row) => {
     const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
-      user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
+      user: { id: operator.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
     const headers: Row = {}
     let status = 0
     const router = createIntegrationYidaOwnerRouter(
@@ -110,12 +117,46 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
     })
     return { status, result, reason: headers['x-yida-setting-reason'] }
   }
-  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead,
+  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead, recorded, sheet, reauthorizeSourceBinding,
     changeCredentials() { generation++ },
     save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
 }
 
 describe('YiDa target settings v2 choice catalogue', () => {
+  it('keeps settings, selected drafts and delivery history under the fixed owner while checking the signed-in operator', async () => {
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const f = fixture('string', 2, undefined, operator)
+    const input = definition('select')
+    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_DENIED' })
+    f.recorded.mockClear()
+    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
+      fixedOwnerId: actor.actorId, operatorId: operator.actorId, tenantId: actor.tenantId,
+    })
+    const fields = vi.spyOn(f.sheet, 'readableFieldIds')
+    const records = vi.spyOn(f.sheet, 'readableRecordIds')
+    try {
+      await f.save(input)
+      await f.execute({ kind: 'draft', ...scope, version: 1, recordId: 'record' })
+      expect(await f.execute({ kind: 'history', ...scope, version: 1, recordIds: ['record'] }))
+        .toMatchObject({ items: [{ ledgerId: 'synthetic-ledger', status: 'prepared' }] })
+      expect(f.verifyTargetConnection).toHaveBeenCalledWith(operator, expect.anything(), expect.anything())
+      expect(f.hasVerifiedFormRead).toHaveBeenCalledWith(operator, expect.anything())
+      expect(f.reauthorizeSourceBinding).toHaveBeenCalledWith(expect.anything(), operator, expect.objectContaining({ recordId: 'record' }))
+      for (const fn of [fields, records]) {
+        expect(fn).toHaveBeenCalled()
+        for (const [, userId] of fn.mock.calls) expect(userId).toBe(operator.actorId)
+      }
+      const calls = f.recorded.mock.calls
+      expect(calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
+        .toEqual(Array.from({ length: 5 }, () => [operator.actorId]))
+      expect(f.recorded).toHaveBeenCalledWith(expect.stringContaining('FROM subject_authorization_versions'), [operator.actorId])
+      for (const [sql, params] of calls) {
+        if (/integration_yida_(initialization_anchor|target_settings|setting_operations)/u.test(sql)) expect(params?.slice(0, 2)).toEqual([actor.tenantId, actor.actorId])
+      }
+      expect(resolve.mock.calls.filter(([, , row]) => row !== 'candidate')).toHaveLength(5)
+    } finally { vi.restoreAllMocks() }
+  })
+
   it.each([
     ['select', {}], ['radio', { selection: fixed }], ['multiSelect', { selection: mapped }],
     ['checkbox', { selection: { mode: 'fixed', values: options } }], ['multiSelect', {}],
