@@ -1212,7 +1212,11 @@ describe('StockPreparationProjectSyncPanel', () => {
         const line = q(root, 'stock-prep-large-bom-status')?.textContent
         expect(line).toContain(`「${q(root, prompt + '-confirm')?.textContent}」或「${q(root, prompt + '-cancel')?.textContent}」`)
         expect(line).not.toContain('正在核对')
-        expect(q(root, prompt + '-kept-duplicates')?.textContent).toContain(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${PROJECT_NO} 的备料表。`)
+        const note = q(root, prompt + '-kept-duplicates')?.textContent
+        expect(note).toContain(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${PROJECT_NO} 的备料表。`)
+        expect(note).toContain('缺少行号时，系统会按数量等信息匹配旧行')
+        expect(note).toContain('请先核对已填内容对应哪一行')
+        expect(note).toContain('拿不准就点「先不写」')
         expect(jobApi.startApply).not.toHaveBeenCalled()
         vi.setSystemTime(new Date(2026, 0, 1, 15, 7))
         q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
@@ -1246,6 +1250,22 @@ describe('StockPreparationProjectSyncPanel', () => {
       q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
       await flushUi(12)
       expect(vi.mocked(jobApi.startApply).mock.calls).toEqual(write ? [['large-bom-expansion-panel-1', { acceptIdentityUpdates: true }]] : [])
+      expect(phase(root)).toBe(write ? 'done' : 'write_declined')
+    })
+
+    it.each([true, false])('old rows that nobody can pair are asked about in the same box, and only a yes starts the write (write=%s)', async (write) => {
+      const jobApi = largeBomJobApi({ planExpansion: vi.fn().mockResolvedValue({
+        jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+        evidence: { plan: { counts: { add: 40, update: 10, skip: 0, inactive: 0, manual_confirm: 3 }, identityChanges: { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 2, replacedLineCount: 1, onlyHolds: true } } },
+      }) })
+      const root = await walk(null, jobApi)
+      expect(phase(root)).toBe('awaiting_answer')
+      expect(q(root, prompt + '-preview')?.textContent).toContain('新增 41、更新 10、标成无效 2')
+      expect(q(root, prompt + '-identity-changes')?.textContent).toContain('系统分不清表里的 2 行现在对应 PLM 的哪一行')
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
+      await flushUi(12)
+      expect(vi.mocked(jobApi.startApply).mock.calls).toEqual(write ? [['large-bom-expansion-panel-1', { acceptIdentityUpdates: true, replacedRowCount: 2 }]] : [])
       expect(phase(root)).toBe(write ? 'done' : 'write_declined')
     })
 

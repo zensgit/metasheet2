@@ -4000,8 +4000,9 @@ async function applyStockPreparationAction(input = {}) {
   if (!dryRun.canApply) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable')
   }
-  // The yes to parts that were renamed in PLM (name, code, material, version). Only here, behind the token check: the
-  // same source and the same sheet as shown. Any other held row, and every governed project, keeps the held plan.
+  // The yes to parts that were renamed in PLM (name, code, material, version), and to old rows of a part with several
+  // lines that nobody can pair with today's lines. Only here, behind the token check: the same source and the same sheet
+  // as shown. Any other held row, and a renamed part of a governed project, keeps the held plan.
   if (saysYesToIdentityUpdates(input, heldIdentityChangesOf(dryRun.plan))) {
     dryRun.plan = dryRun.planWithIdentityUpdates()
   }

@@ -1986,6 +1986,7 @@ describe('KEPT DUPLICATES — written only when the operator has seen how many',
 //   N-3 no hook / a yes that does not name the rows → nothing is sent
 //   N-4 anything else held, or numbers that do not add up → not asked, and nothing is sent
 //   N-5 together with 「几条都留着」 → one question, both acknowledgements
+//   N-7 the same for old rows that nobody can pair with today's lines, and for a specification that left with the name
 //   N-6 held rows that nobody can answer on 「数据冲突确认」 → the report says so and does not send anyone there
 //
 // The yes body is the one the plugin suite posts to the real route
@@ -2052,6 +2053,37 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
     expectNothingSent(report, second.bodies, 'fail', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN')
   })
 
+  // The answers of the server are the ones the plugin suites pin: stock-preparation-large-bom-kept-rows.test.cjs KR-7 and
+  // stock-preparation-renamed-part-routes.test.cjs RP-5.
+  it('N-7: old rows that nobody can pair: the hook gets what becomes inactive and what is added, and the yes names the old rows', async () => {
+    const replacing = { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 2, replacedLineCount: 1, onlyHolds: true }
+    const note = { rowCount: 0, fields: [], replacedRowCount: 2, replacedLineCount: 1 }
+    const confirmWrite = vi.fn().mockResolvedValue({ confirmed: true, identityChanges: note })
+    const first = wired(heldPlan({ identityChanges: replacing }))
+    const report = await runStockPreparationProjectSync(first.api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls).toEqual([[
+      { add: 2, update: 2, skip: 7, inactive: 3, manualConfirm: 0 }, { pullBatch: null, identityChanges: note },
+    ]])
+    expect(first.bodies).toEqual(['{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptIdentityUpdates":true,"replacedRowCount":2}}'])
+    expect(first.api.reconcile).not.toHaveBeenCalled()
+    expect(stepOf(report, 'confirm-queue').detail).toEqual({ identityRows: 3 })
+    // A yes that was given without that sentence, or to other numbers, is a yes to something else.
+    for (const answer of [seen, { confirmed: true, identityChanges: { ...note, replacedLineCount: 2 } }]) {
+      const second = wired(heldPlan({ identityChanges: replacing }))
+      const refused = await runStockPreparationProjectSync(second.api, 'P-001', undefined, { confirmWrite: () => answer as never })
+      expectNothingSent(refused, second.bodies, 'fail', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN')
+    }
+  })
+
+  it('N-7: a specification that left while the name stayed is asked about like a renamed part', async () => {
+    const note = { rowCount: 3, fields: [{ fieldId: 'componentSpec', rowCount: 3 }], clearedSpecCount: 3 }
+    const confirmWrite = vi.fn().mockResolvedValue({ confirmed: true, identityChanges: note })
+    const { api, bodies } = wired(heldPlan({ identityChanges: { rowCount: 3, changedFieldCounts: { componentSpec: 3 }, clearedSpecCount: 3, onlyHolds: true } }))
+    await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls.map((call) => call[1])).toEqual([{ pullBatch: null, identityChanges: note }])
+    expect(bodies).toEqual(['{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptIdentityUpdates":true,"clearedSpecCount":3}}'])
+  })
+
   it.each([false, undefined, null])('N-2: a no (%s) sends nothing', async (answer) => {
     const { api, bodies } = wired(heldPlan())
     const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
@@ -2090,6 +2122,10 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
     ['a text', { ...CHANGES, changedFieldCounts: { componentName: '2' } }],
     ['more emptied than held', { ...CHANGES, clearedSpecCount: 4 }],
     ['an emptied count that is no number', { ...CHANGES, clearedSpecCount: '1' }],
+    ['old rows without a number of new ones', { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 3, onlyHolds: true }],
+    ['new ones without a number of old rows', { rowCount: 0, changedFieldCounts: {}, replacedLineCount: 3, onlyHolds: true }],
+    ['old and new rows that are not all that is held', { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 1, replacedLineCount: 1, onlyHolds: true }],
+    ['a number of old rows that is a text', { ...CHANGES, rowCount: 1, changedFieldCounts: { material: 1 }, replacedRowCount: '1', replacedLineCount: 1 }],
     ['an array', [CHANGES]],
   ])('N-4: %s: nobody is asked and nothing is sent', async (_label, identityChanges) => {
     const confirmWrite = vi.fn().mockResolvedValue(seen)
@@ -2131,6 +2167,7 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
       ['only renamed parts this run could not ask about', other({ component_identity_conflict: 3 }, { pending: 0, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
       ['some waiting, one that no page takes', other({ lineage_mismatch: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_QUEUED', 3, { lineage_mismatch: 1 }],
       ['some waiting, renamed parts beside them', other({ component_identity_conflict: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, { identityRows: 1 }],
+      ['some waiting, rows that nobody can pair beside them', other({ unmatched_duplicate_row: 2 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, { identityRows: 2 }],
       ['an answer without counts', {}, 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, {}],
     ])('%s', async (_label, reconciled, reason, queueReason, pendingConfirmCount, kinds) => {
       const { api, bodies } = wired(heldPlan({ identityChanges: undefined }), reconciled)
