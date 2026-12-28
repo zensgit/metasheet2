@@ -1119,6 +1119,79 @@ function testRowsWhoseLineCannotBeToldAreAskedAbout() {
   assert.deepEqual([carrying.valid, carrying.summary.carry.counts.carryViaConfirm], [true, 0])
 }
 
+function testAnInterruptedReplacementNeverRevivesAnEarlierGeneration() {
+  const original = [[10, 1], [20, 2]]
+  const swapped = [[10, 2], [20, 1]]
+  for (const number of [false, true]) {
+    // The small lane reuses the same run id. After just the first retire, the still-active
+    // original row cannot take the other row's line number and silently keep its old notes.
+    const single = written([[10, 1]], { number })
+    single.pull(original)
+    single.fill()
+    const remaining = [[20, 1]]
+    const first = single.plan(remaining, { yes: true, plannedAt: '2026-12-28T09:02:00.000Z' })
+    assert.equal(first.counts.inactive, 2)
+    single.write(first, 1)
+    const again = single.plan(remaining, { plannedAt: '2026-12-28T09:03:00.000Z' })
+    assert.equal(again.counts.manual_confirm, 2)
+    single.pull(remaining, { yes: true, plannedAt: '2026-12-28T09:04:00.000Z' })
+    assert.deepEqual(single.state(), ['-1: for 1', '-2: for 2', '1: '])
+    single.settled(remaining)
+    if (!number) {
+      const unknown = written([[10, 1]])
+      unknown.pull(original)
+      unknown.fill()
+      unknown.pull([[10, 3]], { yes: true, chunk: 1, plannedAt: '2026-12-28T09:02:00.000Z' })
+      assert.equal(unknown.plan([[10, 3]]).counts.manual_confirm, 2, 'an unrelated retired line still proves a replacement began')
+    }
+
+    for (const missing of [false, true]) {
+      // In the second history PLM dropped both rows before the swapped pair appeared.
+      // These pulls reuse the same run id, just as successive ordinary pulls can.
+      const sheet = written(original, { number })
+      if (missing) sheet.pull([], { plannedAt: '2026-12-28T09:00:30.000Z' })
+      const swap = sheet.pull(swapped, {
+        plannedAt: '2026-12-28T09:01:00.000Z', ...(missing ? {} : { runId: 'swap', yes: true }),
+      })
+      assert.deepEqual([swap.counts.inactive, swap.counts.add], [missing ? 0 : 2, 2])
+      sheet.fill()
+      const options = { plannedAt: '2026-12-28T09:02:00.000Z', ...(missing ? {} : { runId: 'swap-back' }) }
+      assert.equal(sheet.plan(original, options).valid, false, 'swapping back needs another confirmation')
+      const back = sheet.plan(original, { ...options, yes: true })
+      assert.equal(back.valid, true)
+      assert.deepEqual(back.decisions.slice(0, 4).map((entry) => entry.decision),
+        [DECISIONS.INACTIVE, DECISIONS.INACTIVE, DECISIONS.ADD, DECISIONS.ADD])
+
+      // Both swapped rows have gone. The original rows agree exactly with the incoming lines,
+      // but the approved replacement calls for blank rows. Earlier notes stay in history.
+      for (const chunk of [2, 3]) {
+        const broken = keptSheet({ number })
+        broken.rows = clone(sheet.rows)
+        broken.write(back, chunk)
+        const retry = { plannedAt: '2026-12-28T09:03:00.000Z', ...(missing ? {} : { runId: 'retry' }) }
+        const next = broken.plan(original, retry)
+        if (!next.valid) assert.equal(summarizeConflictPlanForEvidence(next).identityChanges.onlyHolds, true)
+        broken.pull(original, { ...retry, yes: !next.valid })
+        assert.deepEqual(broken.state(), ['-1: for 1', '-1: for 1', '-2: for 2', '-2: for 2', '1: ', '2: '],
+          `stopped after ${chunk - 2} adds, sort number column: ${number}, original went missing: ${missing}`)
+        broken.settled(original, { plannedAt: '2026-12-28T09:04:00.000Z' })
+      }
+
+      // Once the replacement finishes, a normal shrink and return restores just the latest notes.
+      sheet.write(back)
+      const activeKeys = () => sheet.rows.filter((entry) => entry.active).map((entry) => entry.idempotencyKey)
+      const latest = activeKeys()
+      for (const entry of sheet.rows) if (entry.active) entry.notes = `new for ${entry.rawQuantity}`
+      sheet.pull([original[0]], { keep: false, plannedAt: '2026-12-28T09:03:00.000Z' })
+      assert.deepEqual(sheet.state(), ['-1: for 1', '-1: for 1', '-2: for 2', '-2: for 2', '-2: new for 2', '1: new for 1'])
+      sheet.pull(original, { plannedAt: '2026-12-28T09:04:00.000Z' })
+      assert.deepEqual(activeKeys(), latest)
+      assert.deepEqual(sheet.state(), ['-1: for 1', '-1: for 1', '-2: for 2', '-2: for 2', '1: new for 1', '2: new for 2'])
+      sheet.settled(original, { plannedAt: '2026-12-28T09:05:00.000Z' })
+    }
+  }
+}
+
 function testASpecificationThatLeftUnderTheSameNameIsAskedAbout() {
   const valve = row({ componentSourceId: 'PART-VALVE', pathTokens: ['PART-VALVE'], componentName: 'Valve', nameAndSpec: 'Valve' })
   const existing = { ...valve, componentSpec: 'DN50', ext_nameAndSpec: 'Valve DN50', notes: 'typed by a person' }
@@ -2467,6 +2540,7 @@ function main() {
   testASingleReparentedLineCanCarryPastItsOldInactiveRows()
   testAReusedLineNumberSurvivesDeletionOfTheInactiveRows()
   testRowsWhoseLineCannotBeToldAreAskedAbout()
+  testAnInterruptedReplacementNeverRevivesAnEarlierGeneration()
   testASpecificationThatLeftUnderTheSameNameIsAskedAbout()
   testKeepMultipleRowsWithoutStableDiscriminatorHolds()
   testSourceCorrectionRequiredHoldsWithExplicitReason()

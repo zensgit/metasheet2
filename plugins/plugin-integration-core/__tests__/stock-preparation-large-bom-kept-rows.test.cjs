@@ -25,6 +25,7 @@
 //         the rows that only the yes adds
 //
 //   KR-9  sheets written by the old planner keep their active replacement row after an upgrade
+//   KR-10 a second replacement stops after retiring rows, then either lane resumes from the persisted sheet
 //
 // Synthetic values only.
 
@@ -344,6 +345,34 @@ test('KR-8 a large run that breaks off after the yes gives no old row to a line,
     assert.ok(key)
     assert.deepEqual(seen, [1], 'the writer refuses an added row that the stored pull-batch plan does not cover')
   })
+})
+
+test('KR-10 a fresh pull after a second replacement never revives notes from the first generation', async () => {
+  for (const lane of LANES) {
+    await world({ lines: 2 }, async (w) => {
+      await w.keepAll()
+      assertPulled(await w.pull('small'), [2, 0, 0, 0], 'original')
+      await w.fill()
+      const confirm = { acceptIdentityUpdates: true, replacedRowCount: 2, acceptDuplicateResolution: true }
+      w.setLines([[10, 3], [20, 2]])
+      assert.equal((await w.pull('small', confirm)).res.body.data.status, 'succeeded')
+      await w.fill()
+      w.setLines([[10, 2], [20, 3]])
+      const { jobId } = await w.planned()
+      const approved = await w.approve(jobId, { confirm })
+      const [key, job] = w.applyJobs().at(-1)
+      const decisions = plain(job.plan.decisions).slice(0, 2)
+      assert.deepEqual(decisions.map((entry) => entry.decision), ['inactive', 'inactive'])
+      await w.storage.set(key, { ...plain(job), plan: { ...plain(job.plan), decisions } })
+      assert.equal((await w.chunk(jobId, approved.body.data.jobId)).body.data.status, 'succeeded')
+      const history = await w.rows()
+      assert.equal(history.length, 4)
+      assert.ok(history.every((row) => row.active === false && row.lastPlmConflictSummary === '{"type":"confirmed_duplicate_replacement"}'))
+      assertPulled(await w.pull(lane), [2, 0, 0, 0], lane)
+      assert.deepEqual(await w.state(), ['-2: for 2', '-2: for 2', '-3: for 3', '-3: for 3', '2: ', '3: '])
+      assertPulled(await w.pull(lane), [0, 0, 0, 0], 'settled')
+    })
+  }
 })
 
 test('KR-9 a single replacement row filled in after an old-server shrink stays active after upgrade', async () => {

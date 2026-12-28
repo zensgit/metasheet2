@@ -73,7 +73,7 @@ const {
   relativePath,
   __internals: { canonicalJson, isActiveRow, isRootRow },
 } = require('./stock-preparation-continuation-pairing.cjs')
-const { CHANGE_PLAN_UPDATE_TYPE, CONFIRMED_IDENTITY_UPDATE_TYPE, DECISIONS, derivePackAwarePlmWritableFields } = require('./stock-preparation-conflict-planner.cjs')
+const { CHANGE_PLAN_UPDATE_TYPE, CONFIRMED_IDENTITY_UPDATE_TYPE, CONFIRMED_REPLACEMENT_TYPE, DECISIONS, derivePackAwarePlmWritableFields } = require('./stock-preparation-conflict-planner.cjs')
 const { HUMAN_PRESERVED_FIELD_IDS, MACHINE_WRITEBACK_FIELD_IDS, STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require('./stock-preparation-templates.cjs')
 const { TENANT_EXTENSION_FIELD_ID_PREFIX, __internals: { SUFFIX_SHAPE_PATTERN: EXTENSION_SUFFIX_SHAPE_PATTERN } } = require('./stock-preparation-extension-namespace.cjs')
 const { __internals: { componentHandle: censusComponentHandle, isBlankCell } } = require('./stock-preparation-sheet-census.cjs')
@@ -234,6 +234,7 @@ const RECORD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 //               { type: 'plm_system_refresh', changedFields }                    an UPDATE
 //               { type: 'change_plan_update', changePlanId, changedFields }      a confirmed change plan's UPDATE
 //               { type: 'missing_from_plm' }                                     an INACTIVE
+//               { type: 'confirmed_duplicate_replacement' }                      an INACTIVE after a confirmed replacement
 //               { type: 'sheet_repair_retire' }                                  a retire of this file
 //               { type: 'confirmed_identity_update', changedFields }             an UPDATE the puller said yes to: a
 //                 renamed part (newer than migration 108, whose header names the four above; no column checks the type)
@@ -251,6 +252,7 @@ const STAMP_SUMMARY_KEYS_BY_TYPE = Object.freeze({
   missing_from_plm: Object.freeze(['type']),
   [SHEET_REPAIR_RETIRE_SUMMARY_TYPE]: Object.freeze(['type']),
   [CONFIRMED_IDENTITY_UPDATE_TYPE]: Object.freeze(['type', 'changedFields']),
+  [CONFIRMED_REPLACEMENT_TYPE]: Object.freeze(['type']),
 })
 const STAMP_TEMPLATE_FIELD_IDS = new Set(STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field) => field.id))
 const STAMP_SUMMARY_MAX_LENGTH = 4000
@@ -521,7 +523,7 @@ function isMachineSummary(text) {
  * must be PRESENT (a patch cannot put an absent cell back) and be an explicit null or, BYTE FOR BYTE, of a form one of
  * this plugin's own writers produces (the list above the STAMP_ constants): the small lane's run id, or the large lane's
  * or a repair run's in the uuid's 8-4-4-4-12 lowercase hex shape; a decision of the planner's closed vocabulary; one of
- * the four summary texts. Anything else — free text, a part id or a drawing number sitting in a stamp column (also one
+ * the summary texts above. Anything else — free text, a part id or a drawing number sitting in a stamp column (also one
  * padded to the length of a run id), an unknown summary type or key, a list item that is not a field id, a JSON text
  * that is not exactly the writer's serialization — is null here: the retire refuses
  * (`row_not_machine_shaped`), the preview counts the row, and nothing of the cell is stored.

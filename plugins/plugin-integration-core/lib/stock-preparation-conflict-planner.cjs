@@ -69,6 +69,8 @@ const IDENTITY_CONFLICT_TYPE = 'component_identity_conflict'
 const CONFIRMED_IDENTITY_UPDATE_TYPE = 'confirmed_identity_update'
 // A row of a part with several lines and a line of that part, where nobody can tell whether they belong together.
 const UNMATCHED_ROW_TYPE = 'unmatched_duplicate_row'
+const CONFIRMED_REPLACEMENT_TYPE = 'confirmed_duplicate_replacement'
+const REPLACEMENT_STAMP = JSON.stringify({ type: CONFIRMED_REPLACEMENT_TYPE })
 
 // Frozen persisted vocabulary. Tokens are NEVER removed from this list: table-scope policy
 // selections are persisted under `integration:table-action:conflict-policies:` and re-validated
@@ -953,6 +955,10 @@ function onlyOne(list, test) {
   return found.length === 1 ? found[0] : undefined
 }
 
+function wasReplaced(entry) {
+  return entry.row.active === false && entry.row.lastPlmConflictSummary === REPLACEMENT_STAMP
+}
+
 /**
  * Which stored row is which of today's lines? What a person filled in belongs to one line, so a line is planned under the
  * key of its own row. Two things tell: the line's number (当前组件排序号 on the sheet, else the key of a kept row; a row
@@ -1050,14 +1056,14 @@ function matchStoredRows(baseKey, lines, stored, templateFields) {
   // never veto its successor. A later retire, e.g. a replacement interrupted mid-write, still can.
   const supersedes = (current, prior) => current.kind === null && prior.kind !== null
     && prior.row.lastPlmRefreshDecision === DECISIONS.INACTIVE
-    && ((current.row.lastPlmRefreshRunId && current.row.lastPlmRefreshRunId === prior.row.lastPlmRefreshRunId)
+    && ((!wasReplaced(prior) && current.row.lastPlmRefreshRunId && current.row.lastPlmRefreshRunId === prior.row.lastPlmRefreshRunId)
       || Date.parse(current.row.lastPlmRefreshAt) > Date.parse(prior.row.lastPlmRefreshAt))
 
   // One line, and the only active row is the one written for this place: the same row whatever changed, as for every part
   // with one line — unless a kept row that left is closer to this line.
   if (lines.length === 1 && gone.length === 1 && gone[0].kind === null
     && !inactive.some((entry) => !supersedes(gone[0], entry)
-      && (number(entry, lines[0]) === true || (quantity(entry, lines[0]) && !quantity(gone[0], lines[0]))))) {
+      && (wasReplaced(entry) || number(entry, lines[0]) === true || (quantity(entry, lines[0]) && !quantity(gone[0], lines[0]))))) {
     match(gone[0], lines[0])
   }
   for (const entry of gone) {
@@ -1082,10 +1088,16 @@ function matchStoredRows(baseKey, lines, stored, templateFields) {
       if (line) match(entry, line)
     }
   }
-  // A line that comes back gets its old row back when number and quantity both say so.
-  for (const entry of inactive) {
+  // A confirmed replacement retires the old entries permanently, even if the pull stops before
+  // writing the blank rows. It also supersedes earlier disappearances that fit the same line.
+  // The small lane reuses its run id. Only a strictly later disappearance can restore a newer fill.
+  const replaced = inactive.filter(wasReplaced)
+  const returning = inactive.filter((entry) => !wasReplaced(entry))
+  const canReturn = (entry, line) => both(entry, line) && !replaced.some((other) => either(other, line)
+    && !(Date.parse(entry.row.lastPlmRefreshAt) > Date.parse(other.row.lastPlmRefreshAt)))
+  for (const entry of returning) {
     const line = onlyOne(added, (candidate) => both(entry, candidate))
-    if (line && !gone.some((other) => either(other, line)) && onlyOne(inactive, (other) => both(other, line))) match(entry, line)
+    if (line && !gone.some((other) => either(other, line)) && onlyOne(returning, (other) => canReturn(other, line)) === entry) match(entry, line)
   }
   // The order in which a yes makes the rows inactive. Wherever the run breaks off, what is left must not look like a pair:
   // a row goes before the ones that spoke against its line.
@@ -1173,7 +1185,7 @@ function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicateP
 
   for (const [key, rows] of expandedKeyed.entries()) {
     const stored = storedRows.get(key) || []
-    if (rows.length <= 1 && stored.every((entry) => entry.kind === null)) {
+    if (rows.length <= 1 && stored.every((entry) => entry.kind === null && !wasReplaced(entry))) {
       keyed.set(key, rows)
       continue
     }
@@ -1193,7 +1205,9 @@ function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicateP
       for (const rowKey of [...gone.map((entry) => entry.key), ...added.map((row) => keyFor(row, kind))]) unmatched.add(rowKey)
     }
     if (rows.length <= 1) {
-      const kind = !existingKeyed.has(key) && stored.every((entry) => entry.row.active === false) ? null
+      // Keep the replacement under a distinct line key even on a retry after the last retire.
+      // A clean key is reserved for an ordinary return or a move from another assembly.
+      const kind = !existingKeyed.has(key) && stored.every((entry) => entry.row.active === false && !wasReplaced(entry)) ? null
         : ['sourceDetail', 'sortLine', 'pathParent'].find((name) => !isBlank(DUPLICATE_DISCRIMINATOR_VALUES.get(name)(rows[0])))
       const rowKey = keyFor(rows[0], kind)
       if (!kind && rowKey !== key) inactiveMatches.set(key, rowKey)
@@ -1738,10 +1752,11 @@ function emitCarryOutcome({ decisions, counts, carryDecision, carryStats }) {
   addDecision(decisions, counts, carryDecision)
 }
 
-function makeInactiveDecision(existing, runId, plannedAt, humanFields) {
+function makeInactiveDecision(existing, runId, plannedAt, humanFields, replaced) {
+  const type = replaced ? CONFIRMED_REPLACEMENT_TYPE : 'missing_from_plm'
   const patch = {
     active: false,
-    ...runPatch(runId, plannedAt, DECISIONS.INACTIVE, JSON.stringify({ type: 'missing_from_plm' })),
+    ...runPatch(runId, plannedAt, DECISIONS.INACTIVE, JSON.stringify({ type })),
   }
   assertNoHumanFields(patch, humanFields, 'inactive patch')
   assertNoMachineWritebackFields(patch, 'inactive patch')
@@ -1749,7 +1764,7 @@ function makeInactiveDecision(existing, runId, plannedAt, humanFields) {
     decision: DECISIONS.INACTIVE,
     idempotencyKey: existing.idempotencyKey,
     patch,
-    conflictSummary: makeConflictSummary('missing_from_plm'),
+    conflictSummary: makeConflictSummary(type),
   }
 }
 
@@ -2232,7 +2247,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       manualConfirm(decisions, counts, { idempotencyKey: key, type: UNMATCHED_ROW_TYPE, source: 'existing_row' })
       continue
     }
-    const inactive = makeInactiveDecision(existingRow, runId, plannedAt, humanFields)
+    const inactive = makeInactiveDecision(existingRow, runId, plannedAt, humanFields, unmatched.has(key))
     if (unmatched.has(key)) {
       replaced.set(key, inactive)
       counts[DECISIONS.INACTIVE] += 1
@@ -2401,6 +2416,7 @@ module.exports = {
   RUN_FIELD_IDS,
   CHANGE_PLAN_UPDATE_TYPE,
   CONFIRMED_IDENTITY_UPDATE_TYPE,
+  CONFIRMED_REPLACEMENT_TYPE,
   LINEAGE_FIELD_IDS,
   IDENTITY_FIELD_IDS,
   DENORMALIZED_PLM_FIELD_IDS,
