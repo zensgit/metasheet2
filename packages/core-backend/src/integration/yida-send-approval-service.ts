@@ -489,8 +489,15 @@ function createApprovalInternals({ database, security, context, primitives, mult
     cipher(row.snapshot_encrypted)
     return row
   }
+  // Read after locking the target. A later re-anchor ends the grant's window even
+  // on history-only paths, which must never open the material or renew the grant.
+  const grantQuery = `SELECT g.*, EXISTS (
+    SELECT 1 FROM integration_yida_target_reanchors r
+    WHERE r.target_ref=g.target_ref AND r.tenant_id=g.tenant_id AND r.owner_id=g.owner_id
+      AND r.workspace_id IS NULL AND r.new_generation>g.credential_generation
+    ) AS superseded FROM integration_yida_send_approvals g`
   async function grant(trx: Queryable, targetRef: string, grantId: string): Promise<Row> {
-    const result = await trx.query('SELECT * FROM integration_yida_send_approvals WHERE grant_id = $1 AND tenant_id = $2 AND workspace_id IS NULL AND owner_id = $3 AND target_ref = $4 FOR UPDATE',
+    const result = await trx.query(`${grantQuery} WHERE grant_id = $1 AND tenant_id = $2 AND workspace_id IS NULL AND owner_id = $3 AND target_ref = $4 FOR UPDATE OF g`,
       [grantId, fixed.tenantId, fixed.actorId, targetRef])
     if (result.rows.length !== 1) fail('NOT_FOUND')
     return checkGrant(result.rows[0], targetRef)
@@ -509,7 +516,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
   }
   async function metadata(trx: Queryable, row: Row): Promise<YidaSendApprovalMetadata> {
     const { admission, revocation } = await facts(trx, row), instant = await now(trx)
-    const expired = instant >= millis(row.expires_at_ms)
+    const expired = row.superseded === true || instant >= millis(row.expires_at_ms)
     return Object.freeze({ grantId: id(row.grant_id), operationId: id(row.operation_id), rowKey: id(row.row_key), targetRef: id(row.target_ref),
       approvedAt: millis(row.approved_at_ms), expiresAt: millis(row.expires_at_ms), maxAttempts: 1,
       remainingAttempts: admission || revocation || expired ? 0 : 1,
@@ -628,7 +635,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (reviewed && (!selector || typeof parsed.planDigest !== 'string' || !DIGEST.test(parsed.planDigest)
       || typeof parsed.rowPayloadDigest !== 'string' || !DIGEST.test(parsed.rowPayloadDigest))) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
-      const previous = await trx.query('SELECT * FROM integration_yida_send_approvals WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE',
+      const previous = await trx.query(`${grantQuery} WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE OF g`,
         [fixed.tenantId, fixed.actorId, confirmationId])
       if (previous.rows.length > 1) fail('UNAVAILABLE')
       if (previous.rows.length) {
@@ -746,7 +753,9 @@ function createApprovalInternals({ database, security, context, primitives, mult
     const retry = Object.hasOwn(parsed, 'retryConfirmed')
     if (retry && parsed.retryConfirmed !== true) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
-      const row = await grant(trx, targetRef, grantId), state = await facts(trx, row)
+      const row = await grant(trx, targetRef, grantId)
+      if (row.superseded !== false) fail('CONFLICT')
+      const state = await facts(trx, row)
       if (retry) {
         if (!state.admission || state.admission.submission_id === submissionId) fail('CONFLICT')
         const history = await retryHistory(trx, state.admission)
@@ -845,7 +854,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       const row = await grant(trx, targetRef, grantId), { admission } = await facts(trx, row)
       const ledger = admission ? await delivery(trx, row, admission) : null
       const approval = await metadata(trx, row)
-      const retryAvailable = multi && admission && ledger?.status === 'prepared' && !approval.revoked
+      const retryAvailable = multi && admission && ledger?.status === 'prepared' && !approval.revoked && row.superseded === false
         && await now(trx) < approval.expiresAt && (await retryHistory(trx, admission))?.retrySubmissionId === null
       return Object.freeze({ approval, ...(retryAvailable ? { retryAvailable: true as const } : {}),
         delivery: ledger ? Object.freeze({ id: id(ledger.id), status: ledger.status as string, durable: true as const }) : null })
@@ -963,6 +972,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (!executionPrimitives) fail('UNAVAILABLE')
     return transaction(async (trx, targetRef, bound) => {
       const row = await checked(checkpoint, () => grant(trx, targetRef, anchor.grantId))
+      if (row.superseded !== false) fail('CONFLICT')
       const currentAnchor = grantAnchor(row)
       if (GRANT_ANCHOR_KEYS.some(key => currentAnchor[key] !== anchor.grant[key])) fail('CONFLICT')
       const state = await checked(checkpoint, () => facts(trx, row))

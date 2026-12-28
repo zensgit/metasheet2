@@ -155,6 +155,10 @@ const deliveries = `SELECT o.record_id, o.version, o.operation_id, o.source_dige
     ON a.grant_id=s.grant_id AND a.tenant_id=l.tenant_id AND a.owner_id=l.owner_id AND a.workspace_id IS NULL
     AND a.target_ref=l.target_ref AND a.operation_id=l.operation_id AND a.row_key=l.row_key
     AND a.execution_payload_digest=l.payload_digest AND a.source_record_digest=l.source_record_digest
+    AND (l.status<>'prepared' OR NOT EXISTS (
+      SELECT 1 FROM public.integration_yida_target_reanchors r
+      WHERE r.target_ref=a.target_ref AND r.tenant_id=a.tenant_id AND r.owner_id=a.owner_id
+        AND r.workspace_id IS NULL AND r.new_generation>a.credential_generation))
   WHERE o.tenant_id=$1 AND o.owner_id=$2 AND o.sheet_id=$3 AND o.target_ref=$4
     AND o.record_id=ANY($5::text[]) AND ($6::text IS NULL OR l.id=$6)
   ORDER BY l.updated_at DESC, l.id DESC LIMIT 101`

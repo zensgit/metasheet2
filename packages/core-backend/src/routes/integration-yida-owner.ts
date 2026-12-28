@@ -6,6 +6,7 @@ import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-ser
 import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
+import type { YidaRotationInput } from '../integration/yida-credential-rotation-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
@@ -21,6 +22,8 @@ export type YidaOwnerHttpPort = Pick<ReturnType<typeof createYidaOwnerRuntime>,
   & Partial<Pick<ReturnType<typeof createYidaOwnerRuntime>, 'multiTargetEnabled' | 'sheetSourceEnabled' | 'proveDraftOwner'
     | 'issueConfirmWritebackEnabled' | 'issueConfirmWriteback'>>
 export type YidaInitializationHttpPort = Readonly<{
+  credentialRotationEnabled?(): boolean
+  rotateCredentials?(actor: YidaOwnerActor, input: YidaRotationInput, options: { signal: AbortSignal }): Promise<unknown>
   status(actor: YidaOwnerActor, options: { signal: AbortSignal }, forTargets?: boolean): Promise<unknown>
   initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
   createConnectionFromInitialized?(actor: YidaOwnerActor,
@@ -135,7 +138,7 @@ function literalId(value: unknown): string {
   return value
 }
 // Pasted credential text (appKey/appSecret/systemToken/userId). The connection test exchanges it and L4
-// seals it for good, byte for byte, so it is refused here, before any port, transaction, exchange, crypto
+// seals it byte for byte, so it is refused here, before any port, transaction, exchange, crypto
 // or write, when it has surrounding whitespace (a pasted line break) or holds, anywhere, a control character
 // (Cc: C0, DEL, C1), an invisible format character (Cf: zero-width, bidi, BOM, soft hyphen) or a lone
 // surrogate (Cs). Never trimmed: an API caller learns its input was wrong (the panel trims before sending).
@@ -484,7 +487,7 @@ function connectionTestView(value: unknown, commandId: string, formRequested: bo
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
 }
 function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
-  formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false, forTargets = false) {
+  formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false, forTargets = false, credentialRotationEnabled = false) {
   const row = record(value, ['commandId', 'status', 'draft', 'canSend', 'tokenIssued', 'externalWriteAttempted'],
     ['credentialGeneration', 'credentialChangedAt', ...(forTargets && multiTargetEnabled ? ['credentialUnavailable'] : [])])
   if ((row.status !== 'ready' && row.status !== 'initialized') || row.canSend !== false
@@ -508,7 +511,9 @@ function initialization(value: unknown, sendEnabled: boolean, connectionTestEnab
     // Issue #7066: the saved-connection picker bit, same absent-while-OFF rule.
     ...(savedConnections ? { savedConnectionsEnabled: true as const } : {}),
     // Issue #7066 (refresh and continue): the draft autosave/restore bit, same absent-while-OFF rule.
-    ...(setupDrafts ? { setupDraftsEnabled: true as const } : {}) }
+    ...(setupDrafts ? { setupDraftsEnabled: true as const } : {}),
+    // Cached targets-v2 pages reject unknown keys, so rotation has its own opt-in.
+    ...(credentialRotationEnabled ? { credentialRotationEnabled: true as const } : {}) }
 }
 // YiDa 发料确认日期回写 recovery reply (slice Y9): ledger ids, closed kinds and fixed codes, the written day and zone.
 const writebackKinds = ['skip', 'retryable', 'outcome']
@@ -625,7 +630,9 @@ function sendError(res: Response, error: unknown) {
   // not a conflict with the slot's state.
   const initializationStatus: Readonly<Record<string, number>> = { INPUT: 400, DENIED: 403, CONFLICT: 409, CANCELLED: 409,
     INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403, FORM_READ_REQUIRED: 409,
-    APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409 }
+    APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409,
+    TARGET_UNAVAILABLE: 409, GENERATION_CHANGED: 409, EXECUTOR_MISMATCH: 409, CONNECTION_TEST_REQUIRED: 409,
+    ORGANIZATION_MISMATCH: 409, SAME_CREDENTIALS: 409, SENDING_IN_PROGRESS: 409, OPEN_AUTHORIZATIONS: 409, COMMAND_CONFLICT: 409 }
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
   const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
@@ -772,6 +779,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   const sendEnabled = () => { try { return port.sendEnabled() === true } catch { return false } }
   // Same rule for the 测试连接 display bit: shown only on an owner-authorized reply, never authority.
   const connectionTestEnabled = () => { try { return connectionTestPort?.connectionTestEnabled() === true } catch { return false } }
+  const credentialRotationEnabled = () => { try { return initializationPort?.credentialRotationEnabled?.() === true } catch { return false } }
   // ADR addendum 2026-11-23: the form-field read. A shape bit for the connection-test body and a display bit, never
   // authority (the runtime re-reads the switch before any DB work and again right before the exchange).
   const formFieldsReadEnabled = () => { try { return connectionTestPort?.formFieldsReadEnabled?.() === true } catch { return false } }
@@ -781,9 +789,10 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     empty(req.body)
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const forTargets = targetAvailability(req)
+    const includeRotation = req.headers['x-metasheet-yida-credential-rotation-version'] === '1'
     const result = await initializationPort.status(owner, { signal }, forTargets)
     return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
-      savedConnectionsEnabled(), setupDraftsEnabled(), forTargets))
+      savedConnectionsEnabled(), setupDraftsEnabled(), forTargets, includeRotation && credentialRotationEnabled()))
   }))
   router.post('/initialization', route(201, async (req, owner, signal) => {
     const input = initializationBody(req.body, savedConnectionsEnabled())
@@ -794,6 +803,20 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         savedConnectionsEnabled(), setupDraftsEnabled())
       if (view.status !== 'initialized' || view.credentialGeneration !== undefined) fail()
       return view
+    })
+  }))
+  router.post('/credential-rotation', route(200, async (req, owner, signal) => {
+    const body = record(req.body, ['commandId', 'targetRef', 'connectionId', 'expectedGeneration', 'executor', 'confirm'])
+    if (body.confirm !== true) fail()
+    const commandId = id(body.commandId), targetRef = id(body.targetRef)
+    const expectedGeneration = integer(body.expectedGeneration, 1, 2147483646)
+    if (!initializationPort?.rotateCredentials) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    const result = await initializationPort.rotateCredentials(owner, { commandId, targetRef, expectedGeneration,
+      connectionId: id(body.connectionId), executor: credential(body.executor, 128), confirm: true }, { signal })
+    return dto(() => {
+      const row = record(result, ['commandId', 'targetRef', 'credentialGeneration'])
+      if (row.commandId !== commandId || row.targetRef !== targetRef || row.credentialGeneration !== expectedGeneration + 1) fail()
+      return { commandId, targetRef, credentialGeneration: expectedGeneration + 1 }
     })
   }))
   // Y2: list / register additional targets. While OFF these fall through to the generic 404 below.

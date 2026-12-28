@@ -191,6 +191,26 @@ test('INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED manifest entry: exact true, dan
   for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
 })
 
+test('INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED is independent, high danger and requires exact true', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.ok(spec.purpose.includes('Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED'))
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  for (const cited of spec.source.split('; ').map((entry) => entry.split('#')[0])) {
+    assert.ok(readFileSync(path.join(root, cited), 'utf8').length > 0, cited)
+  }
+  const host = readFileSync(path.join(root, 'packages/core-backend/src/index.ts'), 'utf8')
+  assert.ok(host.includes('process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED'))
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false)
+})
+
 // YiDa setup drafts (issue #7066, refresh and continue): its own default-OFF switch, danger high, exact literal only,
 // independent of the send switch, every cited file real, the migration on disk exactly once.
 test('INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {

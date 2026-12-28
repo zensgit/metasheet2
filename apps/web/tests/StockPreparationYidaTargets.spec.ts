@@ -70,6 +70,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await mount(options)
     fetchSpy.mockResolvedValueOnce(ok(list(slots)))
       .mockResolvedValueOnce(ok(settingsList(configured.map(slot => setting(slot, overrides[slot])))))
+      .mockResolvedValueOnce(ok({ ...initialized, ...options }))
     await click('sp-push-open')
     await click('sp-push-settings')
   }
@@ -184,9 +185,11 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(q('sp-target-send-approved').disabled).toBe(true)
       expect(sent('/approvals')).toEqual([])
       expect(sent('/submissions')).toEqual([])
+      fetchSpy.mockResolvedValueOnce(ok(initialized))
       await click('sp-target-settings')
       expect(q('sp-target-pick-3').checked).toBe(true)
       expect(q('sp-target-pick-2').disabled).toBe(true)
+      expect(q('sp-batch-counts').textContent).toContain('可授权 2')
       await click('sp-target-close')
       expect(document.activeElement).toBe(q('sp-push-open'))
     })
@@ -226,10 +229,24 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await menu([setting(1), setting(3, { enabled: false })])
       expect(find('sp-push-pick-3')).toBeNull()
       expect(q('sp-push-pick-1').checked).toBe(false)
+      fetchSpy.mockResolvedValueOnce(ok(initialized))
       await click('sp-push-settings')
       expect(q('sp-target-dialog').textContent).toContain('宜搭推送与配置')
       expect(q('sp-target-pick-3').disabled).toBe(true)
-      expect(fetchSpy).toHaveBeenCalledTimes(5)
+      expect(fetchSpy).toHaveBeenCalledTimes(6)
+    })
+    it('checks the switch each time settings open, even when the sheet menu has already loaded the list', async () => {
+      await mount({ credentialRotationEnabled: true })
+      for (const enabled of [false, true]) {
+        await menu()
+        fetchSpy.mockResolvedValueOnce(ok(enabled ? { ...initialized, credentialRotationEnabled: true } : initialized))
+        await click('sp-push-settings')
+        expect(fetchSpy.mock.calls.at(-1)![0]).toMatch(/\/initialization$/)
+        expect(!!find('sp-target-rotate-1')).toBe(enabled)
+        expect(q('sp-target-reconciliation-2').querySelector('code')?.textContent).toBe(id(2))
+        await click('sp-target-close')
+      }
+      expect(sent('/initialization/connection-test')).toEqual([])
     })
     it('keeps the history and settings accessible with sending off, including when no targets are enabled', async () => {
       await mount({ sendEnabled: false })
@@ -242,6 +259,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-target-close')
       await menu([])
       expect(q('sp-push-menu').textContent).toContain('尚未启用')
+      fetchSpy.mockResolvedValueOnce(ok({ ...initialized, sendEnabled: false }))
       await click('sp-push-settings')
       expect(q('sp-target-add').disabled).toBe(false)
       expect(sent('/target-settings/draft')).toEqual([])
@@ -252,6 +270,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(q('sp-target-send-approved').disabled).toBe(false)
       await click('sp-target-history')
       expect(q('sp-target-dialog').getAttribute('aria-label')).toBe('推送记录')
+      fetchSpy.mockResolvedValueOnce(ok(initialized))
       await click('sp-target-settings')
       expect(q('sp-target-send-approved').disabled).toBe(true)
       expect(find('sp-send')).toBeNull()
@@ -320,6 +339,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         { status: 403, headers: { 'Content-Type': 'application/json' } }))
       await click('sp-target-history')
       expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+      fetchSpy.mockResolvedValueOnce(ok(initialized))
       await click('sp-target-settings')
       expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
       expect(q('sp-target-dialog').textContent).not.toContain('示例-1-1')
@@ -387,6 +407,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-target-close')
     fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok(settingsList([setting(1)])))
     await click('sp-push-open')
+    fetchSpy.mockResolvedValueOnce(ok(initialized))
     await click('sp-push-settings')
     expect(q('sp-source-row-record1').checked).toBe(false)
     expect(q('sp-source-row-record2').checked).toBe(true)
@@ -443,7 +464,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
     expect(q('sp-target-dialog').textContent).toContain('物料乙')
     expect(fetchSpy).toHaveBeenCalledTimes(requests)
-    fetchSpy.mockResolvedValueOnce(denied())
+    fetchSpy.mockResolvedValueOnce(ok(initialized)).mockResolvedValueOnce(denied())
     await click('sp-target-reload')
     expect(find('sp-source-toggle')).toBeNull()
     expect(q('sp-target-dialog').textContent).not.toContain('物料乙')
@@ -482,6 +503,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await mount()
     fetchSpy.mockResolvedValueOnce(ok(list([1, 2]))).mockResolvedValueOnce(ok(settingsList([setting(2)], ['column0', 'column1', 'unknown'])))
     await click('sp-push-open')
+    fetchSpy.mockResolvedValueOnce(ok(initialized))
     await click('sp-push-settings')
     const mapping = q('sp-target-mapping-2').textContent
     expect(mapping).toContain(fields[1].name + ' → component1')
@@ -593,7 +615,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       ['YIDA_SETTING_CHANGED', 2, '已被别处修改'],
       ['YIDA_SETTING_EXISTS', 2, '本表已有这张宜搭表单的推送配置'],
       ['YIDA_SETTING_CONNECTION_CHANGED', 2, '所选连接刚刚更新过'],
-      ['YIDA_SETTING_TARGET_MISMATCH', 2, '换回登记时使用的连接。'],
+      ['YIDA_SETTING_TARGET_MISMATCH', 2, '选择与表单当前凭据一致的连接。'],
       // The product form also seals which fields identify a record.
       ['YIDA_SETTING_TARGET_MISMATCH', 1, '项目号、图号等关键字段的对应'],
       ['SOMETHING_ELSE', 2, '也可能是配置已在别处改过'],
@@ -762,7 +784,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   })
   it('requires revocation before replacing an active grant after a settings change', async () => {
     await open(); await prepare([2]); await approve(2)
-    fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(2, { version: 2 })])))
+    fetchSpy.mockResolvedValueOnce(ok(initialized)).mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(2, { version: 2 })])))
     await click('sp-target-reload')
     expect(find('sp-send')).toBeNull()
     expect(q('sp-revoke', row(2))).toBeTruthy()
@@ -1242,6 +1264,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-target-send-approved')
       expect(a1.card().textContent).toContain('明确失败'); expect(find('sp-retry')).toBeTruthy()
       await click('sp-target-history')
+      fetchSpy.mockResolvedValueOnce(ok(initialized))
       await click('sp-target-settings'); await click('sp-target-pick-1')
       expect(a1.card().textContent).toContain('可能已重试，请先核对记录')
       expect(find('sp-retry-note')).toBeNull(); expect(find('sp-retry')).toBeNull()
@@ -1338,7 +1361,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-batch-all'); await click('sp-batch-review')
       fetchSpy.mockRejectedValueOnce(new Error('lost response'))
       await click('sp-batch-confirm')
-      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(1, { version: 2 })])))
+      fetchSpy.mockResolvedValueOnce(ok(initialized)).mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(1, { version: 2 })])))
       await click('sp-target-reload')
       expect(find('sp-approve')).toBeNull()
       fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))

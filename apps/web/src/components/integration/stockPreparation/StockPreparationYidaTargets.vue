@@ -63,10 +63,10 @@
           <div ref="body" class="sp-yida-targets__body">
             <div v-if="panel === 'history'" class="sp-yida-targets__tools">
               <strong>本表已配置 {{ settings.length }} 个目标</strong>
-              <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load">刷新目标</button>
+              <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load('both')">刷新目标</button>
             </div>
             <StockPreparationYidaTargetSettingsPanel
-              v-if="visible" :controller="controller" :sheet-id="sheetId" :views="views" :manage="panel === 'settings'"
+              v-if="visible" ref="settingsPanel" :controller="controller" :sheet-id="sheetId" :views="views" :manage="panel === 'settings'"
             >
               <template #pick="{ target, setting }">
                 <label class="sp-yida-targets__pick">
@@ -83,7 +83,7 @@
               :client="client" :sheet-id="sheetId" :available-rows="sourceRows" :settings="settings" :fields="columns"
               :send-enabled="!!state.sendEnabled" @busy="delivering = $event" @hide-label="hideHistory"
             />
-            <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content">
+            <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content" :inert="busy || undefined">
               <template v-if="visible && loaded && panel !== 'history'">
                 <strong v-if="panel === 'push'">推送至 {{ selectedSettings.map(s => s.name).join('、') }}</strong>
                 <strong v-if="panel === 'settings' && state.sendEnabled && enabledEntries.length">试推送 · 先选择目标和记录，再核对实际值</strong>
@@ -113,6 +113,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useLocale } from '../../../composables/useLocale'
 import type { YidaCellLookup } from '../../../composables/useYidaTargetDelivery'
 import { useYidaTargetSettings } from '../../../composables/useYidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
@@ -143,6 +144,9 @@ let originalScroll = { top: 0, left: 0 }
 let expandedScroll = { top: 0, left: 0 }
 const pushButton = ref<InstanceType<typeof MtButton>>(), menu = ref<HTMLElement>()
 const delivery = ref<InstanceType<typeof StockPreparationYidaTargetDelivery>>()
+const settingsPanel = ref<InstanceType<typeof StockPreparationYidaTargetSettingsPanel>>()
+const rotationUnresolved = computed(() => !!settingsPanel.value?.rotationUnresolved)
+defineExpose({ rotationUnresolved, mayLeave: () => settingsPanel.value?.mayLeave() ?? true })
 const menuOpen = ref(false)
 const titles = { settings: '宜搭推送与配置', push: '推送到宜搭', history: '推送记录' }
 type Panel = keyof typeof titles
@@ -151,6 +155,7 @@ const title = computed(() => titles[panel.value])
 const visible = ref(false), opened = ref(false)
 const delivering = ref(false)
 const picked = ref<string[]>([])
+const { locale } = useLocale()
 const controller = useYidaTargetSettings({
   sheetId: () => props.sheetId,
   fields: () => props.fields,
@@ -162,6 +167,11 @@ const controller = useYidaTargetSettings({
   },
   onListLost: () => { picked.value = []; resetSource() },
   onSaved: setting => { picked.value = picked.value.filter(key => key !== setting.targetRef) },
+  // Drop this form from the selection and invalidate any preview or approved queue made before the change.
+  onRotated: targetRef => {
+    delivery.value?.credentialsChanged(targetRef)
+    picked.value = picked.value.filter(key => key !== targetRef)
+  },
 })
 const { access, state, client, signal, settings, columns, enabledEntries, loaded, busy, blocked, error, notice, editing, load } = controller
 const sourceVersion = ref(0)
@@ -208,7 +218,9 @@ const closedReason = ref('')
 function invalidated(code?: string) {
   const wasOpen = visible.value || menuOpen.value
   visible.value = false; menuOpen.value = false; picked.value = []
-  if (wasOpen && code?.endsWith('_DENIED')) {
+  if (wasOpen && controller.rotationNotice.value) {
+    closedReason.value = controller.rotationNotice.value[locale.value === 'zh-CN' ? 0 : 1]
+  } else if (wasOpen && code?.endsWith('_DENIED')) {
     closedReason.value = '服务器拒绝了这次操作，窗口已关闭。可能的原因：当前账号没有此表的读取、导出或宜搭配置权限；此表已启用分批拉取试点或已归档；已配置的列已被删除。请核对后刷新页面。'
   } else if (wasOpen && code === 'UNAUTHORIZED') {
     closedReason.value = '登录已过期，窗口已关闭。请重新登录并刷新页面。如果刚才已经开始推送，请先在「推送记录」里核对哪些行已经发出，再继续。'
@@ -216,16 +228,16 @@ function invalidated(code?: string) {
 }
 // The board requests only the settings screen. Never preselect records or start a delivery.
 let entryHandled = false
-function honorSettingsEntry() {
+function honorSettingsEntry(freshStatus = false) {
   if (entryHandled || !props.openSettingsOnEntry || signal.aborted || !state.value || !client.value) return
   entryHandled = true
-  void open('settings')
+  void open('settings', freshStatus)
   emit('settingsEntry', true)
 }
-watch(() => props.openSettingsOnEntry, honorSettingsEntry)
+watch(() => props.openSettingsOnEntry, () => honorSettingsEntry())
 onMounted(async () => {
   await controller.start()
-  if (access.value === 'ready') honorSettingsEntry()
+  if (access.value === 'ready') honorSettingsEntry(true)
   // An ended session answers through closedReason or a new page, not as an unavailable setup.
   else if (props.openSettingsOnEntry && ['setup-required', 'multi-target-off', 'not-owner', 'unavailable'].includes(access.value)) emit('settingsEntry', false)
 })
@@ -254,7 +266,7 @@ function hideHistory(recordId: string) {
   hiddenLabels.value.add(recordId)
   delivery.value?.hideHistory(recordId)
 }
-async function open(next: Panel) {
+async function open(next: Panel, freshStatus = false) {
   if (blocked.value || signal.aborted || editing.value) return
   if (next === 'push' && (!menuOpen.value || !selectedSettings.value.length)) return
   const needsLoad = !loaded.value || (!menuOpen.value && !visible.value)
@@ -268,7 +280,8 @@ async function open(next: Panel) {
   }
   menuOpen.value = false; panel.value = next
   opened.value = true; visible.value = true
-  if (needsLoad) void load()
+  if (next === 'settings' && !freshStatus) void load(needsLoad ? 'both' : 'status')
+  else if (needsLoad) void load()
   await nextTick()
   dialog.value?.focus()
   if (next === 'push' && version === sourceVersion.value && sourceIds.value.length && selectedSettings.value.length

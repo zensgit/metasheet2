@@ -11,6 +11,7 @@ import ts from 'typescript'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
 import * as effectiveBinding from '../../src/integration/yida-effective-binding'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding, type YidaInitializationInput } from '../../src/integration/yida-initialization-runtime'
@@ -200,6 +201,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
       if (specifier === 'node:util') return { types }
       if (specifier === './automation-live-authority') return authority
       if (specifier === './yida-effective-binding') return effectiveBinding
+      if (specifier === './yida-credential-rotation-runtime') return credentialRotation
       if (specifier === './yida-initialization-bootstrap') return bootstrap
       if (specifier === '../security/encrypted-secrets') return encryptedSecrets
       if (specifier === '../context/request-context') return requestContext

@@ -7,7 +7,7 @@ import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from 
 import { readYidaCredentialGeneration, yidaFormBindingForTest, type YidaBindingVerifier } from './yida-effective-binding'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import type { YidaInitializationInput } from './yida-initialization-runtime'
-import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
+import type { YidaSavedConnectionResolved, YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
 
 // Owner-run YiDa 测试连接 (ADR docs/development/takeover-beiliao-20260821/adr-yida-connection-test-20261028.md).
 // A third host-private runtime beside the owner and initialization runtimes, which stay untouched.
@@ -320,7 +320,7 @@ const writableComponents = new Map<string, string>([
   ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
   ['SelectField', 'select'], ['RadioField', 'radio'], ['MultiSelectField', 'multiSelect'], ['CheckboxField', 'checkbox'],
 ])
-type VerifiedFormRead = { at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>; settingsOnly: boolean }
+type VerifiedFormRead = { at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string>; settingsOnly: boolean; connectionId?: string }
 type VerifiedConnection = { fingerprint: string; at: number; addCommandId?: string }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
@@ -568,6 +568,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               // Bind the controls to the material resolved for this form, including saved connections.
               state.verifiedFormRead = {
                 settingsOnly: adding,
+                ...(input.mode === 'saved' ? { connectionId: input.connectionId } : {}),
                 requiredIds: formRead.fields.filter(f => f.required && f.parentId === null).map(f => f.fieldId),
                 at: Date.now(), fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
                 controlsByFieldId,
@@ -621,6 +622,16 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
       } })
     },
     test(actor: YidaConnectionTestActor, input: YidaConnectionTestInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options) },
+    // A candidate or a different saved connection with the same bytes cannot authorize a change.
+    hasVerifiedRotationForm(actor: YidaConnectionTestActor, commandId: string, formUuid: string, saved: YidaSavedConnectionResolved): boolean {
+      const verified = active?.verifiedFormRead
+      if (!verified || terminal || active?.closed || !verified.connectionId || verified.connectionId !== saved.connectionId) return false
+      const age = elapsedSince(verified.at)
+      const { appType, material } = saved
+      return age >= 0 && age <= YIDA_CONNECTION_TEST_SAVE_WINDOW_MS
+        && verified.fingerprint === formReadFingerprint(actor, { commandId, material },
+          { appType, formUuid, systemToken: material.systemToken, userId: material.userId })
+    },
     // Host-only check against an already captured initialization input. Nothing from the
     // browser claims that its fields were read, and sealing performs no additional probe.
     hasVerifiedFormRead(actor: YidaConnectionTestActor, input: YidaInitializationInput, forSettings = false): boolean {

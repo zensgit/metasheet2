@@ -71,7 +71,7 @@ const permissionStep = {
 // reviewed position, then stripped so the frozen original command is still compared byte-for-byte.
 const lockProtocolStepId = 'external-system-delete-bind-lock-protocol-real-db'
 const lockProtocolJsonReporter = ' --reporter=json --outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json'
-const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 15\n'
+const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 16\n'
 // Explicit additive suite in the same step (slice Y9, the YiDa issue-confirm write-back wiring): one whole file at its
 // reviewed position, right after the delivery-runner suite; asserted once, then stripped like the two additions above.
 const lockProtocolWritebackAddition = '  tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts \\\n'
@@ -676,7 +676,11 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '').replace(callConnectionAddition, '').replace(sharedTargetAddition, '').replace(ipaasChainAddition, '')
       }
       if (suite === 'runtime-db' && step.id === lockProtocolStepId) {
+        const rotation = '  tests/integration/yida-credential-rotation-realdb.test.ts \\\n'
         const tail = `  --reporter=verbose${lockProtocolJsonReporter}\n${lockProtocolZeroSkipLine}`
+        assert.equal(step.run.split(rotation).length - 1, 1, 'Run the credential rotation real-DB suite exactly once')
+        assert.ok(step.run.endsWith(rotation + tail), 'Keep the rotation suite last in the lock-protocol file list')
+        step.run = step.run.replace(rotation, '')
         assert.equal(step.run.split(lockProtocolJsonReporter).length - 1, 1, 'The lock-protocol JSON reporter must appear exactly once')
         assert.equal(step.run.split(lockProtocolZeroSkipLine).length - 1, 1, 'The lock-protocol zero-skip check must run exactly once')
         assert.ok(step.run.endsWith(tail), 'Keep the JSON reporter right after --reporter=verbose and the zero-skip check as the last line')

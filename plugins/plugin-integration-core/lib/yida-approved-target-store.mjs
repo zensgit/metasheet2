@@ -44,12 +44,12 @@ function slotRace(error) {
   return Object.getOwnPropertyDescriptor(error, 'code')?.value === '23505'
     && Object.getOwnPropertyDescriptor(error, 'constraint')?.value === 'integration_yida_approved_target_pkey'
 }
-function record(value, keys, optionalKey) {
+function record(value, keys, ...optional) {
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)) fail('INPUT')
   const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null) fail('INPUT')
   const descriptors = Object.getOwnPropertyDescriptors(value)
-  if (optionalKey && !Object.hasOwn(descriptors, optionalKey)) keys = keys.filter(key => key !== optionalKey)
+  keys = keys.filter(key => !optional.includes(key) || Object.hasOwn(descriptors, key))
   if (Reflect.ownKeys(descriptors).length !== keys.length || keys.some(key => !Object.hasOwn(descriptors, key))) fail('INPUT')
   const result = {}
   for (const key of keys) {
@@ -88,6 +88,12 @@ function encode(value) {
 }
 const first = result => (Array.isArray(result) ? result : result?.rows)?.[0] ?? null
 const digest = encrypted => createHash('sha256').update(cipher(encrypted)).digest('hex')
+// Earlier private writes predate the owner command. They authenticate but cannot replay it.
+function connectionBinding(value) {
+  if (!Object.hasOwn(value, 'connectionId')) return {}
+  if (typeof value.connectionId !== 'string' || !TARGET_REF.test(value.connectionId)) fail('INPUT')
+  return { connectionId: value.connectionId }
+}
 
 // Keep the original attestation intact. Only the authenticated head can name
 // the executor of a later generation, even if the old executor still matches.
@@ -197,11 +203,12 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
       const text = await vault.decrypt(cipher(link.evidence_encrypted))
       if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_BYTES) fail('UNAVAILABLE')
       const expected = reanchorBinding(target, envelope, link, previousEvidence)
-      const opened = record(JSON.parse(text), [...Object.keys(expected), 'executionIdentity', 'materialDigest'])
+      const opened = record(JSON.parse(text), [...Object.keys(expected), 'executionIdentity', 'materialDigest', 'connectionId'], 'connectionId')
+      const connection = connectionBinding(opened)
       const executionIdentity = opaque(opened.executionIdentity), materialDigest = opened.materialDigest
       if (typeof materialDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(materialDigest)
-        || text !== encode({ ...expected, executionIdentity, materialDigest })) fail('UNAVAILABLE')
-      return { commandId: link.command_id, executionIdentity, materialDigest, evidence: link.evidence_encrypted }
+        || text !== encode({ ...expected, executionIdentity, materialDigest, ...connection })) fail('UNAVAILABLE')
+      return { commandId: link.command_id, executionIdentity, materialDigest, evidence: link.evidence_encrypted, ...connection }
     } catch { fail('UNAVAILABLE') }
   }
   async function readChain(trx, target, envelope, locked) {
@@ -331,7 +338,8 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
   }
   async function reanchorInTransaction(trx, actingUserId, input) {
     const parsed = record(input, ['targetRef', 'credentialRef', 'expectedGeneration', 'commandId', 'material',
-      'executionIdentity', 'organizationId'], 'organizationId')
+      'executionIdentity', 'organizationId', 'connectionId'], 'organizationId', 'connectionId')
+    const connection = connectionBinding(parsed)
     const { targetRef, credentialRef, expectedGeneration, commandId, executionIdentity } = parsed
     const bundle = record(parsed.material, ['appKey', 'appSecret', 'systemToken', 'userId'])
     if (![targetRef, credentialRef, commandId].every(id => typeof id === 'string' && TARGET_REF.test(id))
@@ -348,7 +356,7 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
       new_generation: credentialGeneration, command_id: commandId, actor_id: actingUserId }
     const materialDigest = digest(await opened.replace(bundle, actingUserId))
     const encrypted = await encryptEvidence({ ...reanchorBinding(target, envelope, row, previousEvidence),
-      materialDigest, executionIdentity })
+      materialDigest, executionIdentity, ...connection })
     const result = await trx.insertOne(REANCHORS, { ...row, evidence_encrypted: encrypted })
     const rows = Array.isArray(result) ? result : result?.rows
     if (!Array.isArray(rows) || rows.length !== 1) fail('UNAVAILABLE')
@@ -356,7 +364,8 @@ function createApprovedTargetInternals({ db, security, context } = {}) {
     if (!inserted || inserted.evidence_encrypted !== encrypted
       || !Object.entries(row).every(([key, value]) => inserted[key] === value)) fail('UNAVAILABLE')
     const link = await openReanchor(target, envelope, inserted, previousEvidence, credentialGeneration)
-    if (link.executionIdentity !== executionIdentity || link.materialDigest !== materialDigest) fail('UNAVAILABLE')
+    if (link.executionIdentity !== executionIdentity || link.materialDigest !== materialDigest
+      || link.connectionId !== parsed.connectionId) fail('UNAVAILABLE')
     return Object.freeze({ targetRef, credentialRef, credentialGeneration, commandId })
   }
   // Same closed host-handle rule as registerInTransaction: own data methods only, no Proxy/inheritance.

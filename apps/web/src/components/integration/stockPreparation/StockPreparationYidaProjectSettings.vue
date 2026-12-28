@@ -35,7 +35,8 @@
           {{ shown === 'session-changed' ? bi('重新打开', 'Open again') : bi('重新读取', 'Read again') }}
         </button>
       </p>
-      <template v-if="shown === 'ready' && controller && configured">
+      <!-- A failed list refresh must not dismiss a successful credential change and its next steps. -->
+      <template v-if="controller && configured && (shown === 'ready' || keepRotationOpen)">
         <p v-if="controller.saving.value" role="status" data-testid="stock-prep-project-yida-saving">
           {{ bi('正在保存，完成后才能收起或离开。', 'Saving. Wait for it to finish before collapsing or leaving.') }}
         </p>
@@ -122,7 +123,13 @@ const shown = computed<Shown>(() => {
   if (access === 'ready' && controller.value?.loaded.value && !controller.value.columns.value.length) return 'no-fields'
   return access === 'idle' || access === 'checking' ? 'reading' : access
 })
+const keepRotationOpen = computed(() => !!controller.value?.rotating.value
+  && (shown.value === 'list-unavailable' || shown.value === 'multi-target-off' || shown.value === 'no-fields'))
 const message = computed<Message>(() => {
+  if (controller.value?.rotationNotice.value) {
+    const [zh, en] = controller.value.rotationNotice.value
+    return { zh, en, action: 'retry' }
+  }
   if (shown.value !== 'ready') return messages[shown.value]
   return controller.value?.state.value?.sendEnabled
     ? { zh: '勾选记录、预览、授权和发送在多维表里进行。', en: 'Choose records, preview, approve and send in the multitable.' }

@@ -125,6 +125,7 @@ jobs:
                 apps/web/src/utils/timezones.ts|\
                 apps/web/src/services/integration/stockPreparation/*|\
                 apps/web/src/services/integration/workbench.ts|\
+                apps/web/src/services/integration/yidaCredentialRotation.ts|\
                 apps/web/src/services/integration/yidaInitialization.ts|\
                 apps/web/src/services/integration/yidaMappingCheck.ts|\
                 apps/web/src/services/integration/yidaOwner.ts|\

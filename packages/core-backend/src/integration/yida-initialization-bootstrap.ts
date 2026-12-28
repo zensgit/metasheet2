@@ -13,8 +13,12 @@ import { lockNamespaceAdmissionReads } from '../rbac/namespace-admission'
 // YiDa application than the draft's target, or is revoked, unknown or another tenant's; before any writer.
 export type YidaInitializationCode = 'INPUT' | 'DENIED' | 'CONFLICT' | 'INACTIVE' | 'CANCELLED' | 'UNAVAILABLE'
   | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED' | 'APP_MISMATCH' | 'CONNECTION_REVOKED' | 'IMPORT_CREDENTIALS_CHANGED'
+  | 'TARGET_UNAVAILABLE' | 'GENERATION_CHANGED' | 'EXECUTOR_MISMATCH' | 'CONNECTION_TEST_REQUIRED' | 'ORGANIZATION_MISMATCH'
+  | 'SAME_CREDENTIALS' | 'SENDING_IN_PROGRESS' | 'OPEN_AUTHORIZATIONS' | 'COMMAND_CONFLICT'
 const codes = new Set<unknown>(['INPUT', 'DENIED', 'CONFLICT', 'INACTIVE', 'CANCELLED', 'UNAVAILABLE', 'ENCRYPTION_NOT_READY', 'DISABLED',
-  'FORM_READ_REQUIRED', 'APP_MISMATCH', 'CONNECTION_REVOKED', 'IMPORT_CREDENTIALS_CHANGED'])
+  'FORM_READ_REQUIRED', 'APP_MISMATCH', 'CONNECTION_REVOKED', 'IMPORT_CREDENTIALS_CHANGED',
+  'TARGET_UNAVAILABLE', 'GENERATION_CHANGED', 'EXECUTOR_MISMATCH', 'CONNECTION_TEST_REQUIRED', 'ORGANIZATION_MISMATCH',
+  'SAME_CREDENTIALS', 'SENDING_IN_PROGRESS', 'OPEN_AUTHORIZATIONS', 'COMMAND_CONFLICT'])
 const ownErrors = new WeakMap<object, YidaInitializationCode>()
 export class YidaInitializationError extends Error {
   readonly code: string
@@ -33,6 +37,20 @@ export function yidaInitializationErrorCode(error: unknown): string | undefined 
 }
 export function closeYidaInitializationError(error: unknown): never {
   throw new YidaInitializationError(ownErrors.get(error as object) ?? 'UNAVAILABLE')
+}
+export function yidaInitializationRecord(value: unknown, keys: readonly string[], required = keys): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new YidaInitializationError('INPUT')
+  const properties = Object.getOwnPropertyDescriptors(value)
+  if (Reflect.ownKeys(properties).some(key => typeof key !== 'string' || !keys.includes(key))
+    || required.some(key => !Object.hasOwn(properties, key))) throw new YidaInitializationError('INPUT')
+  const result: Record<string, unknown> = Object.create(null)
+  for (const key of Object.keys(properties)) {
+    const property = properties[key]
+    if (!property.enumerable || !Object.hasOwn(property, 'value')) throw new YidaInitializationError('INPUT')
+    result[key] = property.value
+  }
+  return result
 }
 export type YidaInitializationDatabase = {
   transaction<T>(work: (trx: Queryable) => Promise<T>): Promise<T>

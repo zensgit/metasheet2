@@ -291,6 +291,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
   },
   {
+    key: 'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF. Byte-exact true lets the registered owner with live integration-admin authority change the credentials of one registered YiDa target using a saved connection tested against its form within 15 minutes. This local transaction invalidates prior grants and abandons running reconciliation. No network or send. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Enabling it on a deployed machine requires separate owner approval.',
+    source: 'packages/core-backend/src/index.ts#yidaInitializationRuntime; packages/core-backend/src/integration/yida-credential-rotation-runtime.ts; packages/core-backend/src/routes/integration-yida-owner.ts',
+  },
+  {
     key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
     type: 'boolean',
     activationValue: 'true',

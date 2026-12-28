@@ -1,13 +1,14 @@
 import { types } from 'node:util'
 import database from './db.cjs'
 import credentialMaterials from './yida-credential-material-store.cjs'
+import reconciliation from './yida-reconciliation-store.cjs'
 import { compileYidaDraft } from './yida-draft-plan.mjs'
 import { compileYidaTargetDefinition } from './yida-draft-compiler.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import {
   createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
   createInternalYidaApprovedTargetTransactionReader, createInternalYidaApprovedTargetTransactionWriter,
-  createInternalYidaBindingVerifier, effectiveYidaExecutionIdentity,
+  createInternalYidaBindingVerifier, createInternalYidaTargetReanchorWriter, effectiveYidaExecutionIdentity,
 } from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
@@ -196,6 +197,47 @@ export function createYidaInitializationBinding(options) {
                 && Object.hasOwn(reviewed, 'organizationId') === Object.hasOwn(proposed, 'organizationId')
                 && reviewed.organizationId === proposed.organizationId
                 && Object.keys(material).every(key => current[key] === material[key])
+            } catch (error) { closed(error) }
+          },
+          // currentTarget authenticates every immutable link, including a replayed command
+          // that is no longer the head. Never require the saved connection to still exist on replay.
+          async readRotationTargetInTransaction(rawTrx, input) {
+            try {
+              const request = record(input, ['commandId', 'targetRef', 'connectionId', 'expectedGeneration', 'executor', 'confirm'])
+              if (request.confirm !== true || ![request.commandId, request.targetRef, request.connectionId]
+                .every(value => typeof value === 'string' && UUID.test(value))) fail()
+              const trx = crud(rawTrx)
+              const { target, reviewed, locator } = await currentTarget(trx, request.targetRef)
+              const prior = await trx.selectOne('integration_yida_target_reanchors', { command_id: request.commandId })
+              let command = 'new'
+              if (prior) {
+                command = 'conflict'
+                if (prior.target_ref === request.targetRef && prior.actor_id === context.ownerId
+                  && prior.old_generation === request.expectedGeneration) {
+                  const sealed = JSON.parse(await security.decrypt(prior.evidence_encrypted))
+                  if (sealed.connectionId === request.connectionId && sealed.executionIdentity === request.executor) command = 'replay'
+                }
+              }
+              return Object.freeze({ slot: target.slot, targetRef: target.target_ref, operationId: target.operation_id,
+                credentialRef: target.credential_ref, credentialGeneration: target.credential_generation, command,
+                appType: id(locator.appType), formUuid: id(locator.formUuid),
+                ...(Object.hasOwn(reviewed, 'organizationId') ? { organizationId: id(reviewed.organizationId) } : {}) })
+            } catch (error) { closed(error) }
+          },
+          async rotateCredentialsInTransaction(rawTrx, input) {
+            try {
+              const change = record(input, ['commandId', 'targetRef', 'credentialRef', 'connectionId', 'expectedGeneration',
+                'executionIdentity', 'organizationId', 'material'], 'organizationId')
+              const material = captureMaterial(change.material), trx = crud(rawTrx)
+              const { credentialRef, targetRef, expectedGeneration: credentialGeneration } = change
+              const current = await readMaterial(trx, { credentialRef, credentialGeneration })
+              if (Object.keys(material).every(key => current[key] === material[key])) return false
+              const store = reconciliation.createYidaReconciliationStore({ db: trx, context })
+              try { await store.abandonRunningInTransaction(trx, { targetRef, credentialGeneration }) }
+              catch (error) { if (reconciliation.yidaReconciliationStoreErrorKind(error) !== 'NOT_FOUND') throw error }
+              const write = createInternalYidaTargetReanchorWriter({ security })
+              return await write(rawTrx, { tenantId: context.tenantId, workspaceId: null,
+                fixedOwnerId: context.ownerId, actingUserId: context.ownerId }, { ...change, material })
             } catch (error) { closed(error) }
           },
         })

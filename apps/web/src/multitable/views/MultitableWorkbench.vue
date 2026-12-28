@@ -344,6 +344,7 @@
       <template #view-actions>
         <StockPreparationYidaTargets
           v-if="showYidaTargets"
+          ref="yidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
@@ -2587,6 +2588,7 @@ const handoffLinkNotice = computed(() => {
   }
   return ''
 })
+const yidaTargets = shallowRef<InstanceType<typeof StockPreparationYidaTargets>>()
 // A project link is valid only for that exact sheet and grid. The existing
 // toolbar capability check and the owner's initialization check still apply.
 const yidaSettingsRequested = computed(() => {
@@ -3091,9 +3093,10 @@ const conflictMessage = computed(() => {
 })
 const prefilledManualRowSaving = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.submitting)
 const rejectedManualRowDraft = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.error !== null)
-const workbenchBusy = computed(() => (
+const workbenchSaving = computed(() => (
   formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value || handoffSubmitting.value
 ))
+const workbenchBusy = computed(() => workbenchSaving.value || yidaTargets.value?.rotationUnresolved === true)
 const hasUnsavedWorkbenchDrafts = computed(() => (
   handoffDraft.value ||
   formDirty.value ||
@@ -6712,7 +6715,7 @@ async function moveContext<T>(move: () => Promise<T>): Promise<T> {
 }
 
 function confirmDiscardContextChanges() {
-  if (prefilledManualRowSaving.value) return false
+  if (prefilledManualRowSaving.value || yidaTargets.value?.rotationUnresolved) return false
   if (handoffSubmitting.value) return canLeaveHandoff()
   if (!hasUnsavedWorkbenchDrafts.value) return true
   return window.confirm(wb('confirm.discardContextChanges', isZh.value))
@@ -6762,7 +6765,8 @@ function pendingCellWrites(): number {
 }
 
 function confirmPageLeave() {
-  if (workbenchBusy.value || pendingCellWrites() > 0) {
+  if (yidaTargets.value?.rotationUnresolved && !yidaTargets.value.mayLeave()) return false
+  if (workbenchSaving.value || pendingCellWrites() > 0) {
     return window.confirm(wb('confirm.pageLeaveBusy', isZh.value))
   }
   if (!hasUnsavedWorkbenchDrafts.value) return true

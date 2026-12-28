@@ -2363,6 +2363,7 @@ exec npx vitest run \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
   StockPreparationYidaConnectionReuse \
+  StockPreparationYidaCredentialRotation \
   StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \

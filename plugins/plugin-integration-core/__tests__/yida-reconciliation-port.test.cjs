@@ -66,11 +66,12 @@ async function harness(options = {}) {
       const [trx] = args
       // The real reader locks the slot row; the double does the same statement so the log shows where it happens.
       await trx.selectOneForUpdate('integration_yida_approved_target', { slot: 1 })
-      return { target, envelope: { locator: LOCATOR, keyDefinition: definition, attestation: { executionIdentity: 'synthetic-user' } } }
+      return { target, envelope: { locator: LOCATOR, keyDefinition: definition, attestation: { executionIdentity: 'synthetic-user' } },
+        reanchor: { executionIdentity: 'synthetic-user' } }
     },
     async readExecutionMaterial() {
       return { tenantId: CONTEXT.tenantId, workspaceId: null, ownerId: CONTEXT.ownerId, credentialRef: 'synthetic-credential',
-        credentialGeneration: 1, appKey: 'synthetic-key', appSecret: 'synthetic-secret', systemToken: 'synthetic-system',
+        credentialGeneration: target.credential_generation, appKey: 'synthetic-key', appSecret: 'synthetic-secret', systemToken: 'synthetic-system',
         userId: options.userId ?? 'synthetic-user' }
     },
     credentialStore: { async loadTokenCredential(binding) { return { ...binding, appKey: 'synthetic-key', appSecret: 'synthetic-secret' } } },
@@ -80,7 +81,7 @@ async function harness(options = {}) {
     sleep: async (ms) => { sleeps.push(ms) } }, internals)
   const input = (patch = {}) => ({ commandId: options.commandId ?? '11111111-2222-4333-8444-555555555555', mode: 'register',
     projectNo: 'DEMO-P1', projectKeyTarget: 'project', expectedKeyTargets: [...SEVEN], pageSize: 2, pagesPerStep: 3, ...patch })
-  return { memory, port, calls, violations, sleeps, input, enablementReads: () => enablementReads, definition }
+  return { memory, port, target, calls, violations, sleeps, input, enablementReads: () => enablementReads, definition }
 }
 
 test('RC8/RC9: a register step reads page by page, commits each page, never holds a transaction across fetch', async () => {
@@ -97,10 +98,12 @@ test('RC8/RC9: a register step reads page by page, commits each page, never hold
   assert.deepEqual(h.violations, [])
   assert.deepEqual(h.calls.map(call => [call.url, call.method]), [[TOKEN_URL, 'POST'], [SEARCH_URL, 'POST'], [SEARCH_URL, 'POST']])
   assert.deepEqual(h.sleeps, [1000], 'one interval between two page reads')
-  // Transaction A (first) locks the slot; no page transaction reads or locks the approved target.
-  const [first, ...rest] = h.memory.transactions
-  assert.ok(first.some(entry => entry.table === 'integration_yida_approved_target'))
-  for (const log of rest) assert.equal(log.some(entry => entry.table === 'integration_yida_approved_target'), false)
+  // Prepare and both page commits lock the target before the run. No lock spans a fetch.
+  assert.equal(h.memory.transactions.length, 3)
+  for (const log of h.memory.transactions) {
+    const locks = log.filter(entry => entry.verb === 'selectOneForUpdate')
+    assert.deepEqual(locks.slice(0, 2).map(entry => entry.table), ['integration_yida_approved_target', RUNS])
+  }
   // Evidence separation: no ack, no claim, no acknowledgement audit.
   const ledger = h.memory.rows(LEDGER)
   assert.equal(ledger.length, 2)
@@ -165,6 +168,24 @@ test('RC8: throttling sleeps one second and retries the same page twice, then st
   assert.equal(h.memory.rows('integration_yida_reconciliation_pages').length, 0)
 })
 
+test('a late page 1 timeout leaves the same-generation run running on page 2', async () => {
+  const requests = []
+  let advanced
+  const h = await harness({ searchResponse: async ({ pageNumber }) => {
+    requests.push(pageNumber)
+    if (requests.length === 1) {
+      advanced = await h.port.step(h.input({ pagesPerStep: 1 }))
+      throw new Error('SYNTHETIC_TIMEOUT')
+    }
+    return new Response(JSON.stringify({ pageNumber, totalCount: 3, data: [remote(1), remote(2)] }))
+  } })
+  const late = await h.port.step(h.input({ pagesPerStep: 1 }))
+  assert.deepEqual(requests, [1, 1])
+  assert.deepEqual(late, advanced)
+  const run = await h.port.inspect({ runId: late.runId })
+  assert.deepEqual([run.status, run.nextPageNumber, run.lastErrorCode], ['running', 2, null])
+})
+
 test('RC9: count mode reads the project and inserts no ledger row', async () => {
   const h = await harness()
   const view = await h.port.step(h.input({ mode: 'count' }))
@@ -212,6 +233,22 @@ test('RC10: every URL the step fetches is one of the two fixed read endpoints', 
 // Verifier F2: a run left 'running' must not block its target for good.
 const RUNS = 'integration_yida_reconciliation_runs'
 const OTHER_COMMAND = '99999999-8888-4777-8666-555555555555'
+
+test('a retryable failure cannot resume on the next generation, but a fresh command can start', async () => {
+  let failed = true
+  const h = await harness({ searchResponse: () => failed
+    ? new Response('{}', { status: 429 })
+    : new Response(JSON.stringify({ pageNumber: 1, totalCount: 1, data: [remote(1)] })) })
+  assert.equal((await h.port.step(h.input())).lastErrorCode, 'THROTTLED')
+  failed = false
+  h.target.credential_generation++
+  const before = h.calls.length
+  await assert.rejects(h.port.step(h.input()), { code: 'YIDA_RECONCILE_CONFLICT' })
+  assert.equal(h.calls.length, before)
+  assert.equal((await h.port.step(h.input({ commandId: OTHER_COMMAND }))).status, 'completed')
+  assert.deepEqual(h.memory.rows(RUNS).map(row => [row.credential_generation, row.status]), [[1, 'failed'], [2, 'completed']])
+  assert.equal(h.memory.rows(LEDGER)[0].credential_generation, 2)
+})
 
 test('F2: the run row carrying the commandId is committed before the first network call of a run', async () => {
   const seen = []
