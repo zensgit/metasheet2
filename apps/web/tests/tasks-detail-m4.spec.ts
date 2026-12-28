@@ -3350,7 +3350,7 @@ describe('FE-4 lists section', () => {
     }
   })
 
-  it.each([
+  const REMINDER_RELOADS = [
     ['today', 'moved'],
     ['today', 'cleared'],
     ['numeric', 'moved'],
@@ -3358,74 +3358,141 @@ describe('FE-4 lists section', () => {
     ['escape', 'moved'],
     ['escape', 'cleared'],
     ['today', 'unchanged'],
-  ] as const)('handles %s after a same-task reload (server reminder %s)', async (recovery, server) => {
+  ] as const
+
+  async function handlesReminderAfterSameTaskReload(
+    recovery: (typeof REMINDER_RELOADS)[number][0],
+    server: (typeof REMINDER_RELOADS)[number][1],
+    scene: {
+      now: Date
+      original: string
+      moved: string
+      numericDraft: string
+      numericDone: string
+      missingMinute: boolean
+    },
+  ): Promise<void> {
+    vi.setSystemTime(scene.now)
+    const { original, moved } = scene
+    const serverRemindAt = server === 'cleared' ? null : server === 'moved' ? moved : original
+    const reconfirm = recovery !== 'escape' && server !== 'unchanged'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => {
+      reads += 1
+      const remindAt = reads === 2 || (reads > 2 && !reconfirm) ? serverRemindAt : original
+      return jsonResponse(200, detailBody({
+        version: reads + 2,
+        title: reads > 2 ? 'Mine' : 'Plan',
+        remindAt,
+        listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
+      }))
+    })
+    const el = await mountAt('/tasks/t1')
+    expectReminder(el, original)
+    await typeInto(el, 'title', 'Mine')
+    if (scene.missingMinute) {
+      await setReminder(el, '2027-03-14T02:30')
+      expect(control(el, 'remind-at-input').value).toBe('2027-03-14')
+      expect(control(el, 'remind-at-time').value).toBe('02:30')
+      expect(control(el, 'remind-at-time').getAttribute('aria-invalid')).toBe('true')
+      expect(text(el, 'tasks-detail-editor-remind-at-gap')).toBe('本地时区不存在这个时间，请另选提醒时间。')
+      expect(patchBodies()).toEqual([])
+    }
+    const draftText = recovery === 'numeric' ? scene.numericDraft : '今'
+    await typeInto(el, 'remind-at-input', draftText)
+    expect(control(el, 'remind-at-input').value).toBe(draftText)
+    await pick(el, 'tl_b')
+    await click(el, 'tasks-detail-lists-add-submit')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(control(el, 'remind-at-input').value).toBe(draftText)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+
+    const press = (key: 'Enter' | 'Escape'): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      vi.setSystemTime(Date.now() + 1)
+      control(el, 'remind-at-input').dispatchEvent(event)
+      return event
+    }
+    if (recovery === 'today') {
+      await typeInto(el, 'remind-at-input', '今天')
+      const enter = press('Enter')
+      await flush()
+      expect(enter.defaultPrevented).toBe(true)
+    } else if (recovery === 'numeric') {
+      await typeInto(el, 'remind-at-input', scene.numericDone)
+    } else if (scene.missingMinute) {
+      const retract = press('Escape')
+      await flush()
+      expect(retract.defaultPrevented).toBe(true)
+      expect(control(el, 'remind-at-input').value).toBe('2027-03-14')
+      expect(control(el, 'remind-at-time').value).toBe('02:30')
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+      const escape = press('Escape')
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+    } else {
+      const escape = press('Escape')
+      await flush()
+      expect(escape.defaultPrevented).toBe(true)
+    }
+
+    if (recovery === 'escape' && server === 'cleared') {
+      expect(control(el, 'remind-none').checked).toBe(true)
+      expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
+    } else if (recovery === 'escape') {
+      expectReminder(el, moved)
+    } else {
+      expectReminder(el, original)
+    }
+    expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      reconfirm
+        ? { expectedVersion: 4, title: 'Mine', remindAt: original }
+        : { expectedVersion: 4, title: 'Mine' },
+    ])
+    expect(detailReads()).toBe(3)
+    if (reconfirm) expectReminder(el, original)
+  }
+
+  it.each(REMINDER_RELOADS)('handles %s after a same-task reload (server reminder %s)', async (recovery, server) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
-      vi.setSystemTime(new Date(2026, 11, 21, 11, 0, 0))
-      const original = new Date(2026, 11, 21, 9, 30, 47, 123).toISOString()
-      const moved = new Date(2026, 11, 22, 15, 45, 8, 9).toISOString()
-      const serverRemindAt = server === 'cleared' ? null : server === 'moved' ? moved : original
-      const reconfirm = recovery !== 'escape' && server !== 'unchanged'
-      let reads = 0
-      h_.detailReply.mockImplementation(() => {
-        reads += 1
-        const remindAt = reads === 2 || (reads > 2 && !reconfirm) ? serverRemindAt : original
-        return jsonResponse(200, detailBody({
-          version: reads + 2,
-          title: reads > 2 ? 'Mine' : 'Plan',
-          remindAt,
-          listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
-        }))
+      await handlesReminderAfterSameTaskReload(recovery, server, {
+        now: new Date(2026, 11, 21, 11, 0, 0),
+        original: new Date(2026, 11, 21, 9, 30, 47, 123).toISOString(),
+        moved: new Date(2026, 11, 22, 15, 45, 8, 9).toISOString(),
+        numericDraft: '2026-12-',
+        numericDone: '20261221',
+        missingMinute: false,
       })
-      const el = await mountAt('/tasks/t1')
-      expectReminder(el, original)
-      await typeInto(el, 'title', 'Mine')
-      const draftText = recovery === 'numeric' ? '2026-12-' : '今'
-      await typeInto(el, 'remind-at-input', draftText)
-      expect(control(el, 'remind-at-input').value).toBe(draftText)
-      await pick(el, 'tl_b')
-      await click(el, 'tasks-detail-lists-add-submit')
-      expect(detailReads()).toBe(2)
-      expect(control(el, 'title').value).toBe('Mine')
-      expect(control(el, 'remind-at-input').value).toBe(draftText)
-      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
-
-      if (recovery === 'today') {
-        await typeInto(el, 'remind-at-input', '今天')
-        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-        vi.setSystemTime(Date.now() + 1)
-        control(el, 'remind-at-input').dispatchEvent(enter)
-        await flush()
-        expect(enter.defaultPrevented).toBe(true)
-      } else if (recovery === 'numeric') {
-        await typeInto(el, 'remind-at-input', '20261221')
-      } else {
-        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-        vi.setSystemTime(Date.now() + 1)
-        control(el, 'remind-at-input').dispatchEvent(escape)
-        await flush()
-        expect(escape.defaultPrevented).toBe(true)
-      }
-
-      if (recovery === 'escape' && server === 'cleared') {
-        expect(control(el, 'remind-none').checked).toBe(true)
-        expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
-      } else if (recovery === 'escape') {
-        expectReminder(el, moved)
-      } else {
-        expectReminder(el, original)
-      }
-      expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
-      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(false)
-      await save(el)
-      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
-        reconfirm
-          ? { expectedVersion: 4, title: 'Mine', remindAt: original }
-          : { expectedVersion: 4, title: 'Mine' },
-      ])
-      expect(detailReads()).toBe(3)
-      if (reconfirm) expectReminder(el, original)
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(REMINDER_RELOADS)('handles %s after a missing local minute and a same-task reload (server reminder %s)', async (recovery, server) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const proto = Date.prototype
+    const nativeSetHours = proto.setHours
+    proto.setHours = function (this: Date, ...args: Parameters<Date['setHours']>): number {
+      const [hours, ...rest] = args
+      const nextHour = this.getFullYear() === 2027 && this.getMonth() === 2 && this.getDate() === 14 && hours === 2 && rest[0] === 30 ? 3 : hours
+      return nativeSetHours.apply(this, [nextHour, ...rest])
+    }
+    try {
+      await handlesReminderAfterSameTaskReload(recovery, server, {
+        now: new Date(2027, 2, 13, 11, 0, 0),
+        original: new Date(2027, 2, 13, 2, 30, 47, 123).toISOString(),
+        moved: new Date(2027, 2, 15, 15, 45, 8, 9).toISOString(),
+        numericDraft: '2027-03-',
+        numericDone: '20270313',
+        missingMinute: true,
+      })
+    } finally {
+      proto.setHours = nativeSetHours
       vi.useRealTimers()
     }
   })
