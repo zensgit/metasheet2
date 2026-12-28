@@ -135,6 +135,7 @@ const POSTURE_KEYS: ReadonlySet<string> = new Set<StockPrepPostureKey>([
   // `isValidEntry` dropped the entry on read and the project vanished from "recent" instead of reading 刷新未完成.
   // Only the KEY is stored (values-free) — never the state token, counts or any hold payload.
   'blocked_pull_state',
+  'pull_incomplete',
 ])
 
 function isValidEntry(value: unknown): value is StockPrepRecentProjectEntry {

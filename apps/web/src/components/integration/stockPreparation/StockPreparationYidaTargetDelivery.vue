@@ -100,7 +100,7 @@
               </template>
             </div>
           </template>
-          <p v-if="item.error" role="alert">{{ item.error }}</p>
+          <p v-if="item.error" role="alert">{{ unref(item.error) }}</p>
         </article>
       </section>
     </template>
@@ -108,7 +108,8 @@
 </template>
 
 <script setup lang="ts">
-import { deliverySize, useYidaTargetDelivery, type YidaDelivery } from '../../../composables/useYidaTargetDelivery'
+import { unref } from 'vue'
+import { deliverySize, useYidaTargetDelivery, type YidaCellLookup, type YidaDelivery } from '../../../composables/useYidaTargetDelivery'
 import type { YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField } from '../../../multitable/types'
@@ -121,6 +122,7 @@ const props = defineProps<{
   fields: readonly MetaField[]
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
+  readCell?: YidaCellLookup
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; hideLabel: [recordId: string] }>()
 const { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,

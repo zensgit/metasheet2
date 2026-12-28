@@ -13,7 +13,9 @@
       <p v-if="isBatchPostComplete(detail)" role="status">{{ batchCompletedLabel(isZh) }}</p>
       <template v-else-if="context && canFill && !submitted">
         <h3>{{ context.handling?.postLabel }}</h3>
+        <p v-if="context.deletedCount" role="status">{{ batchDeletedLabel(context.deletedCount, isZh) }}</p>
         <BatchResultEditor
+          v-if="!allDeleted"
           ref="editor" :key="instanceId" :instance-id="instanceId" :context="context" :is-zh="isZh"
           :context-generation="generation" :refreshing="submitting || loading" @source-updated="sourceUpdated"
         />
@@ -50,7 +52,7 @@ import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
 import BatchResultEditor from './BatchResultEditor.vue'
 import { handlerFieldStates, handlerFieldWrites, handlerFieldsMissingRequired } from './handlerFields'
-import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete } from './batchPost'
+import { batchCompletedLabel, batchDeletedLabel, batchSubmitLabel, isBatchPostComplete } from './batchPost'
 
 const props = defineProps<{ instanceId: string; sheetId: string; isZh: boolean }>()
 const emit = defineEmits<{ (e: 'saved'): void; (e: 'submitted'): void; (e: 'close'): void }>()
@@ -59,6 +61,7 @@ const auth = useAuth()
 const { canAct } = useApprovalPermissions()
 const detail = ref<UnifiedApprovalDTO>()
 const context = ref<BatchPushContext>()
+const allDeleted = computed(() => !!context.value?.deletedCount && !context.value.rows.length && !context.value.handling?.blockedReason)
 const editor = ref<InstanceType<typeof BatchResultEditor>>()
 const loading = ref(false)
 const submitting = ref(false)
@@ -136,7 +139,7 @@ function sourceUpdated(fresh: BatchPushContext | null, sourceGeneration?: number
 async function submit() {
   if (submitting.value || submitted.value || loading.value || !canFill.value || !detail.value || !context.value) return
   formError.value = ''
-  if (!editor.value?.validatePost()) return
+  if (!allDeleted.value && !editor.value?.validatePost()) return
   if (handlerFieldsMissingRequired(states.value) || (detail.value.handlerOpinionRequired && !comment.value.trim())) {
     formError.value = tr('请补全流程必填项和必填办理意见。', 'Complete all required form fields and the required comment.')
     return

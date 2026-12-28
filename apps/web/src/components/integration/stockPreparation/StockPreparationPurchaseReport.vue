@@ -106,7 +106,7 @@ const replyLabel = computed(() => ({
 .purchase-report small { opacity: .8; }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
 .metrics div { padding: 6px; border-radius: 6px; background: rgb(54 126 146 / 9%); overflow-wrap: anywhere; }
-.metrics b { display: block; font-size: 19px; }
+.metrics b { display: block; font-size: var(--ms-font-size-section-title); }
 .scroll { overflow-x: auto; margin: 10px 0; }
 table { border-collapse: collapse; min-width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
 th, td { text-align: right; padding: 5px; border-bottom: 1px solid #cfdbe3; white-space: nowrap; }

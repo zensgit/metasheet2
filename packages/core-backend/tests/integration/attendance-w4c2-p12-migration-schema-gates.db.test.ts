@@ -43,6 +43,7 @@ import {
   W4C2_OUTBOX_EVENT_KINDS_V1,
   W4C2_SCHEDULED_REVIEW_REASON_CODES_V1,
 } from '../../src/db/migrations/zzzz20260727100000_w4c2_scheduled_run_identity_and_outbox_union'
+import { up as fixCheckFunctionPaths } from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 import { ATTENDANCE_W4_OUTBOX_EVENT_KINDS_V1 } from '../../src/attendance/w4c0-operation-contract'
 
 const dbUrl = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
@@ -555,6 +556,7 @@ describeIfDatabase('W4C-2 P1-2 — scheduled-run identity migration + outbox uni
       mainDb = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: dbUrl }) }) })
       await w4c0Up(mainDb)
       await up(mainDb)
+      await fixCheckFunctionPaths(mainDb)
     }, 60000)
 
     afterAll(async () => {

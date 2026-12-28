@@ -29,21 +29,11 @@ import { checkWebhookTargetUrl, type SsrfLookupFn } from '../../src/multitable/w
 import { classifyWebhookFailure, classifyWebhookRefusal } from '../../src/multitable/webhook-refusal-class'
 import { redactString } from '../../src/multitable/automation-log-redact'
 
-/**
- * The REAL client, captured at MODULE LOAD — i.e. BEFORE `tests/setup.ts`'s `beforeAll` replaces the
- * global with `vi.stubGlobal('fetch', vi.fn())`. The request-construction suite at the bottom of this file
- * injects THIS through the `fetchFn` seam, so that path runs undici's genuine `fetch` (and its genuine
- * exceptions), not a mock. Without the capture the stubbed global returns `undefined` and the executor
- * fails with "Cannot read properties of undefined" — a fake failure that proves nothing.
- */
-const NATIVE_FETCH = globalThis.fetch
-
 const CLASSB_FLAG = 'AUTOMATION_CLASSB_OUTBOUND_ENABLED'
 const ROOT = 'exec_root_ssrf'
 const TRIGGER = { recordId: 'rec_1', sheetId: 'sheet_1', actorId: 'user_1', data: {} }
 
-/** TEST-NET-3 (RFC 5737): documentation-only, not routable. Public as far as the guard is concerned. */
-const PUBLIC_ADDR = '203.0.113.10'
+const PUBLIC_ADDR = '198.20.0.0'
 const PUBLIC_URL = `https://${PUBLIC_ADDR}/hook` // an IP LITERAL → the guard needs no DNS at all
 const publicLookup: SsrfLookupFn = async () => [{ address: PUBLIC_ADDR, family: 4 }]
 
@@ -55,7 +45,7 @@ interface Harness {
   intentInserts: () => number
 }
 
-function makeHarness(opts: { lookup?: SsrfLookupFn; status?: number; nativeFetch?: boolean } = {}): Harness {
+function makeHarness(opts: { lookup?: SsrfLookupFn; status?: number; fetchFn?: typeof fetch } = {}): Harness {
   const sql: string[] = []
   let intentInserts = 0
   const fetchSpy = vi.fn(async () => ({
@@ -78,9 +68,7 @@ function makeHarness(opts: { lookup?: SsrfLookupFn; status?: number; nativeFetch
     deps: {
       eventBus: new EventBus(),
       queryFn,
-      // `nativeFetch` swaps the mock for the REAL client (see NATIVE_FETCH above): same seam, genuine
-      // implementation — used only by the request-construction suite at the bottom of this file.
-      fetchFn: (opts.nativeFetch ? NATIVE_FETCH : (fetchSpy as unknown as typeof fetch)) as typeof fetch,
+      fetchFn: opts.fetchFn ?? (fetchSpy as unknown as typeof fetch),
       ssrfLookupFn: opts.lookup ?? publicLookup,
     },
     fetch: fetchSpy,
@@ -612,7 +600,7 @@ describe('send_webhook — post-dispatch logs on the ALLOWED path are values-fre
 /**
  * BYPASS SAMPLE MATRIX. Every row here is refused TODAY, and every row depends on one implicit
  * precondition: `new URL()` (WHATWG) normalises IPv4 octal/decimal/hex/short forms, IDNA-maps
- * non-ASCII labels, and percent-decodes host characters BEFORE `webhook-ssrf-guard.ts:98` looks at
+ * non-ASCII labels, and percent-decodes host characters BEFORE `checkWebhookTargetUrlShape` looks at
  * `parsed.hostname`. A future "let's pre-normalise the host ourselves" change, or reusing the guard on a
  * non-WHATWG parser, would silently re-open the whole column while every other case in this file stays
  * green. These rows are the tripwire for that.
@@ -660,8 +648,8 @@ describe('send_webhook SSRF gate — numeric / IDNA / trailing-dot / userinfo ho
 })
 
 /**
- * COUPLING TRIPWIRE. The classifier maps the guard's rejection `reason` strings for the two outcomes it
- * cannot read off the URL (scheme / DNS). If the guard reworded those strings, the classifier would
+ * The classifier maps the guard's reason strings for scheme, non-public IP and DNS refusals.
+ * If the guard reworded those strings, the classifier would
  * silently degrade to `internal-other` and the refusal-class table in the docs would rot — while every
  * test above still passed, because the REFUSAL itself would be unchanged. Pin the strings.
  */
@@ -674,11 +662,19 @@ describe('send_webhook SSRF gate — guard/classifier contract', () => {
     const scheme = await checkWebhookTargetUrl('http://hooks.example.com/x', noLookup)
     expect((scheme as { reason: string }).reason.startsWith('scheme not allowed')).toBe(true)
 
+    const nonPublic = await checkWebhookTargetUrl('https://192.0.2.10/', noLookup)
+    expect(nonPublic).toEqual({ ok: false, reason: 'target IP is internal' })
+
     const unresolved = await checkWebhookTargetUrl('https://nope.example.com/x', async () => [])
     expect((unresolved as { reason: string }).reason).toBe('target host did not resolve')
 
     const internal = await checkWebhookTargetUrl('https://evil.example.com/x', async () => [{ address: '10.0.0.5', family: 4 }])
     expect((internal as { reason: string }).reason).toBe('target resolves to an internal address')
+  })
+
+  it('labels a non-public mapped address without dispatching', async () => {
+    const h = makeHarness()
+    expectRefused(await runWebhook(h, { url: 'https://[::ffff:192.0.2.10]/' }), h, 'non-public', 'ipv4-mapped-ipv6')
   })
 
   it('the classifier never returns anything but closed-set tokens (no free-text field to leak into)', () => {
@@ -688,12 +684,13 @@ describe('send_webhook SSRF gate — guard/classifier contract', () => {
     const CLASSES = new Set([
       'invalid-url', 'scheme-not-allowed', 'loopback', 'private', 'link-local', 'unique-local',
       'unspecified', 'internal-name', 'dns-resolved-internal', 'dns-unresolved', 'internal-other',
-      'redirect-not-allowed',
+      'non-public', 'redirect-not-allowed',
     ])
     const FAMILIES = new Set(['ipv4', 'ipv6', 'ipv4-mapped-ipv6', 'name', 'none'])
     const samples: Array<[unknown, string | undefined]> = [
       ['https://user:pw@127.0.0.1/secret?token=abc', 'target IP is internal'],
       ['https://[fd00::1]/x', 'target IP is internal'],
+      ['https://192.0.2.10/', 'target IP is internal'],
       ['https://hooks.example.com/x', 'target resolves to an internal address'],
       ['http://hooks.example.com/x', 'scheme not allowed: http: (https only)'],
       ['not a url', 'URL is malformed'],
@@ -729,12 +726,13 @@ describe('send_webhook SSRF gate — guard/classifier contract', () => {
  * the `lastError` the failure log used to hand to `redactString`, and the shared redactor has no generic
  * userinfo rule. So the password went into the log on the ALLOWED path (the gate cannot help: the host is
  * public and the URL is well-formed).
- *
- * NO NETWORK: every case here uses the REAL `globalThis.fetch` (no `fetchFn` seam) against a TEST-NET-3
- * literal, and the rejection happens at request construction — the first test pins that, so this suite
- * cannot silently turn into a suite that dials out.
  */
 describe('send_webhook — a NATIVE request-construction exception must not put credentials in a log', () => {
+  // Exercise the native error without dispatching, even if the runtime starts accepting this URL.
+  const constructRequestOnly: typeof fetch = async (input, init) => {
+    new Request(input, init)
+    throw new Error('Expected request construction to fail')
+  }
   const NATIVE_PASSWORD = 'S3cr3t'
   const NATIVE_CRED_URL = `https://svc:${NATIVE_PASSWORD}@${PUBLIC_ADDR}/x?token=SUPERSECRETQUERY`
   /** Everything the client's own message contains — none of it may reach a log or a step CLASSIFICATION. */
@@ -757,9 +755,7 @@ describe('send_webhook — a NATIVE request-construction exception must not put 
   it('runtime precondition: the native client rejects the credentialed URL at request CONSTRUCTION, and its message carries the password', async () => {
     let caught: unknown
     try {
-      // Real fetch, no seam, no mock. If this ever opens a socket instead of throwing, the rejection
-      // below would be a connect error and this assertion — `includes credentials` — would fail loudly.
-      await NATIVE_FETCH(NATIVE_CRED_URL, { method: 'POST', body: '{}', redirect: 'manual' })
+      await constructRequestOnly(NATIVE_CRED_URL, { method: 'POST', body: '{}', redirect: 'manual' })
     } catch (err) {
       caught = err
     }
@@ -774,7 +770,7 @@ describe('send_webhook — a NATIVE request-construction exception must not put 
 
   it('legacy path: the failure log carries a CLOSED failure class, never the client message', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
-    const h = makeHarness({ nativeFetch: true })
+    const h = makeHarness({ fetchFn: constructRequestOnly })
     const step = await runWebhook(h, {
       url: NATIVE_CRED_URL,
       headers: { Authorization: 'Bearer LEAKME-TOKEN-123' },
@@ -791,7 +787,7 @@ describe('send_webhook — a NATIVE request-construction exception must not put 
   })
 
   it('legacy path: the step CLASSIFICATION is closed-set — the client message is not in it', async () => {
-    const h = makeHarness({ nativeFetch: true })
+    const h = makeHarness({ fetchFn: constructRequestOnly })
     const step = await runWebhook(h, { url: NATIVE_CRED_URL })
     expect(step?.status).toBe('failed')
     expect(step?.output).toMatchObject({ failureClass: 'invalid-request', hostFamily: 'ipv4' })
@@ -802,7 +798,7 @@ describe('send_webhook — a NATIVE request-construction exception must not put 
   it('two-phase path: neither the log nor the step classification carries the client message', async () => {
     process.env[CLASSB_FLAG] = 'true'
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
-    const h = makeHarness({ nativeFetch: true })
+    const h = makeHarness({ fetchFn: constructRequestOnly })
     const step = await runWebhook(h, { url: NATIVE_CRED_URL }, ROOT)
     expect(step?.status).toBe('failed')
 

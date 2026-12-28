@@ -96,7 +96,8 @@
               </template>
               <StockPreparationYidaTargetDelivery
                 v-if="state.sendEnabled" ref="delivery" :key="sourceVersion" :client="client" :settings="selectedSettings" :fields="columns"
-                :selected-ids="sourceIds" :labels="sourceLabels" @busy="delivering = $event" @hide-label="hiddenLabels.add($event)"
+                :selected-ids="sourceIds" :labels="sourceLabels" :read-cell="readSourceCell"
+                @busy="delivering = $event" @hide-label="hiddenLabels.add($event)"
               />
             </div>
           </div>
@@ -112,8 +113,10 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { YidaCellLookup } from '../../../composables/useYidaTargetDelivery'
 import { useYidaTargetSettings } from '../../../composables/useYidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
+import { filterPropertyVisibleFields } from '../../../multitable/utils/field-permissions'
 import MtButton from '../../../multitable/ui/MtButton.vue'
 import MtPopover from '../../../multitable/ui/MtPopover.vue'
 import StockPreparationPushHistory from './StockPreparationPushHistory.vue'
@@ -129,6 +132,7 @@ const props = defineProps<{
   fields: readonly MetaField[]
   views: readonly MetaView[]
   availableRows?: readonly { id: string; label: string }[]
+  readCell?: YidaCellLookup
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
 }>()
@@ -163,6 +167,11 @@ const { access, state, client, signal, settings, columns, enabledEntries, loaded
 const sourceVersion = ref(0)
 const manualIds = ref<string[] | null>(null)
 const hiddenLabels = ref(new Set<string>())
+const readableFieldIds = computed(() => new Set(filterPropertyVisibleFields(columns.value).map(field => field.id)))
+function readSourceCell(recordId: string, fieldId: string) {
+  if (hiddenLabels.value.has(recordId) || !readableFieldIds.value.has(fieldId)) return
+  return props.readCell?.(recordId, fieldId)
+}
 const sourceRows = computed(() => {
   const rows = new Map<string, { id: string; label: string }>()
   for (const { id, label } of props.availableRows ?? []) {
@@ -171,7 +180,8 @@ const sourceRows = computed(() => {
   return [...rows.values()]
 })
 const sourceLabels = computed(() => props.availableRows
-  ? Object.fromEntries(sourceRows.value.map(row => [row.id, row.label])) : props.labels)
+  ? Object.fromEntries(sourceRows.value.map(row => [row.id, row.label]))
+  : Object.fromEntries(Object.entries(props.labels).filter(([id]) => !hiddenLabels.value.has(id))))
 const sourceIds = computed(() => {
   if (!props.availableRows) return props.selectedIds
   const ids = new Set(manualIds.value ?? props.selectedIds)
@@ -199,6 +209,8 @@ function invalidated(code?: string) {
   visible.value = false; menuOpen.value = false; picked.value = []
   if (wasOpen && code?.endsWith('_DENIED')) {
     closedReason.value = '服务器拒绝了这次操作，窗口已关闭。可能的原因：当前账号没有此表的读取、导出或宜搭配置权限；此表已启用分批拉取试点或已归档；已配置的列已被删除。请核对后刷新页面。'
+  } else if (wasOpen && code === 'UNAUTHORIZED') {
+    closedReason.value = '登录已过期，窗口已关闭。请重新登录并刷新页面。如果刚才已经开始推送，请先在「推送记录」里核对哪些行已经发出，再继续。'
   }
 }
 // The board requests only the settings screen. Never preselect records or start a delivery.

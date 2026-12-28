@@ -675,7 +675,12 @@ test('on-prem archive contract includes migration 066 and the documented postdep
   const verifyScript = readScript('scripts/ops/multitable-onprem-package-verify.sh')
 
   assert.ok(buildScript.includes('"packages/core-backend/migrations"'), 'build must package the full migration directory')
-  assert.ok(buildScript.includes('"packages/openapi/dist-sdk"'), 'build must package the web runtime workspace SDK')
+  const sdk = 'packages/openapi/dist-sdk'
+  const published = JSON.parse(readScript(`${sdk}/package.json`)).files
+  const requiredPaths = buildScript.match(/^REQUIRED_PATHS=\(\n([\s\S]*?)^\)/m)?.[1] ?? ''
+  const sdkPaths = [...requiredPaths.matchAll(/^\s*"(packages\/openapi\/dist-sdk[^"]*)"/gm)].map(match => match[1])
+  assert.deepEqual(sdkPaths.sort(), ['package.json', ...published].map(name => `${sdk}/${name}`).sort(),
+    'build must package exactly the published workspace SDK files and manifest')
   assert.ok(
     verifyScript.includes('"packages/openapi/dist-sdk/package.json"'),
     'verifier must require the web runtime workspace SDK',
@@ -1012,6 +1017,16 @@ test('PM2 startup helper initializes SYSTEM profile env before invoking PM2', ()
   assert.doesNotMatch(script, /\$profileRoot\.Substring\(\$pathRoot\.Length - 1\)/)
   assert.match(script, /Initialize-WindowsSystemToolPath/)
   assert.match(script, /Initialize-WindowsSystemProfileEnv/)
+})
+
+test('an upgrade compares the two sign-in settings and names the next step when they differ', () => {
+  const script = readScript('scripts/ops/attendance-onprem-start-pm2.ps1')
+
+  assert.match(script, /\$SignInSettingKeys = @\(\s+'AUTH_SELF_REGISTRATION_ENABLED',\s+'AUTH_TRUSTED_PROXY_COUNT'\s+\)/)
+  assert.match(script, /\$UpgradeConfigKeys = @\([^)]+\) \+ \$SignInSettingKeys \+ \$YidaSwitchKeys/)
+  const refusal = script.slice(script.indexOf('$SignInSettingKeys -contains $key'))
+  assert.match(refusal, /default: \$default\), restart the backend with attendance-onprem-start-pm2\.ps1 [^"\n]+ then start the upgrade again from its first step"/)
+  assert.match(refusal, /differs between the selected file and the backend\$nextStep"/)
 })
 
 test('PM2 startup helper replaces stale app definitions instead of restart-only reuse', () => {

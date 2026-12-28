@@ -62,6 +62,22 @@ export function stockPrepHeldProjectCopy(canSync: boolean): StockPrepPlainText {
     )
 }
 
+/**
+ * The same two choices once saved. The ledger keeps them as confirmed after the conflict is gone and the project
+ * has been written, and nothing the page reads tells the two apart, so the sentence has to hold for both.
+ */
+export function stockPrepStandingDecisionCopy(canSync: boolean): StockPrepPlainText {
+  return canSync
+    ? text(
+      '源系统里的冲突还没改掉的话，整个项目的新数据都先不写入，要等改好再同步；已经改好并同步过的，不用再管。',
+      'While the conflict is still in the source system, none of this project\'s new data is written; sync again once it is fixed there. If it has been fixed and synced already, there is nothing more to do about it.',
+    )
+    : text(
+      '源系统里的冲突还没改掉的话，整个项目的新数据都先不写入，要等改好，再请拉取人员同步；已经改好并同步过的，不用再管。',
+      'While the conflict is still in the source system, none of this project\'s new data is written; once it is fixed there, ask a pull operator to sync again. If it has been fixed and synced already, there is nothing more to do about it.',
+    )
+}
+
 /** A saved decision is final: the server confirms pending rows only. */
 export const STOCK_PREP_DECISION_FINAL = text('保存后不能改。', 'A saved choice cannot be changed.')
 

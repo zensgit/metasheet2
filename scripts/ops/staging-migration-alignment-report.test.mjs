@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -53,8 +53,8 @@ Pending migrations (in load order):
   - zzzz20260411120000_approval_templates_and_instance_extensions
   - zzzz20260519070000_create_plugin_attendance_report_sync_jobs`
 
-function run(args, input = '') {
-  return spawnSync('node', [SCRIPT, ...args], {
+function run(args, input = '', script = SCRIPT) {
+  return spawnSync('node', [script, ...args], {
     cwd: REPO_ROOT,
     input,
     encoding: 'utf8',
@@ -78,9 +78,16 @@ test('classifies staging pending migrations and blocks full migrate recommendati
     const report = JSON.parse(readFileSync(path.join(outDir, 'report.json'), 'utf8'))
     assert.equal(report.applied, 86)
     assert.equal(report.pending, 77)
-    assert.equal(report.categoryCounts.superseded_legacy_noop_marker, 29)
+    assert.equal(report.categoryCounts.superseded_legacy_noop_marker, 30)
     assert.equal(report.categoryCounts.legacy_executable_sql, 5)
-    assert.equal(report.categoryCounts.timestamp_sql, 2)
+    assert.equal(report.categoryCounts.timestamp_sql, 1)
+    for (const name of ['047_create_event_bus_tables', '055_create_attendance_import_tokens', '20250926_create_audit_tables']) {
+      const item = report.items.find((it) => it.name === name)
+      assert.equal(item.category, 'superseded_legacy_noop_marker')
+      assert.equal(item.risk, 'ledger_review')
+    }
+    assert.equal(report.items.find((it) => it.name === '20250925_create_view_tables').category, 'timestamp_sql')
+    assert.equal(report.items.find((it) => it.name === '008_plugin_infrastructure').risk, 'high')
     assert.equal(report.categoryCounts.modern_timestamp_migration, 4)
     assert.equal(report.recommendation.fullMigrateRecommended, false)
     assert.equal(report.recommendation.decision, 'do_not_run_full_migrate')
@@ -100,7 +107,18 @@ Pending migrations (in load order):
   - 20250926_create_audit_tables
 `
 
-    const result = run(['--out-dir', outDir], input)
+    // Exercise the original SQL on a provider where it is still executable. The live provider superseded it in #4084.
+    const script = path.join(tmp, 'scripts/ops', path.basename(SCRIPT))
+    const db = path.join(tmp, 'packages/core-backend/src/db')
+    const audit = 'packages/core-backend/src/db/migrations/20250926_create_audit_tables.sql'
+    mkdirSync(path.dirname(script), { recursive: true })
+    mkdirSync(path.join(db, 'migrations'), { recursive: true })
+    copyFileSync(SCRIPT, script)
+    copyFileSync(path.join(REPO_ROOT, audit), path.join(tmp, audit))
+    writeFileSync(path.join(db, 'migration-provider.ts'), `const SUPERSEDED_LEGACY_SQL_MIGRATIONS = [
+      // '20250926_create_audit_tables' remains executable here.
+    ]`)
+    const result = run(['--out-dir', outDir], input, script)
     assert.equal(result.status, 0, result.stderr)
 
     const report = JSON.parse(readFileSync(path.join(outDir, 'report.json'), 'utf8'))
@@ -108,6 +126,7 @@ Pending migrations (in load order):
     const item = report.items.find((it) => it.name === '20250926_create_audit_tables')
     assert.equal(item.category, 'timestamp_sql')
     assert.equal(item.risk, 'high')
+    assert.equal(report.recommendation.decision, 'do_not_run_full_migrate')
     assert.equal(item.hasCreateTableWithoutIfNotExists, true)
     assert.ok(report.schemaProbeSqlCounts.tables > 0)
     assert.ok(report.schemaProbeSqlCounts.columns > 0)

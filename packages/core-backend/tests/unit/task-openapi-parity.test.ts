@@ -56,7 +56,7 @@ function readRoutes(): Set<string> {
   }), 'Record tasks router mount').toEqual([recordMount])
 
   const routes = [
-    ['tasks', 'router', 25],
+    ['tasks', 'router', 26],
     ['tasks-lists', 'router', 27],
     ['task-group-order', 'router', 2],
     ['tasks-settings', 'router', 2],
@@ -80,7 +80,7 @@ function readRoutes(): Set<string> {
     return literalRoutes
   })
   const unique = new Set(pairs)
-  expect(unique.size, 'Unique task registrations').toBe(59)
+  expect(unique.size, 'Unique task registrations').toBe(60)
   return unique
 }
 

@@ -137,6 +137,7 @@ import {
   type SchemaMappingConfirmResult,
   type SchemaMappingSemanticSource,
 } from '../../../services/integration/stockPreparation/schemaMappingCopilot'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = withDefaults(
   defineProps<{ scope: IntegrationScope; signals?: SchemaMappingSignalsInput | null }>(),
@@ -160,6 +161,9 @@ interface ConfirmRow {
   source: SchemaMappingSemanticSource
 }
 const confirmRows = ref<ConfirmRow[]>([])
+const mappingChoices = () => JSON.stringify(confirmRows.value.map(({ include, source }) => [include, source]))
+let savedChoices = ''
+useWorkbenchDraft(() => confirmRows.value.length > 0 && mappingChoices() !== savedChoices)
 
 const hasSignals = computed(() => {
   const s = props.signals
@@ -190,6 +194,7 @@ function seedConfirmRows(r: SchemaMappingProposalResult): void {
     expectation,
     source: aiSemantics.has(expectation.semantic) ? 'ai-suggested' : 'human-set',
   }))
+  savedChoices = mappingChoices()
 }
 
 /** A human edit of the source toggle to human-set is a deliberate override; nothing else to do. */
@@ -227,10 +232,12 @@ async function onConfirm(): Promise<void> {
     .filter((r) => r.include)
     .map((r) => ({ ...r.expectation, source: r.source }))
   if (confirmedSemantics.length === 0) return
+  const submittedChoices = mappingChoices()
   confirming.value = true
   requestError.value = null
   try {
     confirmResult.value = await confirmSchemaMapping(props.scope, { presetId, confirmedSemantics })
+    savedChoices = submittedChoices
   } catch (err) {
     requestError.value = clampErrorCode(err)
     confirmResult.value = null

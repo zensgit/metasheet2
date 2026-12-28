@@ -494,8 +494,57 @@ describe('IntegrationConnectorWizard', () => {
     await flushUi(16)
 
     const error = document.querySelector('[data-testid="connector-wizard-error"]')
-    expect(error?.textContent).toContain('连接测试未通过，尚未保存')
+    expect(error?.textContent).toContain('连接测试未通过，尚未保存。请检查地址、端口、账号和密码。')
     expect(error?.textContent).not.toContain('password authentication')
+    expect(postedBodies('/api/data-sources')).toHaveLength(0)
+  })
+
+  it.each([
+    [403, '你没有新建数据库连接的权限，尚未保存。请联系管理员。', 'admin-only secret'],
+    [503, '服务没能完成测试，尚未保存。请稍后再试。', 'internal stack trace'],
+  ])('keeps a SQL draft unsent and explains HTTP %s without the server text', async (status, sentence, leaked) => {
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/data-sources/test' && method === 'POST') {
+        return jsonResponse({ ok: false, error: { message: leaked } }, status)
+      }
+      throw new Error(`unexpected apiFetch ${method} ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    setInput('connector-wizard-sql-name', 'Plant Orders')
+    setInput('connector-wizard-sql-host', 'db.internal')
+    setInput('connector-wizard-sql-database', 'erp')
+    setInput('connector-wizard-sql-username', 'reader')
+    setInput('connector-wizard-sql-password', 'wrong-secret')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const error = document.querySelector('[data-testid="connector-wizard-error"]')
+    expect(error?.textContent).toContain(sentence)
+    expect(error?.textContent).not.toContain(leaked)
+    expect(error?.textContent).not.toContain('连接测试未通过')
+    expect(postedBodies('/api/data-sources')).toHaveLength(0)
+  })
+
+  it('says the service did not respond when the SQL draft test never answers', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/data-sources/test') throw new TypeError('Failed to fetch')
+      throw new Error(`unexpected apiFetch ${url}`)
+    })
+    mountWizard({ open: true, initialKind: 'sql' })
+    await flushUi()
+    setInput('connector-wizard-sql-name', 'Plant Orders')
+    setInput('connector-wizard-sql-host', 'db.internal')
+    setInput('connector-wizard-sql-database', 'erp')
+    setInput('connector-wizard-sql-username', 'reader')
+    setInput('connector-wizard-sql-password', 'wrong-secret')
+    ;(document.querySelector('[data-testid="connector-wizard-sql-submit"]') as HTMLButtonElement).click()
+    await flushUi(16)
+
+    const error = document.querySelector('[data-testid="connector-wizard-error"]')
+    expect(error?.textContent).toContain('服务没能完成测试，尚未保存。请稍后再试。')
+    expect(error?.textContent).not.toContain('Failed to fetch')
     expect(postedBodies('/api/data-sources')).toHaveLength(0)
   })
 

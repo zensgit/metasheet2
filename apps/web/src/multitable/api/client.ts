@@ -97,6 +97,7 @@ import type {
   WebhookDelivery,
   DingTalkGroupDestination,
   DingTalkGroupDelivery,
+  DingTalkGroupDeliveryListItem,
   DingTalkPersonDelivery,
   DingTalkGroupDestinationInput,
   MetaDeletedRecord,
@@ -867,6 +868,20 @@ export type AutomationRowWriteBackOffer =
   | { ready: true; recordVersion: number; digest: string; row: Array<{ fieldId: string; value: unknown }>; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
   | { ready: false; reason: string; fieldIds?: string[] }
 
+type RowWriteConfirmation = { recordId: string; recordVersion: number; digest: string }
+type RowFillValue = string | number | boolean | null
+export type RowFillRule = { id: string; name: string }
+export type RowFillResult =
+  | {
+      ready: true
+      recordVersion: number
+      digest: string
+      row: Array<{ fieldId: string; value: RowFillValue }>
+      changes: Array<{ fieldId: string; value: RowFillValue; current: RowFillValue }>
+    }
+  | { ready: false; reason: 'nothing_found' | 'not_writable' | 'row_unavailable' | 'busy' | 'unavailable' }
+  | { ready: false; reason: 'wrong_kind'; fieldIds: string[] }
+
 export interface AutomationIntegrationPreviewRequest {
   planId: string
   fixtureId: string
@@ -1477,14 +1492,32 @@ function normalizeRecordSubscriptionNotification(
   }
 }
 
-function normalizeRecordSubscriptionNotifications(
-  payload: { items?: Array<Partial<MetaRecordSubscriptionNotification>> } | null | undefined,
-): MetaRecordSubscriptionNotification[] {
-  return Array.isArray(payload?.items)
-    ? payload.items
-      .map((item) => normalizeRecordSubscriptionNotification(item))
+function readNotificationField(res: Response, isZh: boolean, field: 'items'): Promise<MetaRecordSubscriptionNotification[]>
+function readNotificationField(res: Response, isZh: boolean, field: 'count' | 'updated'): Promise<number>
+async function readNotificationField(
+  res: Response,
+  isZh: boolean,
+  field: 'items' | 'count' | 'updated',
+): Promise<MetaRecordSubscriptionNotification[] | number> {
+  if (!res.ok) return parseJson<never>(res, isZh)
+  function fail(): never {
+    throw new Error(isZh ? '通知响应无效' : 'Invalid notification response')
+  }
+  const parsed = safeParseJson(await res.text())
+  if (!isPlainObject(parsed)) fail()
+  if ('ok' in parsed && parsed.ok !== true) fail()
+  const source = 'data' in parsed ? parsed.data : parsed
+  if (!isPlainObject(source)) fail()
+  if (field === 'items') {
+    const items = source.items
+    if (!Array.isArray(items)) fail()
+    return items
+      .map(normalizeRecordSubscriptionNotification)
       .filter((item): item is MetaRecordSubscriptionNotification => !!item)
-    : []
+  }
+  const value = source[field]
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) fail()
+  return value
 }
 
 function normalizeCommentsParams(params: { containerId: string; targetId: string; targetFieldId?: string | null } | MetaCommentsScope) {
@@ -2682,7 +2715,7 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
   }
 
-  async previewBatchRoute(pushId: string, groupIds: string[], request: import('./batch-push').BatchPushRequest): Promise<Array<{ groupId: string; position: number; preview: import('../../approvals/api').ApprovalRoutePreview }>> {
+  async previewBatchRoute(pushId: string, groupIds: string[], request: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchRoutePreviewGroup[]> {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/route-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, groupIds }) }))
   }
 
@@ -4125,15 +4158,13 @@ export class MultitableApiClient implements CommentsApiClient {
 
   async listRecordSubscriptionNotifications(params?: { sheetId?: string; recordId?: string; limit?: number; offset?: number }): Promise<MetaRecordSubscriptionNotification[]> {
     const res = await this.fetch(`/api/multitable/record-subscription-notifications${qs(params ?? {})}`)
-    const data = await this.parseJson<{ items?: Array<Partial<MetaRecordSubscriptionNotification>> }>(res)
-    return normalizeRecordSubscriptionNotifications(data)
+    return readNotificationField(res, this.resolveIsZh(), 'items')
   }
 
   // Notification Center S1 — self-scoped read-state (the bell binds to these).
   async getRecordSubscriptionUnreadCount(): Promise<number> {
     const res = await this.fetch('/api/multitable/record-subscription-notifications/unread-count')
-    const data = await this.parseJson<{ count?: number }>(res)
-    return typeof data?.count === 'number' ? data.count : 0
+    return readNotificationField(res, this.resolveIsZh(), 'count')
   }
 
   async markRecordSubscriptionNotificationsRead(ids: string[]): Promise<number> {
@@ -4142,8 +4173,7 @@ export class MultitableApiClient implements CommentsApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids }),
     })
-    const data = await this.parseJson<{ updated?: number }>(res)
-    return typeof data?.updated === 'number' ? data.updated : 0
+    return readNotificationField(res, this.resolveIsZh(), 'updated')
   }
 
   async markAllRecordSubscriptionNotificationsRead(): Promise<number> {
@@ -4151,8 +4181,7 @@ export class MultitableApiClient implements CommentsApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     })
-    const data = await this.parseJson<{ updated?: number }>(res)
-    return typeof data?.updated === 'number' ? data.updated : 0
+    return readNotificationField(res, this.resolveIsZh(), 'updated')
   }
 
   async createRecord(input: CreateRecordInput, opts?: { signal?: AbortSignal }): Promise<{ record: MetaRecord }> {
@@ -4624,16 +4653,22 @@ export class MultitableApiClient implements CommentsApiClient {
     return normalizeAutomationRulePayload(data)
   }
 
-  async updateAutomationRule(sheetId: string, ruleId: string, updates: Partial<AutomationRule>): Promise<void> {
+  async updateAutomationRule(
+    sheetId: string,
+    ruleId: string,
+    updates: Partial<AutomationRule>,
+    expectedUpdatedAt?: string,
+  ): Promise<AutomationRule | undefined> {
     const res = await this.fetch(
       `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
+        body: JSON.stringify({ ...updates, expectedUpdatedAt }),
       },
     )
-    await this.parseJson(res)
+    const data = await this.parseJson<unknown>(res)
+    return data ? normalizeAutomationRulePayload(data) : undefined
   }
 
   async deleteAutomationRule(sheetId: string, ruleId: string): Promise<void> {
@@ -5015,9 +5050,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async getDingTalkGroupDeliveries(id: string, sheetId?: string): Promise<DingTalkGroupDelivery[]> {
+  async getDingTalkGroupDeliveries(id: string, sheetId?: string): Promise<DingTalkGroupDeliveryListItem[]> {
     const res = await this.fetch(`/api/multitable/dingtalk-groups/${encodeURIComponent(id)}/deliveries${qs(sheetId ? { sheetId } : {})}`)
-    const data = await this.parseJson<{ deliveries: DingTalkGroupDelivery[] }>(res)
+    const data = await this.parseJson<{ deliveries: DingTalkGroupDeliveryListItem[] }>(res)
     return data.deliveries ?? []
   }
 
@@ -5114,13 +5149,36 @@ export class MultitableApiClient implements CommentsApiClient {
   async confirmAutomationRowWriteBack(
     sheetId: string,
     ruleId: string,
-    confirmation: { recordId: string; recordVersion: number; digest: string },
+    confirmation: RowWriteConfirmation,
   ): Promise<{ recordVersion: number }> {
     const res = await this.fetch(
       `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview/write-back`,
       { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(confirmation) },
     )
     return (await this.parseJson<{ written: { recordVersion: number } }>(res)).written
+  }
+
+  async listRowFills(sheetId: string): Promise<RowFillRule[]> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/row-fills`, { cache: 'no-store' })
+    return (await this.parseJson<{ rules: RowFillRule[] }>(res)).rules
+  }
+
+  async readRowFill(sheetId: string, ruleId: string, recordId: string, signal: AbortSignal): Promise<RowFillResult> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/row-fills/${encodeURIComponent(ruleId)}`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId }), signal },
+    )
+    return (await this.parseJson<{ fill: RowFillResult }>(res)).fill
+  }
+
+  async confirmRowFill(sheetId: string, ruleId: string, { recordId, recordVersion, digest }: RowWriteConfirmation): Promise<{ recordVersion: number }> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/row-fills/${encodeURIComponent(ruleId)}/confirm`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId, recordVersion, digest }) },
+    )
+    const result = await this.parseJson<{ ok: true; written: { recordVersion: number } }>(res)
+    if (result?.ok !== true || typeof result.written?.recordVersion !== 'number') throw new Error('Missing row fill confirmation')
+    return result.written
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {

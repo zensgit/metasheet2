@@ -7,10 +7,10 @@
       </div>
 
       <div class="admin-page__actions">
-        <button class="admin-page__button admin-page__button--secondary" type="button" data-role-refresh :disabled="loading || controlsLocked" @click="void requestRefresh()">
+        <button class="admin-page__button admin-page__button--secondary" type="button" data-role-refresh :disabled="loading || controlsLocked" @click="void requestRefresh($event)">
           {{ loading ? '加载中...' : '刷新' }}
         </button>
-        <button class="admin-page__button" type="button" data-role-new :disabled="controlsLocked" @click="void requestReset()">新建角色</button>
+        <button class="admin-page__button" type="button" data-role-new :disabled="controlsLocked" @click="void requestReset($event)">新建角色</button>
       </div>
     </header>
 
@@ -19,12 +19,12 @@
     </p>
 
     <div v-if="leavePromptOpen" class="admin-page__leave-shield" data-role-leave-shield>
-      <div class="admin-page__leave" role="dialog" aria-modal="true" data-role-leave-dialog>
-        <p>当前角色有未保存的修改。</p>
+      <div class="admin-page__leave" role="dialog" aria-modal="true" aria-labelledby="role-leave-title" data-role-leave-dialog @keydown="onLeaveKeydown">
+        <p id="role-leave-title">当前角色有未保存的修改。</p>
         <div class="admin-page__leave-actions">
           <button class="admin-page__button" type="button" data-role-leave-save @click="chooseLeave('save')">保存并继续</button>
           <button class="admin-page__button admin-page__button--secondary" type="button" data-role-leave-discard @click="chooseLeave('discard')">放弃并继续</button>
-          <button class="admin-page__button admin-page__button--secondary" type="button" data-role-leave-stay @click="chooseLeave('stay')">留在此页</button>
+          <button class="admin-page__button admin-page__button--secondary" type="button" ref="leaveStay" data-role-leave-stay @click="chooseLeave('stay')">留在此页</button>
         </div>
       </div>
     </div>
@@ -49,7 +49,7 @@
           :class="{ 'admin-page__item--active': selectedRoleId === role.id }"
           type="button"
           :disabled="controlsLocked"
-          @click="void selectRole(role)"
+          @click="void selectRole(role, $event)"
         >
           <strong>{{ presentRoleTitle(role) }}</strong>
           <span>{{ role.id }}</span>
@@ -138,11 +138,11 @@
           @membership-adjusted="onMembershipAdjusted"
         />
 
-        <footer class="admin-page__footer">
+        <footer ref="roleFooter" class="admin-page__footer">
           <button class="admin-page__button" type="button" :disabled="controlsLocked || !canSave" @click="void saveRole()">
             {{ busy ? '保存中...' : isEditing ? '保存角色' : '创建角色' }}
           </button>
-          <button class="admin-page__button admin-page__button--secondary" type="button" data-role-cancel :disabled="controlsLocked" @click="void requestReset()">
+          <button class="admin-page__button admin-page__button--secondary" type="button" data-role-cancel :disabled="controlsLocked" @click="void requestReset($event)">
             取消
           </button>
           <button
@@ -161,8 +161,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave, routeLocationKey } from 'vue-router'
+import { isInputMethodKey, moveFocusWithin } from '../tasks/focusTrap'
 import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch } from '../utils/api'
 import { presentPermission, presentRoleTitle, roleNameForSave } from './builtinCatalogPresentation'
@@ -244,6 +245,8 @@ type LeaveChoice = 'save' | 'discard' | 'stay'
 const conflictDraft = ref<PreservedRoleDraft | null>(null)
 const conflictServerReady = ref(false)
 const leavePromptOpen = ref(false)
+const leaveStay = ref<HTMLButtonElement | null>(null)
+let leaveReturnFocus: HTMLElement | null = null
 const transitionActive = ref(false)
 let leaveResolver: ((choice: LeaveChoice) => void) | null = null
 let pendingLeave: Promise<LeaveChoice> | null = null
@@ -403,8 +406,30 @@ function replaceMemberCount(roleId: string, memberCount: number): void {
   roles.value = roles.value.map((role) => (role.id === roleId ? { ...role, memberCount } : role))
 }
 
+const roleFooter = ref<HTMLElement | null>(null)
+
 function onRosterTotal(payload: { roleId: string; total: number }): void {
   replaceMemberCount(payload.roleId, payload.total)
+  const width = window.innerWidth
+  const button = document.activeElement
+  if (width > 768 || !(button instanceof HTMLButtonElement) || !roleFooter.value?.contains(button)) return
+
+  // Don't pull a user back to a button they already scrolled past.
+  const top = window.visualViewport?.offsetTop ?? 0
+  const height = window.visualViewport?.height ?? window.innerHeight
+  const box = button.getBoundingClientRect()
+  // Nearest scrolling rounds to a CSS pixel, but the button can end on a fractional pixel.
+  const bottomLimit = top + height + 1
+  if (!box.height || box.top < top || box.bottom > bottomLimit) return
+
+  void nextTick(() => {
+    if (document.activeElement !== button || !button.isConnected || window.innerWidth !== width) return
+    if ((window.visualViewport?.offsetTop ?? 0) !== top) return
+    if ((window.visualViewport?.height ?? window.innerHeight) !== height) return
+    if (button.getBoundingClientRect().bottom > bottomLimit) {
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  })
 }
 
 function onMembershipAdjusted(payload: { roleId: string; delta: number }): void {
@@ -515,6 +540,25 @@ function recoverConflictDraft(): void {
   selectedPermissions.value = [...snapshot.permissions]
 }
 
+function onLeaveKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Tab' && event.currentTarget instanceof HTMLElement) {
+    moveFocusWithin(event.currentTarget, event)
+  } else if (event.key === 'Escape' && !isInputMethodKey(event)) {
+    event.preventDefault()
+    event.stopPropagation()
+    chooseLeave('stay')
+  }
+}
+
+// The trigger remains disabled until the pending transition finishes.
+watch([leaveStay, controlsLocked], ([stay, locked]) => {
+  if (stay) stay.focus()
+  if (locked || !leaveReturnFocus) return
+  const trigger = leaveReturnFocus
+  leaveReturnFocus = null
+  if (trigger.isConnected && document.activeElement === document.body) trigger.focus()
+}, { flush: 'post' })
+
 function askLeaveChoice(): Promise<LeaveChoice> {
   if (pendingLeave) return pendingLeave
   leavePromptOpen.value = true
@@ -532,10 +576,12 @@ function chooseLeave(choice: LeaveChoice): void {
   resolve?.(choice)
 }
 
-async function resolveLeave(): Promise<'proceed' | 'stay' | 'save'> {
+async function resolveLeave(event?: Event): Promise<'proceed' | 'stay' | 'save'> {
   if (busy.value) return 'stay'
   if (!isDirty.value) return 'proceed'
+  const trigger = event?.currentTarget ?? document.activeElement
   const choice = await askLeaveChoice()
+  if (choice === 'stay' && trigger instanceof HTMLElement) leaveReturnFocus = trigger
   if (choice === 'discard') return 'proceed'
   if (choice === 'save') return 'save'
   return 'stay'
@@ -545,12 +591,12 @@ function transitionBusy(): boolean {
   return transitionActive.value || leavePromptOpen.value || busy.value
 }
 
-async function selectRole(role: RoleCatalogItem): Promise<void> {
+async function selectRole(role: RoleCatalogItem, event?: Event): Promise<void> {
   if (transitionBusy()) return
   if (role.id === selectedRoleId.value && !isDirty.value) return
   transitionActive.value = true
   try {
-    const choice = await resolveLeave()
+    const choice = await resolveLeave(event)
     if (choice === 'stay') return
     if (choice === 'save') {
       const saved = await saveRole({ keepDraftOnReadbackFailure: true })
@@ -562,11 +608,11 @@ async function selectRole(role: RoleCatalogItem): Promise<void> {
   }
 }
 
-async function requestReset(): Promise<void> {
+async function requestReset(event: Event): Promise<void> {
   if (transitionBusy()) return
   transitionActive.value = true
   try {
-    const choice = await resolveLeave()
+    const choice = await resolveLeave(event)
     if (choice === 'stay') return
     if (choice === 'save') {
       const saved = await saveRole({ keepDraftOnReadbackFailure: true })
@@ -578,11 +624,11 @@ async function requestReset(): Promise<void> {
   }
 }
 
-async function requestRefresh(): Promise<void> {
+async function requestRefresh(event: Event): Promise<void> {
   if (transitionBusy()) return
   transitionActive.value = true
   try {
-    const choice = await resolveLeave()
+    const choice = await resolveLeave(event)
     if (choice === 'stay') return
     if (choice === 'save') {
       await saveRole({ keepDraftOnReadbackFailure: true })
@@ -1099,6 +1145,25 @@ if (matchedRoute?.value) {
   .admin-page__actions .admin-page__button {
     width: 100%;
     box-sizing: border-box;
+  }
+}
+
+@media (max-width: 768px) {
+  .admin-page__footer .admin-page__button {
+    min-height: 44px;
+  }
+
+  .admin-page__leave-actions .admin-page__button:focus,
+  .admin-page__footer .admin-page__button:focus {
+    outline: 2px solid currentColor;
+    outline-offset: -4px;
+  }
+}
+
+@media (max-width: 480px) {
+  .admin-page__footer {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 </style>

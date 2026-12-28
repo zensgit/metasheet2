@@ -535,7 +535,7 @@ describe('index.ts wiring', () => {
   })
 
   it('names the receipt header in the explicit CORS exposedHeaders list', () => {
-    expect(source).toContain("exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER]")
+    expect(source).toContain("exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER, 'X-Stock-Prep-Export-Row-Count', 'Content-Disposition']")
     expect(METHOD_OVERRIDDEN_HEADER).toBe('X-Method-Overridden')
   })
 
@@ -591,7 +591,7 @@ describe('real JWT gate -> real override -> real probe, over a socket', () => {
     expect(res.body).toEqual({ ok: true, method: 'DELETE', overridden: true })
     expect(res.headers['x-method-overridden']).toBe('DELETE')
     // The gate really ran (this is what attaches `req.user`, without which nothing is rewritten).
-    expect(authServiceMock.verifyToken).toHaveBeenCalledWith('session-token')
+    expect(authServiceMock.verifyToken).toHaveBeenCalledWith('session-token', { throwOnReadFailure: true })
   })
 
   it('the very same POST without a session is 401 from the gate and carries no receipt', async () => {

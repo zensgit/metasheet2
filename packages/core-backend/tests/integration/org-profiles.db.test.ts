@@ -5,16 +5,21 @@ import express from 'express'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
 import { AuditRepository } from '../../src/audit/AuditRepository'
 import { authService, type User } from '../../src/auth/AuthService'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { db } from '../../src/db/db'
 import { runPackageMigration } from '../../src/db/package-migration-plan'
 import * as orgProfilesMigration from '../../src/db/migrations/zzzz20261205140000_create_org_profiles'
 import * as logosMigration from '../../src/db/migrations/zzzz20261208120000_create_org_profile_logos'
+import { attendanceRosterRouter } from '../../src/routes/attendance-roster'
+import { employeeDirectoryRouter } from '../../src/routes/employee-directory'
+import { adminUsersRouter } from '../../src/routes/admin-users'
 import { orgProfileRouter } from '../../src/routes/org-profile'
+import { directoryPhoneGroups } from '../fixtures/directory-phone-groups'
 import { LOGO_PNG, LOGO_JPEG } from '../fixtures/org-profile-logo'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -98,7 +103,7 @@ function tokenFor(userId: string, role: string, tenantId?: string): string {
 }
 
 /** `prefix` '' reaches the router directly; '/gated' reaches it behind the global session gate. */
-function call(method: 'get' | 'put' | 'delete', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
+function call(method: 'get' | 'put' | 'post' | 'delete', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
   let pending = request(pinned.url())[method](`${options.prefix ?? ''}${path}`).set('Authorization', `Bearer ${token}`)
   for (const [name, value] of Object.entries(options.headers ?? {})) pending = pending.set(name, value)
   return options.body === undefined ? pending : pending.send(options.body as object)
@@ -243,7 +248,8 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     app.use(express.json())
     // As in src/index.ts: the global session gate runs first, then the router's own authentication.
     app.use('/gated', jwtAuthMiddleware, orgProfileRouter())
-    app.use(orgProfileRouter())
+    app.use('/api/attendance-admin/roster', attendanceRosterRouter())
+    app.use(employeeDirectoryRouter(), adminUsersRouter(), orgProfileRouter())
     pinned.setApp(app)
   })
 
@@ -256,6 +262,629 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     await raw.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [USERS])
     await raw.query('DELETE FROM users WHERE id = ANY($1::text[])', [USERS])
     await raw.end()
+  })
+
+  it('filters and counts roster members and applies a department edit to the shared profile', async () => {
+    const path = '/api/attendance-admin/roster'
+    const admin = tokenFor(ADMIN, 'admin', ORG_A)
+    const member = tokenFor(MEMBER, 'user', ORG_A)
+    const write = (token: string, id: string, expected: string | null, department: string | null) =>
+      call('put', path + '/' + id + '/department', token, { body: { expected, department } })
+    expect((await call('get', path, member)).status).toBe(403)
+    expect((await call('get', path + '?unassigned=maybe', admin)).body.error.code).toBe('INVALID_ROSTER_QUERY')
+    expect((await call('get', path + '?orgId=' + ORG_G, admin)).status).toBe(400)
+    expect((await write(admin, MEMBER, null, ' ')).body.error.code).toBe('INVALID_DEPARTMENT')
+    expect((await write(admin, MEMBER, '其他', '组\u007f别')).status).toBe(400)
+    const first = await call('get', path + '?unassigned=true', admin)
+    expect(first.status).toBe(200)
+    expect(first.body.data.groups).toEqual([{ department: null, count: 2 }])
+    expect(first.body.data.total).toBe(2)
+    expect((await write(admin, OTHER, null, '设计部')).status).toBe(404)
+    expect((await write(member, MEMBER, null, '设计部')).status).toBe(403)
+    expect((await write(admin, MEMBER, null, '设计部')).status).toBe(200)
+    expect((await write(admin, MEMBER, null, '其他')).status).toBe(409)
+    const cards = await call('get', '/api/employee-directory?department=' + encodeURIComponent('设计部'), member)
+    expect(cards.body.data.items.map((item: { id: string }) => item.id)).toEqual([MEMBER])
+    const profile = await call('get', '/api/admin/users/' + MEMBER + '/access', admin)
+    expect(profile.status).toBe(200)
+    expect(profile.body.data.user.department).toBe('设计部')
+    const filtered = await call('get', path + '?q=' + MEMBER, admin)
+    expect(filtered.body.data.total).toBe(1)
+    expect(filtered.body.data.groups).toEqual([{ department: null, count: 1 }, { department: '设计部', count: 1 }])
+    expect(filtered.body.data.items[0].department).toBe('设计部')
+    expect((await write(admin, MEMBER, '设计部', null)).status).toBe(200)
+    const audit = await raw.query(
+      `SELECT action_details FROM audit_logs WHERE resource_type='attendance-roster-department'
+        AND resource_id=$1 AND action_details->>'adminUserId'=$2`,
+      [MEMBER, ADMIN],
+    )
+    expect(audit.rows).toEqual([
+      { action_details: { adminUserId: ADMIN, orgId: ORG_A } },
+      { action_details: { adminUserId: ADMIN, orgId: ORG_A } },
+    ])
+    await raw.query("UPDATE users SET role='disabled' WHERE id=$1", [MEMBER])
+    try {
+      const hidden = await call('get', path + '?q=' + MEMBER, admin)
+      expect(hidden.body.data.items).toEqual([])
+      expect(hidden.body.data.groups).toEqual([{ department: null, count: 1 }])
+      expect((await write(admin, MEMBER, null, '其他')).status).toBe(404)
+    } finally {
+      await raw.query("UPDATE users SET role='user' WHERE id=$1", [MEMBER])
+    }
+  })
+
+  it('requires a separate live edit grant for a delegated roster maintainer', async () => {
+    const path = '/api/attendance-admin/roster'
+    const token = tokenFor(MEMBER, 'user', ORG_A)
+    const role = 'roster-test-' + RUN
+    const save = (id: string, expected: string | null, department: string | null) =>
+      call('put', path + '/' + id + '/department', token, { body: { expected, department } })
+    await raw.query('INSERT INTO roles(id,name) VALUES ($1,$1)', [role])
+    try {
+      await raw.query("INSERT INTO role_permissions(role_id,permission_code) VALUES ($1,'attendance:admin')", [role])
+      await raw.query('INSERT INTO user_roles(user_id,role_id) VALUES ($1,$2)', [MEMBER,role])
+      await raw.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source) VALUES ($1,'attendance',true,'platform_admin')", [MEMBER])
+      expect((await call('get', path, token)).status).toBe(200)
+      expect((await save(MEMBER, null, '维修')).status).toBe(403)
+      await raw.query("INSERT INTO role_permissions(role_id,permission_code) VALUES ($1,'attendance:roster-edit')", [role])
+      expect((await save(MEMBER, null, '维修')).status).toBe(200)
+      expect((await save(ADMIN, null, '维修')).status).toBe(403)
+      expect((await save(OTHER, null, '维修')).status).toBe(404)
+      expect((await save(MEMBER, '维修', null)).status).toBe(200)
+
+      // Neither a new organization nor a revoked permission can be missed while waiting.
+      for (const change of ['membership', 'permission']) {
+        const writer = await sideTransaction()
+        try {
+          await writer.client.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [
+            USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(MEMBER),
+          ])
+          const pending = save(MEMBER, null, '质检').then(response => response.status)
+          await waitForLockWaits('pg_advisory_xact_lock(')
+          if (change === 'membership') {
+            await writer.client.query('UPDATE user_orgs SET is_active = true WHERE user_id=$1 AND org_id=$2', [MEMBER, ORG_B])
+          } else {
+            await writer.client.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_code='attendance:admin'", [role])
+          }
+          await writer.client.query('COMMIT')
+          expect(await pending, change).toBe(403)
+          expect((await raw.query('SELECT department FROM users WHERE id=$1', [MEMBER])).rows).toEqual([{ department: null }])
+        } finally {
+          await writer.end()
+          await setMembership(MEMBER, ORG_B, false)
+        }
+      }
+    } finally {
+      await raw.query("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='attendance'", [MEMBER])
+      await raw.query('DELETE FROM user_roles WHERE role_id=$1', [role])
+      await raw.query('DELETE FROM role_permissions WHERE role_id=$1', [role])
+      await raw.query('DELETE FROM roles WHERE id=$1', [role])
+    }
+  })
+
+  it('lists a newly provisioned colleague only for active members of their organization', async () => {
+    const dir = '/api/employee-directory'
+    const admin = tokenFor(ADMIN, 'admin', ORG_A)
+    const member = tokenFor(MEMBER, 'user', ORG_A)
+    const outsider = tokenFor(OTHER, 'user', ORG_G)
+    const label = '装配-' + RUN
+    const created = await call('post', '/api/admin/users', admin, { body: {
+      name: '测试同事', username: 'worker-' + RUN, position: '质检', department: label,
+      attendanceOrgId: ORG_A, admissionNamespaces: [],
+    } })
+    expect(created.status).toBe(200)
+    const id = created.body.data.user.id
+    try {
+      const read = (token: string) => call('get', dir + '?q=' + encodeURIComponent('质检') + '&department=' + encodeURIComponent(label), token)
+      const card = { id, name: '测试同事', department: label, position: '质检', workEmail: null }
+      const found = await read(member)
+      expect(found.status).toBe(200)
+      expect(found.headers['cache-control']).toContain('no-store')
+      expect(found.body.data.items).toEqual([card])
+      expect(found.body.data.canPublish).toBe(false)
+      const foreign = await read(outsider)
+      expect(foreign.body.data.items).toEqual([])
+      expect(foreign.body.data.departments).not.toContain(label)
+      const write = (token: string, expected: string | null, workEmail: string | null) =>
+        call('put', dir + '/' + id + '/work-email', token, { body: { expected, workEmail } })
+      const address = 'work@example.test'
+      expect((await write(admin, null, 'invalid')).status).toBe(400)
+      expect((await write(admin, address, 'work\u001f@example.test')).status).toBe(400)
+      expect((await write(member, null, address)).status).toBe(403)
+      expect((await write(tokenFor(ADMIN, 'admin', ORG_B), null, address)).status).toBe(404)
+      expect((await write(admin, null, address)).status).toBe(200)
+      expect((await read(member)).body.data.items).toEqual([{ ...card, workEmail: address }])
+      // Membership in a second organization does not publish the first organization's address there.
+      await raw.query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES ($1,$2,true)', [id, ORG_B])
+      expect((await read(tokenFor(ADMIN, 'admin', ORG_B))).body.data.items).toEqual([card])
+      expect((await write(admin, null, 'other@example.test')).status).toBe(409)
+      await raw.query("UPDATE users SET role='disabled' WHERE id=$1", [id])
+      const hidden = await read(member)
+      expect(hidden.body.data.items).toEqual([])
+      expect(hidden.body.data.departments).not.toContain(label)
+      expect((await write(admin, address, null)).status).toBe(404)
+      await raw.query("UPDATE users SET role='user' WHERE id=$1", [id])
+      expect((await write(admin, address, null)).status).toBe(200)
+      const audit = await raw.query(
+        "SELECT action_details FROM audit_logs WHERE resource_type='directory-work-email' AND resource_id=$1 ORDER BY id",
+        [id],
+      )
+      expect(audit.rows).toEqual([
+        { action_details: { adminUserId: ADMIN, orgId: ORG_A, published: true } },
+        { action_details: { adminUserId: ADMIN, orgId: ORG_A, published: false } },
+      ])
+      expect((await read(member)).body.data.items).toEqual([card])
+      await raw.query('UPDATE users SET is_active=false WHERE id=$1', [id])
+      expect((await read(member)).body.data.items).toEqual([])
+      await raw.query('UPDATE users SET is_active=true WHERE id=$1', [id])
+      await raw.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [id, ORG_A])
+      expect((await read(member)).body.data.items).toEqual([])
+      expect((await call('get', dir + '?orgId=other', member)).status).toBe(400)
+    } finally {
+      await raw.query('DELETE FROM user_orgs WHERE user_id=$1', [id])
+      await raw.query('DELETE FROM users WHERE id=$1', [id])
+    }
+  })
+
+  describe('organization directory phone visibility', () => {
+    const org = `org-phone-${RUN}`
+    const flag = 'EMPLOYEE_DIRECTORY_PHONE_ENABLED'
+    const dir = '/api/employee-directory'
+    const path = dir + '/phone-settings'
+    const phone = '+12025550177'
+    const card = { id: ADMIN, name: ADMIN, department: null, position: null, workEmail: null }
+    let admin: string
+    let member: string
+
+    beforeEach(async () => {
+      vi.stubEnv(flag, 'true')
+      await raw.query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES ($1,$5,true),($2,$5,true),($3,$5,true),($4,$5,true)',
+        [ADMIN, MEMBER, ACCOUNT, DISABLED, org])
+      admin = tokenFor(ADMIN, 'admin', org)
+      member = tokenFor(MEMBER, 'user', org)
+    })
+
+    afterEach(async () => {
+      vi.stubEnv(flag, undefined)
+      await raw.query('DELETE FROM user_orgs WHERE org_id=$1', [org])
+      await raw.query('DELETE FROM directory_phone_changes WHERE org_id=$1', [org])
+      await raw.query('DELETE FROM directory_phone_policies WHERE org_id=$1', [org])
+      await raw.query('UPDATE users SET mobile=NULL WHERE id=$1', [ADMIN])
+    })
+
+    const read = async (token: string, q = ADMIN) =>
+      (await call('get', dir + '?q=' + encodeURIComponent(q), token).expect(200)).body.data
+    const settings = async (id?: string) =>
+      (await call('get', id ? path + '?memberId=' + id : path, admin).expect(200)).body.data
+    const preview = async (body: object, token = admin) => {
+      const res = await call('post', path + '/preview', token, { body }).expect(200)
+      expect(res.headers['cache-control']).toContain('no-store')
+      expect(res.text).not.toContain(phone)
+      expect(res.body.data.proof).toMatch(/^[a-f0-9]{64}$/)
+      return res.body.data
+    }
+    const save = async (body: { version: number } & Record<string, unknown>) => {
+      const result = await preview(body)
+      const res = await call('put', path, admin, { body: { ...body, proof: result.proof } }).expect(200)
+      expect(res.body.data).toEqual({ saved: true, version: body.version + 1 })
+      return result
+    }
+
+    describe('department, role and manager visibility', () => {
+      const fixture = directoryPhoneGroups(org)
+      const all = { kind: 'all' }
+      const sales = { kind: 'department', id: fixture.sales }
+      const support = { kind: 'department', id: fixture.support }
+      const role = (...members: string[]) => ({ kind: 'role', id: fixture.role, members })
+      const full = { ...all, level: 'full' }
+      const same = { kind: 'sameDepartment', level: 'full' }
+      const group = (owner: object, ...viewers: object[]) => ({ owner, viewers, other: 'hidden' })
+      const scope = path + '?scope=groups'
+      const groups = async () => (await call('get', scope, admin).expect(200)).body.data
+      const visible = { ...card, phone: { level: 'full', value: phone } }
+      const masked = { ...card, phone: { level: 'masked', value: '*** **** 0177' } }
+      let colleague: string
+
+      beforeEach(async () => {
+        await fixture.seed(raw, ADMIN, MEMBER, ACCOUNT, OTHER, DISABLED)
+        colleague = tokenFor(ACCOUNT, 'admin', org)
+        await save({ version: 0, memberId: ADMIN, phone, rule: null })
+      })
+
+      afterEach(async () => { await fixture.cleanup(raw) })
+
+      it('scopes the catalogue to active local departments and current organization role holders', async () => {
+        const data = await groups()
+        // Earlier provisioning cases can legitimately add other roles to these same users.
+        const roles = data.roles.filter((entry: { id: string }) => entry.id === fixture.role)
+        expect({ ...data, roles }).toEqual({
+          version: 1, groups: [], unresolved: expect.any(Number),
+          departments: expect.arrayContaining([{ id: fixture.sales, name: 'Sales' }, { id: fixture.support, name: 'Support' }]),
+          roles: [{ id: fixture.role, name: fixture.role, members: expect.arrayContaining(
+            [ADMIN, MEMBER, ACCOUNT].map(id => ({ id, name: id })),
+          ) }],
+        })
+        expect(data.departments).toHaveLength(2)
+        expect(roles[0].members).toHaveLength(3)
+        expect(JSON.stringify(data)).not.toContain(phone)
+      })
+
+      it('rejects forged scope, unknown enums, malformed selectors and foreign or inactive references', async () => {
+        const body = { version: 1, groups: [group(sales, same)] }
+        await call('get', scope, member).expect(403)
+        await call('get', scope + '&memberId=' + ADMIN, admin).expect(400)
+        await call('post', path + '/preview', member, { body }).expect(403)
+        const { proof } = await preview(body)
+        await call('put', path, member, { body: { ...body, proof } }).expect(403)
+        await call('put', path, admin, { body: { ...body, proof, groups: [] } }).expect(409)
+        for (const invalid of [
+          [group({ kind: 'manager' }, full)], [group(all, { kind: 'job', level: 'full' })],
+          [group({ ...sales, id: 'Sales' }, full)], [group({ kind: 'sameDepartment' }, full)],
+          [group(all, { ...same, level: 'public' })], [{ ...group(all, full), other: 'public' }],
+          [group({ ...sales, orgId: ORG_B }, full)], [group(all)], [group(all, ...Array(11).fill(full))],
+          [group({ kind: 'role', id: fixture.role }, full)], [group(role(), full)],
+          [group(role(MEMBER, MEMBER), full)], [group(role(...Array.from({ length: 101 }, (_, i) => 'u-' + i)), full)],
+          Array(21).fill(group(all, full)),
+        ]) {
+          await call('post', path + '/preview', admin, { body: { version: 1, groups: invalid } }).expect(400)
+        }
+        const foreign = { ...sales, id: fixture.foreignSales }
+        await raw.query('DELETE FROM user_roles WHERE role_id=$1 AND user_id=$2', [fixture.role, ACCOUNT])
+        for (const invalid of [foreign, role(OTHER), role(DISABLED), role(ACCOUNT)]) {
+          for (const rule of [group(invalid, full), group(all, { ...invalid, level: 'full' })]) {
+            await call('post', path + '/preview', admin, { body: { version: 1, groups: [rule] } }).expect(404)
+          }
+        }
+        expect((await groups()).groups).toEqual([])
+      })
+
+      it('uses current primary departments for both sides and drops withdrawn phones immediately', async () => {
+        const rules = [group(sales, same, { ...support, level: 'masked' })]
+        await save({ version: 1, groups: rules })
+        expect((await groups()).groups).toEqual(rules)
+        expect((await read(member)).items).toEqual([visible])
+        expect((await read(colleague)).items).toEqual([masked])
+        await fixture.assign(raw, MEMBER, fixture.sales, false)
+        await fixture.assign(raw, MEMBER, fixture.support)
+        expect((await read(member)).items).toEqual([masked])
+        await fixture.assign(raw, ADMIN, fixture.sales, false)
+        await fixture.assign(raw, ADMIN, fixture.support)
+        expect((await read(member)).items).toEqual([card])
+        await save({ version: 2, groups: [group(support, same)] })
+        expect((await read(member)).items).toEqual([visible])
+        await fixture.assign(raw, MEMBER, fixture.support, false)
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+        await save({ version: 3, memberId: ADMIN, phone: null, rule: null })
+        expect((await read(member)).items).toEqual([card])
+        const audit = await raw.query('SELECT operation, member_id FROM directory_phone_changes WHERE org_id=$1 AND version=2', [org])
+        expect(audit.rows).toEqual([{ operation: 'groups', member_id: null }])
+      })
+
+      it('binds the proof to actual relationships even when two viewers trade places with equal counts', async () => {
+        const body = { version: 1, groups: [group(all, same)] }
+        const initial = await preview(body)
+        await fixture.assign(raw, MEMBER, fixture.sales, false)
+        await fixture.assign(raw, MEMBER, fixture.support)
+        await fixture.assign(raw, ACCOUNT, fixture.support, false)
+        await fixture.assign(raw, ACCOUNT, fixture.sales, true, true)
+        const replacement = await preview(body)
+        expect(replacement).toEqual({ ...initial, proof: expect.any(String) })
+        expect(replacement.proof).not.toEqual(initial.proof)
+        await call('put', path, admin, { body: { ...body, proof: initial.proof } }).expect(409)
+        expect(await groups()).toMatchObject({ version: 1, groups: [] })
+        await call('put', path, admin, { body: { ...body, proof: replacement.proof } }).expect(200)
+        expect((await read(member)).items).toEqual([card])
+        expect((await read(colleague)).items).toEqual([visible])
+      })
+
+      it('requires one non-self manager whose own unique primary department matches the owner', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        await save({ version: 2, groups: [group(all, { kind: 'manager', level: 'full' })] })
+        // An unpublished manager without their own supervisor does not affect any card.
+        expect((await groups()).unresolved).toBe(0)
+        expect((await read(member)).items).toEqual([visible])
+        await fixture.assign(raw, ACCOUNT, fixture.support, false)
+        await fixture.assign(raw, ACCOUNT, fixture.sales, true, true)
+        expect((await read(member)).items).toEqual([card])
+        expect((await read(colleague)).items).toEqual([card])
+        await fixture.assign(raw, MEMBER, fixture.sales, true, false)
+        await fixture.assign(raw, ACCOUNT, fixture.sales, false, true)
+        await fixture.assign(raw, ACCOUNT, fixture.support)
+        expect((await read(colleague)).items).toEqual([card])
+        await fixture.assign(raw, ACCOUNT, fixture.sales, false, false)
+        await fixture.assign(raw, ADMIN, fixture.sales, true, true)
+        expect((await read(admin)).items).toEqual([card])
+        await fixture.assign(raw, ADMIN, fixture.sales, true, false)
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+      })
+
+      it('hides on ambiguous primary assignments, missing local authority or disabled directories despite a full default', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        await save({ version: 2, groups: [group(sales, same)] })
+        expect((await read(member)).items).toEqual([visible])
+        await fixture.assign(raw, MEMBER, fixture.support)
+        expect((await read(member)).items).toEqual([card])
+        await fixture.assign(raw, MEMBER, fixture.support, false)
+        await fixture.assign(raw, ADMIN, fixture.support)
+        expect((await read(member)).items).toEqual([card])
+        await fixture.assign(raw, ADMIN, fixture.support, false)
+        await fixture.assign(raw, ADMIN, fixture.sales, false)
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+        await fixture.assign(raw, ADMIN, fixture.sales)
+        expect((await read(member)).items).toEqual([visible])
+        await raw.query('UPDATE directory_accounts SET external_user_id=$3 WHERE integration_id=$1 AND external_user_id=$2',
+          [fixture.local, MEMBER, OTHER])
+        expect((await read(member)).items).toEqual([card])
+        await raw.query('UPDATE directory_accounts SET external_user_id=$3 WHERE integration_id=$1 AND external_user_id=$2',
+          [fixture.local, OTHER, MEMBER])
+        expect((await read(member)).items).toEqual([visible])
+        await raw.query("UPDATE directory_integrations SET status='disabled' WHERE id=$1", [fixture.local])
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+      })
+
+      it('checks explicit role selections for both sides and refuses stale grants or a departed colleague', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        const rules = [group(role(ADMIN), { ...role(MEMBER), level: 'full' })]
+        await save({ version: 2, groups: rules })
+        expect((await read(member)).items).toEqual([visible])
+        expect((await read(colleague)).items).toEqual([card])
+        expect((await read(admin)).items).toEqual([card])
+        const body = { version: 3, groups: rules }
+        const { proof } = await preview(body)
+        await raw.query('DELETE FROM user_roles WHERE role_id=$1 AND user_id=$2', [fixture.role, MEMBER])
+        await call('put', path, admin, { body: { ...body, proof } }).expect(409)
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+        await raw.query('INSERT INTO user_roles(user_id, role_id) VALUES ($1, $2)', [MEMBER, fixture.role])
+        expect((await read(member)).items).toEqual([card])
+        await call('put', path, admin, { body: { ...body, proof } }).expect(409)
+        await save(body)
+        expect((await read(member)).items).toEqual([visible])
+        // The directory synchronizer can attempt an upsert even when enrollment stays active.
+        await raw.query(`INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true)
+          ON CONFLICT (user_id,org_id) DO UPDATE SET is_active=true WHERE user_orgs.is_active IS DISTINCT FROM true`,
+        [MEMBER, org])
+        expect((await read(member)).items).toEqual([visible])
+        const next = { version: 4, groups: rules }
+        const old = await preview(next)
+        // Neither an unchanged status nor activity in another organization changes this grant.
+        await setMembership(MEMBER, org, true)
+        await setMembership(MEMBER, ORG_B, true)
+        await setMembership(MEMBER, ORG_B, false)
+        expect(await preview(next)).toEqual(old)
+        expect((await read(member)).items).toEqual([visible])
+        await setMembership(MEMBER, org, false)
+        await call('get', dir, member).expect(409)
+        await setMembership(MEMBER, org, true)
+        expect((await read(member)).items).toEqual([card])
+        await call('put', path, admin, { body: { ...next, proof: old.proof } }).expect(409)
+        expect((await groups()).roles).toContainEqual(expect.objectContaining({
+          id: fixture.role, members: expect.arrayContaining([{ id: MEMBER, name: MEMBER, needsReview: true }]),
+        }))
+        expect((await save(next)).reconfirm).toBe(1)
+        expect((await read(member)).items).toEqual([visible])
+      })
+
+      it('does not treat a revoked owner role as a non-match that restores a broader organization default', async () => {
+        await save({ version: 1, defaultLevel: 'full' })
+        await save({ version: 2, groups: [group(role(ACCOUNT), { ...all, level: 'masked' })] })
+        expect((await read(member)).items).toEqual([visible])
+        await save({ version: 3, groups: [group(role(ADMIN), { ...all, level: 'masked' })] })
+        // Older readers only know default_level. A rolling upgrade must not expose inherited numbers.
+        const legacy = await raw.query('SELECT default_level FROM directory_phone_policies WHERE org_id=$1', [org])
+        expect(legacy.rows).toEqual([{ default_level: 'hidden' }])
+        expect((await settings()).defaultLevel).toBe('full')
+        expect((await read(member)).items).toEqual([masked])
+        await raw.query('DELETE FROM user_roles WHERE role_id=$1 AND user_id=$2', [fixture.role, ADMIN])
+        expect((await read(member)).items).toEqual([card])
+        expect((await groups()).unresolved).toBeGreaterThan(0)
+      })
+
+      it('takes the strictest overlapping row and rule, while personal exceptions override both', async () => {
+        const rules = [group(role(ADMIN), { ...role(MEMBER), level: 'masked' }, full), group(sales, full)]
+        const result = await save({ version: 1, groups: rules })
+        expect(result.conflicts).toBeGreaterThan(0)
+        expect((await read(member)).items).toEqual([masked])
+        expect((await read(colleague)).items).toEqual([visible])
+        await save({ version: 2, memberId: ADMIN, rule: { viewers: [], other: 'hidden' } })
+        expect((await read(member)).items).toEqual([card])
+        expect(await preview({ version: 3, groups: [] })).toMatchObject({ expanded: 0, reduced: 0, full: 0, masked: 0, hidden: 0 })
+        const restored = await save({ version: 3, memberId: ADMIN, rule: null, viewerId: MEMBER })
+        expect(restored.viewerLevel).toBe('masked')
+        expect((await read(member)).items).toEqual([masked])
+        await save({ version: 4, groups: [] })
+        expect((await read(member)).items).toEqual([card])
+      })
+
+      it('reports an empty intersection of same-priority restrictions and hides the card number from everyone', async () => {
+        const rules = [group(all, { ...sales, level: 'full' }), group(all, { ...support, level: 'full' })]
+        await save({ version: 1, defaultLevel: 'full' })
+        const result = await save({ version: 2, groups: rules })
+        expect(result).toMatchObject({ empty: 1, reduced: 3, full: 0, masked: 0, hidden: 3 })
+        for (const token of [admin, member, colleague]) expect((await read(token)).items).toEqual([card])
+      })
+    })
+
+    it('never derives a directory phone from login and preserves the original response with the switch off', async () => {
+      await raw.query("UPDATE users SET mobile='+12025550178' WHERE id=$1", [ADMIN])
+      const { version } = await settings()
+      expect(await settings(ADMIN)).toEqual({ version, defaultLevel: 'hidden', published: false, rule: null })
+      expect((await read(admin)).canManagePhone).toBe(true)
+      await save({ version, defaultLevel: 'full' })
+      expect((await read(member)).items).toEqual([card])
+      await save({ version: version + 1, memberId: ADMIN, phone, rule: null })
+      expect((await read(member)).items).toEqual([{ ...card, phone: { level: 'full', value: phone } }])
+      expect((await read(member, phone)).items).toEqual([])
+      expect((await read(tokenFor(ADMIN, 'admin', ORG_B))).items).toEqual([card])
+      for (const off of [undefined, 'TRUE', '1']) {
+        vi.stubEnv(flag, off)
+        expect(await read(admin)).toEqual({ canPublish: true, items: [card], departments: [], page: 1, pageSize: 30, total: 1 })
+        await call('get', path, admin).expect(404)
+        await call('post', path + '/preview', admin, { body: {} }).expect(404)
+        await call('put', path, admin, { body: {} }).expect(404)
+      }
+    })
+
+    it('applies the personal rule before the organization default, including to admins, and withdraws immediately', async () => {
+      const { version } = await settings()
+      const person = { memberId: ADMIN, viewerId: MEMBER }
+      const rule = { other: 'hidden', viewers: [{ id: MEMBER, level: 'full' }, { id: ACCOUNT, level: 'masked' }] }
+      await save({ version, ...person, phone, rule: null })
+      expect((await read(admin)).items).toEqual([card])
+      await save({ version: version + 1, defaultLevel: 'full' })
+      const result = await save({ version: version + 2, ...person, rule })
+      expect(result).toEqual({ proof: expect.any(String), expanded: 0, reduced: 2, full: 1, masked: 1, hidden: 1, viewerLevel: 'full' })
+      expect(await settings(ADMIN)).toEqual({ version: version + 3, defaultLevel: 'full', published: true, rule })
+      expect((await read(member)).items).toEqual([{ ...card, phone: { level: 'full', value: phone } }])
+      expect((await read(tokenFor(ACCOUNT, 'admin', org))).items).toEqual([{ ...card, phone: { level: 'masked', value: '*** **** 0177' } }])
+      expect((await read(admin)).items).toEqual([card])
+      await setMembership(MEMBER, org, false)
+      await call('get', dir, member).expect(409)
+      const restored = await save({ version: version + 3, memberId: ADMIN, rule: null })
+      expect(restored.expanded).toBe(2)
+      expect((await read(admin)).items).toEqual([{ ...card, phone: { level: 'full', value: phone } }])
+      await save({ version: version + 4, memberId: ADMIN, phone: null, rule: null })
+      expect((await read(admin)).items).toEqual([card])
+      expect(await settings(ADMIN)).toEqual({ version: version + 5, defaultLevel: 'full', published: false, rule: null })
+
+      const changes = await raw.query('SELECT * FROM directory_phone_changes WHERE org_id=$1 ORDER BY version', [org])
+      const audit = (offset: number, operation: string, expanded: number, reduced: number) => ({
+        org_id: org, version: version + offset, actor_id: ADMIN, member_id: operation === 'default' ? null : ADMIN,
+        operation, expanded, reduced, changed_at: expect.any(Date),
+      })
+      expect(changes.rows.map(row => ({ ...row, expanded: Number(row.expanded), reduced: Number(row.reduced) }))).toEqual([
+        audit(1, 'publish', 0, 0), audit(2, 'default', 3, 0), audit(3, 'rule', 0, 2),
+        audit(4, 'rule', 2, 0), audit(5, 'withdraw', 0, 2),
+      ])
+    })
+
+    it('rejects foreign, disabled and malformed targets and prevents ordinary members from managing policy', async () => {
+      const { version } = await settings()
+      const body = { version, memberId: ADMIN, phone, rule: null }
+      expect(await read(member)).not.toHaveProperty('canManagePhone')
+      await call('get', path, tokenFor(ADMIN, 'admin'), { headers: { 'x-tenant-id': org } }).expect(409)
+      await call('get', path, member).expect(403)
+      await call('post', path + '/preview', member, { body }).expect(403)
+      const { proof } = await preview(body)
+      await call('put', path, member, { body: { ...body, proof } }).expect(403)
+      await call('put', path, admin, { body: { ...body, proof, phone: null } }).expect(409)
+      for (const id of [OTHER, DISABLED]) {
+        await call('get', path + '?memberId=' + id, admin).expect(404)
+        for (const patch of [{ memberId: id }, { viewerId: id }, { rule: { other: 'hidden', viewers: [{ id, level: 'full' }] } }]) {
+          await call('post', path + '/preview', admin, { body: { ...body, ...patch } }).expect(404)
+        }
+      }
+      const viewer = { id: MEMBER, level: 'full' }
+      for (const invalid of [
+        { version, defaultLevel: 'public' }, { ...body, orgId: ORG_B }, { ...body, phone: '1234' },
+        { ...body, rule: { other: 'public', viewers: [] } },
+        { ...body, rule: { other: 'hidden', viewers: [{ ...viewer, level: 'partial' }] } },
+        { ...body, rule: { other: 'masked', viewers: [viewer, viewer] } },
+      ]) {
+        const res = await call('post', path + '/preview', admin, { body: invalid }).expect(400)
+        expect(res.text).not.toContain(phone)
+      }
+      expect(await settings(ADMIN)).toEqual({ version, defaultLevel: 'hidden', published: false, rule: null })
+    })
+
+    it('hides the phone but keeps the card when the saved personal rule or policy is incomplete', async () => {
+      const { version } = await settings()
+      await save({ version, defaultLevel: 'full' })
+      await save({ version: version + 1, memberId: ADMIN, phone, rule: { other: 'full', viewers: [] } })
+      await raw.query('DELETE FROM directory_phone_policies WHERE org_id=$1', [org])
+      expect((await read(member)).items).toEqual([card])
+      await call('get', path, admin).expect(503)
+      await raw.query("INSERT INTO directory_phone_policies(org_id,version,default_level) VALUES ($1,$2,'full')",
+        [org, version + 2])
+      await raw.query("UPDATE directory_member_contacts SET phone_rule='{}'::jsonb WHERE org_id=$1", [org])
+      expect((await read(member)).items).toEqual([card])
+      await call('get', path + '?memberId=' + ADMIN, admin).expect(503)
+    })
+
+    it('reports only nonempty personal lists with no active viewers, preserving the saved rule', async () => {
+      const { version } = await settings()
+      const empty = { other: 'hidden', viewers: [] }
+      await save({ version, memberId: ADMIN, phone, rule: empty })
+      const current = { version: version + 1, published: true, defaultLevel: 'hidden', rule: empty }
+      expect(await settings(ADMIN)).toEqual(current)
+      const rule = { other: 'hidden', viewers: [MEMBER, ACCOUNT].map(id => ({ id, level: 'full' })) }
+      await save({ version: version + 1, memberId: ADMIN, rule })
+      const expected = { ...current, version: version + 2, rule }
+      await setMembership(MEMBER, org, false)
+      expect(await settings(ADMIN)).toEqual(expected)
+      await setMembership(ACCOUNT, org, false)
+      expect(await settings(ADMIN)).toEqual({ ...expected, allViewersUnavailable: true })
+      expect((await read(admin)).items).toEqual([card])
+      await setMembership(ACCOUNT, org, true)
+      expect(await settings(ADMIN)).toEqual(expected)
+    })
+
+    it('can withdraw a number after an allowed viewer has left without discarding the personal exception', async () => {
+      const { version } = await settings()
+      const rule = { other: 'masked', viewers: [{ id: MEMBER, level: 'full' }] }
+      await save({ version, memberId: ADMIN, phone, rule })
+      await setMembership(MEMBER, org, false)
+      const withdraw = { version: version + 1, memberId: ADMIN, phone: null, rule }
+      await save(withdraw)
+      expect(await settings(ADMIN)).toMatchObject({ published: false, rule })
+      expect((await read(admin)).items).toEqual([card])
+      await call('post', path + '/preview', admin, { body: { ...withdraw, phone, version: version + 2 } }).expect(404)
+    })
+
+    it('accepts equivalent object keys in a different order and rejects a different personal rule', async () => {
+      const { version } = await settings()
+      const change = { version, memberId: ADMIN, phone, rule: { other: 'hidden', viewers: [{ id: MEMBER, level: 'full' }] } }
+      const { proof } = await preview(change)
+      await call('put', path, admin, { body: { ...change, proof, rule: null } }).expect(409)
+      const rule = { viewers: [{ level: 'full', id: MEMBER }], other: 'hidden' }
+      await call('put', path, admin, { body: { ...change, proof, rule } }).expect(200)
+    })
+
+    it('holds the member and named viewer during publication so a purge cannot precede the first contact insert', async () => {
+      const { version } = await settings()
+      await save({ version, defaultLevel: 'hidden' })
+      const change = { version: version + 1, memberId: MEMBER, phone, rule: { other: 'hidden', viewers: [{ id: ACCOUNT, level: 'full' }] } }
+      const { proof } = await preview(change)
+      const blocker = await sideTransaction()
+      try {
+        await blocker.client.query('SELECT 1 FROM directory_phone_policies WHERE org_id=$1 FOR UPDATE', [org])
+        const pending = call('put', path, admin, { body: { ...change, proof } }).then(res => res)
+        try {
+          await waitForLockWaits('INSERT INTO directory_phone_policies')
+          for (const id of [MEMBER, ACCOUNT]) {
+            await expect(raw.query('SELECT 1 FROM users WHERE id=$1 FOR UPDATE NOWAIT', [id])).rejects.toMatchObject({ code: '55P03' })
+            await expect(raw.query('SELECT 1 FROM user_orgs WHERE org_id=$1 AND user_id=$2 FOR UPDATE NOWAIT', [org, id]))
+              .rejects.toMatchObject({ code: '55P03' })
+          }
+        } finally {
+          await blocker.end()
+          expect((await pending).status).toBe(200)
+        }
+      } finally {
+        await blocker.end()
+      }
+    })
+
+    it('binds preview to the edit, actor, organization and audience and admits only one writer per version', async () => {
+      const { version } = await settings()
+      const change = { version, defaultLevel: 'full' }
+      const { proof } = await preview(change)
+      const body = { ...change, proof }
+      const second = tokenFor(ACCOUNT, 'admin', org)
+      await call('put', path, admin, { body: { ...body, defaultLevel: 'masked' } }).expect(409)
+      await call('put', path, second, { body }).expect(409)
+      await call('put', path, tokenFor(ADMIN, 'admin', ORG_B), { body }).expect(409)
+      await setMembership(MEMBER, org, false)
+      await call('put', path, admin, { body }).expect(409)
+      expect(await settings()).toEqual({ version, defaultLevel: 'hidden', published: false, rule: null })
+      const edits = await Promise.all([admin, second].map(async token => ({ token, proof: (await preview(change, token)).proof })))
+      const results = await Promise.all(edits.map(edit => call('put', path, edit.token, { body: { ...change, proof: edit.proof } })))
+      expect(results.map(r => r.status).sort()).toEqual([200, 409])
+      expect(await settings()).toEqual({ version: version + 1, defaultLevel: 'full', published: false, rule: null })
+    })
   })
 
   it('the migrated table: up is a no-op on it, and the CHECK constraints count characters, as the application does', async () => {

@@ -219,6 +219,7 @@ async function invokeRoute(
 
 beforeEach(() => {
   vi.unstubAllEnvs()
+  vi.stubEnv('AUTH_SELF_REGISTRATION_ENABLED', 'true')
   authServiceMocks.register.mockReset()
   authServiceMocks.login.mockReset()
   authServiceMocks.verifyToken.mockReset()
@@ -365,13 +366,14 @@ describe('remaining routes/auth.ts recovery-conflict call sites', () => {
       census.record('auth:dingtalk-unbind')
     })
 
-    it('non-conflict failure keeps the ORIGINAL fail-closed 500, exactly', async () => {
+    it('returns 503 without exposing driver text or unbinding when authentication is unavailable', async () => {
       authServiceMocks.verifyToken.mockRejectedValue(new Error('driver text'))
       const res = await invokeRoute('post', '/dingtalk/unbind', { headers: AUTH_HEADERS })
-      expect(res.statusCode).toBe(500)
+      expect(res.statusCode).toBe(503)
       expect(res.body).toEqual({
         success: false,
-        error: 'Failed to unbind DingTalk identity',
+        error: 'Authentication is temporarily unavailable.',
+        code: 'AUTH_UNAVAILABLE',
       })
       expect(dingtalkOauthMocks.unbindSelfManagedDingTalkIdentity).not.toHaveBeenCalled()
     })

@@ -12,6 +12,7 @@ describe('authorization operation schema profile', () => {
       '619f688920f9dfd66bd7a4bb3b4fd093251878409c82e66ef0f56b45c2420740',
       '19ef5b595d055ebd269bf58a4b8cd4312d95d022f4a2dcb9285c55d82346607d',
       'f29f6b75a23223a5784ea86ad9dac74deeb02ffbe17e89af3dff87ce799f7f02',
+      '9ea4ef31f0f8bb1bdf314c977e9582e689bd8bd4d7bec2a6b66259983c353843',
       '052c717a45feea6acd4cf5f2711917f4b1e59eef8d1c31aa3bb82c6c1a3e037f',
     ]) {
       expect(isSupportedAuthorizationOperationSchema({ ordinary: true, digest, d21Ready: true })).toBe(true)
@@ -572,5 +573,73 @@ describe.each(manifest.snapshots)('MO-A2a organization-registry addition on the 
       Object.assign(target, change)
       expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, rows)), JSON.stringify(change)).toBe(false)
     }
+  })
+})
+
+// zzzz20261225140000 sets one fixed search_path on the ten functions that CHECK constraints call, and nothing else.
+// The captures predate it, so its rows are built from them; the real-database suite checks the migrated catalog.
+const CHECK_FUNCTIONS = [
+  'attendance_w4_uuidv5', 'attendance_w4_item_name_bytes', 'attendance_w4_scheduled_name_bytes',
+  'attendance_w4_segment_reasons_valid', 'attendance_w4_job_proof_vector_valid', 'attendance_w4c3a_exact_object_keys',
+  'attendance_w4c3a_batch_plan_valid', 'attendance_w4c3a_chunk_body_valid', 'attendance_w4c3a_async_job_summary_valid',
+  'elearning_assignment_target_snapshot_valid',
+]
+const CHECK_FUNCTION_PATH = { config: 'search_path=pg_catalog, public', line: "\n SET search_path TO 'pg_catalog', 'public'" }
+const withSettings = (row: CatalogRow, ...settings: Array<{ config: string; line: string }>): CatalogRow => ({
+  ...row,
+  proconfig: settings.map(setting => setting.config),
+  definition: String(row.definition).replace('\nAS $', () => `${settings.map(setting => setting.line).join('')}\nAS $`),
+})
+const withCheckFunctionPaths = (rows: CatalogRow[][]) => rows.map((section, index) => index !== 7 ? section
+  : section.map(row => CHECK_FUNCTIONS.includes(String(row.proname)) ? withSettings(row, CHECK_FUNCTION_PATH) : row))
+
+describe.each(manifest.snapshots)('fixed search_path of the CHECK functions on the measured PostgreSQL $major catalog', ({ major }) => {
+  const snapshot: CatalogSnapshot = JSON.parse(gunzipSync(readFileSync(new URL(`pg${major}.json.gz`, fixtureRoot))).toString('utf8'))
+  const before = withStack(snapshot.rows)
+  const after = withCheckFunctionPaths(before)
+  const functionRow = (rows: CatalogRow[][], name: string) => rows[7].findIndex(row => row.proname === name)
+  const inspectChanged = (name: string, change: (row: CatalogRow) => CatalogRow) => {
+    const rows = structuredClone(after)
+    const index = functionRow(rows, name)
+    rows[7][index] = change(rows[7][index])
+    return inspectCatalog(snapshot.database, rows)
+  }
+
+  it(`accepts the catalog before and after the migration with the original base profile (PG${major})`, async () => {
+    expect(after[7].filter((row, index) => row !== before[7][index]).map(row => row.proname).sort()).toEqual([...CHECK_FUNCTIONS].sort())
+    // PostgreSQL prints the setting this way: a captured function has had the same one since zzzz20260821120000.
+    const captured = before[7][functionRow(before, 'metasheet_try_recovery_authority_user')]
+    expect(captured.proconfig).toEqual([CHECK_FUNCTION_PATH.config])
+    expect(captured.definition).toContain(`${CHECK_FUNCTION_PATH.line}\nAS $function$`)
+    for (const rows of [before, after]) {
+      const result = await inspectCatalog(snapshot.database, rows)
+      expect(result.baseDigest).toBe(snapshot.digests.base)
+      expect(isSupportedAuthorizationOperationSchema(result)).toBe(true)
+    }
+  })
+
+  it.each([
+    ['another search_path', row => ({ ...row, proconfig: ['search_path=public'], definition: String(row.definition).replace(CHECK_FUNCTION_PATH.line, "\n SET search_path TO 'public'") })],
+    ['a second setting', row => ({ ...row, proconfig: [CHECK_FUNCTION_PATH.config, 'work_mem=64MB'], definition: String(row.definition).replace(CHECK_FUNCTION_PATH.line, `${CHECK_FUNCTION_PATH.line}\n SET work_mem TO '64MB'`) })],
+    ['another body', row => ({ ...row, definition: `${String(row.definition)}\n` })],
+    ['the setting line in its body', row => ({ ...row, definition: `${String(row.definition)}${CHECK_FUNCTION_PATH.line}` })],
+    ['SECURITY DEFINER', row => ({ ...row, prosecdef: true })],
+    ['another volatility', row => ({ ...row, provolatile: 'v' })],
+  ] as Array<[string, (row: CatalogRow) => CatalogRow]>)(`refuses each of the ten functions with %s (PG${major})`, async (_name, change) => {
+    for (const name of CHECK_FUNCTIONS) {
+      const result = await inspectChanged(name, change)
+      expect(result.baseDigest, name).not.toBe(snapshot.digests.base)
+      expect(isSupportedAuthorizationOperationSchema(result), name).toBe(false)
+    }
+  })
+
+  it(`refuses the setting on any other function and an extra overload that carries it (PG${major})`, async () => {
+    for (const name of ['update_updated_at', 'attendance_w4_canonical_date_text', 'metasheet_authz_bump_subject_authorization_version']) {
+      const result = await inspectChanged(name, row => withSettings(row, CHECK_FUNCTION_PATH))
+      expect(isSupportedAuthorizationOperationSchema(result), name).toBe(false)
+    }
+    const overload = structuredClone(after)
+    overload[7].push({ ...overload[7][functionRow(overload, 'attendance_w4_uuidv5')], arguments: 'ns uuid, name text' })
+    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, overload))).toBe(false)
   })
 })

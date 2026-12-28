@@ -37,6 +37,7 @@ import path from 'node:path'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import { up } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
+import { up as fixCheckFunctionPaths } from '../../src/db/migrations/zzzz20261225140000_check_functions_fix_search_path'
 import {
   acquireAttendanceCalculationRolloutLock,
   acquireAttendanceResultOperationLocks,
@@ -126,6 +127,8 @@ describeIfDatabase('W4C-0 Stage E2 — amendment section 2 identity gates (real 
       dialect: new PostgresDialect({ pool: new Pool({ connectionString: dbUrl }) }),
     })
     await up(migrationDb)
+    // up() replaces functions without their fixed search_path; later tests share this database.
+    await fixCheckFunctionPaths(migrationDb)
     await pool.query(
       `INSERT INTO attendance_calculation_rollout_state
          (org_id, state, engine_version, reason_code, actor_id, version, prior_state, scope)

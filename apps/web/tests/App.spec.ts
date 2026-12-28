@@ -367,6 +367,99 @@ describe('App top-bar account identity display', () => {
     return container
   }
 
+  it('reveals the directory search only when the landscape keyboard covers it', async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 156, offsetTop: 12, scale: 1 })
+    let landscape = true
+    vi.stubGlobal('visualViewport', viewport)
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: landscape && query.includes('landscape') && query.includes('coarse'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      const el = await mountApp()
+      const main = el.querySelector<HTMLElement>('.app-main')!
+      main.innerHTML = '<main class="directory"><form class="filters"><label><input type="search"></label><button>查询</button></form></main><dialog open><input type="search"></dialog>'
+      const search = main.querySelector<HTMLInputElement>('.filters input')!
+      const directory = main.querySelector<HTMLElement>('main.directory')!
+      // Emulate a short list with no scroll range until the page adds space.
+      const unused = 47
+      let top = 0
+      vi.spyOn(directory, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 89 - top, 808, 295 - unused))
+      Object.defineProperty(main, 'scrollTop', {
+        get: () => top,
+        set: (value: number) => { top = Math.min(value, Math.max(0, (parseFloat(directory.style.marginBottom) || 0) - unused)) },
+      })
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      const resize = async () => {
+        viewport.dispatchEvent(new Event('resize'))
+        await frame()
+      }
+      vi.spyOn(main, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 89, 808, 295))
+      vi.spyOn(search, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 216 - main.scrollTop, 220, 40))
+      search.focus()
+      await resize()
+      expect(search.getBoundingClientRect().bottom).toBeLessThanOrEqual(168)
+      expect(search.getBoundingClientRect().top).toBeGreaterThanOrEqual(89)
+      const scroll = main.scrollTop
+      await resize()
+      expect(main.scrollTop).toBe(scroll)
+      expect(directory.style.marginBottom).toBe('141px')
+      expect(main.style.paddingBottom).toBe('')
+      viewport.height = window.innerHeight
+      viewport.offsetTop = 0
+      await resize()
+      expect(directory.style.marginBottom).toBe('')
+      main.scrollTop = 0
+      viewport.height = 156
+      viewport.scale = 2
+      await resize()
+      expect(main.scrollTop).toBe(0)
+      viewport.scale = 1
+      landscape = false
+      await resize()
+      expect(main.scrollTop).toBe(0)
+      landscape = true
+      await resize()
+      expect(main.scrollTop).toBe(106)
+      // Clearing on blur can move the button between pointer down and click.
+      main.querySelector('button')!.focus()
+      expect(directory.style.marginBottom).toBe('153px')
+      await frame()
+      expect(directory.style.marginBottom).toBe('')
+      search.focus()
+      await frame()
+      main.querySelector<HTMLInputElement>('dialog input')!.focus()
+      await frame()
+      expect(directory.style.marginBottom).toBe('')
+      main.scrollTop = 0
+      await resize()
+      expect(main.scrollTop).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('exposes both navigation regions and returns focus when the mobile menu closes', async () => {
+    mocks.route.meta = { titleZh: '角色管理' }
+    const el = await mountApp()
+    const toggle = el.querySelector<HTMLButtonElement>('.app-nav button[aria-controls="nav-links nav-actions"]')!
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(el.querySelector('.nav-brand')?.textContent).toContain('角色管理')
+    expect(el.querySelector('#nav-links')).toBe(el.querySelector('.nav-links'))
+    expect(el.querySelector('#nav-actions')).toBe(el.querySelector('.nav-actions'))
+    toggle.click()
+    await nextTick()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(toggle)
+    const link = el.querySelector<HTMLElement>('.brand-link')!
+    link.focus()
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle)
+  })
+
   it('carries the FULL account name on title and keeps the distinguishing tail visible for the real staging-trial shape', async () => {
     // The exact production shape (GATE-5047 P1) — 43 chars, 20-char shared domain — not a
     // simplified stand-in. See accountIdentityDisplay.spec.ts for the full contract.

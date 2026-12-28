@@ -5,7 +5,16 @@
       <button class="role-members__refresh" type="button" :disabled="actionsLocked" @click="reload()">刷新</button>
     </div>
 
-    <form class="role-members__search" @submit.prevent="submitSearch()">
+    <button
+      class="role-members__toggle"
+      type="button"
+      :aria-expanded="searchOpen"
+      aria-controls="role-member-search"
+      @click="searchOpen = !searchOpen"
+    >
+      查找用户
+    </button>
+    <form id="role-member-search" class="role-members__search role-members__finder" @submit.prevent="submitSearch()">
       <input
         v-model="queryDraft"
         class="role-members__query"
@@ -17,10 +26,10 @@
       <button class="role-members__search-button" data-role-member-search type="submit" :disabled="actionsLocked">搜索用户</button>
     </form>
 
-    <p v-if="searchLoading" class="role-members__status">正在搜索用户...</p>
-    <p v-else-if="searchFailed" class="role-members__status">用户搜索暂时不可用</p>
-    <p v-else-if="searchSubmitted && searchItems.length === 0" class="role-members__status">没有匹配的用户</p>
-    <ul v-else-if="searchItems.length > 0" class="role-members__list">
+    <p v-if="searchLoading" class="role-members__status role-members__finder">正在搜索用户...</p>
+    <p v-else-if="searchFailed" class="role-members__status role-members__finder">用户搜索暂时不可用</p>
+    <p v-else-if="searchSubmitted && searchItems.length === 0" class="role-members__status role-members__finder">没有匹配的用户</p>
+    <ul v-else-if="searchItems.length > 0" class="role-members__list role-members__finder">
       <li v-for="candidate in searchItems" :key="`search-${candidate.id}`">
         <button
           class="role-members__pick"
@@ -31,11 +40,12 @@
           :disabled="actionsLocked"
           @click="selectCandidate(candidate)"
         >
-          {{ candidate.displayName }}
+          <span>{{ candidate.displayName }}</span>
+          <small v-if="showMemberId(candidate)" class="role-members__id"> 用户 ID {{ candidate.id }}</small>
         </button>
       </li>
     </ul>
-    <div v-if="searchSubmitted && !searchFailed" class="role-members__pager">
+    <div v-if="searchSubmitted && !searchFailed" class="role-members__pager role-members__finder">
       <button class="role-members__search-prev" type="button" :disabled="actionsLocked || searchPage <= 1" @click="searchPrev()">上一页</button>
       <span>搜索第 {{ searchPage }} 页</span>
       <button class="role-members__search-next" type="button" :disabled="actionsLocked || !canSearchNext" @click="searchNext()">下一页</button>
@@ -50,6 +60,7 @@
       <div class="role-members__actions">
         <button
           class="role-members__add"
+          ref="addButton"
           data-role-member-add
           type="button"
           :disabled="memberActionDisabled"
@@ -59,6 +70,7 @@
         </button>
         <button
           class="role-members__remove"
+          ref="removeButton"
           data-role-member-remove
           type="button"
           :disabled="memberActionDisabled"
@@ -72,11 +84,16 @@
         class="role-members__operation"
         data-testid="role-member-authorization-status"
       >
-        <p data-testid="role-member-authorization-phase">{{ operationStatusText }}</p>
+        <p
+          data-testid="role-member-authorization-phase"
+          :class="{ 'role-members__feedback': feedbackInStatus }"
+          :data-tone="feedbackInStatus ? feedbackTone : undefined"
+        >{{ operationStatusText }}</p>
         <p v-if="operationPreviewText" data-testid="role-member-authorization-preview">{{ operationPreviewText }}</p>
         <button
           class="role-members__reread"
           type="button"
+          ref="rereadButton"
           data-testid="role-member-authorization-reread"
           :disabled="!rereadAllowed || submitting"
           @click="void rereadAuthorization()"
@@ -96,8 +113,9 @@
       </div>
     </div>
 
-    <p v-if="feedback" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
+    <p v-if="feedback && !feedbackInStatus" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
 
+    <h4 class="role-members__roster">当前成员</h4>
     <p v-if="loading" class="role-members__status">正在加载成员...</p>
     <p v-else-if="failed" class="role-members__status">成员名单暂时不可用</p>
     <p v-else-if="total === 0" class="role-members__status">暂无成员</p>
@@ -113,7 +131,8 @@
           :disabled="actionsLocked"
           @click="selectCandidate(member)"
         >
-          {{ member.displayName }}
+          <span>{{ member.displayName }}</span>
+          <small v-if="showMemberId(member)" class="role-members__id"> 用户 ID {{ member.id }}</small>
         </button>
       </li>
     </ul>
@@ -145,7 +164,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import type { AdminAuthorizationOperationPhase } from '../composables/useAdminAuthorizationOperation'
 import { useAuth } from '../composables/useAuth'
@@ -197,6 +216,7 @@ const failed = ref(false)
 const loading = ref(false)
 const page = ref(1)
 
+const searchOpen = ref(false)
 const queryDraft = ref('')
 const submittedQuery = ref('')
 const searchItems = ref<RoleMember[]>([])
@@ -207,6 +227,20 @@ const searchFailed = ref(false)
 const searchSubmitted = ref(false)
 const searchGeneration = ref(0)
 
+const ambiguousNames = computed(() => {
+  const firstId = new Map<string, string>()
+  const names = new Set<string>()
+  for (const { id, displayName } of [...items.value, ...searchItems.value]) {
+    if (!firstId.has(displayName)) firstId.set(displayName, id)
+    else if (firstId.get(displayName) !== id) names.add(displayName)
+  }
+  return names
+})
+
+function showMemberId(member: RoleMember): boolean {
+  return member.displayName !== member.id && ambiguousNames.value.has(member.displayName)
+}
+
 const selectedUserId = ref('')
 const selectedUserName = ref('')
 const feedback = ref('')
@@ -216,6 +250,9 @@ const phrase = ref('')
 const writeBusy = ref(false)
 const submitting = ref(false)
 const dialogVisible = ref(false)
+const addButton = ref<HTMLButtonElement | null>(null)
+const removeButton = ref<HTMLButtonElement | null>(null)
+const rereadButton = ref<HTMLButtonElement | null>(null)
 const accessGeneration = ref(0)
 const epoch = ref(0)
 const frozenHeldRoleIds = ref<string[]>([])
@@ -501,6 +538,10 @@ const showOperationStatus = computed(() => {
   return dialogVisible.value && phase === 'awaiting_confirmation'
 })
 
+const feedbackInStatus = computed(() => (
+  showOperationStatus.value && Boolean(feedback.value) && feedback.value === operationStatusText.value
+))
+
 function contextStill(token: number, userId: string, roleId: string): boolean {
   return token === epoch.value && selectedUserId.value === userId && props.roleId === roleId && !disposed
 }
@@ -604,6 +645,17 @@ async function loadSearch(query: string, nextPage: number): Promise<void> {
   }
 }
 
+watch(() => queryDraft.value.trim(), (value) => {
+  if (!searchSubmitted.value || value === submittedQuery.value) return
+  searchGeneration.value += 1
+  searchItems.value = []
+  searchTotal.value = null
+  searchPage.value = 1
+  searchLoading.value = false
+  searchFailed.value = false
+  searchSubmitted.value = false
+}, { flush: 'sync' })
+
 function submitSearch(): void {
   if (props.actionsLocked) return
   submittedQuery.value = queryDraft.value.trim()
@@ -702,21 +754,34 @@ function cancelAuthorization(): void {
     || phase === 'unverified_no_read'
     || phase === 'committing'
   ) return
-  closePendingAuthorization()
+  dismissAuthorization()
 }
 
 function dismissAuthorization(): void {
   if (dialogBusy.value) return
-  dialogVisible.value = false
-  const phase = operation.phase.value
-  if (
-    phase === 'pending'
-    || phase === 'committed'
-    || phase === 'verified'
-    || phase === 'unverified_no_read'
-  ) return
-  authorizationDraft.value = null
-  phrase.value = ''
+  if (operationPhase.value === 'awaiting_confirmation' && feedback.value === operationStatusText.value) feedback.value = ''
+  // The access read disables the opener before the dialog can remember it.
+  const trigger = authorizationDraft.value?.kind === 'assign-role' ? addButton.value : removeButton.value
+  const token = epoch.value
+  const userId = selectedUserId.value
+  const roleId = props.roleId
+  closePendingAuthorization()
+  void nextTick(() => {
+    if (!contextStill(token, userId, roleId) || props.actionsLocked || dialogVisible.value) return
+    const target = rereadAllowed.value
+      ? rereadButton.value
+      : memberActionDisabled.value ? null : trigger
+    if (!target) return
+    target.focus({ preventScroll: true })
+    // WebKit can scroll the dismissed input's container one frame after Escape.
+    requestAnimationFrame(() => {
+      if (disposed) return
+      requestAnimationFrame(() => {
+        if (!contextStill(token, userId, roleId) || document.activeElement !== target) return
+        target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      })
+    })
+  })
 }
 
 async function rereadAuthorization(): Promise<void> {
@@ -803,6 +868,7 @@ watch(() => props.roleId, (roleId, previous) => {
     searchFailed.value = false
     searchSubmitted.value = false
     searchLoading.value = false
+    searchOpen.value = false
     queryDraft.value = ''
     submittedQuery.value = ''
   }
@@ -814,7 +880,9 @@ watch(selectedUserId, () => {
   clearMemberWriteRefusal()
   accessGeneration.value += 1
   epoch.value += 1
-  closePendingAuthorization('确认对象已变化，本次未写入。')
+  feedback.value = ''
+  const previewOnly = operationPhase.value === 'previewing' || operationPhase.value === 'awaiting_confirmation'
+  closePendingAuthorization(previewOnly ? '确认对象已变化，本次未写入。' : undefined)
   operation.syncContext()
   void recoverSelectedReceipt()
 })
@@ -889,16 +957,23 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
 }
 
 .role-members__write {
+  flex-wrap: wrap;
   align-items: flex-start;
 }
 
 .role-members__operation {
-  flex: 1;
+  flex: 1 1 22rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   justify-content: flex-start;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   padding: 8px 10px;
+}
+
+.role-members__operation p {
+  margin: 0;
 }
 
 .role-members__query {
@@ -916,6 +991,16 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.role-members__selected,
+.role-members__pick {
+  overflow-wrap: anywhere;
+}
+
+.role-members__id {
+  display: block;
+  color: #475569;
 }
 
 .role-members__pick {
@@ -986,5 +1071,117 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
 .role-members__pick:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+.role-members__toggle,
+.role-members__roster {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .role-members {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .role-members button,
+  .role-members__query {
+    min-height: 44px;
+  }
+
+  .role-members__toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+    color: #1d4ed8;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .role-members__toggle::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+
+  .role-members__toggle[aria-expanded='true']::after {
+    transform: translateY(2px) rotate(225deg);
+  }
+
+  .role-members__toggle[aria-expanded='false'] ~ .role-members__finder {
+    display: none;
+  }
+
+  .role-members__roster {
+    display: block;
+    margin: 4px 0 0;
+    font-size: 14px;
+  }
+
+  .role-members__list {
+    list-style: none;
+    padding: 0;
+    gap: 8px;
+  }
+
+  .role-members__pick {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #dbe3ee;
+    border-radius: 10px;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+
+  .role-members__pick small {
+    text-wrap: balance;
+  }
+
+  .role-members__id {
+    word-break: break-all;
+  }
+
+  .role-members__finder .role-members__pick {
+    background: #f5f8ff;
+  }
+
+  .role-members .role-members__pick[aria-pressed='true'] {
+    background: #eff6ff;
+    border-color: #2563eb;
+  }
+
+  .role-members__write {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .role-members .role-members__operation {
+    flex: auto;
+    min-width: 0;
+  }
+
+  .role-members__actions button {
+    flex: 1;
+  }
+
+  .role-members__pager,
+  .role-members__actions,
+  .role-members__search {
+    gap: 6px;
+    font-size: 14px;
+  }
+
+  .role-members__query {
+    width: 0;
+    font-size: 16px;
+  }
 }
 </style>

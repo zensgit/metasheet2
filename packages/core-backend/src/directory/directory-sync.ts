@@ -89,6 +89,7 @@ import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
 import { describeUserAccessBatchRefusal, requireUserAccessBatchCapacity, UserAccessBatchCapacityExceededError, UserAccessBatchCapacityNotConfiguredError } from '../auth/user-access-capacity'
 import { isUserAccessBusyError, noteUserBornInTransaction, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, UserAccessUndeclaredError } from '../auth/user-access-lock'
 import { applyWithDeclaredUsers } from './batch-user-plan'
+import { isDirectoryDeprovisionEnabled } from './deprovision-flag'
 import { applyDirectoryDeprovisionCandidate } from './deprovision-ledger'
 import { noProspectiveDeactivation, orgVouchExists } from './departure-vouching'
 import {
@@ -1248,6 +1249,10 @@ export async function setLocalMembershipManager(
           AND i.status = 'active'
           AND a.provider = 'local'
           AND i.org_id = $3
+          AND NOT EXISTS (
+            SELECT 1 FROM directory_account_links profile
+            WHERE profile.directory_account_id = a.id AND profile.link_status = 'profile'
+          )
         FOR UPDATE OF a`,
       [identity.directoryAccountId, identity.directoryDepartmentId, normalizedOrgId],
     )
@@ -1480,11 +1485,7 @@ export {
 }
 export type { DirectoryDeprovisionPolicy }
 
-export function isDirectoryDeprovisionEnabled(): boolean {
-  return ['true', '1', 'yes'].includes(
-    String(process.env.DIRECTORY_DEPROVISION_ENABLED ?? '').trim().toLowerCase(),
-  )
-}
+export { isDirectoryDeprovisionEnabled }
 
 /**
  * An unrecognised stored value must never be interpreted as "do something destructive".

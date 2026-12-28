@@ -556,7 +556,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       'attendance_integrations', 'system_configs', 'integration_yida_credential_materials',
       'integration_yida_saved_connections', 'integration_yida_setup_drafts',
       'integration_yida_draft_targets', 'integration_yida_draft_operations', 'integration_yida_approved_target',
-      'integration_yida_send_approvals', 'dingtalk_login_repairs',
+      'integration_yida_target_reanchors', 'integration_yida_send_approvals', 'dingtalk_login_repairs',
     ]
     try {
       // data_sources: the same real migrations beforeAll runs (tenant_id / scope_kind come from the
@@ -583,7 +583,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       //   system_configs               src/db/migrations/z20251231_create_system_configs.ts (value text)
       await setupPool.query(`CREATE TABLE IF NOT EXISTS system_configs (
         id uuid PRIMARY KEY, key varchar(255) NOT NULL UNIQUE, value text NOT NULL, is_encrypted boolean NOT NULL DEFAULT false)`)
-      // YiDa probe-only column subsets from SQL migrations 092/093/094/095. Their encrypted columns
+      // YiDa probe-only column subsets from the material, target and approval migrations. Their encrypted columns
       // retain their real names, TEXT types and nullability; the approved target also retains its
       // permanent single-slot primary key / CHECK, so its two material variants cannot coexist.
       await setupPool.query(`CREATE TABLE integration_yida_credential_materials (
@@ -598,6 +598,9 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         operation_id TEXT PRIMARY KEY, snapshot_encrypted TEXT NOT NULL)`)
       await setupPool.query(`CREATE TABLE integration_yida_approved_target (
         slot INTEGER PRIMARY KEY CHECK (slot = 1), evidence_encrypted TEXT NOT NULL)`)
+      await setupPool.query(`CREATE TABLE integration_yida_target_reanchors (
+        target_ref TEXT NOT NULL, new_generation INTEGER NOT NULL, evidence_encrypted TEXT NOT NULL,
+        PRIMARY KEY (target_ref,new_generation))`)
       await setupPool.query(`CREATE TABLE integration_yida_send_approvals (
         grant_id TEXT PRIMARY KEY, snapshot_encrypted TEXT NOT NULL)`)
       //   dingtalk_login_repairs       src/db/migrations/zzzz20261102150000_dingtalk_login_repairs.ts
@@ -687,6 +690,11 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         [approvedTargetMaterial === 'current' ? cur('yida-approved-target') : prev('yida-approved-target')],
       )
       await setupPool.query(
+        `INSERT INTO integration_yida_target_reanchors (target_ref, new_generation, evidence_encrypted) VALUES
+           ('probe-yida-target-a', 2, $1), ('probe-yida-target-a', 3, $2)`,
+        [cur('yida-reanchor'), prev('yida-reanchor')],
+      )
+      await setupPool.query(
         `INSERT INTO integration_yida_send_approvals (grant_id, snapshot_encrypted) VALUES
            ('probe-yida-approval-a', $1), ('probe-yida-approval-b', $2)`,
         [cur('yida-approval'), prev('yida-approval')],
@@ -742,11 +750,12 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
         ['integration_yida_draft_targets.target_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_draft_operations.snapshot_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_approved_target.evidence_encrypted', 'ok', 1, 1, approvedTargetUndecryptable, 0, null],
+        ['integration_yida_target_reanchors.evidence_encrypted', 'ok', 2, 2, 1, 0, null],
         ['integration_yida_send_approvals.snapshot_encrypted', 'ok', 2, 2, 1, 0, null],
         ['dingtalk_login_repairs.before_identity', 'ok', 2, 2, 1, 0, null],
       ])
       expect(report.material.status).toBe('ok')
-      expect(report.totals).toMatchObject({ encrypted: 39, undecryptable: 19 + approvedTargetUndecryptable, plaintext: 1, legacyNotChecked: 1, unreadable: 0, missing: 0 })
+      expect(report.totals).toMatchObject({ encrypted: 41, undecryptable: 20 + approvedTargetUndecryptable, plaintext: 1, legacyNotChecked: 1, unreadable: 0, missing: 0 })
       // one existence precheck per table + one SELECT per field, every one a SELECT, none rejected
       expect(statements).toHaveLength(TABLES.length + report.stores.length)
       expect(statements.every((sql) => /^SELECT\s/.test(sql))).toBe(true)
@@ -766,7 +775,7 @@ describeIfDatabase.sequential('data-source re-seal of a load-failed row — real
       expect(rejected).toEqual([])
       expect(statements).toHaveLength(TABLES.length + report.stores.length - 2)
       expect(by['dingtalk_group_destinations.webhook_url']).toMatchObject({ status: 'ok', encrypted: 2, undecryptable: 1 })
-      expect(degraded.totals).toMatchObject({ encrypted: 35, undecryptable: 17 + approvedTargetUndecryptable, missing: 2, unreadable: 0 })
+      expect(degraded.totals).toMatchObject({ encrypted: 37, undecryptable: 18 + approvedTargetUndecryptable, missing: 2, unreadable: 0 })
 
       const serialized = JSON.stringify([report, degraded])
       for (const secret of [...sealed, SECRET.secondPassword, SECRET.username, 'MARKER', CURRENT.key, PREVIOUS.key]) {

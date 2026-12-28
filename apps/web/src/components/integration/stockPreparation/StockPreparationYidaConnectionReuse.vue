@@ -120,6 +120,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = defineProps<{
   state: YidaInitializationState
@@ -150,6 +151,14 @@ const confirmingRevoke = ref(false)
 const mayRevoke = computed(() => confirmingRevoke.value && !adding.value && available.value && !!selected.value)
 const materialInputs = ref<HTMLElement>()
 const materialComplete = ref(false)
+const materialEntered = ref(false)
+const initialConnection = ref('')
+const dirty = computed(() => Boolean(name.value || materialEntered.value || newName.value || newOrg.value
+  || (!props.preset && (formUuid.value || newApp.value || newForm.value))
+  || (props.forTarget && selectedId.value !== initialConnection.value)))
+// The project target editor already has a leave prompt of its own.
+defineExpose({ dirty })
+useWorkbenchDraft(() => !props.forTarget && dirty.value)
 const savingCandidate = ref(false)
 const credentialFields = [
   { key: 'appKey', label: '应用 Key（appKey）' }, { key: 'appSecret', label: '应用密钥（appSecret）' },
@@ -163,10 +172,12 @@ const mayAdd = computed(() => adding.value && props.forTarget && available.value
   && (!props.preset || (props.preset.appType === newApp.value && props.preset.formUuid === newForm.value)))
 function checkMaterial() {
   const inputs = materialInputs.value?.querySelectorAll('input')
+  materialEntered.value = !!inputs && [...inputs].some(input => !!input.value)
   materialComplete.value = inputs?.length === 4 && [...inputs].every(input => !!input.value.trim())
 }
 function clearMaterial() {
   materialInputs.value?.querySelectorAll('input').forEach(input => { input.value = '' })
+  materialEntered.value = false
   materialComplete.value = false
 }
 let candidateGeneration = 0
@@ -245,6 +256,7 @@ function clearCatalog() {
   emit('catalog-change', null)
 }
 function resetSelection() {
+  initialConnection.value = ''
   selectedId.value = ''; formUuid.value = ''; confirmed.value = false
   notice.value = ''; error.value = ''; clearCatalog()
 }
@@ -309,6 +321,7 @@ async function reload() {
     const preset = props.preset
     if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
       : choices.value.length === 1 ? choices.value[0] : undefined)?.connectionId ?? ''
+    initialConnection.value = selectedId.value
   })
 }
 async function save() {

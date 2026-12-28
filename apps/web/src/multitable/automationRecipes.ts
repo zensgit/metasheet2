@@ -75,27 +75,41 @@ export function applyRecipeToDraft<T extends { triggerType: string; actionType: 
 }
 
 // ── Integration assistant 1d (register R-99 ③; plan integration-assistant-n8n-plan-20261119.md §7): rule
-// templates A / B for the ADVANCED editor. The quick-form recipes above stay quick-form-only (their spec pins
-// that); these two need trigger/action types only the advanced editor authors (schedule.cron +
-// run_integration_job; integration.run_finished), so they seed THAT editor's draft instead.
+// templates for the ADVANCED editor. The quick-form recipes above stay quick-form-only (their spec pins that).
+// These need trigger/action types only the advanced editor authors, so they seed THAT editor's draft instead.
 //
-// A template is a starting draft and nothing more: it never saves, never enables, never flips a switch. Each one
-// is OPEN only while the session feature the editor itself gates the same trigger/action on is on (the editor's
-// integrationRunActionEnabled / integrationRunEventEnabled — MetaAutomationRuleEditor.vue). While that feature is
-// off the template is LISTED LOCKED with its reason (the 1c node-library posture: show it, say why), never
-// silently hidden and never clickable. The seed uses the editor's own saved-rule shape, so the editor loads it
-// through the same draftFromRule() it loads a stored rule with — no second draft model.
+// A template is a starting draft and nothing more: it never saves, never enables, never flips a switch. It is
+// OPEN only while EVERY session feature it names is on (the same features the editor gates those actions on).
+// While any of them is off the template is LISTED LOCKED with the reason — the missing feature ids — never
+// silently hidden and never clickable. A template with an empty list is always open. The seed uses the editor's
+// own saved-rule shape, so the editor loads it through the same draftFromRule() it loads a stored rule with.
 
-/** The two session features the editor already gates run_integration_job / integration.run_finished on. */
-export type AutomationTemplateFeature = 'integrationAutomationRunAction' | 'integrationAutomationRunEvent'
+/** Session features the editor already gates the templated triggers / actions on. */
+export type AutomationTemplateFeature =
+  | 'integrationAutomationRunAction'
+  | 'integrationAutomationRunEvent'
+  | 'integrationAutomationCallConnection'
+  | 'automationStepOutputs'
+  | 'integrationAutomationRowWriteBack'
+  | 'integrationAutomationCallConnectionSchedule'
+  | 'integrationAutomationStepConditions'
+
+export type AutomationRuleTemplateKey =
+  | 'stock-prep-daily-pull'
+  | 'stock-prep-pull-failed-alert'
+  | 'external-lookup-fill'
+  | 'scheduled-read-notify'
+  | 'date-reminder'
 
 export interface AutomationRuleTemplate {
   /** Stable key → `data-automation-template="<key>"`. */
-  key: 'stock-prep-daily-pull' | 'stock-prep-pull-failed-alert'
-  requiredFeature: AutomationTemplateFeature
+  key: AutomationRuleTemplateKey
+  /** Open only when every one is on. Empty: always open. */
+  requiredFeatures: readonly AutomationTemplateFeature[]
   titleKey: AutomationLabelKey
   descriptionKey: AutomationLabelKey
-  lockedReasonKey: AutomationLabelKey
+  /** Static sentence for a one-feature template. Several features name whichever are off. */
+  lockedReasonKey?: AutomationLabelKey
 }
 
 /** What a template hands the editor: the saved-rule fields its draft is built from (no id = a NEW rule). */
@@ -111,22 +125,47 @@ export interface AutomationRuleTemplateSeed {
 export interface AutomationRuleTemplateOffer {
   template: AutomationRuleTemplate
   open: boolean
+  /** `requiredFeatures` that are off, in template order. Empty when `open`. */
+  missingFeatures: AutomationTemplateFeature[]
 }
 
 export const AUTOMATION_RULE_TEMPLATES: readonly AutomationRuleTemplate[] = [
   {
     key: 'stock-prep-daily-pull',
-    requiredFeature: 'integrationAutomationRunAction',
+    requiredFeatures: ['integrationAutomationRunAction'],
     titleKey: 'recipe.stockPrepDailyPullTitle',
     descriptionKey: 'recipe.stockPrepDailyPullDesc',
     lockedReasonKey: 'recipe.stockPrepDailyPullLocked',
   },
   {
     key: 'stock-prep-pull-failed-alert',
-    requiredFeature: 'integrationAutomationRunEvent',
+    requiredFeatures: ['integrationAutomationRunEvent'],
     titleKey: 'recipe.stockPrepPullFailedAlertTitle',
     descriptionKey: 'recipe.stockPrepPullFailedAlertDesc',
     lockedReasonKey: 'recipe.stockPrepPullFailedAlertLocked',
+  },
+  {
+    key: 'external-lookup-fill',
+    requiredFeatures: ['integrationAutomationCallConnection', 'automationStepOutputs', 'integrationAutomationRowWriteBack'],
+    titleKey: 'recipe.externalLookupFillTitle',
+    descriptionKey: 'recipe.externalLookupFillDesc',
+  },
+  {
+    key: 'scheduled-read-notify',
+    requiredFeatures: [
+      'integrationAutomationCallConnection',
+      'automationStepOutputs',
+      'integrationAutomationCallConnectionSchedule',
+      'integrationAutomationStepConditions',
+    ],
+    titleKey: 'recipe.scheduledReadNotifyTitle',
+    descriptionKey: 'recipe.scheduledReadNotifyDesc',
+  },
+  {
+    key: 'date-reminder',
+    requiredFeatures: [],
+    titleKey: 'recipe.dateReminderTitle',
+    descriptionKey: 'recipe.dateReminderDesc',
   },
 ]
 
@@ -134,21 +173,48 @@ export const AUTOMATION_RULE_TEMPLATES: readonly AutomationRuleTemplate[] = [
 export function automationRuleTemplateOffers(
   hasFeature: (feature: AutomationTemplateFeature) => boolean,
 ): AutomationRuleTemplateOffer[] {
-  return AUTOMATION_RULE_TEMPLATES.map((template) => ({ template, open: hasFeature(template.requiredFeature) === true }))
+  return AUTOMATION_RULE_TEMPLATES.map((template) => {
+    const missingFeatures = template.requiredFeatures.filter((feature) => hasFeature(feature) !== true)
+    return { template, open: missingFeatures.length === 0, missingFeatures }
+  })
+}
+
+/**
+ * Locked-card sentence. A one-feature template keeps its own sentence (it already names that feature).
+ * A template with several features names only the ones that are off.
+ */
+export function automationTemplateLockedReason(offer: AutomationRuleTemplateOffer, isZh: boolean): string {
+  const { template, missingFeatures } = offer
+  if (template.lockedReasonKey && template.requiredFeatures.length <= 1) {
+    return automationLabel(template.lockedReasonKey, isZh)
+  }
+  return automationLabel('recipe.templateLockedMissing', isZh).replace('{features}', missingFeatures.join(', '))
 }
 
 /** Template A's schedule: 06:00 every day on the business clock. */
 export const STOCK_PREP_DAILY_PULL_CRON = '0 6 * * *'
 export const STOCK_PREP_DAILY_PULL_TIMEZONE = 'Asia/Shanghai'
 
-function seedWithSoleAction(
+function seedWithActions(
   name: string,
   triggerType: AutomationTriggerType,
   triggerConfig: Record<string, unknown>,
-  action: AutomationAction,
+  actions: AutomationAction[],
 ): AutomationRuleTemplateSeed {
-  // The rule's ONE action travels in `actions` and is mirrored into the legacy pair — the shape the API returns.
-  return { name, triggerType, triggerConfig, actionType: action.type, actionConfig: action.config, actions: [action] }
+  // The first action is mirrored into the legacy pair — the shape the API returns. Fresh objects: the caller
+  // builds `actions` on every call, and the editor mutates the draft in place.
+  const first = actions[0]
+  return { name, triggerType, triggerConfig, actionType: first.type, actionConfig: first.config, actions }
+}
+
+/** Connection, read, and inputs left empty. The editor's save gate refuses a blank config id. */
+function emptyCallConnectionConfig(options: { stepKey?: string; rowInput?: Record<string, unknown> } = {}): Record<string, unknown> {
+  return {
+    ...(options.stepKey !== undefined ? { stepKey: options.stepKey } : {}),
+    ...(options.rowInput !== undefined ? { rowInput: options.rowInput } : {}),
+    operation: { kind: 'read_source_config', configId: '', workspaceId: null },
+    inputs: {},
+  }
 }
 
 /**
@@ -157,15 +223,23 @@ function seedWithSoleAction(
  *      The project list is left EMPTY for the author; the editor's existing save gate refuses it until filled.
  *   B: integration.run_finished { job: stock_prep_pull, statuses: ['failed'] } → send_notification with NO
  *      recipient (the author picks them; the editor's save gate refuses an empty list as it does today).
+ *   external-lookup-fill: the editor's hourly preset (a hand-built author who only picks schedule.cron saves
+ *      the same cron) → one call_connection whose row input and write-back are present but empty. Connection,
+ *      the sheet column used as the number, and the target columns stay empty. The row input is what makes a
+ *      new rule save switched off (the editor sets enabled false when the saved action carries rowInput).
+ *   scheduled-read-notify: 08:00 daily, a custom cron the preset select does not overwrite → a named
+ *      call_connection (connection empty) → one branch on that step's row count → send_notification inside
+ *      the branch, no recipient, fixed text. The notice is not a third action.
+ *   date-reminder: schedule.date_field with the date column empty → send_notification with no recipient.
  */
 export function buildAutomationTemplateSeed(template: AutomationRuleTemplate, isZh: boolean): AutomationRuleTemplateSeed {
   const name = automationLabel(template.titleKey, isZh)
   if (template.key === 'stock-prep-daily-pull') {
-    return seedWithSoleAction(
+    return seedWithActions(
       name,
       RUN_INTEGRATION_JOB_TRIGGER_TYPE,
       { cron: STOCK_PREP_DAILY_PULL_CRON, timezone: STOCK_PREP_DAILY_PULL_TIMEZONE },
-      {
+      [{
         type: RUN_INTEGRATION_JOB_ACTION_TYPE,
         config: {
           job: {
@@ -174,16 +248,67 @@ export function buildAutomationTemplateSeed(template: AutomationRuleTemplate, is
             applyMode: RUN_INTEGRATION_JOB_AUTHORABLE_APPLY_MODE,
           },
         },
-      },
+      }],
     )
   }
-  return seedWithSoleAction(
+  if (template.key === 'external-lookup-fill') {
+    // `0 * * * *` is the editor's default cron preset (MetaAutomationRuleEditor DEFAULT_CRON_PRESET).
+    return seedWithActions(
+      name,
+      'schedule.cron',
+      { cron: '0 * * * *', timezone: STOCK_PREP_DAILY_PULL_TIMEZONE },
+      [{
+        type: 'call_connection',
+        config: emptyCallConnectionConfig({ rowInput: { columns: {}, writeBack: {} } }),
+      }],
+    )
+  }
+  if (template.key === 'scheduled-read-notify') {
+    // `0 8 * * *` is not a preset, so the editor keeps it (custom) instead of writing the hourly preset over it.
+    const stepKey = 'lookup'
+    return seedWithActions(
+      name,
+      'schedule.cron',
+      { cron: '0 8 * * *', timezone: STOCK_PREP_DAILY_PULL_TIMEZONE },
+      [
+        { type: 'call_connection', config: emptyCallConnectionConfig({ stepKey }) },
+        {
+          type: 'condition_branch',
+          config: {
+            branches: [{
+              key: 'branch_1',
+              conditions: {
+                conjunction: 'AND',
+                conditions: [{ fieldId: `steps.${stepKey}.output.count`, operator: 'greater_than', value: 0 }],
+              },
+              actions: [{
+                type: 'send_notification',
+                config: { userIds: [], message: automationLabel('recipe.scheduledReadNotifyMessage', isZh) },
+              }],
+            }],
+          },
+        },
+      ],
+    )
+  }
+  if (template.key === 'date-reminder') {
+    return seedWithActions(
+      name,
+      'schedule.date_field',
+      { dateFieldId: '', direction: 'before', offsetDays: 0, timezone: STOCK_PREP_DAILY_PULL_TIMEZONE },
+      [{
+        type: 'send_notification',
+        config: { userIds: [], message: automationLabel('recipe.dateReminderMessage', isZh) },
+      }],
+    )
+  }
+  return seedWithActions(
     name,
     INTEGRATION_RUN_FINISHED_TRIGGER_TYPE,
     { job: { kind: RUN_INTEGRATION_JOB_AUTHORABLE_KIND }, statuses: ['failed'] },
-    {
+    [{
       type: 'send_notification',
       config: { userIds: [], message: automationLabel('recipe.stockPrepPullFailedAlertMessage', isZh) },
-    },
+    }],
   )
 }

@@ -4,6 +4,7 @@ import MetaFieldHeader from '../src/multitable/components/MetaFieldHeader.vue'
 import type { MetaField } from '../src/multitable/types'
 
 const field = { id: 'fld_a', name: 'Column A', type: 'string' } as MetaField
+const nextField = { id: 'fld_b', name: 'Column B', type: 'string' } as MetaField
 let app: App | null = null
 let shown = 0
 
@@ -15,7 +16,7 @@ function mount(props: { width?: number; frozen?: boolean } = {}) {
     field, sortable: true, ...props, onResize: (_id: string, w: number) => widths.push(w), onToggleSort: sorts,
   }))) })
   app.mount(host)
-  const th = host.querySelector('th')!, handle = th.querySelector<HTMLElement>('.meta-field-header__resize')!
+  const th = host.querySelector('th')!, handle = th.querySelector<HTMLElement>('.meta-field-header__resize:not(.meta-field-header__resize--before)')!
   const press = () => handle.dispatchEvent(new MouseEvent('mousedown', { clientX: 400, bubbles: true, cancelable: true }))
   const drag = (by: number) => {
     press()
@@ -23,6 +24,29 @@ function mount(props: { width?: number; frozen?: boolean } = {}) {
     document.dispatchEvent(new MouseEvent('mouseup', { clientX: 400 + by }))
   }
   return { widths, sorts, th, handle, press, drag }
+}
+
+function mountPair() {
+  const widths: Record<string, number[]> = { fld_a: [], fld_b: [] }
+  const sorts: Record<string, ReturnType<typeof vi.fn>> = { fld_a: vi.fn(), fld_b: vi.fn() }
+  const host = document.createElement('table')
+  document.body.appendChild(host)
+  const header = (item: MetaField) => h(MetaFieldHeader, {
+    field: item, sortable: true, width: 200,
+    onResize: (id: string, width: number) => widths[id].push(width), onToggleSort: sorts[item.id],
+  })
+  app = createApp({ render: () => h('thead', h('tr', [h('th', '#'), header(field), header(nextField)])) })
+  app.mount(host)
+  const headers = host.querySelectorAll<HTMLElement>('.meta-field-header')
+  const first = headers[0], second = headers[1]
+  const firstStrip = first.querySelector<HTMLElement>('.meta-field-header__resize--before')!
+  const secondStrip = second.querySelector<HTMLElement>('.meta-field-header__resize--before')!
+  const drag = (by: number) => {
+    secondStrip.dispatchEvent(new MouseEvent('mousedown', { clientX: 400, bubbles: true, cancelable: true, buttons: 1 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 400 + by, buttons: 1 }))
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 400 + by }))
+  }
+  return { widths, sorts, first, second, firstStrip, secondStrip, drag }
 }
 
 describe('MetaFieldHeader: dragging the edge of a column', () => {
@@ -103,5 +127,31 @@ describe('MetaFieldHeader: dragging the edge of a column', () => {
     vi.runAllTimers()
     quiet.th.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(quiet.sorts).toHaveBeenCalledTimes(1)
+  })
+
+  it('resizes the first column from the left strip of the second', () => {
+    const pair = mountPair(); pair.drag(40)
+    expect(pair.widths.fld_a).toEqual([240])
+    expect(pair.widths.fld_b).toEqual([])
+  })
+
+  it('does not sort the second column after dragging its left strip, and sorts on the next click', () => {
+    const pair = mountPair(); pair.drag(40)
+    pair.second.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(pair.sorts.fld_a).not.toHaveBeenCalled()
+    expect(pair.sorts.fld_b).not.toHaveBeenCalled()
+    pair.second.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(pair.sorts.fld_b).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing on the left strip of the first column', () => {
+    const pair = mountPair()
+    pair.firstStrip.dispatchEvent(new MouseEvent('mousedown', { clientX: 400, bubbles: true, cancelable: true, buttons: 1 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 440, buttons: 1 }))
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 440 }))
+    expect(pair.widths.fld_a).toEqual([])
+    expect(pair.widths.fld_b).toEqual([])
+    expect(pair.sorts.fld_a).not.toHaveBeenCalled()
+    expect(pair.sorts.fld_b).not.toHaveBeenCalled()
   })
 })

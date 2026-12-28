@@ -601,7 +601,8 @@ test('G1-11 the vocabulary: store = web clamp = the admitting migration; 087 unt
 
   const rows = []
   const db = {
-    async selectOne() { return null },
+    // A pull is recorded on the project's own row, which is read first.
+    async selectOne() { return { last_pull_at: null, last_pull_outcome: null, last_pull_code: null } },
     async select() { return [] },
     async insertOne() { return [] },
     async countRows() { return 0 },

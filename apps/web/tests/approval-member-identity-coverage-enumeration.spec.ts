@@ -365,6 +365,16 @@ const SCAN_ROOTS = ['src/approvals', 'src/views/approval', 'src/shared/comments'
 // resolver consumers, including new siblings in src/multitable/components.
 const ADDITIONAL_SCAN_FILES = [
   {
+    file: 'src/multitable/utils/batch-record-label.ts',
+    reason: 'Batch row labels use the directory and the unknown-user fallback for person columns.',
+    marker: 'formatUserFieldValue(value, getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaLinkedWorkflowStart.vue',
+    reason: 'The linked workflow review uses the same row labels as the result editor.',
+    marker: 'batchRecordLabel',
+  },
+  {
     file: 'src/multitable/components/MetaWorkflowLinks.vue',
     reason: 'Fixed handlers in the sheet workflow settings use directory names or numbered placeholders.',
     marker: 'getResolvedUserName',
@@ -523,10 +533,15 @@ const ALLOWLIST: AllowlistEntry[] = [
     ['src/views/approval/SimpleWorkflowView.vue', 'if (!decoded || template.id !== id) {'],
   ]),
   ...group('OUT-OF-SCOPE', 'Only collection lengths are interpolated: selected source records, prepared/new batch groups, and rehearsal group record counts.', [
+    ['src/multitable/components/MetaLinkedWorkflowStart.vue', '本次共 ${recordIds.length} 行，确认后发起一个流程。'],
     ['src/multitable/components/MetaBatchPush.vue', 'Push selected records (${selectedIds.length})'],
     ['src/multitable/components/MetaBatchPush.vue', 'Retry prepared groups (${retryIds.length})'],
     ['src/multitable/components/MetaBatchPush.vue', 'Choose workflow and push (${newIds.length} groups)'],
     ['src/multitable/components/MetaBatchWorkflowDryRun.vue', 'Group ${group.position + 1} · ${group.recordIds.length} records'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'The linked workflow checks the template and plan IDs to reject stale responses. Neither comparison renders a value.', [
+    ['src/multitable/components/MetaLinkedWorkflowStart.vue', 'form.template.id !== templateId) throw changed()'],
+    ['src/multitable/components/MetaLinkedWorkflowStart.vue', 'result.id !== planId || result.sheetId !== props.sheetId) throw changed()'],
   ]),
   ...group('OUT-OF-SCOPE', 'Batch group ID indexes a server-provided values-free failure message; the fallback is fixed retry guidance, never the group ID.', [
     ['src/multitable/components/MetaBatchPush.vue', "{{ failures[group.id] || tr('本组尚未下推成功，可以重试。', 'This group has not been sent. Retry it.') }}"],

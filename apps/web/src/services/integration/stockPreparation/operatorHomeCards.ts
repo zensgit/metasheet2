@@ -2,7 +2,7 @@
 // renders, and deciding which of the home empty states (§4.3) applies. Pure, so every branch is
 // a unit test rather than something only visible by mounting the component.
 import type { StockPreparationOperatorProject } from './confirmationQueue'
-import { stockPrepPosture, type StockPrepPosture, type StockPrepPostureInput, type StockPrepPostureKey } from './projectPosture'
+import { stockPrepPosture, stockPrepPullGap, type StockPrepPosture, type StockPrepPostureInput, type StockPrepPostureKey } from './projectPosture'
 import type { StockPrepRecentProjectEntry } from './operatorHomeMemory'
 
 export type StockPrepHomeCardSource = 'directory' | 'memory'
@@ -61,17 +61,21 @@ function registryRefreshInputOf(project: StockPreparationOperatorProject): Pick<
 }
 
 function registryPosture(project: StockPreparationOperatorProject, pending: number): StockPrepPosture | null {
-  if (typeof project.archived !== 'boolean') return null
+  const gap = stockPrepPullGap(project)
+  if (typeof project.archived !== 'boolean' && !gap) return null
   const missing = registryCountOf(project.missingComponentsCount)
   const pulled = registryCountOf(project.pulledRowCount)
   const refresh = registryRefreshInputOf(project)
-  const blocked = refresh !== undefined && typeof refresh.refreshStatus === 'string'
+  // A live pull gap outranks memory even before the rows have been counted.
+  const blocked = (refresh !== undefined && typeof refresh.refreshStatus === 'string') || gap !== null
   if (project.archived !== true && pending <= 0 && !(missing !== null && missing > 0) && pulled === null && !blocked) return null
   return stockPrepPosture({
     archived: project.archived === true,
     pendingDecisionCount: pending,
     missingComponentsCount: missing ?? 0,
-    pulledRowCount: pulled ?? 0,
+    pulledRowCount: pulled,
+    lastPullOutcome: project.lastPullOutcome,
+    lastPullCode: project.lastPullCode,
     ...(refresh ?? {}),
   })
 }
@@ -124,6 +128,8 @@ function memoryPosture(key: StockPrepPostureKey): StockPrepPosture {
   // PR-5: a remembered blocked refresh state keeps its key; the state token itself is not stored, so the
   // generic wording (「刷新未完成」) renders until the live board says which state it is.
   if (key === 'blocked_pull_state') return stockPrepPosture({ refreshStatus: 'unknown' })
+  // Only the key is stored, so the word covers all three ways a pull can stay incomplete.
+  if (key === 'pull_incomplete') return { key, zh: '上次拉取没有完成', en: 'Last pull not complete', tone: 'warning' }
   return stockPrepPosture({})
 }
 
@@ -242,6 +248,7 @@ const CARD_RANK: Record<StockPrepPostureKey, number> = {
   blocked: 1,
   // PR-5: an unfinished refresh state sits with the two action-needing badges, above 正在跑 / 可以导出.
   blocked_pull_state: 2,
+  pull_incomplete: 2,
   running: 3,
   ready: 4,
   unknown: 5,
@@ -286,6 +293,8 @@ export function countActionableOperatorHomeCards(cards: readonly StockPrepHomeCa
   let live = 0
   let any = 0
   for (const card of cards) {
+    // Work for a puller, not one of the two the guidance line counts; but 「今天没有等您的事」 would be wrong.
+    if (card.posture.key === 'pull_incomplete') any += 1
     if (card.posture.key !== 'pending_decision' && card.posture.key !== 'blocked') continue
     any += 1
     if (!card.postureFromMemory) live += 1
