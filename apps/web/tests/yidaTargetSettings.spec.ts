@@ -146,6 +146,38 @@ describe('#7251 sheet mappings', () => {
     expect(targetMappingRows(form, fields, false, undefined, []).filter(row => row.fieldId)).toHaveLength(5)
   })
 
+  it('fills a new choice field from the form, and never replaces a saved or typed list', () => {
+    const read = (options?: string[]) => {
+      const form = catalog(2)
+      Object.assign(form.fields[0], { componentName: 'SelectField', ...(options ? { options } : {}) })
+      return form
+    }
+    const fresh = targetMappingRows(read(['甲', '乙']), fields, false)
+    expect(fresh[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '乙'] })
+    const saved = setting(2, buildTargetMapping(read(['甲', '乙']), fresh, fields, false))
+    expect(saved.config.fieldCatalog[0]).toEqual({ id: 'component0', control: 'select', required: false, options: ['甲', '乙'] })
+    expect(targetMappingRows(read(['甲', '丙']), fields, false, saved)[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '丙'] })
+    fresh[0].optionsText = '甲\n丁'
+    expect(targetMappingRows(read(['甲', '丙']), fields, false, undefined, fresh)[0]).toMatchObject({ optionsText: '甲\n丁', formOptions: ['甲', '丙'] })
+    // The next read could not tell: the text stays, and no earlier list is compared with it.
+    const unknown = targetMappingRows(read(), fields, false, undefined, fresh)[0]
+    expect(unknown.optionsText).toBe('甲\n丁')
+    expect(unknown.formOptions).toBeUndefined()
+    expect(targetMappingRows(read(), fields, false)[0].optionsText).toBe('')
+    fresh[0].optionsText = ' '
+    expect(targetMappingRows(read(['甲', '丙']), fields, false, undefined, fresh)[0].optionsText).toBe('甲\n丙')
+  })
+
+  it('does not report a list copied from the form as lost work when that field disappears', () => {
+    const form = catalog(2)
+    Object.assign(form.fields[0], { label: '无对应列', componentName: 'SelectField', options: ['甲'] })
+    const draft = targetMappingRows(form, fields, false)
+    expect(draft[0]).toMatchObject({ fieldId: '', optionsText: '甲' })
+    expect(droppedYidaRows(draft, draft.slice(1))).toEqual([])
+    draft[0].optionsText = '甲\n乙'
+    expect(droppedYidaRows(draft, draft.slice(1))).toEqual(['无对应列'])
+  })
+
   it('accepts a named conflict cause only from the known list and only beside the generic conflict', () => {
     const reason = (code: string, value?: string) => yidaSettingReason(code, new Headers(value ? { 'x-yida-setting-reason': value } : {}))
     expect(reason('YIDA_INITIALIZATION_CONFLICT', 'YIDA_SETTING_EXISTS')).toBe('YIDA_SETTING_EXISTS')
