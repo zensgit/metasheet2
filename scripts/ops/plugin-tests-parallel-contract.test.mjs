@@ -902,6 +902,7 @@ for (const file of [
   'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
   'tests/integration/admin-user-single-birth-transaction.db.test.ts',
   'tests/integration/directory-member-comparison.db.test.ts',
+  'tests/integration/dingtalk-openid-review.db.test.ts',
 ]) test(`${file} has exact whole-file ownership and exclusion`, () => {
   const doc = parseYamlDocument(workflow)
   const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>
