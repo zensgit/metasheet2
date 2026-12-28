@@ -1,0 +1,200 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { account, apiAs, statePath } from './support'
+import { titleFor } from './walk'
+
+const NOW = '2026-12-20T16:01:00.000Z'
+const ORIGINAL_REMINDER = '2026-12-20T17:30:47.123Z'
+const MOVED_REMINDER = '2026-12-24T17:30:47.123Z'
+
+type TaskSnapshot = { title: string; remindAt: string | null; version: number }
+
+test.use({
+  timezoneId: 'America/Los_Angeles',
+  storageState: async ({}, use) => { await use(statePath('member_a')) },
+})
+
+async function createReminderTask(info: TestInfo, remindAt: string) {
+  const title = titleFor(info, 'reminder')
+  const { id } = await apiAs<{ id: string }>('member_a', 'POST', '/api/tasks', {
+    title, assignees: [account('member_a').id], remindAt,
+  })
+  return {
+    title,
+    id,
+    apiPath: `/api/tasks/${encodeURIComponent(id)}`,
+    pagePath: `/tasks/${encodeURIComponent(id)}`,
+  }
+}
+
+function taskResponse(page: Page, method: 'GET' | 'PATCH' | 'POST', path: string) {
+  return page.waitForResponse(response => response.request().method() === method
+    && new URL(response.url()).pathname === path, { timeout: 10_000 })
+}
+
+function recordPatches(page: Page, path: string): Record<string, unknown>[] {
+  const patches: Record<string, unknown>[] = []
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === path) {
+      patches.push(request.postDataJSON() as Record<string, unknown>)
+    }
+  })
+  return patches
+}
+
+async function advanceClock(page: Page, elapsed: number) {
+  await page.clock.setFixedTime(new Date(Date.parse(NOW) + elapsed))
+}
+
+async function openEditor(page: Page, path: string, title: string) {
+  await page.clock.setFixedTime(new Date(NOW))
+  await page.goto(path)
+  await expect(page.getByTestId('tasks-detail-editor-title')).toHaveValue(title)
+  expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('America/Los_Angeles')
+  // Vue's capture and bubble listeners must observe an instant later than mount.
+  await advanceClock(page, 1000)
+}
+
+for (const scenario of [
+  { name: 'today after a moved reminder', partial: '今', completed: '今天', key: 'Enter', serverReminder: MOVED_REMINDER },
+  { name: 'compact date after a moved reminder', partial: '2026-12-', completed: '20261220', key: 'Tab', serverReminder: MOVED_REMINDER },
+  { name: 'today after a cleared reminder', partial: '今', completed: '今天', key: 'Enter', serverReminder: null },
+] as const) {
+  test(`${scenario.name} keeps an invalid draft and restores the original instant`, async ({ page }, info) => {
+    const task = await createReminderTask(info, ORIGINAL_REMINDER)
+    const list = await apiAs<{ id: string }>('member_a', 'POST', '/api/task-lists', {
+      name: titleFor(info, 'reminder list'),
+    })
+    const patches = recordPatches(page, task.apiPath)
+    await openEditor(page, task.pagePath, task.title)
+
+    const title = page.getByTestId('tasks-detail-editor-title')
+    const date = page.getByTestId('tasks-detail-editor-remind-at-input')
+    const time = page.getByTestId('tasks-detail-editor-remind-at-time')
+    const save = page.getByTestId('tasks-detail-editor-submit')
+    const nextTitle = titleFor(info, 'edited')
+    await title.fill(nextTitle)
+    await expect(date).toHaveValue('2026-12-20')
+    await expect(time).toHaveValue('09:30')
+    await date.fill(scenario.partial)
+    await date.press('Tab')
+    await expect(date).toHaveValue(scenario.partial)
+    await expect(date).toHaveAttribute('aria-invalid', 'true')
+    await expect(save).toBeDisabled()
+
+    const before = await apiAs<TaskSnapshot>('member_a', 'GET', task.apiPath)
+    expect(before).toMatchObject({ title: task.title, remindAt: ORIGINAL_REMINDER })
+    await apiAs('member_a', 'PATCH', task.apiPath, {
+      expectedVersion: before.version, remindAt: scenario.serverReminder,
+    })
+
+    const itemsPath = `/api/task-lists/${encodeURIComponent(list.id)}/items`
+    const select = page.getByTestId('tasks-detail-lists-add-select')
+    await select.focus()
+    await expect(select).toBeFocused()
+    await select.selectOption(list.id)
+    await advanceClock(page, 1500)
+    const [addResponse, reloadResponse] = await Promise.all([
+      taskResponse(page, 'POST', itemsPath),
+      taskResponse(page, 'GET', task.apiPath),
+      page.getByTestId('tasks-detail-lists-add-submit').click(),
+    ])
+    expect(addResponse.status()).toBe(200)
+    expect(addResponse.request().postDataJSON()).toEqual({ taskId: task.id })
+    expect(reloadResponse.status()).toBe(200)
+    const current = await reloadResponse.json() as TaskSnapshot
+    expect(current).toMatchObject({ remindAt: scenario.serverReminder })
+
+    await expect(title).toHaveValue(nextTitle)
+    await expect(date).toHaveValue(scenario.partial)
+    await expect(date).toHaveAttribute('aria-invalid', 'true')
+    await expect(save).toBeDisabled()
+    expect(patches).toEqual([])
+
+    await expect(date).toBeEnabled()
+    await advanceClock(page, 2000)
+    await date.fill(scenario.completed)
+    await date.press(scenario.key)
+    await expect(date).toHaveValue('2026-12-20')
+    await expect(time).toHaveValue('09:30')
+    await expect(save).toBeEnabled()
+    const [saveResponse, savedReadResponse] = await Promise.all([
+      taskResponse(page, 'PATCH', task.apiPath),
+      taskResponse(page, 'GET', task.apiPath),
+      save.click(),
+    ])
+    expect(saveResponse.status()).toBe(200)
+    expect(savedReadResponse.status()).toBe(200)
+    const expectedPatch = {
+      expectedVersion: current.version, title: nextTitle, remindAt: ORIGINAL_REMINDER,
+    }
+    expect(saveResponse.request().postDataJSON()).toEqual(expectedPatch)
+    expect(patches).toEqual([expectedPatch])
+
+    expect(await apiAs('member_a', 'GET', task.apiPath)).toMatchObject({
+      title: nextTitle, remindAt: ORIGINAL_REMINDER, version: current.version + 1,
+    })
+    await page.reload()
+    await expect(date).toBeEnabled()
+    await expect(page.getByTestId('tasks-detail-title')).toHaveText(nextTitle)
+    await expect(title).toHaveValue(nextTitle)
+    await expect(date).toHaveValue('2026-12-20')
+    await expect(time).toHaveValue('09:30')
+    expect(patches).toEqual([expectedPatch])
+  })
+}
+
+test('IME Escape keeps the draft while ordinary Escape cancels a skipped reminder time', async ({ page }, info) => {
+  const originalReminder = '2027-03-13T10:30:47.123Z'
+  const task = await createReminderTask(info, originalReminder)
+  const patches = recordPatches(page, task.apiPath)
+  await openEditor(page, task.pagePath, task.title)
+
+  const title = page.getByTestId('tasks-detail-editor-title')
+  const date = page.getByTestId('tasks-detail-editor-remind-at-input')
+  const time = page.getByTestId('tasks-detail-editor-remind-at-time')
+  const save = page.getByTestId('tasks-detail-editor-submit')
+  const gap = page.getByTestId('tasks-detail-editor-remind-at-gap')
+  await title.fill(titleFor(info, 'IME edited'))
+  await expect(date).toHaveValue('2027-03-13')
+  await expect(time).toHaveValue('02:30')
+  await date.fill('2027-03-14')
+  await date.press('Tab')
+  await expect(gap).toBeVisible()
+  await expect(time).toHaveAccessibleDescription(/不存在|does not exist/)
+  await expect(save).toBeDisabled()
+
+  const escape = await date.evaluate(input => {
+    const field = input as HTMLInputElement
+    field.focus()
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    field.value = '今天'
+    field.dispatchEvent(new InputEvent('input', {
+      bubbles: true, data: '今天', inputType: 'insertCompositionText', isComposing: true,
+    }))
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '今天' }))
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true, cancelable: true, key: 'Escape', code: 'Escape', isComposing: false,
+    })
+    Object.defineProperty(event, 'keyCode', { value: 229 })
+    return { dispatched: field.dispatchEvent(event), prevented: event.defaultPrevented }
+  })
+  expect(escape).toEqual({ dispatched: true, prevented: false })
+  await expect(date).toHaveValue('今天')
+  await expect(gap).toBeVisible()
+  await expect(save).toBeDisabled()
+  expect(patches).toEqual([])
+
+  await date.press('Escape')
+  await expect(date).toHaveValue('2027-03-14')
+  await expect(time).toHaveValue('02:30')
+  await expect(gap).toBeVisible()
+  await expect(save).toBeDisabled()
+  expect(patches).toEqual([])
+
+  await date.press('Escape')
+  await expect(date).toHaveValue('2027-03-13')
+  await expect(time).toHaveValue('02:30')
+  await expect(gap).toHaveCount(0)
+  await expect(save).toBeEnabled()
+  expect(patches).toEqual([])
+})
