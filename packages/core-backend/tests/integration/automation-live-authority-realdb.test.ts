@@ -62,6 +62,8 @@ describeDatabase('Automation live actor authority: real locked evidence', () => 
       CREATE TABLE user_orgs (user_id text, org_id text, is_active boolean NOT NULL, PRIMARY KEY(user_id, org_id));
       CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text);
       CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text);
+      CREATE TABLE subject_authorization_versions (subject_id text PRIMARY KEY, version bigint NOT NULL DEFAULT 1,
+        updated_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE user_namespace_admissions (user_id text, namespace text, enabled boolean NOT NULL DEFAULT false,
         UNIQUE(user_id, namespace));
     `)
