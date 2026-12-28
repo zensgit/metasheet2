@@ -286,7 +286,7 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
 | 开关 | 打开后能做什么 |
 | --- | --- |
 | `INTEGRATION_YIDA_OWNER_SEND_ENABLED` | 发送总开关：owner 在界面里依次「保存草稿 → 预览 → 确认并申请单次授权 → 提交此授权一次」，单行手动创建宜搭记录。关着时草稿、预览、授权、提交都会被拒绝。它不等于授权：仍要锚点 owner + 在岗集成管理员，一次授权只尝试一次，且有永久的创建去重。 |
-| `INTEGRATION_YIDA_MULTI_TARGET_ENABLED` | 允许登记 1 号槽之外的目标（2 号槽起），用来绑报工、发料确认、项目号三张正式表单。**槽位永久占用，不能删除或改绑其他表单**（R-71：最多 6 个）。支持 R-102a 的新版可在原表单[另行更换凭据](../development/takeover-beiliao-20260821/runbook-yida-credential-rotation-20261228.md)，默认关闭。草稿可以从多维表或视图读取（按 owner 本人的读取与导出权限，最多扫描 2000 条、生成 100 行）。 |
+| `INTEGRATION_YIDA_MULTI_TARGET_ENABLED` | 允许登记 1 号槽之外的目标（2 号槽起），用来绑报工、发料确认、项目号三张正式表单。每个槽各自封存凭据，**永久占用，不能改、删、换**（R-71：最多 6 个）。草稿可以从多维表或视图读取（按 owner 本人的读取与导出权限，最多扫描 2000 条、生成 100 行）。 |
 | `INTEGRATION_YIDA_SHEET_SOURCE_ENABLED` | 1 号槽也能按多维表行建草稿。多目标打开时它不改变任何行为；打开它是为了让 1 号槽（物料表测试副本）也按表格行推。 |
 | `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED` | 「测试连接」：用填入的 appKey/appSecret 换一次令牌（只读，不保存）。绑新表必需。 |
 | `INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED` | 测试连接时顺带读一次该表单的字段定义，字段映射两边都能下拉选。 |
