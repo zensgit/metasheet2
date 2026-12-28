@@ -10,7 +10,11 @@
     </ol>
     <p ref="statusEl" data-testid="sp-yida-status">{{ statusText }}</p>
     <button v-if="showStatusRetry" type="button" data-testid="sp-yida-status-retry" :disabled="busy" @click="refresh()">重新读取状态</button>
-    <p v-if="errorCode" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-error">{{ errorCode }}</p>
+    <p v-if="errorCode && errorCode !== YIDA_MEMBERSHIP_REQUIRED" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-error">{{ errorCode }}</p>
+    <StockPreparationYidaOwnerActivity
+      v-if="ownerRoleEnabled || errorCode === YIDA_MEMBERSHIP_REQUIRED"
+      :read-only="invalidated" @membership-required="invalidateSession(YIDA_MEMBERSHIP_REQUIRED)"
+    />
     <p v-if="errorHint" data-testid="sp-yida-error-hint">{{ errorHint }}</p>
     <p v-if="connectionError && !setupDone" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-connection-error">{{ connectionError }}</p>
     <!-- Issue #7066 (refresh and continue): the server keeps this admin's unfinished inputs for this form; never a credential. -->
@@ -67,7 +71,7 @@
         <p v-if="connectionAppMismatch" data-testid="sp-yida-connection-app-mismatch">当前填写的宜搭应用与所选连接不一致：请选择与该应用匹配的连接，或取消连接并为该应用输入自己的凭据重新验证。</p>
         <p v-if="usingConnection" data-testid="sp-yida-connection-hint">使用已保存连接：只需填写表单 ID（formUuid），字段映射按这张表单独配置。</p>
         <div v-if="selectedConnection && !initialized" class="sp-yida-setup__connection-actions">
-          <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换凭据</button>
+          <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换已保存连接的凭据</button>
           <template v-else>
             <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="showRefusal(replaceConnection, true)">保存更换（{{ selectedConnection.appType }}）</button>
             <button type="button" data-testid="sp-yida-connection-replace-cancel" :disabled="busy" @click="cancelReplace">取消更换</button>
@@ -193,7 +197,7 @@
       </section>
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <div class="sp-yida-setup__save-action">
-        <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
+        <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位，不能删除或改绑其他表单。{{ ownerRoleEnabled ? '登记账号固定，平台管理员可以更换负责人。' : '登记账号固定。' }}表单凭据可由负责人另行更换，该功能默认关闭。本次仅保存配置，不向宜搭发送数据。</p>
         <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="showRefusal(save)">确认并保存启用</button>
       </div>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
@@ -209,11 +213,12 @@
     </details>
 
     <section v-if="state?.status === 'initialized' && (state.sendEnabled || ownerSendOpen)" data-testid="sp-yida-owner-entry">
-      <p>以下是独立的服务器确认流程，仅当前目标的 owner 且具备集成管理员权限可用；本页预演不是发送许可。</p>
+      <p v-if="ownerRoleEnabled">以下是独立的服务器确认流程，只有获任命的宜搭负责人可以使用。本页预演不授予发送权限。</p>
+      <p v-else>以下是独立的服务器确认流程，仅当前目标的 owner 且具备集成管理员权限可用；本页预演不是发送许可。</p>
       <p v-if="!persistentInput" data-testid="sp-yida-owner-needs-preview">单行发送确认需要本页的预演结果：请先在第 3 步预演一次。</p>
       <button v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open" :disabled="!persistentInput" @click="ownerSendOpen = true">{{ bi('打开旧版单行推送确认', 'Open the older single-row push') }}</button>
       <StockPreparationYidaOwnerSendPanel
-        v-if="ownerSendOpen" :draft-input="persistentInput" :multi-target="state.multiTargetEnabled"
+        v-if="ownerSendOpen" :draft-input="persistentInput" :multi-target="state.multiTargetEnabled" :owner-role-enabled="ownerRoleEnabled"
         @locked-change="ownerSendLocked = $event" @draft-saved="rememberSavedInputs"
       />
     </section>
@@ -224,6 +229,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
+import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
+import StockPreparationYidaOwnerActivity from './StockPreparationYidaOwnerActivity.vue'
 import { buildYidaStaticPlan, createYidaProtocolExample, parseYidaStaticRows, validateYidaStaticConfig, YidaStaticPlanError, type YidaProtocolConfig, type YidaStaticPlan, type YidaStaticRowIssue } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { buildYidaProjectAllocationPreview, YidaAllocationError, type YidaProjectAllocationPreview } from '../../../../../../plugins/plugin-integration-core/lib/stock-preparation-yida-allocation.mjs'
 import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
@@ -271,6 +278,8 @@ function clearPrivate(): void {
 
 // ── server status: read automatically, never a step ─────────────────────────────────────────────────
 const state = shallowRef<YidaInitializationState | null>(null)
+// Only the opt-in status read supplies this bit. Keep it after successful initialization.
+const ownerRoleEnabled = ref(false)
 // ── saved application connections (issue #7066) ──────────────────────────────────────────────────────
 const connections = shallowRef<readonly YidaSavedConnection[]>([])
 const selectedConnectionId = ref(''), connectionName = ref(''), replacingConnection = ref(false)
@@ -297,6 +306,7 @@ const localLocked = computed(() => ownerSendLocked.value)
 function invalidateSession(code?: string): void {
   generation += 1; client?.dispose(); client = null; clearRetry()
   clearPrivate(); state.value = null; commandId.value = null
+  ownerRoleEnabled.value = false
   busy.value = false; uncertain.value = false; invalidated.value = true; probeErrorCode.value = ''
   connectionNotice.value = ''; connectionError.value = ''
   // Issue #7066: another account, tenant or a lost permission must not see this admin's draft on screen either.
@@ -358,6 +368,7 @@ async function refresh(manual = true): Promise<void> {
     // A different command means a different slot state: what was typed for the old one is dropped.
     if (commandId.value !== null && result.commandId !== commandId.value) clearPrivate()
     commandId.value = result.commandId; state.value = result; uncertain.value = false; retriesLeft.value = 0
+    ownerRoleEnabled.value = result.ownerRoleEnabled === true
     if (result.status === 'initialized') { clearPrivate(); stopDrafts() }
     if (result.status === 'ready' && (result.savedConnectionsEnabled || result.setupDraftsEnabled)) void loadConnectionsThenDraft()
   } catch (error) {
@@ -371,6 +382,7 @@ async function refresh(manual = true): Promise<void> {
 const showStatusRetry = computed(() => !invalidated.value && !busy.value && retriesLeft.value === 0 && retryTimer === null
   && (uncertain.value || state.value === null) && errorCode.value !== '')
 const statusText = computed(() => {
+  if (errorCode.value === YIDA_MEMBERSHIP_REQUIRED) return bi(yidaMembershipMessage.zh, yidaMembershipMessage.en)
   if (invalidated.value) return errorCode.value.endsWith('_DENIED') ? '当前登录账号不是宜搭锚点 owner 或没有权限；请用锚点 owner 账号登录。' : '登录会话已变化；请刷新页面。'
   if (busy.value && state.value === null) return '正在读取服务器状态…'
   if (showStatusRetry.value) return '服务器状态未确认，自动重新读取已停止；确认之前不能保存。'
@@ -800,12 +812,14 @@ async function save(): Promise<void> {
 // the list afterwards so another window's change shows up.
 async function loadConnections(): Promise<void> {
   if (!savedConnectionsOn.value || invalidated.value || !client) return
+  const active = generation
   try {
     const loaded = await sessionClient().listConnections()
+    if (active !== generation) return
     connections.value = loaded
     if (!loaded.some(connection => connection.connectionId === selectedConnectionId.value) && !replacingConnection.value) selectedConnectionId.value = ''
   } catch (error) {
-    connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
+    if (active === generation) connectionError.value = error instanceof YidaInitializationClientError ? error.code : 'YIDA_INITIALIZATION_UNAVAILABLE'
   }
 }
 function selectConnection(event: Event): void {
@@ -844,7 +858,7 @@ async function replaceConnection(): Promise<void> {
       material: { appKey: sendable('appKey'), appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId } })
     if (active !== generation) return
     connections.value = connections.value.map(candidate => candidate.connectionId === replaced.connectionId ? replaced : candidate)
-    connectionNotice.value = `已更换 ${replaced.name} 的凭据（第 ${replaced.version} 代）。旧凭据不再被使用。`
+    connectionNotice.value = `已更换连接「${replaced.name}」的凭据（第 ${replaced.version} 代）。已登记表单的凭据不会随之更换。`
     replacingConnection.value = false; forgetTestedPair(); clearPrivate()
     await loadConnections()
   } catch (error) {

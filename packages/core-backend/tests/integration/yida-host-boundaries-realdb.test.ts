@@ -110,6 +110,25 @@ databaseSuite('YiDa host boundaries — actual MetaSheetServer, owner runtime', 
     expect(h.fetchCalls()).toBe(0)
   })
 
+  it('asks for a session first, rejects rotation while off and checks live authority and anchor ownership while on', async () => {
+    const body = { commandId: randomUUID(), targetRef: randomUUID(), connectionId: randomUUID(),
+      executor: 'synthetic-owner-executor', expectedGeneration: 1, confirm: true }
+    const post = (token: string) => h.http('POST', '/api/integration/yida-owner-send/credential-rotation', token, body)
+    const before = await h.yidaTableCounts()
+    try {
+      expect((await post('')).status).toBe(401)
+      refusal(await post(h.admin.token), 403, 'YIDA_INITIALIZATION_DISABLED')
+      process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED = 'TRUE'
+      refusal(await post(h.admin.token), 403, 'YIDA_INITIALIZATION_DISABLED')
+      process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED = 'true'
+      for (const token of [h.reader.token, h.admin.token]) refusal(await post(token), 403, 'YIDA_INITIALIZATION_DENIED')
+    } finally {
+      delete process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED
+    }
+    expect(await h.yidaTableCounts()).toEqual(before)
+    expect(h.fetchCalls()).toBe(0)
+  })
+
   it('T3 shutdown barrier: the main pool stays open while an owner run is held, and ends once after it drains', async () => {
     const { yidaOwnerRuntimeErrorCode } = await import('../../src/integration/yida-owner-runtime')
     // The object stopOnce ends (src/db/pg.ts) is the same pool the spy below watches.

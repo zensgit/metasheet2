@@ -344,6 +344,7 @@
       <template #view-actions>
         <StockPreparationYidaTargets
           v-if="showYidaTargets"
+          ref="yidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
           :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
@@ -2587,6 +2588,7 @@ const handoffLinkNotice = computed(() => {
   }
   return ''
 })
+const yidaTargets = shallowRef<InstanceType<typeof StockPreparationYidaTargets>>()
 // A project link is valid only for that exact sheet and grid. The existing
 // toolbar capability check and the owner's initialization check still apply.
 const yidaSettingsRequested = computed(() => {
@@ -2600,8 +2602,8 @@ function consumeYidaSettingsEntry(opened: boolean) {
   const { path, query, hash } = router.currentRoute.value
   void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
   if (!opened) showError(isZh.value
-    ? '暂时无法打开宜搭推送与配置，请到备料工作台「数据来源与体检」里的「宜搭首次接入」核对首次接入和权限。'
-    : 'Yida settings unavailable. Check first-time setup and permissions in “First-time Yida setup”, under “Sources & Health Check” in the stock preparation workbench.')
+    ? '暂时无法打开宜搭推送与配置，请到备料工作台「数据来源与体检」里的「宜搭首次接入」核对首次接入和权限。只有首次接入时登记的负责人账号可以配置。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in “First-time Yida setup”, under “Sources & Health Check” in the stock preparation workbench. Only the owner account registered there can configure Yida.')
 }
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
@@ -3091,9 +3093,10 @@ const conflictMessage = computed(() => {
 })
 const prefilledManualRowSaving = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.submitting)
 const rejectedManualRowDraft = computed(() => !!manualRowDialog.value.preview && manualRowDialog.value.error !== null)
-const workbenchBusy = computed(() => (
+const workbenchSaving = computed(() => (
   formSubmitting.value || importSubmitting.value || prefilledManualRowSaving.value || handoffSubmitting.value
 ))
+const workbenchBusy = computed(() => workbenchSaving.value || yidaTargets.value?.rotationUnresolved === true)
 const hasUnsavedWorkbenchDrafts = computed(() => (
   handoffDraft.value ||
   formDirty.value ||
@@ -6712,7 +6715,7 @@ async function moveContext<T>(move: () => Promise<T>): Promise<T> {
 }
 
 function confirmDiscardContextChanges() {
-  if (prefilledManualRowSaving.value) return false
+  if (prefilledManualRowSaving.value || yidaTargets.value?.rotationUnresolved) return false
   if (handoffSubmitting.value) return canLeaveHandoff()
   if (!hasUnsavedWorkbenchDrafts.value) return true
   return window.confirm(wb('confirm.discardContextChanges', isZh.value))
@@ -6762,7 +6765,8 @@ function pendingCellWrites(): number {
 }
 
 function confirmPageLeave() {
-  if (workbenchBusy.value || pendingCellWrites() > 0) {
+  if (yidaTargets.value?.rotationUnresolved && !yidaTargets.value.mayLeave()) return false
+  if (workbenchSaving.value || pendingCellWrites() > 0) {
     return window.confirm(wb('confirm.pageLeaveBusy', isZh.value))
   }
   if (!hasUnsavedWorkbenchDrafts.value) return true

@@ -85,11 +85,14 @@ const demandDates = shallowRef<GridDemandDates | null>(null)
 vi.mock('../src/multitable/composables/useStockPrepDemandDates', () => ({ useStockPrepDemandDates: () => demandDates }))
 let yidaProps: { openSettingsOnEntry?: boolean; availableRows?: unknown; labels?: unknown; selectedIds?: unknown; fields?: unknown
   readCell?: (recordId: string, fieldId: string) => unknown }
+const rotationUnresolved = ref(false)
+const mayLeaveYida = vi.fn(() => false)
 vi.mock('../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue', () => ({
   default: defineComponent({
     inheritAttrs: false,
     props: ['availableRows', 'selectedIds', 'labels', 'openSettingsOnEntry', 'fields', 'readCell'],
-    setup(props) {
+    setup(props, { expose }) {
+      expose({ rotationUnresolved, mayLeave: mayLeaveYida })
       yidaProps = props
       return () => h('div', { 'data-test-yida': '' })
     },
@@ -255,6 +258,7 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     if (container) container.remove()
     app = null; container = null
     yidaRoute.query.stockPrepYida = undefined
+    rotationUnresolved.value = false
     vi.clearAllMocks()
   })
 
@@ -278,6 +282,24 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     expect(container!.querySelector('[data-test-yida]')).not.toBeNull()
     expect(yidaProps.openSettingsOnEntry).toBe(true)
     expect(replaceRoute).not.toHaveBeenCalled()
+  })
+
+  it('guards navigation and reload while a YiDa rotation is unresolved, then releases both', async () => {
+    gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]
+    app = createApp(MultitableWorkbench as Component, yidaRoute.params)
+    const host = app.mount(container!) as InstanceType<typeof MultitableWorkbench>
+    await flushUi()
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    rotationUnresolved.value = true
+    expect(host.getEmbedHostState().blockingReason).toBe('busy')
+    expect(host.confirmPageLeave()).toBe(false)
+    expect(canUnload()).toBe(false)
+    mayLeaveYida.mockReturnValueOnce(true)
+    expect(host.confirmPageLeave()).toBe(true)
+    rotationUnresolved.value = false
+    expect(host.confirmPageLeave()).toBe(true)
+    expect(mayLeaveYida).toHaveBeenCalledTimes(2)
+    expect(canUnload()).toBe(true)
   })
 
   it('limits YiDa choices to displayed readable rows independently of edit and delete rights', async () => {

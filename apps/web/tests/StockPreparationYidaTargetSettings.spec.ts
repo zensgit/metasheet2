@@ -256,7 +256,7 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
     expect(fetchSpy.mock.calls[0][1].headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
     const response = list([1, 2])
     Object.assign(response.targets[0], { credentialUnavailable: true })
-    reply(ok(response), ok(settingsList([setting(1), setting(2)])))
+    reply(ok({ ...initialized, credentialUnavailable: true }), ok(response), ok(settingsList([setting(1), setting(2)])))
     await click('sp-target-reload')
     expect(root.textContent).toContain('凭据不可用')
     expect(q('sp-target-mapping-1').textContent).toContain('配置 v1')
@@ -428,6 +428,7 @@ describe('the sheet dialog on the shared settings', () => {
     expect(onSettingsEntry.mock.calls).toEqual([[true]])
     await click('sp-target-pick-1')
     expect(q('sp-target-pick-1').checked).toBe(true)
+    reply(ok(initialized))
     lists(setting(1, { enabled: false }), setting(2))
     await click('sp-target-reload')
     expect(q('sp-target-pick-1').checked).toBe(false)
@@ -437,12 +438,14 @@ describe('the sheet dialog on the shared settings', () => {
     await click('sp-target-toggle-2')
     expect(q('sp-target-pick-2').checked).toBe(false)
 
+    reply(ok(initialized))
     lists(setting(1), setting(2))
     await click('sp-target-reload')
     await click('sp-target-pick-1')
     await click('sp-source-row-record1')
-    reply(refuse('YIDA_OWNER_HTTP_UNAVAILABLE', 503))
+    reply(ok(initialized), refuse('YIDA_OWNER_HTTP_UNAVAILABLE', 503))
     await click('sp-target-reload')
+    reply(ok(initialized))
     lists(setting(1), setting(2))
     await click('sp-target-reload')
     expect(q('sp-target-pick-1').checked).toBe(false)
@@ -474,7 +477,7 @@ describe('the sheet dialog on the shared settings', () => {
     ['multi-target is off', ok({ ...initialized, multiTargetEnabled: false }), [[false]]],
     ['setup is not finished', ok({ ...initialized, status: 'ready', draft: null }), [[false]]],
     ['the service is down', refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503), [[false]]],
-    ['the account is refused', refuse('YIDA_INITIALIZATION_DENIED', 403), []],
+    ['the account is refused', refuse('YIDA_INITIALIZATION_DENIED', 403), [[false]]],
   ] as const)('answers the project link when %s', async (_name, answer, expected) => {
     await mount(answer)
     expect(onSettingsEntry.mock.calls).toEqual(expected)

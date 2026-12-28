@@ -1161,15 +1161,15 @@ function guardedYidaSettings(): Exemption {
       const access = functionCode(module, 'access').replace(/\s+/g, ' ')
       const execute = functionCode(module, 'execute')
       const sheet = execute.indexOf('const sheetId = text(action.sheetId)')
-      const check = execute.indexOf('await access(req, actor, sheet, sheetId, next)')
+      const check = execute.indexOf('await access(req, operator, sheet, sheetId, next)')
       const wiring = readSource('index.ts')
-      return h.code.includes('targetSettings.execute(req, owner, sheetSource, targets, input, signal,')
+      return h.code.includes('targetSettings.execute(req, operator, sheetSource, targets, input, signal,')
         && wiring.includes('this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(),')
         && wiring.includes('this.yidaSetupDraftRuntime, createYidaTargetSettings({')
         && host.includes('const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, sheetId)')
         && host.includes("live: sheetLiveness === 'live'")
         && access.includes('const rights = await sheet.resolveAccess(req, sheetId); '
-          + "if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
+          + "if (rights.userId !== operator.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
         && sheet >= 0 && check > sheet
         && execute.indexOf('await transaction(') > check
         && execute.indexOf('await readYidaSelectedRow(') > check

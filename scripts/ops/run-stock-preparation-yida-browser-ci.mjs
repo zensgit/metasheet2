@@ -18,7 +18,7 @@ export const TEST_FILES = Object.freeze([
   'tests/integration/stock-preparation-yida-initialization-browser-realdb.test.ts',
   'tests/integration/automation-synthetic-preview-browser-realdb.test.ts',
 ])
-const EXPECTED_TESTS = 102
+const EXPECTED_TESTS = 105
 const EXPECTED_SENTINELS = 7
 export const CONFIG = 'vitest.yida-owner-realdb.config.ts'
 export const MAX_OUTPUT = 32 * 1024 * 1024
@@ -214,7 +214,7 @@ function sourcePaths(node, cli, browserCandidate) {
     ...(browserCandidate ? [browserCandidate.executablePath] : []),
     ...TEST_FILES.map(file => path.join(backend, file)),
     ...['stock-preparation-yida-owner-browser-fixture.ts', 'stock-preparation-yida-owner-http-fixture.ts',
-      'yida-native-module-import.cjs'].map(file => path.join(backend, 'tests/utils', file))]
+      'yida-native-module-import.cjs', 'yida-subject-version.ts'].map(file => path.join(backend, 'tests/utils', file))]
 }
 function verifyHashes(owner) {
   for (const [file, sha] of Object.entries(owner.hashes)) assert.equal(fileHash(file), sha)

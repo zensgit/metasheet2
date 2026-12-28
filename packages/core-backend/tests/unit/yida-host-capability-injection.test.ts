@@ -95,6 +95,7 @@ it('registers the host-boundary and connection-test real-PG proofs in the EXPECT
     'tests/integration/yida-host-initialization-barrier-realdb.test.ts',
     'tests/integration/yida-host-connection-test-realdb.test.ts',
     'tests/integration/yida-connection-test-http-realdb.test.ts',
+    'tests/integration/yida-credential-rotation-realdb.test.ts',
   ]
   const workflow = yaml.load(readFileSync(path.join(root, '.github/workflows/plugin-tests.yml'), 'utf8')) as {
     jobs: { test: { steps: Array<{ id?: string; if?: string; env?: Record<string, string>; run?: string; 'continue-on-error'?: unknown }> } }
@@ -120,7 +121,7 @@ it('registers the host-boundary and connection-test real-PG proofs in the EXPECT
   const files = tokens.slice(runAt + 1)
   expect(files.filter(token => token.startsWith('-')))
     .toEqual(['--reporter=verbose', '--reporter=json', '--outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json'])
-  expect(lines[2]).toBe('node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 15')
+  expect(lines[2]).toBe('node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 16')
   for (const spec of specs) expect(files.filter(token => token === spec), spec).toHaveLength(1)
   const config = ts.createSourceFile('vitest.config.ts', readFileSync(path.join(root, 'packages/core-backend/vitest.config.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
   const excluded = new Set<string>()

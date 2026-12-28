@@ -336,8 +336,10 @@ async function settle() {
   if (stored && matches(stored) && (planId === null || stored.version === expectedVersion + 1)) succeed(request, stored)
   else if (planId === null || stored?.version === expectedVersion) {
     notice.value = { editor, alert: true, text: request.plan && !editor
-      ? ['已重新核对：关闭的那次修改没有保存。', 'Checked again: the edit you closed was not saved.']
-      : ['没有收到保存结果。已重新核对：还没有保存，可以重试。', 'The reply was lost. The list was read again: nothing was saved. You can try again.'] }
+      ? ['已重新核对：刚才还没有看到关闭的那次修改，服务器也可能仍在处理。请稍后再看清单。',
+        'Checked again: the edit you closed was not there yet. The server may still be working on it. Check the list again later.']
+      : ['没有收到保存结果。刚才核对时还没有保存，服务器也可能仍在处理。可以稍后重试；如果提示同名或刚被改过，请先看清单，可能就是这次的修改。',
+        'The reply was lost. When the list was read again, nothing was saved yet, but the server may still be working on it. Try again in a moment. If it then says the name is taken or the plan was changed, check the list first: that may be this very change.'] }
   } else if (editor) conflicted(editor)
   else notice.value = { editor, alert: true, text: ['方案后来又被改过，无法确认上次操作是否生效。请核对最新清单。', 'The plan has changed again since, so it is unknown whether the last action took effect. Check the latest list.'] }
   emit('changed', items)

@@ -192,6 +192,7 @@ vi.mock('../../src/db/pg', () => ({
 }))
 
 import { adminUsersRouter } from '../../src/routes/admin-users'
+import { YIDA_OPERATE_PERMISSION } from '../../src/integration/yida-owner-identity'
 import { deriveDelegatedAdminNamespace } from '../../src/rbac/namespace-admission'
 import {
   assignUserRoles,
@@ -992,6 +993,21 @@ describe('R8 — the write boundary refuses by itself under the delegated `names
   it('a role with no row to lock is refused (fail-closed), no membership write', async () => {
     const exec = executor()
     expect(await refusalOf(assignUserRoles({ userIds: [TARGET], roleId: 'attendance_ghost', scope: delegated, executor: exec }))).toBe('role_missing')
+    expect(writes(exec.seen)).toEqual([])
+  })
+
+  it('even the integration delegate cannot appoint or remove a YiDa operator', async () => {
+    const code = YIDA_OPERATE_PERMISSION
+    expect(isAdminLevelPermissionCode(code)).toBe(true)
+    expect(matchesPermission([code], 'admin:all')).toBe(false)
+    expect(matchesPermission([code], 'integration:admin')).toBe(false)
+    const roleId = 'integration_yida'
+    db.roles.set(roleId, [code])
+    db.userRoles.set(TARGET, new Set([roleId]))
+    const scope: RoleAssignmentScope = { kind: 'namespaces', namespaces: ['integration'] }
+    const exec = executor()
+    expect(await refusalOf(assignUserRoles({ userIds: ['someone-else'], roleId, scope, executor: exec }))).toBe('platform_permission')
+    expect(await refusalOf(unassignUserRoles({ userIds: [TARGET], roleId, scope, executor: exec }))).toBe('platform_permission')
     expect(writes(exec.seen)).toEqual([])
   })
 

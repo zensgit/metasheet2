@@ -328,6 +328,23 @@ describe('stock preparation material changes (synthetic HTTP)', () => {
     await mount()
     expect(paths().filter(path => path.startsWith('/submissions'))).toEqual([])
   })
+  it('explains the approver rule when retry is unavailable or refused after the history check', async () => {
+    fetchSpy.mockResolvedValueOnce(history([failed])).mockResolvedValueOnce(ok(grant()))
+    await mount()
+    await click('retry-check')
+    expect(find('retry')).toBeNull()
+    expect(root.textContent).toContain('只有批准此行的人才能提交或重试')
+    fetchSpy.mockResolvedValueOnce(ok({ ...grant(), retryAvailable: true }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH' } }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(history([failed]))
+    await click('retry-check')
+    await click('retry-confirm')
+    await click('retry')
+    expect(root.textContent).toContain('只有批准此行的人才能提交或重试')
+    expect(root.textContent).not.toContain('重试结果未确认')
+    expect(find('retry')).toBeNull()
+  })
   it('never repeats a retry whose answer was lost and falls back to the recorded state', async () => {
     fetchSpy.mockResolvedValueOnce(history([failed])).mockResolvedValueOnce(ok({ ...grant(), retryAvailable: true }))
       .mockRejectedValueOnce(new TypeError('offline'))

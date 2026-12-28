@@ -35,7 +35,12 @@
           {{ shown === 'session-changed' ? bi('重新打开', 'Open again') : bi('重新读取', 'Read again') }}
         </button>
       </p>
-      <template v-if="shown === 'ready' && controller && configured">
+      <StockPreparationYidaOwnerActivity
+        v-if="controller?.ownerRoleEnabled.value || shown === 'membership-required'"
+        :read-only="shown === 'membership-required'" @membership-required="controller?.membershipRequired()"
+      />
+      <!-- A failed list refresh must not dismiss a successful credential change and its next steps. -->
+      <template v-if="controller && configured && (shown === 'ready' || keepRotationOpen)">
         <p v-if="controller.saving.value" role="status" data-testid="stock-prep-project-yida-saving">
           {{ bi('正在保存，完成后才能收起或离开。', 'Saving. Wait for it to finish before collapsing or leaving.') }}
         </p>
@@ -61,6 +66,8 @@ import { useLocale } from '../../../composables/useLocale'
 import { useYidaTargetSettings, type YidaSettingsAccess, type YidaTargetSettingsController } from '../../../composables/useYidaTargetSettings'
 import type { StockPreparationProjectTargetApi, StockPrepProjectTargetState, StockPrepYidaConfiguration } from '../../../services/integration/stockPreparation/projectTarget'
 import StockPreparationYidaTargetSettingsPanel from './StockPreparationYidaTargetSettingsPanel.vue'
+import StockPreparationYidaOwnerActivity from './StockPreparationYidaOwnerActivity.vue'
+import { yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
 
 const props = defineProps<{
   projectNo: string
@@ -83,6 +90,7 @@ const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields' | 'sheet-unavailable' | 'list-unavailable'
 interface Message { zh: string; en: string; action?: 'recheck' | 'retry' }
 const messages: Record<Exclude<Shown, 'ready'>, Message> = {
+  'membership-required': yidaMembershipMessage,
   reading: { zh: '正在读取宜搭配置…', en: 'Reading the Yida settings…' },
   absent: { zh: '本项目还没有备料表。请先从 PLM 拉取，建表后再配置宜搭。', en: 'This project has no sheet yet. Pull it from PLM first, then configure Yida.' },
   archived: { zh: '本项目的备料表已归档，不能配置宜搭。请先恢复。', en: 'This project’s sheet is archived. Restore it before configuring Yida.' },
@@ -122,7 +130,13 @@ const shown = computed<Shown>(() => {
   if (access === 'ready' && controller.value?.loaded.value && !controller.value.columns.value.length) return 'no-fields'
   return access === 'idle' || access === 'checking' ? 'reading' : access
 })
+const keepRotationOpen = computed(() => !!controller.value?.rotating.value
+  && (shown.value === 'list-unavailable' || shown.value === 'multi-target-off' || shown.value === 'no-fields'))
 const message = computed<Message>(() => {
+  if (controller.value?.rotationNotice.value) {
+    const [zh, en] = controller.value.rotationNotice.value
+    return { zh, en, action: 'retry' }
+  }
   if (shown.value !== 'ready') return messages[shown.value]
   return controller.value?.state.value?.sendEnabled
     ? { zh: '勾选记录、预览、授权和发送在多维表里进行。', en: 'Choose records, preview, approve and send in the multitable.' }

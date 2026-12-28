@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ConnectionReuse from '../src/components/integration/stockPreparation/StockPreparationYidaConnectionReuse.vue'
@@ -162,6 +164,11 @@ describe('首张表启用后撤销已保存的连接', () => {
     const panel = get('reuse-revoke-panel').textContent
     expect(panel).toContain(connection.name)
     expect(panel).toContain('撤销后仍可继续发送')
+    const containment = '怀疑泄露时，立即并行处理两件事，哪项能先做就先做，不等另一项。关闭本地发送开关并重启后端，同时请客户管理员在钉钉或宜搭撤销或重置泄露的密钥。'
+    expect(panel).toContain(containment)
+    for (const file of ['adr-yida-credential-rotation-20261121.md', 'runbook-yida-credential-rotation-20261228.md']) {
+      expect(readFileSync(resolve(__dirname, '../../../docs/development/takeover-beiliao-20260821', file), 'utf8')).toContain(containment)
+    }
     expect(panel).toContain('不能恢复')
     get('reuse-revoke-confirm').click(); get('reuse-revoke-confirm').click(); await flush()
     expect(client.revokeConnection).toHaveBeenCalledOnce()

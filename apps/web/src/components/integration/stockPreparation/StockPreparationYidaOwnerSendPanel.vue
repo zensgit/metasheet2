@@ -2,7 +2,8 @@
   <section class="sp-yida-owner" data-testid="stock-prep-yida-owner-send-panel">
     <h3>宜搭 Owner 单次创建确认</h3>
     <p>先保存服务端草稿，再核对所选行、明确授权，最后单独提交一次。当前只支持手动 CREATE；有效期最长 15 分钟。</p>
-    <p data-testid="sp-yida-owner-default-off">发送默认关闭；只有服务端明确启用且核验当前 Owner 与集成管理员权限后才接受操作。本页不配置凭据或登记目标。</p>
+    <p v-if="ownerRoleEnabled" data-testid="sp-yida-owner-default-off">发送默认关闭。启用后，服务器仍会核对宜搭负责人和集成管理员权限。批准某行后，必须由你本人提交。</p>
+    <p v-else data-testid="sp-yida-owner-default-off">发送默认关闭；只有服务端明确启用且核验当前 Owner 与集成管理员权限后才接受操作。本页不配置凭据或登记目标。</p>
     <p v-if="!draftInput" data-testid="sp-yida-owner-input-required">请先完成有效的协议 v2 或派生映射 v3 创建预演。</p>
     <section v-if="multiTarget" data-testid="sp-yida-owner-multi">
       <p>服务端已开启多目标：先选择要写入的宜搭目标（应用 + 表单），再选择数据来源。每个草稿、授权与发送记录只绑定这一个目标。</p>
@@ -30,7 +31,7 @@
       </div>
     </section>
     <button type="button" data-testid="sp-yida-owner-save" :disabled="!draftInput || busy || !!draft || locked || disabled" @click="saveDraft">保存服务端草稿（不发送）</button>
-    <p v-if="errorCode" role="alert" data-testid="sp-yida-owner-error">{{ errorCode }}</p>
+    <p v-if="errorCode" role="alert" data-testid="sp-yida-owner-error">{{ refusalText(errorCode) }}</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_LIMIT'" data-testid="sp-yida-owner-limit">内容超过单次发送的大小上限（派生映射 v3 的常量与复制也计入）；这次请求没有保存、授权或发送任何内容。请减少字段或缩短常量后重新预演。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED'" data-testid="sp-yida-owner-identity-reserved">此物料行在该目标已经创建过，不再新建；请到宜搭核对。</p>
     <p v-if="errorCode === 'YIDA_SEND_APPROVAL_GENERATED_LAYOUT_CONFLICT'" data-testid="sp-yida-owner-generated-layout-conflict">该目标的编码模板布局已在首次授权时封存，本草稿的模板布局与之不同（或不含编码模板）；这次请求没有保存草稿、授权或发送任何内容。请改回已封存的模板，或由管理员另建目标。</p>
@@ -82,8 +83,11 @@
       <button type="button" data-testid="sp-yida-owner-refresh" :disabled="busy" @click="refreshObservation">手动刷新持久记录（只读）</button>
       <button type="button" data-testid="sp-yida-owner-revoke" :disabled="busy || grant.revoked" @click="revoke">撤销此授权</button>
       <p v-if="grant.revoked" data-testid="sp-yida-owner-revoked">授权已撤销；撤销前已准入的发送仍可能在途，撤销不代表远端写入已取消。</p>
-      <p v-if="submissionCommand" data-testid="sp-yida-owner-frozen">此页面已经提交过一次命令，已冻结再次创建。保留原提交标识，仅可手动查看记录或撤销授权。结果以服务器持久记录为准；请记下授权号 {{ grant.grantId }}，刷新页面后可在下方按授权号查看。</p>
-      <p v-if="submissionCommand && errorCode" data-testid="sp-yida-owner-submit-uncertain">这次提交的应答不确定或被拒绝，服务器可能已经完成创建。请先手动刷新持久记录，不要换页面重试。本页提交最多等待 60 秒，这只是本页的等待时限，不代表服务器已经停止或完成。</p>
+      <p v-if="errorCode === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH'" data-testid="sp-yida-owner-approver-mismatch">{{ YIDA_APPROVER_REQUIRED }}</p>
+      <template v-else-if="submissionCommand">
+        <p data-testid="sp-yida-owner-frozen">此页面已经提交过一次命令，已冻结再次创建。保留原提交标识，仅可手动查看记录或撤销授权。结果以服务器持久记录为准；请记下授权号 {{ grant.grantId }}，刷新页面后可在下方按授权号查看。</p>
+        <p v-if="errorCode" data-testid="sp-yida-owner-submit-uncertain">这次提交的应答不确定或被拒绝，服务器可能已经完成创建。请先手动刷新持久记录，不要换页面重试。本页提交最多等待 60 秒，这只是本页的等待时限，不代表服务器已经停止或完成。</p>
+      </template>
       <p v-if="deliveryStatus" data-testid="sp-yida-owner-delivery">持久记录状态：{{ deliveryStatus }}。</p>
       <p v-if="deliveryStatus === 'acknowledged'" data-testid="sp-yida-owner-acknowledged">仅收到协议应答，尚未核验业务创建成功。</p>
       <p v-else-if="deliveryStatus" data-testid="sp-yida-owner-unverified">尚未核验业务创建成功；发送中或结果未知时不可重试创建。</p>
@@ -94,7 +98,7 @@
       <p>刷新页面或应答不确定后，可按授权号读取服务器持久记录。此处只读：不提交、不撤销、不重试；发送开关关闭或提交等待中也可查看。</p>
       <label>授权号 <input v-model="lookupId" data-testid="sp-yida-owner-lookup-id" autocomplete="off" spellcheck="false"></label>
       <button type="button" data-testid="sp-yida-owner-lookup-run" :disabled="lookupBusy" @click="lookup">查看持久记录（只读）</button>
-      <p v-if="lookupError" role="alert" data-testid="sp-yida-owner-lookup-error">{{ lookupError }}</p>
+      <p v-if="lookupError" role="alert" data-testid="sp-yida-owner-lookup-error">{{ refusalText(lookupError) }}</p>
       <section v-if="lookupResult" data-testid="sp-yida-owner-lookup-result">
         <p>授权 {{ lookupResult.approval.grantId }}；状态 {{ lookupResult.approval.status }}{{ lookupResult.approval.revoked ? '（已撤销）' : '' }}；剩余尝试数 {{ lookupResult.approval.remainingAttempts }}；到期 {{ displayTime(lookupResult.approval.expiresAt) }}。</p>
         <p v-if="lookupResult.delivery" data-testid="sp-yida-owner-lookup-delivery">持久记录状态：{{ lookupResult.delivery.status }}。</p>
@@ -110,9 +114,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { randomUuid } from '../../../utils/uuid'
+import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
 import { yidaTransformSourceColumns } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import {
   createYidaOwnerClient,
+  YIDA_APPROVER_REQUIRED,
+  YIDA_PREVIEW_STALE,
   YidaOwnerClientError,
   type YidaOwnerApproval,
   type YidaOwnerApprovalInput,
@@ -130,7 +137,7 @@ import { useWorkbenchDraft } from './workbenchDrafts'
 
 // multiTarget: the server multi-target switch as an owner-authorized reply reported it (display only;
 // the server re-checks its exact switch on every call). Absent/false = the original single-target panel.
-const props = defineProps<{ draftInput: YidaOwnerDraftInput | null; multiTarget?: boolean }>()
+const props = defineProps<{ draftInput: YidaOwnerDraftInput | null; multiTarget?: boolean; ownerRoleEnabled?: boolean }>()
 const emit = defineEmits<{ 'locked-change': [locked: boolean]; 'draft-saved': [] }>()
 const draft = shallowRef<YidaOwnerDraft | null>(null)
 const selectedRowKey = ref('')
@@ -144,6 +151,10 @@ const busy = ref(false)
 const disabled = ref(false)
 const expiredLocally = ref(false)
 const errorCode = ref('')
+function refusalText(code: string) {
+  if (code === YIDA_MEMBERSHIP_REQUIRED) return yidaMembershipMessage.zh
+  return code === 'YIDA_SEND_APPROVAL_PREVIEW_STALE' ? YIDA_PREVIEW_STALE : code
+}
 let client: YidaOwnerClient | null = null
 let generation = 0
 const grantIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u
@@ -250,6 +261,11 @@ async function perform<T>(action: (current: YidaOwnerClient) => Promise<T>, appl
     if (started !== generation) return
     errorCode.value = error instanceof YidaOwnerClientError ? error.code : 'YIDA_OWNER_UNAVAILABLE'
     if (errorCode.value === 'YIDA_OWNER_RUNTIME_DISABLED') disabled.value = true
+    if (errorCode.value === 'YIDA_SEND_APPROVAL_PREVIEW_STALE' && !grant.value) {
+      approvalCommand.value = null
+      preview.value = null
+      acknowledged.value = false
+    }
   } finally { if (started === generation) busy.value = false }
 }
 function loadTargets(): void {
@@ -300,6 +316,7 @@ function approve(): void {
     try {
       approvalCommand.value = Object.freeze({ operationId: preview.value.operationId, rowKey: preview.value.rowKey,
         confirmationId: randomUuid(), acknowledgeOnce: true, ttlMs: 900000,
+        ...(props.ownerRoleEnabled ? { previewDigest: preview.value.planDigest } : {}),
         ...(draftTargetRef.value ? { targetRef: draftTargetRef.value } : {}) })
     } catch { errorCode.value = 'YIDA_OWNER_UNAVAILABLE'; return }
   }

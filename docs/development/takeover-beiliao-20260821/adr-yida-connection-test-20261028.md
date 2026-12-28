@@ -27,7 +27,7 @@
 
 1. **R75 只允许填一次凭据。** `integration_yida_initializations.credential_generation` 被 `CHECK (credential_generation = 1)` 锁死（`packages/core-backend/migrations/096_create_integration_yida_initialization.sql:20`），锚点表与初始化表任何 UPDATE/DELETE/TRUNCATE 都被触发器拒绝（同文件 `:25-46`）。
 2. **凭据第一次被用，是在打开发送开关后第一条真实新建的提交里。** `submit()` 先提交一次性许可、先落 `prepared` 台账行与新建防重占位，再做任何外部 IO（`packages/core-backend/src/integration/yida-send-approval-service.ts:374-410`；台账 `:386-395`；`reused !== false` 即 CONFLICT `:391`）；防重占位是永久的部分唯一索引（`091_create_integration_yida_create_fence.sql:45-46`）。换令牌唯一的非测试调用点就在这条路径里（`plugins/plugin-integration-core/lib/yida-owner-send-port.mjs:125-135`）。
-3. **所以填错 appKey/appSecret = 永久烧掉一条草稿行的新建防重占位**，而且无法改填（见 1）。
+3. **所以填错 appKey/appSecret = 永久烧掉一条草稿行的新建防重占位**，R75 当时无法改填（见 1）。新版可按 [R-102a](adr-yida-credential-rotation-20261121.md) 更换凭据，默认关闭，已有占位仍保留。
 4. **今天没有任何路径能在发送前连宜搭/钉钉。** `POST /initialization/connection-test` 今天落到 404（`packages/core-backend/src/routes/integration-yida-owner.ts:290`）；宿主边界真机测试证明初始化与 owner 路径上 fetch 调用次数为 0（`packages/core-backend/tests/integration/yida-host-boundaries-realdb.test.ts:73,140`）。
 
 结论：必须在「封存之前」验证粘贴的那一对，这正是候选模式；只在封存之后验证（已存模式）对「填错」无能为力。
@@ -116,7 +116,7 @@
 
 | outcome | 含义 | 不能说明什么 |
 |---|---|---|
-| ok | 钉钉为这对 appKey/appSecret 发了令牌（`yida-token-exchange.cjs:126-131`）；令牌已丢弃 | 必要、不充分：只走了 oauth2 accessToken，发送用的 `yida/forms/instances` 路径没走过（§3 L4）；systemToken、userId、appType、formUuid、字段映射、该应用对这个宜搭应用的权限，都要到首次真实新建才知道；之后钉钉侧重置密钥仍会让槽位停摆 |
+| ok | 钉钉为这对 appKey/appSecret 发了令牌（`yida-token-exchange.cjs:126-131`）；令牌已丢弃 | 必要、不充分：只走了 oauth2 accessToken，发送用的 `yida/forms/instances` 路径没走过（§3 L4）；systemToken、userId、appType、formUuid、字段映射、该应用对这个宜搭应用的权限，都要到首次真实新建才知道；钉钉侧重置密钥后按[更换手册](runbook-yida-credential-rotation-20261228.md)处理 |
 | upstream_rejected | 对方应答但没发令牌 | 最常见是凭据不匹配，但限流（429）、5xx、代理拦截页、接口变更都落在这里——状态码在换令牌模块里就被丢弃了（`:99`），系统区分不了 |
 | unreachable | DNS / TLS / 连接 / 重定向失败，包括静默丢包（约 10 秒处 undici 连接超时） | 与凭据无关 |
 | timeout | TCP/TLS 已连上，但 12 秒内没有 HTTP 应答 | 与凭据无关 |
@@ -161,7 +161,7 @@
 
 ## 9. 不在本 ADR 范围内
 
-- **重新初始化 / 凭据接替**：要单向迁移（096:20 与 :25-46、094 的不可变、092 只允许 generation+1 或撤销）、改四处封存读取器、新的运维命令；且已烧掉的新建防重占位无法恢复（R-50 ⑥）。候选模式在封存之前就防住「填错」；对测试机一次性录入，录入前的数据库备份更便宜。只在 owner 明确需要时另立 ADR。
+- **重新初始化 / 凭据接替**：要单向迁移（096:20 与 :25-46、094 的不可变、092 只允许 generation+1 或撤销）、改四处封存读取器、新的运维命令；且已烧掉的新建防重占位无法恢复（R-50 ⑥）。候选模式在封存之前就防住「填错」；对测试机一次性录入，录入前的数据库备份更便宜。后续由 R-102a 裁定在原目标换代，保留初始化记录。
 - **持久的探测日志**：审计表 CHECK 不允许 test 事件（092:25），需要迁移；目前以 owner 在登记册的 values-free 陈述为证据。
 - **把 429/5xx 从 upstream_rejected 分出来**：要改发送路径共用的封存模块。
 - **代理出网**：改变出网姿态会影响发送路径，是基础设施 / owner 决定。
@@ -201,7 +201,7 @@
 **不变的**
 
 - 不写宜搭、不读表单实例、不落库、不加迁移、不写审计行；令牌不出插件；回复里没有凭据。
-- 凭据仍然只在「保存启用」（初始化）时由服务器封存；测试连接通过不等于有写权限——写入权限要到首次真实发送才验证。
+- 首次封存在「保存启用」（初始化）时完成，后续更换见 R-102a；测试连接通过不等于有写权限——写入权限要到首次真实发送才验证。
 - 开关切换仍是一次后端重启；在任何已部署机器上打开它、用真实凭据读客户表单，都是 owner 逐项另批（AGENTS.md owner 层第 ① 条）。
 
 **测试**：插件 `__tests__/yida-connection-probe-form.test.cjs`（8 项，端点写死字面量）；宿主与路由 `packages/core-backend/tests/unit/yida-connection-test-form-fields.test.ts`（30 项：两个开关的每个非字面量值都在任何事务和出网之前 DISABLED、授权后开关被关也在出网前停、畸形插件回执一律 UNAVAILABLE、路由在开关关时 400）；前端客户端 `apps/web/tests/yidaInitializationClient.spec.ts` 的读字段一组。

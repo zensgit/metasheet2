@@ -5,7 +5,7 @@
 // source-validation refusals of POST /drafts are 422, and the sealed-layout refusal is 409 there too).
 import { EventEmitter } from 'node:events'
 import type { Request, Response } from 'express'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware, type YidaOwnerHttpPort } from '../../src/routes/integration-yida-owner'
 import { YidaSendApprovalError } from '../../src/integration/yida-send-approval-service'
 
@@ -23,9 +23,9 @@ const draftBody = { config: { version: 2 }, rowsText: '[]', allocation: { mode: 
 async function approve(owner: YidaOwnerHttpPort) {
   return call(owner, '/approvals', { operationId, rowKey, confirmationId, acknowledgeOnce: true })
 }
-async function call(owner: YidaOwnerHttpPort, url: string, requestBody: unknown) {
+async function call(owner: YidaOwnerHttpPort, url: string, requestBody: unknown, requestHeaders: Record<string, string> = {}) {
   const req = Object.assign(new EventEmitter(), { method: 'POST', url, originalUrl: '/api/integration/yida-owner-send' + url,
-    headers: {}, query: {}, body: requestBody,
+    headers: requestHeaders, query: {}, body: requestBody,
     user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
   const headers: Record<string, unknown> = {}
   let status = 0
@@ -47,6 +47,14 @@ async function call(owner: YidaOwnerHttpPort, url: string, requestBody: unknown)
 }
 
 describe('owner HTTP: the approval service\'s closed codes and their statuses', () => {
+  it('refuses another approver’s submission or retry with the same values-free 403', async () => {
+    const owner = { ...port(() => new YidaSendApprovalError('APPROVER_MISMATCH')), multiTargetEnabled: () => true }
+    const body = { grantId: operationId, submissionId: confirmationId }
+    const denied = { status: 403, body: { ok: false, error: { code: 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH' } } }
+    expect(await call(owner, '/submissions', body)).toEqual(denied)
+    expect(await call(owner, '/submissions/retry', { ...body, acknowledgeOnce: true })).toEqual(denied)
+  })
+
   it('accepts only paired preview digests with an explicit target on the multi-target route', async () => {
     const requests: unknown[] = []
     const multi: YidaOwnerHttpPort = {
@@ -73,8 +81,34 @@ describe('owner HTTP: the approval service\'s closed codes and their statuses', 
     expect(requests).toEqual([{ operationId, rowKey, confirmationId, ...reviewed }, { operationId, rowKey, confirmationId, targetRef }])
   })
 
+  it('forwards the manual preview digest only in role mode and never mixes it with the managed pair', async () => {
+    const requests: unknown[] = []
+    const owner: YidaOwnerHttpPort = {
+      ...port(() => new Error('unexpected call')),
+      async approve(_owner, input) {
+        requests.push(input)
+        throw new YidaSendApprovalError('PREVIEW_STALE')
+      },
+    }
+    const command = { operationId, rowKey, confirmationId }
+    const headers = { 'x-metasheet-yida-owner-role-version': '1' }, previewDigest = 'f'.repeat(64)
+    const body = { ...command, acknowledgeOnce: true, previewDigest }
+    try {
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'TRUE')
+      expect((await call(owner, '/approvals', body, headers)).status).toBe(400)
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+      expect((await call(owner, '/approvals', body)).status).toBe(400)
+      expect((await call(owner, '/approvals', body, headers)).status).toBe(409)
+      expect((await call(owner, '/approvals', { ...body, previewDigest: 'BAD' }, headers)).status).toBe(400)
+      expect((await call({ ...owner, multiTargetEnabled: () => true }, '/approvals', {
+        ...body, targetRef: operationId, planDigest: previewDigest, rowPayloadDigest: previewDigest,
+      }, headers)).status).toBe(400)
+      expect(requests).toEqual([{ ...command, previewDigest }])
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it.each([
-    ['GENERATED_LAYOUT_CONFLICT', 409], ['IDENTITY_RESERVED', 409], ['LIMIT', 422], ['CONFLICT', 409],
+    ['GENERATED_LAYOUT_CONFLICT', 409], ['IDENTITY_RESERVED', 409], ['LIMIT', 422], ['CONFLICT', 409], ['PREVIEW_STALE', 409],
     ['EXPIRED', 409], ['REVOKED', 409], ['CANCELLED', 409], ['NOT_FOUND', 404], ['INPUT', 400], ['UNAVAILABLE', 503],
   ] as const)('an approval refused with %s answers %i and the fixed code, nothing else', async (suffix, expected) => {
     const result = await approve(port(() => new YidaSendApprovalError(suffix)))

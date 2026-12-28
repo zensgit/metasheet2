@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { createYidaBindingResolver } from '../../src/integration/yida-effective-binding'
 import { YIDA_INITIALIZATION_LOCK_NS } from '../../src/integration/yida-initialization-bootstrap'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 const actor = { actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null }
 const context = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId }
@@ -17,20 +19,28 @@ function fixture() {
   const receipts = [first, extra]
   const targets = receipts.map(row => ({ ...context, slot: row.slot, targetRef: row.target_ref, draftTargetRef: randomUUID(),
     operationId: row.operation_id, credentialRef: row.credential_ref, credentialGeneration: 1, evidenceVersion: 1 as const }))
-  const state = { admin: true, isolation: 'read committed', anchored: true }
+  const state = { admin: true, isolation: 'read committed', anchored: true, member: false, direct: false }
   const sql: string[] = []
   const trx: Queryable = { async query(text, params) {
     sql.push(text)
     let rows: Record<string, unknown>[] = []
     if (text.includes('transaction_isolation')) rows = [{ isolation: state.isolation }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'same-transaction' }]
-    else if (text.includes('FROM users')) rows = [{ id: params?.[0], is_active: true, activation_status: 'activated', role: state.admin ? 'admin' : 'user' }]
+    else if (text.includes('FROM user_roles')) rows = state.member ? [{ role_id: 'yida_members' }] : []
+    else if (text.includes('FROM role_permissions')) {
+      expect(params).toEqual([state.member ? ['yida_members'] : []])
+      if (state.member) rows = [{ role_id: 'yida_members', permission_code: 'admin:yida-operate' }]
+    } else if (text.includes('FROM user_permissions')) rows = state.direct ? [{ permission_code: 'admin:yida-operate' }] : []
+    else if (text.includes('FROM users')) rows = [{ id: params?.[0], is_active: true, activation_status: 'activated',
+      role: state.admin ? 'admin' : 'user', permissions: state.direct ? ['admin:yida-operate'] : [] }]
     else if (text.includes('FROM user_orgs')) rows = [{ user_id: params?.[0], org_id: params?.[1], is_active: true }]
     else if (text.includes('pg_advisory_xact_lock(')) expect(params).toEqual([YIDA_INITIALIZATION_LOCK_NS, 1])
     else if (text.includes('FROM integration_yida_initialization_anchor')) rows = state.anchored ? [anchor] : []
     else if (text.includes('FROM integration_yida_initializations')) rows = receipts.filter(row => row.slot === 1)
     else if (text.includes('FROM integration_yida_target_registrations')) rows = receipts.filter(row => row.slot > 1)
-    else if (!/FROM (user_roles|role_permissions|user_permissions|user_namespace_admissions)\b/u.test(text)) throw new Error('unexpected SQL')
+    else if (!text.includes('FROM user_namespace_admissions')) throw new Error('unexpected SQL')
     return { rows, rowCount: rows.length }
   } }
   const verify = vi.fn(async (_trx: Queryable, _context: typeof context, ref: string) => targets.find(row => row.targetRef === ref)!)
@@ -39,6 +49,64 @@ function fixture() {
 }
 
 describe('private effective YiDa binding', () => {
+  it('keeps equality, query count and lock order unless the switch is exactly true', async () => {
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const inspect = { kind: 'anchor' } as const
+    let baseline: string[] | undefined
+    try {
+      for (const value of [undefined, '', 'false', '1', 'TRUE', ' true', 'true ', 'true']) {
+        vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', value)
+        const f = fixture()
+        f.state.member = true
+        await f.resolve(f.trx, actor, inspect, 'inspect')
+        baseline ??= [...f.sql]
+        expect(f.sql).toEqual(baseline)
+        expect(f.sql).toHaveLength(13)
+        expect(f.sql.slice(0, 2)).toEqual([YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE])
+        expect(f.sql.filter(sql => sql.includes('FOR SHARE')).map(sql => /FROM (\w+)/u.exec(sql)?.[1]))
+          .toEqual(['subject_authorization_versions', 'user_roles', 'role_permissions', 'user_permissions', 'users', 'user_orgs', 'user_namespace_admissions'])
+        f.sql.length = 0
+        const result = f.resolve(f.trx, operator, inspect, 'inspect')
+        if (value === 'true') await expect(result).resolves.toMatchObject({ ...identity, actingUserId: operator.actorId })
+        else await refused(result)
+        expect(f.sql).toEqual(baseline)
+      }
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('requires a locked role even for the registered platform admin with direct and legacy grants', async () => {
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      const f = fixture()
+      f.state.direct = true
+      await refused(f.resolve(f.trx, actor, { kind: 'first' }, 'use'))
+      expect(f.verify).not.toHaveBeenCalled()
+      f.state.member = true
+      const proof = await ownerIdentity.lockYidaOperator(f.trx, actor)
+      expect(ownerIdentity.resolveYidaIdentity({ ...f.trx }, actor, f.anchor, proof)).toBeNull()
+      expect(ownerIdentity.resolveYidaIdentity(f.trx, { ...actor, actorId: 'another' }, f.anchor, proof)).toBeNull()
+      expect(ownerIdentity.resolveYidaIdentity(f.trx, actor, f.anchor, proof)).toMatchObject({ fixedOwnerId: actor.actorId })
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('keeps the registration and verifier scope separate from the operator of a binding', async () => {
+    const f = fixture()
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    const split = { tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: operator.actorId }
+    expect(ownerIdentity.resolveYidaIdentity(f.trx, actor, f.anchor)).toEqual({ ...split, operatorId: actor.actorId })
+    expect(ownerIdentity.resolveYidaIdentity(f.trx, operator, f.anchor)).toBeNull()
+    expect(ownerIdentity.resolveYidaIdentity(null, actor, f.anchor)).toBeNull()
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    f.state.member = true
+    const query = vi.spyOn(f.trx, 'query')
+    try {
+      const result = await f.resolve(f.trx, operator, { kind: 'first' }, 'use')
+      expect(result).toMatchObject({ ...identity, actingUserId: operator.actorId })
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM users'), [operator.actorId])
+      expect(f.verify).toHaveBeenCalledWith(f.trx, context, f.first.target_ref)
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('authorizes before the initialization barrier and inspects the anchor without a target', async () => {
     const f = fixture()
     f.receipts.length = 0
@@ -65,7 +133,7 @@ describe('private effective YiDa binding', () => {
     const first = await f.resolve(f.trx, actor, { kind: 'first' }, 'inspect')
     expect(first).toMatchObject({ slot: 1, targetRef: f.first.target_ref })
     expect(await f.resolve(f.trx, actor, { kind: 'target', targetRef: f.first.target_ref }, 'use')).toEqual(first)
-    expect(f.sql.every(statement => /^SELECT\b/u.test(statement))).toBe(true)
+    expect(f.sql.every(statement => statement === YIDA_SUBJECT_ENSURE || /^SELECT\b/u.test(statement))).toBe(true)
   })
 
   it('refuses another live admin, alternate membership, lost admin, wrong isolation and absent anchor before verification', async () => {

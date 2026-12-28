@@ -3,10 +3,14 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getRequestContextStorage } from '../context/request-context'
 import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { DEFAULT_ENCRYPTION_KEY, DEFAULT_ENCRYPTION_SALT, getEncryptionMaterialIssues } from '../security/encrypted-secrets'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { appendYidaConfigAction } from './yida-config-actions'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
 import { readYidaCredentialGeneration, type YidaBindingVerifier, type YidaCredentialGeneration } from './yida-effective-binding'
+import { rotateYidaCredentials, type YidaRotationFormCheck, type YidaRotationInput,
+  type YidaRotationProducer, type YidaRotationResult } from './yida-credential-rotation-runtime'
 import {
-  YidaInitializationError, closeYidaInitializationError, lockYidaInitializationSlot,
+  YidaInitializationError, closeYidaInitializationError, lockYidaInitializationSlot, yidaInitializationRecord as record,
   type YidaInitializationDatabase, yidaInitializationErrorCode,
 } from './yida-initialization-bootstrap'
 
@@ -33,7 +37,7 @@ export type YidaInitializationView = Readonly<{
   credentialGeneration?: number; credentialChangedAt?: string; credentialUnavailable?: true
   canSend: false; tokenIssued: false; externalWriteAttempted: false
 }>
-export type YidaInitializationProducer = Readonly<{
+export type YidaInitializationProducer = Readonly<Partial<YidaRotationProducer> & {
   initializeInTransaction(trx: Queryable, input: YidaInitializationInput): Promise<{
     draft: unknown; credentialRef: string; credentialGeneration: number; targetRef: string
   }>
@@ -64,33 +68,21 @@ export type YidaInitializationRuntimeDependencies = {
   // multi-target entries below; status/initialize never read it.
   readMultiTargetEnablement?: () => unknown
   readFormFieldsEnablement?: () => unknown
-  hasVerifiedFormRead?: (actor: YidaInitializationActor, input: YidaInitializationInput) => boolean
+  hasVerifiedFormRead?: (operator: YidaInitializationActor, input: YidaInitializationInput) => boolean
   // Issues #7066 and #7250: exact 'true' gates both use and creation from an initialized target.
   readSavedConnectionsEnablement?: () => unknown
+  readRotationEnablement?: () => unknown
+  hasVerifiedRotationForm?: YidaRotationFormCheck
   resolveSavedConnection?: YidaSavedConnectionResolver
   saveFromInitialized?: YidaInitializedConnectionWriter
 }
-type Mode = 'status' | 'targetStatus' | 'initialize' | 'targets' | 'register' | 'saveConnection' | 'verifyTarget'
-type Result = YidaInitializationView | YidaTargetsView | YidaSavedConnectionSummary | VerifiedConnection
+type Mode = 'status' | 'targetStatus' | 'initialize' | 'targets' | 'register' | 'saveConnection' | 'verifyTarget' | 'rotate'
+type Result = YidaInitializationView | YidaTargetsView | YidaSavedConnectionSummary | VerifiedConnection | YidaRotationResult
 const MAX_TARGET_SLOT = 16
 const abortGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!
 const addListener = EventTarget.prototype.addEventListener, removeListener = EventTarget.prototype.removeEventListener
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 function fail(code: ConstructorParameters<typeof YidaInitializationError>[0]): never { throw new YidaInitializationError(code) }
-function record(value: unknown, keys: readonly string[], required = keys): Row {
-  if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)
-    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) fail('INPUT')
-  const properties = Object.getOwnPropertyDescriptors(value)
-  if (Reflect.ownKeys(properties).some(key => typeof key !== 'string' || !keys.includes(key))
-    || required.some(key => !Object.hasOwn(properties, key))) fail('INPUT')
-  const result: Row = Object.create(null)
-  for (const key of Object.keys(properties)) {
-    const property = properties[key]
-    if (!property.enumerable || !Object.hasOwn(property, 'value')) fail('INPUT')
-    result[key] = property.value
-  }
-  return result
-}
 function id(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
     || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
@@ -149,6 +141,14 @@ function captureConnectionInput(value: unknown): YidaInitializationConnectionInp
 function captureVerification(value: unknown): YidaVerifyTargetConnectionInput {
   const row = record(value, ['targetRef', 'connectionId', 'config'])
   return Object.freeze({ targetRef: command(row.targetRef), connectionId: command(row.connectionId), config: snapshot(row.config) })
+}
+function captureRotation(value: unknown): YidaRotationInput {
+  const row = record(value, ['commandId', 'targetRef', 'connectionId', 'expectedGeneration', 'executor', 'confirm'])
+  const executor = id(row.executor), expectedGeneration = row.expectedGeneration
+  if (row.confirm !== true || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(executor) || typeof expectedGeneration !== 'number'
+    || !Number.isInteger(expectedGeneration) || expectedGeneration < 1 || expectedGeneration >= 2147483647) fail('INPUT')
+  return Object.freeze({ commandId: command(row.commandId), targetRef: command(row.targetRef),
+    connectionId: command(row.connectionId), expectedGeneration, executor, confirm: true })
 }
 function captureImport(value: unknown): YidaCreateConnectionFromInitializedInput {
   const row = record(value, ['commandId', 'name', 'confirm'])
@@ -313,6 +313,11 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
   const importOn = () => { try { return readSaved() === 'true' && typeof saveFromInitialized === 'function' } catch { return false } }
   const readFormFields = dependencies.readFormFieldsEnablement ?? (() => process.env.INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED)
   const hasVerifiedFormRead = dependencies.hasVerifiedFormRead
+  const { readRotationEnablement, hasVerifiedRotationForm } = dependencies
+  const credentialRotationEnabled = () => { try { return readRotationEnablement?.() === 'true' } catch { return false } }
+  function requireRotationEnabled() {
+    if (!credentialRotationEnabled()) fail('DISABLED')
+  }
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
   function drain(state: Registration): Promise<void> {
     state.closed = true
@@ -323,12 +328,14 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     try {
       // Capture immutable caller data synchronously, before any await/dependency.
       const multiTargetMode = mode === 'targets' || mode === 'register' || mode === 'verifyTarget'
-      const actor = captureActor(actorInput)
+      const operator = captureActor(actorInput)
       // Issue #7066: a body naming a saved connection replaces the pasted material; the server resolves it later.
       const savedMode = (mode === 'initialize' || mode === 'register') && namesConnection(supplied)
       const connectionInput = savedMode ? captureConnectionInput(supplied) : undefined
       const importInput = mode === 'saveConnection' ? captureImport(supplied) : undefined
       const verification = mode === 'verifyTarget' ? captureVerification(supplied) : undefined
+      if (mode === 'rotate') requireRotationEnabled()
+      const rotation = mode === 'rotate' ? captureRotation(supplied) : undefined
       const suppliedInput = (mode === 'initialize' || mode === 'register') && !savedMode ? captureInput(supplied) : undefined
       const caller = signal(options), state = active
       // Y2: the switch is read before any transaction, and again inside it, for the two new entries only.
@@ -355,11 +362,13 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
         let shortMaterial = false
         try {
           checkpoint()
+          if (rotation) requireRotationEnabled()
           const result = await checked(() => transaction(async raw => {
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => checked(() => raw.query(sql, params)) })
             // The trusted provider pins RC before this function. Actual PG probes
             // reject transaction-marker forgery/autocommit, not just a TS marker.
-            try { await checked(() => assertAutomationIntegrationActor(trx, actor)) }
+            let membership: YidaMembership
+            try { membership = await checked(() => lockYidaOperator(trx, operator)) }
             catch (error) {
               checkpoint()
               if (error && typeof error === 'object' && !types.isProxy(error)
@@ -370,10 +379,13 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             await checked(() => lockYidaInitializationSlot(trx))
             const anchors = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
             const anchor = anchors.rows[0]
+            if (rotation && anchors.rows.length === 0) fail('DENIED')
             if (anchors.rows.length !== 1 || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
             let commandId: string
             try { commandId = command(anchor.command_id) } catch { fail('UNAVAILABLE') }
-            if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')
+            const identity = resolveYidaIdentity(trx, operator, anchor, membership) ?? fail('DENIED')
+            const fixedActor = yidaFixedActor(identity)
+            const { fixedOwnerId, tenantId } = identity
             if (importInput && importInput.commandId !== commandId) fail('CONFLICT')
             let input = suppliedInput
             if (connectionInput) {
@@ -382,7 +394,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               // connection, never from the browser; a connection of another application is refused before any writer.
               if (mode === 'initialize' && connectionInput.commandId !== commandId) fail('CONFLICT')
               let resolved: Awaited<ReturnType<YidaSavedConnectionResolver>>
-              try { resolved = await checked(() => resolveSaved!(trx, actor.tenantId, connectionInput.connectionId)) }
+              try { resolved = await checked(() => resolveSaved!(trx, tenantId, connectionInput.connectionId)) }
               catch (error) { checkpoint(); if (yidaInitializationErrorCode(error) !== undefined) throw error; fail('UNAVAILABLE') }
               if (resolved === null) fail('CONNECTION_REVOKED')
               if (resolved.connectionId !== connectionInput.connectionId) fail('UNAVAILABLE')
@@ -399,9 +411,9 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             if (input && mode === 'initialize' && input.commandId !== commandId) fail('CONFLICT')
             function producer() {
               checkpoint()
-              const captured = record(state.createProducer(actor), ['initializeInTransaction', 'inspectDraftInTransaction',
+              const captured = record(state.createProducer(fixedActor), ['initializeInTransaction', 'inspectDraftInTransaction',
                 'registerTargetInTransaction', 'listTargetsInTransaction', 'readInitializedConnectionInTransaction',
-                'verifyTargetConnectionInTransaction'],
+                'verifyTargetConnectionInTransaction', 'readRotationTargetInTransaction', 'rotateCredentialsInTransaction'],
               ['initializeInTransaction', 'inspectDraftInTransaction'])
               for (const method of Object.values(captured)) if (typeof method !== 'function' || types.isProxy(method)) fail('UNAVAILABLE')
               checkpoint()
@@ -409,24 +421,44 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 inspect: captured.inspectDraftInTransaction as YidaInitializationProducer['inspectDraftInTransaction'],
                 readConnection: captured.readInitializedConnectionInTransaction as YidaInitializationProducer['readInitializedConnectionInTransaction'],
                 verify: captured.verifyTargetConnectionInTransaction as YidaInitializationProducer['verifyTargetConnectionInTransaction'],
+                readRotationTargetInTransaction: captured.readRotationTargetInTransaction as YidaInitializationProducer['readRotationTargetInTransaction'],
+                rotateCredentialsInTransaction: captured.rotateCredentialsInTransaction as YidaInitializationProducer['rotateCredentialsInTransaction'],
                 register: captured.registerTargetInTransaction as YidaInitializationProducer['registerTargetInTransaction'],
                 list: captured.listTargetsInTransaction as YidaInitializationProducer['listTargetsInTransaction'] }
             }
+            if (rotation) {
+              requireRotationEnabled()
+              const { readRotationTargetInTransaction, rotateCredentialsInTransaction } = producer()
+              if (!readRotationTargetInTransaction || !rotateCredentialsInTransaction || !resolveSaved || !hasVerifiedRotationForm) fail('UNAVAILABLE')
+              return checked(() => rotateYidaCredentials(trx, identity, commandId, rotation, {
+                readRotationTargetInTransaction, rotateCredentialsInTransaction, verified: hasVerifiedRotationForm,
+                requireEnabled: requireRotationEnabled,
+                resolveSaved: (db, tenant, connection) => {
+                  if (!savedOn()) fail('DISABLED')
+                  return resolveSaved(db, tenant, connection)
+                },
+                requireSeal() {
+                  if (getEncryptionMaterialIssues(process.env).length || getYidaSealMaterialIssues(process.env).length) fail('ENCRYPTION_NOT_READY')
+                },
+              }))
+            }
             async function stateRows() {
               const results = await trx.query('SELECT * FROM integration_yida_initializations WHERE slot=1')
-              const targets = await trx.query('SELECT slot,target_ref,tenant_id,workspace_id,owner_id,operation_id,draft_target_ref,credential_ref,credential_generation,evidence_version,status FROM integration_yida_approved_target WHERE slot=1')
+              // Registration needs slot 1 again in the writer. Lock it before validate locks its draft, even at generation one.
+              const targets = await trx.query('SELECT slot,target_ref,tenant_id,workspace_id,owner_id,operation_id,draft_target_ref,credential_ref,credential_generation,evidence_version,status FROM integration_yida_approved_target WHERE slot=1'
+                + (mode === 'register' ? ' FOR UPDATE' : ''))
               if (results.rows.length > 1 || targets.rows.length > 1) fail('UNAVAILABLE')
               return { result: results.rows[0], target: targets.rows[0] }
             }
             async function validate(result: Row, target: Row, source: YidaInitializationDraft | YidaInitializationProducer['inspectDraftInTransaction']) {
-              if (result.slot !== 1 || result.command_id !== commandId || result.owner_id !== actor.actorId || result.tenant_id !== actor.tenantId
-                || result.workspace_id !== null || target.slot !== 1 || target.owner_id !== actor.actorId || target.tenant_id !== actor.tenantId
+              if (result.slot !== 1 || result.command_id !== commandId || result.owner_id !== fixedOwnerId || result.tenant_id !== tenantId
+                || result.workspace_id !== null || target.slot !== 1 || target.owner_id !== fixedOwnerId || target.tenant_id !== tenantId
                 || target.workspace_id !== null || target.status !== 'manually_confirmed' || target.evidence_version !== 1
                 || result.target_ref !== target.target_ref || result.operation_id !== target.operation_id || result.credential_ref !== target.credential_ref
                 || result.credential_generation !== 1 || target.credential_generation !== 1) fail('UNAVAILABLE')
               // Verify any successor before locking the draft, in the plugin's target/material/draft order.
               // A fresh registration cannot use a successor, even if the plugin could authenticate it.
-              const current = await checked(() => readYidaCredentialGeneration(trx, actor, result,
+              const current = await checked(() => readYidaCredentialGeneration(trx, identity, result,
                 mode === 'initialize' ? undefined : state.verifyBinding))
               // The original receipt and draft still anchor the list even if this slot cannot be used.
               if (!current && !multiTargetMode && !(mode === 'targetStatus' && multiTargetOn())) fail('UNAVAILABLE')
@@ -437,8 +469,8 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 o.status AS operation_status,t.status AS target_status
                 FROM integration_yida_draft_operations o JOIN integration_yida_draft_targets t ON t.target_ref=o.target_ref
                 WHERE o.operation_id=$1`, [result.operation_id])
-              if (operation.rows.length !== 1 || operation.rows[0].tenant_id !== actor.tenantId
-                || operation.rows[0].workspace_id !== null || operation.rows[0].owner_id !== actor.actorId
+              if (operation.rows.length !== 1 || operation.rows[0].tenant_id !== tenantId
+                || operation.rows[0].workspace_id !== null || operation.rows[0].owner_id !== fixedOwnerId
                 || operation.rows[0].target_ref !== draft.targetRef
                 || operation.rows[0].row_count !== draft.rowCount || operation.rows[0].operation_status !== 'unverified'
                 || operation.rows[0].target_status !== 'unverified') fail('UNAVAILABLE')
@@ -461,7 +493,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 const rows = await trx.query(`SELECT slot,target_ref FROM integration_yida_approved_target
                   WHERE target_ref=$1 AND tenant_id=$2 AND owner_id=$3 AND workspace_id IS NULL
                     AND status='manually_confirmed' AND evidence_version=1 FOR UPDATE`,
-                [verification.targetRef, actor.tenantId, actor.actorId])
+                [verification.targetRef, tenantId, fixedOwnerId])
                 if (rows.rows.length !== 1 || rows.rows[0].target_ref !== verification.targetRef) fail('CONFLICT')
                 const { slot } = rows.rows[0]
                 if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 1 || slot > MAX_TARGET_SLOT) fail('UNAVAILABLE')
@@ -473,14 +505,14 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                   if (targetRef !== first.target.target_ref) fail('UNAVAILABLE')
                   return current
                 }
-                return checked(() => readYidaCredentialGeneration(trx, actor, first.result, state.verifyBinding, { slot, targetRef }))
+                return checked(() => readYidaCredentialGeneration(trx, identity, first.result, state.verifyBinding, { slot, targetRef }))
               }
               if (verification) {
                 const selected = await generationFor(selectedSlot, verification.targetRef)
                 if (!selected) fail('UNAVAILABLE')
                 if (!multiTargetOn() || !savedOn()) fail('DISABLED')
                 if (!sealed.verify) fail('UNAVAILABLE')
-                const saved = await checked(() => resolveSaved!(trx, actor.tenantId, verification.connectionId))
+                const saved = await checked(() => resolveSaved!(trx, tenantId, verification.connectionId))
                 if (saved === null) fail('CONNECTION_REVOKED')
                 if (saved.connectionId !== verification.connectionId || !Number.isSafeInteger(saved.version)
                   || saved.version < 1) fail('UNAVAILABLE')
@@ -515,15 +547,15 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
                 // Re-read the ACTUAL row: a fabricated producer receipt cannot seed a registration.
                 const rows = await trx.query('SELECT slot,target_ref,tenant_id,workspace_id,owner_id,operation_id,draft_target_ref,credential_ref,credential_generation,evidence_version,status FROM integration_yida_approved_target WHERE target_ref=$1', [targetRef])
                 const target = rows.rows[0]
-                if (rows.rows.length !== 1 || target.slot !== slot || target.tenant_id !== actor.tenantId || target.owner_id !== actor.actorId
+                if (rows.rows.length !== 1 || target.slot !== slot || target.tenant_id !== tenantId || target.owner_id !== fixedOwnerId
                   || target.workspace_id !== null || target.status !== 'manually_confirmed' || target.evidence_version !== 1
                   || target.operation_id !== draft.operationId || target.draft_target_ref !== draft.targetRef
                   || target.credential_ref !== credentialRef || target.credential_generation !== 1) fail('UNAVAILABLE')
                 const inserted = await trx.query(`INSERT INTO integration_yida_target_registrations
                   (command_id,slot,target_ref,owner_id,tenant_id,workspace_id,operation_id,credential_ref,credential_generation)
-                  VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,1) RETURNING *`, [input.commandId, slot, targetRef, actor.actorId, actor.tenantId, draft.operationId, credentialRef])
-                const expected: Row = { command_id: input.commandId, slot, target_ref: targetRef, owner_id: actor.actorId,
-                  tenant_id: actor.tenantId, workspace_id: null, operation_id: draft.operationId, credential_ref: credentialRef, credential_generation: 1 }
+                  VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,1) RETURNING *`, [input.commandId, slot, targetRef, fixedOwnerId, tenantId, draft.operationId, credentialRef])
+                const expected: Row = { command_id: input.commandId, slot, target_ref: targetRef, owner_id: fixedOwnerId,
+                  tenant_id: tenantId, workspace_id: null, operation_id: draft.operationId, credential_ref: credentialRef, credential_generation: 1 }
                 if (inserted.rows.length !== 1 || inserted.rowCount !== 1
                   || Object.entries(expected).some(([key, value]) => inserted.rows[0][key] !== value)) fail('UNAVAILABLE')
                 registered = Object.freeze({ commandId: input.commandId, slot: Number(slot), targetRef, draft })
@@ -535,6 +567,8 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               }
               if (registered && !targets.some(target => target.targetRef === registered!.targetRef && target.slot === registered!.slot
                 && !target.credentialUnavailable && target.credentialGeneration === undefined)) fail('UNAVAILABLE')
+              if (registered) await appendYidaConfigAction(trx, identity, { action: 'register_target',
+                targetRef: registered.targetRef, commandId: registered.commandId, resultVersion: 1 })
               checkpoint()
               return Object.freeze({ targets: Object.freeze(targets), registered, canSend: false, tokenIssued: false, externalWriteAttempted: false }) as YidaTargetsView
             }
@@ -555,7 +589,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               // Only the authenticated owner of this exact command learns the same fact as status.
               // Refuse before looking up any saved connection, including a previous import.
               if (current.credentialGeneration !== 1) fail('IMPORT_CREDENTIALS_CHANGED')
-              const saved = await checked(() => saveFromInitialized!(trx, actor, source.connection))
+              const saved = await checked(() => saveFromInitialized!(trx, identity, Object.freeze({ ...source.connection, commandId })))
               if (!importOn()) fail('DISABLED')
               const required = ['connectionId', 'name', 'appType', 'appKeyHint', 'executorHint', 'version']
               try {
@@ -575,7 +609,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             if (!input) return view(commandId)
             // Only slot 1 has a pre-initialization probe. With field reading enabled, require
             // its result for the exact material and draft target before invoking any writer.
-            if (readFormFields() === 'true' && hasVerifiedFormRead?.(actor, input) !== true) fail('FORM_READ_REQUIRED')
+            if (readFormFields() === 'true' && hasVerifiedFormRead?.(operator, input) !== true) fail('FORM_READ_REQUIRED')
             // L4 seals the first credentials, target and draft under the deployment key. Outside
             // NODE_ENV=production resolveEncryptionMaterial falls back to the PUBLIC built-in defaults,
             // so refuse unless the material passes the production checks, in EVERY NODE_ENV. Only the
@@ -593,13 +627,14 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             // initialization state or give a nonexistent/mismatched target authority.
             const after = await stateRows()
             if (after.result || !after.target) fail('UNAVAILABLE')
-            const result = { slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null,
+            const result = { slot: 1, command_id: commandId, owner_id: fixedOwnerId, tenant_id: tenantId, workspace_id: null,
               target_ref: targetRef, operation_id: draft.operationId, credential_ref: credentialRef, credential_generation: 1 }
             const initialized = await validate(result, after.target, draft)
             const inserted = await trx.query(`INSERT INTO integration_yida_initializations
               (slot,command_id,owner_id,tenant_id,workspace_id,target_ref,operation_id,credential_ref,credential_generation)
-              VALUES (1,$1,$2,$3,NULL,$4,$5,$6,1) RETURNING *`, [commandId, actor.actorId, actor.tenantId, targetRef, draft.operationId, credentialRef])
+              VALUES (1,$1,$2,$3,NULL,$4,$5,$6,1) RETURNING *`, [commandId, fixedOwnerId, tenantId, targetRef, draft.operationId, credentialRef])
             if (inserted.rows.length !== 1 || inserted.rowCount !== 1 || Object.entries(result).some(([key, value]) => inserted.rows[0][key] !== value)) fail('UNAVAILABLE')
+            await appendYidaConfigAction(trx, identity, { action: 'initialize', targetRef, commandId, resultVersion: 1 })
             checkpoint(); return view(commandId, initialized)
           }))
           checkpoint()
@@ -665,6 +700,10 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     verifyTargetConnection(actor: YidaInitializationActor, input: YidaVerifyTargetConnectionInput, options: { signal?: AbortSignal } = {}) {
       return execute(actor, input, options, 'verifyTarget') as Promise<VerifiedConnection>
     },
+    rotateCredentials(actor: YidaInitializationActor, input: YidaRotationInput, options: { signal?: AbortSignal } = {}) {
+      return execute(actor, input, options, 'rotate') as Promise<YidaRotationResult>
+    },
+    credentialRotationEnabled,
     // Y2, multi-target switch ON only: list the anchor owner's targets / register one more (slot 2..16).
     targets(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}) { return execute(actor, undefined, options, 'targets') as Promise<YidaTargetsView> },
     registerTarget(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'register') as Promise<YidaTargetsView> },

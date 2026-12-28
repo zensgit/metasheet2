@@ -19,6 +19,7 @@ const FRESH_ROLE_TITLES: Record<string, string> = {
 
 const FRESH_PERMISSIONS: Record<string, { name: string; description: string }> = {
   'admin:all': { name: '全部管理权限', description: '完整的管理权限' },
+  'admin:yida-operate': { name: '宜搭负责人', description: '管理宜搭设置、批准和提交数据行、撤销授权（仅通过角色授予）' },
   'approval-templates:manage': {
     name: '审批模板管理',
     description: '编写和管理审批模板（创建、编辑、发布、归档、模板组）并管理审批委托；同一模板管理守卫也接受 approvals:admin-templates',
@@ -198,7 +199,7 @@ describe('builtin role and permission presentation', () => {
   it('translates every fresh-migration builtin default', () => {
     expect(freshCatalog.synthetic_only).toBe(true)
     expect(freshCatalog.roles).toHaveLength(12)
-    expect(freshCatalog.permissions).toHaveLength(41)
+    expect(freshCatalog.permissions).toHaveLength(42)
     expect(freshCatalog.roles.map((role) => role.id).sort()).toEqual(Object.keys(FRESH_ROLE_TITLES).sort())
     expect(freshCatalog.permissions.map((permission) => permission.code).sort()).toEqual(
       Object.keys(FRESH_PERMISSIONS).sort(),

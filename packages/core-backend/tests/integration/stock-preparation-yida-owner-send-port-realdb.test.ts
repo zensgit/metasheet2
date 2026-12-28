@@ -1,9 +1,12 @@
 // Actual native core authority + private material/readers + token client/exchange,
 // runner, form transport and 088-093. Only the explicit fetch returns synthetic
 // native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
+import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
+import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_RECONCILIATION_GENERATION_UP_SQL } from '../../src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -12,6 +15,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { YidaOwnerActor, YidaOwnerRuntimeBinding, YidaOwnerRuntimeDependencies } from '../../src/integration/yida-owner-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { createYidaSendApprovalService, YidaSendApprovalMetadata } from '../../src/integration/yida-send-approval-service'
 
@@ -24,7 +28,7 @@ const RETRY_EVENTS = 'integration_yida_send_retry_events'
 const LEDGER = 'integration_yida_delivery_ledger', LEDGER_AUDIT = 'integration_yida_delivery_audit'
 const OP = 'integration_yida_draft_operations', TARGET = 'integration_yida_approved_target'
 const PIN = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'
-// D21 (slice Y5): approve and admit first ENSURE the actor's subject authorization version row (an idempotent upsert of
+// D21: every operator check first ensures the actor's subject authorization version row (an idempotent upsert of
 // a version row, never a grant, admission, audit or ledger row). "No INSERT" below means no business write: only this
 // exact statement is exempt, every other INSERT still fails those assertions.
 const SUBJECT_VERSION_ENSURE = /^INSERT INTO subject_authorization_versions \(subject_id\) VALUES \(\$1\) ON CONFLICT \(subject_id\) DO NOTHING$/
@@ -61,6 +65,7 @@ type FetchDouble = { fetch: (url: string, init: RequestInit) => Promise<Response
   requestValid: boolean; formPayload: Row | null; tokenCommitted: boolean; gateToken(): Gate; gateForm(): Gate; release(): void }
 type Stage = 'admission' | 'claim' | 'other' | 'retry'
 type Session = { client: PoolClient; pid: number; db: unknown; authority: Authority; draft: DraftStore
+  database: YidaOwnerRuntimeDependencies['database']
   target: TargetStore; material: MaterialStore; ledger: LedgerStore; statements: string[]
   port(http: FetchDouble, enablement?: (() => unknown) | null, timeoutMs?: number): Port
   gateCommit(stage: Stage): Gate; gateRead(table: string, occurrence?: number): Gate; release(): void; loseCommit(stage: Stage): void }
@@ -90,7 +95,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   let compile: (input: Input) => Compiled
   let canonical: (input: unknown) => string
   const sessions: Session[] = [], doubles: FetchDouble[] = []
-  const envKeys = ['NODE_ENV', 'ENCRYPTION_KEY', 'ENCRYPTION_SALT'] as const
+  const runtimes: Array<{ stop(): Promise<void> }> = []
+  const envKeys = ['NODE_ENV', 'ENCRYPTION_KEY', 'ENCRYPTION_SALT', 'INTEGRATION_YIDA_OWNER_ROLE_ENABLED'] as const
   let savedEnv: Array<[typeof envKeys[number], string | undefined]> = []
   const context = (patch: Partial<Context> = {}): Context => ({ tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner', ...patch })
   const material = () => ({ appKey: ' synthetic-owner-port-app ', appSecret: ' synthetic-owner-port-secret ',
@@ -142,8 +148,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     assertError(caught, code)
   }
   const tableRows = async (table: string) => (await owner.query(`SELECT * FROM ${ident(table)} ORDER BY 1`)).rows as Row[]
-  async function evidence() {
-    const rows = await Promise.all(proofTables.map(tableRows))
+  async function evidence(tables = proofTables) {
+    const rows = await Promise.all(tables.map(tableRows))
     return { counts: rows.map(value => value.length), digest: createHash('sha256').update(JSON.stringify(rows)).digest('hex') }
   }
   function latch(): Latch {
@@ -176,7 +182,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     }
     throw new Error('SYNTHETIC_PG_LOCK_NOT_OBSERVED')
   }
-  function http(rejectToken = false): FetchDouble {
+  function http(rejectToken: boolean | 'first' = false): FetchDouble {
     let tokenGate: Latch | undefined, formGate: Latch | undefined
     const value: FetchDouble = { token: 0, form: 0, requestValid: true, formPayload: null, tokenCommitted: false,
       async fetch(url, init) {
@@ -189,7 +195,9 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
           const rows = await tableRows(ADMISSION), ledger = await tableRows(LEDGER)
           value.tokenCommitted = rows.length === 1 && ledger.length === 1 && ledger[0].status === 'prepared'
           if (tokenGate) { tokenGate.enter(); await tokenGate.open }
-          if (rejectToken) return new Response('{"code":"synthetic-invalid-client"}', { status: 401 })
+          if (rejectToken === true || (rejectToken === 'first' && value.token === 1)) {
+            return new Response('{"code":"synthetic-invalid-client"}', { status: 401 })
+          }
           return new Response(JSON.stringify({ accessToken: 'synthetic-token', expireIn: 3600 }), { status: 200 })
         }
         if (url.endsWith('/v1.0/yida/forms/instances')) {
@@ -258,7 +266,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     } } : real), ...overrides }
     const authority = createAuthority({ database, security, context: { actorId: scope.ownerId, tenantId: scope.tenantId, workspaceId: null },
       primitives, ...switches })
-    const value: Session = { client, pid, db, authority, statements, draft: createDraft(config), target: createTarget(config),
+    const value: Session = { client, pid, db, database, authority, statements, draft: createDraft(config), target: createTarget(config),
       material: createMaterial(config), ledger: createLedger({ db }),
       port(fake, enablement = () => 'true', timeoutMs = 10000) {
         return createPort({ db, context: { ...scope, actorId: scope.ownerId }, authority, fetch: fake.fetch,
@@ -335,6 +343,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     owner = await pool.connect(); await owner.query("SET statement_timeout='10s'")
   }, 30000)
   beforeEach(async () => {
+    delete process.env.INTEGRATION_YIDA_OWNER_ROLE_ENABLED
     schema = 'yida_owner_port_' + randomUUID().replaceAll('-', '')
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL + '\n' + YIDA_SEND_RETRY_EVENTS_UP_SQL)
@@ -350,7 +359,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text);
       CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text);
       CREATE TABLE user_namespace_admissions (user_id text,namespace text,enabled boolean NOT NULL DEFAULT false,UNIQUE(user_id,namespace));
-      -- D21 (slice Y5): the subject authorization version row approve/admit hold first (zzzz20261106110500 shape; this
+      -- D21: the subject authorization version row all operator checks hold first (zzzz20261106110500 shape; this
       -- file sends pasted, unbound rows only, so no trigger, sheet row or record lock is consulted here).
       CREATE TABLE subject_authorization_versions (subject_id text PRIMARY KEY, version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now());
       INSERT INTO users VALUES ('synthetic-owner','user','[]',true,'activated',false,false),
@@ -367,6 +376,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   afterEach(async () => {
     for (const value of doubles) value.release()
     for (const active of sessions) active.release()
+    for (const runtime of runtimes) await runtime.stop()
+    runtimes.length = 0
     for (const active of sessions) { await active.client.query('ROLLBACK').catch(() => {}); active.client.release() }
     sessions.length = 0; doubles.length = 0
     if (schema) { await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); schema = '' }
@@ -376,6 +387,353 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       if (owner) { if (schema) await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); owner.release() }
       await pool?.end()
     } finally { for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value } }
+  })
+
+  const actor = (actorId: string): YidaOwnerActor => ({ actorId, tenantId: context().tenantId, workspaceId: null })
+  const fixed = actor(context().ownerId), memberA = actor('synthetic-member'), memberB = actor('synthetic-other-actor')
+  const mismatch = 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH'
+  const nonMember = 'YIDA_SEND_APPROVAL_NOT_FOUND'
+  const sendDenied = 'YIDA_OWNER_RUNTIME_UNAVAILABLE'
+  const removeMember = "DELETE FROM user_roles WHERE role_id='yida_members' AND user_id=$1"
+  const approvalFor = (draft: Draft) => ({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey, confirmationId: randomUUID() })
+  type MemberRuntime = Awaited<ReturnType<typeof memberRuntime>>['runtime']
+  async function previewFor(runtime: MemberRuntime, operator: YidaOwnerActor, draft: Draft) {
+    const command = approvalFor(draft)
+    const view = await runtime.preview(operator, { operationId: command.operationId, rowKey: command.rowKey }) as { planDigest: string }
+    return { ...command, previewDigest: view.planDigest }
+  }
+
+  async function enableMembers() {
+    process.env.INTEGRATION_YIDA_OWNER_ROLE_ENABLED = 'true'
+    // A has ordinary integration administration. B has platform administration.
+    // The registered account already has integration administration but is not appointed.
+    await owner.query(`
+      INSERT INTO users VALUES ('synthetic-member','user','[]',true,'activated',false,false);
+      INSERT INTO user_roles VALUES ('synthetic-member','integration_admin'),
+        ('synthetic-member','yida_members'),('synthetic-other-actor','yida_members');
+      INSERT INTO role_permissions VALUES ('yida_members','admin:yida-operate');
+      INSERT INTO user_permissions VALUES ('synthetic-member','integration:admin');
+      INSERT INTO user_orgs VALUES ('synthetic-member','synthetic-tenant',true);
+      INSERT INTO user_namespace_admissions VALUES ('synthetic-member','integration',true);
+    `)
+  }
+
+  async function memberRuntime(active: Session, fake = http(), source: Pick<YidaOwnerRuntimeDependencies,
+    'checkSetting' | 'reauthorizeSourceBinding'> = {}) {
+    const { createYidaOwnerRuntime } = await import('../../src/integration/yida-owner-runtime')
+    const runtime = createYidaOwnerRuntime({ database: active.database, security, ...source, readEnablement: () => 'true',
+      readMultiTargetEnablement: () => 'true', fetch: (url, init) => fake.fetch(String(url), init ?? {}) })
+    const factory = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-owner-runtime-factory.mjs')).href)
+    const native: YidaOwnerRuntimeBinding = factory.createYidaOwnerRuntimeBinding({ db: active.db,
+      security: { encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } })
+    const primitives: YidaOwnerActor[] = [], ports: YidaOwnerActor[] = []
+    await runtime.createPluginCapability().activate({
+      createPrimitives(actor) { primitives.push(actor); return native.createPrimitives(actor) },
+      createSendPort(options) { ports.push(options.context); return native.createSendPort(options) },
+    })
+    runtimes.push(runtime)
+    return { runtime, fake, primitives, ports }
+  }
+
+  it('locks and audits the live member while the plugin, admissions and both retry events retain the inactive registered owner', async () => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake, primitives, ports } = await memberRuntime(first, http('first'))
+    const { runtime: other, fake: otherHttp } = await memberRuntime(second)
+    const revoked = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
+    await runtime.revoke(memberA, { grantId: revoked.grantId })
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
+    const fixedOwnerId = fixed.actorId
+    await owner.query('UPDATE users SET is_active=false WHERE id=$1', [fixedOwnerId])
+    const submissionId = randomUUID(), retry = { grantId, submissionId: randomUUID(), retryConfirmed: true as const }
+    await expect(runtime.submit(memberA, { grantId, submissionId })).resolves.toMatchObject({ status: 'prepared', retryAvailable: true })
+    const [admission] = await tableRows(ADMISSION)
+    const failed = { admission_id: admission.id, event: 'token_failed', submission_id: submissionId, actor_id: fixedOwnerId }
+    expect(await tableRows(RETRY_EVENTS)).toMatchObject([failed])
+    const before = await evidence()
+    await expect(runtime.observe(memberA, { grantId })).resolves.toMatchObject({ retryAvailable: true })
+    const observed = await other.observe(memberB, { grantId })
+    expect(observed).toMatchObject({ delivery: { id: admission.ledger_id, status: 'prepared' } })
+    expect(observed).not.toHaveProperty('retryAvailable')
+    await rejected(other.submit(memberB, retry), mismatch)
+    expect(await evidence()).toEqual(before)
+    expect(await tableRows(RETRY_EVENTS)).toMatchObject([failed])
+    expect([otherHttp.token, otherHttp.form]).toEqual([0, 0])
+    await expect(runtime.submit(memberA, retry)).resolves.toMatchObject({ status: 'acknowledged', reused: false })
+    const retries = await tableRows(RETRY_EVENTS)
+    expect(retries).toHaveLength(2)
+    expect(retries).toEqual(expect.arrayContaining([expect.objectContaining(failed), expect.objectContaining({
+      admission_id: admission.id, event: 'retry_authorized', submission_id: retry.submissionId, actor_id: fixedOwnerId,
+    })]))
+    expect([fake.token, fake.form, fake.requestValid]).toEqual([2, 1, true])
+    expect(primitives.length).toBeGreaterThan(0)
+    for (const pluginActor of primitives) expect(pluginActor).toEqual(fixed)
+    expect(ports).toEqual([fixed, fixed])
+    const liveChecks = first.statements.filter(sql => sql.includes('FROM users') && sql.includes('FOR SHARE'))
+    expect(liveChecks.length).toBeGreaterThan(4)
+    // One subject lock per transaction, including approval, revoke, admission,
+    // all send rechecks (without reviewSource), token failure and observation.
+    expect(first.statements.filter(sql => /FROM (subject_authorization_versions|user_roles)\b/u.test(sql)))
+      .toEqual(liveChecks.flatMap(() => [expect.stringContaining('FROM subject_authorization_versions'), expect.stringContaining('FROM user_roles')]))
+    expect((await tableRows('subject_authorization_versions')).map(row => row.subject_id).sort()).toEqual([memberA.actorId, memberB.actorId])
+    expect((await tableRows(APPROVAL)).map(row => row.owner_id)).toEqual([fixedOwnerId, fixedOwnerId])
+    expect(await tableRows(REVOCATION)).toMatchObject([{ grant_id: revoked.grantId, actor_id: fixedOwnerId }])
+    expect(await tableRows(ADMISSION)).toMatchObject([{ grant_id: grantId, actor_id: fixedOwnerId }])
+    expect(await tableRows(LEDGER)).toMatchObject([{ owner_id: fixedOwnerId, claim_actor_id: fixedOwnerId }])
+    const events = await tableRows(AUDIT)
+    expect(events.map(row => row.event).sort()).toEqual(['admit', 'approve', 'approve', 'revoke'])
+    for (const row of events) expect(row.actor_id).toBe(memberA.actorId)
+  })
+
+  it('serializes two members approving one bound row, keeps submission personal and allows revocation and handoff', async () => {
+    await slot()
+    await enableMembers()
+    // Only the source sheet verdicts are synthetic. The target lock, reservation,
+    // grant, audit events and both actors' authority checks use PostgreSQL.
+    const source = {
+      checkSetting: async (_trx: Queryable, scope: { fixedOwnerId: string }) => scope.fixedOwnerId === fixed.actorId,
+      reauthorizeSourceBinding: async () => Object.freeze({ authorized: true }),
+    }
+    const a = await memberRuntime(first, http(), source), b = await memberRuntime(second, http(), source)
+    const draft = await a.runtime.prepareDraft(memberA, { ...input(), sourceBinding: {
+      sheetId: 'synthetic-sheet', keyFieldId: 'fld_line',
+      fieldBindings: { projectNo: 'fld_project', lineId: 'fld_line', parentCode: 'fld_parent', quantity: 'fld_qty', description: 'fld_description' },
+      records: [{ recordId: 'synthetic-record-1', keyValue: 'LINE-1', projectNo: 'DEMO-P1' }],
+    } }) as Draft
+    const targetRef = String((await tableRows(TARGET))[0].target_ref)
+    const selection = { operationId: draft.operationId, rowKey: draft.rows[0].rowKey, targetRef }
+    const review = async (runtime: MemberRuntime, operator: YidaOwnerActor) => {
+      const view = await runtime.preview(operator, selection) as { planDigest: string; rowPayloadDigest: string }
+      return { ...selection, confirmationId: randomUUID(), planDigest: view.planDigest, rowPayloadDigest: view.rowPayloadDigest }
+    }
+    const left = await review(a.runtime, memberA), right = await review(b.runtime, memberB)
+    expect(left.rowPayloadDigest).toBe(right.rowPayloadDigest)
+    expect(left.planDigest).not.toBe(right.planDigest)
+    const stale = 'YIDA_SEND_APPROVAL_PREVIEW_STALE'
+    await rejected(b.runtime.approve(memberB, left), stale)
+    await rejected(a.runtime.approve(memberA, { ...left, rowPayloadDigest: '0'.repeat(64) }), stale)
+    expect(await tableRows(APPROVAL)).toEqual([])
+    const gate = first.gateRead('integration_yida_credential_materials')
+    const approving = a.runtime.approve(memberA, left) as Promise<Approval>
+    let competing: ReturnType<typeof outcome> | undefined
+    try {
+      await reached(gate)
+      competing = outcome(b.runtime.approve(memberB, right))
+      await blocked(second, first)
+    } finally { gate.release() }
+    const { grantId } = await approving
+    expect(await competing).toEqual({ ok: false, code: 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED' })
+    await expect(a.runtime.approve(memberA, left)).resolves.toMatchObject({ grantId, reused: true })
+    await rejected(b.runtime.approve(memberB, { ...right, confirmationId: left.confirmationId }), mismatch)
+    const before = await evidence(), request = { grantId, submissionId: randomUUID() }
+    await rejected(b.runtime.submit(memberB, request), mismatch)
+    // A rollback to equality must not let the registered account take over a member's approval.
+    delete process.env.INTEGRATION_YIDA_OWNER_ROLE_ENABLED
+    await rejected(b.runtime.submit(fixed, request), mismatch)
+    process.env.INTEGRATION_YIDA_OWNER_ROLE_ENABLED = 'true'
+    expect(await evidence()).toEqual(before)
+    expect([b.fake.token, b.fake.form]).toEqual([0, 0])
+    await expect(b.runtime.revoke(memberB, { grantId })).resolves.toMatchObject({ revoked: true, reused: false })
+    const next = await b.runtime.approve(memberB, await review(b.runtime, memberB)) as Approval
+    expect(next.grantId).not.toBe(grantId)
+    expect(await tableRows(AUDIT)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'approve', grant_id: grantId, actor_id: memberA.actorId }),
+      expect.objectContaining({ event: 'revoke', grant_id: grantId, actor_id: memberB.actorId }),
+      expect.objectContaining({ event: 'approve', grant_id: next.grantId, actor_id: memberB.actorId }),
+    ]))
+  })
+
+  it('refuses a changed draft, a missing digest or a credential rotation after preview and accepts the fresh preview exactly once', async () => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first)
+    const original = await previewFor(runtime, memberA, draft)
+    const other = await second.draft.createDraft(input('original', 7))
+    const stale = 'YIDA_SEND_APPROVAL_PREVIEW_STALE'
+    await rejected(runtime.approve(memberA, { ...approvalFor(other), previewDigest: original.previewDigest }), stale)
+    await rejected(runtime.approve(memberA, approvalFor(draft)), stale)
+
+    // Rotate the authenticated target on the second connection without
+    // changing the immutable operation, row, plan or payload.
+    const { createInternalYidaTargetReanchorWriter } = await importNative(
+      pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-approved-target-store.mjs')).href)
+    const write = createInternalYidaTargetReanchorWriter({ security })
+    const [target] = await tableRows(TARGET)
+    const next = { ...material(), userId: 'synthetic-next-executor' }
+    await second.database.transaction(trx => write(trx,
+      { tenantId: fixed.tenantId, workspaceId: null, fixedOwnerId: fixed.actorId, actingUserId: fixed.actorId },
+      { commandId: randomUUID(), targetRef: target.target_ref, credentialRef: target.credential_ref, expectedGeneration: 1,
+        material: next, executionIdentity: next.userId, organizationId: 'synthetic-organization' }))
+    await rejected(runtime.approve(memberA, original), stale)
+    expect(await tableRows(APPROVAL)).toEqual([])
+    expect(await tableRows(AUDIT)).toEqual([])
+    const fresh = await previewFor(runtime, memberA, draft)
+    expect(fresh.previewDigest).not.toBe(original.previewDigest)
+    const grant = await runtime.approve(memberA, fresh) as Approval
+    await expect(runtime.approve(memberA, fresh)).resolves.toMatchObject({ grantId: grant.grantId, reused: true })
+    await rejected(runtime.approve(memberA, { ...fresh, previewDigest: original.previewDigest }), stale)
+    expect(await tableRows(APPROVAL)).toMatchObject([{ credential_generation: 2, owner_id: fixed.actorId }])
+    expect(await tableRows(AUDIT)).toMatchObject([{ event: 'approve', actor_id: memberA.actorId }])
+    expect([fake.token, fake.form]).toEqual([0, 0])
+  })
+
+  it('allows a legacy grant without an approval event only for the registered account, itself a member', async () => {
+    const { request } = await fixture()
+    // Model a grant from before approval audit rows in this isolated schema.
+    await owner.query(`
+      ALTER TABLE ${AUDIT} DISABLE TRIGGER trg_yida_send_approval_audit_immutable;
+      DELETE FROM ${AUDIT};
+      ALTER TABLE ${AUDIT} ENABLE TRIGGER trg_yida_send_approval_audit_immutable;
+    `)
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first)
+    const before = await evidence()
+    await rejected(runtime.submit(memberA, request), mismatch)
+    await rejected(runtime.submit(fixed, request), sendDenied)
+    expect(await evidence()).toEqual(before)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    await owner.query("INSERT INTO user_roles VALUES ($1, 'yida_members')", [fixed.actorId])
+    await expect(runtime.submit(fixed, request)).resolves.toMatchObject({ status: 'acknowledged' })
+    expect([fake.token, fake.form]).toEqual([1, 1])
+  })
+
+  it('with no members refuses the registered account, direct grantee and platform administrator without changing any data', async () => {
+    const { draft, request } = await fixture()
+    await enableMembers()
+    await owner.query(`
+      DELETE FROM user_roles WHERE role_id='yida_members';
+      INSERT INTO user_permissions VALUES ('synthetic-member','admin:yida-operate');
+    `)
+    const { runtime, fake } = await memberRuntime(first)
+    const snapshot = () => evidence([...proofTables, RETRY_EVENTS, OP, TARGET, 'integration_yida_credential_materials',
+      'integration_yida_draft_targets', 'integration_yida_draft_rows', 'integration_yida_draft_audit', 'subject_authorization_versions'])
+    const before = await snapshot()
+    for (const caller of [fixed, memberA, memberB]) {
+      await rejected(runtime.prepareDraft(caller, input('original', 7)), nonMember)
+      await rejected(runtime.approve(caller, approvalFor(draft)), nonMember)
+      await rejected(runtime.observe(caller, { grantId: request.grantId }), nonMember)
+      await rejected(runtime.revoke(caller, { grantId: request.grantId }), nonMember)
+      await rejected(runtime.submit(caller, request), sendDenied)
+    }
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it.each(['deactivated', 'other organization', 'no integration administration'])('membership alone cannot approve when %s', async kind => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime } = await memberRuntime(first)
+    if (kind === 'deactivated') await owner.query('UPDATE users SET is_active=false WHERE id=$1', [memberA.actorId])
+    if (kind === 'other organization') await owner.query("UPDATE user_orgs SET org_id='synthetic-other-tenant' WHERE user_id=$1", [memberA.actorId])
+    if (kind === 'no integration administration') await owner.query('DELETE FROM user_permissions WHERE user_id=$1', [memberA.actorId])
+    const before = await evidence()
+    await rejected(runtime.approve(memberA, approvalFor(draft)), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    if (kind === 'other organization') {
+      await rejected(runtime.approve({ ...memberA, tenantId: 'synthetic-other-tenant' }, approvalFor(draft)), nonMember)
+    }
+    expect(await evidence()).toEqual(before)
+  })
+
+  it.each(['user_roles', 'role_permissions'])('an approval holds %s until commit, then the removed operator loses the open grant', async table => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first)
+    const command = await previewFor(runtime, memberA, draft)
+    const gate = first.gateRead('integration_yida_credential_materials')
+    const approving = runtime.approve(memberA, command) as Promise<Approval>
+    let removing: ReturnType<typeof outcome> | undefined
+    try {
+      await reached(gate)
+      removing = outcome(table === 'user_roles' ? second.client.query(removeMember, [memberA.actorId])
+        : second.client.query("DELETE FROM role_permissions WHERE role_id='yida_members'"))
+      await blocked(second, first)
+    } finally { gate.release() }
+    const { grantId } = await approving
+    expect(await removing).toEqual({ ok: true })
+    const before = await evidence()
+    await rejected(runtime.submit(memberA, { grantId, submissionId: randomUUID() }), sendDenied)
+    await rejected(runtime.revoke(memberA, { grantId }), nonMember)
+    expect(await evidence()).toEqual(before)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    if (table === 'user_roles') await expect(runtime.revoke(memberB, { grantId })).resolves.toMatchObject({ revoked: true })
+  })
+
+  it('when removal locks first, submission waits and reads the committed removal before preparing anything', async () => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first)
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
+    const before = await evidence()
+    await second.client.query('BEGIN')
+    let pending: ReturnType<typeof outcome> | undefined
+    try {
+      await second.client.query(removeMember, [memberA.actorId])
+      pending = outcome(runtime.submit(memberA, { grantId, submissionId: randomUUID() }))
+      await blocked(first, second)
+    } finally { await second.client.query('COMMIT') }
+    expect(await pending).toEqual({ ok: false, code: sendDenied })
+    expect(await evidence()).toEqual(before)
+    expect([fake.token, fake.form]).toEqual([0, 0])
+  })
+
+  it('removal waits for the first execution snapshot, then the token loader waits for removal and refuses the exchange', async () => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first)
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
+    // After admission, stop the runner's first recheck between its user_roles
+    // and role_permissions reads, while the assignment lock is already held.
+    const gate = first.gateRead('role_permissions', 2)
+    await second.client.query('BEGIN')
+    const pending = outcome(runtime.submit(memberA, { grantId, submissionId: randomUUID() }))
+    try {
+      await reachedDuringSubmit(gate, pending)
+      expect(await tableRows(LEDGER)).toMatchObject([{ status: 'prepared' }])
+      // At the first send recheck, user_roles is held and users is still free.
+      // A version-first administrator cannot enter that gap.
+      await expect(owner.query('SELECT 1 FROM subject_authorization_versions WHERE subject_id=$1 FOR UPDATE NOWAIT', [memberA.actorId]))
+        .rejects.toMatchObject({ code: '55P03' })
+      const removing = outcome(second.client.query(removeMember, [memberA.actorId]))
+      await blocked(second, first)
+      gate.release()
+      expect(await removing).toEqual({ ok: true })
+      await blocked(first, second)
+      expect(first.statements.at(-1)).toContain('FROM user_roles')
+    } finally {
+      gate.release()
+      await second.client.query('COMMIT')
+    }
+    expect(await pending).toEqual({ ok: false, code: sendDenied })
+    expect([fake.token, fake.form]).toEqual([0, 0])
+    expect(await tableRows(RETRY_EVENTS)).toEqual([])
+  })
+
+  it.each([
+    ['admission', 'prepared', 0, 0],
+    ['token', 'prepared', 1, 0],
+    ['token failure', 'prepared', 1, 0],
+    ['claim', 'outcome_unknown', 1, 0],
+    ['form', 'acknowledged', 1, 1],
+  ] as const)('removal during %s stops the next send step and preserves the durable result', async (stage, status, tokens, forms) => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first, http(stage === 'token failure'))
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
+    const gate = stage === 'claim' || stage === 'admission' ? first.gateCommit(stage)
+      : stage === 'form' ? fake.gateForm() : fake.gateToken()
+    const pending = outcome(runtime.submit(memberA, { grantId, submissionId: randomUUID() }))
+    try {
+      await reachedDuringSubmit(gate, pending)
+      expect((await second.client.query(removeMember, [memberA.actorId])).rowCount).toBe(1)
+    } finally { gate.release() }
+    // The final observation also rechecks membership. Only B can see the result.
+    expect(await pending).toEqual({ ok: false, code: sendDenied })
+    expect([fake.token, fake.form]).toEqual([tokens, forms])
+    expect(await tableRows(LEDGER)).toMatchObject([{ status, owner_id: fixed.actorId }])
+    expect(await tableRows(RETRY_EVENTS)).toEqual([])
+    await expect(runtime.observe(memberB, { grantId })).resolves.toMatchObject({
+      approval: { status: 'admitted', remainingAttempts: 0 }, delivery: { status },
+    })
   })
 
   it.each(['original', 'equal_integer', 'equal_decimal_exact'])('confirmed admission drives one actual token/claim/form/ACK, then refresh only observes: %s', async mode => {
@@ -1355,15 +1713,16 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     expect(await draftCounts()).toEqual(sealed)
   })
 
-  // R-71 ⑦.5 RC14 (plan §3.7 layer 2): a legacy record registered by the cut-over reconciliation occupies the
-  // 091 create fence for its seven keys, so the full owner send stack never creates it again. The legacy record
-  // carries the empty-allowed key (parentCode) as null, the planner folds it to '': the digests must still meet.
-  it('R-71 ⑦.5 RC14: a reconciled legacy record blocks the same seven keys at admission with zero form POST; another key still sends', async () => {
+  async function reconciliationFixture(held?: { gate: Latch; failure: boolean; twoPages?: boolean }) {
     const lib = path.join(root, 'plugins/plugin-integration-core/lib')
     const planner = await importNative(pathToFileURL(path.join(lib, 'yida-static-plan.mjs')).href) as {
       createYidaProtocolExample(): { config: Row; text: string } }
     const { createYidaReconciliationPort } = await importNative(pathToFileURL(path.join(lib, 'yida-reconciliation-port.mjs')).href) as {
-      createYidaReconciliationPort(options: Row): { step(input: Row): Promise<Row & { counts: Row }> } }
+      createYidaReconciliationPort(options: Row): {
+        step(input: Row): Promise<Row & { counts: Row }>
+        inspect(input: unknown): Promise<unknown>
+        abandon(input: unknown): Promise<unknown>
+      } }
     const receipt = (await import(pathToFileURL(path.join(root,
       'packages/core-backend/src/db/migrations/zzzz20261105033000_add_integration_yida_delivery_audit_receipt_unparsed.ts')).href)) as
       { YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL: string }
@@ -1373,6 +1732,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     // Deployment order: 033000 (reason CHECK) and 110300 (in ddl) before 110700.
     await owner.query(receipt.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL)
     await owner.query(reconcile.YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     const example = planner.createYidaProtocolExample()
     const sevenKey: Input = { config: { ...example.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form' } },
       rowsText: example.text, allocation: { mode: 'original' } }
@@ -1392,10 +1752,17 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       }
       if (pathname === '/v1.0/yida/forms/instances/advances/query') {
         calls.search++
+        if (held && calls.search === 1) {
+          held.gate.enter()
+          await held.gate.open
+          if (held.failure) return new Response('{}', { status: 500 })
+        }
         const body = JSON.parse(String(init.body)) as Row
-        expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', 1])
-        return new Response(JSON.stringify({ pageNumber: 1, totalCount: 1,
-          data: [{ formInstanceId: 'FINST-synthetic-legacy-1', formUuid: 'synthetic_owner_form', formData: legacy }] }), { status: 200 })
+        // The abandoned first read must be repeated before advancing.
+        const pageNumber = held?.twoPages ? [1, 1, 2][calls.search - 1] : 1
+        expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', pageNumber])
+        return new Response(JSON.stringify({ pageNumber, totalCount: held?.twoPages ? 2 : 1,
+          data: [{ formInstanceId: 'FINST-synthetic-legacy-' + pageNumber, formUuid: 'synthetic_owner_form', formData: legacy }] }), { status: 200 })
       }
       if (pathname === '/v1.0/yida/forms/instances') {
         calls.form++
@@ -1406,6 +1773,134 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const reconciler = createYidaReconciliationPort({ db: first.db, security,
       context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner', actorId: 'synthetic-owner' },
       fetch: fetchDouble, readEnablement: () => 'true', readProjectSheetsEnablement: () => undefined, timeoutMs: 10000, sleep: async () => {} })
+    return { reconciler, keyTargets, calls, draft, fetchDouble }
+  }
+
+  async function loggedReconciliation(gate?: Latch) {
+    const { createYidaReconciliationRuntime } = await import('../../src/integration/yida-reconciliation-runtime')
+    const { reconciler, keyTargets, calls } = await reconciliationFixture(gate ? { gate, failure: false, twoPages: true } : undefined)
+    await owner.query(readFileSync(path.join(root, 'packages/core-backend/migrations/096_create_integration_yida_initialization.sql'), 'utf8'))
+    await owner.query(YIDA_SAVED_CONNECTIONS_UP_SQL)
+    await owner.query(YIDA_CONFIG_ACTIONS_UP_SQL)
+    await owner.query('INSERT INTO integration_yida_initialization_anchor(slot,command_id,tenant_id,owner_id) VALUES (1,$1,$2,$3)',
+      [randomUUID(), fixed.tenantId, fixed.actorId])
+    const runtime = createYidaReconciliationRuntime({
+      database: { transaction: work => second.database.transaction(async trx => { await trx.query(PIN); return work(trx) }) },
+      readEnablement: () => 'true', readMultiTargetEnablement: () => 'true', fetch: async () => { throw new Error('Unexpected fetch') },
+    })
+    await runtime.createPluginCapability().activate({ createReconciliationPort: () => ({
+      step: input => reconciler.step(input as Row), inspect: reconciler.inspect, abandon: reconciler.abandon,
+    }) })
+    const commandId = randomUUID()
+    runtimes.push(runtime)
+    const request = { commandId, mode: 'count' as const, projectNo: 'DEMO-P1', projectKeyTarget: 'project',
+      expectedKeyTargets: keyTargets, pageSize: 1, pagesPerStep: 1 }
+    const log = () => tableRows('integration_yida_config_actions')
+    return { runtime, request, log, calls }
+  }
+
+  it.each([false, true])('logs both abandonments of a resumed command and deduplicates replays (role mode %s)', async role => {
+    const gate = latch()
+    const { runtime, request, log, calls } = await loggedReconciliation(gate)
+    if (role) await enableMembers()
+    const operator = role ? memberA : fixed, other = role ? memberB : fixed
+    const { commandId } = request
+    const attempt = outcome(runtime.step(operator, request))
+    try {
+      await reached(gate)
+      const actions = await log()
+      expect(actions.map(row => row.action).sort()).toEqual(['finish_reconciliation_step', 'start_reconciliation'])
+      expect(actions.every(row => row.operator_id === operator.actorId && row.owner_id === fixed.actorId
+        && row.command_id === commandId && row.outcome === 'started')).toBe(true)
+      expect(await runtime.abandon(other, {})).toMatchObject({ status: 'failed', lastErrorCode: 'ABORTED', commandId })
+    } finally { gate.release(); await attempt }
+    const resumed = await runtime.step(operator, request)
+    expect(resumed).toMatchObject({ status: 'running', nextPageNumber: 2 })
+    expect(await runtime.abandon(operator, {})).toMatchObject({ status: 'failed', lastErrorCode: 'ABORTED', commandId })
+    await rejected(runtime.abandon(operator, {}), 'YIDA_RECONCILE_NOT_FOUND')
+    const abandoned = (await log()).filter(row => row.action === 'abandon_reconciliation')
+    expect(abandoned.sort((a, b) => Number(a.result_version) - Number(b.result_version))).toMatchObject(
+      [other, operator].map(({ actorId }, i) => ({ operator_id: actorId, target_ref: resumed.targetRef,
+        outcome: 'started', command_id: commandId, result_version: i + 1 })))
+    const completed = await runtime.step(operator, request)
+    expect(completed.status).toBe('completed')
+    expect((await runtime.step(other, request)).status).toBe('completed')
+    await runtime.inspect(other, { runId: completed.runId })
+    expect(await log()).toHaveLength(5)
+    expect(calls).toMatchObject({ search: 3, form: 0 })
+  })
+
+  it('accepts only identical evidence on conflict, including a replay at the same run revision', async () => {
+    const { appendYidaConfigAction } = await import('../../src/integration/yida-config-actions')
+    const { request, log } = await loggedReconciliation()
+    const targetRef = String((await tableRows(TARGET))[0].target_ref)
+    const identity = { tenantId: fixed.tenantId, fixedOwnerId: fixed.actorId, operatorId: fixed.actorId }
+    const append = (event: Parameters<typeof appendYidaConfigAction>[2]) =>
+      second.database.transaction(trx => appendYidaConfigAction(trx, identity, event))
+    const start = { action: 'start_reconciliation', outcome: 'started', targetRef, commandId: request.commandId, resultVersion: 1 } as const
+    await append(start)
+    await expect(append({ ...start, resultVersion: 2 })).rejects.toThrow('YIDA_CONFIG_ACTION_CONFLICT')
+    const stop = { ...start, action: 'abandon_reconciliation', runUpdatedAt: '2026-12-28 09:00:00.000001+00' } as const
+    await append(stop)
+    await append(stop)
+    await append({ ...stop, runUpdatedAt: '2026-12-28 09:00:00.000002+00' })
+    expect(await log()).toHaveLength(3)
+  })
+
+  it('distinguishes a revoked credential from a missing reconciliation target with role mode off', async () => {
+    const { runtime, request, calls, log } = await loggedReconciliation()
+    const [target] = await tableRows(TARGET)
+    await second.material.revoke({ credentialRef: target.credential_ref, expectedGeneration: 1 })
+    await rejected(runtime.step(fixed, request), 'YIDA_RECONCILE_UNAVAILABLE')
+    await rejected(runtime.step(fixed, { ...request, targetRef: randomUUID() }), 'YIDA_RECONCILE_NOT_FOUND')
+    expect(await log()).toEqual([])
+    expect(calls.search).toBe(0)
+  })
+
+  it.each(['page', 'failure'])('a late reconciliation %s cannot write or resume after a credential change', async kind => {
+    const gate = latch()
+    const { reconciler, keyTargets, calls } = await reconciliationFixture({ gate, failure: kind === 'failure' })
+    const lib = path.join(root, 'plugins/plugin-integration-core/lib')
+    const { createInternalYidaTargetReanchorWriter, createInternalYidaApprovedTargetTransactionReader } =
+      await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)
+    const { createYidaReconciliationStore } = requireCjs(path.join(lib, 'yida-reconciliation-store.cjs'))
+    const store = createYidaReconciliationStore({ db: second.db, context: context() })
+    const read = createInternalYidaApprovedTargetTransactionReader({ security, context: context() })
+    const write = createInternalYidaTargetReanchorWriter({ security })
+    const request = { commandId: randomUUID(), mode: 'register', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
+      expectedKeyTargets: keyTargets }
+    const pending = outcome(reconciler.step(request))
+    try {
+      await reached(gate)
+      const db = second.db as { transaction<T>(callback: (trx: unknown) => Promise<T>): Promise<T> }
+      await db.transaction(async trx => {
+        const { target } = await read(trx)
+        const targetRef = target.target_ref
+        await store.abandonRunningInTransaction(trx, { targetRef, credentialGeneration: target.credential_generation })
+        const next = { ...material(), userId: 'synthetic-next-executor' }
+        await write({ query: (sql: string, params: unknown[]) => second.client.query(sql, params) },
+          { tenantId: context().tenantId, workspaceId: null, fixedOwnerId: context().ownerId, actingUserId: context().ownerId },
+          { commandId: randomUUID(), targetRef, credentialRef: target.credential_ref, expectedGeneration: 1, material: next,
+            executionIdentity: next.userId, organizationId: 'synthetic-organization' })
+      })
+    } finally { gate.release() }
+    expect(await pending).toEqual({ ok: false, code: 'YIDA_RECONCILE_CONFLICT' })
+    await rejected(reconciler.step(request), 'YIDA_RECONCILE_CONFLICT')
+    expect(calls).toEqual({ token: 1, search: 1, form: 0, other: 0 })
+    expect(await tableRows('integration_yida_reconciliation_runs')).toMatchObject([
+      { status: 'failed', last_error_code: 'ABORTED', credential_generation: 1, pages_done: 0 }])
+    expect(await tableRows('integration_yida_reconciliation_pages')).toEqual([])
+    expect(await tableRows(LEDGER)).toEqual([])
+    const fresh = await reconciler.step({ ...request, commandId: randomUUID() })
+    expect([fresh.status, fresh.counts.registered]).toEqual(['completed', 1])
+    expect((await tableRows(LEDGER))[0].credential_generation).toBe(2)
+  })
+
+  // R-71 ⑦.5 RC14 (plan §3.7 layer 2): a legacy record registered by the cut-over reconciliation occupies the
+  // 091 create fence for its seven keys, so the full owner send stack never creates it again. The legacy record
+  // carries the empty-allowed key (parentCode) as null, the planner folds it to '': the digests must still meet.
+  it('R-71 ⑦.5 RC14: a reconciled legacy record blocks the same seven keys at admission with zero form POST; another key still sends', async () => {
+    const { reconciler, keyTargets, calls, draft, fetchDouble } = await reconciliationFixture()
     const run = await reconciler.step({ commandId: randomUUID(), mode: 'register', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
       expectedKeyTargets: keyTargets })
     expect([run.status, run.counts.registered, run.counts.key_unmatchable, run.lastErrorCode]).toEqual(['completed', 1, 0, null])
