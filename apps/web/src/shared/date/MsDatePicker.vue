@@ -31,6 +31,7 @@ const emit = defineEmits<{
   invalid: [value: boolean]
   open: [value: boolean]
   select: [value: string]
+  reconfirm: [value: string]
 }>()
 
 type ErrorKind = 'confirm' | 'incomplete' | 'invalid' | 'range'
@@ -202,10 +203,14 @@ function onBlur(event: FocusEvent): void {
 }
 
 function accept(value: string): void {
+  const confirmingHeld = pendingWord || errorKind.value !== null
   draft.value = value
   showError.value = false
   setError(null)
-  if (accepted.value === value) return
+  if (accepted.value === value) {
+    if (confirmingHeld) emit('reconfirm', value)
+    return
+  }
   accepted.value = value
   emit('update:modelValue', value)
 }
@@ -243,6 +248,12 @@ function pick(value: string | null): void {
   emit('select', value)
   input.value?.focus()
   open.value = false
+}
+
+function pickQuick(which: 'today' | 'tomorrow' | 'monday'): void {
+  anchor.value = currentDay()
+  const iso = which === 'today' ? anchor.value : which === 'tomorrow' ? tomorrowIso.value : nextMondayIso.value
+  pick(iso)
 }
 
 function openCalendar(): void {
@@ -315,14 +326,14 @@ function onButtonClick(event: MouseEvent): void {
 let handlingEscape = false
 
 function onEnter(event: KeyboardEvent): void {
-  if (event.isComposing || composing) return
+  if (event.isComposing || composing || event.keyCode === 229) return
   event.preventDefault()
   if (!confirmDateWord(event) && (props.commitOnChange || errorKind.value === 'confirm')) commit(event)
   revealIfLeft()
 }
 
 function onEscape(event: KeyboardEvent): void {
-  handlingEscape = !event.isComposing && !composing && (open.value || draft.value !== displayValue(accepted.value))
+  handlingEscape = event.keyCode !== 229 && !event.isComposing && !composing && (open.value || draft.value !== displayValue(accepted.value))
   if (!handlingEscape) return
   event.preventDefault()
   event.stopPropagation()
@@ -330,7 +341,7 @@ function onEscape(event: KeyboardEvent): void {
 }
 
 function onEscapeUp(event: KeyboardEvent): void {
-  if (handlingEscape) event.stopPropagation()
+  if (handlingEscape && event.keyCode !== 229) event.stopPropagation()
   handlingEscape = false
 }
 
@@ -373,6 +384,8 @@ watch(
     draft.value = displayValue(next)
     open.value = false
     showError.value = false
+    composing = false
+    handlingEscape = false
     setError(validationError(next), false, contextChanged)
   },
 )
@@ -491,9 +504,9 @@ defineExpose({ focus, openCalendar })
           @cancel="resetDraft"
         />
         <div v-if="quick" class="ms-date__quick" role="group" :aria-label="isZh ? '快捷日期' : 'Quick dates'">
-          <button type="button" data-ms-date-quick="today" :disabled="quickDisabled(anchor)" @click="pick(anchor)">{{ isZh ? '今天' : 'Today' }}</button>
-          <button type="button" data-ms-date-quick="tomorrow" :disabled="quickDisabled(tomorrowIso)" @click="pick(tomorrowIso)">{{ isZh ? '明天' : 'Tomorrow' }}</button>
-          <button type="button" data-ms-date-quick="next-monday" :disabled="quickDisabled(nextMondayIso)" @click="pick(nextMondayIso)">{{ isZh ? '下周一' : 'Next Monday' }}</button>
+          <button type="button" data-ms-date-quick="today" :disabled="quickDisabled(anchor)" @click="pickQuick('today')">{{ isZh ? '今天' : 'Today' }}</button>
+          <button type="button" data-ms-date-quick="tomorrow" :disabled="quickDisabled(tomorrowIso)" @click="pickQuick('tomorrow')">{{ isZh ? '明天' : 'Tomorrow' }}</button>
+          <button type="button" data-ms-date-quick="next-monday" :disabled="quickDisabled(nextMondayIso)" @click="pickQuick('monday')">{{ isZh ? '下周一' : 'Next Monday' }}</button>
         </div>
         <button type="button" class="ms-date__clear" data-ms-date-clear @click="pick('')">{{ isZh ? '清除' : 'Clear' }}</button>
       </div>
