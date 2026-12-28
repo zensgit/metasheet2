@@ -16,6 +16,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive } from 'vue'
 import ElementPlus from 'element-plus'
+import { installElearningAutomation } from '../src/plugins/elearningAutomation'
+import mainSource from '../src/main.ts?raw'
 
 import MetaAutomationFlowView from '../src/multitable/components/MetaAutomationFlowView.vue'
 import MetaAutomationManager from '../src/multitable/components/MetaAutomationManager.vue'
@@ -408,11 +410,12 @@ function managerClient(rules: AutomationRule[], logs: AutomationExecution[]) {
   return { client, calls }
 }
 
-function mountManager(props: Record<string, unknown>) {
+function mountManager(props: Record<string, unknown>, installTraining = true) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp({ render: () => h(MetaAutomationManager, { visible: true, sheetId: 'sheet_1', fields, views: [], ...props }) })
   app.use(ElementPlus)
+  if (installTraining) app.use(installElearningAutomation)
   app.mount(container)
   mountedApps.push(app)
   return { container }
@@ -681,6 +684,19 @@ describe('manager: 从模板新建', () => {
       }
       return { send, calls, panel, find, change }
     }
+
+    it('registers the learning template in the app before the router can mount the manager', () => {
+      expect(mainSource).toContain("import { installElearningAutomation } from './plugins/elearningAutomation'")
+      const install = mainSource.search(/^\s*app\.use\(installElearningAutomation\)/m)
+      expect(install).toBeGreaterThanOrEqual(0)
+      expect(install).toBeLessThan(mainSource.indexOf('app.use(router)'))
+    })
+
+    it('hides training when the host has no training template, even with the feature enabled', async () => {
+      const { container } = mountManager({ client: managerClient([], []).client }, false)
+      await flushPromises()
+      expect(q(await openTemplates(container), entry)).toBeNull()
+    })
 
     it('does not offer organization training without the learning feature', async () => {
       flags.elearning = false

@@ -45,12 +45,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { provideElearningDraft } from '../../composables/useElearningDraft'
-import { useLocale } from '../../composables/useLocale'
-import type { OnboardingCourse, OnboardingInput } from '../../services/elearningOnboarding'
-import ElearningOnboardingSection from '../../views/ElearningOnboardingSection.vue'
-import type { FlowTriggerCard, FlowEditStep } from '../automationFlowView'
-import MetaAutomationFlowEditPanel from './MetaAutomationFlowEditPanel.vue'
+import { provideElearningDraft } from '../composables/useElearningDraft'
+import { useLocale } from '../composables/useLocale'
+import type { OnboardingCourse, OnboardingInput } from '../services/elearningOnboarding'
+import ElearningOnboardingSection from './ElearningOnboardingSection.vue'
+import type { FlowTriggerCard, FlowEditStep } from '../multitable/automationFlowView'
+import MetaAutomationFlowEditPanel from '../multitable/components/MetaAutomationFlowEditPanel.vue'
 
 const router = useRouter()
 const session = provideElearningDraft()

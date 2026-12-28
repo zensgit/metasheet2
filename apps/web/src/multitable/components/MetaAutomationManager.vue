@@ -753,7 +753,7 @@
               <span v-if="!offer.open" class="meta-automation__template-reason" data-template-locked-reason="true">{{ automationTemplateLockedReason(offer, isZh) }}</span>
             </button>
           </div>
-          <MetaAutomationOnboardingTemplate v-if="hasLearning && showTraining" :key="sheetId" />
+          <component :is="trainingTemplate" v-if="hasLearning && showTraining" :key="sheetId" />
         </section>
 
         <!-- Rule list -->
@@ -961,7 +961,8 @@
 <script setup lang="ts">
 import MetaBatchResultConfig from './MetaBatchResultConfig.vue'
 import { copyText } from '../../utils/clipboard'
-import { ref, computed, defineAsyncComponent, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, inject, watch, onBeforeUnmount } from 'vue'
+import { trainingTemplateKey } from '../trainingTemplate'
 import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElTag } from 'element-plus'
 import {
   forEachWithConcurrency,
@@ -2014,8 +2015,8 @@ function closeRuleEditor() {
 const featureFlags = useFeatureFlags()
 const showTemplates = ref(false)
 // An organization-wide learning rule never becomes a sheet rule or inherits sheet permissions.
-const MetaAutomationOnboardingTemplate = defineAsyncComponent(() => import('./MetaAutomationOnboardingTemplate.vue'))
-const hasLearning = computed(() => featureFlags.hasFeature('elearning'))
+const trainingTemplate = inject(trainingTemplateKey, null)
+const hasLearning = computed(() => trainingTemplate !== null && featureFlags.hasFeature('elearning'))
 const showTraining = ref(false)
 watch([showTemplates, showRuleEditor, showForm, hasLearning, () => props.visible, () => props.sheetId], () => {
   showTraining.value = false
