@@ -1348,6 +1348,8 @@ async function main() {
     const ng = await runHandoffTerminalGate(notGoverned.deps)
     assert.deepEqual({ allowed: ng.allowed, governed: ng.governed }, { allowed: true, governed: false }, 'a not-governed project passes as today, even with a lease at G0')
     assert.deepEqual(notGoverned.calls, ['readGeneration', 'readRefreshState'], 'no G1 for a not-governed project')
+    const unreadWrite = await runHandoffTerminalGate({ ...env([GEN()], [readOf(consult())]).deps, writeUnfinished: async () => null })
+    assert.deepEqual({ allowed: unreadWrite.allowed, reason: unreadWrite.reason }, { allowed: false, reason: 'unreadable' })
     const leased = await runHandoffTerminalGate(env([GEN({ leaseId: 'lease_abandoned' }), GEN()], [readOf(COMPLETE_SETTLED())]).deps)
     assert.deepEqual({ allowed: leased.allowed, reason: leased.reason }, { allowed: false, reason: 'lease_in_flight' })
     const epoch = await runHandoffTerminalGate(env([GEN(), GEN({ fencingEpoch: 8 })], [readOf(COMPLETE_SETTLED())]).deps)

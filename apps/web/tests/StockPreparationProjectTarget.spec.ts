@@ -1764,6 +1764,26 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     for (const wrong of ['表里还没有数据', '之前拉取的数据']) expect(unread.textContent).not.toContain(wrong)
   })
 
+  it('on a table shared by all projects, the board itself says that the last write is unfinished', async () => {
+    routeBoardWithRows({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [disabledError()]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('上次没有写完')
+    expect(testid(root, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次没有写完')
+    expect(testid(root, 'stock-prep-project-board-next-step')?.textContent).toContain('请先不要导出')
+  })
+
+  it('a shared table with unreadable write marks shows unknown progress and disables export', async () => {
+    routeBoardWithRows({ pullProgressUnread: true })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [disabledError()]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('看不到进度')
+    expect(testid(root, 'stock-prep-project-board-pull-state')?.textContent).toContain('拉取进度')
+    expect(testid(root, 'stock-prep-project-board-next-step')).toBeNull()
+    expect((testid(root, 'stock-prep-project-board-export') as HTMLButtonElement).disabled).toBe(true)
+    expect(root.textContent).not.toContain('上次没有写完')
+  })
+
   it('shows the board before the sheet answers, without guessing progress or the next step', async () => {
     routeBoardWithRows()
     let answer: (state: StockPrepProjectTargetState) => void = () => {}

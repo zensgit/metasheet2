@@ -38,6 +38,8 @@ export interface StockPreparationFillTarget {
 
 /** The frozen board projection. Mirrors STOCK_PREPARATION_PROJECT_BOARD_KEYS server-side. */
 export interface StockPreparationProjectBoard {
+  /** Only when the shared stock table's last write could not be verified. */
+  pullProgressUnread?: boolean
   /** Client capability from the authorized board response header. */
   assistantEnabled?: boolean
   tenantId: string
@@ -104,6 +106,9 @@ export interface StockPreparationProjectBoard {
    * `parseStockPrepPullBatchBoardStanza` (pullBatch.ts), which answers `null` when the key is absent (C6: nothing renders).
    */
   pullBatch?: unknown
+  /** Only when all projects share one table, and only while a write of this project is unfinished; the project's own table says it in its target state. */
+  lastPullOutcome?: string
+  lastPullCode?: string
 }
 
 /**

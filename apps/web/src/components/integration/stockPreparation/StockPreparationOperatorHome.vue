@@ -192,7 +192,9 @@
         >{{ bi('清除筛选', 'Clear filters') }}</button>
       </div>
       <p v-if="fillUnread" class="sp-home__hidden-banner" data-testid="stock-prep-operator-home-counts-unread">
-        {{ bi('各项目填完了没有，现在还没有读到。过一会儿请刷新页面；一直这样请联系管理员。', 'Whether the projects are filled in has not been read yet. Refresh the page shortly; if it stays like this, contact an administrator.') }}
+        {{ sharedPullUnread
+          ? bi('暂时看不到拉取进度，导出已暂停。请稍后刷新。', 'Pull progress is unavailable. Refresh shortly to check which projects can be exported.')
+          : bi('各项目填完了没有，现在还没有读到。过一会儿请刷新页面；一直这样请联系管理员。', 'Whether the projects are filled in has not been read yet. Refresh the page shortly; if it stays like this, contact an administrator.') }}
       </p>
       <div
         class="sp-home__cards" data-testid="stock-prep-operator-home-cards"
@@ -865,14 +867,15 @@ const countedProjects = computed(() => directoryProjects.value.map((project) => 
   return typeof rowCount === 'number' ? { ...project, pulledRowCount: rowCount } : project
 }))
 const registeredNos = computed(() => new Set(directoryProjects.value.filter(({ archived }) => typeof archived === 'boolean').map(({ projectNo }) => projectNo)))
-/** Without sheets of their own no project is counted there, and a missing registry list says nothing. */
-const fillUnread = computed(() => props.countsUnread === true && registeredNos.value.size > 0)
+/** Shared projects use the write marks. Only projects with their own sheets depend on the registry counts. */
+const sharedPullUnread = computed(() => props.directory?.pullProgressUnread === true)
+const fillUnread = computed(() => sharedPullUnread.value || (props.countsUnread === true && registeredNos.value.size > 0))
 /** Every project this page knows, including the ones this computer removed from the list. */
 const allCards = computed(() => {
   const built = buildOperatorHomeCards(countedProjects.value, props.memory ?? [])
   if (!fillUnread.value) return sortOperatorHomeCards(built)
   // Neither the directory nor what this computer remembers says whether rows of a project sheet are still open.
-  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && registeredNos.value.has(card.projectNo)
+  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && (sharedPullUnread.value || registeredNos.value.has(card.projectNo))
     ? { ...card, posture: stockPrepPosture({ progressUnknown: true }), postureFromMemory: false } : card))
 })
 const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)

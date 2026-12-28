@@ -206,8 +206,8 @@ const PULL_GAP_TEXT: Readonly<Record<StockPrepPullGap, { zh: string; en: string;
   unfinished: {
     zh: '上次拉取没有写完,表里可能只有一部分数据,请先不要导出。',
     en: 'The last pull did not finish writing. The table may hold only part of the data, so please do not export yet.',
-    pullZh: '再拉取一次,会接着写完;如果同事正在拉取这个项目,请等他写完再看。',
-    pullEn: 'Pull once more and the rest is written; if a colleague is pulling this project right now, wait until that is done.',
+    pullZh: '再拉取一次,会接着写完;如果同事正在拉取这个项目,请等他写完再看。再拉取后还是这样,请看拉取结果里没有写进去或要确认的行;处理不了请联系平台管理员。',
+    pullEn: 'Pull once more and the rest is written; if a colleague is pulling this project right now, wait until that is done. If this stays after another pull, look in the pull result for rows that were not written or need a decision; if you cannot settle them, contact the platform admin.',
     askZh: '请联系拉取人员再拉取一次,会接着写完。',
     askEn: 'Ask a pull operator (拉取人员) to pull once more; the rest is then written.',
   },
