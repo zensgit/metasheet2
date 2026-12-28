@@ -1,13 +1,15 @@
 import { types } from 'node:util'
+import { resolveYidaIdentity, yidaFixedActor, yidaOperator, yidaOwnerRoleEnabled } from './yida-owner-identity'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import {
   createInternalYidaSendExecutionAuthority,
+  YidaSendApprovalError,
   yidaSendApprovalErrorCode,
   type YidaSendExecutionPrimitives,
   type YidaSourceBindingReauthorizer,
 } from './yida-send-approval-service'
 import {
-  createYidaIssueConfirmWriteCondition, yidaIssueConfirmLiveRecheck, type YidaIssueConfirmRecheck,
+  createYidaIssueConfirmWriteCondition, yidaIssueConfirmLiveRecheck, type YidaIssueConfirmRecheck, type YidaIssueConfirmRecheckActor,
 } from './yida-issue-confirm-writeback-authority'
 
 // Host private: authentication supplies actor, and the actual core authority
@@ -68,7 +70,7 @@ export type YidaOwnerPrepareDraftInput = Readonly<{ config: unknown; rowsText: s
 export type YidaOwnerProveDraftOwnerInput = Readonly<{ targetRef?: string }>
 export type YidaOwnerPreviewInput = Readonly<{ operationId: string; rowKey: string; targetRef?: string }>
 export type YidaOwnerApproveInput = YidaOwnerPreviewInput & Readonly<{
-  confirmationId: string; ttlMs?: number; planDigest?: string; rowPayloadDigest?: string
+  confirmationId: string; ttlMs?: number; planDigest?: string; rowPayloadDigest?: string; previewDigest?: string
 }>
 export type YidaOwnerGrantInput = Readonly<{ grantId: string }>
 export type YidaOwnerSubmitInput = YidaOwnerGrantInput & Readonly<{ submissionId: string; retryConfirmed?: true }>
@@ -422,10 +424,10 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     return state.draining
   }
   function execute<T>(inputActor: unknown, options: unknown, requiresEnablement: boolean,
-    work: (authority: Authority, state: Registration, context: YidaOwnerActor, checkpoint: () => void, signal: AbortSignal, tracked: Tracked,
+    work: (authority: Authority, state: Registration, identity: YidaIssueConfirmRecheckActor, checkpoint: () => void, signal: AbortSignal, tracked: Tracked,
       database: RunDatabase) => Promise<T>): Promise<T> {
     try {
-      const context = actor(inputActor), caller = signalOf(options), state = active
+      const operator = actor(inputActor), caller = signalOf(options), state = active
       if (terminal || !state || state.closed) fail('INACTIVE')
       // Gate 1 (R-71 ⑦.1): the caller's signal is read exactly once, here, before anything is
       // admitted. It is NOT subscribed to the run: once admission has committed (one-time grant
@@ -474,23 +476,39 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
       // Queue work only after the ORIGINAL promise is recorded. This also
       // handles a plugin factory synchronously requesting deactivation.
       run.pending = Promise.resolve().then(async () => {
+        let approverMismatch = false
         try {
           checkpoint()
-          const primitives = state.createPrimitives(context)
+          // The plugin's two factories are synchronous and need the fixed scope
+          // before admission starts. Only in role mode, look up the immutable id
+          // without taking locks. No permission or material is read here. Every
+          // action still locks the operator and verifies the actual target itself.
+          const roleMode = yidaOwnerRoleEnabled()
+          const identity = roleMode ? await database.transaction(async trx => {
+            const target = await trx.query(`SELECT owner_id FROM integration_yida_approved_target
+              WHERE slot = 1 AND tenant_id = $1 AND workspace_id IS NULL`, [operator.tenantId])
+            if (target.rows.length !== 1) throw new YidaSendApprovalError('NOT_FOUND')
+            return Object.freeze({ fixedOwnerId: id(target.rows[0].owner_id), operatorId: operator.actorId, tenantId: operator.tenantId })
+          }) : resolveYidaIdentity(null, operator, 'candidate') ?? fail('UNAVAILABLE')
+          const primitives = state.createPrimitives(yidaFixedActor(identity))
           checkpoint()
           // Captured once per run: a switch flip mid-run cannot widen this authority.
-          const authority = createInternalYidaSendExecutionAuthority({ database, security, context, primitives,
+          const authority = createInternalYidaSendExecutionAuthority({ database, security, context: operator, primitives,
+            ...(roleMode ? { fixedOwnerId: identity.fixedOwnerId } : {}),
             ...(multiTargetOn() ? { multiTarget: true } : {}), ...(sheetSourceOn() ? { sheetSource: true } : {}),
             unboundTestTargetRefs: unboundTestTargetRefs(),
             ...(checkSetting ? { checkSetting } : {}),
-            ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) })
+            ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) }, () => { approverMismatch = true })
           checkpoint()
-          return await checked(() => work(authority, state, context, checkpoint, controller.signal, tracked, database))
+          return await checked(() => work(authority, state, Object.freeze({ ...identity, workspaceId: null }),
+            checkpoint, controller.signal, tracked, database))
         } catch (error) {
           // A private core/plugin boundary may already have closed a host
           // cancellation to UNAVAILABLE. Local lifetime/control takes priority
           // without reading that foreign error or pretending its work settled.
           try { checkpoint() } catch (control) { closeError(control) }
+          // Restore only a host-confirmed refusal. Never inspect a plugin error.
+          if (approverMismatch) throw new YidaSendApprovalError('APPROVER_MISMATCH')
           closeError(error)
         }
         finally {
@@ -521,12 +539,12 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
   // YIDA_ISSUE_CONFIRM_WRITEBACK_UNWRITTEN above) is never silent either; a run that finished
   // normally with a written_inactive row is WRITEBACK_WRITTEN_INACTIVE plus its count (D3-1), so a date written where the
   // fill view does not show it is never silent.
-  function issueConfirmAfterAcknowledged(owner: YidaOwnerActor, ledgerId: string): void {
-    const pending = execute(owner, {}, false, async (_authority, state, fixed, _checkpoint, _signal, _tracked, database) => {
+  function issueConfirmAfterAcknowledged(operator: YidaOwnerActor, ledgerId: string): void {
+    const pending = execute(operator, {}, false, async (_authority, state, identity, _checkpoint, _signal, _tracked, database) => {
       if (!state.createIssueConfirmWriteback) return undefined
-      const writeback = record(state.createIssueConfirmWriteback(Object.freeze({ context: fixed,
-        recheck: (request: unknown) => issueConfirmRecheck(database, fixed, request),
-        writeCondition: (request: unknown) => createYidaIssueConfirmWriteCondition(fixed, request),
+      const writeback = record(state.createIssueConfirmWriteback(Object.freeze({ context: yidaFixedActor(identity),
+        recheck: (request: unknown) => issueConfirmRecheck(database, identity, request),
+        writeCondition: (request: unknown) => createYidaIssueConfirmWriteCondition(identity, request),
         testTargetRefs: Object.freeze([...unboundTestTargetRefs()]) })), ['run'])
       if (typeof writeback.run !== 'function' || types.isProxy(writeback.run)) fail('UNAVAILABLE')
       return writebackView(await (writeback.run as (input: unknown) => Promise<unknown>)({ ledgerIds: [ledgerId] }))
@@ -621,9 +639,12 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     },
     approve(context: YidaOwnerActor, supplied: YidaOwnerApproveInput) {
       return input(() => {
-        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'],
+        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest',
+          ...(yidaOwnerRoleEnabled() ? ['previewDigest'] : [])],
           ['operationId', 'rowKey', 'confirmationId'])
         if (Object.hasOwn(parsed, 'targetRef') && !multiTargetOn()) fail('INPUT')
+        if (Object.hasOwn(parsed, 'previewDigest') && (typeof parsed.previewDigest !== 'string'
+          || !/^[0-9a-f]{64}$/.test(parsed.previewDigest) || Object.hasOwn(parsed, 'planDigest'))) fail('INPUT')
         if (Object.hasOwn(parsed, 'planDigest') || Object.hasOwn(parsed, 'rowPayloadDigest')) {
           if (!Object.hasOwn(parsed, 'targetRef') || typeof parsed.planDigest !== 'string' || typeof parsed.rowPayloadDigest !== 'string'
             || !/^[0-9a-f]{64}$/.test(parsed.planDigest) || !/^[0-9a-f]{64}$/.test(parsed.rowPayloadDigest)) fail('INPUT')
@@ -649,21 +670,21 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
           ...(parsed.retryConfirmed === true ? { retryConfirmed: true as const } : {}) }
       }, parsed => {
         let received: { actor: YidaOwnerActor; response: unknown } | undefined
-        const sent = execute(context, options, true, async (authority, state, fixed, checkpoint, signal, tracked) => {
+        const sent = execute(context, options, true, async (authority, state, identity, checkpoint, signal, tracked) => {
           // Gate 6 (R-71 ⑦.1, c4): checkpoint BEFORE the request only. A Response that has already
           // been received is a fact about the remote system; re-checking after it resolved would turn
           // a received 2xx into outcome_unknown when the switch flipped or the host closed mid-flight.
           // The dependency is still tracked so drain waits for it, and the pre-output checkpoint
           // below still refuses to expose the result while OFF/closed (the ledger is the record).
           const boundFetch: typeof fetch = async (request, init) => { checkpoint(); return tracked(fetcher(request, init)) }
-          const port = record(state.createSendPort(Object.freeze({ context: fixed, authority, fetch: boundFetch, readEnablement, timeoutMs })),
+          const port = record(state.createSendPort(Object.freeze({ context: yidaFixedActor(identity), authority, fetch: boundFetch, readEnablement, timeoutMs })),
             ['submit', 'inspect'], ['submit'])
           if (typeof port.submit !== 'function' || types.isProxy(port.submit)) fail('UNAVAILABLE')
           const submit = port.submit as Send
           checkpoint()
           const response = await submit(parsed, { signal })
           // Y9: kept for the after-submit step only (a binding with the write-back capability); read nowhere else.
-          if (state.createIssueConfirmWriteback) received = { actor: fixed, response }
+          if (state.createIssueConfirmWriteback) received = { actor: yidaOperator(identity), response }
           checkpoint()
           return submitView(response, parsed.grantId)
         })
@@ -714,7 +735,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     // the only rows it can add are trace rows, the only cell it can change is issueConfirmDate.
     issueConfirmWriteback(context: YidaOwnerActor, supplied: YidaOwnerIssueConfirmWritebackInput) {
       return input(() => writebackInput(supplied),
-        parsed => execute(context, {}, false, async (authority, state, fixed, _checkpoint, _signal, _tracked, database) => {
+        parsed => execute(context, {}, false, async (authority, state, identity, _checkpoint, _signal, _tracked, database) => {
           if (!state.createIssueConfirmWriteback || !state.issueConfirmWritebackEnabled) fail('UNAVAILABLE')
           // Switch OFF (a flip after the route's 404 check): refused before any proof, read or write.
           let on = false
@@ -724,9 +745,9 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
           // owner of every target), so a refused caller learns nothing and nothing is read; the per-row re-check under
           // the sheet lease follows inside the run.
           await authority.proveDraftTarget({})
-          const writeback = record(state.createIssueConfirmWriteback(Object.freeze({ context: fixed,
-            recheck: (request: unknown) => issueConfirmRecheck(database, fixed, request),
-            writeCondition: (request: unknown) => createYidaIssueConfirmWriteCondition(fixed, request),
+          const writeback = record(state.createIssueConfirmWriteback(Object.freeze({ context: yidaFixedActor(identity),
+            recheck: (request: unknown) => issueConfirmRecheck(database, identity, request),
+            writeCondition: (request: unknown) => createYidaIssueConfirmWriteCondition(identity, request),
             testTargetRefs: Object.freeze([...unboundTestTargetRefs()]) })), ['run'])
           if (typeof writeback.run !== 'function' || types.isProxy(writeback.run)) fail('UNAVAILABLE')
           return writebackView(await (writeback.run as (input: unknown) => Promise<unknown>)(parsed))

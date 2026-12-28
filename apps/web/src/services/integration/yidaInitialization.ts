@@ -1,6 +1,7 @@
 import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from '../../composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
 import type { YidaOwnerDraft, YidaOwnerDraftInput } from './yidaOwner'
+import { isYidaAction, membershipRefused, YIDA_MEMBERSHIP_REQUIRED, YIDA_ROLE_HEADERS, type YidaOwnerActivity } from './yidaOwnerActivity'
 
 export interface YidaInitializationMaterial {
   readonly appKey: string
@@ -60,6 +61,8 @@ export interface YidaInitializationState {
   readonly setupDraftsEnabled: boolean
   /** Owner status only. The server checks the switch and owner again on every change. */
   readonly credentialRotationEnabled: boolean
+  /** Display hint on GET only. Activity has its own live admission, including read-only platform admins. */
+  readonly ownerRoleEnabled?: true
 }
 /** Owner-run token-only connection test before initialization (ADR adr-yida-connection-test-20261028). */
 export interface YidaConnectionTestForm {
@@ -163,6 +166,7 @@ const endpoint = '/api/integration/yida-owner-send/initialization'
 // under it (packages/core-backend/src/routes/integration-yida-owner.ts). Draft and connection-test stay under endpoint.
 const connectionsEndpoint = '/api/integration/yida-owner-send/connections'
 const rotationEndpoint = '/api/integration/yida-owner-send/credential-rotation'
+const activityEndpoint = '/api/integration/yida-owner-send/owner-activity'
 const maximumBodyBytes = 1024 * 1024
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u
 const ownerErrors = {
@@ -174,6 +178,9 @@ const ownerErrors = {
   // Issue #7066: a saved connection of another application / revoked, unknown or another tenant's.
   YIDA_INITIALIZATION_APP_MISMATCH: [409], YIDA_INITIALIZATION_CONNECTION_REVOKED: [409],
 }
+const activityErrorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze({
+  ...ownerErrors, [YIDA_MEMBERSHIP_REQUIRED]: [403],
+})
 const rotationErrorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze({
   ...ownerErrors,
   YIDA_INITIALIZATION_TARGET_UNAVAILABLE: [409], YIDA_INITIALIZATION_GENERATION_CHANGED: [409],
@@ -245,7 +252,7 @@ function draft(value: unknown): YidaOwnerDraft {
     canSend: false, canApply: false, tokenIssued: false, externalWriteAttempted: false, rowCount: rows.length, rows: Object.freeze(rows), reused: row.reused })
 }
 const stateKeys: readonly string[] = ['commandId', 'status', 'draft', 'canSend', 'tokenIssued', 'externalWriteAttempted', 'sendEnabled']
-function state(value: unknown, expectedCommand: string | null, includeRotation: boolean): YidaInitializationState {
+function state(value: unknown, expectedCommand: string | null, statusRead: boolean): YidaInitializationState {
   // The server sends connectionTestEnabled only while its switch is on (absent = off), so this
   // bundle also reads an older backend; the key set stays closed either way.
   const probeBit = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'connectionTestEnabled')
@@ -257,7 +264,7 @@ function state(value: unknown, expectedCommand: string | null, includeRotation: 
   const keys = [...stateKeys, ...(probeBit ? ['connectionTestEnabled'] : []), ...(multiBit ? ['multiTargetEnabled'] : []),
     ...(formBit ? ['formFieldsReadEnabled'] : []), ...(savedBit ? ['savedConnectionsEnabled'] : []), ...(draftBit ? ['setupDraftsEnabled'] : [])]
   const row = object(value, keys, ['credentialGeneration', 'credentialChangedAt', 'credentialUnavailable',
-    ...(includeRotation ? ['credentialRotationEnabled'] : [])])
+    ...(statusRead ? ['credentialRotationEnabled', 'ownerRoleEnabled'] : [])])
   const commandId = uuid(row.commandId)
   if (expectedCommand !== null && commandId !== expectedCommand) invalid()
   if (row.canSend !== false || row.tokenIssued !== false || row.externalWriteAttempted !== false || typeof row.sendEnabled !== 'boolean'
@@ -268,6 +275,7 @@ function state(value: unknown, expectedCommand: string | null, includeRotation: 
   if (savedBit && typeof row.savedConnectionsEnabled !== 'boolean') invalid()
   if (draftBit && typeof row.setupDraftsEnabled !== 'boolean') invalid()
   if (has('credentialRotationEnabled') && typeof row.credentialRotationEnabled !== 'boolean') invalid()
+  if (has('ownerRoleEnabled') && row.ownerRoleEnabled !== true) invalid()
   const unavailable = has('credentialUnavailable')
   if (unavailable && (row.credentialUnavailable !== true || row.status !== 'initialized' || row.multiTargetEnabled !== true
     || has('credentialGeneration') || has('credentialChangedAt'))) invalid()
@@ -293,7 +301,24 @@ function state(value: unknown, expectedCommand: string | null, includeRotation: 
     connectionTestEnabled: row.connectionTestEnabled === true, multiTargetEnabled: row.multiTargetEnabled === true,
     formFieldsReadEnabled: row.formFieldsReadEnabled === true, savedConnectionsEnabled: row.savedConnectionsEnabled === true,
     setupDraftsEnabled: row.setupDraftsEnabled === true,
+    ...(row.ownerRoleEnabled === true ? { ownerRoleEnabled: true as const } : {}),
     credentialRotationEnabled: has('credentialRotationEnabled') && row.credentialRotationEnabled === true })
+}
+function ownerActivity(value: unknown): YidaOwnerActivity {
+  const row = object(value, ['members', 'entries', 'isMember'])
+  if (typeof row.isMember !== 'boolean' || !Array.isArray(row.members) || !Array.isArray(row.entries) || row.entries.length > 100) invalid()
+  function displayName(value: unknown): string {
+    if (typeof value !== 'string' || !value.trim() || Array.from(value).length > 128 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) invalid()
+    return value
+  }
+  const entries = row.entries.map(item => {
+    const { occurredAt, operatorName, action, form, started } = object(item, ['occurredAt', 'operatorName', 'action', 'form', 'started'])
+    if (typeof occurredAt !== 'string' || !isoPattern.test(occurredAt) || !Number.isFinite(Date.parse(occurredAt))
+      || new Date(occurredAt).toISOString() !== occurredAt || typeof started !== 'boolean' || !isYidaAction(action)
+      || (form !== null && (typeof form !== 'string' || !/^表单 (?:[1-9]|1[0-6])$/u.test(form)))) invalid()
+    return Object.freeze({ occurredAt, operatorName: operatorName === null ? null : displayName(operatorName), action, form, started })
+  })
+  return Object.freeze({ isMember: row.isMember, members: Object.freeze(row.members.map(displayName)), entries: Object.freeze(entries) })
 }
 function rotationInput(value: unknown): YidaRotationInput {
   try {
@@ -595,6 +620,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         response = await fetch(path, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
           headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...YIDA_ROLE_HEADERS,
             ...(path === endpoint && method === 'GET' ? {
               'X-MetaSheet-Yida-Targets-Version': '2', 'X-MetaSheet-Yida-Credential-Rotation-Version': '1',
             } : {}),
@@ -627,8 +653,12 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       } catch { current(); controller.abort(); invalid() }
       if (!response.ok) {
         const error = object(envelope.error, ['code'])
-        const statuses = path === rotationEndpoint ? rotationErrorStatuses : errorStatuses
+        const statuses = path === rotationEndpoint ? rotationErrorStatuses : path === activityEndpoint ? activityErrorStatuses : errorStatuses
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(statuses, error.code) || !statuses[error.code].includes(response.status)) invalid()
+        if (error.code === YIDA_MEMBERSHIP_REQUIRED || membershipRefused(response)) {
+          invalidate(YIDA_MEMBERSHIP_REQUIRED)
+          throw new YidaInitializationClientError(YIDA_MEMBERSHIP_REQUIRED)
+        }
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED'
           || error.code === 'YIDA_CONNECTION_TEST_DENIED' || error.code === 'YIDA_SETUP_DRAFT_DENIED'
           || error.code === 'YIDA_SAVED_CONNECTION_DENIED') invalidate(error.code)
@@ -642,9 +672,12 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       return result
     } finally { if (!independent) pending = false; clearTimeout(timeout); signal?.removeEventListener('abort', abort); controllers.delete(controller) }
   }
-  const initializationState = (expectedCommand: string | null, includeRotation = false) => (data: unknown) => state(data, expectedCommand, includeRotation)
+  const initializationState = (expectedCommand: string | null, statusRead = false) => (data: unknown) => state(data, expectedCommand, statusRead)
   return {
     dispose, assertCurrentSession,
+    readOwnerActivity(signal?: AbortSignal): Promise<YidaOwnerActivity> {
+      return request('GET', activityEndpoint, 200, undefined, signal, ownerActivity)
+    },
     async observe(signal?: AbortSignal): Promise<YidaInitializationState> {
       ready = false; initialized = null
       const result = await request('GET', endpoint, 200, undefined, signal, initializationState(commandId, true))

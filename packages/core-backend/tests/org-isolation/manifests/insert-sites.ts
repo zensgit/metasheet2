@@ -428,6 +428,7 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
   'integration_yida_target_reanchors | plugins/plugin-integration-core/lib/yida-approved-target-store.mjs | createApprovedTargetInternals.reanchorInTransaction | 9d575a41': 'column:tenant_id',
   'integration_yida_approved_target_audit | plugins/plugin-integration-core/lib/yida-approved-target-store.mjs | createApprovedTargetInternals.registerAdditionalInTransaction | 09897da3': 'parent:slot',
   'integration_yida_approved_target_audit | plugins/plugin-integration-core/lib/yida-approved-target-store.mjs | createApprovedTargetInternals.registerInTransaction | 7c02f8b8': 'parent:slot',
+  'integration_yida_config_actions | packages/core-backend/src/integration/yida-config-actions.ts | appendYidaConfigAction | a6076ba4': 'column:tenant_id',
   'integration_yida_credential_audit | plugins/plugin-integration-core/lib/yida-credential-material-store.cjs | createCredentialInternals.audit | 0101f7a5': 'parent:credential_ref',
   'integration_yida_credential_materials | plugins/plugin-integration-core/lib/yida-credential-material-store.cjs | createCredentialInternals.createInTransaction | f9c05313': 'column:tenant_id',
   'integration_yida_delivery_audit | plugins/plugin-integration-core/lib/yida-delivery-store.cjs | audit | d7a0f70e': 'parent:ledger_id',

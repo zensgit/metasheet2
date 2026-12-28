@@ -7099,8 +7099,8 @@ describe('UserManagementView', () => {
     const status = () => container!.querySelector('.user-admin__status--error')?.textContent?.trim()
     await waitForCondition(() => Boolean(status()))
     expect(status()).toBe(move
-      ? '已移入回收站：成功 1，失败 1。此账号已登记为宜搭负责人，请通过重置密码交接账号，不要删除。已在回收站的请先恢复。'
-      : 'Purged: 0 succeeded, 1 failed. This account is registered as the YiDa owner, so reset its password to hand it over instead of deleting it. If it is in the recycle bin, restore it first.')
+      ? '已移入回收站：成功 1，失败 1。此账号为宜搭固定登记账号，请保留，不要删除。已在回收站的请先恢复。'
+      : 'Purged: 0 succeeded, 1 failed. Keep this account for the fixed YiDa registration. If it is in the recycle bin, restore it first.')
   })
 
   it.each(['restore', 'purge'] as const)('reloads the previous recycle page after the last %s on the last page', async (action) => {

@@ -25,7 +25,7 @@ const FIXTURE_KEY = Symbol.for('metasheet.test.yida-host-boundary.fixture')
 // RBAC_BYPASS is not listed: no module under src/ reads it, so overriding it proves nothing.
 const ENV_KEYS = ['SKIP_PLUGINS', 'PORT', 'RBAC_TOKEN_TRUST', 'JWT_SECRET', 'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
   'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED', 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED',
-  'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED'] as const
+  'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED', 'INTEGRATION_YIDA_OWNER_ROLE_ENABLED'] as const
 const WINDOW_MS = 2000
 
 export type FixtureObservation = Readonly<{ called: boolean; securityType: string; owner: unknown; init: unknown; probe: unknown
@@ -199,6 +199,7 @@ export async function bootYidaHostBoundaryServer(): Promise<YidaHostBoundaryHarn
     delete process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED
     delete process.env.INTEGRATION_YIDA_RECONCILE_READ_ENABLED
     delete process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED
+    delete process.env.INTEGRATION_YIDA_OWNER_ROLE_ENABLED
     // Installed before import AND construction: the host binds globalThis.fetch into the owner
     // runtime inside its constructor, so the runtime can only ever reach this refusing stub.
     globalThis.fetch = (async () => {

@@ -288,14 +288,22 @@ function build(options, internals = {}) {
   // view carries the run's commandId, so an owner who lost it can resume the run with it instead.
   async function abandon(input) {
     try {
-      const parsed = record(input, [], ['targetRef'])
+      const parsed = record(input, [], ['targetRef', 'expectedRun'])
       const targetRef = Object.hasOwn(parsed, 'targetRef') ? id(parsed.targetRef) : undefined
+      const expectedRun = Object.hasOwn(parsed, 'expectedRun')
+        ? record(parsed.expectedRun, ['commandId', 'credentialGeneration', 'updatedAt']) : undefined
+      if (expectedRun) {
+        if (typeof expectedRun.commandId !== 'string' || !UUID.test(expectedRun.commandId)
+          || !Number.isInteger(expectedRun.credentialGeneration) || expectedRun.credentialGeneration < 1
+          || expectedRun.credentialGeneration > 2147483647) fail('INPUT')
+        id(expectedRun.updatedAt)
+      }
       enabled()
       const run = await db.transaction(async trx => {
         await trx.setTransactionIsolationLevel('read committed')
         const approved = await readTarget(trx, targetRef)
         return store.abandonRunningInTransaction(trx, { targetRef: approved.target.target_ref,
-          credentialGeneration: approved.target.credential_generation })
+          credentialGeneration: approved.target.credential_generation, expectedRun })
       })
       return view(store.projectRun(run), false)
     } catch (error) { closed(error) }

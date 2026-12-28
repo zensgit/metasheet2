@@ -191,7 +191,7 @@ CI 数字为写作时该 head 上 `gh pr checks` 的通过 / 跳过（跳过项�
 
 - **I 链已合 main（11-08，c058f8442）**：备料 BI 系列落在 I2 改写过的处理器里的只有一行（BI-1b 试算里的 pullBatch 上下文），已搬进受治理入口 `governedStockPrepPull.runDryRun`，HTTP 处理器委托入口，两条路径一致，测试 G-08 钉住；其余 BI 改动自动合并，路由快照未重钉；I5 补了 held(pull_batch_installing)（默认静默，T 层），对账测试第三个声明例外 P-INSTALLING:canApply；安装窗口的写锁拒绝不再落 failed。合并后的独立核验（Fable max，17 个变异）PASS；遗留 1 条 MEDIUM 测试缺口：「安装持有者的写锁拒绝 → held(pull_batch_installing)」目前逐层钉住（端口规则、对账测试夹具），还没有一条用真实安装租约端到端跑通的测试，列为后续小片。另一项 T 层默认：pull_batch_installing 归 held、默认静默（与 review_pending 一致），owner 可改为告警。
 - **宜搭栈与 main**：Y 系列最后一次合 main 在 914e439cf / c5481cdbf 前后；之后 main 上的备料改动（BI-2 等）与 Y7 / Y8 / Y9 在 project-targets、target-provisioning、写锁词表上文本相邻，合并时按 §4 处理。
-- **PR-B（Y10 面板与手册）**：/initialization 的 reconcileEnabled 显示位随 PR-B 发。首个 POST 前记下 commandId。后续按 [R-102a](adr-yida-credential-rotation-20261121.md) 执行。登记的负责人账号永久固定，更换凭据时系统中断运行中的对账，须用新命令重新完成对账后再推送。
+- **PR-B（Y10 面板与手册）**：/initialization 的 reconcileEnabled 显示位随 PR-B 发。首个 POST 前记下 commandId。后续按 [R-102a](adr-yida-credential-rotation-20261121.md) 执行。登记账号固定，负责人可按[操作手册](runbook-yida-owner-role-20261228.md)交接。更换凭据时系统中断运行中的对账，须用新命令重新完成对账后再推送。
 - **D17 b 的面板显示位**：/initialization 的 sheetSourceEnabled 与 web 区块留作后续小片。
 - **F1 / PR-6**：项目规格型号取值逻辑，等客户答复。
 - **本机环境**：

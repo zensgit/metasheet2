@@ -1,10 +1,64 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  __directorySyncInternalsForTests,
   buildDirectoryProjectedGovernanceGrantSet,
   buildDirectoryProjectedMemberGroupPlans,
+  createDirectoryIntegration,
+  updateDirectoryIntegration,
 } from '../../src/directory/directory-sync'
 
+const poolQuery = vi.hoisted(() => vi.fn())
+vi.mock('../../src/db/pg', () => ({ query: poolQuery, transaction: vi.fn() }))
+
 describe('directory member-group projection', () => {
+  it('refuses a YiDa operator role when creating or editing directory defaults', async () => {
+    const input = {
+      name: 'Test', corpId: 'test', appKey: 'test', appSecret: 'test', memberGroupDefaultRoleIds: ['sales_user'],
+    }
+    poolQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM directory_integrations')) return { rows: [{ corp_id: input.corpId, config: {} }] }
+      if (sql.includes('FROM roles')) return { rows: [{ id: 'sales_user' }] }
+      if (sql.includes('FROM role_permissions')) return { rows: [{ role_id: 'sales_user', permission_code: 'admin:yida-operate' }] }
+      throw new Error('Unexpected write')
+    })
+    const refusal = { name: 'DirectoryValidationError', message: expect.stringContaining('YiDa') }
+    await expect(createDirectoryIntegration(input)).rejects.toMatchObject(refusal)
+    await expect(updateDirectoryIntegration('dir-1', input)).rejects.toMatchObject(refusal)
+  })
+
+  it('skips a default that gained YiDa authority and still applies the other role and admission', async () => {
+    const assigned: unknown[] = []
+    const admitted: unknown[] = []
+    const query = async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM platform_member_groups')) return { rows: [{ id: 'group', description: 'marker' }] }
+      if (sql.includes('FROM role_permissions')) {
+        expect(params).toEqual([['sales_user', 'crm_user']])
+        return { rows: [
+          { role_id: 'sales_user', permission_code: ' admin:yida-operate\t' },
+          { role_id: 'crm_user', permission_code: 'admin:other' },
+        ] }
+      }
+      if (sql.includes('INSERT INTO user_roles')) {
+        assigned.push(params[1])
+        return { rows: [{ user_id: 'user' }] }
+      }
+      if (sql.includes('INSERT INTO user_namespace_admissions')) admitted.push(params[1])
+      return { rows: [] }
+    }
+    const result = await __directorySyncInternalsForTests.syncProjectedDepartmentMemberGroupsInTransaction(
+      { query }, [{ externalDepartmentId: 'dept', marker: 'marker', name: 'Test', memberUserIds: ['user'] }],
+      { defaultRoleIds: ['sales_user', 'crm_user'], defaultNamespaces: ['crm'], heldUserIds: new Set(['user']) },
+      'system:test',
+    )
+    expect(assigned).toEqual(['crm_user'])
+    expect(admitted).toEqual([['crm']])
+    expect(result).toMatchObject({
+      memberGroupDefaultRolesSkippedCount: 1,
+      memberGroupDefaultRoleAssignmentsCount: 1,
+      memberGroupDefaultNamespaceAdmissionsCount: 1,
+    })
+  })
+
   it('projects a selected department subtree to linked local users', () => {
     const departments = new Map([
       ['dept-root', { id: 'dept-root', parentId: null, name: '总部' }],

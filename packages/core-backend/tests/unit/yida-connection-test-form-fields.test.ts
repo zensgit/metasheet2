@@ -13,6 +13,7 @@ import type { Queryable } from '../../src/multitable/automation-durable-dispatch
 import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware,
   type YidaConnectionTestHttpPort, type YidaInitializationHttpPort, type YidaOwnerHttpPort } from '../../src/routes/integration-yida-owner'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../../src/integration/yida-owner-http-observation'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // ADR adr-yida-connection-test-20261028, addendum 2026-11-23: the form-definition read inside the same
 // 测试连接 click, behind INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED. CONTROL/QUERY CONTRACT ONLY: a synthetic
@@ -45,6 +46,8 @@ function fixture(options: { enablement?: unknown; formEnablement?: unknown; save
     let rows: Row[] = []
     const user = params?.[0]
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
     else if (/FROM user_roles\b/u.test(text)) rows = [{ role_id: 'admin' }]

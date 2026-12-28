@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { inspect } from 'node:util'
 import winston from 'winston'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { YIDA_SUBJECT_ENSURE } from '../utils/yida-subject-version'
 import { createYidaOwnerHttpRealdbFixture, draftInput, otherTenant, principals, sheetColumns, syntheticMaterial, tenant,
   type Data, type YidaOwnerHttpRealdbFixture } from '../utils/stock-preparation-yida-owner-http-fixture'
 
@@ -101,7 +102,7 @@ databaseSuite('YiDa initialization HTTP — empty slot, real JWT/live ACL, actua
           set('NODE_ENV', nodeEnv); for (const [key, value] of Object.entries(variant)) set(key, value)
           f.sql.length = 0
           denied(await f.http('POST', '/initialization', input(ready.commandId)), 503, 'YIDA_INITIALIZATION_ENCRYPTION_NOT_READY')
-          expect(f.sql.some(sql => /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql))).toBe(false)
+          expect(f.sql.some(sql => sql !== YIDA_SUBJECT_ENSURE && /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql))).toBe(false)
           expect(f.sql.at(-1)).toBe('ROLLBACK')
         }
       }
@@ -130,7 +131,7 @@ databaseSuite('YiDa initialization HTTP — empty slot, real JWT/live ACL, actua
           set('NODE_ENV', nodeEnv); for (const [name, value] of Object.entries(variant)) set(name, value)
           f.sql.length = 0
           denied(await f.http('POST', '/initialization', input(ready.commandId)), 503, 'YIDA_INITIALIZATION_ENCRYPTION_NOT_READY')
-          expect(f.sql.some(sql => /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql))).toBe(false)
+          expect(f.sql.some(sql => sql !== YIDA_SUBJECT_ENSURE && /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql))).toBe(false)
           expect(f.sql.at(-1)).toBe('ROLLBACK')
         }
       }

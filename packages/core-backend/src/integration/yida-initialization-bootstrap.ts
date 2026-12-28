@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, type YidaMembership } from './yida-owner-identity'
 import { lockNamespaceAdmissionReads } from '../rbac/namespace-admission'
 
 // ENCRYPTION_NOT_READY: the initialize path refused before any writer because the host's
@@ -98,6 +99,7 @@ function input(value: unknown) {
  * the runtime's own actor check runs first, in the same order (actor, then slot).
  * Its operator DB role needs SELECT plus UPDATE (row locks) on users, user_roles,
  * role_permissions, user_permissions, user_orgs and user_namespace_admissions.
+ * It also needs SELECT, INSERT and UPDATE on subject_authorization_versions.
  */
 export async function provisionYidaInitializationAnchor(
   { database }: { database: YidaInitializationDatabase },
@@ -112,13 +114,18 @@ export async function provisionYidaInitializationAnchor(
       // Recycle takes this key exclusively before locking users. Take it before
       // grants here, since purge removes those grants after locking users.
       await lockNamespaceAdmissionReads(trx, fixed.ownerId)
-      try { await assertAutomationIntegrationActor(trx, { actorId: fixed.ownerId, tenantId: fixed.tenantId, workspaceId: null }) }
-      catch (error) {
+      // At registration the account being provisioned is itself the subject
+      // of the live check. Later operations check only the signed-in operator.
+      let membership: YidaMembership
+      try {
+        membership = await lockYidaOperator(trx, { actorId: fixed.ownerId, tenantId: fixed.tenantId, workspaceId: null })
+      } catch (error) {
         if (error && typeof error === 'object' && !types.isProxy(error)
           && Object.getPrototypeOf(error) === AutomationActorAuthorityError.prototype
           && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'AUTOMATION_ACTOR_AUTHORITY_DENIED') throw new YidaInitializationError('DENIED')
         throw new YidaInitializationError('UNAVAILABLE')
       }
+      if (membership && !membership.member) throw new YidaInitializationError('DENIED')
       await lockYidaInitializationSlot(trx)
       const existing = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
       if (existing.rows.length > 1) throw new YidaInitializationError('UNAVAILABLE')

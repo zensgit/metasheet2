@@ -320,10 +320,28 @@ test('F2: ABORTED is not terminal: the same commandId resumes the abandoned run 
   assert.deepEqual(h.memory.rows('integration_yida_reconciliation_pages').map(row => row.page_number), [1, 2, 3])
 })
 
-test('F2: abandon input is closed (targetRef only); another owner never sees the run', async () => {
+test('bound abandon refuses a completed, replaced or resumed run and a changed generation', async () => {
+  const h = await harness()
+  const observed = { commandId: h.input().commandId, credentialGeneration: 1, updatedAt: '2026-12-28 09:00:00.000001+00' }
+  assert.equal((await h.port.step(h.input())).status, 'completed')
+  const conflict = { code: 'YIDA_RECONCILE_CONFLICT' }
+  await assert.rejects(h.port.abandon({ expectedRun: observed }), conflict)
+  const next = await h.port.step(h.input({ commandId: OTHER_COMMAND, pagesPerStep: 1 }))
+  assert.equal(next.status, 'running')
+  h.memory.rows(RUNS).find(row => row.id === next.runId).updated_at = observed.updatedAt
+  await assert.rejects(h.port.abandon({ expectedRun: observed }), conflict)
+  const current = { ...observed, commandId: OTHER_COMMAND }
+  await assert.rejects(h.port.abandon({ expectedRun: { ...current, credentialGeneration: 2 } }), conflict)
+  await assert.rejects(h.port.abandon({ expectedRun: { ...current, updatedAt: '2026-12-28 09:00:00.000000+00' } }), conflict)
+  assert.equal((await h.port.inspect({ runId: next.runId })).status, 'running')
+  assert.equal((await h.port.abandon({ expectedRun: current })).lastErrorCode, 'ABORTED')
+})
+
+test('F2: abandon accepts only an optional target and a complete host observation; another owner never sees the run', async () => {
   const h = await harness()
   await assert.rejects(h.port.abandon({ runId: '11111111-2222-4333-8444-555555555555' }), { code: 'YIDA_RECONCILE_INPUT' })
   await assert.rejects(h.port.abandon({ targetRef: ' padded' }), { code: 'YIDA_RECONCILE_INPUT' })
+  await assert.rejects(h.port.abandon({ expectedRun: { commandId: OTHER_COMMAND } }), { code: 'YIDA_RECONCILE_INPUT' })
   h.memory.seed(RUNS, { command_id: OTHER_COMMAND, tenant_id: CONTEXT.tenantId, workspace_id: null, owner_id: 'synthetic-other-owner',
     target_ref: 'synthetic-target-ref', status: 'running' })
   await assert.rejects(h.port.abandon({}), { code: 'YIDA_RECONCILE_NOT_FOUND' })

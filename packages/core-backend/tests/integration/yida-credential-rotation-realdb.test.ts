@@ -14,6 +14,7 @@ import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz2
 import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
 import { YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL } from '../../src/db/migrations/zzzz20261205100000_allow_integration_yida_saved_connection_without_organization'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import { YIDA_RECONCILIATION_GENERATION_DOWN_SQL, YIDA_RECONCILIATION_GENERATION_UP_SQL } from '../../src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation'
 import { createYidaConnectionTestRuntime } from '../../src/integration/yida-connection-test-runtime'
 import type { YidaRotationInput } from '../../src/integration/yida-credential-rotation-runtime'
@@ -153,7 +154,8 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
       '096_create_integration_yida_initialization.sql']) await first.client.query(readFileSync(path.resolve(__dirname, '../../migrations', name), 'utf8'))
     for (const sql of [YIDA_MULTI_TARGET_UP_SQL, YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL, YIDA_SOURCE_BINDING_UP_SQL,
       YIDA_RECONCILED_EXISTING_UP_SQL, YIDA_GENERATED_LAYOUT_UP_SQL, YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL, YIDA_SAVED_CONNECTIONS_UP_SQL,
-      YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL, YIDA_TARGET_REANCHORS_UP_SQL, YIDA_RECONCILIATION_GENERATION_UP_SQL]) await first.client.query(sql)
+      YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL, YIDA_TARGET_REANCHORS_UP_SQL, YIDA_RECONCILIATION_GENERATION_UP_SQL,
+      YIDA_CONFIG_ACTIONS_UP_SQL]) await first.client.query(sql)
     const createBinding = (await load('yida-initialization-producer.mjs')).createYidaInitializationBinding as
       (options: { security: typeof security }) => YidaInitializationRuntimeBinding
     binding = createBinding({ security })
@@ -192,6 +194,27 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
     }
   })
 
+  it('logs creation, replacement and revocation under the actual member, including the retained version', async () => {
+    const operator = { ...actor, actorId: 'other-admin' }
+    await first.client.query("INSERT INTO user_roles VALUES($1,'yida_members')", [operator.actorId])
+    await first.client.query("INSERT INTO role_permissions VALUES('yida_members','admin:yida-operate')")
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    const { connectionId } = await saved.save(operator, { name: 'synthetic-private-name', appType: form.appType, material: material(3) })
+    first.state.failAfter = 'integration_yida_config_actions'
+    const replace = () => saved.replace(operator, connectionId, { expectedVersion: 1, material: material(4) })
+    await expect(replace()).rejects.toThrow('YIDA_SAVED_CONNECTION_UNAVAILABLE')
+    expect((await replace()).version).toBe(2)
+    await saved.revoke(operator, connectionId, { expectedVersion: 2 })
+    const { rows } = await first.client.query('SELECT * FROM integration_yida_config_actions WHERE connection_id=$1 ORDER BY action', [connectionId])
+    const scope = { id: expect.any(String), created_at: expect.any(Date), tenant_id: actor.tenantId, owner_id: actor.actorId,
+      operator_id: operator.actorId, connection_id: connectionId, target_ref: null, command_id: null, outcome: 'committed', run_updated_at: null }
+    expect(rows).toEqual([
+      { ...scope, action: 'create_connection', result_version: 1 },
+      { ...scope, action: 'replace_connection', result_version: 2 },
+      { ...scope, action: 'revoke_connection', result_version: 2 },
+    ])
+  })
+
   it('recovers a lost commit, rotates 1 → 2 → 3, then replays the first result after revocation', async () => {
     await testForm()
     await startRun()
@@ -213,6 +236,10 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
       FROM integration_yida_target_reanchors ORDER BY new_generation`)
     expect(audit.rows).toEqual([1, 2].map(n => ({ actor_id: actor.actorId, target_ref: targetRef,
       old_generation: n, new_generation: n + 1, stamped: true })))
+    const actions = await first.client.query(`SELECT tenant_id,owner_id,operator_id,target_ref,command_id,result_version
+      FROM integration_yida_config_actions WHERE action='change_credential' ORDER BY result_version`)
+    expect(actions.rows).toEqual([input, next].map(change => ({ tenant_id: actor.tenantId, owner_id: actor.actorId,
+      operator_id: actor.actorId, target_ref: targetRef, command_id: change.commandId, result_version: change.expectedGeneration + 1 })))
     expect((await runtime.status(actor)).credentialGeneration).toBe(3)
   })
 
@@ -289,7 +316,7 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
   })
 
   it.each(['integration_yida_reconciliation_runs', 'integration_yida_credential_materials',
-    'integration_yida_credential_audit', 'integration_yida_target_reanchors'])('rolls back after writing %s', async table => {
+    'integration_yida_credential_audit', 'integration_yida_target_reanchors', 'integration_yida_config_actions'])('rolls back after writing %s', async table => {
     await testForm()
     await startRun()
     const before = await state()
@@ -297,6 +324,7 @@ realdb('YiDa local owner credential rotation with native stores and live ACL', (
     await refusal(rotate(), 'UNAVAILABLE')
     expect(first.state.failAfter).toBe('')
     expect(await state()).toEqual(before)
+    expect((await first.client.query("SELECT * FROM integration_yida_config_actions WHERE action='change_credential'")).rows).toEqual([])
     expect((await rotate()).credentialGeneration).toBe(2)
   })
 
