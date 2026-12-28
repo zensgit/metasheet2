@@ -1,3 +1,4 @@
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -68,6 +69,7 @@ function loadRuntime(factory: Factory, source = originalSource, ownCoreErrors = 
   const exports = {}
   new Function('require', 'exports', compiled)((specifier: string) => {
     if (specifier === 'node:util') return { types }
+    if (specifier === './yida-owner-identity') return ownerIdentity
     if (specifier === './yida-send-approval-service') return {
       createInternalYidaSendExecutionAuthority: factory,
       yidaSendApprovalErrorCode: (error: unknown) => ownCoreErrors.get(error as object),
@@ -447,6 +449,29 @@ afterEach(() => { for (const spy of networkSpies) expect(spy).not.toHaveBeenCall
 afterAll(() => { for (const spy of networkSpies) spy.mockRestore() })
 
 describe('Yida owner runtime control paths (NOT positive authority proof)', () => {
+  it('looks up only the fixed plugin scope in role mode and keeps the live actor in core', async () => {
+    const f = await active()
+    const operator = { ...actor, actorId: 'synthetic-operator' }
+    try {
+      for (const value of [undefined, 'TRUE', 'true ', '1']) {
+        vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', value)
+        await f.runtime.observe(actor, grant)
+      }
+      expect(f.database.transaction).not.toHaveBeenCalled()
+      expect(f.coreFactory.mock.calls.every(([deps]) => !Object.hasOwn(deps, 'fixedOwnerId'))).toBe(true)
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+      f.query.mockResolvedValueOnce({ rows: [{ owner_id: actor.actorId }], rowCount: 1 })
+      await f.runtime.observe(operator, grant)
+      expect(f.query).toHaveBeenCalledTimes(1)
+      expect(f.query).toHaveBeenCalledWith(expect.stringContaining('SELECT owner_id FROM integration_yida_approved_target'), [actor.tenantId])
+      expect(f.createPrimitives).toHaveBeenLastCalledWith(actor)
+      expect(f.coreFactory.mock.calls.at(-1)?.[0]).toMatchObject({ fixedOwnerId: actor.actorId, context: operator })
+    } finally {
+      vi.unstubAllEnvs()
+      await f.runtime.stop()
+    }
+  })
+
   it('registers while OFF without DB/material/network and copies the factory closures before any await', async () => {
     const f = fixture({ enablement: 'false' })
     const capability = f.runtime.createPluginCapability()
@@ -964,6 +989,25 @@ describe('Yida owner runtime control paths (NOT positive authority proof)', () =
 // preview, approvals) or a proveDraftOwner call is refused as INPUT before any core authority is built.
 describe('Y2 multi-target switch (owner runtime): exact literal, default OFF, never authority', () => {
   const targetRef = 'synthetic-target'
+  it('accepts a manual preview echo only in role mode, including the single-target path', async () => {
+    const f = await active()
+    const previewDigest = 'b'.repeat(64), command = { ...approved, previewDigest }
+    try {
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'false')
+      await expect(f.runtime.approve(actor, command)).rejects.toMatchObject({ code: 'YIDA_OWNER_RUNTIME_INPUT' })
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+      await expect(f.runtime.approve(actor, { ...command, previewDigest: 'BAD' }))
+        .rejects.toMatchObject({ code: 'YIDA_OWNER_RUNTIME_INPUT' })
+      expect(f.database.transaction).not.toHaveBeenCalled()
+      f.query.mockResolvedValueOnce({ rows: [{ owner_id: actor.actorId }], rowCount: 1 })
+      await f.runtime.approve(actor, command)
+      expect(f.authority.approvals.approve).toHaveBeenCalledWith(command)
+    } finally {
+      vi.unstubAllEnvs()
+      await f.runtime.stop()
+    }
+  })
+
   it('forwards a reviewed item only with both lowercase digests and a named target', async () => {
     const f = await active({ readMultiTarget: () => 'true' })
     try {
@@ -1074,7 +1118,7 @@ describe('in-memory guard mutation probes (no repository writes)', () => {
         try { await expect(runtime.preview(actor, selected)).rejects.toMatchObject({ code: 'YIDA_OWNER_RUNTIME_DISABLED' }) }
         finally { await runtime.stop() }
       } },
-      { name: 'reauthorization/handed-to-core', from: '...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) })', to: '})', test: async source => {
+      { name: 'reauthorization/handed-to-core', from: '...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {})', to: '', test: async source => {
         const reauthorizeSourceBinding = vi.fn()
         const f = await active({ source, reauthorizeSourceBinding })
         try {

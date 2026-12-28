@@ -63,6 +63,8 @@ export function fingerprintTaskCreate(input: {
   dates: TaskDateFields
   dueAt: Date | null
   remindAt: Date | null | undefined
+  /** Left out of the text when absent, so the keys stored without a list stay valid. */
+  listId?: string | null
 }): string {
   const normalized = {
     title: input.title,
@@ -75,8 +77,14 @@ export function fingerprintTaskCreate(input: {
     timeZone: input.dates.timeZone,
     dueAt: input.dueAt?.toISOString() ?? null,
     remindAt: input.remindAt === undefined ? 'default' : input.remindAt?.toISOString() ?? null,
+    ...(input.listId ? { listId: input.listId } : {}),
   }
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
+}
+
+/** The text as first stored. A later edit of the comment does not change what its key stands for. */
+export function fingerprintCommentCreate(body: string): string {
+  return createHash('sha256').update(JSON.stringify({ body })).digest('hex')
 }
 
 function rejectAssignees(): never {

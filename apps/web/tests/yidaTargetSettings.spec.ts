@@ -284,6 +284,25 @@ describe('#7251 owner settings client', () => {
     client = createYidaOwnerClient()
   })
   afterEach(() => { client.dispose(); vi.unstubAllGlobals() })
+  it('reads original, changed and unavailable targets independently and rejects invalid values', async () => {
+    const response = list([1, 2, 3])
+    const read = (patch: object) => {
+      const [first, second, third] = response.targets
+      const targets = [first, { ...second, ...patch }, { ...third, credentialUnavailable: true }]
+      fetchSpy.mockResolvedValueOnce(ok({ ...response, targets }))
+      return client.targets()
+    }
+    const credentialChangedAt = '2026-12-27T01:02:03.004Z'
+    const current = { credentialGeneration: 2, credentialChangedAt }
+    expect(await read(current)).toEqual([{ ...response.targets[0], credentialGeneration: 1 },
+      { ...response.targets[1], ...current }, { ...response.targets[2], credentialUnavailable: true }])
+    expect(fetchSpy.mock.calls[0][1].headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
+    for (const patch of [{ credentialChangedAt }, { credentialGeneration: 1, credentialChangedAt },
+      { credentialUnavailable: false }, { credentialUnavailable: true, ...current }, { ...current, credentialChangedAt: 'bad' },
+      ...['2', 0, 1.5, 2147483648].map(credentialGeneration => ({ credentialGeneration }))]) {
+      await expect(read(patch)).rejects.toThrow('YIDA_OWNER_RESPONSE_INVALID')
+    }
+  })
   it('displays the reviewed multi-choice payload, rejecting malformed option arrays', async () => {
     const { operationId, rowKey } = preview(1)
     const show = (value: unknown) => {
@@ -309,12 +328,16 @@ describe('#7251 owner settings client', () => {
   })
   it('registers a new slot once using only the saved connection and a synthetic draft', async () => {
     const commandId = id(72)
-    fetchSpy.mockResolvedValueOnce(ok(list([1, 2], { commandId, slot: 2, targetRef: id(2), draft: draft(2) }), 201))
+    const response = list([1, 2], { commandId, slot: 2, targetRef: id(2), draft: draft(2) })
+    Object.assign(response.targets[0], { credentialGeneration: 2 })
+    fetchSpy.mockResolvedValueOnce(ok(response, 201))
     const result = await client.registerTarget({ commandId, connectionId: connection.connectionId, reviewRef: 'R1', config: setting(2).config })
     expect(result.target.slot).toBe(2)
+    expect(result.targets.map(t => t.credentialGeneration)).toEqual([2, 1])
     const [url, req] = fetchSpy.mock.calls[0]
     expect(url).toMatch(/owner-send\/targets$/u)
     expect(req.method).toBe('POST')
+    expect(req.headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
     expect(JSON.parse(req.body)).toEqual({ commandId, connectionId: connection.connectionId,
       attestation: { kind: 'owner-reviewed-target', reviewRef: 'R1' },
       draft: { config: setting(2).config, allocation: { mode: 'original' }, rowsText: registrationRows(setting(2).config, commandId) } })

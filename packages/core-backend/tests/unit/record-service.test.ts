@@ -212,6 +212,21 @@ describe('RecordService', () => {
     )
   })
 
+  it('stores only exact checkbox literals as booleans when creating a row', async () => {
+    const data = { done: 'true', pending: 'false', other: 'TRUE', blank: null, text: 'false' }
+    pool = createMockPool({
+      SELECT_FIELDS: { rows: Object.keys(data).map(id => ({ id, type: id === 'text' ? 'string' : 'boolean' })) },
+    })
+    const service = new RecordService(pool, eventBus as never)
+    const result = await service.createRecord({ sheetId: 'sheet_ops', data, actorId: null, capabilities: fullCapabilities })
+    const expected = { done: true, pending: false, other: 'TRUE', blank: null, text: 'false' }
+    expect(result.data).toEqual(expected)
+    expect(pool.queryMock).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO meta_records'),
+      expect.arrayContaining([JSON.stringify(expected)]),
+    )
+  })
+
   it('A-min-create: invokes the formula recalc hook once post-insert and merges formula values into the echo', async () => {
     const service = new RecordService(pool, eventBus as any)
     const hook = vi.fn(async (_q: unknown, _sid: string, ids: string[]) => [{ recordId: ids[0], data: { fld_total: 42 } }])

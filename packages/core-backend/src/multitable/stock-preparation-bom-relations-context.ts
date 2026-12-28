@@ -45,6 +45,7 @@ export type BomRelationsContextBlock = Readonly<{
   componentNameFieldId: string
   componentSpecFieldId?: string
   totalQuantityFieldId?: string
+  projectNoFieldId?: string
 }>
 
 type FieldLike = { id?: unknown; property?: unknown; type?: unknown }
@@ -84,6 +85,7 @@ export function bomRelationsContextBlockOf(input: {
   for (const [key, logical, type] of [
     ['componentSpecFieldId', 'componentSpec', 'string'],
     ['totalQuantityFieldId', 'totalQuantity', 'number'],
+    ['projectNoFieldId', 'projectNo', 'string'],
   ] as const) {
     const physical = getObjectFieldId(input.projectId, input.objectId, logical)
     const field = byId.get(physical)

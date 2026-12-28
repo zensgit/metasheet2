@@ -10,6 +10,11 @@ export function batchSubmitLabel(isZh: boolean) {
   return isZh ? '提交本岗位' : 'Submit my work'
 }
 
+export function batchDeletedLabel(count: number, isZh: boolean) {
+  const records = count === 1 ? '1 record in this batch was' : `${count} records in this batch were`
+  return isZh ? `本批有 ${count} 条记录已从表中删除，不用办理。` : `${records} deleted from the table. No action is needed.`
+}
+
 export function isBatchPostStep(row: UnifiedApprovalDTO | undefined | null) {
   if (!row?.batchPost) return false
   return !!row.batchPost.postLabel || !row.currentNodeKey ||

@@ -136,6 +136,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { useLocale } from '../../../composables/useLocale'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import StockPreparationModelEditor from './StockPreparationModelEditor.vue'
@@ -187,6 +188,7 @@ const tokenFields = (s: AssistantModelSettings) => ({
 const tokens = ref(tokenFields(props.center.settings))
 const dirty = computed(() => fields.value.some(f => draft.value[f.key] !== props.center.settings[f.key])
   || caps.value.some(c => tokens.value[c.key] !== String(props.center.settings[c.key] ?? '')))
+useWorkbenchDraft(() => dirty.value)
 const settings = computed(() => ({
   ...draft.value,
   dailyTokens: tokens.value.dailyTokens ? Number(tokens.value.dailyTokens) : null,

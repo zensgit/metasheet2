@@ -71,6 +71,7 @@
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { useLocale } from '../../../composables/useLocale'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { multitableClient } from '../../../multitable/api/client'
@@ -92,6 +93,7 @@ const emit = defineEmits<{ configure: [] }>()
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const draft = ref(props.prefill)
+useWorkbenchDraft(() => !!draft.value.trim())
 const turns = shallowRef<{ question: string; answer: string }[]>([])
 const editor = ref<HTMLTextAreaElement | null>(null)
 const pending = ref(false)

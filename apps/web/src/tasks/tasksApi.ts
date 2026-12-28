@@ -29,18 +29,28 @@ export interface SubtaskProgress {
   total: number
 }
 
+export interface AssigneeProgress {
+  readonly done: number
+  readonly total: number
+}
+
 export interface TaskListItem {
   id: string
   title: string
   status: TaskStatus
+  readonly viewerCompleted?: boolean
+  /** Absent from an older server. */
+  readonly viewerAssigned?: boolean
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  completed_at?: string | null
   // Absent together when an older server still returns its original six columns.
   due_date?: string | null
   due_time?: string | null
   time_zone?: string | null
   subtask_progress?: SubtaskProgress
+  readonly assignee_progress?: AssigneeProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -166,7 +176,10 @@ export type ListTasksResult =
    *  `nextCursor` continues paging, null ends it, and absence means offset paging. */
   | { kind: 'ok'; items: TaskListItem[]; total?: number; nextCursor?: string | null }
   | { kind: 'predicate_error' }
-  | { kind: BaseResultKind; status?: number }
+  /** The server did not apply the due filter and order that were sent, or refused them. */
+  | { kind: 'unsupported' }
+  /** `code`: the refusal a 422 names. */
+  | { kind: BaseResultKind; status?: number; code?: string }
 
 export interface CreateTaskInput {
   title: string
@@ -192,6 +205,7 @@ export interface CreateTaskInput {
   dispatchKey?: string
   /** C3: one ordinary create attempt's retry key. Never combined with source or dispatchKey. */
   createKey?: string
+  listId?: string
 }
 
 /** The record a dispatched task comes from. `viewId` is sent only when given. */
@@ -201,9 +215,7 @@ export interface CreateTaskSource {
   viewId?: string
 }
 
-/** The 422 codes `createTask` reports as `validation` (design §3.2, an allowlist). Any other 422
- *  code stays `{ kind: 'error', status: 422 }`, the M2 reading (tasks-api.spec.ts pins
- *  `VALIDATION_FAILED` that way). */
+/** The 422 validation codes shared by all create requests. Only list creates also accept INVALID_LIST. */
 export const CREATE_TASK_VALIDATION_CODES = [
   'INVALID_DATE',
   'INVALID_TIME_ZONE',
@@ -221,21 +233,16 @@ export const CREATE_TASK_VALIDATION_CODES = [
   'SOURCE_NOT_READABLE',
   'INVALID_CREATE_KEY',
 ] as const
-export type CreateTaskValidationCode = (typeof CREATE_TASK_VALIDATION_CODES)[number]
+export type CreateTaskValidationCode = (typeof CREATE_TASK_VALIDATION_CODES)[number] | 'INVALID_LIST'
 
-/** The backend's `POST /api/tasks` 200 body is contracted to carry only `{ id: string }` — it does
- *  NOT echo back the full row (no `status`/`completion_mode`/`created_by`/`due_at`). Typing the ok
- *  result as a full `TaskListItem` (as this used to) let `createTask` blindly cast whatever the 200
- *  body happened to be, so a malformed or partial body would silently masquerade as a real task
- *  row instead of failing. Every caller only needs the new id (to keep it or ignore it) — the
- *  fresh row itself always comes from the subsequent `loadList()`. */
+/** Create returns an id and confirmations such as `listed`. The full task comes from the next read. */
 export type CreateTaskResult =
   /** `version` (M4, PR-3a S4) is present when the body carries it as a positive integer. For a create
    *  sent with `source` (package 2): `reused` is present (and true) when the service answered with the
    *  task an earlier request under the same retry key made, and `sourceLinked` says whether the body
    *  confirmed the source link (`sourceLinked: true`); a service that does not store the link answers
    *  without it. A create without `source` carries neither key. */
-  | { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean }
+  | { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean; reminderMissed?: true; listed?: true }
   | { kind: 'invalid_title' }
   | { kind: 'validation'; code: CreateTaskValidationCode }
   | { kind: BaseResultKind; status?: number }
@@ -291,6 +298,19 @@ export function resolveViewerTimeZone(): string {
 /** G2-core: the closed set of `GET /api/tasks?status=` (open | done | all). */
 export type TaskStatusFilter = 'open' | 'done' | 'all'
 
+/** The closed sets of `GET /api/tasks?due=` and `?sort=`. */
+export type TaskDueFilter = 'any' | 'overdue' | 'today' | 'tomorrow' | 'week' | 'none' | 'done_week'
+export type TaskSort = 'updated_desc' | 'created_desc' | 'due_asc'
+
+/** `sort: null` is the default order. At least one of the two must be chosen. */
+export interface TaskListQuery {
+  due: TaskDueFilter
+  sort: TaskSort | null
+}
+
+/** The 422 codes of a server that does not know, or does not offer yet, the due filter or order sent. */
+const LIST_QUERY_REFUSALS = ['INVALID_DUE', 'INVALID_SORT', 'UNKNOWN_QUERY_PARAMETER', 'TASK_QUERY_UNSUPPORTED']
+
 export type TaskPage = { offset: number; cursor?: never } | { cursor: string; offset?: never }
 
 /** `GET /api/tasks?view=…`. Without `page` the request string is the M2 one; with it, the M4
@@ -300,20 +320,40 @@ export type TaskPage = { offset: number; cursor?: never } | { cursor: string; of
  *  The list page always passes it, `all` included, so its answer never depends on the server's
  *  default for an absent status. Title search: `q`, when given and not empty, is sent as `&q=` after
  *  the status (and before the page); without it the request string is unchanged. Encoding is inside
- *  the `try`: text that cannot be encoded (a lone surrogate) reads as a failed request, not a throw. */
-export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskStatusFilter, q?: string): Promise<ListTasksResult> {
+ *  the `try`: text that cannot be encoded (a lone surrogate) reads as a failed request, not a throw.
+ *  Due filter and order: `query`, when given, sends its chosen parts after `q`, with the viewer's
+ *  zone. An older server ignores both and answers with every row, so the answer is used only when
+ *  its `applied` names what was sent; anything else is `unsupported`. */
+export async function listTasks(
+  view: TaskView,
+  page?: TaskPage,
+  status?: TaskStatusFilter,
+  q?: string,
+  query?: TaskListQuery,
+): Promise<ListTasksResult> {
   const statusQuery = status === undefined ? '' : `&status=${encodeURIComponent(status)}`
   let response: Response
   try {
-    const query = page === undefined ? '' : `&${taskPageQuery(page)}`
+    const pageQuery = page === undefined ? '' : `&${taskPageQuery(page)}`
     const searchQuery = q === undefined || q === '' ? '' : `&q=${encodeURIComponent(q)}`
-    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`, { assertSession: todoSessionGuard() })
+    const dueQuery = query === undefined || query.due === 'any' ? '' : `&due=${query.due}`
+    const sortQuery = query === undefined || query.sort === null ? '' : `&sort=${query.sort}`
+    const timeZone = query === undefined ? '' : resolveViewerTimeZone()
+    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${dueQuery}${sortQuery}${pageQuery}`, {
+      ...(timeZone ? { headers: { 'x-viewer-time-zone': timeZone } } : {}),
+      assertSession: todoSessionGuard(),
+    })
   } catch {
     return { kind: 'error', status: 0 }
   }
 
   if (response.status === 403) return { kind: 'forbidden' }
   if (response.status === 404) return { kind: 'not_found' }
+  if (response.status === 422) {
+    const code = extractErrorCode(await safeJson(response))
+    if (query !== undefined && code !== null && LIST_QUERY_REFUSALS.includes(code)) return { kind: 'unsupported' }
+    return { kind: 'error', status: 422, ...(code === null ? {} : { code }) }
+  }
   if (response.status !== 200) return { kind: 'error', status: response.status }
 
   const body = await safeJson(response)
@@ -329,7 +369,19 @@ export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskSt
   }
 
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
-  const items = record.items
+  const items = record.items.map(({ assignee_progress, ...item }) => {
+    if (item.viewerCompleted !== undefined && typeof item.viewerCompleted !== 'boolean') item.viewerCompleted = false
+    if (item.completed_at !== undefined && !isNullableString(item.completed_at)) delete item.completed_at
+    return isAssigneeProgress(assignee_progress) ? { ...item, assignee_progress } : item
+  })
+  const applied = record.applied as (Partial<TaskListQuery> & { searchIn?: unknown }) | null | undefined
+  // Older replies omit the search scope. A declared scope must match the title search.
+  if ((query !== undefined || q) && applied?.searchIn !== undefined && applied.searchIn !== 'title') return { kind: 'unsupported' }
+  if (query !== undefined) {
+    if (applied?.due !== query.due || applied.sort !== query.sort) return { kind: 'unsupported' }
+    // Only the older answers may leave these out and be paged by offset.
+    if (record.total === undefined || record.nextCursor === undefined) return { kind: 'error', status: response.status }
+  }
   if (record.nextCursor !== undefined && (!isNullableString(record.nextCursor) || record.nextCursor === '')) return { kind: 'error', status: response.status }
   const cursor = record.nextCursor === undefined ? {} : { nextCursor: record.nextCursor }
   if (record.total === undefined) return { kind: 'ok', items, ...cursor }
@@ -536,6 +588,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   }
   if (input.dispatchKey !== undefined) body.dispatchKey = input.dispatchKey
   if (input.createKey !== undefined) body.createKey = input.createKey
+  if (input.listId !== undefined) body.listId = input.listId
 
   let response: Response
   try {
@@ -556,6 +609,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
     if (code === 'ORG_MISSING') return { kind: 'org_missing' }
     // Deterministic: retrying the same title fails the same way, so the caller says so.
     if (code === 'INVALID_TITLE') return { kind: 'invalid_title' }
+    if (code === 'INVALID_LIST' && input.listId !== undefined) return { kind: 'validation', code }
     if (code !== null && (CREATE_TASK_VALIDATION_CODES as readonly string[]).includes(code)) {
       return { kind: 'validation', code: code as CreateTaskValidationCode }
     }
@@ -565,13 +619,19 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
 
   const okBody = await safeJson(response)
   if (okBody && typeof okBody === 'object' && typeof (okBody as Record<string, unknown>).id === 'string') {
-    const { id, version, reused, sourceLinked } = okBody as Record<string, unknown>
+    const { id, version, reused, sourceLinked, reminderMissed, listed } = okBody as Record<string, unknown>
     if (input.createKey !== undefined && ((id as string).trim() === '' || !isPositiveInteger(version))) {
       return { kind: 'error', status: response.status }
     }
     if (version !== undefined && !isPositiveInteger(version)) return { kind: 'error', status: response.status }
-    const result: { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean } = { kind: 'ok', id: id as string }
+    const result: Extract<CreateTaskResult, { kind: 'ok' }> = { kind: 'ok', id: id as string }
     if (version !== undefined) result.version = version as number
+    if (reminderMissed === true) result.reminderMissed = true
+    if (input.listId !== undefined && listed !== undefined) {
+      // Older servers omit this field. An unreadable confirmation is unsafe to act on.
+      if (listed !== true) return { kind: 'error', status: response.status }
+      result.listed = true
+    }
     if (input.source !== undefined) {
       if (reused === true) result.reused = true
       result.sourceLinked = sourceLinked === true
@@ -581,15 +641,18 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   return { kind: 'error', status: response.status }
 }
 
+/** `pending` makes the write conditional: the server answers 409 unless the task is still open at that
+ *  version and mode and the caller's own part is still open. */
 export async function completeTask(id: string, options?: {
-  pending: { version: number; completionMode: CompletionMode }
+  pending?: { version: number; completionMode: CompletionMode }
   assertSession: () => void
 }): Promise<CompleteTaskResult> {
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, {
       method: 'POST',
-      ...(options ? { assertSession: options.assertSession, body: JSON.stringify({ pending: options.pending }) } : {}),
+      ...(options ? { assertSession: options.assertSession } : {}),
+      ...(options?.pending ? { body: JSON.stringify({ pending: options.pending }) } : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -611,12 +674,13 @@ export async function completeTask(id: string, options?: {
   return { kind: 'error', status: response.status }
 }
 
-export async function reopenTask(id: string, scope: ReopenScope): Promise<ReopenTaskResult> {
+export async function reopenTask(id: string, scope: ReopenScope, assertSession?: () => void): Promise<ReopenTaskResult> {
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/reopen`, {
       method: 'POST',
       body: JSON.stringify({ scope }),
+      ...(assertSession ? { assertSession } : {}),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -813,7 +877,7 @@ export async function getParentCandidates(id: string): Promise<ParentCandidatesR
 
 // ---- 3.3 assignees, 3.4 completion-mode ------------------------------------------------------
 
-/** The shared success shape of `addAssignee`/`removeAssignee`/`setCompletionMode` (§3.3/§3.4):
+/** The shared success shape of assignee writes and `setCompletionMode` (§3.3/§3.4):
  *  membership + completion state, NOT a full `TaskDetail` — no `parentId`/`children`/`canComplete`/
  *  `canReopen`. Callers that need those reload via `getTask` (this repo's chosen refetch policy —
  *  see the M3 frontend design doc — because removing yourself as an assignee can change YOUR OWN
@@ -876,6 +940,29 @@ export async function removeAssignee(id: string, userId: string): Promise<Member
     return { kind: 'error', status: 0 }
   }
   return membershipCall(response)
+}
+
+export async function replaceAssignee(id: string, userId: string, replacementUserId: string): Promise<MembershipResult> {
+  if (!isPathSafeSegment(id)) return { kind: 'not_found' }
+  if (!isPathSafeSegment(userId) || !isPathSafeSegment(replacementUserId) || userId === replacementUserId) {
+    return { kind: 'validation', code: 'INVALID_ASSIGNEES' }
+  }
+  let response: Response
+  try {
+    response = await apiFetch(
+      `/api/tasks/${encodeURIComponent(id)}/assignees/${encodeURIComponent(userId)}/replacement`,
+      { method: 'POST', body: JSON.stringify({ userId: replacementUserId }), assertAuthSession: todoSessionGuard() },
+    )
+  } catch {
+    return { kind: 'error', status: 0 }
+  }
+  const result = await membershipCall(response)
+  if (result.kind === 'ok' && (result.task.id !== id
+    || result.task.assignees.some(row => row.userId === userId)
+    || !result.task.assignees.some(row => row.userId === replacementUserId))) {
+    return { kind: 'error', status: response.status }
+  }
+  return result
 }
 
 /** `PATCH /api/tasks/:id/completion-mode` — `INVALID_MODE` for anything other than
@@ -1022,6 +1109,7 @@ async function fetchCommentsPage(id: string, offset: number): Promise<ListCommen
   try {
     response = await apiFetch(
       `/api/tasks/${encodeURIComponent(id)}/comments?limit=${COMMENTS_PAGE_LIMIT}&offset=${offset}`,
+      { assertSession: todoSessionGuard() },
     )
   } catch {
     return { kind: 'error', status: 0 }
@@ -1085,14 +1173,17 @@ async function commentActionCall(response: Response): Promise<CommentActionResul
 
 /** `POST /api/tasks/:id/comments` — `COMMENT_BLANK` / `COMMENT_TOO_LONG` per §3.6's
  *  `normalizeCommentBody`. See `checkCommentBody` below for the client-side pre-check that
- *  mirrors these same two codes without a round trip. */
-export async function createComment(id: string, body: string): Promise<CommentActionResult> {
+ *  mirrors these same two codes without a round trip. Sending the same `createKey` with the same
+ *  text again returns the comment already made; a server without the key support ignores it. */
+export async function createComment(id: string, body: string, createKey?: string): Promise<CommentActionResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   let response: Response
   try {
     response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/comments`, {
       method: 'POST',
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(createKey === undefined ? { body } : { body, createKey }),
+      // An answer to the previous account must not sign the new one out.
+      assertAuthSession: todoSessionGuard(),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -1109,7 +1200,7 @@ export async function editComment(id: string, commentId: string, body: string): 
   try {
     response = await apiFetch(
       `/api/tasks/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
-      { method: 'PATCH', body: JSON.stringify({ body }) },
+      { method: 'PATCH', body: JSON.stringify({ body }), assertAuthSession: todoSessionGuard() },
     )
   } catch {
     return { kind: 'error', status: 0 }
@@ -1126,7 +1217,7 @@ export async function deleteComment(id: string, commentId: string): Promise<Comm
   try {
     response = await apiFetch(
       `/api/tasks/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', assertAuthSession: todoSessionGuard() },
     )
   } catch {
     return { kind: 'error', status: 0 }
@@ -1730,12 +1821,18 @@ export async function listTaskListMembers(id: string, options: ReadAllOptions = 
 // an owner transfers first.
 // ASSUMPTION(task-m4-fe): [own-14] (PR-3a) — a member leaves through the same DELETE.
 /** `POST /api/task-lists/:id/members` `{ userId, role }`. Codes: `INVALID_MEMBER` `INVALID_ROLE`
- *  `INACTIVE_ORG_MEMBER` `LIMIT`. Already a member is a no-op, still 200. */
+ *  `INACTIVE_ORG_MEMBER` `LIMIT`. Already a member is a no-op, still 200. A 200 for another list, or
+ *  one whose roster does not hold the person, is an `error`: whether they were added is unknown. */
 export async function addTaskListMember(id: string, userId: string, role: TaskListAssignableRole): Promise<TaskListMembersResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   if (!isPathSafeSegment(userId)) return { kind: 'validation', code: 'INVALID_MEMBER' }
-  const sent = await sendWrite(listPath(id, '/members'), 'POST', { userId, role })
-  return sent.ok ? membersResult(sent) : sent.failure
+  const sent = await sendWrite(listPath(id, '/members'), 'POST', { userId, role }, todoSessionGuard())
+  if (!sent.ok) return sent.failure
+  const result = membersResult(sent)
+  if (result.kind === 'ok' && (result.id !== id || !result.members.some((member) => member.userId === userId))) {
+    return { kind: 'error', status: sent.status }
+  }
+  return result
 }
 
 /** `PATCH /api/task-lists/:id/members/:userId` `{ role }`. A target that is not a member is a
@@ -1767,11 +1864,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-function validSubtaskProgress(value: unknown): boolean {
-  if (value === undefined) return true
+function isProgress(value: unknown): value is SubtaskProgress {
   if (!value || typeof value !== 'object') return false
   const { done, total } = value as Record<string, unknown>
   return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+export function isAssigneeProgress(value: unknown): value is AssigneeProgress {
+  return isProgress(value) && Object.keys(value).length === 2
 }
 
 /** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
@@ -1784,7 +1884,7 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (record.subtask_progress !== undefined && !isProgress(record.subtask_progress)) return false
   if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
   return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }

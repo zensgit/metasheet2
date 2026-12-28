@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import ts from 'typescript'
 import * as principal from '../src/composables/authPrincipal'
 import * as explicitSession from '../src/utils/explicitSessionOrg'
+import * as ownerActivity from '../src/services/integration/yidaOwnerActivity'
 import { createYidaInitializationClient, type YidaInitializationInput, type YidaInitializationMaterial } from '../src/services/integration/yidaInitialization'
 import { createYidaProtocolExample } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import type { YidaOwnerDraftInput } from '../src/services/integration/yidaOwner'
@@ -45,11 +46,24 @@ describe('Yida initialization actual service boundaries', () => {
   const clients: ReturnType<typeof createYidaInitializationClient>[] = []
   afterEach(() => { for (const client of clients.splice(0)) client.dispose() })
   const client = () => { const value = createYidaInitializationClient(); clients.push(value); return value }
+  it('reads the current generation on status but rejects it as a first-registration receipt', async () => {
+    fetchSpy.mockResolvedValueOnce(json(initialized()))
+    await expect(client().observe()).resolves.toMatchObject({ credentialGeneration: 1 })
+    const current = { credentialGeneration: 2, credentialChangedAt: '2026-12-27T01:02:03.004Z' }
+    const changed = { ...initialized(), ...current }
+    fetchSpy.mockResolvedValueOnce(json(changed))
+    await expect(client().observe()).resolves.toMatchObject(current)
+    const value = client()
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(changed, 201))
+    await expect(value.initialize(payload())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+  })
   it('sends a reviewed target without an organization and retains the other required evidence', async () => {
     const value = client(), sample = payload()
     const { organizationId: _organizationId, ...attestation } = sample.attestation
     fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
-    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await value.initialize({ ...sample, attestation })
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201))
+    expect((await value.initialize({ ...sample, attestation })).credentialGeneration).toBe(1)
     expect(JSON.parse(fetchSpy.mock.calls[1][1].body).attestation).toEqual(attestation)
   })
   // R-107 revision: omission is the absent key only. A present '' or blank is refused here too (the panel drops the key).
@@ -72,6 +86,10 @@ describe('Yida initialization actual service boundaries', () => {
   it.each([
     { ...ready(), canSend: true }, { ...ready(), tokenIssued: true }, { ...ready(), externalWriteAttempted: true },
     { ...ready(), material }, { ...ready(), draft: metadata() }, { ...initialized(), draft: null }, { ...ready(), sendEnabled: 'true' },
+    { ...ready(), credentialGeneration: 1 }, { ...initialized(), credentialGeneration: '2' },
+    { ...initialized(), credentialGeneration: 0 }, { ...initialized(), credentialGeneration: 2147483648 },
+    { ...initialized(), credentialGeneration: 1, credentialChangedAt: '2026-12-27T01:02:03.004Z' },
+    { ...initialized(), credentialGeneration: 2, credentialChangedAt: 'bad' },
     { ...initialized(), draft: { ...metadata(), rows: [{ rowKey: ids.row, index: 1 }] } },
     { ...initialized(), draft: { ...metadata(), rowCount: 2, rows: [{ rowKey: ids.row, index: 0 }, { rowKey: ids.row, index: 1 }] } },
     { ...initialized(), draft: { ...metadata(), canApply: true } },
@@ -138,7 +156,12 @@ function memoryService(anchor: string, replacement: string) {
   expect(source.split(anchor).length - 1).toBe(1)
   const code = ts.transpileModule(source.replace(anchor, replacement), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports: Record<string, unknown> = {}
-  const require = (id: string) => { if (id === '../../composables/authPrincipal') return principal; if (id === '../../utils/explicitSessionOrg') return explicitSession; throw new Error('MUTATION_IMPORT_OUT_OF_SCOPE') }
+  const require = (id: string) => {
+    if (id === '../../composables/authPrincipal') return principal
+    if (id === '../../utils/explicitSessionOrg') return explicitSession
+    if (id === './yidaOwnerActivity') return ownerActivity
+    throw new Error('MUTATION_IMPORT_OUT_OF_SCOPE')
+  }
   new Function('require', 'exports', code)(require, exports)
   return exports.createYidaInitializationClient as typeof createYidaInitializationClient
 }
@@ -162,7 +185,112 @@ describe('saved application connections (issue #7066)', () => {
     const value = createYidaInitializationClient(); clients.push(value)
     expect((await value.observe()).savedConnectionsEnabled).toBe(false)
   })
+  describe('changing the connection of a registered form', () => {
+    const enabled = { ...initialized(), credentialRotationEnabled: true }
+    const change = { commandId: ids.other, targetRef: '66666666-6666-4666-8666-666666666666', connectionId, expectedGeneration: 2,
+      executor: material.userId, confirm: true as const }
+    const receipt = { commandId: change.commandId, targetRef: change.targetRef, credentialGeneration: 3 }
+
+    it('requires the owner status switch on an initialized form, independently of sending', async () => {
+      const value = createYidaInitializationClient(); clients.push(value)
+      const refused = () => expect(value.rotateCredentials(change)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_STATE_UNCONFIRMED' })
+      await refused()
+      for (const [data, expected] of [[initialized(true), false], [{ ...initialized(true), credentialRotationEnabled: false }, false],
+        [{ ...ready(), credentialRotationEnabled: true }, true]] as const) {
+        fetchSpy.mockResolvedValueOnce(json(data))
+        expect((await value.observe()).credentialRotationEnabled).toBe(expected)
+        await refused()
+      }
+      for (const credentialRotationEnabled of ['true', 1, null]) {
+        fetchSpy.mockResolvedValueOnce(json({ ...initialized(), credentialRotationEnabled }))
+        await expect(value.observe()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(6)
+      fetchSpy.mockResolvedValueOnce(json(enabled))
+      await expect(value.observe()).resolves.toMatchObject({ credentialRotationEnabled: true, sendEnabled: false })
+      const headers = new Headers(fetchSpy.mock.calls.at(-1)![1].headers)
+      expect(headers.get('X-MetaSheet-Yida-Targets-Version')).toBe('2')
+      expect(headers.get('X-MetaSheet-Yida-Credential-Rotation-Version')).toBe('1')
+      const first = await observed()
+      fetchSpy.mockResolvedValueOnce(json(enabled, 201))
+      await expect(first.initialize(payload())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+      expect(new Headers(fetchSpy.mock.calls.at(-1)![1].headers).has('X-MetaSheet-Yida-Credential-Rotation-Version')).toBe(false)
+    })
+    it('sends only the confirmed body to the fixed owner route and accepts its matching successor', async () => {
+      const value = await observed(enabled)
+      for (const patch of [{ commandId: 'bad' }, { targetRef: '' }, { connectionId: null }, { material }, { confirm: false },
+        { confirm: 'true' }, { expectedGeneration: 0 }, { expectedGeneration: 1.5 }, { expectedGeneration: 2147483647 },
+        { executor: '' }, { executor: ' padded' }, { executor: 'x'.repeat(129) }, { executor: 'a' + codeUnit(0x200b) }]) {
+        await expect(value.rotateCredentials({ ...change, ...patch } as never)).rejects.toMatchObject({
+          code: 'YIDA_INITIALIZATION_INPUT_INVALID', replyLost: false,
+        })
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      fetchSpy.mockResolvedValueOnce(json(receipt))
+      await expect(value.rotateCredentials(change)).resolves.toEqual(receipt)
+      const [url, init] = fetchSpy.mock.calls[1]
+      expect(url).toBe('/api/integration/yida-owner-send/credential-rotation')
+      expect(init).toMatchObject({ method: 'POST', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error' })
+      expect(JSON.parse(init.body)).toEqual(change)
+      expect(JSON.stringify([init.headers, localStorage, sessionStorage])).not.toContain(change.executor)
+    })
+    it('does not treat a mismatched, malformed or unrelated reply as success or a definite refusal', async () => {
+      const value = await observed(enabled)
+      for (const response of [json({ ...receipt, commandId: ids.command }), json({ ...receipt, targetRef: ids.other }),
+        json({ ...receipt, credentialGeneration: 4 }), json({ ...receipt, executor: change.executor }), json(receipt, 201),
+        error('YIDA_INITIALIZATION_OPEN_AUTHORIZATIONS', 503), error('YIDA_SETUP_DRAFT_CONFLICT', 409),
+        error('SYN-PRIVATE', 409), new Response(null, { status: 502 })]) {
+        fetchSpy.mockResolvedValueOnce(response)
+        await expect(value.rotateCredentials(change)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID', replyLost: true })
+      }
+    })
+    it('cannot confirm a rotation after a lost reply or local timeout', async () => {
+      const value = await observed(enabled)
+      fetchSpy.mockRejectedValueOnce(new Error('SYN-PRIVATE'))
+      await expect(value.rotateCredentials(change)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_UNAVAILABLE', replyLost: true })
+      vi.useFakeTimers()
+      const pending = deferred<Response>()
+      fetchSpy.mockReturnValueOnce(pending.promise)
+      const request = value.rotateCredentials(change)
+      await vi.advanceTimersByTimeAsync(15000)
+      pending.resolve(json(receipt))
+      await expect(request).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CANCELLED', replyLost: true })
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+    })
+    it.each([
+      ['CANCELLED', 409], ['INACTIVE', 503], ['UNAVAILABLE', 503], ['ENCRYPTION_NOT_READY', 503],
+    ] as const)('treats %s as an unknown rotation outcome', async (suffix, status) => {
+      const value = await observed(enabled), code = 'YIDA_INITIALIZATION_' + suffix
+      fetchSpy.mockResolvedValueOnce(error(code, status))
+      await expect(value.rotateCredentials(change)).rejects.toMatchObject({ code, replyLost: true })
+    })
+    it.each([
+      ['INPUT', 400], ['DISABLED', 403], ['DENIED', 403], ['CONFLICT', 409],
+      ...['TARGET_UNAVAILABLE', 'GENERATION_CHANGED', 'EXECUTOR_MISMATCH', 'CONNECTION_TEST_REQUIRED',
+        'APP_MISMATCH', 'CONNECTION_REVOKED', 'ORGANIZATION_MISMATCH', 'SAME_CREDENTIALS', 'SENDING_IN_PROGRESS',
+        'OPEN_AUTHORIZATIONS', 'COMMAND_CONFLICT'].map(suffix => [suffix, 409] as const),
+    ] as const)('recognizes a definite %s refusal', async (suffix, status) => {
+      const value = await observed(enabled), code = 'YIDA_INITIALIZATION_' + suffix
+      fetchSpy.mockResolvedValueOnce(error(code, status))
+      await expect(value.rotateCredentials(change)).rejects.toMatchObject({ code, replyLost: false })
+    })
+    it('ends the captured session on login expiry and cannot replay from it', async () => {
+      const onInvalidated = vi.fn(), value = createYidaInitializationClient({ onInvalidated }); clients.push(value)
+      fetchSpy.mockResolvedValueOnce(json(enabled)); await value.observe()
+      fetchSpy.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      await expect(value.rotateCredentials(change)).rejects.toMatchObject({ code: 'UNAUTHORIZED', replyLost: false })
+      expect(onInvalidated).toHaveBeenCalledWith('UNAUTHORIZED')
+      await expect(value.rotateCredentials(change)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_SESSION_CHANGED' })
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    })
+  })
   const fromInitialized = { commandId: ids.command, name: summary.name, confirm: true as const }
+  it('preserves the dedicated refusal if the initialized credentials changed before import', async () => {
+    const value = await observed(initialized())
+    const code = 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED'
+    fetchSpy.mockResolvedValueOnce(error(code, 409))
+    await expect(value.saveConnectionFromInitialized(fromInitialized)).rejects.toMatchObject({ code })
+  })
   const anotherForm = { commandId: ids.command, mode: 'saved' as const, connectionId,
     form: { appType: summary.appType, formUuid: 'FORM-SYN-02' } }
   const savedRead = { commandId: ids.command, mode: 'saved', outcome: 'ok', tokenIssued: true,

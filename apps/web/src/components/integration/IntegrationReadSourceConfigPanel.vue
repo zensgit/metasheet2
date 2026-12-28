@@ -343,6 +343,13 @@
                     @click="approve(row)"
                   >审批</button>
                   <button
+                    v-if="row.status === 'draft'"
+                    type="button"
+                    class="integration-workbench__button"
+                    :data-testid="`rsc-discard-${row.id}`"
+                    @click="retire(row)"
+                  >丢弃草稿</button>
+                  <button
                     v-if="row.status === 'approved'"
                     type="button"
                     class="integration-workbench__button"
@@ -526,15 +533,19 @@ function coarseErrorMessage(error: unknown): string {
   return '读取源接口请求失败'
 }
 
+let refreshes = 0
 async function refresh(): Promise<void> {
+  const mine = ++refreshes
   loading.value = true
   listError.value = ''
   try {
-    configs.value = await listReadSourceConfigs(props.scope)
+    const rows = await listReadSourceConfigs(props.scope)
+    // A later refresh has been asked for: this answer may be from before the change that asked for it.
+    if (mine === refreshes) configs.value = rows
   } catch (error) {
-    listError.value = coarseErrorMessage(error)
+    if (mine === refreshes) listError.value = coarseErrorMessage(error)
   } finally {
-    loading.value = false
+    if (mine === refreshes) loading.value = false
   }
 }
 
@@ -573,15 +584,21 @@ async function saveVersion(): Promise<void> {
   }
 }
 
+/** A button of the list is answered beside the list. A refused one is listed again too: its status may have moved. */
+async function onListed(work: () => Promise<unknown>): Promise<void> {
+  let refused = ''
+  try {
+    await work()
+  } catch (error) {
+    refused = coarseErrorMessage(error)
+  }
+  await refresh()
+  if (refused) listError.value = refused
+}
+
 async function approve(row: ReadSourceConfigRow): Promise<void> {
   if (!window.confirm(`审批后运行时即可选用该读取源(${row.object} v${row.version})。确认审批?`)) return
-  actionError.value = ''
-  try {
-    await approveReadSourceConfig(row.id, props.scope)
-    await refresh()
-  } catch (error) {
-    actionError.value = coarseErrorMessage(error)
-  }
+  await onListed(() => approveReadSourceConfig(row.id, props.scope))
 }
 
 // IU-3 step 4 (审批): the wizard's "save version → submit for approval" flow saves via the SAME
@@ -602,13 +619,10 @@ async function approveSavedResult(): Promise<void> {
 }
 
 async function retire(row: ReadSourceConfigRow): Promise<void> {
-  actionError.value = ''
-  try {
-    await retireReadSourceConfig(row.id, props.scope)
-    await refresh()
-  } catch (error) {
-    actionError.value = coarseErrorMessage(error)
-  }
+  if (!window.confirm(row.status === 'draft'
+    ? `丢弃草稿(${row.object} v${row.version})后不能恢复,以后也不能再保存完全相同的配置。确认丢弃?`
+    : `停用该读取源(${row.object} v${row.version})后,所有用到它的地方(自动化规则、读取组合、备料取数)都会停止。停用后不能重新启用,要再用必须保存并审批一个新版本(配置需有改动)。确认停用?`)) return
+  await onListed(() => retireReadSourceConfig(row.id, props.scope, row.status))
 }
 
 async function toggleAudit(row: ReadSourceConfigRow): Promise<void> {
@@ -617,12 +631,12 @@ async function toggleAudit(row: ReadSourceConfigRow): Promise<void> {
     auditRows.value = []
     return
   }
-  actionError.value = ''
+  listError.value = ''
   try {
     auditRows.value = await listReadSourceConfigAudit(row.id, props.scope)
     auditConfigId.value = row.id
   } catch (error) {
-    actionError.value = coarseErrorMessage(error)
+    listError.value = coarseErrorMessage(error)
   }
 }
 

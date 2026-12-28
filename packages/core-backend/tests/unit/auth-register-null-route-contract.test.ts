@@ -153,6 +153,7 @@ const SANITIZED_ARGS = ['taken@example.com', 'Str0ng!Passw0rd', 'Taken'] as cons
 
 beforeEach(() => {
   vi.unstubAllEnvs()
+  vi.stubEnv('AUTH_SELF_REGISTRATION_ENABLED', 'true')
   for (const mock of Object.values(authServiceMocks)) mock.mockReset()
   pgMocks.query.mockReset()
   pgMocks.transaction.mockReset()

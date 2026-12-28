@@ -222,7 +222,8 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
     const controller = await ready({}, observed)
     reply(ok(list(slots)), ok(settingsList(configured.map(slot => setting(slot)))))
     await controller.load()
-    app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', fields, views: [], manage: manage.value }) })
+    const views = [{ id: 'view1', name: '示例视图', sheetId: 'sheet1', type: 'grid' }]
+    app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', fields, views, manage: manage.value }) })
     app.mount(root)
     await flush()
     return controller
@@ -249,6 +250,20 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
     expect(root.textContent).toContain('已停用')
     expect(root.textContent).toContain('未发送数据')
     expect(calls()).toEqual(['GET /initialization', 'GET /targets', 'POST /target-settings/list', 'POST /target-settings/state'])
+  })
+  it('keeps both settings listed and disables only the target with unavailable credentials', async () => {
+    await mount([1, 2], [1, 2], { credentialUnavailable: true })
+    expect(fetchSpy.mock.calls[0][1].headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
+    const response = list([1, 2])
+    Object.assign(response.targets[0], { credentialUnavailable: true })
+    reply(ok({ ...initialized, credentialUnavailable: true }), ok(response), ok(settingsList([setting(1), setting(2)])))
+    await click('sp-target-reload')
+    expect(root.textContent).toContain('凭据不可用')
+    expect(q('sp-target-mapping-1').textContent).toContain('配置 v1')
+    expect(q('sp-target-edit-1').disabled).toBe(true)
+    expect(q('sp-target-toggle-1').disabled).toBe(true)
+    expect(q('sp-target-edit-2').disabled).toBe(false)
+    expect(q('sp-target-add').disabled).toBe(false)
   })
   it('shows the messages only when the host is not managing', async () => {
     manage.value = false
@@ -291,10 +306,21 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
       expect(confirm).not.toHaveBeenCalled()
       expect(controller.editing.value).not.toBeNull()
     })
+    it('does not ask once changes are reverted', async () => {
+      const confirm = asks(false)
+      await mount()
+      await openEditor()
+      await type('sp-target-name', '合成草稿')
+      await type('sp-target-name', setting(1).name)
+      await click('sp-target-enabled')
+      await click('sp-target-enabled')
+      expect(panel.value!.mayLeave()).toBe(true)
+      expect(confirm).not.toHaveBeenCalled()
+    })
     it.each([
       ['a typed name', () => type('sp-target-name', '合成草稿')],
       ['a checkbox', () => click('sp-target-enabled')],
-      ['the push range', () => type('sp-target-view', '')],
+      ['the push range', () => type('sp-target-view', 'view1')],
       ['a form that was read', async () => { reply(formRead(1)); await click('sp-yida-reuse-read') }],
       ['a typed credential', async () => {
         await click('sp-yida-new-open')
@@ -402,6 +428,7 @@ describe('the sheet dialog on the shared settings', () => {
     expect(onSettingsEntry.mock.calls).toEqual([[true]])
     await click('sp-target-pick-1')
     expect(q('sp-target-pick-1').checked).toBe(true)
+    reply(ok(initialized))
     lists(setting(1, { enabled: false }), setting(2))
     await click('sp-target-reload')
     expect(q('sp-target-pick-1').checked).toBe(false)
@@ -411,12 +438,14 @@ describe('the sheet dialog on the shared settings', () => {
     await click('sp-target-toggle-2')
     expect(q('sp-target-pick-2').checked).toBe(false)
 
+    reply(ok(initialized))
     lists(setting(1), setting(2))
     await click('sp-target-reload')
     await click('sp-target-pick-1')
     await click('sp-source-row-record1')
-    reply(refuse('YIDA_OWNER_HTTP_UNAVAILABLE', 503))
+    reply(ok(initialized), refuse('YIDA_OWNER_HTTP_UNAVAILABLE', 503))
     await click('sp-target-reload')
+    reply(ok(initialized))
     lists(setting(1), setting(2))
     await click('sp-target-reload')
     expect(q('sp-target-pick-1').checked).toBe(false)
@@ -448,7 +477,7 @@ describe('the sheet dialog on the shared settings', () => {
     ['multi-target is off', ok({ ...initialized, multiTargetEnabled: false }), [[false]]],
     ['setup is not finished', ok({ ...initialized, status: 'ready', draft: null }), [[false]]],
     ['the service is down', refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503), [[false]]],
-    ['the account is refused', refuse('YIDA_INITIALIZATION_DENIED', 403), []],
+    ['the account is refused', refuse('YIDA_INITIALIZATION_DENIED', 403), [[false]]],
   ] as const)('answers the project link when %s', async (_name, answer, expected) => {
     await mount(answer)
     expect(onSettingsEntry.mock.calls).toEqual(expected)

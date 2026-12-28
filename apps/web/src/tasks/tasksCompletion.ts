@@ -17,9 +17,32 @@
  * `viewerId` `null` = the viewer's id is not known (still resolving, or could not be resolved):
  * nothing is reported, and the buttons stay as they were.
  */
-import type { TaskDetail } from './tasksApi'
+import type { CompletionMode, TaskChild, TaskDetail } from './tasksApi'
+import { DISPATCH_ASSIGNEE_LIMIT, isValidAssigneeId } from './recordTaskDispatch'
 
 export type TaskCompletionSource = Pick<TaskDetail, 'status' | 'completionMode' | 'assignees' | 'canReopen'>
+
+type MembershipSource = Pick<TaskDetail, 'status' | 'completionMode' | 'assignees'>
+
+// task-membership.ts only promotes on removal. An empty roster keeps its previous status.
+export function removalCompletesTask(task: MembershipSource, userId: string): boolean {
+  if (task.status !== 'open' || task.completionMode !== 'all') return false
+  const remaining = task.assignees.filter((row) => row.userId !== userId)
+  return remaining.length < task.assignees.length && remaining.length > 0
+    && remaining.every((row) => row.completedAt != null)
+}
+
+export function modeChangeCompletesTask(task: MembershipSource, mode: CompletionMode): boolean {
+  return task.status === 'open' && task.completionMode === 'all' && mode === 'any'
+    && task.assignees.some((row) => row.completedAt != null)
+}
+
+export function additionReopensTask(task: MembershipSource, ids: string[]): boolean {
+  if (task.status !== 'done' || task.completionMode !== 'all' || task.assignees.length >= DISPATCH_ASSIGNEE_LIMIT) return false
+  // Existing assignees are no-ops. A refused add stops the batch before later ids are sent.
+  const firstNew = ids.find((id) => !task.assignees.some((row) => row.userId === id))
+  return isValidAssigneeId(firstNew)
+}
 
 /** Why a complete click would change nothing. */
 export type CompleteNoopReason = 'not_assignee' | 'own_part_done'
@@ -59,4 +82,48 @@ export function offersReopenAll(task: TaskCompletionSource, viewerId: string | n
   if (task.status !== 'done' || !task.canReopen || !isAllModeWithAssignees(task)) return false
   if (viewerId === null) return true
   return task.assignees.some((row) => row.userId !== viewerId)
+}
+
+// ---- completing or reopening a subtask from its parent's page -----------------------------------
+
+export type ChildToggleRefusal =
+  /** The subtask is no longer the one the viewer clicked: moved, renamed, or its status or mode differs. */
+  | 'changed'
+  /** The viewer's role on the SUBTASK does not allow it. The parent's abilities say nothing here. */
+  | 'not_allowed'
+  | CompleteNoopReason
+  | 'reopen_noop'
+
+export type ChildToggleDecision =
+  | { kind: 'refuse'; reason: ChildToggleRefusal }
+  /** `affectsOthers`: the write finishes or reopens the part of an assignee other than the viewer,
+   *  so it is sent only after a confirmation. */
+  | { kind: 'send'; affectsOthers: boolean; pending?: { version: number; completionMode: CompletionMode } }
+
+/** What a click on a subtask row may send, from the subtask's own detail read just before. `shown` is
+ *  the row as clicked: a subtask that has changed since is refused, never toggled the other way.
+ *  `pending` is set when the viewer's own part is open, and makes the server recheck it. */
+export function decideChildToggle(
+  shown: Pick<TaskChild, 'id' | 'title' | 'status' | 'completionMode'>,
+  parentId: string,
+  task: TaskDetail,
+  viewerId: string | null,
+): ChildToggleDecision {
+  if (task.id !== shown.id || task.parentId !== parentId || task.title !== shown.title
+    || task.status !== shown.status || task.completionMode !== shown.completionMode) {
+    return { kind: 'refuse', reason: 'changed' }
+  }
+  const affectsOthers = task.completionMode === 'any' && task.assignees.some((row) => row.userId !== viewerId)
+  if (task.status === 'done') {
+    if (!task.canReopen) return { kind: 'refuse', reason: 'not_allowed' }
+    if (reopenSelfIsNoop(task, viewerId)) return { kind: 'refuse', reason: 'reopen_noop' }
+    return { kind: 'send', affectsOthers }
+  }
+  if (!task.canComplete) return { kind: 'refuse', reason: 'not_allowed' }
+  const noop = completeNoopReason(task, viewerId)
+  if (noop !== null) return { kind: 'refuse', reason: noop }
+  const ownPartOpen = viewerId !== null && task.assignees.some((row) => row.userId === viewerId && row.completedAt === null)
+  return ownPartOpen && task.version !== undefined
+    ? { kind: 'send', affectsOthers, pending: { version: task.version, completionMode: task.completionMode } }
+    : { kind: 'send', affectsOthers }
 }

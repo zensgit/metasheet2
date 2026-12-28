@@ -20,9 +20,9 @@
             <label v-for="{ target, setting } in enabledEntries" :key="target.targetRef">
               <input
                 v-model="picked" type="checkbox" :value="target.targetRef" :data-testid="'sp-push-pick-' + target.slot"
-                :disabled="!state.sendEnabled"
+                :disabled="!state.sendEnabled || target.credentialUnavailable"
               >
-              <span>{{ setting.name }} <small>目标 {{ target.slot }}</small></span>
+              <span>{{ setting.name }} <small>目标 {{ target.slot }}{{ target.credentialUnavailable ? '（凭据不可用）' : '' }}</small></span>
             </label>
           </div>
           <p v-if="!state.sendEnabled">发送开关未开启，可管理配置和核对记录。</p>
@@ -63,16 +63,20 @@
           <div ref="body" class="sp-yida-targets__body">
             <div v-if="panel === 'history'" class="sp-yida-targets__tools">
               <strong>本表已配置 {{ settings.length }} 个目标</strong>
-              <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load">刷新目标</button>
+              <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load('both')">刷新目标</button>
             </div>
+            <StockPreparationYidaOwnerActivity
+              v-if="visible && panel === 'settings' && !editing && state.ownerRoleEnabled"
+              @membership-required="controller.membershipRequired()"
+            />
             <StockPreparationYidaTargetSettingsPanel
-              v-if="visible" :controller="controller" :sheet-id="sheetId" :views="views" :manage="panel === 'settings'"
+              v-if="visible" ref="settingsPanel" :controller="controller" :sheet-id="sheetId" :views="views" :manage="panel === 'settings'"
             >
               <template #pick="{ target, setting }">
                 <label class="sp-yida-targets__pick">
                   <input
                     v-model="picked" :data-testid="'sp-target-pick-' + target.slot" type="checkbox" :value="target.targetRef"
-                    :disabled="blocked || !state.sendEnabled || !setting.enabled"
+                    :disabled="blocked || !state.sendEnabled || !setting.enabled || target.credentialUnavailable"
                   >
                   <strong>{{ setting.name }}</strong>
                 </label>
@@ -83,7 +87,7 @@
               :client="client" :sheet-id="sheetId" :available-rows="sourceRows" :settings="settings" :fields="columns"
               :send-enabled="!!state.sendEnabled" @busy="delivering = $event" @hide-label="hideHistory"
             />
-            <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content">
+            <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content" :inert="busy || undefined">
               <template v-if="visible && loaded && panel !== 'history'">
                 <strong v-if="panel === 'push'">推送至 {{ selectedSettings.map(s => s.name).join('、') }}</strong>
                 <strong v-if="panel === 'settings' && state.sendEnabled && enabledEntries.length">试推送 · 先选择目标和记录，再核对实际值</strong>
@@ -96,7 +100,8 @@
               </template>
               <StockPreparationYidaTargetDelivery
                 v-if="state.sendEnabled" ref="delivery" :key="sourceVersion" :client="client" :settings="selectedSettings" :fields="columns"
-                :selected-ids="sourceIds" :labels="sourceLabels" @busy="delivering = $event" @hide-label="hiddenLabels.add($event)"
+                :selected-ids="sourceIds" :labels="sourceLabels" :read-cell="readSourceCell"
+                @busy="delivering = $event" @hide-label="hiddenLabels.add($event)"
               />
             </div>
           </div>
@@ -112,14 +117,19 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useLocale } from '../../../composables/useLocale'
+import type { YidaCellLookup } from '../../../composables/useYidaTargetDelivery'
 import { useYidaTargetSettings } from '../../../composables/useYidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
+import { filterPropertyVisibleFields } from '../../../multitable/utils/field-permissions'
 import MtButton from '../../../multitable/ui/MtButton.vue'
 import MtPopover from '../../../multitable/ui/MtPopover.vue'
 import StockPreparationPushHistory from './StockPreparationPushHistory.vue'
 import StockPreparationYidaSourceRows from './StockPreparationYidaSourceRows.vue'
 import StockPreparationYidaTargetSettingsPanel from './StockPreparationYidaTargetSettingsPanel.vue'
 import StockPreparationYidaTargetDelivery from './StockPreparationYidaTargetDelivery.vue'
+import StockPreparationYidaOwnerActivity from './StockPreparationYidaOwnerActivity.vue'
+import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
 
 const emit = defineEmits<{ settingsEntry: [opened: boolean] }>()
 const props = defineProps<{
@@ -129,6 +139,7 @@ const props = defineProps<{
   fields: readonly MetaField[]
   views: readonly MetaView[]
   availableRows?: readonly { id: string; label: string }[]
+  readCell?: YidaCellLookup
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
 }>()
@@ -139,6 +150,9 @@ let originalScroll = { top: 0, left: 0 }
 let expandedScroll = { top: 0, left: 0 }
 const pushButton = ref<InstanceType<typeof MtButton>>(), menu = ref<HTMLElement>()
 const delivery = ref<InstanceType<typeof StockPreparationYidaTargetDelivery>>()
+const settingsPanel = ref<InstanceType<typeof StockPreparationYidaTargetSettingsPanel>>()
+const rotationUnresolved = computed(() => !!settingsPanel.value?.rotationUnresolved)
+defineExpose({ rotationUnresolved, mayLeave: () => settingsPanel.value?.mayLeave() ?? true })
 const menuOpen = ref(false)
 const titles = { settings: '宜搭推送与配置', push: '推送到宜搭', history: '推送记录' }
 type Panel = keyof typeof titles
@@ -147,6 +161,7 @@ const title = computed(() => titles[panel.value])
 const visible = ref(false), opened = ref(false)
 const delivering = ref(false)
 const picked = ref<string[]>([])
+const { locale } = useLocale()
 const controller = useYidaTargetSettings({
   sheetId: () => props.sheetId,
   fields: () => props.fields,
@@ -158,11 +173,21 @@ const controller = useYidaTargetSettings({
   },
   onListLost: () => { picked.value = []; resetSource() },
   onSaved: setting => { picked.value = picked.value.filter(key => key !== setting.targetRef) },
+  // Drop this form from the selection and invalidate any preview or approved queue made before the change.
+  onRotated: targetRef => {
+    delivery.value?.credentialsChanged(targetRef)
+    picked.value = picked.value.filter(key => key !== targetRef)
+  },
 })
 const { access, state, client, signal, settings, columns, enabledEntries, loaded, busy, blocked, error, notice, editing, load } = controller
 const sourceVersion = ref(0)
 const manualIds = ref<string[] | null>(null)
 const hiddenLabels = ref(new Set<string>())
+const readableFieldIds = computed(() => new Set(filterPropertyVisibleFields(columns.value).map(field => field.id)))
+function readSourceCell(recordId: string, fieldId: string) {
+  if (hiddenLabels.value.has(recordId) || !readableFieldIds.value.has(fieldId)) return
+  return props.readCell?.(recordId, fieldId)
+}
 const sourceRows = computed(() => {
   const rows = new Map<string, { id: string; label: string }>()
   for (const { id, label } of props.availableRows ?? []) {
@@ -171,7 +196,8 @@ const sourceRows = computed(() => {
   return [...rows.values()]
 })
 const sourceLabels = computed(() => props.availableRows
-  ? Object.fromEntries(sourceRows.value.map(row => [row.id, row.label])) : props.labels)
+  ? Object.fromEntries(sourceRows.value.map(row => [row.id, row.label]))
+  : Object.fromEntries(Object.entries(props.labels).filter(([id]) => !hiddenLabels.value.has(id))))
 const sourceIds = computed(() => {
   if (!props.availableRows) return props.selectedIds
   const ids = new Set(manualIds.value ?? props.selectedIds)
@@ -191,30 +217,37 @@ function resetSource() {
 // this sheet/view session even when the grid still holds the old display value.
 watch(() => props.availableRows, resetSource)
 const selectedSettings = computed(() => loaded.value && state.value?.sendEnabled && panel.value !== 'history'
-  ? settings.value.filter(s => s.enabled && picked.value.includes(s.targetRef)) : [])
+  ? settings.value.filter(s => s.enabled && picked.value.includes(s.targetRef)
+    && enabledEntries.value.some(({ target }) => target.targetRef === s.targetRef && !target.credentialUnavailable)) : [])
 const closedReason = ref('')
 // A refusal ends this session's access at once. Say so where the window was, or it only seems to vanish.
 function invalidated(code?: string) {
   const wasOpen = visible.value || menuOpen.value
   visible.value = false; menuOpen.value = false; picked.value = []
-  if (wasOpen && code?.endsWith('_DENIED')) {
+  if (wasOpen && controller.rotationNotice.value) {
+    closedReason.value = controller.rotationNotice.value[locale.value === 'zh-CN' ? 0 : 1]
+  } else if (code === YIDA_MEMBERSHIP_REQUIRED) {
+    closedReason.value = locale.value === 'zh-CN' ? yidaMembershipMessage.zh : yidaMembershipMessage.en
+  } else if (wasOpen && code?.endsWith('_DENIED')) {
     closedReason.value = '服务器拒绝了这次操作，窗口已关闭。可能的原因：当前账号没有此表的读取、导出或宜搭配置权限；此表已启用分批拉取试点或已归档；已配置的列已被删除。请核对后刷新页面。'
+  } else if (wasOpen && code === 'UNAUTHORIZED') {
+    closedReason.value = '登录已过期，窗口已关闭。请重新登录并刷新页面。如果刚才已经开始推送，请先在「推送记录」里核对哪些行已经发出，再继续。'
   }
 }
 // The board requests only the settings screen. Never preselect records or start a delivery.
 let entryHandled = false
-function honorSettingsEntry() {
+function honorSettingsEntry(freshStatus = false) {
   if (entryHandled || !props.openSettingsOnEntry || signal.aborted || !state.value || !client.value) return
   entryHandled = true
-  void open('settings')
+  void open('settings', freshStatus)
   emit('settingsEntry', true)
 }
-watch(() => props.openSettingsOnEntry, honorSettingsEntry)
+watch(() => props.openSettingsOnEntry, () => honorSettingsEntry())
 onMounted(async () => {
   await controller.start()
-  if (access.value === 'ready') honorSettingsEntry()
+  if (access.value === 'ready') honorSettingsEntry(true)
   // An ended session answers through closedReason or a new page, not as an unavailable setup.
-  else if (props.openSettingsOnEntry && ['setup-required', 'multi-target-off', 'unavailable'].includes(access.value)) emit('settingsEntry', false)
+  else if (props.openSettingsOnEntry && ['setup-required', 'multi-target-off', 'not-owner', 'unavailable'].includes(access.value)) emit('settingsEntry', false)
 })
 onBeforeUnmount(controller.dispose)
 async function toggleMenu(open: boolean) {
@@ -241,7 +274,7 @@ function hideHistory(recordId: string) {
   hiddenLabels.value.add(recordId)
   delivery.value?.hideHistory(recordId)
 }
-async function open(next: Panel) {
+async function open(next: Panel, freshStatus = false) {
   if (blocked.value || signal.aborted || editing.value) return
   if (next === 'push' && (!menuOpen.value || !selectedSettings.value.length)) return
   const needsLoad = !loaded.value || (!menuOpen.value && !visible.value)
@@ -255,7 +288,8 @@ async function open(next: Panel) {
   }
   menuOpen.value = false; panel.value = next
   opened.value = true; visible.value = true
-  if (needsLoad) void load()
+  if (next === 'settings' && !freshStatus) void load(needsLoad ? 'both' : 'status')
+  else if (needsLoad) void load()
   await nextTick()
   dialog.value?.focus()
   if (next === 'push' && version === sourceVersion.value && sourceIds.value.length && selectedSettings.value.length

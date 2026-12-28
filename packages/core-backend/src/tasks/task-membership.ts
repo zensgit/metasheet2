@@ -124,6 +124,37 @@ export function applyRemoveAssignee(input: TaskMembershipInput & { userId: strin
   return { rows: newRows, status: newStatus, events }
 }
 
+export type ApplyReplaceAssigneeResult =
+  | ({ ok: true } & TaskMembershipRowsResult)
+  | { ok: false; reason: 'changed' | 'completed' }
+
+/**
+ * Hands the open part of `fromUserId` over to `toUserId` in one step. Removing and then adding could
+ * complete the task and open it again in between; this never changes the status, so it is refused
+ * (`completed`) where it would have to: on a done task, or for someone who has completed their part.
+ * `changed`: the assignees are no longer those the caller saw. A repeated request, whose change is
+ * already there, is a noop. The number of assignees stays the same, so the limit does not apply.
+ */
+export function applyReplaceAssignee(
+  input: TaskMembershipInput & { fromUserId: string; toUserId: string },
+): ApplyReplaceAssigneeResult {
+  const { status, rows, fromUserId, toUserId, actorId } = input
+  const from = rows.find((r) => r.userId === fromUserId)
+  const present = rows.some((r) => r.userId === toUserId)
+  if (!from && present) return { ok: true, rows: rows.map((r) => ({ ...r })), status, events: [] }
+  if (!from || present) return { ok: false, reason: 'changed' }
+  if (status === 'done' || isCompleted(from)) return { ok: false, reason: 'completed' }
+  return {
+    ok: true,
+    rows: [...rows.filter((r) => r !== from).map((r) => ({ ...r })), { userId: toUserId, completedAt: null }],
+    status,
+    events: [
+      { type: 'assignee_added', userId: actorId, targetUserId: toUserId },
+      { type: 'assignee_removed', userId: actorId, targetUserId: fromUserId },
+    ],
+  }
+}
+
 /**
  * `all -> any`: if at least one row is already complete, the task becomes done — every OTHER
  * still-open row is stamped to the SAME `now` (mirrors `applyComplete`'s any-mode fan-out in

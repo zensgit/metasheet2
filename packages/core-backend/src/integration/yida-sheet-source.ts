@@ -363,6 +363,7 @@ export type YidaSourceReauthorizationCode = 'INPUT' | 'REGISTRY' | 'SHEET' | 'FI
 export type YidaSourceReauthorizationVerdict =
   | Readonly<{ authorized: true }>
   | Readonly<{ authorized: false; code: YidaSourceReauthorizationCode }>
+export type YidaSourceOperation = Readonly<{ operationId: string; fixedOwnerId: string }>
 export type YidaSourceReauthorizationActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 /** One planned row's binding, exactly the plugin compiler's shape (yida-send-approval-service.ts YidaSourceRowBinding). */
 export type YidaSourceReauthorizationBinding = Readonly<{
@@ -396,8 +397,8 @@ export type YidaSourceReauthorizationDependencies = Readonly<{
   readableFieldIds(trx: YidaSourceReauthorizationQueryable, sheetId: string, userId: string, fields: readonly YidaSheetSourceField[], capabilities: unknown): Promise<ReadonlySet<string>>
   readableRecordIds(trx: YidaSourceReauthorizationQueryable, sheetId: string, userId: string, isAdminRole: boolean, recordIds: readonly string[], capabilities: unknown): Promise<ReadonlySet<string>>
   // Only for operations checked by the managed-settings guard. No plugin binding or payload changes.
-  loadOperationFilter?(trx: YidaSourceReauthorizationQueryable, actor: YidaSourceReauthorizationActor,
-    binding: YidaSourceReauthorizationBinding, operationId: string): Promise<Readonly<{
+  loadOperationFilter?(trx: YidaSourceReauthorizationQueryable, tenantId: string,
+    binding: YidaSourceReauthorizationBinding, operation: YidaSourceOperation): Promise<Readonly<{
       filterInfo: unknown; filter: YidaSheetSourceDependencies['filter']
     }> | null | false>
 }>
@@ -478,9 +479,10 @@ function closedActor(value: unknown): YidaSourceReauthorizationActor {
  * dependency message leaves this function. The caller holds the transaction open through its own commit.
  */
 export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizationQueryable, actor: unknown, binding: unknown,
-  dependencies: YidaSourceReauthorizationDependencies, operationId?: string): Promise<YidaSourceReauthorizationVerdict> {
+  dependencies: YidaSourceReauthorizationDependencies, operation?: YidaSourceOperation): Promise<YidaSourceReauthorizationVerdict> {
   let who: YidaSourceReauthorizationActor, bound: YidaSourceReauthorizationBinding
   try { who = closedActor(actor); bound = closedBinding(binding) } catch { return refuse('INPUT') }
+  const { actorId: operatorId } = who
   try {
     // Hard condition first: a registry entry nobody handles, or a session whose triggers do not fire, refuses before
     // any lock is taken (the posture of the triggers themselves is the helper's first statement).
@@ -493,16 +495,16 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
     // D21: the version rows, the live-authority rows and the bound record, held to the caller's commit.
     let locked: YidaSourceReauthorizationLockedAuthority
     try {
-      locked = await dependencies.lockAuthority(trx, { sheetId: bound.sheetId, actorId: who.actorId, tenantId: who.tenantId, recordId: bound.recordId })
+      locked = await dependencies.lockAuthority(trx, { sheetId: bound.sheetId, actorId: operatorId, tenantId: who.tenantId, recordId: bound.recordId })
     } catch (error) { return refuse(dependencies.isLockConflict(error) ? 'CONFLICT' : 'PROTOCOL') }
     // 2. Table level, from the locked codes and admin-ness only.
-    const access = await dependencies.resolveSheetAccess(trx, { sheetId: bound.sheetId, userId: who.actorId, tenantId: who.tenantId,
+    const access = await dependencies.resolveSheetAccess(trx, { sheetId: bound.sheetId, userId: operatorId, tenantId: who.tenantId,
       permissions: locked.permissionCodes, isAdminRole: locked.isAdmin === true })
     if (!access.canRead || !access.canExport || !access.live || access.bounded) return refuse('SHEET')
     // 3. Field level: the key column explicitly (fieldDependencies is keyed by target and carries the key column only
     //    when some target maps from it) plus every real field id any target depends on — by id, never by alias.
     const fields = await dependencies.loadFields(trx, bound.sheetId)
-    const readable = await dependencies.readableFieldIds(trx, bound.sheetId, who.actorId, fields, access.capabilities)
+    const readable = await dependencies.readableFieldIds(trx, bound.sheetId, operatorId, fields, access.capabilities)
     const required = new Set<string>([bound.keyFieldId])
     for (const ids of Object.values(bound.fieldDependencies)) for (const fieldId of ids) required.add(fieldId)
     for (const fieldId of required) if (!readable.has(fieldId)) return refuse('FIELD')
@@ -510,13 +512,13 @@ export async function reauthorizeYidaSourceBinding(trx: YidaSourceReauthorizatio
     //    readable under the record permissions and the read-deny rules evaluated after the lock.
     const record = locked.record
     if (!record || record.recordId !== bound.recordId || record.sheetId !== bound.sheetId || record.deletedAt !== null) return refuse('RECORD')
-    const allowed = await dependencies.readableRecordIds(trx, bound.sheetId, who.actorId, locked.isAdmin === true, [bound.recordId], access.capabilities)
+    const allowed = await dependencies.readableRecordIds(trx, bound.sheetId, operatorId, locked.isAdmin === true, [bound.recordId], access.capabilities)
     if (!allowed.has(bound.recordId)) return refuse('RECORD')
     // A view can depend on unmapped columns. Recheck their visibility and current types, and re-evaluate
     // relative filters on the locked record, even when the stored view and row snapshots did not change.
-    if (operationId !== undefined) {
+    if (operation !== undefined) {
       if (!dependencies.loadOperationFilter) return refuse('PROTOCOL')
-      const view = await dependencies.loadOperationFilter(trx, who, bound, operationId)
+      const view = await dependencies.loadOperationFilter(trx, who.tenantId, bound, operation)
       if (view === false) return refuse('CONFLICT')
       if (view) {
         const byId = new Map(fields.map(field => [field.id, field] as const))

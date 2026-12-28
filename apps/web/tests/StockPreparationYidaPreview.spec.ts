@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App as VueApp } from 'vue'
+import { createApp, h, nextTick, type App as VueApp } from 'vue'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
+import { provideWorkbenchDrafts } from '../src/components/integration/stockPreparation/workbenchDrafts'
 import { parseYidaRuleTemplate } from '../../../plugins/plugin-integration-core/lib/yida-rule-template.mjs'
 import { useLocale } from '../src/composables/useLocale'
 import { buildYidaSetupConfig, defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS } from '../src/services/integration/yidaSetupMapping'
@@ -393,6 +394,35 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(3)
   })
 
+  it('guards rows edited back on step 3 while step 4 is saving without autosave', async () => {
+    fetchSpy.mockResolvedValueOnce(json(ready()))
+    root = document.createElement('div'); document.body.appendChild(root)
+    app = createApp({
+      setup() {
+        provideWorkbenchDrafts(zh => zh)
+        return () => h(StockPreparationYidaPreviewPanel)
+      },
+    })
+    app.mount(root)
+    await flush(); await fillStep1(); await testOk()
+    await click('next'); await type('map-options-8', 'normal\nrush')
+    await click('next'); await click('run')
+    await click('next'); await type('review', 'SYN-REVIEW')
+    let reply!: (response: Response) => void
+    fetchSpy.mockReturnValueOnce(new Promise<Response>(resolve => { reply = resolve }))
+    await click('save-submit')
+    await click('prev')
+    expect(shownSteps()).toEqual([3])
+    await type('rows', '[]')
+    reply(json(initialized(), 201))
+    await flush()
+    expect(q('initialized')).toBeTruthy()
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(canLeave()).toBe(false)
+    await type('rows', sentBody(2).draft.rowsText)
+    expect(canLeave()).toBe(true)
+  })
+
   // R-107 revision: a blank organization input is an explicit omission (no key, never '' or a default organization).
   it.each(['SYN-ORG', '', '  '])('mapping → preview → 保存启用: one POST with the v2 seven-key contract, trimmed credentials and an auto-archived rule draft (organization input %j)', async organization => {
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -752,6 +782,24 @@ describe('宜搭表单配置 — four operator steps', () => {
       expect(absent('reuse-catalog')).toBe(true)
       expect(absent('reuse-error')).toBe(true)
       if (action === 'session') expect(absent('reuse')).toBe(true)
+    })
+    it('keeps other connections available when the first form cannot be used', async () => {
+      await mountWithConnections([other], { ...status, multiTargetEnabled: true, credentialUnavailable: true })
+      expect(q('status').textContent).toContain('第一张表单的凭据不可用')
+      expect(absent('reuse-create')).toBe(true)
+      expect(q('reuse-select').textContent).toContain(other.name)
+    })
+    it.each([
+      ['zh-CN', '这张表单的凭据已更换过，不能再导入登记时的连接。请选用已保存的连接，或新增一条连接。'],
+      ['en', 'The credentials for this form have changed. You can no longer import the original connection. Select a saved connection or add a new one.'],
+    ])('explains how to proceed after an import refusal in %s', async (language, message) => {
+      useLocale().setLocale(language)
+      await mountWithConnections([other], status)
+      await type('reuse-name', connection.name); await check('reuse-confirm')
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED', 409))
+      await click('reuse-save')
+      expect(q('reuse-error').textContent).toBe(message)
+      expect(q('reuse-select').textContent).toContain(other.name)
     })
     it('does not replay an uncertain save, and allows manual list recovery', async () => {
       await mountWithConnections([], status)

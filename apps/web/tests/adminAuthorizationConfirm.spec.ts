@@ -1,5 +1,5 @@
 /* eslint-disable vue/one-component-per-file -- Tests mount isolated apps with local component stubs. */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import AdminAuthorizationConfirmDialog from '../src/views/AdminAuthorizationConfirmDialog.vue'
 import {
@@ -28,6 +28,14 @@ function flush(): Promise<void> {
 }
 
 describe('admin authorization confirmation', () => {
+  it('wraps long names and IDs inside the scrollable confirmation panel', async () => {
+    const source = (await import('../src/views/AdminAuthorizationConfirmDialog.vue?raw')).default
+    const style = source.slice(source.indexOf('<style scoped>')).replace(/\/\*[\s\S]*?\*\//g, '')
+    const panel = style.match(/\.admin-authorization\s*\{([^}]*)\}/)?.[1]
+    expect(panel).toContain('overflow: auto;')
+    expect(panel).toContain('overflow-wrap: anywhere;')
+  })
+
   it('accepts explicit namespace admission only when the flag is exactly true', () => {
     expect(readExplicitNamespaceAdmissionCapability({ capabilities: { explicitNamespaceAdmission: true } })).toBe(true)
     expect(readExplicitNamespaceAdmissionCapability({ data: { capabilities: { explicitNamespaceAdmission: true } } })).toBe(true)
@@ -139,16 +147,16 @@ describe('admin authorization confirmation', () => {
     expect(custom.fingerprint).not.toBe(removal.fingerprint)
   })
 
-  it('keeps create notes in user language and explains an empty platform-admin permission list', () => {
+  it.each([['admin', 'user'], ['', 'admin']])('explains platform-admin authority for RBAC %s and account role %s', (roleId, role) => {
     const created = buildCreateUserAuthorization({
       targetName: '林岚',
-      roleId: 'admin',
+      roleId,
       roleName: '平台管理员',
       directPermissionCodes: ['crm:read'],
       inheritedPermissionCodes: [],
       inheritedKnown: true,
       admissionNamespaces: [],
-      createPayload: { name: '林岚', admissionNamespaces: [] },
+      createPayload: { role, name: '林岚', admissionNamespaces: [] },
     })
     expect(created.notes.join('\n')).toContain('创建后不会开通插件使用。')
     expect(created.notes.join('\n')).toContain(PLATFORM_ADMIN_AUTHORITY_NOTE)
@@ -353,6 +361,12 @@ describe('admin authorization confirmation', () => {
       opener = null
     })
 
+    function pressTab(shiftKey = false) {
+      const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      document.activeElement?.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+
     function draft(admissionKnown: boolean) {
       return buildRoleMembershipAuthorization({
         action: 'unassign',
@@ -390,6 +404,7 @@ describe('admin authorization confirmation', () => {
       }
       const app = createApp(AdminAuthorizationConfirmDialog, dialogProps)
       app.mount(host)
+      onTestFinished(() => app.unmount())
       await flush()
       return { cancelled }
     }
@@ -486,13 +501,18 @@ describe('admin authorization confirmation', () => {
       const admissionText = host?.querySelector('[data-testid="admin-authorization-admissions"]')?.textContent || ''
       expect(admissionText.replace('目前看不出这次会不会改变插件使用。', '')).not.toContain('不会改变插件使用')
 
-      dialog?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
       const phrase = host?.querySelector('[data-testid="admin-authorization-phrase"]')
+      const cancel = host?.querySelector('[data-testid="admin-authorization-cancel"]')
+      expect(host?.querySelector<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')?.disabled).toBe(true)
+      pressTab()
       expect(document.activeElement).toBe(phrase)
-
-      const cancel = host?.querySelector('[data-testid="admin-authorization-cancel"]') as HTMLButtonElement
-      cancel.focus()
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      pressTab()
+      expect(document.activeElement).toBe(cancel)
+      pressTab(true)
+      expect(document.activeElement).toBe(phrase)
+      pressTab(true)
+      expect(document.activeElement).toBe(cancel)
+      pressTab()
       expect(document.activeElement).toBe(phrase)
 
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -595,9 +615,13 @@ describe('admin authorization confirmation', () => {
         expect(confirm.disabled).toBe(true)
         expect(document.activeElement).toBe(close)
         expect(host.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent).toContain('角色已分配，准入未开')
-        close.focus()
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
-        expect(host.querySelector('[data-testid="admin-authorization-dialog"]')?.contains(document.activeElement)).toBe(true)
+        const readAgain = host.querySelector('[data-testid="admin-authorization-read-again"]')
+        pressTab()
+        expect(document.activeElement).toBe(readAgain)
+        pressTab()
+        expect(document.activeElement).toBe(close)
+        pressTab(true)
+        expect(document.activeElement).toBe(readAgain)
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
         expect(host.querySelector('[data-testid="admin-authorization-dialog"]')).toBeTruthy()
       } finally {

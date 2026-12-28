@@ -271,6 +271,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "createLocalAccount > insert directory_accounts",
     "updateLocalAccount > update directory_accounts",
   ],
+  "packages/core-backend/src/directory/local-member-profile.ts": [
+    "createLocalMemberProfile > insert directory_accounts",
+  ],
   "packages/core-backend/src/directory/single-member-intake.ts": [
     "claimDingTalkDirectoryMember > insert directory_accounts",
   ],
@@ -415,7 +418,7 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "post /dingtalk/callback > registerDingTalkSession",
     "2 × post /dingtalk/callback > resolveDingTalkLoginSource",
     "post /dingtalk/callback > signInWeb",
-    "post /invite/accept > member login",
+    "post /invite/accept > issueAuthSessionToken",
     "post /login > member login",
     "post /login/dingtalk/container > exchangeEnterpriseAuthCodeForUser",
     "post /login/dingtalk/container > issueAuthSessionToken",

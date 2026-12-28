@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isQuotedInTestExclude, parseYamlDocument, realDbStepWholeFileArgs, requireExecutableRealDbStep } from './ci-realdb-step-contract.mjs'
@@ -27,6 +29,10 @@ const batchConfigReuseContractsStep = {
   name: 'Batch configuration reuse test-lane contract',
   id: 'batch-config-reuse-ci-contract',
   run: 'node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs',
+}
+const commercialLicenseStep = {
+  name: 'Offline commercial license and open-core boundaries',
+  run: 'node --test scripts/ops/commercial-license-tool.test.mjs\nnode scripts/ops/open-core-boundary-ratchet.mjs\n',
 }
 // Explicit additive contracts steps: suites promoted from the non-required k3wise-offline-poc job.
 const closeoutContractsStep = {
@@ -65,7 +71,7 @@ const permissionStep = {
 // reviewed position, then stripped so the frozen original command is still compared byte-for-byte.
 const lockProtocolStepId = 'external-system-delete-bind-lock-protocol-real-db'
 const lockProtocolJsonReporter = ' --reporter=json --outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json'
-const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 15\n'
+const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 16\n'
 // Explicit additive suite in the same step (slice Y9, the YiDa issue-confirm write-back wiring): one whole file at its
 // reviewed position, right after the delivery-runner suite; asserted once, then stripped like the two additions above.
 const lockProtocolWritebackAddition = '  tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts \\\n'
@@ -204,6 +210,7 @@ const grantDbFiles = [
   'tests/integration/realtime-revalidation.db.test.ts',
   'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
   'tests/integration/server-stop-open-connections.db.test.ts',
+  'tests/integration/api-token-issuance-fence.db.test.ts',
   'tests/integration/security-events-schema.db.test.ts',
   'tests/integration/security-events-directory.db.test.ts',
   'tests/integration/yjs-control-migration.db.test.ts',
@@ -239,6 +246,14 @@ const grantDbFiles = [
   // MO-A3a home organization (own scratch database, all migrations).
   'tests/integration/org-home.db.test.ts',
   'tests/integration/org-home-isolation.db.test.ts',
+  // MO-S1 strict sessions (own scratch database).
+  'tests/integration/strict-session.db.test.ts',
+  // MO-S2a entry matrix (own scratch database).
+  'tests/integration/org-entry-points-matrix.db.test.ts',
+  // MO-S1: the ways around the strict session gate (own scratch database).
+  'tests/integration/strict-session-bypasses.db.test.ts',
+  // MO-H0 hard-rule scan (own scratch database, all migrations).
+  'tests/integration/org-hard-rule-scanner.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined
@@ -349,6 +364,8 @@ function assertParallelWorkflow(doc) {
       const batchReuseIndex = actual.findIndex(step => step.id === batchConfigReuseContractsStep.id)
       assert.ok(batchReuseIndex >= 0, 'Keep the batch configuration reuse CI contract')
       assert.deepEqual(actual.splice(batchReuseIndex, 1), [batchConfigReuseContractsStep])
+      assert.deepEqual(actual.splice(batchReuseIndex, 1), [commercialLicenseStep],
+        'Keep the license CLI and open-core checks immediately after the batch reuse contract')
       const inventoryIndex = actual.findIndex(step => step.id === 'dingtalk-production-readiness-inventory-contract')
       assert.ok(inventoryIndex >= 0, 'Keep the original DingTalk production-readiness inventory step')
       assert.deepEqual(actual.splice(inventoryIndex + 1, 1), [closeoutContractsStep],
@@ -369,7 +386,7 @@ function assertParallelWorkflow(doc) {
         name: 'Verify directory connection disable barriers (synthetic real DB)',
         if: "matrix.node-version == '20.x'",
         env: { DATABASE_URL: 'postgresql://postgres@localhost:5432/metasheet_test', EXPECT_DB: '1' },
-        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts\n',
+        run: ': "${DATABASE_URL:?DATABASE_URL required for connection disable barriers}"\npnpm --filter @metasheet/core-backend exec vitest run --config vitest.integration.config.ts tests/integration/directory-connection-disable.realdb.test.ts --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/disable.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/disable.json 1\n',
       }])
     }
     if (suite === 'multitable-db') {
@@ -452,6 +469,9 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
+        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 188\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
+        step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
         const addition = '  tests/integration/directory-controlled-handover.db.test.ts \\\n'
         const intakeAddition = '  tests/integration/directory-single-member-intake.db.test.ts \\\n'
@@ -579,7 +599,7 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(directPermissionAddition, '')
         // This whole-file proof requires zero existing sign-in administrators.
         // Run it on the freshly migrated database before any shared fixture can seed users.
-        const unassignFirst = 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\\n  tests/integration/platform-role-unassign-transaction.db.test.ts \\\n  --reporter=verbose\n'
+        const unassignFirst = 'pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\\n  tests/integration/platform-role-unassign-transaction.db.test.ts \\\n  --reporter=verbose --reporter=json --outputFile.json=../../artifacts/approval-db/unassign.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/unassign.json 1\n'
         const requireApprovalDb = ': "${DATABASE_URL:?DATABASE_URL is required for approval real-DB integration}"\n'
         assert.ok(step.run.startsWith(requireApprovalDb + unassignFirst), 'Run the last-admin proof first with no sibling fixtures')
         step.run = step.run.replace(unassignFirst, '')
@@ -656,7 +676,11 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '').replace(callConnectionAddition, '').replace(sharedTargetAddition, '').replace(ipaasChainAddition, '')
       }
       if (suite === 'runtime-db' && step.id === lockProtocolStepId) {
+        const rotation = '  tests/integration/yida-credential-rotation-realdb.test.ts \\\n'
         const tail = `  --reporter=verbose${lockProtocolJsonReporter}\n${lockProtocolZeroSkipLine}`
+        assert.equal(step.run.split(rotation).length - 1, 1, 'Run the credential rotation real-DB suite exactly once')
+        assert.ok(step.run.endsWith(rotation + tail), 'Keep the rotation suite last in the lock-protocol file list')
+        step.run = step.run.replace(rotation, '')
         assert.equal(step.run.split(lockProtocolJsonReporter).length - 1, 1, 'The lock-protocol JSON reporter must appear exactly once')
         assert.equal(step.run.split(lockProtocolZeroSkipLine).length - 1, 1, 'The lock-protocol zero-skip check must run exactly once')
         assert.ok(step.run.endsWith(tail), 'Keep the JSON reporter right after --reporter=verbose and the zero-skip check as the last line')
@@ -1028,6 +1052,74 @@ for (const [file, predecessor] of [
     }
   })
 }
+
+test('approval-db checks all three fresh reports and the two issuance cases', () => {
+  const doc = parseYamlDocument(workflow)
+  const steps = doc.jobs['approval-db'].steps
+  const main = steps.findIndex(step => step.id === 'approval-real-db-integration')
+  const files = realDbStepWholeFileArgs(workflow, 'approval-real-db-integration')
+  for (const [i, name, count] of [[main - 1, 'disable', 1], [main, 'unassign', 1], [main, 'integration', files.length - 1]]) {
+    const report = 'artifacts/approval-db/' + name + '.json'
+    const commands = ['--reporter=json --outputFile.json=../../' + report, 'node scripts/ops/vitest-zero-skip.mjs ' + report + ' ' + count]
+    if (name === 'integration') {
+      const check = 'node scripts/ops/api-token-issuance-report.mjs ' + report
+      commands.push(check)
+      const candidate = structuredClone(doc)
+      candidate.jobs['approval-db'].steps[i].run = steps[i].run.replace(check, check.replace('integration.json', 'unassign.json'))
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+    for (const command of commands) {
+      assert.ok(steps[i].run.includes(command), command)
+      const candidate = structuredClone(doc)
+      candidate.jobs['approval-db'].steps[i].run = steps[i].run.replace(command, '')
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+  }
+})
+
+test('the issuance report requires both distinct route cases in the intended whole file', (t) => {
+  const cli = fileURLToPath(new URL('./api-token-issuance-report.mjs', import.meta.url))
+  const name = fileURLToPath(new URL('../../packages/core-backend/tests/integration/api-token-issuance-fence.db.test.ts', import.meta.url))
+  const [gate, user] = ['batch gate', 'user key'].map(target => ({
+    fullName: ' API token issuance fence (real PostgreSQL) U16 (route): a held ' + target + ' makes create and rotate retryable without changing tokens',
+    status: 'passed',
+  }))
+  const rest = Array.from({ length: 28 }, (_, i) => ({ fullName: 'case ' + i, status: 'passed' }))
+  const dir = mkdtempSync(join(tmpdir(), 'issuance-report-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const report = join(dir, 'integration.json')
+  const invoke = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' })
+  const runFiles = (...testResults) => {
+    writeFileSync(report, JSON.stringify({ testResults }))
+    return invoke(report)
+  }
+  const run = (assertionResults, file = name) => runFiles({ name: file, assertionResults })
+  const valid = [...rest, gate, user]
+  const target = { name, assertionResults: valid }
+  const sibling = { name: name + '.other', assertionResults: [user] }
+  const missing = invoke(report)
+  writeFileSync(report, 'INVALID_REPORT_MUST_NOT_BE_ECHOED')
+  const malformed = invoke(report)
+  const success = run(valid)
+  assert.equal(success.status, 0)
+  assert.equal(success.stdout.trim(), 'API_TOKEN_ISSUANCE_REPORT: both route cases passed')
+  assert.equal(run([...valid, { fullName: 'additional case', status: 'passed' }]).status, 0)
+  assert.equal(runFiles(sibling, target).status, 0)
+  for (const result of [
+    missing, malformed, invoke(), invoke(report, report),
+    run(valid, name + '.other'), run(rest), run([rest[0]]), run([gate, user]),
+    run([...rest.slice(1), gate, user]),
+    runFiles(target, target),
+    runFiles({ name, assertionResults: [...rest, gate, rest[0]] }, sibling),
+    run([...rest, gate, gate]), run([...rest, user, user]), run([...valid, gate]),
+    run([...rest, gate, rest[0]]), run([...rest, user, rest[0]]), run([...valid, user]),
+    run([...rest, user, { ...gate, status: 'skipped' }]),
+  ]) {
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr.trim(), 'API_TOKEN_ISSUANCE_REPORT: INCOMPLETE')
+  }
+})
 
 test('the grant database suites are excluded from the default job and run whole-file in the required database job', () => {
   const doc = parseYamlDocument(workflow)

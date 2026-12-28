@@ -5,8 +5,10 @@ import { createYidaConnectionTestRuntime, YIDA_CONNECTION_TEST_COOLDOWN_MS, YIDA
   type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
+import type { YidaBindingVerifier } from '../../src/integration/yida-effective-binding'
 import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // Issue #7066: one saved connection, a second form of the same YiDa application. CONTROL/QUERY CONTRACT ONLY:
 // synthetic query models, the actual runtimes and the actual plugin probe over an injected fetch. No PostgreSQL,
@@ -33,6 +35,8 @@ const definitionsResponse = () => new Response(JSON.stringify({ success: true, r
 
 function aclAnswer(text: string, params: unknown[] | undefined): Row[] {
   if (text.includes('transaction_isolation')) return [{ isolation: 'read committed' }]
+  if (text === YIDA_SUBJECT_ENSURE) return []
+  if (text === YIDA_SUBJECT_SHARE) return [{ subject_id: params?.[0], version: '1' }]
   if (text.includes('pg_current_xact_id')) return [{ xid: 'synthetic-stable-xid' }]
   if (text.includes('pg_advisory_xact_lock')) return [{}]
   if (/FROM user_roles\b/u.test(text)) return [{ role_id: 'admin' }]
@@ -46,7 +50,7 @@ function aclAnswer(text: string, params: unknown[] | undefined): Row[] {
 describe('connection test with a saved connection (mode saved)', () => {
   function fixture(options: { saved?: unknown; formFields?: unknown; connection?: YidaSavedConnectionResolved | null
     seededInitialization?: boolean; resolvedError?: Error; initial?: Row; target?: Row | null; source?: Row
-    beforeCommit?: () => void } = {}) {
+    verifyBinding?: YidaBindingVerifier; beforeCommit?: () => void } = {}) {
     let saved: unknown = Object.hasOwn(options, 'saved') ? options.saved : 'true'
     const queries: string[] = []
     const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
@@ -56,6 +60,8 @@ describe('connection test with a saved connection (mode saved)', () => {
         rows = [{ slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null }]
       } else if (text.includes('FROM integration_yida_initializations')) {
         rows = options.seededInitialization ? [{ ...slot, command_id: commandId, ...options.initial }] : []
+      } else if (text.includes('locator_digest=')) {
+        rows = [] // The fixture probes a second, unregistered form.
       } else if (text.includes('FROM integration_yida_approved_target')) {
         rows = options.seededInitialization && options.target !== null
           ? [{ ...slot, evidence_version: 1, status: 'manually_confirmed', ...options.target }] : []
@@ -75,6 +81,7 @@ describe('connection test with a saved connection (mode saved)', () => {
       return String(url) === OAUTH ? tokenResponse() : definitionsResponse()
     }) as unknown as typeof globalThis.fetch
     const runtime = createYidaConnectionTestRuntime({ database, fetch,
+      verifyBinding: options.verifyBinding,
       readEnablement: () => 'true',
       readFormFieldsEnablement: () => Object.hasOwn(options, 'formFields') ? options.formFields : 'true',
       readSavedConnectionsEnablement: () => saved,
@@ -93,7 +100,8 @@ describe('connection test with a saved connection (mode saved)', () => {
     form: { appType: 'APP_SYNTHETIC01', formUuid: 'FORM-SYNTHETIC-02' }, ...overrides })
   const rejected = (promise: Promise<unknown>, code: string) => expect(promise).rejects.toMatchObject({ code: `YIDA_CONNECTION_TEST_${code}` })
   const slot = { slot: 1, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null, credential_generation: 1,
-    target_ref: 'synthetic-target', operation_id: 'synthetic-operation', credential_ref: 'synthetic-seal' }
+    target_ref: '00000000-0000-4000-8000-000000000002', operation_id: '00000000-0000-4000-8000-000000000003',
+    credential_ref: '00000000-0000-4000-8000-000000000004' }
   const addition = () => {
     const { appKey, appSecret, systemToken, userId } = resolvedMaterial()
     return { commandId, mode: 'candidate' as const, purpose: 'add-connection' as const,
@@ -111,7 +119,7 @@ describe('connection test with a saved connection (mode saved)', () => {
     expect(result).toMatchObject({ mode: 'candidate', outcome: 'ok', tokenRetained: false,
       formRead: { outcome: 'ok' }, externalWriteAttempted: false, canSend: false })
     expect(f.fetchCalls.map(call => call.url.split('?')[0])).toEqual([OAUTH, FORM_FIELDS])
-    expect(f.queries.some(sql => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(sql))).toBe(false)
+    expect(f.queries.some(sql => sql !== YIDA_SUBJECT_ENSURE && /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql))).toBe(false)
     expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(true)
     expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), operation: 'replace' })).toBe(false)
     expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), commandId: connectionId })).toBe(false)
@@ -131,6 +139,27 @@ describe('connection test with a saved connection (mode saved)', () => {
     expect(f.runtime.hasVerifiedFormRead(actor, draft, true)).toBe(false)
   })
 
+  it('admits another candidate only after authenticating the exact changed slot, never probing the stored material', async () => {
+    const draftTargetRef = '00000000-0000-4000-8000-000000000005'
+    const source = { generation: 2, draft_target_ref: draftTargetRef, updated_at: new Date() }
+    const changed = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId, slot: 1,
+      targetRef: slot.target_ref, operationId: slot.operation_id, credentialRef: slot.credential_ref, draftTargetRef,
+      credentialGeneration: 2, reanchorCommandId: '00000000-0000-4000-8000-000000000006', evidenceVersion: 1 as const }
+    const verifyBinding = vi.fn(async () => changed)
+    const f = await active({ seededInitialization: true, source, verifyBinding })
+    for (const patch of [{ credentialGeneration: 3 }, { credentialRef: connectionId }, { reanchorCommandId: '' },
+      { slot: 2 }, { tenantId: 'other' }, { ownerId: 'other' }]) {
+      verifyBinding.mockResolvedValueOnce({ ...changed, ...patch })
+      await rejected(f.runtime.test(actor, addition()), 'CONFLICT')
+    }
+    expect(f.fetchCalls).toHaveLength(0)
+    expect(await f.runtime.test(actor, addition())).toMatchObject({ outcome: 'ok', formRead: { outcome: 'ok' } })
+    expect(verifyBinding).toHaveBeenCalledWith(expect.anything(),
+      { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId }, slot.target_ref)
+    expect(f.fetchCalls).toHaveLength(2)
+    expect(JSON.parse(String(f.fetchCalls[0].init?.body))).toEqual(addition().material)
+  })
+
   it.each([
     ['not initialized', { seededInitialization: false }, 'CONFLICT'],
     ['missing approval', { target: null }, 'CONFLICT'],
@@ -141,6 +170,8 @@ describe('connection test with a saved connection (mode saved)', () => {
     ['different registration', { target: { target_ref: 'other' } }, 'CONFLICT'],
     ['stale approval', { target: { evidence_version: 2 } }, 'CONFLICT'],
     ['wrong generation', { target: { credential_generation: 2 } }, 'CONFLICT'],
+    ['changed receipt', { initial: { credential_generation: 2 } }, 'CONFLICT'],
+    ['unverified successor', { source: { generation: 2 } }, 'CONFLICT'],
     ['inactive source', { source: { status: 'revoked' } }, 'CONFLICT'],
     ['saved connections disabled', { saved: true }, 'DISABLED'],
     ['form definitions disabled', { formFields: 'false' }, 'DISABLED'],
@@ -250,7 +281,8 @@ describe('保存启用 with a saved connection (connectionId instead of material
     let working: Row = { anchor: { slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null } }
     const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
       let rows: Row[] = aclAnswer(text, params)
-      if (text.includes('FROM integration_yida_initialization_anchor')) rows = [working.anchor as Row]
+      if (text.startsWith('INSERT INTO integration_yida_config_actions')) rows = [{ id: params?.[0] }]
+      else if (text.includes('FROM integration_yida_initialization_anchor')) rows = [working.anchor as Row]
       else if (text.startsWith('INSERT INTO integration_yida_initializations')) {
         rows = [{ slot: 1, command_id: params?.[0], owner_id: params?.[1], tenant_id: params?.[2], workspace_id: null,
           target_ref: params?.[3], operation_id: params?.[4], credential_ref: params?.[5], credential_generation: 1 }]

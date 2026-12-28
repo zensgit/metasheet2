@@ -26,10 +26,9 @@ import type { SsrfLookupFn } from '../../src/multitable/webhook-ssrf-guard'
  * refuses anything internal, and an UNRESOLVABLE name is refused fail-closed. The sink names below are
  * reserved TLDs that never resolve, so the specs inject this deterministic resolver through the service's
  * third constructor argument: a RESOLVER seam only (the guard still judges the address it returns), which
- * keeps these specs off real DNS instead of weakening the gate. TEST-NET-3 (RFC 5737) is public as far as
- * the guard is concerned and is not routable.
+ * keeps these specs off real DNS. Only the injected fetch stub handles sends.
  */
-const publicLookup: SsrfLookupFn = async () => [{ address: '203.0.113.10', family: 4 }]
+const publicLookup: SsrfLookupFn = async () => [{ address: '198.20.0.0', family: 4 }]
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 

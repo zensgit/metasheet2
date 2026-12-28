@@ -190,7 +190,7 @@ for (const [device, width, height] of [['desktop', 1360, 1000], ['mobile', 390, 
     const { calls, unmocked, editor, column } = await openTargetEditor(page, baseURL)
     const before = calls.slice()
     expect(before.map(call => call.endpoint)).toEqual([
-      'GET /initialization', 'GET /targets', 'POST /target-settings/list',
+      'GET /initialization', 'GET /targets', 'POST /target-settings/list', 'GET /initialization',
       'GET /connections', 'POST /initialization/connection-test',
     ])
     await column.selectOption('')

@@ -90,6 +90,7 @@ const whereUsedButton = () => document.querySelector<HTMLButtonElement>('[data-t
 describe('B-01 detection reads only the /context block, fail closed', () => {
   it('a well-formed block is read as is', () => {
     expect(readBomRelationsBlock({ canRead: true, stockPreparationBomRelations: { ...BLOCK } })).toEqual(BLOCK)
+    expect(readBomRelationsBlock({ stockPreparationBomRelations: { ...BLOCK, projectNoFieldId: 'fld_no' } })?.projectNoFieldId).toBe('fld_no')
   })
   it('an ordinary sheet (no block), a malformed block, a blank id or equal id columns ⇒ null', () => {
     expect(readBomRelationsBlock({ canRead: true })).toBeNull()

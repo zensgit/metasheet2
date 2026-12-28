@@ -31,6 +31,7 @@ vi.mock('bcryptjs', () => ({ hash: vi.fn(async () => 'hashed') }))
 import { registerAdminUserRecycleRoutes } from '../../src/routes/admin-user-recycle'
 import { completePurgedUserWatermarks, purgeDueRecycleUsers, USER_RECYCLE_SWEEP_BATCH } from '../../src/admin/user-recycle'
 import { deriveUserAccessLockKey } from '../../src/auth/user-access-lock'
+import { Logger } from '../../src/core/logger'
 
 function app() {
   const server = express()
@@ -122,6 +123,7 @@ describe('admin user recycle routes', () => {
 
     pg.query.mockImplementation(async (sql: string) => {
       // Existing legacy identity; the strict migration ledger and census remain empty.
+      if (sql.includes('integration_yida_initialization_anchor')) return { rows: [{ installed: false }] }
       if (sql.includes('AS schema_name')) return { rows: [{ schema_name: 'unit_recycle' }] }
       if (sql.includes('FROM user_external_identities') && sql.includes('FOR UPDATE')) {
         return { rows: [{ id: '11111111-1111-4111-8111-111111111111' }] }
@@ -151,9 +153,44 @@ describe('admin user recycle routes', () => {
     }))
   })
 
+  it.each(['bulk', 'sweep'])('%s purge reports the protected owner without personal values and purges the next user', async (mode) => {
+    const userIds = ['synthetic-owner', 'other']
+    const deletedAt = '2026-10-01T00:00:00.000Z'
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      const id = params?.[0]
+      if (sql.includes('purge_after <=')) return { rows: userIds.map(id => ({ id, deleted_at: deletedAt })) }
+      if (sql.includes('FROM users') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id, email: 'private@example.test', deleted_at: deletedAt, deletion_version: deletedAt, purge_after: deletedAt }] }
+      }
+      if (sql.includes('transaction_isolation')) return { rows: [{ installed: true, isolation: 'read committed' }] }
+      if (sql.includes('FROM integration_yida_initialization_anchor')) return { rows: id === userIds[0] ? [{}] : [] }
+      if (sql.includes('SET email = NULL')) return { rows: [{ id }] }
+      if (sql.includes('SET access_generation')) return { rows: [{ access_generation: 1 }] }
+      return { rows: [] }
+    })
+    if (mode === 'bulk') {
+      const response = await request(pinned.url()).post('/api/admin/users/recycle/purge').send({ userIds, confirmText: '立即清除' })
+      expect(response.body.data).toMatchObject({ successCount: 1, failureCount: 1, results: [
+        { index: 0, ok: false, email: null, userId: userIds[0], code: 'YIDA_OWNER_PROTECTED' },
+        { index: 1, ok: true, userId: 'other' },
+      ] })
+    } else {
+      const log = vi.spyOn(Logger.prototype, 'logWithoutRequestContext').mockImplementation(() => undefined)
+      try {
+        expect(await purgeDueRecycleUsers(new Date('2026-11-22T00:00:00.000Z'))).toBe(1)
+        expect(log).toHaveBeenCalledWith('info', 'User recycle sweeper skipped an account', { code: 'YIDA_OWNER_PROTECTED' })
+      } finally {
+        log.mockRestore()
+      }
+    }
+    expect(pg.query.mock.calls.filter(([sql]) => sql.includes('DELETE FROM user_login_aliases')).map(([, params]) => params)).toEqual([['other']])
+    expect(sessions.revokeUserSessions.mock.calls).toEqual([['other', expect.objectContaining({ reason: 'user-purged' })]])
+  })
+
   describe('the session watermark of a purged account', () => {
     function lockedUserIs(row: { deleted_at: string | null; purged_at: string | null }) {
       pg.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('integration_yida_initialization_anchor')) return { rows: [{ installed: false }] }
         if (sql.includes('AS schema_name')) return { rows: [{ schema_name: 'unit_recycle' }] }
         if (sql.includes('FROM user_external_identities') && sql.includes('FOR UPDATE')) return { rows: [{ id: '11111111-1111-4111-8111-111111111111' }] }
         if (String(sql).includes('SET access_generation')) return { rows: [{ access_generation: 1 }] }

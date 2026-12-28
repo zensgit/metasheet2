@@ -221,7 +221,7 @@ export function normalizeRangeValue(value: unknown, field: MetaField): unknown {
     default: return fail('READ_ONLY')
   }
 }
-function clipboardValue(text: string, field: MetaField): unknown {
+export function clipboardValue(text: string, field: MetaField): unknown {
   if (text === '') return normalizeRangeValue(null, field)
   let value: unknown = text
   if (ARRAY_TYPES.has(field.type) || (field.type === 'location' && /^[\[{]/.test(text.trim()))) {

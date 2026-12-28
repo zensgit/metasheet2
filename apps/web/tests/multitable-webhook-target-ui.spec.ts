@@ -28,7 +28,7 @@ import type { AutomationRule } from '../src/multitable/types'
 const HELP_ZH = '只能填公网可访问的 https 地址'
 const HELP_SEND_TIME_ZH = '发送时被拒绝'
 const WARN_NOT_HTTPS_ZH = '只能使用 https:// 开头的地址'
-const WARN_INTERNAL_IP_ZH = '这是内网或本机地址'
+const WARN_INTERNAL_IP_ZH = '这不是公网地址'
 const WARN_INTERNAL_NAME_ZH = '这是内网域名'
 const REFUSED_PREFIX_ZH = '未保存：'
 

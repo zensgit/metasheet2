@@ -108,7 +108,7 @@ describe('stock-preparation observations over host HTTP', () => {
     { expired: true, message: 'Invalid token' },
     { expired: false, message: 'Missing Bearer token' },
   ])('records one host refusal (expired=$expired) without entering the archive handler', async ({ expired, message }) => {
-    verifyToken.mockRejectedValue(Object.assign(new Error(credential), { name: 'TokenExpiredError' }))
+    verifyToken.mockResolvedValue(null)
     const archiveEntered = hostApp()
     const post = request(pinned.url()).post(url).set('x-request-id', project).set('x-correlation-id', material)
     if (expired) post.set('authorization', `Bearer ${credential}`)

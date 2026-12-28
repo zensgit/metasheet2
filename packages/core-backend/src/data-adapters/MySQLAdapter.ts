@@ -1,18 +1,22 @@
 // MySQL types (optional dependency)
 interface MySQLConnection {
+  readonly threadId: number
+  destroy(): void
+  prepare(sql: string): Promise<unknown>
+  unprepare(sql: string): void
   ping(): Promise<void>
   release(): void
   beginTransaction(): Promise<void>
   commit(): Promise<void>
   rollback(): Promise<void>
-  execute(sql: string, params?: unknown[]): {
+  execute(sql: string | { sql: string }, params?: unknown[]): {
     stream(): AsyncIterable<unknown>
   } & Promise<[unknown[], unknown[]]>
 }
 
 interface MySQLPool {
   getConnection(): Promise<MySQLConnection>
-  execute(sql: string, params?: unknown[]): Promise<[unknown[], unknown[]]>
+  execute(sql: string | { sql: string }, params?: unknown[]): Promise<[unknown[], unknown[]]>
   end(): Promise<void>
 }
 
@@ -26,6 +30,12 @@ interface MySQLFieldPacket {
 
 interface MySQLModule {
   createPool(config: Record<string, unknown>): MySQLPool
+}
+
+interface CancelConnection {
+  on(event: 'error', listener: (error: Error) => void): void
+  query(sql: string, params?: unknown[]): Promise<[unknown[], unknown[]]>
+  destroy(): void
 }
 
 interface MySQLResultRow {
@@ -59,10 +69,26 @@ import {
 } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
 import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
+import { mysqlOptionsAsShown } from './shown-cells'
+import { randomUUID } from 'node:crypto'
+import { readDeadline, remainingReadMs, SqlReadTimeout, waitForRead } from './sql-read-deadline'
 
 interface MySQLTypeCastField {
   type: string
   string(): string | null | undefined
+}
+
+/**
+ * Options that mysql2 does not get. It knows none of this product's and prints a complaint about each one for every
+ * pool. `debug` is its own: it would print every packet to the log, and with them the password.
+ */
+const NOT_FOR_DRIVER = new Set([
+  'autoConnect', 'timeout', 'retryAttempts', 'readOnly', 'c6WriteTarget', 'genericQueryDisabled', 'k3Destination',
+  'apiMode', 'tenantId', 'orgId', 'itemType', 'debug',
+])
+
+function driverSettings<T extends object>(settings: T): T {
+  return Object.fromEntries(Object.entries(settings).filter(([name]) => !NOT_FOR_DRIVER.has(name))) as T
 }
 
 /**
@@ -216,6 +242,20 @@ export class MySQLAdapter extends BaseDataAdapter {
     return { conditions, params }
   }
 
+  private connectionSettings(poolDefaults: Record<string, unknown> = {}) {
+    return driverSettings({
+      host: this.config.connection.host,
+      port: this.config.connection.port || 3306,
+      database: this.config.connection.database,
+      user: this.config.credentials?.username,
+      password: this.config.credentials?.password,
+      ssl: this.config.connection.ssl,
+      ...poolDefaults,
+      ...this.config.options,
+      ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {}),
+    })
+  }
+
   async connect(): Promise<void> {
     if (this.connected) {
       return
@@ -226,21 +266,13 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
 
     try {
-      this.pool = mysql.createPool({
-        host: this.config.connection.host,
-        port: this.config.connection.port || 3306,
-        database: this.config.connection.database,
-        user: this.config.credentials?.username,
-        password: this.config.credentials?.password,
-        ssl: this.config.connection.ssl,
+      this.pool = mysql.createPool(this.connectionSettings({
         connectionLimit: this.config.poolConfig?.max || 20,
         waitForConnections: true,
         queueLimit: 0,
         enableKeepAlive: true,
-        keepAliveInitialDelay: 0,
-        ...this.config.options,
-        ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {})
-      })
+        keepAliveInitialDelay: 10_000,
+      }))
 
       // Test connection
       const connection = await this.pool.getConnection()
@@ -294,13 +326,83 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<QueryResult<T>> {
+  private async cancelRead(threadId: number, tag: string, deadline: number) {
+    if (!Number.isSafeInteger(threadId) || threadId <= 0) throw new Error('Invalid reader id')
+    // Get a handle before the handshake so even a stalled login can be destroyed.
+    // Never queue the cancellation behind the reader in a one-connection pool.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    const driver = require('mysql2') as { createConnection(options: object): { promise(): CancelConnection } }
+    const control = driver.createConnection({ ...this.connectionSettings(), connectTimeout: remainingReadMs(deadline) }).promise()
+    // The socket may fail between commands, outside the query promise.
+    control.on('error', () => {})
+    try {
+      // A thread number alone is ambiguous if a different server answered the second connection.
+      const [matches] = await waitForRead(control.query(
+        'SELECT 1 FROM information_schema.processlist WHERE ID = ? AND ID <> CONNECTION_ID() AND LOCATE(?, INFO) > 0',
+        [threadId, tag],
+      ), deadline)
+      if (matches.length !== 1) return
+      remainingReadMs(deadline)
+      await waitForRead(control.query(`KILL QUERY ${threadId}`), deadline)
+    } finally {
+      control.destroy()
+    }
+  }
+
+  private async boundedRead(pool: MySQLPool, deadline: number, sql: string, params?: unknown[], options?: typeof mysqlOptionsAsShown) {
+    const connection = await waitForRead(pool.getConnection(), deadline, late => late.release())
+    let discard = false
+    let statement: string | undefined
+    try {
+      const tag = randomUUID()
+      const ms = remainingReadMs(deadline)
+      statement = sql.replace(/^SELECT /, `SELECT /*+ MAX_EXECUTION_TIME(${ms}) */ /*${tag}*/ `)
+      // mysql2 normally queues PREPARE and EXECUTE together. Prepare first so a
+      // late prepare cannot start a read. execute reuses the cached statement and
+      // retains the per-call binary cell decoders.
+      const text = statement
+      const pending = connection.prepare(text).then(() => {
+        remainingReadMs(deadline)
+        return connection.execute(options ? { sql: text, ...options } : text, params)
+      })
+      try {
+        return await waitForRead(pending, deadline)
+      } catch (error) {
+        if (error instanceof SqlReadTimeout) {
+          // Keep exclusive ownership until BOTH commands settle. On failure discard
+          // the reader, since a delayed KILL must never reach the next borrower.
+          const stopBy = readDeadline(2_000)
+          try {
+            await this.cancelRead(connection.threadId, tag, stopBy)
+            await waitForRead(pending.catch((failure: unknown) => {
+              if ((failure as { fatal?: boolean })?.fatal) discard = true
+            }), stopBy)
+          } catch { discard = true }
+        }
+        const { errno, fatal } = (error ?? {}) as { errno?: number; fatal?: boolean }
+        if (fatal) discard = true
+        if (errno === 3024 || errno === 1969) throw new SqlReadTimeout()
+        throw error
+      }
+    } finally {
+      // A tagged statement has no reuse and must not accumulate in mysql2's cache.
+      if (!discard && statement) {
+        try { connection.unprepare(statement) } catch { discard = true }
+      }
+      if (discard) connection.destroy()
+      else connection.release()
+    }
+  }
+
+  async query<T = Record<string, unknown>>(sql: string, params?: unknown[], options?: typeof mysqlOptionsAsShown, deadline?: number): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
-      const [rows, fields] = await this.pool.execute(sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
+      const [rows, fields] = (deadline === undefined
+        ? await this.pool.execute(options ? { sql, ...options } : sql, bindCalendarDates(params))
+        : await this.boundedRead(this.pool, deadline, sql, bindCalendarDates(params), options)) as [unknown[], MySQLFieldPacket[]]
 
       return {
         data: rows as T[],
@@ -322,6 +424,7 @@ export class MySQLAdapter extends BaseDataAdapter {
   }
 
   async select<T = Record<string, unknown>>(table: string, options: QueryOptions = {}): Promise<QueryResult<T>> {
+    const deadline = options.deadlineMs === undefined ? undefined : readDeadline(options.deadlineMs)
     const selectClause = options.select?.length
       ? options.select.map(col => this.sanitizeMySQLIdentifier(col)).join(', ')
       : '*'
@@ -366,7 +469,8 @@ export class MySQLAdapter extends BaseDataAdapter {
       }
     }
 
-    return this.query<T>(sql, params)
+    const shown = options.cellsAsShown ? mysqlOptionsAsShown : undefined
+    return deadline === undefined ? this.query<T>(sql, params, shown) : this.query<T>(sql, params, shown, deadline)
   }
 
   async insert<T = Record<string, unknown>>(table: string, data: Record<string, unknown> | Record<string, unknown>[]): Promise<QueryResult<T>> {
@@ -479,21 +583,23 @@ export class MySQLAdapter extends BaseDataAdapter {
       this.query<{ table_name: string; table_schema: string }>(tablesQuery, [database]),
       this.query<{ view_name: string; view_schema: string; view_definition: string }>(viewsQuery, [database])
     ])
+    const tableRows = this.listed(tablesResult)
+    const viewRows = this.listed(viewsResult)
 
     const tables: TableInfo[] = []
     if (includeColumns) {
-      for (const row of tablesResult.data) {
-        budget?.assertWithinBudget(tables.length, tablesResult.data.length)
+      for (const row of tableRows) {
+        budget?.assertWithinBudget(tables.length, tableRows.length)
         const tableInfo = await this.getTableInfo(row.table_name, row.table_schema)
         tables.push(tableInfo)
       }
     } else {
-      for (const row of tablesResult.data) {
+      for (const row of tableRows) {
         tables.push({ name: row.table_name, schema: row.table_schema, columns: [], columnsLoaded: false })
       }
     }
 
-    const views = viewsResult.data.map(row => ({
+    const views = viewRows.map(row => ({
       name: row.view_name,
       schema: row.view_schema,
       definition: row.view_definition,
@@ -614,7 +720,7 @@ export class MySQLAdapter extends BaseDataAdapter {
       extra_info: string
     }>(query, [database, table])
 
-    return result.data.map(row => ({
+    return this.listed(result).map(row => ({
       name: row.column_name,
       type: this.formatColumnType(row),
       nullable: row.is_nullable === 'YES',

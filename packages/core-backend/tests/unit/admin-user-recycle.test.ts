@@ -58,6 +58,7 @@ function clientFor(users: UserRow[], extras: { aliases?: string[]; identities?: 
         const liveAdmins = users.filter((row) => row.id !== id && countsAsSignInAdmin(row))
         return { rows: [{ c: liveAdmins.length }] }
       }
+      if (statement.includes('transaction_isolation')) return { rows: [{ installed: true, isolation: 'read committed' }] }
       if (statement.includes('to_regclass')) return { rows: [{ rel: String(params[0] ?? '') }] }
       if (statement.includes('FOR UPDATE') && statement.includes('FROM users')) {
         if (!user) return { rows: [] }
@@ -141,6 +142,39 @@ describe('user recycle bin', () => {
     expect(users[1]?.deleted_at).toBeNull()
   })
 
+  describe.each(['move', 'purge'])('YiDa owner protection on %s', (action) => {
+    it.each(['owner', 'probe failed', 'read failed', 'repeatable read', 'absent'])('handles %s under the user lock', async (scenario) => {
+      const input = { userId: 'owner', actorId: 'operator', index: 0, retentionDays: 30, passwordHash: 'unusable' }
+      const db = clientFor([{
+        id: input.userId, email: 'owner@example.test', name: null, department: null, role: 'user', is_admin: false,
+        is_active: false, deleted_at: action === 'move' ? null : '2026-10-01', deleted_by: null,
+        purge_after: null, purged_at: null, active_before_delete: true,
+      }])
+      const query = db.query
+      db.query = async (sql, params) => {
+        if (sql.includes('transaction_isolation')) {
+          expect(db.sql.some(text => text.includes('FROM users') && text.includes('FOR UPDATE'))).toBe(true)
+          if (scenario === 'probe failed') throw new Error(scenario)
+          if (scenario === 'absent') return { rows: [{ installed: false }] }
+          if (scenario === 'repeatable read') return { rows: [{ installed: true, isolation: scenario }] }
+        }
+        if (sql.includes('FROM integration_yida_initialization_anchor')) {
+          if (scenario !== 'owner') throw new Error('read failed')
+          return { rows: [{}] }
+        }
+        return query(sql, params)
+      }
+      const result = action === 'move' ? applyRecycleMove(db, input) : applyRecyclePurge(db, input)
+      if (scenario === 'absent') {
+        expect((await result).ok).toBe(true)
+        return
+      }
+      if (scenario === 'owner') expect(await result).toMatchObject({ ok: false, code: 'YIDA_OWNER_PROTECTED' })
+      else await expect(result).rejects.toThrow(scenario === 'repeatable read' ? 'YiDa owner check unavailable' : scenario)
+      expect(db.sql.some(sql => /SET deleted_at|DELETE FROM user_login_aliases|SET email = NULL/.test(sql))).toBe(false)
+    })
+  })
+
   it('restores the previous active flag and refuses a purged account', async () => {
     const users: UserRow[] = [
       { id: 'user-lin', email: 'lin@example.com', name: '林岚', is_active: false, is_admin: false, role: 'user', deleted_at: '2026-10-01T00:00:00.000Z', deleted_by: 'admin-1', purge_after: '2026-10-31T00:00:00.000Z', purged_at: null, active_before_delete: false, department: '装配' },
@@ -185,6 +219,7 @@ describe('user recycle bin', () => {
     expect(db.sql.some((statement) => statement.includes('hire_date = NULL'))).toBe(true)
     expect(db.sql.some((statement) => statement.includes('cumulative_service_start_date = NULL'))).toBe(true)
     expect(db.sql.some((statement) => statement.includes('last_login_at = NULL'))).toBe(true)
+    expect(db.sql).toContain('DELETE FROM directory_member_contacts WHERE user_id = $1')
     expect(db.sql.some((statement) => statement.includes('UPDATE directory_accounts'))).toBe(true)
     expect(db.sql.some((statement) => statement.includes("THEN 'unlinked'"))).toBe(true)
     expect(db.sql.some((statement) => statement.includes('user_login_alias_collision_report'))).toBe(true)

@@ -100,6 +100,16 @@ describe('StockPreparationProjectWorkspaceView (readonly, values-free)', () => {
     return container!
   }
 
+  it('passes on which project the pull panel wants to open', async () => {
+    h.getOverview.mockResolvedValue(overviewWithPlantedExtras())
+    const onNavigateStage = vi.fn()
+    const root = mountView({ onNavigateStage })
+    await flushUi()
+    const panel = root.querySelector('[data-testid="stock-prep-project-sync"]') as Element & { __vueParentComponent: { emit: (event: string, ...args: unknown[]) => void } }
+    panel.__vueParentComponent.emit('navigate-stage', 'confirmation-queue', 'SYN-PULLED')
+    expect(onNavigateStage).toHaveBeenCalledWith('confirmation-queue', 'SYN-PULLED')
+  })
+
   it('shows the loading state before the readonly GET settles, then renders the data view', async () => {
     let resolveOverview!: (value: StockPreparationWorkspaceOverview) => void
     h.getOverview.mockReturnValue(

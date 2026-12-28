@@ -1,6 +1,7 @@
 // Internal persistence proof only: real 090+091 DDL, production db/store and
 // distinct PostgreSQL sessions. No runner, sender, authority or external-service client.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_RECONCILIATION_GENERATION_UP_SQL, YIDA_RECONCILIATION_GENERATION_DOWN_SQL } from '../../src/db/migrations/zzzz20261227220000_add_integration_yida_reconciliation_generation'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -500,6 +501,8 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
   type ReconcileModule = { YIDA_RECONCILED_EXISTING_UP_SQL: string; YIDA_RECONCILED_EXISTING_DOWN_SQL: string }
   // Migration order on a real deployment: 033000 (reason CHECK, five values) runs before 110300 and 110700.
   const reconcileModule = async () => {
+    // This ledger-only fixture needs an empty re-anchor table for the generation rollback guard.
+    await owner.query('CREATE TABLE integration_yida_target_reanchors (target_ref text)')
     const receipt = (await import(pathToFileURL(path.join(root, RECEIPT_MIGRATION)).href)) as { YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL: string }
     await owner.query(receipt.YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL)
     return (await import(pathToFileURL(path.join(root, RECONCILE_MIGRATION)).href)) as ReconcileModule
@@ -540,9 +543,10 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
         } }
       const plan = await import(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-reconciliation-plan.mjs')).href) as {
         classifyYidaReconcileRecord(input: Row): string; yidaReconcileCompletion(input: Row): Row; yidaReconcilePayloadDigest(input: Row): string }
-      const store = createYidaReconciliationStore({ db, context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner' } })
+      const store = createYidaReconciliationStore({ db, context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId: 'synthetic-owner' },
+        readTarget: async () => ({ target: { target_ref: 'synthetic-target', credential_generation: 1 } }) })
       const run = await db.transaction(trx => store.openRunInTransaction(trx, { commandId: randomUUID(), targetRef: 'synthetic-target',
-        projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: 'd'.repeat(64), mode, pageSize: 50 }))
+        credentialGeneration: 1, projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: 'd'.repeat(64), mode, pageSize: 50 }))
       return await store.commitPage({ runId: run.id, pageNumber: 1, totalCount: entries.length, responseDigest: 'e'.repeat(64),
         entries: entries.map(([instance, digest]) => ({ observedInstanceId: instance, kind: 'comparable', businessKeyDigest: digest })),
         evidence: { targetRef: 'synthetic-target', planRevision: 'synthetic-plan-revision', formUuid: 'synthetic-form',
@@ -553,10 +557,36 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
     } finally { client.release() }
   }
 
+  it('existing runs become generation one, and a later generation cannot be rewritten or dropped', async () => {
+    const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
+    await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(`INSERT INTO integration_yida_reconciliation_runs
+      (id, command_id, tenant_id, owner_id, target_ref, project_no, project_key_target, key_definition_digest, mode, page_size)
+      VALUES ($1, $2, 'synthetic-tenant', 'synthetic-owner', 'synthetic-target', 'DEMO-P1', 'project', $3, 'count', 50)`,
+    [randomUUID(), randomUUID(), 'd'.repeat(64)])
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
+    const runs = 'integration_yida_reconciliation_runs'
+    expect((await rows(runs))[0].credential_generation).toBe(1)
+    expect(await pgFailure(owner.query('UPDATE integration_yida_reconciliation_runs SET credential_generation = 2')))
+      .toEqual({ ok: false, code: 'P0001', message: 'YIDA_RECONCILIATION_IMMUTABLE' })
+    await owner.query(YIDA_RECONCILIATION_GENERATION_DOWN_SQL)
+    expect((await rows(runs))[0]).not.toHaveProperty('credential_generation')
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
+    const store = await reconcileStore()
+    try {
+      const abandoned = await store.abandon()
+      await rejectStore(store.open(String(abandoned.command_id), 2), 'YIDA_RECONCILE_STORE_CONFLICT')
+      expect((await store.open(randomUUID(), 2)).credential_generation).toBe(2)
+      expect(await pgFailure(owner.query(YIDA_RECONCILIATION_GENERATION_DOWN_SQL)))
+        .toEqual({ ok: false, code: '55000', message: 'YIDA_RECONCILIATION_GENERATIONS_PRESENT' })
+    } finally { store.release() }
+  })
+
   it('⑦.5 RC11: a reconciled_existing row occupies the CREATE fence; the send path cannot prepare the same seven keys', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL) // replayable
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     const page = await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]])
     expect(page.run.status).toBe('completed')
     expect(page.run.counts.registered).toBe(1)
@@ -586,6 +616,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
   it('⑦.5 RC11: the shape CHECKs admit a reconciled row only in its exact form', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]])
     const [row] = await rows(LEDGER)
     const copy = (patch: Row) => directCopy(row, { id: randomUUID(), operation_id: 'synthetic-copy', business_key_digest: 'f'.repeat(64),
@@ -625,6 +656,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
   it('⑦.5 F3: a reconciled row keeps intent=create (the fence refuses its seven keys) and the write-back selector never picks it', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]])
     // Positive control: an acknowledged, bound send row under another seven-key digest (the production store).
     await setState('acknowledged', fixture({ operationId: 'synthetic-bound-operation', businessKeyDigest: 'c'.repeat(64),
@@ -666,9 +698,11 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
         abandonRunningInTransaction(trx: unknown, input: Row): Promise<Row & { id: string; status: string }>
       } }
     const store = createYidaReconciliationStore({ db, context: { tenantId: 'synthetic-tenant', workspaceId: null, ownerId } })
-    const open = (commandId: string) => db.transaction(trx => store.openRunInTransaction(trx, { commandId, targetRef: 'synthetic-target',
+    const open = (commandId: string, credentialGeneration = 1) => db.transaction(trx => store.openRunInTransaction(trx, { commandId,
+      credentialGeneration, targetRef: 'synthetic-target',
       projectNo: 'DEMO-P1', projectKeyTarget: 'project', keyDefinitionDigest: 'd'.repeat(64), mode: 'count', pageSize: 50 }))
-    const abandon = () => db.transaction(trx => store.abandonRunningInTransaction(trx, { targetRef: 'synthetic-target' }))
+    const abandon = () => db.transaction(trx => store.abandonRunningInTransaction(trx, {
+      targetRef: 'synthetic-target', credentialGeneration: 1 }))
     return { open, abandon, release: () => client.release() }
   }
   const runState = async (commandId: string) => (await owner.query(`SELECT status, last_error_code, next_page_number
@@ -676,6 +710,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
   it('⑦.5 F2: a crashed running run is resumed by its commandId, or abandoned by its owner so a new commandId can start', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     const runs = await reconcileStore(), stranger = await reconcileStore('synthetic-other-owner')
     try {
       const crashed = randomUUID(), fresh = randomUUID()
@@ -706,6 +741,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
   it('⑦.5 RC12: the ledger guard keeps every 110300 binding clause and freezes reconciled rows', async () => {
     const { YIDA_RECONCILED_EXISTING_UP_SQL } = await reconcileModule()
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     const guard = await guardDefinition()
     for (const column of ['source_record_digest', 'creation_identity_digest', 'observed_instance_id', 'business_key_digest', 'intent']) {
       expect(guard).toContain(`OLD.${column} IS DISTINCT FROM NEW.${column}`)
@@ -757,7 +793,9 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
     await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
     expect(await schemaShape()).toEqual(widened)
     // With evidence: refuse, change nothing.
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]])
+    await owner.query(YIDA_RECONCILIATION_GENERATION_DOWN_SQL)
     const withRows = await evidence()
     expect(await pgFailure(owner.query(YIDA_RECONCILED_EXISTING_DOWN_SQL)))
       .toEqual({ ok: false, code: '55000', message: 'YIDA_DELIVERY_RECONCILED_EXISTING_PRESENT' })
@@ -768,6 +806,7 @@ databaseSuite('SA05 inert CREATE tuple fence — real PostgreSQL without deliver
     await owner.query(`CREATE SCHEMA ${ident(schema)}`)
     await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl090 + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL); await owner.query(ddl091); await owner.query(ddlBinding); await owner.query(YIDA_RECONCILED_EXISTING_UP_SQL)
+    await owner.query(YIDA_RECONCILIATION_GENERATION_UP_SQL)
     await reconcileOnce([['FINST-legacy-1', 'b'.repeat(64)]], 'count')
     expect((await rows(LEDGER)).length).toBe(0)
     expect(await pgFailure(owner.query(YIDA_RECONCILED_EXISTING_DOWN_SQL)))

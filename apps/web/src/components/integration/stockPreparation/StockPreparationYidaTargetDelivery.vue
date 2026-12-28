@@ -100,7 +100,7 @@
               </template>
             </div>
           </template>
-          <p v-if="item.error" role="alert">{{ item.error }}</p>
+          <p v-if="item.error" role="alert">{{ unref(item.error) }}</p>
         </article>
       </section>
     </template>
@@ -108,7 +108,8 @@
 </template>
 
 <script setup lang="ts">
-import { deliverySize, useYidaTargetDelivery, type YidaDelivery } from '../../../composables/useYidaTargetDelivery'
+import { unref } from 'vue'
+import { deliverySize, useYidaTargetDelivery, type YidaCellLookup, type YidaDelivery } from '../../../composables/useYidaTargetDelivery'
 import type { YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField } from '../../../multitable/types'
@@ -121,10 +122,11 @@ const props = defineProps<{
   fields: readonly MetaField[]
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
+  readCell?: YidaCellLookup
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; hideLabel: [recordId: string] }>()
 const { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-  current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
+  credentialsChanged, current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
   useYidaTargetDelivery(props, value => emit('busy', value), id => emit('hideLabel', id))
 
 // A denied history read invalidates prior previews of the same row, even if
@@ -135,7 +137,7 @@ function hideHistory(recordId: string) {
     for (const item of group.entries) if (item.recordId === recordId) item.hideContent = true
   }
 }
-defineExpose({ preview, hideHistory, recheckRetries })
+defineExpose({ preview, hideHistory, recheckRetries, credentialsChanged })
 
 function allSelected(items: YidaDelivery[]) { return !!items.length && items.every(item => item.selected) }
 function partial(items: YidaDelivery[]) { return items.some(item => item.selected) && !allSelected(items) }

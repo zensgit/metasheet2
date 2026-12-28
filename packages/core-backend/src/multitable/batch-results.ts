@@ -34,8 +34,10 @@ export function validBatchResultValue(type: string, value: unknown): boolean {
 
 /** Called under the approval instance lock, before consuming any handler seat. */
 export async function batchResultsComplete(query: BatchQuery, instanceId: string, nodeKey: string, epoch: number | null, independentActorId?: string): Promise<boolean> {
-  const group = (await query('SELECT id,records,result_fields,handler_results FROM multitable_batch_push_groups WHERE instance_id=$1', [instanceId])).rows[0] as
-    (BatchResultSnapshot & { id: string; records: Array<{ id: string }> }) | undefined
+  const group = (await query(`SELECT g.id,g.records,g.result_fields,g.handler_results,p.sheet_id
+    FROM multitable_batch_push_groups g JOIN multitable_batch_pushes p ON p.id=g.push_id
+    WHERE g.instance_id=$1`, [instanceId])).rows[0] as
+    (BatchResultSnapshot & { id: string; sheet_id: string; records: Array<{ id: string }> }) | undefined
   if (!group) return false
   const independent = independentActorId !== undefined
   if (group.handler_results?.posts?.some(post => post.nodeKey === nodeKey)) {
@@ -50,7 +52,11 @@ export async function batchResultsComplete(query: BatchQuery, instanceId: string
     ${independent ? "AND actor_id=$4 AND request->'independent'='true'::jsonb" : ''}`,
   independent ? [group.id, nodeKey, epoch, independentActorId] : [group.id, nodeKey, epoch])).rows as Array<{ record_id: string }>
   const ids = new Set(saved.map(row => row.record_id))
-  return group.records.every(row => ids.has(row.id))
+  const missing = group.records.filter(row => !ids.has(row.id)).map(row => row.id)
+  if (!missing.length) return true
+  // Check existence without the reader's filters. Hidden rows still need a receipt.
+  const live = await query('SELECT 1 FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[]) LIMIT 1', [group.sheet_id, missing])
+  return !live.rows.length
 }
 
 type ResultGroup = BatchResultSnapshot & { id: string; records: Array<{ id: string }> }

@@ -62,6 +62,7 @@ vi.mock('../src/utils/api', async () => {
 })
 
 vi.mock('vue-router', () => ({
+  routerKey: Symbol('router'),
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
@@ -729,6 +730,12 @@ describe('PT-CLIENT — the three project-sheet routes', () => {
     expect(state('applied')?.lastPullOutcome).toBe('applied')
     expect(state('succeeded')?.lastPullOutcome).toBeNull()
     expect(state('FAILED')?.lastPullOutcome).toBeNull()
+    const code = (lastPullCode: unknown) => clampStockPrepProjectTargetState({
+      status: 'active', sheetId: 'sheet_g1', lastPullOutcome: 'failed', lastPullCode, may: { create: false, archive: true, restore: false },
+    })?.lastPullCode
+    expect(code('STOCK_PREP_LARGE_WRITE_UNFINISHED')).toBe('STOCK_PREP_LARGE_WRITE_UNFINISHED')
+    expect(code('some free text')).toBeNull()
+    expect(code(undefined)).toBeNull()
   })
 })
 
@@ -1173,6 +1180,87 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
   })
 
+  // PARTS RENAMED IN PLM — the same question, in the same place; the person is never sent to 「数据冲突确认」 for them.
+  describe('parts renamed in PLM', () => {
+    const prompt = 'stock-prep-project-sync-target-prompt'
+    const note = prompt + '-identity-changes'
+    const renamedPlan = (identityChanges: unknown = { rowCount: 1, changedFieldCounts: { componentName: 1 }, onlyHolds: true }, manual = 1) => ({
+      status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok_syn',
+      counts: { add: 2, update: 3, skip: 4, inactive: 1, manual_confirm: manual }, evidence: { plan: { identityChanges } },
+    })
+    let apply = vi.fn()
+    beforeEach(() => {
+      apply = vi.fn(async () => ({ status: 'succeeded', apply: { counts: { created: 2, updated: 4, inactive: 1, skipped: 4, held: 0, failed: 0 } } }))
+    })
+    const sync = (log: string[], plan: unknown = renamedPlan()) => ({ dryRun: vi.fn(async () => { log.push('dryRun'); return plan }) as never, apply: apply as never })
+
+    const ENTRIES: Array<[string, (log: string[]) => Promise<HTMLElement>]> = [
+      ['a project pulled again', async (log) => {
+        const { root } = mountPanel(log, [targetState()], { sync: sync(log) })
+        await typeAndRun(root)
+        await press(root, prompt + '-confirm')
+        return root
+      }],
+      ['the shared sheet', async (log) => {
+        const { root } = mountPanel(log, [disabledError()], { sync: sync(log) })
+        await typeAndRun(root)
+        return root
+      }],
+    ]
+
+    it.each(ENTRIES)('%s: asks with the rows and the rest of the write; the yes writes', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      expect(testid(root, prompt)?.dataset.prompt).toBe('write')
+      expect(testid(root, prompt + '-preview')?.textContent).toContain('这次将写入 7 行(新增 2、更新 4、标成无效 1),4 行已经是最新的')
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain('有 1 行在 PLM 里改了名称。')
+      expect(text).toContain('确认后按 PLM 的新内容更新这 1 行,由人填写的列保留不变。')
+      expect(apply).not.toHaveBeenCalled()
+      await press(root, prompt + '-confirm')
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptIdentityUpdates: true }]])
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+      // The report says what the question said, and nothing waits for a person any more.
+      expect(testid(root, 'stock-prep-project-sync-counts')?.textContent).toContain('更新 4 行')
+      expect(testid(root, 'stock-prep-project-sync-counts')?.textContent).not.toContain('人工确认')
+      expect(log).not.toContain('reconcile')
+      expect(testid(root, 'stock-prep-project-sync-open-queue')).toBeNull()
+    })
+
+    it.each(ENTRIES)('%s: 「先不写」 writes nothing, says so, and points at no other page', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      await press(root, prompt + '-cancel')
+      expect(apply).not.toHaveBeenCalled()
+      expect(log).not.toContain('archive')
+      const verdict = testid(root, 'stock-prep-project-sync-verdict')
+      expect(verdict?.dataset.verdict).toBe('not_written')
+      expect(verdict?.textContent).toContain('您看过在 PLM 里改了内容的行后选择了先不写,表里什么都没有改动')
+      expect(testid(root, 'stock-prep-project-sync-open-queue')).toBeNull()
+      expect(root.textContent).not.toContain('还没拉过')
+      expect(root.textContent).not.toContain('拿个主意')
+    })
+
+    it.each([[1, true], [undefined, false]])('several rows and columns: each column gets its own count, and an emptied specification is said (%s)', async (clearedSpecCount, said) => {
+      const changes = { rowCount: 3, changedFieldCounts: { componentCode: 1, componentName: 2, sourceVersion: 3 }, clearedSpecCount, onlyHolds: true }
+      const { root } = mountPanel([], [disabledError()], { sync: sync([], renamedPlan(changes, 3)) })
+      await typeAndRun(root)
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain('有 3 行在 PLM 里改了内容:名称 2 行、图号 1 行、源版本 3 行(同一行可能改了几处)。')
+      expect(text.includes('其中 1 行的「组件规格」会清空,因为新名称里没有规格了。')).toBe(said)
+      expect(text.includes('会清空')).toBe(said)
+    })
+
+    it('a yes given while the note is not on screen writes nothing', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: sync([]) })
+      await typeAndRun(root)
+      testid(root, note)!.remove()
+      await press(root, prompt + '-confirm')
+      expect(apply).not.toHaveBeenCalled()
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_IDENTITY_CHANGES_NOT_SHOWN.zh)
+    })
+  })
+
   // KEPT DUPLICATES 「几条都留着」 — every way this panel reaches the write asks, says the numbers, and writes only on a yes.
   describe('kept duplicates', () => {
     const note = 'stock-prep-project-sync-target-prompt-kept-duplicates'
@@ -1184,6 +1272,16 @@ describe('PT-PANEL — the pull panel', () => {
     const applyDouble = () => vi.fn(async () => ({ status: 'succeeded', apply: { counts: { created: 2, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 0 } } }))
     let apply = applyDouble()
     beforeEach(() => { apply = applyDouble() })
+
+    it('still asks about kept rows already in the sheet without promising a write', async () => {
+      const log: string[] = []
+      const plan = { ...keptPlan, counts: { ...keptPlan.counts, add: 0, skip: 2 } }
+      const { root } = mountPanel(log, [disabledError()], { sync: kept(log, plan) })
+      await typeAndRun(root)
+      expect(testid(root, prompt)?.textContent).toContain('这次没有要写入的行')
+      expect(testid(root, note)?.textContent).toContain(`共 2 行，已在项目 ${PROJECT} 的备料表里`)
+      expect(apply).not.toHaveBeenCalled()
+    })
 
     /** Each entry walks the panel to its write question. */
     const ENTRIES: Array<[string, (log: string[]) => Promise<HTMLElement>]> = [
@@ -1287,7 +1385,7 @@ describe('PT-PANEL — the pull panel', () => {
         expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptDuplicateResolution: true }]])
       } else {
         const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE
-        expect(await run).toEqual({ open: false, cancelled: false, listChanged: false, message: `${plain.zh}。${plain.zhNext}` })
+        expect(await run).toEqual({ open: false, cancelled: false, listChanged: true, message: `${plain.zh}。${plain.zhNext}` })
         expect(apply).not.toHaveBeenCalled()
       }
     })
@@ -1415,9 +1513,24 @@ describe('PT-PANEL — the pull panel', () => {
     const en = mountPanel(enLog, [new StockPreparationProjectTargetCallError(503, 'GET', { code: 'UPSTREAM_DOWN' }), disabledError()])
     await typeAndRun(en.root)
     expect(testid(en.root, 'stock-prep-project-sync-target-notice')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.probe_failed.en)
+    // The notice is about the project that was pulled, whatever stands in the box by now.
+    const box = testid(en.root, 'stock-prep-project-sync-project-no') as HTMLInputElement
+    box.value = 'SYN-TYPED-LATER'
+    box.dispatchEvent(new Event('input'))
+    await nextTick()
     await press(en.root, 'stock-prep-project-sync-target-retry')
     expect(enLog).toEqual(['target.get', 'target.get', 'dryRun', 'apply', 'archive'])
     expect(testid(en.root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+    expect(box.value).toBe(PROJECT)
+  })
+
+  it('an account without a factory is told so, and is not offered to read again', async () => {
+    const log: string[] = []
+    const { root } = mountPanel(log, [new StockPreparationProjectTargetCallError(403, 'GET', { code: 'TENANT_CONTEXT_REQUIRED' })])
+    await typeAndRun(root)
+    expect(log).toEqual(['target.get'])
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.textContent).toContain('这次登录没有确定是哪家工厂')
+    expect(testid(root, 'stock-prep-project-sync-target-retry')).toBeNull()
   })
 
   it('missing ext columns on a PROJECT sheet: project-sheet wording + 「修复项目表（重装客户包）」 → replay POST → the pull runs again', async () => {
@@ -1507,6 +1620,132 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     expect(testid(root, 'stock-prep-project-target-rows')?.textContent).toContain('表里现在共 12 行(有效 10 行)')
     await press(root, 'stock-prep-project-target-open')
     expect(onOpen).toHaveBeenLastCalledWith({ sheetId: SHEET, viewId: FILL_VIEW })
+  })
+
+  function routeBoardWithRows(overrides: Record<string, unknown> = {}): void {
+    h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/board')) {
+        return ok({
+          tenantId: SCOPE.tenantId, projectId: 'p_syn_1', projectNo: PROJECT, projectName: null, projectStatus: 'active', lastSyncRunId: null,
+          snapshotBatchCount: 0, openExceptionCount: 0, heldLineCount: 0, readyLineCount: 0, archivedSnapshotPresent: false,
+          pullTargetReady: true, pulledRowCount: 12, activePulledRowCount: 10, pulledRowCountBounded: false,
+          lastChangedFromPlmAt: null, lastChangedFromPlmBounded: false, pendingDecisionCount: 0, lastExportAt: null, fillTarget: null,
+          directoryReady: true, ledgerReady: true, ...overrides,
+        })
+      }
+      return refused(404, 'NOT_ROUTED_IN_THIS_SUITE')
+    })
+  }
+
+  it('says that the write is unfinished also while decisions are open, which the badge names first', async () => {
+    routeBoardWithRows({ pendingDecisionCount: 2 })
+    const target = targetState({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('等您拿主意 2 件')
+    expect(testid(root, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次没有写完,表里现在有 10 行可以用')
+  })
+
+  it.each([
+    ['failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', '上次没有写完', '表里可能只有一部分数据,请先不要导出'],
+    ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入', '表里还是之前拉取的数据'],
+  ])('a project opened after its last pull did not reach the table says so (%s, %s)', async (lastPullOutcome, lastPullCode, word, step) => {
+    routeBoardWithRows()
+    for (const permissions of [PULLER, FLOOR]) {
+      h.permissions = [...permissions]
+      const target = targetState({ lastPullOutcome: lastPullOutcome as 'failed', lastPullCode })
+      const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+      await flush()
+      expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe(word)
+      const next = testid(root, 'stock-prep-project-board-next-step')
+      expect(next?.textContent).toContain(step)
+      expect(root.textContent).toContain(`${word},表里现在有 10 行可以用`)
+      expect(root.textContent).not.toContain('都在多维表里')
+      expect(testid(root, 'stock-prep-project-board-next-step-action')?.textContent?.trim()).toBe(permissions === PULLER ? '再拉取一次' : undefined)
+      unmountAll()
+    }
+  })
+
+  it.each([
+    ['no board yet, so no badge', undefined, () => routeBoardApi()],
+    ['a board without rows', '上次拉取未写入', () => routeBoardWithRows({ pulledRowCount: 0, activePulledRowCount: 0 })],
+  ])('a first pull that was stopped says so, not 「还没有数据,先拉进来」 (%s)', async (_name, badge, route) => {
+    route()
+    const target = targetState({ rowCount: 0, activeRowCount: 0, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe(badge)
+    expect(testid(root, 'stock-prep-project-board-next-step')?.dataset.nextStep).toBe('pull-gap')
+    expect(root.textContent).toContain('上次拉取未写入,表里还没有数据')
+    for (const wrong of ['这个项目号在您这里还没有数据', '还没从 PLM 拉过这个项目', '之前拉取的数据']) expect(root.textContent).not.toContain(wrong)
+  })
+
+  it('does not call the table empty, or full of earlier data, before it was read or when it could not be read', async () => {
+    const target = targetState({ lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' })
+    const open = () => mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+    let answer: (response: Response) => void = () => {}
+    h.apiFetch.mockImplementation((path: string) => (path.includes('/board')
+      ? new Promise<Response>((resolve) => { answer = resolve }) : Promise.resolve(refused(404, 'NOT_ROUTED_IN_THIS_SUITE'))))
+    const root = open()
+    await flush()
+    for (const wrong of ['还没有数据', '之前拉取的数据']) expect(root.textContent).not.toContain(wrong)
+    for (const early of ['empty', 'next-step']) expect(testid(root, `stock-prep-project-board-${early}`), early).toBeNull()
+    answer(refused(500, 'INTERNAL'))
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-error')).not.toBeNull()
+    expect(testid(root, 'stock-prep-project-board-empty')?.textContent?.trim()).toBe('上次拉取未写入。')
+    unmountAll()
+
+    // The board's 404 also stands for a table it could not read; the sheet's own count is unknown then.
+    h.apiFetch.mockImplementation(() => Promise.resolve(refused(404, 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND')))
+    target.rowCount = target.activeRowCount = null
+    const missing = open()
+    await flush()
+    expect(testid(missing, 'stock-prep-project-board-empty')?.textContent?.trim()).toBe('上次拉取未写入。')
+    expect(testid(missing, 'stock-prep-project-board-next-step')?.textContent).toContain('先确认')
+    for (const wrong of ['还没有数据', '之前拉取的数据']) expect(missing.textContent).not.toContain(wrong)
+    unmountAll()
+
+    // The board came, but its table could not be read: the zero is only a placeholder.
+    routeBoardWithRows({ pullTargetReady: false, pulledRowCount: 0, activePulledRowCount: 0 })
+    const unread = open()
+    await flush()
+    expect(testid(unread, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次拉取未写入')
+    for (const wrong of ['表里还没有数据', '之前拉取的数据']) expect(unread.textContent).not.toContain(wrong)
+  })
+
+  it('shows the board before the sheet answers, without guessing progress or the next step', async () => {
+    routeBoardWithRows()
+    let answer: (state: StockPrepProjectTargetState) => void = () => {}
+    const api = targetDouble([], [targetState()])
+    api.get = vi.fn(() => new Promise<StockPrepProjectTargetState>((resolve) => { answer = resolve })) as never
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('看不到进度')
+    expect(testid(root, 'stock-prep-project-board-next-step')).toBeNull()
+    answer(targetState({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' }))
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('上次没有写完')
+  })
+
+  it('a failed sheet read cannot make the board or next step say ready', async () => {
+    routeBoardWithRows()
+    const error = new StockPreparationProjectTargetCallError(503, 'GET …/target', { code: 'SYNTHETIC' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [error]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('看不到进度')
+    expect(testid(root, 'stock-prep-project-board-next-step')).toBeNull()
+  })
+
+  it.each(['previewed', 'applied', null, 'disabled'] as const)('a preview, a finished pull, an old project and disabled sheets read as before (%s)', async (lastPullOutcome) => {
+    routeBoardWithRows()
+    const answer = lastPullOutcome === 'disabled'
+      ? disabledError()
+      : targetState({ lastPullOutcome, lastPullCode: null })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [answer]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('可以导出')
+    expect(testid(root, 'stock-prep-project-board-next-step')?.dataset.nextStep).toBe('fill')
   })
 
   it('absent: the puller is told the pull creates it; the floor operator is told to contact a pull operator', async () => {
