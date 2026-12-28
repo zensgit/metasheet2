@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h as vh, nextTick, ref, type App as VueApp, type Component, type FunctionalComponent } from 'vue'
-import { matchedRouteKey } from 'vue-router'
+import { createMemoryHistory, createRouter, routeLocationKey, routerKey, RouterView, type LocationQueryRaw, type Router } from 'vue-router'
 import { readFileSync } from 'node:fs'
 import {
   ATTENDANCE_FOCUS_ALLOWED_PATHS,
@@ -51,14 +51,10 @@ const h = vi.hoisted(() => ({
   fetchPlugins: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('vue-router', async () => {
-  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
-  return {
-    ...actual,
-    useRoute: () => h.route,
-    useRouter: () => h.router,
-  }
-})
+function provideRouterDouble(app: VueApp<Element>): void {
+  app.provide(routeLocationKey, h.route as never)
+  app.provide(routerKey, h.router as never)
+}
 
 vi.mock('../src/composables/useLocale', () => ({
   useLocale: () => ({
@@ -152,10 +148,7 @@ async function waitForSelector(container: HTMLElement, selector: string, cycles 
   throw new Error(`Timed out waiting for selector: ${selector}`)
 }
 
-// O1' §附 narrowed this page to the CONFIRMATION-QUEUE workbench, so 'confirmation-queue' leads the
-// strip and is the landing tab. The keys below it are the legacy MVP tabs, which the same ruling
-// did not revive and which stay PLATFORM-ADMIN gated end to end — they render only for this spec's
-// default (admin) actor, never for a stock-prep operator. 旧「备料行」(prep-line) 与 旧「异常队列」
+// Legacy views stay platform-admin only. 旧「备料行」(prep-line) 与 旧「异常队列」
 // (exception-queue) were retired on 2026-10-27 (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and
 // 「单位换算确认」(unit-conversion) on 2026-12-24 — see RETIRED_LEGACY_VIEW_KEYS.
 const LEGACY_MVP_VIEW_KEYS = [
@@ -671,9 +664,38 @@ describe('StockPreparationWorkspace shell', () => {
 
   async function mountShell(): Promise<HTMLDivElement> {
     app = createApp(StockPreparationWorkspace as Component)
+    provideRouterDouble(app)
     app.mount(container!)
     await flushUi()
     return container!
+  }
+
+  async function mountRouted(query: LocationQueryRaw, previous?: LocationQueryRaw) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/stock-prep', component: StockPreparationWorkspace },
+        { path: '/elsewhere', component: { render: () => null } },
+      ],
+    })
+    if (previous) await router.push({ path: '/stock-prep', query: previous })
+    await router.push({ path: '/stock-prep', query })
+    vi.spyOn(router, 'replace')
+    app = createApp(RouterView).use(router)
+    app.mount(container!)
+    await flushUi()
+    return { root: container!, router }
+  }
+
+  async function historyStep(router: Router, direction: 'back' | 'forward') {
+    await new Promise<void>((resolve) => {
+      const stop = router.afterEach(() => {
+        stop()
+        resolve()
+      })
+      router[direction]()
+    })
+    await nextTick()
   }
 
   describe('物料变更规则 under 部署与接入', () => {
@@ -860,6 +882,39 @@ describe('StockPreparationWorkspace shell', () => {
       } finally { confirm.mockRestore() }
     })
 
+    it('guards the application link and restores the project rules on Back', async () => {
+      maySet = true
+      const query = { tab: 'material-rules', projectNo: registration.projectNo }
+      const { root, router } = await mountRouted(query)
+      const quantity = '[data-testid="stock-prep-rule-quantity_increase"]'
+      const input = await waitForSelector(root, quantity) as HTMLSelectElement
+      input.value = 'choose'
+      input.dispatchEvent(new Event('change'))
+      await nextTick()
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        await router.push('/stock-prep')
+        expect(router.currentRoute.value.query).toEqual(query)
+        expect(root.querySelector(quantity)).toBe(input)
+        expect(input.value).toBe('choose')
+        confirm.mockReturnValue(true)
+        await router.push('/stock-prep')
+        expect(router.currentRoute.value.fullPath).toBe('/stock-prep')
+        expect(confirm).toHaveBeenCalledTimes(2)
+        expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+        expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
+        expect(router.replace).not.toHaveBeenCalled()
+        await historyStep(router, 'back')
+        expect(router.currentRoute.value.query).toEqual(query)
+        expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('material-rules')
+        expect((await waitForSelector(root, quantity) as HTMLSelectElement).value).not.toBe('choose')
+        await historyStep(router, 'forward')
+        expect(router.currentRoute.value.fullPath).toBe('/stock-prep')
+        expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+        expect(confirm).toHaveBeenCalledTimes(2)
+      } finally { confirm.mockRestore() }
+    })
+
     it('asks once before a menu click or an opened sheet drops an unsaved shared plan', async () => {
       maySet = true
       h.permissions = ['stock-prep:admin']
@@ -894,26 +949,22 @@ describe('StockPreparationWorkspace shell', () => {
       const quantity = '[data-testid="stock-prep-rule-quantity_increase"]'
       const active = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
 
-      async function editInProject(record?: object): Promise<HTMLDivElement> {
+      beforeEach(() => {
         maySet = true
         h.route.query = { projectNo: registration.projectNo }
-        app = createApp(StockPreparationWorkspace as Component)
-        if (record) {
-          Object.assign(h.route, { matched: [record] })
-          app.provide(matchedRouteKey, ref(record) as never)
-        }
-        app.mount(container!)
-        const root = container!
+      })
+
+      async function editInProject(root: HTMLElement): Promise<void> {
         ;(await waitForSelector(root, '[data-testid="stock-prep-project-material-rules-toggle"]') as HTMLButtonElement).click()
         const input = await waitForSelector(root, quantity) as HTMLSelectElement
         input.value = 'choose'
         input.dispatchEvent(new Event('change'))
         await nextTick()
-        return root
       }
 
       it('asks once before a menu click drops unsaved rules, and stays when declined', async () => {
-        const root = await editInProject()
+        const root = await mountShell()
+        await editInProject(root)
         const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
         try {
           root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
@@ -933,28 +984,28 @@ describe('StockPreparationWorkspace shell', () => {
       })
 
       it('holds browser Back and the page leave the same way, and follows an agreed Back to the other project', async () => {
-        const record = { leaveGuards: new Set<() => unknown>(), updateGuards: new Set<(to: unknown) => unknown>() }
-        const root = await editInProject(record)
+        const { root, router } = await mountRouted({ projectNo: registration.projectNo }, { projectNo: 'SYN-OTHER' })
+        await editInProject(root)
         const input = root.querySelector(quantity)
-        const [update] = record.updateGuards
-        const [leave] = record.leaveGuards
         const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
         try {
-          expect(update({ query: { projectNo: registration.projectNo, tab: 'project-board' } })).toBe(true)
+          const query = { projectNo: registration.projectNo, tab: 'project-board' }
+          await router.replace({ query })
+          expect(router.currentRoute.value.query).toEqual(query)
           expect(confirm).not.toHaveBeenCalled()
-          expect(update({ query: { projectNo: 'SYN-OTHER' } })).toBe(false)
-          expect(update({ query: {} })).toBe(false)
-          expect(update({ query: { bomReview: 'syn-review' } })).toBe(false)
-          expect(leave()).toBe(false)
+          await historyStep(router, 'back')
+          await router.push('/stock-prep')
+          await router.push({ query: { bomReview: 'syn-review' } })
+          await router.push('/elsewhere')
           expect(confirm).toHaveBeenCalledTimes(4)
-          await flushUi()
+          expect(router.currentRoute.value.query).toEqual(query)
           expect(root.querySelector(quantity)).toBe(input)
           confirm.mockReturnValue(true)
-          expect(update({ query: { projectNo: 'SYN-OTHER' } })).toBe(true)
-          await flushUi()
+          await historyStep(router, 'back')
+          expect(router.currentRoute.value.query).toEqual({ projectNo: 'SYN-OTHER' })
           expect(confirm).toHaveBeenCalledTimes(5)
           expect(root.querySelector(quantity)).toBeNull()
-          expect(reads).toContain('GET /projects/SYN-OTHER/board')
+          await vi.waitFor(() => expect(reads).toContain('GET /projects/SYN-OTHER/board'))
         } finally { confirm.mockRestore() }
       })
     })
@@ -981,17 +1032,6 @@ describe('StockPreparationWorkspace shell', () => {
     })
   })
 
-  /**
-   * Mount the shell and put 数据冲突确认 on screen.
-   *
-   * THE CLICK IS NOT DECORATION. Since PR #5555 this file's default actor (`integration:admin` +
-   * `stock-prep:read`) is a PLATFORM ADMIN on the workbench, exactly as it always was on the server:
-   * `workbenchAccess.ts` now decides on a `{ roles, permissions }` snapshot with the server's own
-   * literal ladder instead of on this file's exact-code `hasPermission` double. D2 therefore lands
-   * them on 开始使用 (nothing here answers the preflight, and 「读不到」 lands on the wizard). The
-   * queue is one click away and still theirs; the cases below are about what 建立确认账本 / 对账 do
-   * once it is open, and the landing itself is asserted in its own case above.
-   */
   async function mountShellOnTheQueue(): Promise<HTMLDivElement> {
     const root = await mountShell()
     const tab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
@@ -1042,10 +1082,6 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(2)
     expect(root.querySelector('[data-testid="stock-prep-tab-help"]')).not.toBeNull()
     // ...and the panel really is the confirmation queue, not a legacy panel wearing its title.
-    //
-    // D2=A LEAVES THIS ONE ALONE, and that is the ruling working rather than an omission: this actor
-    // is below the workbench-admin ceiling (so no 开始使用 / 记录与排查 landing) and below the
-    // operator tier (so no 今天要处理). 数据冲突确认 is what is left, which is where they landed before.
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
     expect(panel.getAttribute('data-active')).toBe('confirmation-queue')
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
@@ -1068,7 +1104,7 @@ describe('StockPreparationWorkspace shell', () => {
     const adminRoot = await mountShell()
     expect(adminRoot.querySelector('[data-testid="stock-prep-tab-install"]')).not.toBeNull()
     // P1-1: 2 -> 5 -> 7. The workbench-admin code opens the WHOLE 【部署与接入】 group, not just the
-    // install page: 开始使用 (the wizard, promoted off the install page's first screen) and
+    // install page: 部署 (the wizard, promoted off the install page's first screen) and
     // 记录与排查 (the ops panel, which shipped mounted-but-unreachable) ride exactly the same
     // `canOpenStockPrepInstallView` gate the install tab always did. Plus 数据冲突确认 and 【帮助】.
     // 5 -> 7 is PR #5555: `stock-prep:admin` satisfies read AND operate on the server's ladder, and
@@ -1087,17 +1123,57 @@ describe('StockPreparationWorkspace shell', () => {
     for (const key of LEGACY_MVP_VIEW_KEYS) {
       expect(adminRoot.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must stay hidden`).toBeNull()
     }
-    // D2=A: 'confirmation-queue' -> 'getting-started'. THIS IS THE RULING, and this is the actor it
-    // is about — a workbench admin. Landing them on an empty confirmation queue was the dead end the
-    // whole redesign opened with (设计稿 §2.3 A1): the page never said "you have to install this
-    // first". They now land on 开始使用 because the preflight could not be read here (this test's
-    // apiFetch is reset, so the read rejects) — and 「读不到」 lands on the wizard, never on the health
-    // page, since 「看不到」 is not 「装完了」. The installed case lands on 记录与排查; both are
-    // asserted directly against the predicate in the D2 block further down this file.
     const panel = adminRoot.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
-    expect(panel.getAttribute('data-active')).toBe('getting-started')
-    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(true)
+    expect(panel.getAttribute('data-active')).toBe('home')
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(false)
   })
+
+  it('restores the snapshot deep link and its project id on Back', async () => {
+    mockStockPrepReads()
+    const query = { tab: 'bom-snapshot-diff', projectId: 'proj-alpha' }
+    const { root, router } = await mountRouted(query)
+    const checkSnapshot = async () => {
+      await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('bom-snapshot-diff')
+      expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('projectId=proj-alpha'))).toBe(true)
+      expect(router.currentRoute.value.query).toEqual(query)
+      expect(router.replace).not.toHaveBeenCalled()
+    }
+    await checkSnapshot()
+    await router.push('/stock-prep')
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    h.apiFetch.mockClear()
+    await historyStep(router, 'back')
+    await checkSnapshot()
+  })
+
+  it.each([
+    { tab: 'getting-started', permissions: ['stock-prep:admin'], landing: 'home' },
+    { tab: 'help', permissions: ['stock-prep:read'], landing: 'confirmation-queue' },
+  ])('returns from $tab to the permitted landing and follows Back and Forward', async ({ tab, permissions, landing }) => {
+    h.permissions = permissions
+    answerListReads()
+    const { root, router } = await mountRouted({ tab })
+    const active = () => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
+    expect(active()).toBe(tab)
+    await router.push('/stock-prep')
+    expect(active()).toBe(landing)
+    await historyStep(router, 'back')
+    expect(router.currentRoute.value.query).toEqual({ tab })
+    expect(active()).toBe(tab)
+    await historyStep(router, 'forward')
+    expect(router.currentRoute.value.fullPath).toBe('/stock-prep')
+    expect(active()).toBe(landing)
+  })
+
+  it.each([{ bomReview: 'syn-review' }, { tab: 'project-board', bomReview: 'syn-review' }])(
+    'renders a BOM review instead of the project list for %j', async query => {
+      h.route.query = query
+      const root = await mountShell()
+      expect(root.querySelector('[data-testid="stock-prep-occurrence-review"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+      expect(h.router.replace).not.toHaveBeenCalled()
+    })
 
   describe('site default for /stock-prep', () => {
     let meta: HTMLMetaElement
@@ -1185,7 +1261,7 @@ describe('StockPreparationWorkspace shell', () => {
       }), { status: 200 })))
 
     const root = await mountShell()
-    // P1-1: 9 -> 12. The queue, the whole 【部署与接入】 group (开始使用 / 安装 · 体检 / 记录与排查),
+    // P1-1: 9 -> 12. The queue, the whole 【部署与接入】 group (部署 / 数据来源与体检 / 记录与排查),
     // 【帮助】, and the seven legacy MVP tabs — now folded into 深度工具 ▾ but still rendered, so
     // still counted. This actor holds no `stock-prep:operate`, so 今天要处理 and 项目备料 stay hidden.
     // 12 -> 14 (PR #5555): this actor holds `stock-prep:admin` AND a bare `integration:admin`, and
@@ -1241,7 +1317,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   it.each([
-    ['getting-started', '开始使用', '正式验收由随版本发布的脚本判定'],
+    ['getting-started', '部署', '正式验收由随版本发布的脚本判定'],
     ['install', '数据来源与体检', '可以在多维表里改成贵司习惯的叫法'],
   ])('%s titles itself once, and its longer explanations are in the help drawer', async (tab, title, moved) => {
     h.permissions = ['stock-prep:read', 'stock-prep:admin']
@@ -1252,6 +1328,7 @@ describe('StockPreparationWorkspace shell', () => {
     expect(Array.from(panel.querySelectorAll('h1, h2, h3')).filter((node) => node.textContent?.trim() === title)).toHaveLength(1)
     expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
     const dialog = root.querySelector('[data-testid="stock-prep-workbench-help-dialog"]')!
+    expect(dialog.querySelector('h3')?.textContent).toBe(title)
     expect(dialog.querySelector(`[data-testid="stock-prep-desc-${tab}"]`)).not.toBeNull()
     expect(dialog.querySelector('[data-testid="stock-prep-help-notes"]')?.textContent).toContain(moved)
   })
@@ -1411,20 +1488,10 @@ describe('StockPreparationWorkspace shell', () => {
     expect(boundary.textContent).toContain('PLM and ERP/K3 access is read-only')
   })
 
-  // O1' §附 moved the landing tab: this page is now the confirmation-queue workbench, so the queue —
-  // not the MVP dashboard — is what an operator sees on arrival. The dashboard remains reachable for
-  // a platform admin via its tab, asserted immediately below.
-  //
-  // D2=A DOES MOVE THIS ONE, as of PR #5555. The actor holds a bare `integration:admin`, which the
-  // SERVER has always counted as a platform admin; the workbench now counts it the same way instead
-  // of through this file's exact-code `hasPermission` double, so D2's posture rule applies to them.
-  // Nothing here answers the preflight, and 「读不到」 lands on 开始使用, never on 记录与排查.
-  // THE QUEUE IS STILL THEIRS — one click away — which is the second half of this case rather than
-  // an assertion dropped.
-  it('lands where D2 sends a platform admin (开始使用), with the queue one click away', async () => {
+  it('opens the project list for a platform admin, with the queue one click away', async () => {
     const root = await mountShell()
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
-    expect(panel.getAttribute('data-active')).toBe('getting-started')
+    expect(panel.getAttribute('data-active')).toBe('home')
     const queueTab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement
     expect(queueTab).not.toBeNull()
     queueTab.click()
@@ -1433,8 +1500,6 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
   })
 
-  // O1' §附's claim itself, kept and pointed at the tier it is actually about: the values-free
-  // `stock-prep:read` queue watcher, whose landing neither D2 nor this PR touched.
   it('lands on the confirmation queue for the read-only tier (O1\': the page this workbench was adopted to be)', async () => {
     h.permissions = ['stock-prep:read']
     const root = await mountShell()
@@ -1630,8 +1695,9 @@ describe('StockPreparationWorkspace shell', () => {
       .map((call: unknown[]) => String(call[0]))
       .filter((url: string) => url.includes('/operator/projects'))
 
+    // Start on a view without its own directory read, so this isolates the shell's lazy lookup.
+    h.route.query = { tab: 'help' }
     const root = await mountShell()
-    // THE COST ASSERTION: the tab this actor lands on pays nothing for a handle it has no button for.
     expect(directoryCalls()).toHaveLength(0)
 
     ;(root.querySelector('[data-testid="stock-prep-tab-project-workspace"]') as HTMLButtonElement).click()
@@ -1915,7 +1981,7 @@ describe('StockPreparationWorkspace shell', () => {
     const select = await waitForSelector(root, '[data-testid="stock-prep-project-select"]') as HTMLButtonElement
     select.click()
     await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
-    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: { tab: 'project-workspace', projectId: 'proj-alpha' } })
+    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: { tab: 'bom-snapshot-diff', projectId: 'proj-alpha' } })
 
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
     await flushUi()
@@ -1930,7 +1996,7 @@ describe('StockPreparationWorkspace shell', () => {
     const select = await waitForSelector(root, '[data-testid="stock-prep-project-select"]') as HTMLButtonElement
     select.click()
     await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
-    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: h.route.query })
+    expect.soft(h.router.replace).toHaveBeenCalledWith({ query: { ...h.route.query, tab: 'bom-snapshot-diff' } })
     root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
     await nextTick()
     expect(root.querySelector('[data-testid="stock-prep-refresh-project"]')?.textContent).toBe('SYN-ALPHA')
@@ -1958,11 +2024,9 @@ describe('StockPreparationWorkspace shell', () => {
   // tab, no panel, no read of either route — and a stale `?tab=` deep link folds back to the landing
   // instead of opening a page that no longer exists.
   it('retired legacy tabs: no rail item, and a stale ?tab= deep link folds to the landing', async () => {
-    // Nothing answers the preflight here, so this platform admin's landing is 开始使用 (D2, asserted in
-    // its own case above); read it from a plain mount rather than restating it.
     const landingRoot = await mountShell()
     const landing = landingRoot.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
-    expect(landing).toBe('getting-started')
+    expect(landing).toBe('home')
 
     for (const key of RETIRED_LEGACY_VIEW_KEYS) {
       app?.unmount()
@@ -1991,8 +2055,8 @@ describe('StockPreparationWorkspace shell', () => {
     { name: '只读', permissions: ['stock-prep:read'], landing: 'confirmation-queue' },
     { name: '一线', permissions: ['stock-prep:read', 'stock-prep:operate'], landing: 'home' },
     { name: '拉取人员', permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'], landing: 'home' },
-    { name: '备料管理员', permissions: ['stock-prep:admin'], landing: 'getting-started' },
-    { name: '平台管理员', permissions: ['integration:admin', 'stock-prep:read'], landing: 'getting-started' },
+    { name: '备料管理员', permissions: ['stock-prep:admin'], landing: 'home' },
+    { name: '平台管理员', permissions: ['integration:admin', 'stock-prep:read'], landing: 'home' },
   ])('旧链接 ?tab=material-mapping / unit-conversion 落到$name自己的落地页,不报错、不空白', async ({ permissions, landing }) => {
     h.permissions = permissions
     for (const tab of ['material-mapping', 'unit-conversion']) {
@@ -2167,9 +2231,6 @@ describe('StockPreparationWorkspace shell', () => {
   // Neither shows up in an assertion about the notice text or the request, which is why the five
   // cases above all passed while this was broken.
 
-  // D2 lands this actor on 开始使用 (see the landing case above), so the queue is opened explicitly —
-  // the claim is about the CHAIN under a real tab, and 数据冲突确认 is the tab whose branch lost its
-  // `v-else` when this broke.
   it('the container placeholder never renders under a real tab (the notice must not split the chain)', async () => {
     answerQueueReads()
     const root = await mountShellOnTheQueue()
@@ -2205,6 +2266,113 @@ describe('StockPreparationWorkspace shell', () => {
   }
   const listed = (root: HTMLElement) => [...root.querySelectorAll('[data-testid="stock-prep-operator-home-card"]')]
     .map(card => card.getAttribute('data-project-no'))
+
+  it('clears list filters and selection at the bare URL and restores both on Back', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
+    answerListReads()
+    const projectNo = 'SYN-OLD-1'
+    const query = { tab: 'home', q: projectNo, status: 'pending_decision', source: 'mvp', sel: projectNo }
+    const { root, router } = await mountRouted(query)
+    const search = () => root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')?.value
+    const summary = () => root.querySelector('[data-testid="stock-prep-project-summary"]')
+    await vi.waitFor(() => expect(listed(root)).toEqual([projectNo]))
+    expect(search()).toBe(projectNo)
+    expect(summary()?.getAttribute('data-project-no')).toBe(projectNo)
+
+    await router.push('/stock-prep')
+    await vi.waitFor(() => expect(listed(root)).toHaveLength(3))
+    expect(router.currentRoute.value.fullPath).toBe('/stock-prep')
+    expect(search()).toBe('')
+    expect(summary()).toBeNull()
+
+    // The list's own URL updates must not remount the field between keystrokes.
+    const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    input.value = 'SYN-OLD-2'
+    input.dispatchEvent(new Event('input'))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.q).toBe(input.value))
+    expect(root.contains(input)).toBe(true)
+
+    await historyStep(router, 'back')
+    await vi.waitFor(() => expect(listed(root)).toEqual([projectNo]))
+    expect(search()).toBe(projectNo)
+    expect(summary()?.getAttribute('data-project-no')).toBe(projectNo)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-material-rules"]')!.click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ tab: 'material-rules', projectNo }))
+  })
+
+  it('keeps a project note when Back reaches Members before its availability read finishes', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:admin']
+    let finish!: (response: Response) => void
+    const members = new Promise<Response>(resolve => { finish = resolve })
+    const ok = (data: unknown) => Response.json({ ok: true, data })
+    h.apiFetch.mockImplementation(async (url: string) => {
+      const path = url.split('?')[0]
+      if (path.endsWith('/members')) return members
+      if (path.endsWith('/target')) return ok({ status: 'active', may: { create: false, archive: false, restore: false } })
+      if (path.endsWith('/project-fields')) return ok({ status: 'active', fields: {}, may: { update: true } })
+      return Response.json({ ok: false }, { status: 404 })
+    })
+    const query = { projectNo: 'SYN-OLD-1' }
+    const { root, router } = await mountRouted(query, { ...query, tab: 'members' })
+    const note = await waitForSelector(root, '[data-testid="stock-prep-project-fields-note"]:enabled') as HTMLInputElement
+    note.value = 'edited draft'
+    note.dispatchEvent(new Event('input'))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      await historyStep(router, 'back')
+      finish(ok({ enabled: true, actor: {}, builtInRoles: [], customRoles: [] }))
+      await waitForSelector(root, '[data-testid="stock-prep-tab-members"]')
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual(query))
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(root.contains(note)).toBe(true)
+      expect(note.value).toBe('edited draft')
+    } finally { confirm.mockRestore() }
+  })
+
+  it('keeps a conflict draft and its URL when staying and leaves a clean form without prompting', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    answerListReads()
+    const read = h.apiFetch.getMockImplementation()!
+    const rows = [{ decisionId: 'SYN-DECISION', conflictType: 'duplicate_expanded_key', status: 'pending', inputFingerprint: 'SYN' }]
+    h.apiFetch.mockImplementation((url: string) => url.includes('/confirmation-decisions')
+      ? Response.json({ ok: true, data: { rowCount: rows.length, rows } })
+      : read(url))
+    const query = { tab: 'confirmation-queue', projectNo: 'SYN-OLD-1' }
+    const { root, router } = await mountRouted(query, { tab: 'help' })
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-confirmation-queue-refresh"]')!.click()
+    ;(await waitForSelector(root, '[data-testid="stock-prep-confirmation-select"]:enabled') as HTMLButtonElement).click()
+    await nextTick()
+    const field = (name: string) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-confirmation-${name}-input"]`)!
+    const edit = (name: string, value: string) => {
+      field(name).value = value
+      field(name).dispatchEvent(new Event('input'))
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      edit('value', 'SYN-VALUE')
+      edit('notes', 'SYN-NOTE')
+      await router.replace({ query, hash: '#queue' })
+      expect(confirm).not.toHaveBeenCalled()
+      const before = router.currentRoute.value.fullPath
+      await router.push('/stock-prep')
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(router.currentRoute.value.fullPath).toBe(before)
+      await historyStep(router, 'back')
+      await router.push({ query: { ...query, projectNo: 'SYN-OLD-2' } })
+      await router.push('/elsewhere')
+      expect(confirm).toHaveBeenCalledTimes(4)
+      expect(router.currentRoute.value.fullPath).toBe(before)
+      expect(field('value').value).toBe('SYN-VALUE')
+      expect(field('notes').value).toBe('SYN-NOTE')
+
+      edit('value', '')
+      edit('notes', '')
+      await router.push('/stock-prep')
+      expect(confirm).toHaveBeenCalledTimes(4)
+      expect(router.currentRoute.value.fullPath).toBe('/stock-prep')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    } finally { confirm.mockRestore() }
+  })
 
   it('an old 项目查询 link opens 项目列表 with the same filters, and rewrites the URL only when something changes', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
@@ -2252,6 +2420,30 @@ describe('StockPreparationWorkspace shell', () => {
     expect(listed(root)).toHaveLength(3)
   })
 
+  it('returns to the original search and selection after switching projects on the board', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    answerListReads()
+    const first = 'SYN-OLD-1'
+    const { root, router } = await mountRouted({ tab: 'home', q: first, sel: first })
+    const click = async (id: string) => {
+      const button = await waitForSelector(root, `[data-testid="stock-prep-${id}"]:enabled`)
+      ;(button as HTMLButtonElement).click()
+      await nextTick()
+    }
+    await click('project-summary-open-board')
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: first }))
+    await click('project-board-switch')
+    const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-board-input"]')!
+    input.value = 'SYN-OLD-2'
+    input.dispatchEvent(new Event('input'))
+    await click('project-board-open')
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: 'SYN-OLD-2' }))
+    await click('project-board-back-home')
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ q: first, sel: first }))
+    await vi.waitFor(() => expect(listed(root)).toEqual([first]))
+    expect(root.querySelector('[data-testid="stock-prep-project-summary"]')?.getAttribute('data-project-no')).toBe(first)
+  })
+
   it.each(['project-query', 'home'])('leaving the list clears a bare `?tab=%s` — no filter key left is not "clean"', async (tab) => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.route.query = { tab, keep: 'context' }
@@ -2289,10 +2481,6 @@ describe('StockPreparationWorkspace shell', () => {
     h.permissions = ['integration:admin', 'stock-prep:read', 'stock-prep:admin']
     answerQueueReads()
     const root = await mountShell()
-    // NOT one of the nine: a NAVIGATION step, added because D2 moved this actor's landing off the
-    // queue and onto 开始使用. The claim under test (a notice sits beside its panel and dies with the
-    // tab) is about the queue's two admin buttons, so the test has to be ON the queue to press one.
-    // Nothing was weakened — every assertion below is the one that was there.
     ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
     await flushUi()
     ;(root.querySelector('[data-testid="stock-prep-confirmation-ensure"]') as HTMLButtonElement).click()
@@ -2368,6 +2556,7 @@ describe('App nav entry for Stock Preparation', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     app = createApp(App as Component)
+    provideRouterDouble(app)
     app.component('RouterView', () => null)
     // Anchor stub so each nav link's href + label text are queryable.
     const link: FunctionalComponent<{ to: string | object }> = (props, { slots }) =>

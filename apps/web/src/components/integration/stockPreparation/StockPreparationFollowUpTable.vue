@@ -44,6 +44,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { multitableClient } from '../../../multitable/api/client'
 import { commitAssistantFollowUp, previewAssistantFollowUp, type AssistantFollowUpDraft, type AssistantFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
@@ -61,6 +62,8 @@ const busy = ref<'bases' | 'preview' | 'commit' | null>(null)
 const bases = ref<Array<{ id: string; name: string }>>([])
 const baseId = ref('')
 const name = ref('')
+let initialName = ''
+useWorkbenchDraft(() => open.value && (!!baseId.value || name.value !== initialName))
 const message = ref('')
 const draft = shallowRef<AssistantFollowUpDraft | null>(null)
 const session = readAuthSessionSignature()
@@ -117,6 +120,7 @@ function start() {
   const now = new Date()
   const today = now.toLocaleDateString(props.isZh ? 'zh-CN' : 'en-US')
   name.value = forOccurrence.value ? t(`备料复核 ${today}`, `Stock review ${today}`) : t(`采购跟进 ${today}`, `Purchase follow-up ${today}`)
+  initialName = name.value
   void perform('bases', async isCurrent => {
     const { bases: available } = await multitableClient.listBases({ force: true })
     if (!isCurrent()) return

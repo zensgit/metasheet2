@@ -104,7 +104,7 @@ onBeforeUnmount(() => {
 .sp-yida-entry > * { box-sizing: border-box; width: 100%; min-width: 0; }
 .sp-yida-entry__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ms-space-2) var(--ms-space-4); }
 .sp-yida-entry h3, .sp-yida-entry p { margin: 0; }
-.sp-yida-entry h3 { font-size: 17px; font-weight: 650; }
+.sp-yida-entry h3 { font-size: var(--ms-font-size-section-title); font-weight: 650; }
 .sp-yida-entry__line > span { flex: 1 1 auto; color: var(--ms-text-2); }
 .sp-yida-entry > p { color: var(--ms-text-2); }
 .sp-yida-entry > :deep(.sp-yida-setup) { padding: 0; border: 0; background: none; }

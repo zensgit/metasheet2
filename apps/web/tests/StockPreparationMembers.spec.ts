@@ -489,6 +489,41 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
     }
   })
 
+  it('keeps the other role’s rename on reread and clears the saved edit before reread', async () => {
+    const other = 'stock-prep_c_ffffffff'
+    const roles = [role(CUSTOM, { name: 'A' }), role(other, { name: 'B' })]
+    h.route.query = { tab: 'members' }
+    answer(() => ok(membersPayload({ customRoles: roles })))
+    const root = await mountShell()
+    const name = (id: string) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-members-custom-role-name-${id}"]`)!
+    const save = (id: string) => root.querySelector<HTMLButtonElement>(
+      `[data-testid="stock-prep-members-role-${id}"] [data-testid="stock-prep-members-custom-role-save"]`,
+    )!
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    for (const id of [CUSTOM, other]) {
+      name(id).value += '1'
+      name(id).dispatchEvent(new Event('input'))
+    }
+    roles[0].name = 'A1'
+    h.apiFetch.mockResolvedValueOnce(ok({ roleId: CUSTOM }))
+    save(CUSTOM).click()
+    await flush()
+    expect(membersCalls()).toEqual([MEMBERS_URL, `${MEMBERS_URL}/custom-roles/${CUSTOM}`, MEMBERS_URL])
+    expect(name(other).value).toBe('B1')
+    expect(canLeave()).toBe(false)
+
+    let finish!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(ok({ roleId: other })).mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    save(other).click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-members-notice"]')?.textContent).toContain('已保存')
+    expect(save(other).disabled).toBe(true)
+    expect(canLeave()).toBe(true)
+    roles[1].name = 'B1'
+    finish(ok(membersPayload({ customRoles: roles })))
+    await flush()
+  })
+
   it('SMW-PAGE: the add-tables control only exists when project sheets can be listed', async () => {
     answer(() => ok(membersPayload()), (url) => (url.includes('/project-targets') ? refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED') : null))
     const root = await mountPage({ kind: 'ready', view: clampStockPrepMembersView(membersPayload())! })

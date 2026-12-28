@@ -191,6 +191,7 @@
 //   * appoint / revoke / plugin admission → the EXISTING /api/admin/role-delegation routes.
 // The page never offers appointing the main administrator (ADR §11.7); the client also refuses it.
 import { computed, reactive, ref, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import StockPreparationMembersList from './StockPreparationMembersList.vue'
 import StockPreparationMembersAppointForm from './StockPreparationMembersAppointForm.vue'
 import { useLocale } from '../../../composables/useLocale'
@@ -246,8 +247,12 @@ const editableCodes = computed<string[]>(() => {
 
 function syncEdits(): void {
   for (const role of view.value?.customRoles ?? []) {
+    const pending = role.editable && edits[role.id] ? rolePatch(role.id) : null
     const codes = role.permissionCodes.filter((code) => editableCodes.value.includes(code))
-    edits[role.id] = { name: role.name ?? '', codes: [...codes] }
+    edits[role.id] = {
+      name: pending?.name !== undefined ? edits[role.id].name : role.name ?? '',
+      codes: pending?.permissionCodes ?? codes,
+    }
     baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes] }
     tableTicks[role.id] = []
   }
@@ -325,9 +330,8 @@ function createRole(): void {
  * treats it as a rename — which a delegated admin may do even while the role has members outside
  * their scope — instead of a codes change it would refuse.
  */
-function saveRole(roleId: string): void {
+function rolePatch(roleId: string) {
   const edit = edits[roleId]
-  if (!edit) return
   const baseline = baselines[roleId] ?? { name: '', codes: [] }
   const name = edit.name.trim()
   const codes = edit.codes.filter((code) => editableCodes.value.includes(code))
@@ -335,6 +339,15 @@ function saveRole(roleId: string): void {
   if (name !== baseline.name) patch.name = name
   const sameCodes = codes.length === baseline.codes.length && codes.every((code) => baseline.codes.includes(code))
   if (!sameCodes) patch.permissionCodes = codes
+  return patch
+}
+
+useWorkbenchDraft(() => !!draftName.value.trim() || draftCodes.value.length > 0
+  || !!view.value?.customRoles.some(({ id }) => tableTicks[id]?.length || Object.keys(rolePatch(id)).length))
+
+function saveRole(roleId: string): void {
+  if (!edits[roleId]) return
+  const patch = rolePatch(roleId)
   if (patch.name === undefined && patch.permissionCodes === undefined) {
     failure.value = null
     notice.value = { zh: '没有需要保存的修改。', en: 'Nothing to save.' }
@@ -342,6 +355,8 @@ function saveRole(roleId: string): void {
   }
   void run(async () => {
     await updateStockPrepCustomRole(roleId, patch)
+    if (patch.name !== undefined) baselines[roleId].name = patch.name
+    if (patch.permissionCodes !== undefined) baselines[roleId].codes = patch.permissionCodes
     return { zh: '已保存。', en: 'Saved.' }
   })
 }

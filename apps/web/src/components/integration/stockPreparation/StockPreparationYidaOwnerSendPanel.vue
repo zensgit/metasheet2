@@ -124,11 +124,12 @@ import {
   type YidaOwnerSubmissionInput,
   type YidaOwnerTarget,
 } from '../../../services/integration/yidaOwner'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 // multiTarget: the server multi-target switch as an owner-authorized reply reported it (display only;
 // the server re-checks its exact switch on every call). Absent/false = the original single-target panel.
 const props = defineProps<{ draftInput: YidaOwnerDraftInput | null; multiTarget?: boolean }>()
-const emit = defineEmits<{ 'locked-change': [locked: boolean] }>()
+const emit = defineEmits<{ 'locked-change': [locked: boolean]; 'draft-saved': [] }>()
 const draft = shallowRef<YidaOwnerDraft | null>(null)
 const selectedRowKey = ref('')
 const preview = shallowRef<YidaOwnerPreview | null>(null)
@@ -152,6 +153,9 @@ const sourceMode = ref<'paste' | 'sheet'>('paste')
 const sheetId = ref('')
 const viewId = ref('')
 const columnMap = reactive<Record<string, string>>({})
+useWorkbenchDraft(() => !draft.value
+  && !!(selectedTargetRef.value || sheetId.value || viewId.value || Object.values(columnMap).some(Boolean)))
+watch(draft, saved => { if (saved) emit('draft-saved') })
 const mappingSources = computed(() => {
   // R-71 ⑦.3: a v3 mapping also reads concat-only columns; the shared helper lists every column it reads.
   if ((props.draftInput?.config as { version?: unknown } | undefined)?.version === 3) {

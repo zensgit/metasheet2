@@ -411,7 +411,7 @@ async function reloadDraft() {
 <style scoped>
 .rule-plans { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 h3, h4, p { margin: 0; }
-h3 { font-size: 1.05rem; }
+h3 { font-size: var(--ms-font-size-section-title); }
 :is(h3, p):focus { outline: none; }
 .muted, small { color: var(--ms-text-2, #596b82); }
 small { display: block; font-weight: 400; }

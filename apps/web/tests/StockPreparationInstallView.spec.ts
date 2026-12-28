@@ -780,7 +780,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
   })
 
   // ---------------------------------------------------------------------------
-  // P0-4: 「开始使用」向导已渲染, mounted FIRST — the design's "寄生在既有 install tab 顶部" hand-off.
+  // P0-4: 「部署」向导已渲染, mounted FIRST — the design's "寄生在既有 install tab 顶部" hand-off.
   // The wizard's own behaviour has its own suite (StockPreparationGettingStarted.spec.ts); this is
   // only the mount-point contract — it is present, and it renders BEFORE every existing card, so
   // "existing card testids and order are untouched" stays checkable from this file alone.
@@ -978,7 +978,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     expect(review.contains(binding), 'and must NOT have been swept into region ③').toBe(false)
   })
 
-  it('the source panel has exactly one instance per page, and 开始使用 holds it inside step ③', async () => {
+  it('the source panel has exactly one instance per page, and 「部署」 holds it inside step ③', async () => {
     h.permissions = ['stock-prep:admin', 'integration:admin']
     const wizard = await mountView('wizard')
     expect(wizard.querySelectorAll('[data-testid="stock-prep-source-binding"]').length).toBe(1)
@@ -1284,7 +1284,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(button(root).disabled).toBe(false)
     })
 
-    it('开始使用 says 正在安装… while an install run is writing, and 正在检查… only for the check that closes it', async () => {
+    it('「部署」 says 正在安装… while an install run is writing, and 正在检查… only for the check that closes it', async () => {
       const root = await open('wizard')
       const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]') as HTMLElement
       ;(root.querySelector('[data-testid="stock-prep-getting-started-run-install"]') as HTMLButtonElement).click()

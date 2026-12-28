@@ -1786,16 +1786,16 @@ async function exportCard(projectNo: string): Promise<void> {
 
 <style scoped>
 .sp-home {
-  --ink: var(--ms-text-1, #19283d);
-  --sub: var(--ms-text-2, #596b82);
-  --line: var(--ms-border-light, #e3e9f1);
-  --paper: var(--ms-bg-card, #fff);
-  --blue: var(--sp-accent, #245dce);
+  --ink: var(--ms-text-1);
+  --sub: var(--ms-text-2);
+  --line: var(--ms-border-light);
+  --paper: var(--ms-bg-card);
+  --blue: var(--ms-color-primary);
   --wash: color-mix(in srgb, var(--blue) 6%, var(--paper));
   container: projects / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
   color: var(--ink);
   font-size: 14px;
@@ -1810,8 +1810,8 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home :is(button, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .sp-home svg {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
@@ -1825,14 +1825,14 @@ async function exportCard(projectNo: string): Promise<void> {
   align-items: center;
   gap: 12px;
 }
-.sp-home__toolbar { flex-wrap: wrap; gap: 14px; margin-bottom: 8px; }
-.sp-home .sp-home__heading { margin-right: auto; font-size: clamp(22px, 2.1vw, 29px); font-weight: 700; line-height: 1.35; }
+.sp-home__toolbar { flex-wrap: wrap; gap: 12px; margin-bottom: 4px; }
+.sp-home .sp-home__heading { margin-right: auto; font-size: var(--ms-font-size-page-title); font-weight: 700; line-height: 1.35; }
 .sp-home__search {
   gap: 8px;
-  width: clamp(210px, 32%, 398px);
+  width: clamp(200px, 30%, 340px);
   min-width: 0;
-  height: 48px;
-  padding: 0 16px;
+  height: 36px;
+  padding: 0 12px;
   box-sizing: border-box;
   background: var(--paper);
   border: 1px solid color-mix(in srgb, var(--sub) 20%, var(--line));
@@ -1850,22 +1850,21 @@ async function exportCard(projectNo: string): Promise<void> {
   box-shadow: none;
   color: var(--ink);
   outline: none;
-  font-size: 16px;
 }
-.sp-home__search input::placeholder { color: var(--sub); opacity: .85; }
+.sp-home__search input::placeholder { color: var(--sub); opacity: 1; }
 .sp-home .sp-home__quick {
   gap: 7px;
-  min-height: 48px;
-  padding: 8px 18px;
-  border: 1px solid #245dce;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--blue);
   border-radius: 8px;
-  background: #245dce;
+  background: var(--blue);
   color: #fff;
   font-weight: 600;
-  font-size: 16px;
+  font-size: 14px;
 }
 .sp-home__quick:hover { filter: brightness(.93); }
-.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, #e36c37 9%, var(--paper)); color: light-dark(#9f361a, #ffb196); }
+.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger) 6%, var(--paper)); color: var(--sp-danger); }
 .sp-home .sp-home__card-pull { font-weight: 600; }
 .sp-home .sp-home__quick:disabled, .sp-home .sp-home__card-pull:disabled { opacity: .65; cursor: wait; }
 .sp-home__more-filters {
@@ -1906,7 +1905,7 @@ async function exportCard(projectNo: string): Promise<void> {
   margin-right: 9px;
   vertical-align: 2px;
 }
-.sp-home__pull-banner { color: var(--ink); background: color-mix(in srgb, #eb9b18 12%, var(--paper)); }
+.sp-home__pull-banner { color: var(--ink); background: color-mix(in srgb, var(--ms-color-warning) 12%, var(--paper)); }
 .sp-home__empty[data-empty-state="nothing_today"] { padding: 8px 0; }
 .sp-home__destinations, .sp-home__overview, .sp-home__project-sheets { flex-wrap: wrap; gap: 6px 16px; }
 .sp-home__overview-result { flex-basis: 100%; }
@@ -1914,51 +1913,51 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home .sp-home__link, .sp-home .sp-home__card-open, .sp-home .sp-home__card-remove {
   border: 0;
   padding: 3px 0;
-  font-size: 13px;
+  font-size: 14px;
   background: transparent;
   color: var(--blue);
 }
 .sp-home :is(.sp-home__link, .sp-home__card-open, .sp-home__card-remove):enabled:hover { text-decoration: underline; }
 .sp-home__list { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
-.sp-home__filterbar { padding: 0 clamp(16px, 2.1vw, 30px); flex-wrap: wrap; gap: 4px 14px; }
-.sp-home__filters { display: flex; flex: 1 1 auto; gap: 0 30px; flex-wrap: wrap; }
+.sp-home__filterbar { padding: 0 var(--ms-space-4); flex-wrap: wrap; gap: 4px 14px; }
+.sp-home__filters { display: flex; flex: 1 1 auto; gap: 0 20px; flex-wrap: wrap; }
 .sp-home .sp-home__filter {
   display: inline-flex;
   align-items: center;
   flex: none;
   gap: 6px;
-  padding: 19px 0 16px;
-  font-size: 16px;
+  padding: 11px 0 9px;
+  font-size: 14px;
   color: var(--sub);
   border: 0;
   border-bottom: 3px solid transparent;
   background: transparent;
 }
-.sp-home__filter span { font-variant-numeric: tabular-nums; font-size: .95em; }
+.sp-home__filter span { font-variant-numeric: tabular-nums; font-size: 13px; }
 .sp-home .sp-home__filter:hover { color: var(--blue); }
 .sp-home .sp-home__filter--active { font-weight: 600; color: var(--blue); border-color: currentColor; }
 .sp-home__filter-empty { text-align: center; padding: 40px 16px; border-top: 1px solid var(--line); color: var(--sub); }
-.sp-home__cards { --columns: minmax(128px, 1.55fr) minmax(110px, 1fr) minmax(88px, .85fr) minmax(120px, 1fr) minmax(268px, 1.35fr); }
+.sp-home__cards { --columns: minmax(120px, 1.55fr) minmax(104px, 1fr) minmax(76px, .85fr) minmax(108px, 1fr) minmax(240px, 1.35fr); }
 .sp-home__columns, .sp-home__card {
   display: grid;
   grid-template-columns: var(--columns);
   align-items: center;
-  gap: 10px 18px;
+  gap: 8px 14px;
   border-top: 1px solid var(--line);
-  padding: 22px clamp(16px, 2.1vw, 30px);
+  padding: 12px var(--ms-space-4);
 }
 .sp-home__columns {
   background: color-mix(in srgb, var(--sub) 5%, var(--paper));
   color: var(--sub);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
-  padding-block: 13px;
+  padding-block: 9px;
 }
 .sp-home__columns > :last-child { text-align: right; padding-right: 32px; }
 .sp-home__card:last-child { border-radius: 0 0 12px 12px; }
 .sp-home__card:is(:hover, :focus-within) { background: color-mix(in srgb, var(--blue) 3%, var(--paper)); }
 .sp-home__card > *, .sp-home__project-link { min-width: 0; }
-.sp-home .sp-home__card-name, .sp-home__card-no { display: block; font-size: 17px; font-weight: 650; }
+.sp-home .sp-home__card-name, .sp-home__card-no { display: block; font-size: 15px; font-weight: 650; }
 .sp-home .sp-home__project-link {
   padding: 0;
   background: transparent;
@@ -1977,7 +1976,7 @@ async function exportCard(projectNo: string): Promise<void> {
   color: var(--sub);
   font-weight: 400;
 }
-.sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 15px; font-variant-numeric: tabular-nums; }
+.sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 14px; font-variant-numeric: tabular-nums; }
 .sp-home__updated, .sp-home__total { color: var(--sub); }
 .sp-home__footer {
   display: flex;
@@ -2042,9 +2041,9 @@ async function exportCard(projectNo: string): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 11px;
-  border-radius: 8px;
-  font-size: 15px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 9%, var(--paper));
@@ -2057,11 +2056,11 @@ async function exportCard(projectNo: string): Promise<void> {
   background: currentColor;
   border-radius: 50%;
 }
-.sp-home__badge--warning { --tone: light-dark(#985300, #f8c36c); }
-.sp-home__badge--danger { --tone: light-dark(#b13435, #ff9a95); }
+.sp-home__badge--warning { --tone: var(--ms-color-warning); color: var(--sp-warning); }
+.sp-home__badge--danger { --tone: var(--ms-color-danger); color: var(--sp-danger); }
 .sp-home__badge--primary { --tone: var(--blue); }
-.sp-home__badge--success { --tone: light-dark(#067451, #72dfb0); }
-.sp-home__card-actions { flex-wrap: wrap; gap: 6px 12px; justify-content: flex-end; }
+.sp-home__badge--success { --tone: var(--ms-color-success); color: var(--sp-success); }
+.sp-home__card-actions { flex-wrap: wrap; gap: 6px 10px; justify-content: flex-end; }
 .sp-home .sp-home__card-action {
   display: inline-flex;
   align-items: center;
@@ -2071,7 +2070,7 @@ async function exportCard(projectNo: string): Promise<void> {
   padding: 5px 0;
   background: transparent;
   color: var(--blue);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
 }
 .sp-home .sp-home__card-action svg { width: 15px; height: 15px; }
@@ -2113,20 +2112,6 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__archived-item .sp-home__card-action { margin-left: auto; }
 .sp-home__archived-item .sp-home__card-notice { flex-basis: 100%; }
 
-@container projects (min-width: 1080px) {
-  .sp-home__toolbar { margin-block: 6px 12px; gap: 18px; }
-  .sp-home .sp-home__heading { font-size: 32px; }
-  .sp-home__search, .sp-home .sp-home__quick { height: 56px; border-radius: 11px; }
-  .sp-home .sp-home__quick { padding-inline: 23px; }
-  .sp-home .sp-home__search input[type="search"], .sp-home .sp-home__quick, .sp-home .sp-home__filter { font-size: 18px; }
-  .sp-home .sp-home__filter { padding-block: 22px 19px; }
-  .sp-home__columns { padding-block: 15px; font-size: 17px; }
-  .sp-home__card { padding-block: 26px; }
-  .sp-home .sp-home__card-name, .sp-home__project-link .sp-home__card-no:only-child { font-size: 20px; }
-  .sp-home__card-name + .sp-home__card-no { font-size: 15px; }
-  .sp-home__badge, .sp-home .sp-home__card-action, .sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 17px; }
-  .sp-home__badge { padding: 6px 13px; }
-}
 @container projects (max-width: 880px) {
   .sp-home__filterbar { padding-inline: 12px; }
   .sp-home__filters { gap: 0 16px; }
@@ -2142,8 +2127,6 @@ async function exportCard(projectNo: string): Promise<void> {
 }
 @container projects (max-width: 560px) {
   .sp-home__search { order: 1; width: 100%; height: 42px; }
-  .sp-home__search input { font-size: 16px; }
-  .sp-home .sp-home__heading { font-size: 21px; }
   .sp-home .sp-home__quick { padding: 6px 10px; min-height: 40px; font-size: 14px; }
   .sp-home__toolbar { gap: 10px; }
   .sp-home__more-toggle { order: 2; }
@@ -2159,11 +2142,9 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home .sp-home__filter:focus-visible { outline-offset: -2px; }
   .sp-home__filter span { box-sizing: border-box; min-width: 16px; padding: 0 3px; }
   .sp-home__card-head { gap: 8px; }
-  .sp-home__badge { font-size: 13px; padding: 3px 8px; }
   .sp-home__status { max-width: 142px; }
   .sp-home__card-actions { gap: 6px 14px; }
   .sp-home__footer { gap: 2px 14px; }
   .sp-home__footer, .sp-home__total { font-size: 13px; }
-  .sp-home__card-actions :is(button, summary), .sp-home__footer summary { min-height: 36px; }
 }
 </style>

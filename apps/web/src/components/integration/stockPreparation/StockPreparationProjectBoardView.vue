@@ -491,7 +491,7 @@
             type="button"
             class="sp-board__link"
             data-testid="stock-prep-project-board-confirm-toggle"
-            @click="confirmPanelExpanded = !confirmPanelExpanded"
+            @click="toggleConfirmPanel"
           >
             {{ confirmPanelExpanded ? bi('收起 ▴', 'Collapse ▴') : bi('展开逐条处理 ▾', 'Expand to review one by one ▾') }}
           </button>
@@ -536,9 +536,9 @@
             </div>
           </div>
           <!-- `@navigate-stage` is the composed queue's ONE surviving navigation in embedded mode:
-               the `ledger_missing` empty state's 去装:开始使用 (its 「回到上面再同步一次」 sibling
+               the `ledger_missing` empty state's 去「部署」 (its 「回到上面再同步一次」 sibling
                routes through `embedded-resync` instead). Forwarded verbatim, exactly the way the sync
-               panel above forwards its own, so the button lands on 开始使用 rather than emitting into
+               panel above forwards its own, so the button lands on 「部署」 rather than emitting into
                nothing. One argument, like this view's own emit — the second one the queue can pass is
                a project number, and the only branch that carries it is the non-embedded one. -->
           <StockPreparationConfirmationQueueView
@@ -944,6 +944,7 @@ import StockPreparationProjectBatches from './StockPreparationProjectBatches.vue
 // multitable view model and ACL layers, and promising a filter we did not build would be worse than
 // the honest sentence.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { provideWorkbenchDrafts } from './workbenchDrafts'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -1165,7 +1166,7 @@ defineExpose({
     const matches = directoryProjects.value.filter(project => project.projectNo === no)
     return matches.length === 1 && typeof matches[0].projectName === 'string' ? matches[0].projectName.trim() : ''
   },
-  confirmRuleLeave,
+  confirmRuleLeave: mayLeave,
 })
 const projectDeleteSucceeded = ref(false)
 let directoryGeneration = 0
@@ -1351,6 +1352,10 @@ const projectBatchesEl = ref<InstanceType<typeof StockPreparationProjectBatches>
  * without being asked, the exact thing that contract exists to avoid.
  */
 const confirmPanelExpanded = ref(false)
+function toggleConfirmPanel(): void {
+  if (confirmPanelExpanded.value && confirmQueueEl.value?.mayLeave() === false) return
+  confirmPanelExpanded.value = !confirmPanelExpanded.value
+}
 /** I-3 (线框 C 面板 2) — the standing sentence, from the shared word table so the panel and the
  *  「下一步」 bar cannot end up describing the same closing step in two different ways. */
 const confirmPanelNote = STOCK_PREP_CONFIRM_PANEL_NOTE
@@ -2259,7 +2264,8 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
  *  funnel through this, so "typed a number" and "clicked a home card" can never diverge in behaviour. */
 async function openProjectByNo(no: string): Promise<void> {
   const target = no.trim()
-  if (!target || (target !== openedProjectNo.value && !confirmRuleLeave())) return
+  if (!target) return
+  if (target === openedProjectNo.value ? !confirmDrafts() : !confirmRuleLeave()) return
   projectNoInput.value = target
   emit('select-project-no', target)
   await loadBoard(target)
@@ -2782,14 +2788,21 @@ function projectYidaCurrent(): boolean {
   return !checkBoardSession() && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
 }
 
+const confirmDrafts = provideWorkbenchDrafts(bi, () => fieldsChanged.value)
+
 /** May the editors in 表设置 be left? A save in flight refuses before anything is asked: the YiDa one is checked here, the
  * rules refuse by themselves and come first. Then each asks about its own unsaved edits, and they close only when both
  * agree: a refusal keeps the edits of both. A changed session keeps none. */
-function confirmRuleLeave(): boolean {
+function mayLeave(): boolean {
   if (checkBoardSession()) return true
-  const editors = [projectRulesEl.value, projectYidaEl.value]
-  if (projectYidaEl.value?.saving || !editors.every(editor => editor?.mayLeave() ?? true)) return false
-  editors.forEach(editor => editor?.close())
+  return !projectYidaEl.value?.saving && (projectRulesEl.value?.mayLeave() ?? true)
+    && (projectYidaEl.value?.mayLeave() ?? true) && confirmDrafts()
+}
+
+function confirmRuleLeave(): boolean {
+  if (!mayLeave()) return false
+  projectRulesEl.value?.close()
+  projectYidaEl.value?.close()
   return true
 }
 
@@ -3371,7 +3384,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: var(--ms-space-3);
   margin: 0;
-  font-size: clamp(20px, 2.5vw, 26px);
+  font-size: 15px;
   line-height: 1.3;
 }
 
@@ -3397,11 +3410,11 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.sp-board__posture--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--ms-color-warning); }
-.sp-board__posture--danger { background: color-mix(in srgb, var(--ms-color-danger) 16%, transparent); color: var(--ms-color-danger); }
-.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--sp-accent, var(--ms-color-primary)); }
-.sp-board__posture--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--ms-color-success); }
-.sp-board__posture--info { background: color-mix(in srgb, var(--ms-color-info) 20%, transparent); color: var(--ms-color-info); }
+.sp-board__posture--warning { background: color-mix(in srgb, var(--ms-color-warning) 10%, var(--ms-bg-card)); color: var(--sp-warning); }
+.sp-board__posture--danger { background: color-mix(in srgb, var(--ms-color-danger) 10%, var(--ms-bg-card)); color: var(--sp-danger); }
+.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 8%, var(--ms-bg-card)); color: var(--sp-accent, var(--ms-color-primary)); }
+.sp-board__posture--success { background: color-mix(in srgb, var(--ms-color-success) 10%, var(--ms-bg-card)); color: var(--sp-success); }
+.sp-board__posture--info { background: color-mix(in srgb, var(--ms-color-info) 12%, var(--ms-bg-card)); color: var(--ms-text-2); }
 .sp-board__posture--neutral { background: var(--ms-bg-page); color: var(--ms-text-3); }
 
 .sp-board__back {

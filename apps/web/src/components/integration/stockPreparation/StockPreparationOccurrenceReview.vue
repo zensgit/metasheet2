@@ -36,7 +36,7 @@ function openCreated(target: {sheetId: string; viewId: string}) {
   window.location.assign(`${base}/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}`)
 }
 
-const props = defineProps<{ reviewKey: string; scope: IntegrationScope }>()
+const props = defineProps<{ reviewKey: string; scope: IntegrationScope; mayLeave?: () => boolean }>()
 const emit = defineEmits<{ 'open-project': [projectNo: string] }>()
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
@@ -56,6 +56,7 @@ function recheckTableAccess() {
   tableAccessChanged.value = true
 }
 async function read(action?: 'record' | 'project') {
+  if (action && props.mayLeave?.() === false) return
   const prior = result.value
   clear()
   const request = generation

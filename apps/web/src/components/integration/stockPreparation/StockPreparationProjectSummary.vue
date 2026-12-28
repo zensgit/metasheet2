@@ -184,7 +184,7 @@ const lastChangedText = computed<string>(() => {
 }
 .sp-summary p { margin: 6px 0 0; }
 .sp-summary__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.sp-summary__head h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.sp-summary__head h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .sp-summary__hint { color: var(--ms-text-2, #596b82); font-size: 13px; }
 .sp-summary__error { color: var(--ms-color-danger); font-size: 13px; }
 .sp-summary__error .sp-summary__hint { display: block; }
@@ -204,7 +204,7 @@ const lastChangedText = computed<string>(() => {
   background: transparent;
   color: var(--sp-accent, #245dce);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
 }
 .sp-summary__link:hover { text-decoration: underline; }

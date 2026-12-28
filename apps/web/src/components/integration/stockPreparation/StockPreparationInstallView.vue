@@ -13,7 +13,7 @@
       </button>
     </p>
 
-    <!-- 「开始使用」 and 「数据来源与体检」 are two views of this one component and one data load:
+    <!-- 「部署」 and 「数据来源与体检」 are two views of this one component and one data load:
          `wizard` renders the steps alone, `review` everything but them. -->
     <StockPreparationGettingStarted
       v-if="props.mode !== 'review'"
@@ -1008,7 +1008,7 @@ import { copyTextToClipboard } from '../../../views/plm/plmClipboard'
  *
  *   'full'    (default) wizard + everything below it. What every existing caller and every existing
  *             spec that mounts this component directly gets, byte for byte.
- *   'wizard'  the 「开始使用」 rail item — the wizard alone.
+ *   'wizard'  the 「部署」 rail item — the wizard alone.
  *   'review'  the 「数据来源与体检」 rail item — everything EXCEPT the wizard.
  *
  * The split is presentational only: the reads, the gates and the install-run orchestration are the
@@ -1154,7 +1154,7 @@ const canOpenDataFactory = computed(() => auth.hasPermission('integration:write'
  *
  * 线框 B's step table says ②「证明它只能读」 is done 「本页」, and the only control that does it is the
  * 源就绪预检 card's 「检查这个源」 button — which lives inside region ③ 「体检与安装」, i.e. on
- * 数据来源与体检, not on 开始使用. Rather than move that card (P1-7 pinned its position, and duplicating
+ * 数据来源与体检, not on 「部署」. Rather than move that card (P1-7 pinned its position, and duplicating
  * it would put one action on screen twice), the wizard gets a one-button entry point into the SAME
  * `loadSourcePreflight()` this component already owns.
  *
@@ -1702,14 +1702,14 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   --sub: var(--ms-text-2);
   --line: var(--ms-border-light);
   --paper: var(--ms-bg-card);
-  --blue: var(--sp-accent, var(--ms-color-primary));
-  --inset: clamp(16px, 2.1vw, 30px);
-  --ok: light-dark(#067451, #72dfb0);
-  --warn: light-dark(#985300, #f8c36c);
-  --bad: light-dark(#b13435, #ff9a95);
+  --blue: var(--ms-color-primary);
+  --inset: var(--ms-space-4);
+  --ok: var(--sp-success);
+  --warn: var(--sp-warning);
+  --bad: var(--ms-color-danger);
   container: install / inline-size;
   display: grid;
-  gap: 18px;
+  gap: var(--ms-space-4);
   min-width: 0;
   color: var(--ink);
   font-size: 14px;
@@ -1732,14 +1732,13 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 }
 
 .stock-prep-install__title {
-  font-size: clamp(22px, 2.1vw, 29px);
+  font-size: var(--ms-font-size-page-title);
   font-weight: 700;
   line-height: 1.35;
 }
 
 .stock-prep-install__intro {
   color: var(--sub);
-  font-size: 15px;
 }
 
 .stock-prep-install__error {
@@ -1749,8 +1748,8 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   gap: 6px 14px;
   padding: 12px 16px;
   border-radius: 8px;
-  background: color-mix(in srgb, #e36c37 9%, var(--paper));
-  color: light-dark(#9f361a, #ffb196);
+  background: color-mix(in srgb, var(--ms-color-danger) 8%, var(--paper));
+  color: var(--sp-danger);
 }
 
 .stock-prep-install__error :is(span, code) {
@@ -1770,7 +1769,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   display: grid;
   gap: 4px;
   align-content: start;
-  padding: 18px var(--inset);
+  padding: 12px var(--inset);
 }
 
 .stock-prep-install__status-strip > div + div {
@@ -1790,7 +1789,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 }
 
 .stock-prep-install__status-strip strong {
-  font-size: 17px;
+  font-size: var(--ms-font-size-section-title);
   font-weight: 650;
 }
 
@@ -1809,8 +1808,8 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   color: var(--sub);
 }
 
-.stock-prep-install__status-strip [data-tone='ok'] strong::before { background: var(--ok); }
-.stock-prep-install__status-strip [data-tone='warning'] strong::before { background: var(--warn); }
+.stock-prep-install__status-strip [data-tone='ok'] strong::before { background: var(--ms-color-success); }
+.stock-prep-install__status-strip [data-tone='warning'] strong::before { background: var(--ms-color-warning); }
 .stock-prep-install__status-strip [data-tone='danger'] strong::before { background: var(--bad); }
 .stock-prep-install__status-strip [data-tone='ok'] dd > span { color: var(--ok); }
 .stock-prep-install__status-strip [data-tone='warning'] dd > span { color: var(--warn); }
@@ -1833,7 +1832,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   display: grid;
   gap: 12px;
   justify-items: start;
-  padding: 22px var(--inset);
+  padding: var(--inset);
 }
 
 .stock-prep-install__card > :not(button) {
@@ -1844,13 +1843,13 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 
 .stock-prep-install__section-title {
   color: var(--ink);
-  font-size: 17px;
+  font-size: var(--ms-font-size-section-title);
   font-weight: 650;
 }
 
 .stock-prep-install__h4 {
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -1861,7 +1860,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 16px;
-  padding: 18px calc(var(--inset) + 28px) 18px var(--inset);
+  padding: 12px calc(var(--inset) + 24px) 12px var(--inset);
   color: var(--sub);
   list-style: none;
   cursor: pointer;
@@ -1876,7 +1875,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
   width: 7px;
   height: 7px;
   position: absolute;
-  top: 28px;
+  top: 22px;
   right: var(--inset);
   border-right: 1.5px solid var(--sub);
   border-bottom: 1.5px solid var(--sub);
@@ -1890,11 +1889,11 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 .stock-prep-install__drawer-body {
   display: grid;
   gap: 14px;
-  padding: 0 var(--inset) 22px;
+  padding: 0 var(--inset) var(--inset);
 }
 
 .stock-prep-install__drawer-body > .stock-prep-install__card {
-  padding: 20px 0 0;
+  padding: var(--inset) 0 0;
   overflow-x: auto;
   border: 0;
   border-top: 1px solid var(--line);
@@ -1902,7 +1901,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 }
 
 .stock-prep-install__drawer-body > .stock-prep-install__card :deep(h3) {
-  font-size: 15px;
+  font-size: var(--ms-font-size-section-title);
   font-weight: 650;
 }
 
@@ -1982,8 +1981,8 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 .stock-prep-install__error > button,
 .stock-prep-install__card :deep(button) {
   box-sizing: border-box;
-  min-height: 40px;
-  padding: 6px 18px;
+  min-height: var(--ms-control-height);
+  padding: 4px 12px;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
   background: var(--paper);
@@ -2006,8 +2005,8 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 /* 全页唯一的实心按钮:只读,这一页的人都能按。 */
 .stock-prep-install__card > button.stock-prep-install__primary,
 .stock-prep-install__card > button.stock-prep-install__primary:enabled:hover {
-  border-color: #245dce;
-  background: #245dce;
+  border-color: var(--ms-color-primary);
+  background: var(--ms-color-primary);
   color: #fff;
   font-weight: 600;
 }
@@ -2164,9 +2163,7 @@ defineExpose({ loadDefaults, loadPreflight, loadSourcePreflight, startInstall })
 }
 
 @container install (max-width: 640px) {
-  .stock-prep-install__title { font-size: 21px; }
   .stock-prep-install__status-strip { grid-template-columns: minmax(0, 1fr); }
-  .stock-prep-install__status-strip > div { padding-block: 12px; }
   .stock-prep-install__status-strip > div + div { border-top: 1px solid var(--line); border-left: 0; }
 
   /* 窄屏:一张表一块,列名放到每格前面。 */
