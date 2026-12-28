@@ -3,6 +3,7 @@ import { types } from 'node:util'
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
 import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-service'
+import { observeYidaMembership, yidaOwnerRoleEnabled } from '../integration/yida-owner-identity'
 import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
 import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
@@ -72,13 +73,14 @@ const scopeHeaders = new Set(['tenant', 'tenantid', 'workspace', 'workspaceid', 
   'organizationid', 'scope', 'managementscope', 'principal', 'principalid', 'actor', 'actorid', 'owner', 'ownerid',
   'user', 'userid', 'actas', 'onbehalfof', 'impersonate', 'impersonation', 'projectid', 'projectno'])
 const statuses: Readonly<Record<string, number>> = Object.freeze({
+  YIDA_OWNER_MEMBERSHIP_REQUIRED: 403,
   UNAUTHORIZED: 401, YIDA_OWNER_HTTP_INPUT: 400, YIDA_OWNER_HTTP_DENIED: 403, YIDA_OWNER_HTTP_UNAVAILABLE: 503,
   YIDA_OWNER_RUNTIME_INPUT: 400, YIDA_OWNER_RUNTIME_DISABLED: 403, YIDA_OWNER_RUNTIME_INACTIVE: 503,
   YIDA_OWNER_RUNTIME_UNAVAILABLE: 503, YIDA_OWNER_RUNTIME_CANCELLED: 409,
   // Y9 sweep: the cursor was issued under another listed target set — restart the sweep without `after`.
   YIDA_ISSUE_CONFIRM_CURSOR_STALE: 409,
   YIDA_SEND_APPROVAL_INPUT: 400, YIDA_SEND_APPROVAL_NOT_FOUND: 404, YIDA_SEND_APPROVAL_CONFLICT: 409,
-  YIDA_SEND_APPROVAL_APPROVER_MISMATCH: 403,
+  YIDA_SEND_APPROVAL_APPROVER_MISMATCH: 403, YIDA_SEND_APPROVAL_PREVIEW_STALE: 409,
   YIDA_SEND_APPROVAL_EXPIRED: 409, YIDA_SEND_APPROVAL_REVOKED: 409,
   YIDA_SEND_APPROVAL_CANCELLED: 409, YIDA_SEND_APPROVAL_UNAVAILABLE: 503,
   // Gate 4 (R-71 ⑦.2): the row exceeds the shared send budget; refused before any grant/admission.
@@ -687,6 +689,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   // D17 b (R-88) shape bit: INTEGRATION_YIDA_SHEET_SOURCE_ENABLED exact 'true' (read in the owner runtime). ON while
   // multi-target is OFF = the draft body may name a sheet/view source instead of rowsText, never a targetRef.
   const sheetSourceEnabled = () => { try { return port.sheetSourceEnabled?.() === true } catch { return false } }
+  const roleOptIn = (req: Request) => req.headers['x-metasheet-yida-owner-role-version'] === '1' && yidaOwnerRoleEnabled()
   const route = (status: number, operation: (req: Request, operator: YidaOwnerActor, signal: AbortSignal) => Promise<unknown>) =>
     async (req: Request, res: Response) => {
       const controller = new AbortController()
@@ -694,13 +697,17 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
       const closed = () => { if (!res.writableEnded) controller.abort() }
       req.once('aborted', aborted); res.once('close', closed)
       if (req.aborted || res.destroyed) controller.abort()
+      const hint = { missing: false }
       try {
         const operator = signedInOperator(req)
         empty(req.query)
-        const data = await operation(req, operator, controller.signal)
+        const invoke = () => operation(req, operator, controller.signal)
+        const data = await (roleOptIn(req) ? observeYidaMembership(hint, invoke) : invoke())
         if (!res.writableEnded && !res.destroyed) res.status(status).json({ ok: true, data })
-      } catch (error) { sendError(res, error) }
-      finally { req.removeListener('aborted', aborted); res.removeListener('close', closed) }
+      } catch (error) {
+        if (hint.missing && !res.headersSent && !res.destroyed) res.setHeader('X-Yida-Owner-Reason', 'YIDA_OWNER_MEMBERSHIP_REQUIRED')
+        sendError(res, error)
+      } finally { req.removeListener('aborted', aborted); res.removeListener('close', closed) }
     }
   router.post('/drafts', route(201, async (req, operator) => {
     const multi = multiTargetEnabled()
@@ -750,13 +757,17 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   router.post('/approvals', route(201, async (req, operator) => {
     const multi = multiTargetEnabled()
     const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
-      multi ? ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'] : ['ttlMs'])
+      ['ttlMs', ...(multi ? ['targetRef', 'planDigest', 'rowPayloadDigest'] : []), ...(roleOptIn(req) ? ['previewDigest'] : [])])
     if (input.acknowledgeOnce !== true) fail()
     const reviewed = Object.hasOwn(input, 'planDigest') || Object.hasOwn(input, 'rowPayloadDigest')
-    if (reviewed && !Object.hasOwn(input, 'targetRef')) fail()
+    // The manual panel also covers slot one and pasted rows. Its echo is
+    // independent of the managed sheet-only pair.
+    const manual = Object.hasOwn(input, 'previewDigest')
+    if (reviewed && (!Object.hasOwn(input, 'targetRef') || manual)) fail()
     const result = await port.approve(operator, { operationId: id(input.operationId), rowKey: id(input.rowKey),
       confirmationId: id(input.confirmationId), ...(Object.hasOwn(input, 'ttlMs') ? { ttlMs: integer(input.ttlMs, 1, 900000) } : {}),
       ...(reviewed ? { planDigest: digest(input.planDigest), rowPayloadDigest: digest(input.rowPayloadDigest) } : {}),
+      ...(manual ? { previewDigest: digest(input.previewDigest) } : {}),
       ...(Object.hasOwn(input, 'targetRef') ? { targetRef: id(input.targetRef) } : {}) })
     return dto(() => metadata(result, true))
   }))
@@ -786,14 +797,26 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   const formFieldsReadEnabled = () => { try { return connectionTestPort?.formFieldsReadEnabled?.() === true } catch { return false } }
   // R-71 ⑦.5 route gate: read per request (exact 'true' in the reconciliation runtime). Not a display bit (see initialization()).
   const reconcileEnabled = () => { try { return reconciliationPort?.reconcileEnabled() === true } catch { return false } }
+  const whenRoleOptedIn = (handler: RequestHandler): RequestHandler => (req, res, next) =>
+    roleOptIn(req) ? handler(req, res, next) : next()
+  router.get('/owner-activity', whenRoleOptedIn(route(200, async (req, operator, signal) => {
+    empty(req.body)
+    if (!targetSettings) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    const activity = await targetSettings.ownerActivity(operator, signal)
+    if (!activity) fail('YIDA_OWNER_MEMBERSHIP_REQUIRED')
+    return activity
+  })))
   router.get('/initialization', route(200, async (req, operator, signal) => {
     empty(req.body)
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const forTargets = targetAvailability(req)
     const includeRotation = req.headers['x-metasheet-yida-credential-rotation-version'] === '1'
     const result = await initializationPort.status(operator, { signal }, forTargets)
-    return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
-      savedConnectionsEnabled(), setupDraftsEnabled(), forTargets, includeRotation && credentialRotationEnabled()))
+    return dto(() => ({
+      ...initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
+        savedConnectionsEnabled(), setupDraftsEnabled(), forTargets, includeRotation && credentialRotationEnabled()),
+      ...(roleOptIn(req) ? { ownerRoleEnabled: true } : {}),
+    }))
   }))
   router.post('/initialization', route(201, async (req, operator, signal) => {
     const input = initializationBody(req.body, savedConnectionsEnabled())

@@ -1,7 +1,8 @@
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { AutomationActorAuthorityError } from './automation-live-authority'
-import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
+import { appendYidaConfigAction } from './yida-config-actions'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaIdentity, type YidaMembership } from './yida-owner-identity'
 import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
 
 // R-71 ⑦.5 cut-over reconciliation (design baseline v2.3 §8): the FOURTH host-private YiDa runtime, beside the
@@ -173,6 +174,46 @@ function viewOf(value: unknown, expectedRunId?: string): YidaReconciliationView 
       externalWriteAttempted: false, businessVerified: false, historyVerified: false, formOwnershipVerified: false })
   } catch { fail('UNAVAILABLE') }
 }
+
+type ObservedRun = Readonly<{ commandId: string; credentialGeneration: number; updatedAt: string }>
+
+// The plugin opens its own transactions for openRun, each page and abandon.
+// Capture the attempt in the last host transaction, before port entry. Never
+// persist an unverified caller-supplied target or call this for inspection.
+async function recordAttempt(trx: Queryable, identity: YidaIdentity,
+  input: { targetRef?: string; commandId?: string }): Promise<ObservedRun | undefined> {
+  const { rows } = await trx.query(`SELECT t.target_ref, m.generation, r.command_id, r.status, r.next_page_number, r.last_error_code,
+      r.credential_generation, r.updated_at::text AS run_updated_at
+    FROM integration_yida_approved_target t
+    LEFT JOIN integration_yida_credential_materials m ON m.credential_ref=t.credential_ref
+      AND m.tenant_id=t.tenant_id AND m.owner_id=t.owner_id AND m.workspace_id IS NULL AND m.status='current'
+    LEFT JOIN integration_yida_reconciliation_runs r ON r.tenant_id=t.tenant_id AND r.owner_id=t.owner_id
+      AND r.target_ref=t.target_ref AND r.workspace_id IS NULL
+      AND (CASE WHEN $4::text IS NULL THEN r.status='running' ELSE r.command_id=$4 END)
+    WHERE t.tenant_id=$1 AND t.owner_id=$2 AND t.workspace_id IS NULL
+      AND (CASE WHEN $3::text IS NULL THEN t.slot=1 ELSE t.target_ref=$3 END)`,
+  [identity.tenantId, identity.fixedOwnerId, input.targetRef ?? null, input.commandId ?? null])
+  if (!rows.length) fail('NOT_FOUND')
+  const current = rows[0]
+  if (rows.length !== 1 || typeof current.target_ref !== 'string' || typeof current.generation !== 'number') fail('UNAVAILABLE')
+  const common = { targetRef: current.target_ref, resultVersion: current.generation, outcome: 'started' as const }
+  if (!input.commandId) {
+    if (typeof current.command_id !== 'string') fail('NOT_FOUND')
+    if (current.credential_generation !== current.generation) fail('CONFLICT')
+    if (typeof current.run_updated_at !== 'string') fail('UNAVAILABLE')
+    await appendYidaConfigAction(trx, identity, { ...common, action: 'abandon_reconciliation', commandId: current.command_id,
+      resultVersion: int(current.next_page_number, 1, 601), runUpdatedAt: current.run_updated_at })
+    return { commandId: current.command_id, credentialGeneration: current.generation, updatedAt: current.run_updated_at }
+  }
+  if (current.status === 'completed' || current.last_error_code === 'TOTAL_CHANGED' || current.last_error_code === 'BUDGET') return
+  const commandId = input.commandId
+  if (!current.command_id) await appendYidaConfigAction(trx, identity, { ...common, action: 'start_reconciliation', commandId })
+  // A retry by this operator at the same cursor shares the original step key.
+  await appendYidaConfigAction(trx, identity, { ...common, action: 'finish_reconciliation_step', commandId,
+    resultVersion: current.command_id ? int(current.next_page_number, 1, 601) : 1 })
+  return undefined
+}
+
 type Run = { controller: AbortController; pending: Promise<unknown> }
 type Registration = { closed: boolean; createPort: YidaReconciliationRuntimeBinding['createReconciliationPort']; runs: Set<Run>; draining?: Promise<void> }
 
@@ -203,7 +244,9 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
     return state.draining ??= Promise.allSettled([...state.runs].map(run => run.pending)).then(() => { if (active === state) active = undefined })
   }
   function execute<T>(actorInput: unknown, options: unknown, capture: () => T,
-    work: (port: Port, captured: T, lifetime: AbortSignal) => Promise<unknown>, expectedRunId?: (captured: T) => string | undefined): Promise<YidaReconciliationView> {
+    work: (port: Port, captured: T, lifetime: AbortSignal, observed?: ObservedRun) => Promise<unknown>,
+    expectedRunId?: (captured: T) => string | undefined,
+    beforePort?: (trx: Queryable, identity: YidaIdentity, input: T) => Promise<ObservedRun | undefined>): Promise<YidaReconciliationView> {
     try {
       const operator = captureActor(actorInput), captured = capture(), caller = signal(options), state = active
       if (terminal || !state || state.closed) fail('INACTIVE')
@@ -222,7 +265,7 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
       run.pending = Promise.resolve().then(async () => {
         try {
           checkpoint()
-          const fixedActor = await transaction(async raw => {
+          const { fixedActor, observed } = await transaction(async raw => {
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => { checkpoint(); return raw.query(sql, params) } })
             let membership: YidaMembership
             try { membership = await lockYidaOperator(trx, operator) }
@@ -239,7 +282,9 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
             const identity = resolveYidaIdentity(trx, operator, anchor, membership)
             if (!identity) fail('DENIED')
             checkpoint()
-            return yidaFixedActor(identity)
+            const observed = await beforePort?.(trx, identity, captured)
+            checkpoint()
+            return { fixedActor: yidaFixedActor(identity), observed }
           })
           // COMMITTED. No network happened above.
           checkpoint(); enabled()
@@ -248,7 +293,7 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
             fetch: ((request, init) => { checkpoint(); return fetcher(request, init) }) as typeof fetch,
             readEnablement, timeoutMs })), ['step', 'inspect', 'abandon'])
           if (['step', 'inspect', 'abandon'].some(name => typeof port[name] !== 'function' || types.isProxy(port[name]))) fail('UNAVAILABLE')
-          const value = await work(port as unknown as Port, captured, controller.signal)
+          const value = await work(port as unknown as Port, captured, controller.signal, observed)
           // A host stopped meanwhile answers CANCELLED; committed pages stay committed and the same
           // commandId reports (or resumes) the run as it stands.
           checkpoint()
@@ -288,7 +333,8 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
     },
     step(actor: YidaReconciliationActor, input: YidaReconciliationInput, options: { signal?: AbortSignal } = {}) {
       return execute(actor, options, () => captureInput(input, literal(readMultiTarget)),
-        (port, captured, lifetime) => port.step({ ...captured, expectedKeyTargets: [...captured.expectedKeyTargets] }, { signal: lifetime }))
+        (port, captured, lifetime) => port.step({ ...captured, expectedKeyTargets: [...captured.expectedKeyTargets] }, { signal: lifetime }),
+        undefined, (trx, identity, step) => recordAttempt(trx, identity, step))
     },
     inspect(actor: YidaReconciliationActor, input: { runId: string }, options: { signal?: AbortSignal } = {}) {
       return execute(actor, options, () => {
@@ -304,7 +350,10 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
       return execute(actor, options, () => {
         const row = record(input, literal(readMultiTarget) ? ['targetRef'] : [], [])
         return Object.freeze(Object.hasOwn(row, 'targetRef') ? { targetRef: id(row.targetRef) } : {})
-      }, (port, captured) => port.abandon({ ...captured }))
+      }, (port, captured, _lifetime, observed) => {
+        if (!observed) fail('UNAVAILABLE')
+        return port.abandon({ ...captured, expectedRun: observed })
+      }, undefined, recordAttempt)
     },
     // Values-free display bit for a reply the caller already authorized. Never authority: every call
     // rechecks enabled() twice.

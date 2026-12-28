@@ -70,7 +70,7 @@ export type YidaOwnerPrepareDraftInput = Readonly<{ config: unknown; rowsText: s
 export type YidaOwnerProveDraftOwnerInput = Readonly<{ targetRef?: string }>
 export type YidaOwnerPreviewInput = Readonly<{ operationId: string; rowKey: string; targetRef?: string }>
 export type YidaOwnerApproveInput = YidaOwnerPreviewInput & Readonly<{
-  confirmationId: string; ttlMs?: number; planDigest?: string; rowPayloadDigest?: string
+  confirmationId: string; ttlMs?: number; planDigest?: string; rowPayloadDigest?: string; previewDigest?: string
 }>
 export type YidaOwnerGrantInput = Readonly<{ grantId: string }>
 export type YidaOwnerSubmitInput = YidaOwnerGrantInput & Readonly<{ submissionId: string; retryConfirmed?: true }>
@@ -639,9 +639,12 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
     },
     approve(context: YidaOwnerActor, supplied: YidaOwnerApproveInput) {
       return input(() => {
-        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'],
+        const parsed = record(supplied, ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest',
+          ...(yidaOwnerRoleEnabled() ? ['previewDigest'] : [])],
           ['operationId', 'rowKey', 'confirmationId'])
         if (Object.hasOwn(parsed, 'targetRef') && !multiTargetOn()) fail('INPUT')
+        if (Object.hasOwn(parsed, 'previewDigest') && (typeof parsed.previewDigest !== 'string'
+          || !/^[0-9a-f]{64}$/.test(parsed.previewDigest) || Object.hasOwn(parsed, 'planDigest'))) fail('INPUT')
         if (Object.hasOwn(parsed, 'planDigest') || Object.hasOwn(parsed, 'rowPayloadDigest')) {
           if (!Object.hasOwn(parsed, 'targetRef') || typeof parsed.planDigest !== 'string' || typeof parsed.rowPayloadDigest !== 'string'
             || !/^[0-9a-f]{64}$/.test(parsed.planDigest) || !/^[0-9a-f]{64}$/.test(parsed.rowPayloadDigest)) fail('INPUT')

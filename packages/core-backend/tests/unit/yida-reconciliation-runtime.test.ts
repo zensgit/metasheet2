@@ -14,6 +14,7 @@ type Row = Record<string, unknown>
 const actor = Object.freeze({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null })
 const runId = '00000000-0000-4000-8000-0000000000a1'
 const commandId = '00000000-0000-4000-8000-0000000000c1'
+const runUpdatedAt = '2026-12-28 09:00:00.000123+00'
 const input = (patch: Row = {}): YidaReconciliationInput => ({ commandId, mode: 'count', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
   expectedKeyTargets: ['project', 'drawingNo'], ...patch } as YidaReconciliationInput)
 const counts = () => Object.freeze(Object.fromEntries(['scanned', 'registered', 'would_register', 'already_reconciled', 'duplicate_remote',
@@ -43,6 +44,11 @@ function fixture(options: { member?: boolean; anchor?: Row | null; denied?: bool
     else if (/FROM user_orgs\b/u.test(text)) rows = [{ user_id: user, org_id: params?.[1], is_active: true }]
     else if (/FROM user_namespace_admissions\b/u.test(text)) rows = []
     else if (text.includes('FROM integration_yida_initialization_anchor')) rows = anchor ? [anchor] : []
+    else if (text.includes('LEFT JOIN integration_yida_reconciliation_runs')) rows = [{
+      target_ref: 'synthetic-target', generation: 2, command_id: params?.[3] ? null : commandId,
+      credential_generation: 2, next_page_number: 3, run_updated_at: runUpdatedAt,
+    }]
+    else if (text.startsWith('INSERT INTO integration_yida_config_actions')) return { rows, rowCount: 1 }
     else throw new Error('Unexpected synthetic query')
     return { rows, rowCount: rows.length }
   })
@@ -83,6 +89,12 @@ describe('YiDa ⑦.5 reconciliation host runtime', () => {
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql === YIDA_SUBJECT_SHARE || sql.includes('FROM user_roles')))
         .toEqual(f.created.flatMap(() => [[YIDA_SUBJECT_SHARE, [operator.actorId]], [expect.stringContaining('FROM user_roles'), [operator.actorId]]]))
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM role_permissions'))).toHaveLength(3)
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('INSERT INTO integration_yida_config_actions'))
+        .map(([, params]) => params?.slice(1))).toEqual([
+        [actor.tenantId, actor.actorId, operator.actorId, 'start_reconciliation', 'synthetic-target', null, 2, commandId, 'started', null],
+        [actor.tenantId, actor.actorId, operator.actorId, 'finish_reconciliation_step', 'synthetic-target', null, 1, commandId, 'started', null],
+        [actor.tenantId, actor.actorId, operator.actorId, 'abandon_reconciliation', 'synthetic-target', null, 3, commandId, 'started', runUpdatedAt],
+      ])
       expect(f.created.map(config => (config as Row).context)).toEqual([actor, actor, actor])
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
@@ -161,18 +173,19 @@ describe('YiDa ⑦.5 reconciliation host runtime', () => {
   })
 
   it('inactive before activation; deactivate aborts the lifetime signal and drains the in-flight step', async () => {
-    let lifetime: AbortSignal | undefined
+    let enter!: (signal: AbortSignal) => void
+    const entered = new Promise<AbortSignal>(resolve => { enter = resolve })
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
-    const f = fixture({ step: async (_value, options) => { lifetime = options.signal; await gate; return view() } })
+    const f = fixture({ step: async (_value, options) => { enter(options.signal); await gate; return view() } })
     expect(await code(f.runtime.step(actor, input()))).toBe('YIDA_RECONCILE_INACTIVE')
     await f.runtime.createPluginCapability().activate(f.binding)
     const pending = code(f.runtime.step(actor, input()))
-    for (let index = 0; index < 50 && !lifetime; index++) await Promise.resolve()
-    expect(lifetime?.aborted).toBe(false)
+    const lifetime = await entered
+    expect(lifetime.aborted).toBe(false)
     let drained = false
     const drain = f.runtime.deactivate().then(() => { drained = true })
-    expect(lifetime?.aborted).toBe(true)
+    expect(lifetime.aborted).toBe(true)
     await Promise.resolve()
     expect(drained).toBe(false)
     release()
@@ -197,7 +210,8 @@ describe('YiDa ⑦.5 reconciliation host runtime', () => {
     await f.runtime.createPluginCapability().activate(f.binding)
     const result = await f.runtime.abandon(actor, {})
     expect(result).toEqual(view({ status: 'failed', lastErrorCode: 'ABORTED' }))
-    expect(f.abandonInputs).toEqual([{}])
+    const expectedRun = { commandId, credentialGeneration: 2, updatedAt: runUpdatedAt }
+    expect(f.abandonInputs).toEqual([{ expectedRun }])
     expect(f.transactions()).toBe(1)
     expect((f.created[0] as Row).context).toEqual(actor)
     expect(f.portInputs).toHaveLength(0)
@@ -209,7 +223,7 @@ describe('YiDa ⑦.5 reconciliation host runtime', () => {
     const on = fixture({ multiTarget: 'true' })
     await on.runtime.createPluginCapability().activate(on.binding)
     expect(await code(on.runtime.abandon(actor, { targetRef: 'synthetic-target' }))).toBe('resolved')
-    expect(on.abandonInputs).toEqual([{ targetRef: 'synthetic-target' }])
+    expect(on.abandonInputs).toEqual([{ targetRef: 'synthetic-target', expectedRun }])
     for (const options of [{ anchor: { slot: 1, owner_id: 'synthetic-other', tenant_id: actor.tenantId, workspace_id: null } }, { denied: true }]) {
       const denied = fixture(options)
       await denied.runtime.createPluginCapability().activate(denied.binding)

@@ -65,6 +65,10 @@
               <strong>本表已配置 {{ settings.length }} 个目标</strong>
               <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load('both')">刷新目标</button>
             </div>
+            <StockPreparationYidaOwnerActivity
+              v-if="visible && panel === 'settings' && !editing && state.ownerRoleEnabled"
+              @membership-required="controller.membershipRequired()"
+            />
             <StockPreparationYidaTargetSettingsPanel
               v-if="visible" ref="settingsPanel" :controller="controller" :sheet-id="sheetId" :views="views" :manage="panel === 'settings'"
             >
@@ -124,6 +128,8 @@ import StockPreparationPushHistory from './StockPreparationPushHistory.vue'
 import StockPreparationYidaSourceRows from './StockPreparationYidaSourceRows.vue'
 import StockPreparationYidaTargetSettingsPanel from './StockPreparationYidaTargetSettingsPanel.vue'
 import StockPreparationYidaTargetDelivery from './StockPreparationYidaTargetDelivery.vue'
+import StockPreparationYidaOwnerActivity from './StockPreparationYidaOwnerActivity.vue'
+import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
 
 const emit = defineEmits<{ settingsEntry: [opened: boolean] }>()
 const props = defineProps<{
@@ -220,6 +226,8 @@ function invalidated(code?: string) {
   visible.value = false; menuOpen.value = false; picked.value = []
   if (wasOpen && controller.rotationNotice.value) {
     closedReason.value = controller.rotationNotice.value[locale.value === 'zh-CN' ? 0 : 1]
+  } else if (code === YIDA_MEMBERSHIP_REQUIRED) {
+    closedReason.value = locale.value === 'zh-CN' ? yidaMembershipMessage.zh : yidaMembershipMessage.en
   } else if (wasOpen && code?.endsWith('_DENIED')) {
     closedReason.value = '服务器拒绝了这次操作，窗口已关闭。可能的原因：当前账号没有此表的读取、导出或宜搭配置权限；此表已启用分批拉取试点或已归档；已配置的列已被删除。请核对后刷新页面。'
   } else if (wasOpen && code === 'UNAUTHORIZED') {

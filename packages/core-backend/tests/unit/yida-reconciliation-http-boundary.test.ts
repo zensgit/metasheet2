@@ -19,6 +19,7 @@ type Row = Record<string, unknown>
 const actor = Object.freeze({ actorId: 'synthetic-http-owner', tenantId: 'synthetic-http-tenant', workspaceId: null })
 const runId = '00000000-0000-4000-8000-0000000000a1'
 const commandId = '00000000-0000-4000-8000-0000000000c1'
+const expectedRun = { commandId, credentialGeneration: 2, updatedAt: '2026-12-28 09:00:00+00' }
 const initCommand = '11111111-1111-4111-8111-111111111111'
 const body = (patch: Row = {}) => ({ commandId, mode: 'count', projectNo: 'DEMO-P1', projectKeyTarget: 'project',
   expectedKeyTargets: ['project', 'drawingNo'], ...patch })
@@ -53,6 +54,11 @@ async function host(enablement: unknown, multiTarget: unknown = 'false', anchorO
     else if (/FROM user_orgs\b/u.test(text)) rows = [{ user_id: user, org_id: params?.[1], is_active: true }]
     else if (/FROM user_namespace_admissions\b/u.test(text)) rows = []
     else if (text.includes('FROM integration_yida_initialization_anchor')) rows = [{ slot: 1, owner_id: anchorOwner, tenant_id: actor.tenantId, workspace_id: null }]
+    else if (text.includes('LEFT JOIN integration_yida_reconciliation_runs')) rows = [{
+      target_ref: 'synthetic-target', generation: 2, command_id: params?.[3] ? null : commandId,
+      credential_generation: 2, next_page_number: 3, run_updated_at: expectedRun.updatedAt,
+    }]
+    else if (text.startsWith('INSERT INTO integration_yida_config_actions')) return { rows, rowCount: 1 }
     else throw new Error('Unexpected synthetic query')
     return { rows, rowCount: rows.length }
   })
@@ -123,7 +129,7 @@ describe('YiDa ⑦.5 reconciliation HTTP boundary — actual router + actual hos
     expect(await dispatch('GET', `/reconciliations/${runId}`, undefined, h.runtime)).toEqual({ status: 200, result: { ok: true, data: view() } })
     expect(h.calls.map(([name]) => name)).toEqual(['step', 'abandon', 'inspect'])
     expect(h.calls[0][1]).toEqual(body())
-    expect(h.calls[1][1]).toEqual({})
+    expect(h.calls[1][1]).toEqual({ expectedRun })
     expect(h.calls[2][1]).toEqual({ runId })
     // One authorization transaction per call.
     expect(h.transactions()).toBe(3)
@@ -137,11 +143,12 @@ describe('YiDa ⑦.5 reconciliation HTTP boundary — actual router + actual hos
     expect(await dispatch('POST', '/reconciliations', body({ targetRef: 'synthetic-target' }), h.runtime)).toEqual(input)
     expect(await dispatch('POST', '/reconciliations/abandon', { targetRef: 'synthetic-target' }, h.runtime)).toEqual(input)
     expect(await dispatch('POST', '/reconciliations/abandon', { runId }, h.runtime)).toEqual(input)
+    expect(await dispatch('POST', '/reconciliations/abandon', { expectedRun }, h.runtime)).toEqual(input)
     expect(await dispatch('GET', '/reconciliations/not-a-uuid', undefined, h.runtime)).toEqual(input)
     expect(h.calls).toEqual([])
     const multi = await host('true', 'true')
     expect((await dispatch('POST', '/reconciliations/abandon', { targetRef: 'synthetic-target' }, multi.runtime, true)).status).toBe(200)
-    expect(multi.calls).toEqual([['abandon', { targetRef: 'synthetic-target' }]])
+    expect(multi.calls).toEqual([['abandon', { targetRef: 'synthetic-target', expectedRun }]])
     // A caller who is not the anchor owner: the runtime's DENIED, mapped by the router, port never called.
     const other = await host('true', 'false', 'synthetic-other-owner')
     const denied = { status: 403, result: { ok: false, error: { code: 'YIDA_RECONCILE_DENIED' } } }

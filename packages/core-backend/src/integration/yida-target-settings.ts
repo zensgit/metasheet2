@@ -1,3 +1,5 @@
+import { readYidaOwnerActivity } from './yida-owner-activity'
+import { appendYidaConfigAction } from './yida-config-actions'
 import { types } from 'node:util'
 import type { Request } from 'express'
 import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
@@ -220,6 +222,9 @@ export function createYidaTargetSettings(deps: Dependencies) {
     })
   }
   return {
+    ownerActivity(operator: Actor, signal: AbortSignal) {
+      return readYidaOwnerActivity(deps.database, operator, signal)
+    },
     async execute(req: Request, operator: Actor, sheet: YidaSheetSourceDependencies, targets: readonly YidaTargetSummary[],
       action: Action, signal: AbortSignal, prepare: (input: { targetRef: string; config: unknown; rowsText: string;
         allocation: { mode: 'original' }; sourceBinding: unknown }) => Promise<{ operationId: string }>) {
@@ -240,7 +245,8 @@ export function createYidaTargetSettings(deps: Dependencies) {
         if (yidaInitializationErrorCode(error) === 'YIDA_INITIALIZATION_CONFLICT') conflict('YIDA_SETTING_TARGET_MISMATCH')
         throw error
       }) : null
-      const rows = await transaction(operator, signal, async (trx, { tenantId, fixedOwnerId }, command) => {
+      const rows = await transaction(operator, signal, async (trx, identity, command) => {
+        const { tenantId, fixedOwnerId } = identity
         const scope = [tenantId, fixedOwnerId, sheetId]
         const prior = await trx.query(`SELECT target_ref,version,enabled,definition FROM public.integration_yida_target_settings
           WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 ORDER BY target_ref FOR UPDATE`, scope)
@@ -289,7 +295,12 @@ export function createYidaTargetSettings(deps: Dependencies) {
               ON CONFLICT DO NOTHING RETURNING target_ref,version,enabled,definition`,
             [...scope, action.targetRef, action.enabled, JSON.stringify(next)])
         if (written.rows.length !== 1) fail('CONFLICT')
-        return [setting(written.rows[0], sheetId, targets)]
+        const result = setting(written.rows[0], sheetId, targets)
+        await appendYidaConfigAction(trx, identity, {
+          action: next ? 'save_setting' : result.enabled ? 'enable_setting' : 'disable_setting',
+          targetRef: result.targetRef, resultVersion: result.version,
+        })
+        return [result]
       })
       if (action.kind === 'list') {
         if (!action.withColumns) return { settings: rows }

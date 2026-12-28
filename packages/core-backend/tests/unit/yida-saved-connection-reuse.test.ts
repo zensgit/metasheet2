@@ -281,7 +281,8 @@ describe('保存启用 with a saved connection (connectionId instead of material
     let working: Row = { anchor: { slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null } }
     const query: Queryable['query'] = vi.fn(async (text: string, params?: unknown[]) => {
       let rows: Row[] = aclAnswer(text, params)
-      if (text.includes('FROM integration_yida_initialization_anchor')) rows = [working.anchor as Row]
+      if (text.startsWith('INSERT INTO integration_yida_config_actions')) rows = [{ id: params?.[0] }]
+      else if (text.includes('FROM integration_yida_initialization_anchor')) rows = [working.anchor as Row]
       else if (text.startsWith('INSERT INTO integration_yida_initializations')) {
         rows = [{ slot: 1, command_id: params?.[0], owner_id: params?.[1], tenant_id: params?.[2], workspace_id: null,
           target_ref: params?.[3], operation_id: params?.[4], credential_ref: params?.[5], credential_generation: 1 }]

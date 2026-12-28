@@ -295,7 +295,7 @@ async function yidaOwnerRefusal(client: RecycleClient, input: { userId: string; 
     [input.userId],
   )
   if (owner.rows.length === 0) return null
-  return item(input.index, input.userId, null, false, YIDA_OWNER_PROTECTED, '此账号已登记为宜搭负责人，请通过重置密码交接账号，不要删除。已在回收站的请先恢复。')
+  return item(input.index, input.userId, null, false, YIDA_OWNER_PROTECTED, '此账号为宜搭固定登记账号，请保留，不要删除。已在回收站的请先恢复。')
 }
 
 export async function applyRecycleMove(

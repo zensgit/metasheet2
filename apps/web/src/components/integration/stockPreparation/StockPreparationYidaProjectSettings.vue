@@ -35,6 +35,10 @@
           {{ shown === 'session-changed' ? bi('重新打开', 'Open again') : bi('重新读取', 'Read again') }}
         </button>
       </p>
+      <StockPreparationYidaOwnerActivity
+        v-if="controller?.ownerRoleEnabled.value || shown === 'membership-required'"
+        :read-only="shown === 'membership-required'" @membership-required="controller?.membershipRequired()"
+      />
       <!-- A failed list refresh must not dismiss a successful credential change and its next steps. -->
       <template v-if="controller && configured && (shown === 'ready' || keepRotationOpen)">
         <p v-if="controller.saving.value" role="status" data-testid="stock-prep-project-yida-saving">
@@ -62,6 +66,8 @@ import { useLocale } from '../../../composables/useLocale'
 import { useYidaTargetSettings, type YidaSettingsAccess, type YidaTargetSettingsController } from '../../../composables/useYidaTargetSettings'
 import type { StockPreparationProjectTargetApi, StockPrepProjectTargetState, StockPrepYidaConfiguration } from '../../../services/integration/stockPreparation/projectTarget'
 import StockPreparationYidaTargetSettingsPanel from './StockPreparationYidaTargetSettingsPanel.vue'
+import StockPreparationYidaOwnerActivity from './StockPreparationYidaOwnerActivity.vue'
+import { yidaMembershipMessage } from '../../../services/integration/yidaOwnerActivity'
 
 const props = defineProps<{
   projectNo: string
@@ -84,6 +90,7 @@ const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields' | 'sheet-unavailable' | 'list-unavailable'
 interface Message { zh: string; en: string; action?: 'recheck' | 'retry' }
 const messages: Record<Exclude<Shown, 'ready'>, Message> = {
+  'membership-required': yidaMembershipMessage,
   reading: { zh: '正在读取宜搭配置…', en: 'Reading the Yida settings…' },
   absent: { zh: '本项目还没有备料表。请先从 PLM 拉取，建表后再配置宜搭。', en: 'This project has no sheet yet. Pull it from PLM first, then configure Yida.' },
   archived: { zh: '本项目的备料表已归档，不能配置宜搭。请先恢复。', en: 'This project’s sheet is archived. Restore it before configuring Yida.' },

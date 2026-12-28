@@ -129,6 +129,7 @@ jobs:
                 apps/web/src/services/integration/yidaInitialization.ts|\
                 apps/web/src/services/integration/yidaMappingCheck.ts|\
                 apps/web/src/services/integration/yidaOwner.ts|\
+                apps/web/src/services/integration/yidaOwnerActivity.ts|\
                 apps/web/src/services/integration/yidaSetupMapping.ts|\
                 apps/web/src/services/integration/yidaSendBudget.ts|\
                 apps/web/src/services/integration/yidaTargetSettings.ts|\
@@ -141,6 +142,7 @@ jobs:
                 apps/web/src/utils/localePreference.ts|\
                 apps/web/src/composables/useMobileViewport.ts|\
                 apps/web/src/composables/useStockPrepSessionGuard.ts|\
+                apps/web/src/composables/useYidaTargetDelivery.ts|\
                 apps/web/src/composables/useYidaTargetSettings.ts|\
                 apps/web/src/composables/authPrincipal.ts|\
                 apps/web/src/router/multitableRoute.ts|\

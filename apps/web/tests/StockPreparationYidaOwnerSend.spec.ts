@@ -156,7 +156,8 @@ describe('StockPreparationYidaOwnerSendPanel explicit owner controls', () => {
     for (const [url, options] of fetchSpy.mock.calls) {
       expect(String(url)).toMatch(/^\/api\/integration\/yida-owner-send\//u)
       expect(options).toMatchObject({ credentials: 'omit', mode: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' })
-      expect(Object.keys(options.headers)).toEqual(['Accept', 'Authorization', 'Content-Type'])
+      expect(Object.keys(options.headers)).toEqual(['Accept', 'Authorization', 'Content-Type', 'X-MetaSheet-Yida-Owner-Role-Version'])
+      expect(options.headers['X-MetaSheet-Yida-Owner-Role-Version']).toBe('1')
       expect(options.headers.Authorization).toBe(`Bearer ${token}`)
       expect(options.signal).toBeInstanceOf(AbortSignal)
     }
@@ -281,6 +282,33 @@ describe('StockPreparationYidaOwnerSendPanel explicit owner controls', () => {
     expect(absent('grant')).toBe(true)
     expect(uuidSpy).not.toHaveBeenCalled()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a stale confirmation, releases the lock and requires a new preview and acknowledgement', async () => {
+    await preview(); await acknowledge()
+    fetchSpy.mockResolvedValueOnce(error('YIDA_SEND_APPROVAL_PREVIEW_STALE', 409))
+    await click('approve')
+    expect(q('error').textContent).toContain('请重新预览后再批准')
+    expect(lockedSpy).toHaveBeenLastCalledWith(false)
+    expect(absent('approval-pending')).toBe(true)
+    expect(absent('payload')).toBe(true)
+    expect(q<HTMLButtonElement>('preview').disabled).toBe(false)
+    fetchSpy.mockResolvedValueOnce(json(serverPreview()))
+    await click('preview')
+    expect(q<HTMLInputElement>('ack').checked).toBe(false)
+    expect(q<HTMLButtonElement>('approve').disabled).toBe(true)
+    expect(submissionPosts()).toBe(0)
+  })
+
+  it.each(['save', 'lookup'])('explains membership refusal on %s and drops the old response', async action => {
+    const refusal = action === 'save' ? error('YIDA_OWNER_HTTP_DENIED', 403) : error('YIDA_SEND_APPROVAL_NOT_FOUND', 404)
+    refusal.headers.set('X-Yida-Owner-Reason', 'YIDA_OWNER_MEMBERSHIP_REQUIRED')
+    fetchSpy.mockResolvedValueOnce(refusal)
+    if (action === 'save') await click('save')
+    else await lookup()
+    expect(q(action === 'save' ? 'error' : 'lookup-error').textContent).toContain('你还不是宜搭负责人')
+    expect(absent('draft')).toBe(true)
+    expect(absent('lookup-result')).toBe(true)
   })
 
   it('shows a server DENIED refusal by its own code rather than as a session change', async () => {
@@ -746,9 +774,10 @@ describe('StockPreparationYidaOwnerSendPanel multi-target controls (Y2)', () => 
   const mapped = (): YidaOwnerDraftInput => ({ config: { version: 2, intent: 'create', target: { appType: 'SYN-APP', formUuid: 'SYN-FORM-2' },
     fieldMap: [{ source: 'projectNo', target: 'project', type: 'string', required: true }, { source: 'quantity', target: 'qty', type: 'number', required: true }] },
   rowsText: JSON.stringify([{ projectNo: 'SYN-P1', quantity: 2 }]), allocation: { mode: 'original' } })
-  function mount(multiTarget: boolean | undefined) {
+  function mount(multiTarget: boolean | undefined, ownerRoleEnabled = false) {
     root = document.createElement('div'); document.body.appendChild(root)
-    app = createApp({ render: () => h(StockPreparationYidaOwnerSendPanel, { draftInput: mapped(), ...(multiTarget === undefined ? {} : { multiTarget }) }) })
+    app = createApp({ render: () => h(StockPreparationYidaOwnerSendPanel, { draftInput: mapped(), ownerRoleEnabled,
+      ...(multiTarget === undefined ? {} : { multiTarget }) }) })
     app.mount(root)
   }
   beforeEach(() => {
@@ -788,8 +817,9 @@ describe('StockPreparationYidaOwnerSendPanel multi-target controls (Y2)', () => 
     }
   })
 
-  it('switch ON, 粘贴: the picked target rides on draft, preview and approval; nothing is fetched until an explicit click', async () => {
-    mount(true)
+  it.each([false, true])('pasted rows keep the target and echo the preview digest only in role mode (%s)', async ownerRoleEnabled => {
+    mount(true, ownerRoleEnabled)
+    expect(q('default-off').textContent?.includes('必须由你本人提交')).toBe(ownerRoleEnabled)
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(q('multi').textContent).toContain('只绑定这一个目标')
     await pickSecond()
@@ -807,7 +837,7 @@ describe('StockPreparationYidaOwnerSendPanel multi-target controls (Y2)', () => 
     fetchSpy.mockResolvedValueOnce(json({ ...serverApproval({ targetRef: second }), reused: false }, 201))
     await click('approve')
     expect(body(3)).toEqual({ operationId: ids.operation, rowKey: ids.rowA, confirmationId: ids.confirmation,
-      acknowledgeOnce: true, ttlMs: 900000, targetRef: second })
+      acknowledgeOnce: true, ttlMs: 900000, targetRef: second, ...(ownerRoleEnabled ? { previewDigest: preview.planDigest } : {}) })
     expect(q('grant').textContent).toContain(ids.grant)
   })
 

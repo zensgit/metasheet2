@@ -43,6 +43,7 @@ function fixture(options: { member?: boolean; enablement?: unknown; allowed?: bo
     let rows: Row[] = []
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
     else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text.startsWith('INSERT INTO integration_yida_config_actions')) rows = [{ id: params?.[0] }]
     else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: options.member ? 'yida_members' : 'admin' }] : []
@@ -60,7 +61,8 @@ function fixture(options: { member?: boolean; enablement?: unknown; allowed?: bo
     } else if (text.includes('DELETE FROM integration_yida_setup_drafts') && text.includes('command_id<>$3')) {
       for (const [k, row] of table) if (row.tenant_id === params?.[0] && row.owner_id === params?.[1] && (row.command_id !== params?.[2] || params?.[3] === true)) table.delete(k)
     } else if (text.includes('DELETE FROM integration_yida_setup_drafts')) {
-      table.delete(`${params?.[0]}|${params?.[1]}|${params?.[2]}`)
+      const id = `${params?.[0]}|${params?.[1]}|${params?.[2]}`, row = table.get(id)
+      if (row && table.delete(id)) rows = [{ version: row.version }]
     } else if (text.includes('INSERT INTO integration_yida_setup_drafts')) {
       const row = { tenant_id: params?.[0], owner_id: params?.[1], command_id: params?.[2], version: 1, payload_encrypted: params?.[3],
         updated_at: new Date(clock).toISOString(), updated_ms: clock }
@@ -134,6 +136,10 @@ describe('YiDa setup drafts — runtime', () => {
       expect((await f.runtime.read(operator)).draft?.content).toEqual(content())
       await f.runtime.discard(operator, { commandId })
       expect(f.table.size).toBe(0)
+      const events = vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('INSERT INTO integration_yida_config_actions'))
+      expect(events.map(([, params]) => params)).toEqual(['save_setup_draft', 'discard_setup_draft'].map(action => [
+        expect.any(String), actor.tenantId, actor.actorId, operator.actorId, action, null, null, 1, null, 'committed', null,
+      ]))
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
     } finally { vi.unstubAllEnvs() }
@@ -236,7 +242,7 @@ describe('YiDa setup drafts — runtime', () => {
     await f.runtime.read(actor)
     await f.runtime.discard(actor, { commandId })
     const writes = f.sql.filter(text => text !== YIDA_SUBJECT_ENSURE && /^\s*(INSERT|UPDATE|DELETE|TRUNCATE)/iu.test(text))
-    expect(writes.every(text => text.includes('integration_yida_setup_drafts'))).toBe(true)
+    expect(writes.every(text => text.includes('integration_yida_setup_drafts') || text.startsWith('INSERT INTO integration_yida_config_actions'))).toBe(true)
     expect(f.sql.some(text => /material_encrypted|integration_yida_credential_materials|send_approvals/u.test(text))).toBe(false)
   })
 })

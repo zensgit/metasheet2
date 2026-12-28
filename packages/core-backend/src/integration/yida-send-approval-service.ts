@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { isAuthorizationVersionConflict } from '../multitable/authz-version-protocol'
-import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaOwnerScope } from './yida-owner-identity'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, yidaOwnerRoleEnabled, type YidaOwnerScope } from './yida-owner-identity'
 import type { YidaSourceOperation } from './yida-sheet-source'
 
 // Internal host service only. Trusted authentication must supply context; this
@@ -30,13 +30,13 @@ type Row = Record<string, unknown>
 //   SOURCE_REQUIRED_EMPTY     a row whose required field is empty, with no other problem than that or an unmapped option.
 // Database, decryption and every other failure keep UNAVAILABLE.
 type ErrorCode = 'INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'EXPIRED' | 'REVOKED' | 'CANCELLED' | 'UNAVAILABLE' | 'LIMIT' | 'IDENTITY_RESERVED'
-  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | SourceProblem
+  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | 'PREVIEW_STALE' | SourceProblem
 type SourceProblem = 'SOURCE_UNBOUND' | 'SOURCE_PROJECT_MISMATCH' | 'SOURCE_KEY_MISMATCH' | 'SOURCE_KEY_FIELD_MISMATCH'
   | 'SOURCE_OPTION_UNMAPPED' | 'SOURCE_REQUIRED_EMPTY'
 const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
   'SOURCE_OPTION_UNMAPPED', 'SOURCE_REQUIRED_EMPTY'])
 const CODES = new Set<unknown>(['INPUT', 'NOT_FOUND', 'CONFLICT', 'EXPIRED', 'REVOKED', 'CANCELLED', 'UNAVAILABLE', 'LIMIT', 'IDENTITY_RESERVED',
-  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', ...SOURCE_PROBLEMS])
+  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', 'PREVIEW_STALE', ...SOURCE_PROBLEMS])
 const ownErrors = new WeakMap<object, ErrorCode>()
 const MAX_TTL = 900000
 const MAX_PLAIN = 16 * 1024 * 1024
@@ -636,40 +636,65 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     if (result.rows.length !== 1 || result.rows[0].grant_id !== grantId || result.rows[0].event !== event
       || result.rows[0].actor_id !== operatorId) fail('UNAVAILABLE')
   }
+  // A draft can be replayed under a later credential generation. Bind the
+  // existing opaque preview digest to the locked selection and the person
+  // reviewing it. The draft, grant, encrypted snapshot and ledger keep their
+  // original plan digest. A retry uses the committed grant's original inputs.
+  function previewDigest(targetRef: string, operationId: string, rowKey: string, plan: unknown, payload: unknown,
+    credential: unknown, generation: unknown) {
+    return createHash('sha256').update(JSON.stringify(['yida-preview-v1', tenantId, fixedOwnerId, operatorId,
+      targetRef, operationId, rowKey, plan, payload, credential, generation])).digest('hex')
+  }
   async function approve(input: unknown) {
-    const parsed = record(input, multi ? ['operationId', 'rowKey', 'confirmationId', 'ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest']
-      : ['operationId', 'rowKey', 'confirmationId', 'ttlMs'], ['operationId', 'rowKey', 'confirmationId'])
+    const roleMode = yidaOwnerRoleEnabled()
+    const required = ['operationId', 'rowKey', 'confirmationId']
+    const parsed = record(input, [...required, 'ttlMs', ...(multi ? ['targetRef', 'planDigest', 'rowPayloadDigest'] : []),
+      ...(roleMode ? ['previewDigest'] : [])], required)
     const operationId = id(parsed.operationId), rowKey = id(parsed.rowKey), confirmationId = id(parsed.confirmationId)
     const ttlMs = Object.hasOwn(parsed, 'ttlMs') ? parsed.ttlMs : MAX_TTL
     if (!Number.isInteger(ttlMs) || Number(ttlMs) < 1 || Number(ttlMs) > MAX_TTL) fail('INPUT')
     const selector = Object.hasOwn(parsed, 'targetRef') ? Object.freeze({ targetRef: id(parsed.targetRef) }) : undefined
     const reviewed = Object.hasOwn(parsed, 'planDigest') || Object.hasOwn(parsed, 'rowPayloadDigest')
+    if (Object.hasOwn(parsed, 'previewDigest') && (reviewed || typeof parsed.previewDigest !== 'string'
+      || !DIGEST.test(parsed.previewDigest))) fail('INPUT')
     if (reviewed && (!selector || typeof parsed.planDigest !== 'string' || !DIGEST.test(parsed.planDigest)
       || typeof parsed.rowPayloadDigest !== 'string' || !DIGEST.test(parsed.rowPayloadDigest))) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
-      const previous = await trx.query(`${grantQuery()} WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE OF g`,
+      const checkPreview = (plan: unknown, payload: unknown, credential: unknown, generation: unknown) => {
+        if (roleMode) {
+          const expected = previewDigest(targetRef, operationId, rowKey, plan, payload, credential, generation)
+          if ((reviewed ? parsed.planDigest : parsed.previewDigest) !== expected
+            || (reviewed && parsed.rowPayloadDigest !== payload)) fail('PREVIEW_STALE')
+        } else if (reviewed && (parsed.planDigest !== plan || parsed.rowPayloadDigest !== payload)) fail('CONFLICT')
+      }
+      const previous = await trx.query(`${grantQuery(roleMode)} WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE OF g`,
         [tenantId, fixedOwnerId, confirmationId])
       if (previous.rows.length > 1) fail('UNAVAILABLE')
+      // A committed confirmation returns history even after expiry or revocation.
+      // It never grants another attempt or extends the deadline.
       if (previous.rows.length) {
         const old = checkGrant(previous.rows[0], targetRef)
         if (old.operation_id !== operationId || old.row_key !== rowKey || old.ttl_ms !== ttlMs) fail('CONFLICT')
-        if (reviewed) {
-          if (old.plan_digest !== parsed.planDigest || old.row_payload_digest !== parsed.rowPayloadDigest
-            || old.source_record_digest === null) fail('CONFLICT')
+        if (roleMode && !approvedByOperator(old)) fail('APPROVER_MISMATCH')
+        // Before role mode the fixed owner echoed the raw pair, or no digest
+        // for a manual approval. Accept that format only on a committed replay.
+        const legacyReplay = roleMode && operatorId === fixedOwnerId && (reviewed
+          ? parsed.planDigest === old.plan_digest && parsed.rowPayloadDigest === old.row_payload_digest
+          : !Object.hasOwn(parsed, 'previewDigest'))
+        if (!legacyReplay) checkPreview(old.plan_digest, old.row_payload_digest, old.credential_ref, old.credential_generation)
+        if (reviewed || (legacyReplay && old.source_record_digest !== null)) {
+          if (old.source_record_digest === null) fail('CONFLICT')
           // A lost response may be recovered under its original command only. Revalidate
           // a still-live selection before presenting it as usable. Never renew its deadline.
           if ((await metadata(trx, old)).status === 'approved') {
-            const { selected } = await authenticatedSelection(trx, targetRef, old, noCheckpoint, bound, true)
-            await reauthorize(trx, selected, true)
+            const { selected } = await authenticatedSelection(trx, targetRef, old, noCheckpoint, bound, reviewed)
+            await reauthorize(trx, selected, reviewed)
           }
         }
         return Object.freeze({ ...await metadata(trx, old), reused: true })
       }
-      // Recover an already committed confirmation even when its material has
-      // since expired or been revoked. This returns history, not a new permit;
-      // a fresh approval and first admission still authenticate current state.
       const selected = await selection(trx, targetRef, operationId, rowKey, bound, reviewed)
-      if (reviewed && (selected.planDigest !== parsed.planDigest || selected.rowPayloadDigest !== parsed.rowPayloadDigest)) fail('CONFLICT')
+      checkPreview(selected.planDigest, selected.rowPayloadDigest, selected.credentialRef, selected.credentialGeneration)
       const window = await trx.query(`WITH instant AS MATERIALIZED
         (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS at_ms)
         SELECT at_ms::text AS approved_at_ms, (at_ms + $1::bigint)::text AS expires_at_ms FROM instant`, [ttlMs])
@@ -679,8 +704,7 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       const executionDigest = digest(await primitives.executionPayloadDigest(selected, { grantRef: grantId, expiresAt, actorId: fixedOwnerId }))
       // Gate 4: refuse before the grant row (and its sealed snapshot) exists.
       assertSendBudget(selected, { grantRef: grantId, expiresAt, actorId: fixedOwnerId })
-      // A legacy client can still approve a bound selection without preview digests.
-      // Its reservation must be the same as for a reviewed command on this target.
+      // Manual and managed approvals reserve the same source identity.
       assertBindingRequired(selected, targetRef, slot)
       const reserveSource = reviewSource && selected.sourceBinding !== null
       if (!reserveSource) await assertIdentityFree(trx, selected, targetRef)
@@ -938,11 +962,12 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
     const selector = Object.hasOwn(parsed, 'targetRef') ? Object.freeze({ targetRef: id(parsed.targetRef) }) : undefined
     if (!executionPrimitives?.previewInTransaction) fail('UNAVAILABLE')
     return transaction(async (trx, targetRef, bound) => {
-      const selected = reviewSource ? await selection(trx, targetRef, operationId, rowKey, bound) : null
+      const roleMode = yidaOwnerRoleEnabled()
+      const selected = reviewSource || roleMode ? await selection(trx, targetRef, operationId, rowKey, bound) : null
       if (selected) {
         if (selected.sourceBinding) {
           await reauthorize(trx, selected)
-          await assertPreviewAvailable(trx, selected)
+          if (reviewSource) await assertPreviewAvailable(trx, selected)
         }
       } else {
         await assertOperationTarget(trx, bound, operationId)
@@ -966,6 +991,8 @@ function createApprovalInternals({ database, security, context, fixedOwnerId: sc
       if (!view.payload || typeof view.payload !== 'object' || Array.isArray(view.payload)
         || types.isProxy(view.payload) || !Object.isFrozen(view.payload)) fail('UNAVAILABLE')
       canonical(result)
+      if (roleMode && selected) return Object.freeze({ ...result, planDigest: previewDigest(targetRef, operationId, rowKey,
+        selected.planDigest, selected.rowPayloadDigest, selected.credentialRef, selected.credentialGeneration) })
       return result
     }, noCheckpoint, selector, 'preview')
   }

@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import ts from 'typescript'
 import * as principal from '../src/composables/authPrincipal'
 import * as explicitSession from '../src/utils/explicitSessionOrg'
+import * as ownerActivity from '../src/services/integration/yidaOwnerActivity'
 import { createYidaInitializationClient, type YidaInitializationInput, type YidaInitializationMaterial } from '../src/services/integration/yidaInitialization'
 import { createYidaProtocolExample } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import type { YidaOwnerDraftInput } from '../src/services/integration/yidaOwner'
@@ -155,7 +156,12 @@ function memoryService(anchor: string, replacement: string) {
   expect(source.split(anchor).length - 1).toBe(1)
   const code = ts.transpileModule(source.replace(anchor, replacement), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports: Record<string, unknown> = {}
-  const require = (id: string) => { if (id === '../../composables/authPrincipal') return principal; if (id === '../../utils/explicitSessionOrg') return explicitSession; throw new Error('MUTATION_IMPORT_OUT_OF_SCOPE') }
+  const require = (id: string) => {
+    if (id === '../../composables/authPrincipal') return principal
+    if (id === '../../utils/explicitSessionOrg') return explicitSession
+    if (id === './yidaOwnerActivity') return ownerActivity
+    throw new Error('MUTATION_IMPORT_OUT_OF_SCOPE')
+  }
   new Function('require', 'exports', code)(require, exports)
   return exports.createYidaInitializationClient as typeof createYidaInitializationClient
 }

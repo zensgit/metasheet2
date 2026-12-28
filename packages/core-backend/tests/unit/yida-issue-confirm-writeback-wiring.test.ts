@@ -604,7 +604,7 @@ describe('the write condition (re-decided inside the record write transaction)',
   it('keeps the ledger owner in the plugin and trace but locks the operator for both writeback verdicts', async () => {
     const operator = { ...actor, actorId: 'synthetic-wb-operator' }
     vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
-    const present = vi.spyOn(live, 'lockAutomationIntegrationActor').mockResolvedValue(['admin:yida-operate'])
+    const present = vi.spyOn(live, 'lockAutomationIntegrationActor').mockResolvedValue({ roleCodes: ['admin:yida-operate'], platformAdmin: false })
     const lock = vi.spyOn(versions, 'lockAuthorizationVersionsForAdmission').mockResolvedValue({
       sheetVersions: [], subjectVersion: { subjectId: operator.actorId, version: 1 }, record: null, lockOrder: [],
       authority: { roleIds: ['admin'], rolePermissions: [{ roleId: 'admin', permissionCode: 'stock-prep:admin' }],
@@ -661,7 +661,7 @@ describe('the write condition (re-decided inside the record write transaction)',
       expect(sheetAccess.mock.calls.map(([, , input]) => input.userId)).toEqual([operator.actorId, operator.actorId])
       expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM integration_yida_delivery_ledger'),
         [trace.ledgerId, actor.tenantId, actor.actorId, trace.targetRef, scope.sheetId, trace.outcome, trace.date, trace.timeZone])
-      present.mockResolvedValue([])
+      present.mockResolvedValue({ roleCodes: [], platformAdmin: false })
       expect(await yidaIssueConfirmLiveRecheck({ transaction: work => work({ query }) },
         { ...identity, operatorId: operator.actorId }, bindingScope)).toBe(false)
       const check = await prepareYidaIssueConfirmWriteCondition(query, condition, { fenced: true, sheetId: scope.sheetId })

@@ -100,6 +100,28 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(find('sp-push-open')).toBeNull()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
+  it.each(['sp-target-toggle-1', 'sp-yida-owner-refresh-activity'])('reads operators only in settings and closes on removal via %s', async action => {
+    await mount({ ownerRoleEnabled: true })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const replies = new Map([
+      ['targets', ok(list([1]))], ['target-settings/list', ok(settingsList([setting(1)]))],
+      ['initialization', ok({ ...initialized, ownerRoleEnabled: true })],
+      ['owner-activity', ok({ isMember: true, members: ['合成甲'], entries: [] })],
+    ])
+    fetchSpy.mockImplementation(async url => replies.get(url.split('yida-owner-send/')[1]))
+    await click('sp-push-open')
+    expect(find('sp-yida-owner-activity')).toBeNull()
+    await click('sp-push-settings')
+    expect(q('sp-yida-members').textContent).toBe('合成甲')
+    fetchSpy.mockResolvedValueOnce(action === 'sp-target-toggle-1'
+      ? new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_OWNER_RUNTIME_UNAVAILABLE' } }),
+        { status: 503, headers: { 'Content-Type': 'application/json', 'X-Yida-Owner-Reason': 'YIDA_OWNER_MEMBERSHIP_REQUIRED' } })
+      : ok({ isMember: false, members: [], entries: [] }))
+    await click(action)
+    expect(find('sp-target-dialog')).toBeNull()
+    expect(find('sp-yida-members')).toBeNull()
+    expect(q('sp-target-closed').textContent).toMatch(/你还不是宜搭负责人|You are not a YiDa operator/u)
+  })
   it('maximizes and restores the same editor, preserving the draft, scroll and keyboard controls', async () => {
     await open([1], [])
     fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
@@ -758,13 +780,18 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/submissions')).toHaveLength(1)
     expect(sent('/submissions/retry')).toEqual([])
   })
-  it.each(['denied', 'revoked', 'expired'])('allows a new draft after an unsubmitted authorization is %s', async reason => {
+  it.each(['denied', 'revoked', 'expired', 'stale'])('allows a new draft after an unsubmitted authorization is %s', async reason => {
     await open(); await prepare([2])
-    if (reason === 'denied') {
+    if (reason === 'denied' || reason === 'stale') {
       await click('sp-approve-check', row(2))
-      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SEND_APPROVAL_CONFLICT' } }),
+      const code = reason === 'stale' ? 'YIDA_SEND_APPROVAL_PREVIEW_STALE' : 'YIDA_SEND_APPROVAL_CONFLICT'
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code } }),
         { status: 409, headers: { 'content-type': 'application/json' } }))
       await click('sp-approve', row(2))
+      if (reason === 'stale') {
+        expect(row(2).textContent).toContain('请重新预览后再批准')
+        expect(find('sp-send')).toBeNull()
+      }
     } else if (reason === 'expired') {
       await click('sp-approve-check', row(2))
       fetchSpy.mockResolvedValueOnce(ok({ ...approval(2), approvedAt: 1000, expiresAt: 2000, reused: false }, 201))

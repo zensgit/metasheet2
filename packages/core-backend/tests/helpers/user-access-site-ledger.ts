@@ -156,7 +156,10 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/directory/local-member-profile.ts': { sites: { factWrite: 2, lockHelper: 1, declaration: 1 }, state: 'declares', note: 'The operator and target are declared before locking an existing integration or either user. Only a directory profile and its non-authoritative link are created.' },
   'packages/core-backend/src/directory/member-comparison.ts': { sites: { declaration: 1, lockHelper: 1, factHelper: 1 }, state: 'declares', note: 'Each selected grant declares and locks its current local holder before rechecking the directory binding and updating the grant. Creating a linked account delegates to single-member intake and normal directory admission.' },
   'packages/core-backend/src/directory/single-member-intake.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'Upserts the selected directory_accounts row after checking existing bindings and identity ownership. The intake transaction has no user-access declaration.' },
-  'packages/core-backend/src/integration/automation-live-authority.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
+  'packages/core-backend/src/integration/automation-live-authority.ts': {
+    sites: { rowLock: 2 }, state: 'reader-unverified',
+    note: 'YiDa activity reads share the same locked actor and platform-admin verdict. Display-name lookups do not lock users or authorize writes.',
+  },
   'packages/core-backend/src/integration/automation-run-authority.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/integration/automation-synthetic-preview.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },

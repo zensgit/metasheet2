@@ -6,6 +6,7 @@ import ts from 'typescript'
 import winston from 'winston'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as configActions from '../../src/integration/yida-config-actions'
 import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
 import * as effectiveBinding from '../../src/integration/yida-effective-binding'
 import * as ownerIdentity from '../../src/integration/yida-owner-identity'
@@ -68,6 +69,7 @@ function loadMutant(source: string, logger = coreLogger): typeof import('../../s
     if (specifier === './automation-live-authority') return authority
     if (specifier === './yida-effective-binding') return effectiveBinding
     if (specifier === './yida-owner-identity') return ownerIdentity
+    if (specifier === './yida-config-actions') return configActions
     if (specifier === './yida-credential-rotation-runtime') return credentialRotation
     if (specifier === './yida-initialization-bootstrap') return bootstrap
     if (specifier === '../security/encrypted-secrets') return encryptedSecrets
@@ -100,6 +102,7 @@ function fixture(options: { member?: boolean; missing?: boolean; badXids?: boole
     let rows: Row[] = []
     if (text === 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED') rows = []
     else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text.startsWith('INSERT INTO integration_yida_config_actions')) rows = [{ id: params?.[0] }]
     else if (/^(ROLLBACK TO )?SAVEPOINT yida_preview$/u.test(text)) rows = []
     else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('transaction_isolation')) rows = [{ isolation: options.badIsolation ? 'serializable' : 'read committed' }]
@@ -201,8 +204,8 @@ describe('#7250 create a named connection from the initialized slot', () => {
     expect(read).toHaveBeenCalledTimes(1)
     expect(write).toHaveBeenCalledTimes(1)
     expect(write.mock.calls[0][0]).toBe(read.mock.calls[0][0])
-    expect(write.mock.calls[0][1]).toEqual(actor)
-    expect(write.mock.calls[0][2]).toEqual({ targetRef, name: request.name, appType: summary.appType,
+    expect(write.mock.calls[0][1]).toEqual({ tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: actor.actorId })
+    expect(write.mock.calls[0][2]).toEqual({ commandId, targetRef, name: request.name, appType: summary.appType,
       organizationId: summary.organizationId, material: input().material })
     expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true)
     expect(f.initialize).toHaveBeenCalledTimes(1)
@@ -380,6 +383,8 @@ describe('initialization host control and exact persistence query contracts', ()
       expect(f.createProducer).toHaveBeenCalledWith(actor)
       expect(f.state.result).toMatchObject({ owner_id: actor.actorId, tenant_id: actor.tenantId })
       expect(f.query).toHaveBeenCalledWith(expect.stringContaining('FROM users'), [secondAdmin.actorId])
+      expect(f.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO integration_yida_config_actions'),
+        [expect.any(String), actor.tenantId, actor.actorId, secondAdmin.actorId, 'initialize', targetRef, null, 1, commandId, 'committed', null])
       const empty = await active()
       await rejected(empty.f.runtime.initialize(actor, input()), 'DENIED')
       expect(empty.f.createProducer).not.toHaveBeenCalled()

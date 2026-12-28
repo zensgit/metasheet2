@@ -327,7 +327,11 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       ...(options.multiTarget !== undefined ? { multiTarget: options.multiTarget, checkSetting: checkYidaSetting } : {}),
       primitives, ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}),
     })
-    const approve = () => approvals.approve({ operationId: 'synthetic-operation', rowKey: 'synthetic-row', confirmationId: 'synthetic-confirmation' })
+    const command = { operationId: 'synthetic-operation', rowKey: 'synthetic-row', confirmationId: 'synthetic-confirmation' }
+    const approve = () => approvals.approve({ ...command, ...(options.operatorId ? {
+      previewDigest: sha(['yida-preview-v1', context.tenantId, context.ownerId, operatorId, targetRef, command.operationId,
+        command.rowKey, sha('plan'), sha('row'), 'synthetic-credential', 1]),
+    } : {}) })
     return { approve, statements, inserted, reauthorizations, resolved, trx: () => transactionTrx, inspect: () => approvals.inspect({ grantId: 'synthetic-grant' }) }
   }
   const codeOf = async (promise: Promise<unknown>) => {

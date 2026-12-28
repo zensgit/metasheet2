@@ -1,6 +1,7 @@
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { AutomationActorAuthorityError } from './automation-live-authority'
+import { appendYidaConfigAction } from './yida-config-actions'
 import { lockYidaOperator, resolveYidaIdentity, type YidaMembership } from './yida-owner-identity'
 import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
 
@@ -180,7 +181,7 @@ async function authorize(trx: Queryable, operator: YidaSetupDraftActor) {
   try { commandId = uuid(anchor.command_id) } catch { fail('UNAVAILABLE') }
   const done = await trx.query('SELECT command_id FROM integration_yida_initializations WHERE slot=1')
   if (done.rows.length > 1) fail('UNAVAILABLE')
-  return { commandId, initialized: done.rows.length === 1, fixedOwnerId: identity.fixedOwnerId, tenantId: identity.tenantId }
+  return { ...identity, commandId, initialized: done.rows.length === 1 }
 }
 function captureActor(value: unknown): YidaSetupDraftActor {
   const row = record(value, ['actorId', 'tenantId', 'workspaceId'])
@@ -268,6 +269,8 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
         if (written.rows.length !== 1) fail('CONFLICT')
         const row = written.rows[0] as Row
         if (row.version !== next) fail('UNAVAILABLE')
+        // commandId identifies the shared initialization slot across *all* edits, not an individual autosave.
+        await appendYidaConfigAction(trx, slot, { action: 'save_setup_draft', resultVersion: next })
         return Object.freeze({ commandId, version: next, updatedAt: timestamp(row.updated_at) })
       })
     },
@@ -278,8 +281,11 @@ export function createYidaSetupDraftRuntime(dependencies: YidaSetupDraftRuntimeD
       requireEnabled()
       return run(async trx => {
         const slot = await authorize(trx, operator)
-        await trx.query('DELETE FROM integration_yida_setup_drafts WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3',
+        const deleted = await trx.query('DELETE FROM integration_yida_setup_drafts WHERE tenant_id=$1 AND owner_id=$2 AND command_id=$3 RETURNING version',
           [slot.tenantId, slot.fixedOwnerId, commandId])
+        if (deleted.rows.length) await appendYidaConfigAction(trx, slot, {
+          action: 'discard_setup_draft', resultVersion: version(deleted.rows[0].version),
+        })
         return Object.freeze({ commandId, discarded: true as const })
       })
     },

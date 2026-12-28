@@ -989,6 +989,25 @@ describe('Yida owner runtime control paths (NOT positive authority proof)', () =
 // preview, approvals) or a proveDraftOwner call is refused as INPUT before any core authority is built.
 describe('Y2 multi-target switch (owner runtime): exact literal, default OFF, never authority', () => {
   const targetRef = 'synthetic-target'
+  it('accepts a manual preview echo only in role mode, including the single-target path', async () => {
+    const f = await active()
+    const previewDigest = 'b'.repeat(64), command = { ...approved, previewDigest }
+    try {
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'false')
+      await expect(f.runtime.approve(actor, command)).rejects.toMatchObject({ code: 'YIDA_OWNER_RUNTIME_INPUT' })
+      vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+      await expect(f.runtime.approve(actor, { ...command, previewDigest: 'BAD' }))
+        .rejects.toMatchObject({ code: 'YIDA_OWNER_RUNTIME_INPUT' })
+      expect(f.database.transaction).not.toHaveBeenCalled()
+      f.query.mockResolvedValueOnce({ rows: [{ owner_id: actor.actorId }], rowCount: 1 })
+      await f.runtime.approve(actor, command)
+      expect(f.authority.approvals.approve).toHaveBeenCalledWith(command)
+    } finally {
+      vi.unstubAllEnvs()
+      await f.runtime.stop()
+    }
+  })
+
   it('forwards a reviewed item only with both lowercase digests and a named target', async () => {
     const f = await active({ readMultiTarget: () => 'true' })
     try {

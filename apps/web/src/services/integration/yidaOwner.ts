@@ -3,6 +3,7 @@ import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
 import { registrationRows, targetConfig, yidaSettingReason, type YidaSettingReason, type YidaTargetConfig,
   type YidaTargetDraftInput, type YidaTargetSave, type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from './yidaSendBudget'
+import { membershipRefused, YIDA_MEMBERSHIP_REQUIRED, YIDA_ROLE_HEADERS } from './yidaOwnerActivity'
 
 export interface YidaOwnerDraftInput {
   readonly config: unknown
@@ -81,8 +82,8 @@ export type YidaOwnerApprovalInput = YidaOwnerSelection & {
   readonly acknowledgeOnce: true
   readonly ttlMs?: number
 } & (
-  | { readonly planDigest?: never; readonly rowPayloadDigest?: never }
-  | { readonly targetRef: string } & Pick<YidaOwnerPreview, 'planDigest' | 'rowPayloadDigest'>
+  | { readonly planDigest?: never; readonly rowPayloadDigest?: never; readonly previewDigest?: string }
+  | { readonly targetRef: string; readonly previewDigest?: never } & Pick<YidaOwnerPreview, 'planDigest' | 'rowPayloadDigest'>
 )
 export interface YidaOwnerApproval {
   readonly grantId: string
@@ -146,6 +147,7 @@ export interface YidaOwnerSubmission extends YidaOwnerObservation {
 }
 export type YidaOwnerApprovalResult = YidaOwnerApproval & Readonly<{ reused: boolean }>
 export const YIDA_APPROVER_REQUIRED = '只有批准此行的人才能提交或重试。未使用的授权可以撤销后重新批准。'
+export const YIDA_PREVIEW_STALE = '预览已失效，请重新预览后再批准。'
 
 const prefix = '/api/integration/yida-owner-send'
 const maximumBodyBytes = 1024 * 1024
@@ -166,6 +168,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_SEND_APPROVAL_INPUT: [400], YIDA_SEND_APPROVAL_NOT_FOUND: [404], YIDA_SEND_APPROVAL_CONFLICT: [409],
   YIDA_SEND_APPROVAL_EXPIRED: [409], YIDA_SEND_APPROVAL_REVOKED: [409], YIDA_SEND_APPROVAL_CANCELLED: [409],
   YIDA_SEND_APPROVAL_UNAVAILABLE: [503], YIDA_SEND_APPROVAL_APPROVER_MISMATCH: [403],
+  YIDA_SEND_APPROVAL_PREVIEW_STALE: [409],
   // Gate 4 (R-71 ⑦.2): the selected row exceeds the shared send budget; nothing was approved.
   YIDA_SEND_APPROVAL_LIMIT: [422],
   // Identity fence (design baseline v2.3 §3.3, D16): this material row was already created under the target.
@@ -462,7 +465,8 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       try {
         response = await fetch(`${prefix}${path}`, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
-          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders },
+          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...YIDA_ROLE_HEADERS, ...extraHeaders },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
       } catch { current(); throw new YidaOwnerClientError('YIDA_OWNER_UNAVAILABLE') }
@@ -492,6 +496,10 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       if (!response.ok) {
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
+        if (membershipRefused(response)) {
+          invalidate(YIDA_MEMBERSHIP_REQUIRED)
+          throw new YidaOwnerClientError(YIDA_MEMBERSHIP_REQUIRED)
+        }
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED') invalidate(error.code)
         throw new YidaOwnerClientError(error.code, yidaSettingReason(error.code, response.headers))
       }
@@ -646,12 +654,13 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
     approve(input: YidaOwnerApprovalInput, signal?: AbortSignal): Promise<YidaOwnerApprovalResult> {
       const body = checkedInput(() => {
         const row = object(input, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
-          ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'])
+          ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest', 'previewDigest'])
         if (row.acknowledgeOnce !== true) invalid()
         const has = (key: string) => Object.prototype.hasOwnProperty.call(row, key)
         const bound = has('planDigest') || has('rowPayloadDigest')
-        if (bound && (!has('targetRef') || !has('planDigest') || !has('rowPayloadDigest'))) invalid()
+        if (bound && (!has('targetRef') || !has('planDigest') || !has('rowPayloadDigest') || has('previewDigest'))) invalid()
         return { operationId: uuid(row.operationId), rowKey: uuid(row.rowKey), confirmationId: uuid(row.confirmationId), acknowledgeOnce: true,
+          ...(has('previewDigest') ? { previewDigest: digest(row.previewDigest) } : {}),
           ...(bound ? { planDigest: digest(row.planDigest), rowPayloadDigest: digest(row.rowPayloadDigest) } : {}),
           ...(has('ttlMs') ? { ttlMs: integer(row.ttlMs, 1, 900000) } : {}),
           ...(has('targetRef') ? { targetRef: uuid(row.targetRef) } : {}) }

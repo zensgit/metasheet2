@@ -1082,6 +1082,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/integration/yida-owner-send/issue-confirm-writeback',
     'POST /api/integration/yida-owner-send/preview',
     'POST /api/integration/yida-owner-send/reconciliations',
+    'GET /api/integration/yida-owner-send/owner-activity',
     'GET /api/integration/yida-owner-send/reconciliations/:runId',
     'POST /api/integration/yida-owner-send/reconciliations/abandon',
     'POST /api/integration/yida-owner-send/submissions',

@@ -1,6 +1,8 @@
 // Actual native core authority + private material/readers + token client/exchange,
 // runner, form transport and 088-093. Only the explicit fetch returns synthetic
 // native Responses: it cannot access a network. No HTTP/JWT/full-app claim.
+import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
+import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL, YIDA_SEND_RETRY_EVENTS_DOWN_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
@@ -394,6 +396,12 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   const sendDenied = 'YIDA_OWNER_RUNTIME_UNAVAILABLE'
   const removeMember = "DELETE FROM user_roles WHERE role_id='yida_members' AND user_id=$1"
   const approvalFor = (draft: Draft) => ({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey, confirmationId: randomUUID() })
+  type MemberRuntime = Awaited<ReturnType<typeof memberRuntime>>['runtime']
+  async function previewFor(runtime: MemberRuntime, operator: YidaOwnerActor, draft: Draft) {
+    const command = approvalFor(draft)
+    const view = await runtime.preview(operator, { operationId: command.operationId, rowKey: command.rowKey }) as { planDigest: string }
+    return { ...command, previewDigest: view.planDigest }
+  }
 
   async function enableMembers() {
     process.env.INTEGRATION_YIDA_OWNER_ROLE_ENABLED = 'true'
@@ -432,9 +440,9 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     await enableMembers()
     const { runtime, fake, primitives, ports } = await memberRuntime(first, http('first'))
     const { runtime: other, fake: otherHttp } = await memberRuntime(second)
-    const revoked = await runtime.approve(memberA, approvalFor(draft)) as Approval
+    const revoked = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
     await runtime.revoke(memberA, { grantId: revoked.grantId })
-    const { grantId } = await runtime.approve(memberA, approvalFor(draft)) as Approval
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
     const fixedOwnerId = fixed.actorId
     await owner.query('UPDATE users SET is_active=false WHERE id=$1', [fixedOwnerId])
     const submissionId = randomUUID(), retry = { grantId, submissionId: randomUUID(), retryConfirmed: true as const }
@@ -492,16 +500,31 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       fieldBindings: { projectNo: 'fld_project', lineId: 'fld_line', parentCode: 'fld_parent', quantity: 'fld_qty', description: 'fld_description' },
       records: [{ recordId: 'synthetic-record-1', keyValue: 'LINE-1', projectNo: 'DEMO-P1' }],
     } }) as Draft
+    const targetRef = String((await tableRows(TARGET))[0].target_ref)
+    const selection = { operationId: draft.operationId, rowKey: draft.rows[0].rowKey, targetRef }
+    const review = async (runtime: MemberRuntime, operator: YidaOwnerActor) => {
+      const view = await runtime.preview(operator, selection) as { planDigest: string; rowPayloadDigest: string }
+      return { ...selection, confirmationId: randomUUID(), planDigest: view.planDigest, rowPayloadDigest: view.rowPayloadDigest }
+    }
+    const left = await review(a.runtime, memberA), right = await review(b.runtime, memberB)
+    expect(left.rowPayloadDigest).toBe(right.rowPayloadDigest)
+    expect(left.planDigest).not.toBe(right.planDigest)
+    const stale = 'YIDA_SEND_APPROVAL_PREVIEW_STALE'
+    await rejected(b.runtime.approve(memberB, left), stale)
+    await rejected(a.runtime.approve(memberA, { ...left, rowPayloadDigest: '0'.repeat(64) }), stale)
+    expect(await tableRows(APPROVAL)).toEqual([])
     const gate = first.gateRead('integration_yida_credential_materials')
-    const approving = a.runtime.approve(memberA, approvalFor(draft)) as Promise<Approval>
+    const approving = a.runtime.approve(memberA, left) as Promise<Approval>
     let competing: ReturnType<typeof outcome> | undefined
     try {
       await reached(gate)
-      competing = outcome(b.runtime.approve(memberB, approvalFor(draft)))
+      competing = outcome(b.runtime.approve(memberB, right))
       await blocked(second, first)
     } finally { gate.release() }
     const { grantId } = await approving
     expect(await competing).toEqual({ ok: false, code: 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED' })
+    await expect(a.runtime.approve(memberA, left)).resolves.toMatchObject({ grantId, reused: true })
+    await rejected(b.runtime.approve(memberB, { ...right, confirmationId: left.confirmationId }), mismatch)
     const before = await evidence(), request = { grantId, submissionId: randomUUID() }
     await rejected(b.runtime.submit(memberB, request), mismatch)
     // A rollback to equality must not let the registered account take over a member's approval.
@@ -511,13 +534,47 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     expect(await evidence()).toEqual(before)
     expect([b.fake.token, b.fake.form]).toEqual([0, 0])
     await expect(b.runtime.revoke(memberB, { grantId })).resolves.toMatchObject({ revoked: true, reused: false })
-    const next = await b.runtime.approve(memberB, approvalFor(draft)) as Approval
+    const next = await b.runtime.approve(memberB, await review(b.runtime, memberB)) as Approval
     expect(next.grantId).not.toBe(grantId)
     expect(await tableRows(AUDIT)).toEqual(expect.arrayContaining([
       expect.objectContaining({ event: 'approve', grant_id: grantId, actor_id: memberA.actorId }),
       expect.objectContaining({ event: 'revoke', grant_id: grantId, actor_id: memberB.actorId }),
       expect.objectContaining({ event: 'approve', grant_id: next.grantId, actor_id: memberB.actorId }),
     ]))
+  })
+
+  it('refuses a changed draft, a missing digest or a credential rotation after preview and accepts the fresh preview exactly once', async () => {
+    const draft = await slot()
+    await enableMembers()
+    const { runtime, fake } = await memberRuntime(first)
+    const original = await previewFor(runtime, memberA, draft)
+    const other = await second.draft.createDraft(input('original', 7))
+    const stale = 'YIDA_SEND_APPROVAL_PREVIEW_STALE'
+    await rejected(runtime.approve(memberA, { ...approvalFor(other), previewDigest: original.previewDigest }), stale)
+    await rejected(runtime.approve(memberA, approvalFor(draft)), stale)
+
+    // Rotate the authenticated target on the second connection without
+    // changing the immutable operation, row, plan or payload.
+    const { createInternalYidaTargetReanchorWriter } = await importNative(
+      pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-approved-target-store.mjs')).href)
+    const write = createInternalYidaTargetReanchorWriter({ security })
+    const [target] = await tableRows(TARGET)
+    const next = { ...material(), userId: 'synthetic-next-executor' }
+    await second.database.transaction(trx => write(trx,
+      { tenantId: fixed.tenantId, workspaceId: null, fixedOwnerId: fixed.actorId, actingUserId: fixed.actorId },
+      { commandId: randomUUID(), targetRef: target.target_ref, credentialRef: target.credential_ref, expectedGeneration: 1,
+        material: next, executionIdentity: next.userId, organizationId: 'synthetic-organization' }))
+    await rejected(runtime.approve(memberA, original), stale)
+    expect(await tableRows(APPROVAL)).toEqual([])
+    expect(await tableRows(AUDIT)).toEqual([])
+    const fresh = await previewFor(runtime, memberA, draft)
+    expect(fresh.previewDigest).not.toBe(original.previewDigest)
+    const grant = await runtime.approve(memberA, fresh) as Approval
+    await expect(runtime.approve(memberA, fresh)).resolves.toMatchObject({ grantId: grant.grantId, reused: true })
+    await rejected(runtime.approve(memberA, { ...fresh, previewDigest: original.previewDigest }), stale)
+    expect(await tableRows(APPROVAL)).toMatchObject([{ credential_generation: 2, owner_id: fixed.actorId }])
+    expect(await tableRows(AUDIT)).toMatchObject([{ event: 'approve', actor_id: memberA.actorId }])
+    expect([fake.token, fake.form]).toEqual([0, 0])
   })
 
   it('allows a legacy grant without an approval event only for the registered account, itself a member', async () => {
@@ -581,8 +638,9 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const draft = await slot()
     await enableMembers()
     const { runtime, fake } = await memberRuntime(first)
+    const command = await previewFor(runtime, memberA, draft)
     const gate = first.gateRead('integration_yida_credential_materials')
-    const approving = runtime.approve(memberA, approvalFor(draft)) as Promise<Approval>
+    const approving = runtime.approve(memberA, command) as Promise<Approval>
     let removing: ReturnType<typeof outcome> | undefined
     try {
       await reached(gate)
@@ -604,7 +662,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const draft = await slot()
     await enableMembers()
     const { runtime, fake } = await memberRuntime(first)
-    const { grantId } = await runtime.approve(memberA, approvalFor(draft)) as Approval
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
     const before = await evidence()
     await second.client.query('BEGIN')
     let pending: ReturnType<typeof outcome> | undefined
@@ -622,7 +680,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const draft = await slot()
     await enableMembers()
     const { runtime, fake } = await memberRuntime(first)
-    const { grantId } = await runtime.approve(memberA, approvalFor(draft)) as Approval
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
     // After admission, stop the runner's first recheck between its user_roles
     // and role_permissions reads, while the assignment lock is already held.
     const gate = first.gateRead('role_permissions', 2)
@@ -660,7 +718,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     const draft = await slot()
     await enableMembers()
     const { runtime, fake } = await memberRuntime(first, http(stage === 'token failure'))
-    const { grantId } = await runtime.approve(memberA, approvalFor(draft)) as Approval
+    const { grantId } = await runtime.approve(memberA, await previewFor(runtime, memberA, draft)) as Approval
     const gate = stage === 'claim' || stage === 'admission' ? first.gateCommit(stage)
       : stage === 'form' ? fake.gateForm() : fake.gateToken()
     const pending = outcome(runtime.submit(memberA, { grantId, submissionId: randomUUID() }))
@@ -1655,12 +1713,16 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     expect(await draftCounts()).toEqual(sealed)
   })
 
-  async function reconciliationFixture(held?: { gate: Latch; failure: boolean }) {
+  async function reconciliationFixture(held?: { gate: Latch; failure: boolean; twoPages?: boolean }) {
     const lib = path.join(root, 'plugins/plugin-integration-core/lib')
     const planner = await importNative(pathToFileURL(path.join(lib, 'yida-static-plan.mjs')).href) as {
       createYidaProtocolExample(): { config: Row; text: string } }
     const { createYidaReconciliationPort } = await importNative(pathToFileURL(path.join(lib, 'yida-reconciliation-port.mjs')).href) as {
-      createYidaReconciliationPort(options: Row): { step(input: Row): Promise<Row & { counts: Row }> } }
+      createYidaReconciliationPort(options: Row): {
+        step(input: Row): Promise<Row & { counts: Row }>
+        inspect(input: unknown): Promise<unknown>
+        abandon(input: unknown): Promise<unknown>
+      } }
     const receipt = (await import(pathToFileURL(path.join(root,
       'packages/core-backend/src/db/migrations/zzzz20261105033000_add_integration_yida_delivery_audit_receipt_unparsed.ts')).href)) as
       { YIDA_DELIVERY_AUDIT_RECEIPT_UNPARSED_UP_SQL: string }
@@ -1696,9 +1758,11 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
           if (held.failure) return new Response('{}', { status: 500 })
         }
         const body = JSON.parse(String(init.body)) as Row
-        expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', 1])
-        return new Response(JSON.stringify({ pageNumber: 1, totalCount: 1,
-          data: [{ formInstanceId: 'FINST-synthetic-legacy-1', formUuid: 'synthetic_owner_form', formData: legacy }] }), { status: 200 })
+        // The abandoned first read must be repeated before advancing.
+        const pageNumber = held?.twoPages ? [1, 1, 2][calls.search - 1] : 1
+        expect([body.appType, body.formUuid, body.pageNumber]).toEqual(['synthetic_owner_app', 'synthetic_owner_form', pageNumber])
+        return new Response(JSON.stringify({ pageNumber, totalCount: held?.twoPages ? 2 : 1,
+          data: [{ formInstanceId: 'FINST-synthetic-legacy-' + pageNumber, formUuid: 'synthetic_owner_form', formData: legacy }] }), { status: 200 })
       }
       if (pathname === '/v1.0/yida/forms/instances') {
         calls.form++
@@ -1711,6 +1775,87 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       fetch: fetchDouble, readEnablement: () => 'true', readProjectSheetsEnablement: () => undefined, timeoutMs: 10000, sleep: async () => {} })
     return { reconciler, keyTargets, calls, draft, fetchDouble }
   }
+
+  async function loggedReconciliation(gate?: Latch) {
+    const { createYidaReconciliationRuntime } = await import('../../src/integration/yida-reconciliation-runtime')
+    const { reconciler, keyTargets, calls } = await reconciliationFixture(gate ? { gate, failure: false, twoPages: true } : undefined)
+    await owner.query(readFileSync(path.join(root, 'packages/core-backend/migrations/096_create_integration_yida_initialization.sql'), 'utf8'))
+    await owner.query(YIDA_SAVED_CONNECTIONS_UP_SQL)
+    await owner.query(YIDA_CONFIG_ACTIONS_UP_SQL)
+    await owner.query('INSERT INTO integration_yida_initialization_anchor(slot,command_id,tenant_id,owner_id) VALUES (1,$1,$2,$3)',
+      [randomUUID(), fixed.tenantId, fixed.actorId])
+    const runtime = createYidaReconciliationRuntime({
+      database: { transaction: work => second.database.transaction(async trx => { await trx.query(PIN); return work(trx) }) },
+      readEnablement: () => 'true', readMultiTargetEnablement: () => 'true', fetch: async () => { throw new Error('Unexpected fetch') },
+    })
+    await runtime.createPluginCapability().activate({ createReconciliationPort: () => ({
+      step: input => reconciler.step(input as Row), inspect: reconciler.inspect, abandon: reconciler.abandon,
+    }) })
+    const commandId = randomUUID()
+    runtimes.push(runtime)
+    const request = { commandId, mode: 'count' as const, projectNo: 'DEMO-P1', projectKeyTarget: 'project',
+      expectedKeyTargets: keyTargets, pageSize: 1, pagesPerStep: 1 }
+    const log = () => tableRows('integration_yida_config_actions')
+    return { runtime, request, log, calls }
+  }
+
+  it.each([false, true])('logs both abandonments of a resumed command and deduplicates replays (role mode %s)', async role => {
+    const gate = latch()
+    const { runtime, request, log, calls } = await loggedReconciliation(gate)
+    if (role) await enableMembers()
+    const operator = role ? memberA : fixed, other = role ? memberB : fixed
+    const { commandId } = request
+    const attempt = outcome(runtime.step(operator, request))
+    try {
+      await reached(gate)
+      const actions = await log()
+      expect(actions.map(row => row.action).sort()).toEqual(['finish_reconciliation_step', 'start_reconciliation'])
+      expect(actions.every(row => row.operator_id === operator.actorId && row.owner_id === fixed.actorId
+        && row.command_id === commandId && row.outcome === 'started')).toBe(true)
+      expect(await runtime.abandon(other, {})).toMatchObject({ status: 'failed', lastErrorCode: 'ABORTED', commandId })
+    } finally { gate.release(); await attempt }
+    const resumed = await runtime.step(operator, request)
+    expect(resumed).toMatchObject({ status: 'running', nextPageNumber: 2 })
+    expect(await runtime.abandon(operator, {})).toMatchObject({ status: 'failed', lastErrorCode: 'ABORTED', commandId })
+    await rejected(runtime.abandon(operator, {}), 'YIDA_RECONCILE_NOT_FOUND')
+    const abandoned = (await log()).filter(row => row.action === 'abandon_reconciliation')
+    expect(abandoned.sort((a, b) => Number(a.result_version) - Number(b.result_version))).toMatchObject(
+      [other, operator].map(({ actorId }, i) => ({ operator_id: actorId, target_ref: resumed.targetRef,
+        outcome: 'started', command_id: commandId, result_version: i + 1 })))
+    const completed = await runtime.step(operator, request)
+    expect(completed.status).toBe('completed')
+    expect((await runtime.step(other, request)).status).toBe('completed')
+    await runtime.inspect(other, { runId: completed.runId })
+    expect(await log()).toHaveLength(5)
+    expect(calls).toMatchObject({ search: 3, form: 0 })
+  })
+
+  it('accepts only identical evidence on conflict, including a replay at the same run revision', async () => {
+    const { appendYidaConfigAction } = await import('../../src/integration/yida-config-actions')
+    const { request, log } = await loggedReconciliation()
+    const targetRef = String((await tableRows(TARGET))[0].target_ref)
+    const identity = { tenantId: fixed.tenantId, fixedOwnerId: fixed.actorId, operatorId: fixed.actorId }
+    const append = (event: Parameters<typeof appendYidaConfigAction>[2]) =>
+      second.database.transaction(trx => appendYidaConfigAction(trx, identity, event))
+    const start = { action: 'start_reconciliation', outcome: 'started', targetRef, commandId: request.commandId, resultVersion: 1 } as const
+    await append(start)
+    await expect(append({ ...start, resultVersion: 2 })).rejects.toThrow('YIDA_CONFIG_ACTION_CONFLICT')
+    const stop = { ...start, action: 'abandon_reconciliation', runUpdatedAt: '2026-12-28 09:00:00.000001+00' } as const
+    await append(stop)
+    await append(stop)
+    await append({ ...stop, runUpdatedAt: '2026-12-28 09:00:00.000002+00' })
+    expect(await log()).toHaveLength(3)
+  })
+
+  it('distinguishes a revoked credential from a missing reconciliation target with role mode off', async () => {
+    const { runtime, request, calls, log } = await loggedReconciliation()
+    const [target] = await tableRows(TARGET)
+    await second.material.revoke({ credentialRef: target.credential_ref, expectedGeneration: 1 })
+    await rejected(runtime.step(fixed, request), 'YIDA_RECONCILE_UNAVAILABLE')
+    await rejected(runtime.step(fixed, { ...request, targetRef: randomUUID() }), 'YIDA_RECONCILE_NOT_FOUND')
+    expect(await log()).toEqual([])
+    expect(calls.search).toBe(0)
+  })
 
   it.each(['page', 'failure'])('a late reconciliation %s cannot write or resume after a credential change', async kind => {
     const gate = latch()

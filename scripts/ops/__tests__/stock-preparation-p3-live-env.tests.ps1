@@ -519,6 +519,20 @@ Check 'case24-sheet-source-after-file-removal' $o24 @(
   'LIVEENV_GATE on=1 review=0 unknown=0 off=0 record=0'
 ) @()
 
+# Owner role rollback: a file edit alone cannot prove that PM2 took the change.
+$manual = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\..\docs\development\takeover-beiliao-20260821\runbook-yida-owner-role-20261228.md'))
+if ($manual -cnotmatch "(?s)$ownerRoleKey=false.*attendance-onprem-start-pm2\.ps1.*03-live-env-check\.ps1.*-Keys $ownerRoleKey.*process=literal-false.*verdict=off") {
+  $fail++; '  FAIL owner-role rollback must set false, restart and verify the live setting'
+}
+foreach ($case in @(@('true', 'on'), @('false', 'off'))) {
+  $jlist = '[' + (App 'metasheet-backend' @() @($ownerRoleKey, $case[0])) + ']'
+  $root = New-Root ('owner-role-' + $case[0]) $jlist $false "$ownerRoleKey=false" $null 0 $false $true
+  Check 'owner-role-rollback' (Run $script $root $homeAlive @('-Keys', $ownerRoleKey)) @(
+    (L $ownerRoleKey ('literal-' + $case[0]) 'literal-false' 'absent' 'none' 'none' 'boolean' 'true-stops' $case[1]),
+    'LIVEENV_RESULT keys=1 status=complete'
+  ) @()
+}
+
 $formFieldsOn = '[' + (App 'metasheet-backend' @() @($formFieldsKey, 'true')) + ']'
 $formFieldsRoot = New-Root 'root-form-fields' $formFieldsOn $false $null $null 0 $false $true
 Check 'form-fields-on-in-process' (Run $script $formFieldsRoot $homeAlive @('-Keys', $formFieldsKey)) @(

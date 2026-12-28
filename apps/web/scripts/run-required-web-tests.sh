@@ -2366,6 +2366,7 @@ exec npx vitest run \
   StockPreparationYidaCredentialRotation \
   StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
+  StockPreparationYidaOwnerActivity \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \

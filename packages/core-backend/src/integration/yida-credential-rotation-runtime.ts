@@ -1,4 +1,5 @@
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+import { appendYidaConfigAction } from './yida-config-actions'
 import { registeredYidaReceipt } from './yida-effective-binding'
 import { YidaInitializationError, yidaInitializationRecord as record, type YidaInitializationCode } from './yida-initialization-bootstrap'
 import type { YidaInitializationActor } from './yida-initialization-runtime'
@@ -97,5 +98,8 @@ export async function rotateYidaCredentials(trx: Queryable, identity: YidaIdenti
     if (reply.commandId !== commandId || reply.targetRef !== targetRef || reply.credentialRef !== credentialRef
       || reply.credentialGeneration !== credentialGeneration) fail('UNAVAILABLE')
   } catch { fail('UNAVAILABLE') }
-  return confirmed(credentialGeneration)
+  const result = await confirmed(credentialGeneration)
+  await appendYidaConfigAction(trx, identity, { action: 'change_credential', targetRef, commandId, resultVersion: credentialGeneration })
+  requireEnabled()
+  return result
 }

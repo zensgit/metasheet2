@@ -62,7 +62,7 @@ function normalizedPermissionCodes(values: unknown[]): string[] {
 export async function lockAutomationIntegrationActor(
   trx: Queryable,
   input: AutomationIntegrationActor,
-): Promise<readonly string[]> {
+): Promise<Readonly<{ roleCodes: readonly string[]; platformAdmin: boolean }>> {
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || !isCanonicalId(input.actorId) || !isCanonicalId(input.tenantId)
     || !Object.prototype.hasOwnProperty.call(input, 'workspaceId') || input.workspaceId !== null) {
@@ -157,7 +157,7 @@ export async function lockAutomationIntegrationActor(
   const codes = new Set([...roleCodes, ...directCodes])
   // Match the integration HTTP admin gate exactly: wildcards alone do not qualify.
   // role:admin is a non-namespace-controlled permission in the existing RBAC contract.
-  if (effectiveRole === 'admin' || codes.has('role:admin')) return roleCodes
+  if (effectiveRole === 'admin' || codes.has('role:admin')) return Object.freeze({ roleCodes, platformAdmin: true })
 
   const roleNamespaces = new Set(roles.flatMap((role) => deriveGrantNamespaces({
     roleId: role.role_id as string,
@@ -167,7 +167,7 @@ export async function lockAutomationIntegrationActor(
   })))
   if (codes.has('integration:admin') && roleNamespaces.has('integration')
     && admissions.length === 1 && admissions[0]?.namespace === 'integration'
-    && admissions[0]?.enabled === true) return roleCodes
+    && admissions[0]?.enabled === true) return Object.freeze({ roleCodes, platformAdmin: false })
 
   throw new AutomationActorAuthorityError('AUTOMATION_ACTOR_AUTHORITY_DENIED')
 }

@@ -59,6 +59,7 @@ function fixture(type = 'string', slot = 2, stored?: Row, operator = actor) {
     else if (/FROM user_orgs\b/u.test(sql)) rows = [{ user_id: operator.actorId, org_id: actor.tenantId, is_active: true }]
     else if (sql.includes('integration_yida_initialization_anchor')) rows = [{ command_id: 'synthetic-command',
       owner_id: actor.actorId, tenant_id: actor.tenantId }]
+    else if (sql.startsWith('INSERT INTO integration_yida_config_actions')) return { rows, rowCount: 1 }
     else if (sql.includes('JOIN public.integration_yida_credential_materials')) {
       expect(params).toEqual([scope.targetRef, slot, actor.tenantId, actor.actorId])
       rows = [{ generation }]
@@ -166,6 +167,9 @@ describe('YiDa target settings v2 choice catalogue', () => {
         for (const [, userId] of fn.mock.calls) expect(userId).toBe(operator.actorId)
       }
       const calls = f.recorded.mock.calls
+      expect(calls.filter(([sql]) => sql.includes('integration_yida_config_actions')).map(([, params]) => params)).toEqual([
+        [expect.any(String), actor.tenantId, actor.actorId, operator.actorId, 'save_setting', scope.targetRef, null, 1, null, 'committed', null],
+      ])
       expect(calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual(Array.from({ length: 5 }, () => [operator.actorId]))
       expect(calls.filter(([sql]) => sql.includes('FROM subject_authorization_versions')).map(([, params]) => params))

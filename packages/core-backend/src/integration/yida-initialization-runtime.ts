@@ -4,6 +4,7 @@ import { getRequestContextStorage } from '../context/request-context'
 import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { DEFAULT_ENCRYPTION_KEY, DEFAULT_ENCRYPTION_SALT, getEncryptionMaterialIssues } from '../security/encrypted-secrets'
 import { AutomationActorAuthorityError } from './automation-live-authority'
+import { appendYidaConfigAction } from './yida-config-actions'
 import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
 import { readYidaCredentialGeneration, type YidaBindingVerifier, type YidaCredentialGeneration } from './yida-effective-binding'
 import { rotateYidaCredentials, type YidaRotationFormCheck, type YidaRotationInput,
@@ -566,6 +567,8 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               }
               if (registered && !targets.some(target => target.targetRef === registered!.targetRef && target.slot === registered!.slot
                 && !target.credentialUnavailable && target.credentialGeneration === undefined)) fail('UNAVAILABLE')
+              if (registered) await appendYidaConfigAction(trx, identity, { action: 'register_target',
+                targetRef: registered.targetRef, commandId: registered.commandId, resultVersion: 1 })
               checkpoint()
               return Object.freeze({ targets: Object.freeze(targets), registered, canSend: false, tokenIssued: false, externalWriteAttempted: false }) as YidaTargetsView
             }
@@ -586,7 +589,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               // Only the authenticated owner of this exact command learns the same fact as status.
               // Refuse before looking up any saved connection, including a previous import.
               if (current.credentialGeneration !== 1) fail('IMPORT_CREDENTIALS_CHANGED')
-              const saved = await checked(() => saveFromInitialized!(trx, fixedActor, source.connection))
+              const saved = await checked(() => saveFromInitialized!(trx, identity, Object.freeze({ ...source.connection, commandId })))
               if (!importOn()) fail('DISABLED')
               const required = ['connectionId', 'name', 'appType', 'appKeyHint', 'executorHint', 'version']
               try {
@@ -631,6 +634,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               (slot,command_id,owner_id,tenant_id,workspace_id,target_ref,operation_id,credential_ref,credential_generation)
               VALUES (1,$1,$2,$3,NULL,$4,$5,$6,1) RETURNING *`, [commandId, fixedOwnerId, tenantId, targetRef, draft.operationId, credentialRef])
             if (inserted.rows.length !== 1 || inserted.rowCount !== 1 || Object.entries(result).some(([key, value]) => inserted.rows[0][key] !== value)) fail('UNAVAILABLE')
+            await appendYidaConfigAction(trx, identity, { action: 'initialize', targetRef, commandId, resultVersion: 1 })
             checkpoint(); return view(commandId, initialized)
           }))
           checkpoint()

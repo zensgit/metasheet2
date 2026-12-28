@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect, type ComputedRef } from 'vue'
 import { buildYidaStaticPlan, type YidaStaticRowIssue } from '../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { randomUuid } from '../utils/uuid'
-import { YIDA_APPROVER_REQUIRED, YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
+import { YIDA_APPROVER_REQUIRED, YIDA_PREVIEW_STALE, YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
   type YidaOwnerObservation, type YidaOwnerPreview } from '../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 
@@ -102,6 +102,9 @@ function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {
     item.uncertain = false
     item.excluded = 'denied'
     item.error = YIDA_APPROVER_REQUIRED
+  } else if (code === 'YIDA_SEND_APPROVAL_PREVIEW_STALE') {
+    item.confirmation = undefined
+    item.error = YIDA_PREVIEW_STALE
   } else if (code.endsWith('_DENIED')) {
     item.excluded = 'denied'
     item.error = '无权访问此项或来源已不可用，请核对权限并重新预览。'

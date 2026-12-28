@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { lockSubjectAuthorizationVersionForAdmission, type AuthorizationVersionLockResult } from '../multitable/authz-version-protocol'
 import type { YidaInitializationActor as Actor } from './yida-initialization-runtime'
@@ -13,7 +14,15 @@ export type YidaMembership = Readonly<{
   operatorId: string
   tenantId: string
   member: boolean
+  platformAdmin: boolean
 }> | undefined
+
+// A request-local hint only. Keep each runtime's closed errors intact and do
+// not infer missing membership from a generic sheet, tenant or owner refusal.
+const membershipHint = new AsyncLocalStorage<{ missing: boolean }>()
+export function observeYidaMembership<T>(hint: { missing: boolean }, work: () => Promise<T>) {
+  return membershipHint.run(hint, work)
+}
 
 // Use the live prerequisite's own FOR SHARE rows. A second read could see a
 // different role assignment. Neither direct grants nor admin status appoints
@@ -29,8 +38,8 @@ export async function lockYidaOperator(trx: Queryable, operator: Actor,
     return undefined
   }
   const { actorId: operatorId, tenantId } = operator
-  const codes = await lockAutomationIntegrationActor(trx, operator)
-  return Object.freeze({ trx, operatorId, tenantId, member: codes.includes(YIDA_OPERATE_PERMISSION) })
+  const { roleCodes, platformAdmin } = await lockAutomationIntegrationActor(trx, operator)
+  return Object.freeze({ trx, operatorId, tenantId, member: roleCodes.includes(YIDA_OPERATE_PERMISSION), platformAdmin })
 }
 
 // Use the registration already read by the caller (anchor or permanent target).
@@ -46,7 +55,12 @@ export function resolveYidaIdentity(trx: Queryable | null, operator: Actor,
   if (typeof fixedOwnerId !== 'string') return null
   if (registration !== 'candidate') {
     if (yidaOwnerRoleEnabled()) {
-      if (!membership?.member || membership.trx !== trx || membership.operatorId !== operatorId || membership.tenantId !== tenantId) return null
+      if (!membership || membership.trx !== trx || membership.operatorId !== operatorId || membership.tenantId !== tenantId) return null
+      if (!membership.member) {
+        const hint = membershipHint.getStore()
+        if (hint) hint.missing = true
+        return null
+      }
       if (!fixedOwnerId || fixedOwnerId.length > 128 || fixedOwnerId.trim() !== fixedOwnerId
         || Array.from(fixedOwnerId).some(char => char < ' ' || char === '\u007f')) return null
     } else if (membership || operatorId !== fixedOwnerId) return null

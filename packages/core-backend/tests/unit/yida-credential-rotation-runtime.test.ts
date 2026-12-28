@@ -28,6 +28,7 @@ function fixture(operator = actor, verifyBinding?: YidaBindingVerifier) {
     let rows: Record<string, unknown>[] = []
     if (sql.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
     else if (sql === YIDA_SUBJECT_ENSURE) rows = []
+    else if (sql.startsWith('INSERT INTO integration_yida_config_actions')) rows = [{ id: params?.[0] }]
     else if (sql === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (sql.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-xid' }]
     else if (sql.includes('FROM user_roles')) rows = state.member ? [{ role_id: 'yida_members' }] : []
@@ -88,6 +89,9 @@ describe('YiDa owner rotation inside the initialization runtime', () => {
       .toEqual([YIDA_SUBJECT_SHARE, expect.stringContaining('FROM user_roles'), YIDA_SUBJECT_SHARE, expect.stringContaining('FROM user_roles')])
     expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM integration_yida_target_reanchors'),
       [request.commandId, request.targetRef, receipt.credential_ref, 2, actor.tenantId, anchor.owner_id, 2])
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO integration_yida_config_actions'),
+      [expect.any(String), actor.tenantId, anchor.owner_id, operator.actorId, 'change_credential',
+        request.targetRef, null, 2, request.commandId, 'committed', null])
     expect(query.mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
       .toEqual([[operator.actorId], [operator.actorId]])
     f.state.member = false
@@ -145,6 +149,7 @@ describe('YiDa owner rotation inside the initialization runtime', () => {
     await expect(f.runtime.rotateCredentials(actor, request)).rejects.toThrow('YIDA_INITIALIZATION_UNAVAILABLE')
     expect(f.resolveSavedConnection).not.toHaveBeenCalled()
     expect(f.write).not.toHaveBeenCalled()
+    expect(f.statements.some(sql => sql.includes('integration_yida_config_actions'))).toBe(false)
   })
   it('captures the request before waiting, checks the actual write, and closes foreign failures', async () => {
     vi.stubEnv('ENCRYPTION_KEY', randomBytes(32).toString('hex'))

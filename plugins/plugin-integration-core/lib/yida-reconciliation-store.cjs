@@ -162,8 +162,13 @@ function createYidaReconciliationStore(options = {}) {
   async function abandonRunningInTransaction(trx, input) {
     const targetRef = opaque(input && input.targetRef)
     const credentialGeneration = generation(input.credentialGeneration)
-    const run = await trx.selectOneForUpdate(RUNS, { tenant_id: tenantId, target_ref: targetRef, owner_id: ownerId, status: 'running' })
-    if (!run) fail('NOT_FOUND')
+    const { expectedRun } = input
+    if (expectedRun && expectedRun.credentialGeneration !== credentialGeneration) fail('CONFLICT')
+    // Match the observed revision in SQL to preserve microseconds. Even the same
+    // command may have been abandoned and resumed since the host's COMMIT.
+    const run = await trx.selectOneForUpdate(RUNS, { tenant_id: tenantId, target_ref: targetRef, owner_id: ownerId, status: 'running',
+      ...(expectedRun ? { command_id: expectedRun.commandId, updated_at: expectedRun.updatedAt } : {}) })
+    if (!run) fail(expectedRun ? 'CONFLICT' : 'NOT_FOUND')
     if (run.credential_generation !== credentialGeneration) fail('CONFLICT')
     const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: 'ABORTED' },
       { id: run.id, tenant_id: tenantId, owner_id: ownerId, status: 'running' }))
