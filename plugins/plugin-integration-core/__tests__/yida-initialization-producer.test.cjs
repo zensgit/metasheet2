@@ -72,7 +72,7 @@ function fixture() {
 test('private binding and producer are closed, actor-bound and inert at construction', async () => {
   const [{ createYidaInitializationBinding }] = await modules, f = fixture(), context = actor()
   const binding = createYidaInitializationBinding({ security: f.security }), producer = binding.createInitializationProducer(context)
-  assert.deepEqual(Object.keys(binding), ['createInitializationProducer'])
+  assert.deepEqual(Object.keys(binding), ['verifyBinding', 'createInitializationProducer'])
   // Y2 adds the two multi-target methods; the host gates them behind INTEGRATION_YIDA_MULTI_TARGET_ENABLED.
   assert.deepEqual(Object.keys(producer), ['initializeInTransaction', 'registerTargetInTransaction',
     'listTargetsInTransaction', 'inspectDraftInTransaction', 'readInitializedConnectionInTransaction',
@@ -538,7 +538,7 @@ test('actual plugin lifecycle keeps initialization private and latches stop befo
   })
   try {
     await bounded(plugin.activate(f.context), 'ACTIVATE')
-    assert.deepEqual(Object.keys(binding), ['createInitializationProducer'])
+    assert.deepEqual(Object.keys(binding), ['verifyBinding', 'createInitializationProducer'])
     assert.equal(f.namespaces.size, 1)
     assert.equal(Object.keys(f.namespaces.get('integration-core')).some(key => /initialization/iu.test(key)), false)
     assert.equal(f.routes.some(route => /initialization/iu.test(route.path)), false)

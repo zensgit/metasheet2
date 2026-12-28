@@ -374,6 +374,7 @@ const statusText = computed(() => {
   if (showStatusRetry.value) return '服务器状态未确认，自动重新读取已停止；确认之前不能保存。'
   if (uncertain.value) return '服务器状态未确认，系统正在自动重新读取；确认之前不能保存。'
   if (!state.value) return '尚未读到服务器状态。'
+  if (state.value.credentialUnavailable) return bi('第一张表单的凭据不可用。', 'The credentials for the first form are unavailable.')
   if (state.value.status === 'initialized') return '这张表单已保存启用。'
   return '服务器已就绪：可以填写表单信息并测试连接。'
 })

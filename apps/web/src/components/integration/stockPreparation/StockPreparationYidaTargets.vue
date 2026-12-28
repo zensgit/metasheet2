@@ -20,9 +20,9 @@
             <label v-for="{ target, setting } in enabledEntries" :key="target.targetRef">
               <input
                 v-model="picked" type="checkbox" :value="target.targetRef" :data-testid="'sp-push-pick-' + target.slot"
-                :disabled="!state.sendEnabled"
+                :disabled="!state.sendEnabled || target.credentialUnavailable"
               >
-              <span>{{ setting.name }} <small>目标 {{ target.slot }}</small></span>
+              <span>{{ setting.name }} <small>目标 {{ target.slot }}{{ target.credentialUnavailable ? '（凭据不可用）' : '' }}</small></span>
             </label>
           </div>
           <p v-if="!state.sendEnabled">发送开关未开启，可管理配置和核对记录。</p>
@@ -72,7 +72,7 @@
                 <label class="sp-yida-targets__pick">
                   <input
                     v-model="picked" :data-testid="'sp-target-pick-' + target.slot" type="checkbox" :value="target.targetRef"
-                    :disabled="blocked || !state.sendEnabled || !setting.enabled"
+                    :disabled="blocked || !state.sendEnabled || !setting.enabled || target.credentialUnavailable"
                   >
                   <strong>{{ setting.name }}</strong>
                 </label>
@@ -201,7 +201,8 @@ function resetSource() {
 // this sheet/view session even when the grid still holds the old display value.
 watch(() => props.availableRows, resetSource)
 const selectedSettings = computed(() => loaded.value && state.value?.sendEnabled && panel.value !== 'history'
-  ? settings.value.filter(s => s.enabled && picked.value.includes(s.targetRef)) : [])
+  ? settings.value.filter(s => s.enabled && picked.value.includes(s.targetRef)
+    && enabledEntries.value.some(({ target }) => target.targetRef === s.targetRef && !target.credentialUnavailable)) : [])
 const closedReason = ref('')
 // A refusal ends this session's access at once. Say so where the window was, or it only seems to vanish.
 function invalidated(code?: string) {

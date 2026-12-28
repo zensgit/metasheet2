@@ -6,6 +6,7 @@ import ts from 'typescript'
 import winston from 'winston'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as effectiveBinding from '../../src/integration/yida-effective-binding'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import * as encryptedSecrets from '../../src/security/encrypted-secrets'
 import * as requestContext from '../../src/context/request-context'
@@ -32,6 +33,11 @@ const operationId = '00000000-0000-4000-8000-000000000003'
 const credentialRef = '00000000-0000-4000-8000-000000000004'
 const draftTargetRef = '00000000-0000-4000-8000-000000000005'
 const rowKey = '00000000-0000-4000-8000-000000000006'
+const changedAt = '2026-12-27T10:00:00.000Z'
+const changedBinding = { tenantId: actor.tenantId, workspaceId: null, ownerId: actor.actorId, slot: 1,
+  targetRef, draftTargetRef, operationId, credentialRef, credentialGeneration: 2, evidenceVersion: 1 as const,
+  reanchorCommandId: '00000000-0000-4000-8000-000000000007' }
+const changedMaterial = { generation: 2, draft_target_ref: draftTargetRef, updated_at: new Date(changedAt) }
 const draft = Object.freeze({ targetRef: draftTargetRef, operationId, status: 'unverified', identityKind: 'local-unverified',
   canSend: false, canApply: false, tokenIssued: false, externalWriteAttempted: false,
   rowCount: 1, rows: Object.freeze([Object.freeze({ rowKey, index: 0 })]), reused: false })
@@ -56,6 +62,7 @@ function loadMutant(source: string, logger = coreLogger): typeof import('../../s
   return loadTestModule(source, (specifier: string) => {
     if (specifier === 'node:util') return { types }
     if (specifier === './automation-live-authority') return authority
+    if (specifier === './yida-effective-binding') return effectiveBinding
     if (specifier === './yida-initialization-bootstrap') return bootstrap
     if (specifier === '../security/encrypted-secrets') return encryptedSecrets
     if (specifier === '../context/request-context') return requestContext
@@ -75,7 +82,7 @@ beforeEach(() => {
   for (const [key, value] of Object.entries(syntheticEncryption)) setEnv(key, value)
 })
 afterEach(() => { for (const [key, value] of savedEnv) setEnv(key, value) })
-function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?: boolean;
+function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?: boolean; changedOnCreate?: boolean;
   beforeQuery?: (sql: string) => Promise<void>; beforeCommit?: () => Promise<void>; lostCommit?: boolean;
   createRuntime?: typeof createYidaInitializationRuntime; readMultiTarget?: () => unknown } = {}) {
   let state: State = { anchor: options.missing ? undefined : emptyAnchor() }, working = state, xid = 0
@@ -131,6 +138,7 @@ function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?:
       operation_id: operationId, draft_target_ref: draftTargetRef, credential_ref: credentialRef, credential_generation: 1,
       evidence_version: 1, status: 'manually_confirmed' }
     working.material = { tenant_id: actor.tenantId, workspace_id: null, owner_id: actor.actorId, generation: 1, status: 'current' }
+    if (options.changedOnCreate) Object.assign(working.material, changedMaterial)
     working.operation = { tenant_id: actor.tenantId, workspace_id: null, owner_id: actor.actorId, target_ref: draftTargetRef,
       row_count: 1, target_status: 'unverified', operation_status: 'unverified' }
     working.members = [{ row_key: rowKey, ordinal: 0 }]
@@ -164,7 +172,7 @@ describe('#7250 create a named connection from the initialized slot', () => {
     const f = fixture({ createRuntime: deps => createYidaInitializationRuntime({
       ...deps, readSavedConnectionsEnablement: () => enabled, saveFromInitialized: write,
     }) })
-    await f.runtime.createPluginCapability().activate({ createInitializationProducer: context => ({
+    await f.runtime.createPluginCapability().activate({ verifyBinding: async () => changedBinding, createInitializationProducer: context => ({
       ...f.binding.createInitializationProducer(context), readInitializedConnectionInTransaction: read,
     }) })
     if (initialized) await f.runtime.initialize(actor, input())
@@ -227,6 +235,19 @@ describe('#7250 create a named connection from the initialized slot', () => {
     await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
     expect(write).not.toHaveBeenCalled()
   })
+  it('only reports changed credentials for the owner after the private read and the persisted slot agree', async () => {
+    const { f, read, write } = await ready()
+    Object.assign(f.state.material!, changedMaterial)
+    const original = read.getMockImplementation()!
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
+    read.mockImplementation(async trx => ({ ...await original(trx), credentialGeneration: 2 }))
+    await rejected(f.runtime.createConnectionFromInitialized(secondAdmin, request), 'DENIED')
+    await rejected(f.runtime.createConnectionFromInitialized(actor, { ...request, commandId: rowKey }), 'CONFLICT')
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'IMPORT_CREDENTIALS_CHANGED')
+    f.state.members = []
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
+    expect(write).not.toHaveBeenCalled()
+  })
   it('remains cancellable during the private read, before the saved writer', async () => {
     const { f, read, write } = await ready()
     const controller = new AbortController()
@@ -259,20 +280,20 @@ describe('#7251 compare a named connection against a selected approved target', 
     const f = fixture({ createRuntime: deps => createYidaInitializationRuntime({ ...deps,
       readMultiTargetEnablement: () => multi, readSavedConnectionsEnablement: () => enabled, resolveSavedConnection: resolve,
     }) })
-    await f.runtime.createPluginCapability().activate({ createInitializationProducer: context => ({
+    await f.runtime.createPluginCapability().activate({ verifyBinding: async () => changedBinding, createInitializationProducer: context => ({
       ...f.binding.createInitializationProducer(context), verifyTargetConnectionInTransaction: verify,
     }) })
     if (initialized) await f.runtime.initialize(actor, input())
     f.sql.length = 0
     return { f, resolve, verify, set multi(value: unknown) { multi = value }, set enabled(value: unknown) { enabled = value } }
   }
-  it('locks the actual target, validates slot 1, resolves the current version and returns only that version', async () => {
+  it('locks the actual target and returns only the saved connection version and verified target generation', async () => {
     const { f, resolve, verify } = await ready()
     const before = structuredClone(f.state), supplied = request()
     const pending = f.runtime.verifyTargetConnection(actor, supplied)
     supplied.config.target.formUuid = 'late-change'
     const result = await pending
-    expect(result).toEqual({ connectionVersion: saved.version })
+    expect(result).toEqual({ connectionVersion: saved.version, credentialGeneration: 1 })
     expect(Object.isFrozen(result)).toBe(true)
     expect(resolve.mock.calls[0].slice(1)).toEqual([actor.tenantId, connectionId])
     expect(verify.mock.calls[0][0]).toBe(resolve.mock.calls[0][0])
@@ -282,6 +303,8 @@ describe('#7251 compare a named connection against a selected approved target', 
     expect(f.sql.some(sql => sql.includes('integration_yida_approved_target') && sql.includes('FOR UPDATE'))).toBe(true)
     expect(f.sql.some(sql => /^(INSERT|UPDATE|DELETE)/u.test(sql.trim()))).toBe(false)
     expect(f.initialize).toHaveBeenCalledTimes(1)
+    Object.assign(f.state.material!, changedMaterial)
+    expect(await f.runtime.verifyTargetConnection(actor, request())).toEqual({ connectionVersion: saved.version, credentialGeneration: 2 })
   })
   it('validates closed inputs and both switches, then checks the anchor and live actor before the resolver', async () => {
     const item = await ready()
@@ -470,12 +493,52 @@ describe('initialization host control and exact persistence query contracts', ()
     const { f } = await active()
     await rejected(f.runtime.initialize(actor, { ...input(), commandId: '00000000-0000-4000-8000-000000000099' }), 'CONFLICT')
     const initialized = await f.runtime.initialize(actor, input())
-    expect(initialized).toMatchObject({ commandId, status: 'initialized', draft, canSend: false, tokenIssued: false, externalWriteAttempted: false })
+    expect(initialized).toEqual({ commandId, status: 'initialized', draft, canSend: false, tokenIssued: false, externalWriteAttempted: false })
     await rejected(f.runtime.initialize(actor, input()), 'CONFLICT')
     expect(f.initialize).toHaveBeenCalledTimes(1)
-    expect(await f.runtime.status(actor)).toMatchObject({ status: 'initialized', draft: { ...draft, reused: true } })
+    expect(await f.runtime.status(actor)).toEqual({ ...initialized, draft: { ...draft, reused: true } })
     expect(f.sql.filter(sql => sql.startsWith('INSERT INTO integration_yida_initializations'))).toHaveLength(1)
     expect(f.sql.some(sql => /(?:INSERT|UPDATE|DELETE).*integration_yida_initialization_anchor/u.test(sql))).toBe(false)
+  })
+  it('uses the authenticated successor for status and list without rewriting the generation-one receipt', async () => {
+    const f = fixture({ readMultiTarget: () => 'true' })
+    const verifyBinding = vi.fn(async () => changedBinding)
+    const locator = { slot: 1, targetRef, appType: 'APP_FIRST', formUuid: 'FORM_A' }
+    await f.runtime.createPluginCapability().activate({ verifyBinding, createInitializationProducer: context => ({
+      ...f.binding.createInitializationProducer(context), listTargetsInTransaction: async () => [locator],
+      registerTargetInTransaction: async () => { throw new Error('Unexpected registration') },
+    }) })
+    await f.runtime.initialize(actor, input())
+    expect((await f.runtime.targets(actor)).targets).toEqual([locator])
+    expect(verifyBinding).not.toHaveBeenCalled()
+    Object.assign(f.state.material!, changedMaterial)
+    const before = structuredClone(f.state)
+    const current = { credentialGeneration: 2, credentialChangedAt: changedAt }
+    expect(await f.runtime.status(actor)).toEqual({ ...current, status: 'initialized', commandId, draft: { ...draft, reused: true },
+      canSend: false, tokenIssued: false, externalWriteAttempted: false })
+    expect((await f.runtime.targets(actor)).targets).toEqual([{ ...locator, ...current }])
+    expect(verifyBinding).toHaveBeenCalledTimes(2)
+    expect(f.state).toEqual(before)
+    for (const patch of [{ credentialGeneration: 3 }, { draftTargetRef: rowKey }, { credentialRef: rowKey },
+      { ownerId: secondAdmin.actorId }, { tenantId: 'another' }, { slot: 2 }, { reanchorCommandId: undefined }]) {
+      verifyBinding.mockResolvedValueOnce(Object.assign({ ...changedBinding }, patch))
+      await rejected(f.runtime.status(actor), 'UNAVAILABLE')
+    }
+    verifyBinding.mockRejectedValueOnce(new Error('PRIVATE_CANARY'))
+    expect((await f.runtime.targets(actor)).targets).toEqual([{ ...locator, credentialUnavailable: true }])
+    f.state.result!.credential_generation = 2
+    await rejected(f.runtime.status(actor), 'UNAVAILABLE')
+  })
+  it.each(['receipt', 'material'])('rolls back generation two in the %s during creation even with a matching successor verifier', async source => {
+    const f = fixture({ changedOnCreate: source === 'material' }), verifyBinding = vi.fn(async () => changedBinding)
+    await f.runtime.createPluginCapability().activate({ ...f.binding, verifyBinding })
+    const initialize = f.initialize.getMockImplementation()!
+    if (source === 'receipt') f.initialize.mockImplementationOnce(async (...args) => ({ ...await initialize(...args), credentialGeneration: 2 }))
+    await rejected(f.runtime.initialize(actor, input()), 'UNAVAILABLE')
+    expect(f.sql.some(sql => sql.includes('FROM integration_yida_credential_materials'))).toBe(source === 'material')
+    expect(f.state).toEqual({ anchor: emptyAnchor() })
+    expect(verifyBinding).not.toHaveBeenCalled()
+    expect(f.commits).toBe(0)
   })
   it.each(['legacy', 'missing-target', 'wrong-scope', 'wrong-row', 'wrong-count', 'bad-command'])('rejects unconfirmed/corrupt state %s', async mode => {
     const { f } = await active()

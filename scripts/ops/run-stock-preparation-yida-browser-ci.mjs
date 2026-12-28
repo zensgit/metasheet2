@@ -18,7 +18,7 @@ export const TEST_FILES = Object.freeze([
   'tests/integration/stock-preparation-yida-initialization-browser-realdb.test.ts',
   'tests/integration/automation-synthetic-preview-browser-realdb.test.ts',
 ])
-const EXPECTED_TESTS = 100
+const EXPECTED_TESTS = 102
 const EXPECTED_SENTINELS = 7
 export const CONFIG = 'vitest.yida-owner-realdb.config.ts'
 export const MAX_OUTPUT = 32 * 1024 * 1024

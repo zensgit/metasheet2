@@ -260,8 +260,10 @@ databaseSuite('YiDa initialization HTTP — empty slot, real JWT/live ACL, actua
     const registered = body(await f.http('POST', '/targets', targetInput(commandId)), 201), made = registered.registered as Data
     expect([made.commandId, made.slot]).toEqual([commandId, 2])
     const second = String(made.targetRef)
-    expect((registered.targets as Data[]).map(target => [target.slot, target.targetRef, target.appType, target.formUuid])).toEqual([
-      [1, first, 'synthetic_http_app', 'synthetic_http_form'], [2, second, 'synthetic_http_app', 'synthetic_http_form_two']])
+    expect(registered.targets).toEqual([
+      { slot: 1, targetRef: first, appType: 'synthetic_http_app', formUuid: 'synthetic_http_form' },
+      { slot: 2, targetRef: second, appType: 'synthetic_http_app', formUuid: 'synthetic_http_form_two' },
+    ])
     expect(await f.rows('integration_yida_target_registrations')).toEqual([expect.objectContaining({ command_id: commandId, slot: 2,
       target_ref: second, owner_id: principals.owner, tenant_id: tenant, workspace_id: null, credential_generation: 1 })])
     const targets = await f.rows('integration_yida_approved_target')

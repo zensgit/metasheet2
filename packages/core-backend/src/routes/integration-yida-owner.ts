@@ -21,7 +21,7 @@ export type YidaOwnerHttpPort = Pick<ReturnType<typeof createYidaOwnerRuntime>,
   & Partial<Pick<ReturnType<typeof createYidaOwnerRuntime>, 'multiTargetEnabled' | 'sheetSourceEnabled' | 'proveDraftOwner'
     | 'issueConfirmWritebackEnabled' | 'issueConfirmWriteback'>>
 export type YidaInitializationHttpPort = Readonly<{
-  status(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
+  status(actor: YidaOwnerActor, options: { signal: AbortSignal }, forTargets?: boolean): Promise<unknown>
   initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
   createConnectionFromInitialized?(actor: YidaOwnerActor,
     input: { commandId: string; name: string; confirm: true }, options: { signal: AbortSignal }): Promise<unknown>
@@ -264,19 +264,36 @@ function submission(value: unknown) {
   return { ...observed, reused: row.reused, status: row.status, externalWriteAttempted: row.externalWriteAttempted,
     businessVerified: false, durable: row.durable }
 }
+function credentialStatus(row: Data): { credentialGeneration?: number; credentialChangedAt?: string; credentialUnavailable?: true } {
+  if (Object.hasOwn(row, 'credentialUnavailable')) {
+    if (row.credentialUnavailable !== true || Object.hasOwn(row, 'credentialGeneration') || Object.hasOwn(row, 'credentialChangedAt')) fail()
+    return { credentialUnavailable: true }
+  }
+  const credentialGeneration = Object.hasOwn(row, 'credentialGeneration') ? integer(row.credentialGeneration, 1, 2147483647) : 1
+  if (credentialGeneration === 1) {
+    if (Object.hasOwn(row, 'credentialChangedAt')) fail()
+    return {}
+  }
+  if (!Object.hasOwn(row, 'credentialChangedAt')) return { credentialGeneration }
+  const credentialChangedAt = isoTime(row.credentialChangedAt)
+  const time = new Date(credentialChangedAt)
+  if (!Number.isFinite(time.valueOf()) || time.toISOString() !== credentialChangedAt) fail()
+  return { credentialGeneration, credentialChangedAt }
+}
 // Y2 target picker DTO: slot 1 first, ascending slots, owner-authorized no-store reply only.
 function targetSummaries(value: unknown) {
   if (!Array.isArray(value) || value.length < 1 || value.length > 16) fail()
   let previous = 0
   return value.map(item => {
-    const row = record(item, ['slot', 'targetRef', 'appType', 'formUuid'])
+    const row = record(item, ['slot', 'targetRef', 'appType', 'formUuid'], ['credentialGeneration', 'credentialChangedAt', 'credentialUnavailable'])
     const slot = integer(row.slot, previous + 1, 16)
     if (previous === 0 && slot !== 1) fail()
     previous = slot
-    return { slot, targetRef: id(row.targetRef), appType: literalId(row.appType), formUuid: literalId(row.formUuid) }
+    return { slot, targetRef: id(row.targetRef), appType: literalId(row.appType), formUuid: literalId(row.formUuid),
+      ...credentialStatus(row) }
   })
 }
-function targetsView(value: unknown) {
+function targetsView(value: unknown, includeUnavailable = true) {
   const row = record(value, ['targets', 'registered', 'canSend', 'tokenIssued', 'externalWriteAttempted'])
   if (row.canSend !== false || row.tokenIssued !== false || row.externalWriteAttempted !== false) fail()
   const targets = targetSummaries(row.targets)
@@ -284,10 +301,14 @@ function targetsView(value: unknown) {
   if (row.registered !== null) {
     const made = record(row.registered, ['commandId', 'slot', 'targetRef', 'draft'])
     registered = { commandId: id(made.commandId), slot: integer(made.slot, 2, 16), targetRef: id(made.targetRef), draft: draft(made.draft) }
-    if (!targets.some(target => target.targetRef === registered!.targetRef && target.slot === registered!.slot)) fail()
+    if (!targets.some(target => target.targetRef === registered!.targetRef && target.slot === registered!.slot
+      && !target.credentialUnavailable && target.credentialGeneration === undefined)) fail()
   }
+  // Older pages reject any new key even for a revoked generation-one target. Settings always see the marker.
+  if (!includeUnavailable) for (const target of targets) delete target.credentialUnavailable
   return { targets, registered, canSend: false, tokenIssued: false, externalWriteAttempted: false }
 }
+const targetAvailability = (req: Request) => req.headers['x-metasheet-yida-targets-version'] === '2'
 // Issue #7066 (saved-connection switch ON only): the same draft, a saved connection instead of material, and an
 // attestation that keeps the review reference only (organizationId and executionIdentity come from the connection).
 function initializationConnectionInput(value: unknown) {
@@ -463,15 +484,19 @@ function connectionTestView(value: unknown, commandId: string, formRequested: bo
     tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
 }
 function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
-  formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false) {
-  const row = record(value, ['commandId', 'status', 'draft', 'canSend', 'tokenIssued', 'externalWriteAttempted'])
-  if (!['ready', 'initialized'].includes(String(row.status)) || row.canSend !== false
+  formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false, forTargets = false) {
+  const row = record(value, ['commandId', 'status', 'draft', 'canSend', 'tokenIssued', 'externalWriteAttempted'],
+    ['credentialGeneration', 'credentialChangedAt', ...(forTargets && multiTargetEnabled ? ['credentialUnavailable'] : [])])
+  if ((row.status !== 'ready' && row.status !== 'initialized') || row.canSend !== false
     || row.tokenIssued !== false || row.externalWriteAttempted !== false
+    || (row.status === 'ready' && (Object.hasOwn(row, 'credentialGeneration') || Object.hasOwn(row, 'credentialChangedAt')
+      || Object.hasOwn(row, 'credentialUnavailable')))
     || (row.status === 'ready') !== (row.draft === null)) fail()
   // R-71 ⑦.5 has NO display bit here yet: the shipped web bundle parses this reply with a closed key set
   // (apps/web/src/services/integration/yidaInitialization.ts state()), so a reconcileEnabled key would break
   // it whenever the switch is on. The bit ships together with the panel and its tolerant parse (PR-B).
   return { commandId: id(row.commandId), status: row.status,
+    ...(row.status === 'initialized' ? credentialStatus(row) : {}),
     draft: row.draft === null ? null : draft(row.draft), canSend: false, tokenIssued: false, externalWriteAttempted: false, sendEnabled,
     // Present only while the switch reads exact 'true'. While OFF the key is absent, so a page still
     // running an older bundle (closed key set without it) keeps working on this backend.
@@ -600,7 +625,7 @@ function sendError(res: Response, error: unknown) {
   // not a conflict with the slot's state.
   const initializationStatus: Readonly<Record<string, number>> = { INPUT: 400, DENIED: 403, CONFLICT: 409, CANCELLED: 409,
     INACTIVE: 503, UNAVAILABLE: 503, ENCRYPTION_NOT_READY: 503, DISABLED: 403, FORM_READ_REQUIRED: 409,
-    APP_MISMATCH: 409, CONNECTION_REVOKED: 409 }
+    APP_MISMATCH: 409, CONNECTION_REVOKED: 409, IMPORT_CREDENTIALS_CHANGED: 409 }
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
   const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
@@ -755,16 +780,21 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   router.get('/initialization', route(200, async (req, owner, signal) => {
     empty(req.body)
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
-    const result = await initializationPort.status(owner, { signal })
+    const forTargets = targetAvailability(req)
+    const result = await initializationPort.status(owner, { signal }, forTargets)
     return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
-      savedConnectionsEnabled(), setupDraftsEnabled()))
+      savedConnectionsEnabled(), setupDraftsEnabled(), forTargets))
   }))
   router.post('/initialization', route(201, async (req, owner, signal) => {
     const input = initializationBody(req.body, savedConnectionsEnabled())
     if (!initializationPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.initialize(owner, input, { signal })
-    return dto(() => initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
-      savedConnectionsEnabled(), setupDraftsEnabled()))
+    return dto(() => {
+      const view = initialization(result, sendEnabled(), connectionTestEnabled(), multiTargetEnabled(), formFieldsReadEnabled(),
+        savedConnectionsEnabled(), setupDraftsEnabled())
+      if (view.status !== 'initialized' || view.credentialGeneration !== undefined) fail()
+      return view
+    })
   }))
   // Y2: list / register additional targets. While OFF these fall through to the generic 404 below.
   const whenMultiTarget = (handler: RequestHandler): RequestHandler => (req, res, next) => {
@@ -842,14 +872,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     empty(req.body)
     if (!initializationPort?.targets) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.targets(owner, { signal })
-    return dto(() => targetsView(result))
+    return dto(() => targetsView(result, targetAvailability(req)))
   })))
   router.post('/targets', whenMultiTarget(route(201, async (req, owner, signal) => {
     // Same closed body as initialization: its own material (or, issue #7066, a saved connection), draft and attestation.
     const input = initializationBody(req.body, savedConnectionsEnabled())
     if (!initializationPort?.registerTarget) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
     const result = await initializationPort.registerTarget(owner, input, { signal })
-    return dto(() => targetsView(result))
+    return dto(() => targetsView(result, targetAvailability(req)))
   })))
   // YiDa 发料确认日期回写 owner recovery entry (design baseline v2.3 §7.3, D5 b / D9; slice Y9). While the write-back
   // switch is OFF (exact 'true' only, read by the plugin core's own predicate through the runtime) the path falls
