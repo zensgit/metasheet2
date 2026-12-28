@@ -27,6 +27,7 @@ import {
   applyAddFollower,
   applyRemoveAssignee,
   applyRemoveFollower,
+  applyReplaceAssignee,
   applySwitchCompletionMode,
   type TaskMembershipStatus,
 } from '../tasks/task-membership'
@@ -46,7 +47,7 @@ import {
   validateSetParent,
   type TaskTreeNodes,
 } from '../tasks/task-tree'
-import { isPrintableId, isStorableText, isValidMemberId } from './task-create'
+import { fingerprintCommentCreate, isCreateKey, isPrintableId, isStorableText, isValidMemberId } from './task-create'
 import { taskCountsSignal } from './task-counts-realtime'
 import { newTaskCommentId, newTaskEventId } from './task-ids-runtime'
 import { enqueueTaskEventNotifications, type WrittenTaskEvent } from './task-notification-producer'
@@ -406,6 +407,55 @@ export async function removeAssignee(input: { orgId: string; actorId: string; ta
   return response
 }
 
+/** Hands one assignee's open part to someone else in one transaction; the status never changes. */
+export async function replaceAssignee(input: {
+  orgId: string
+  actorId: string
+  taskId: string
+  userId: string
+  body: unknown
+}): Promise<MembershipResponse> {
+  const counts = taskCountsSignal()
+  const response = await withOrgStructure(input.orgId, async (db) => {
+    const task = await loadTask(db, input.taskId, input.orgId)
+    const { assignees: rows } = await loadMembersForChange(db, task, input)
+    const fromUserId = requireMemberUserId(input.userId)
+    const toUserId = requireMemberUserId(bodyField(input.body, 'userId'))
+    if (fromUserId === toUserId) fail(422, 'INVALID_ASSIGNEES')
+    const now = new Date()
+    const result = applyReplaceAssignee({
+      mode: task.mode,
+      status: asMembershipStatus(task.status),
+      rows,
+      now,
+      actorId: input.actorId,
+      fromUserId,
+      toUserId,
+    })
+    if (result.ok === false) fail(409, result.reason === 'completed' ? 'ASSIGNEE_COMPLETED' : 'ASSIGNEES_CHANGED')
+    if (result.events.length > 0) {
+      // The same checks as `addAssignee`: never for the caller taking the part over themselves.
+      if (toUserId !== input.actorId) {
+        await assertActiveOrgMembers(db, input.orgId, [toUserId])
+        await assertTaskAccess(db, [toUserId])
+      }
+      await db.query(`DELETE FROM task_assignees WHERE task_id = $1 AND user_id = $2`, [input.taskId, fromUserId])
+      await db.query(
+        `INSERT INTO task_assignees (task_id, user_id, completed_at, assigned_by) VALUES ($1, $2, NULL, $3)`,
+        [input.taskId, toUserId, input.actorId],
+      )
+    }
+    const written = await writeMembershipEvents(db, input.taskId, result.events, now)
+    await enqueueTaskEventNotifications(db, { orgId: input.orgId, taskId: input.taskId, createdBy: task.createdBy, events: written })
+    if (result.events.length > 0) {
+      counts.note({ before: assigneeIds(rows), after: assigneeIds(result.rows) })
+    }
+    return membershipResponse(input.taskId, result.status, task.mode, result.rows)
+  })
+  counts.publish()
+  return response
+}
+
 function parseCompletionMode(value: unknown): TaskCompletionMode {
   if (value === 'all' || value === 'any') return value
   // M2 already owns this code for the same field on POST /api/tasks
@@ -685,10 +735,20 @@ function wrapClient(client: { query: (sql: string, params?: unknown[]) => Promis
   return { query: async (sql, params) => { const r = await client.query(sql, params); return { rows: r.rows as Row[] } } }
 }
 
+/**
+ * An optional `createKey` makes a resend of one submission safe: one comment, one `commented`
+ * event and one set of notifications, however often it arrives. The unique index decides between
+ * concurrent resends, so no lock beyond the task row's `FOR KEY SHARE` is taken. A replay passes
+ * the same task, membership and ability checks as a first send and is answered with the comment as
+ * it is now. The same key with another text, or for a comment since deleted, is 409.
+ */
 export async function addComment(input: { orgId: string; actorId: string; taskId: string; body: unknown }): Promise<CommentJson> {
   const task = await loadTask(plainDb, input.taskId, input.orgId)
   await assertRowAbility(plainDb, { taskId: input.taskId, actorId: input.actorId, createdBy: task.createdBy, ability: 'comment' })
   const body = requireCommentBody(input.body)
+  const createKey = bodyField(input.body, 'createKey')
+  if (createKey !== undefined && !isCreateKey(createKey)) fail(422, 'INVALID_CREATE_KEY')
+  const fingerprint = createKey === undefined ? null : fingerprintCommentCreate(body)
   const id = newTaskCommentId()
   return transaction(async (client) => {
     const db = wrapClient(client)
@@ -698,9 +758,25 @@ export async function addComment(input: { orgId: string; actorId: string; taskId
     await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     await lockLiveTaskForComment(db, input.taskId, input.orgId)
     const insertResult = await db.query(
-      `INSERT INTO task_comments (id, task_id, author_id, body) VALUES ($1, $2, $3, $4) RETURNING created_at`,
-      [id, input.taskId, input.actorId, body],
+      `INSERT INTO task_comments (id, task_id, author_id, body, create_key, create_key_fingerprint)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (task_id, author_id, create_key) WHERE create_key IS NOT NULL DO NOTHING
+       RETURNING created_at`,
+      [id, input.taskId, input.actorId, body, createKey ?? null, fingerprint],
     )
+    if (insertResult.rows.length === 0) {
+      // The insert waited for the earlier send to commit. This is a new statement under READ
+      // COMMITTED, so it sees that row.
+      const earlier = (await db.query(
+        `SELECT id, task_id, author_id, body, deleted_at, created_at, create_key_fingerprint FROM task_comments
+         WHERE task_id = $1 AND author_id = $2 AND create_key = $3`,
+        [input.taskId, input.actorId, createKey],
+      )).rows[0]
+      if (!earlier || earlier.deleted_at !== null || earlier.create_key_fingerprint !== fingerprint) {
+        fail(409, 'CREATE_KEY_CONFLICT')
+      }
+      return commentJson(toCommentView(toCommentRow(earlier)))
+    }
     const createdAtRaw = insertResult.rows[0]?.created_at
     const createdAt = createdAtRaw instanceof Date ? createdAtRaw : new Date(String(createdAtRaw))
     const eventId = newTaskEventId()

@@ -1,7 +1,8 @@
 /**
  * iPaaS S4-d — the one row a person picked for a preview, read with that person's OWN multitable rights: the same
  * permission primitives the YiDa owner's sheet read uses (yida-sheet-source-host.ts), never a plugin or elevated
- * read. Its values may leave as a business key, so export capability is required as it is there.
+ * read. Its values may leave as a business key, so export capability is required as it is there. Not in a fill: what
+ * leaves, and where to, was the choice of the rule's creator.
  */
 import type { Request } from 'express'
 import type { RunValueScalar } from '../multitable/automation-step-outputs'
@@ -17,13 +18,13 @@ function isScalar(value: unknown): value is RunValueScalar {
 /** Null whenever the row cannot be used, whatever the cause: not there, not readable, or a declared column is not. */
 export async function readPickedRow(
   req: Request,
-  input: { sheetId: string; recordId: string; columns: Readonly<Record<string, string>> },
+  input: { sheetId: string; recordId: string; columns: Readonly<Record<string, string>>; fill?: boolean },
   deps: PickedRowDependencies,
 ): Promise<PickedRow | null> {
   try {
     const { sheetId, recordId } = input
     const access = await deps.resolveAccess(req, sheetId)
-    if (!access.userId || !access.canRead || !access.canExport || !access.live || access.bounded) return null
+    if (!access.userId || !access.canRead || !(input.fill || access.canExport) || !access.live || access.bounded) return null
     const fields = await deps.loadFields(sheetId)
     const readable = await deps.readableFieldIds(sheetId, access.userId, fields, access.capabilities)
     const types = new Map(fields.map(({ id, type }) => [id, type]))

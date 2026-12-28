@@ -517,6 +517,7 @@ npx vitest run tests/useAuth.spec.ts tests/useSessionOrg.spec.ts tests/Attendanc
 # Full-path token per this block; enrolment pinned by
 # packages/core-backend/tests/unit/network-unavailable-copy-ci-wiring.test.ts (same lane).
 npx vitest run \
+  tests/AttendanceRoster.spec.ts \
   tests/AttendanceReportFieldsSection.spec.ts \
   tests/api.spec.ts \
   tests/delete-fallback.spec.ts \
@@ -623,7 +624,7 @@ npx vitest run \
 # Attendance group list-detail closeout (#4354): these existing specs carry the
 # four-stage interaction and focused admin-rail behavior. Run them in an isolated
 # single fork because attendance-admin-regressions is intentionally a large mounted suite.
-NODE_OPTIONS=--max-old-space-size=8192 npx vitest run attendance-admin-regressions attendance-group-fixed-schedule useAttendanceAdminRailNavigation attendance-experience-entrypoints --pool=forks --poolOptions.forks.singleFork=true --reporter=dot
+NODE_OPTIONS=--max-old-space-size=8192 npx vitest run attendance-admin-regressions tests/AttendanceSetupReadiness.spec.ts attendance-group-fixed-schedule useAttendanceAdminRailNavigation attendance-experience-entrypoints --pool=forks --poolOptions.forks.singleFork=true --reporter=dot
 # Employee overview 常用 icons (PR #5146 P1-3): these four specs must run in the required
 # web-tests lane, not only locally. Tokens are exact basenames; none is a substring of
 # another token already in this script (verified against useAttendanceAdmin*).
@@ -881,8 +882,8 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # file on disk (`usePlmExportActions.ts`, the source module, is not `*.spec.ts` and is never
 # collected as a test by vitest's default include glob regardless of this token).
 #
-# 接入向导「开始使用」(P0-4, 2026-09-08) added `StockPreparationGettingStarted` — a NEW spec for the
-# new six-step wizard component that mounts at the top of the install tab. Substring-collision
+# 接入向导「部署」(P0-4, 2026-09-08) added `StockPreparationGettingStarted` — the spec for the
+# wizard, now a separate page under the existing `getting-started` key. Substring-collision
 # checked: `StockPreparationGettingStarted` shares only the common `StockPreparation` prefix with
 # every sibling token in this list, none of which extend into "GettingStarted", and it is not a
 # substring of any of them either; it matches exactly one file on disk. The install tab's own mount
@@ -1044,9 +1045,9 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # batch before wiring.
 #
 #
-# 左栏 rail（工作 / 部署与接入 / 帮助）+ D2 落地页 (P1-1, 2026-09-08): ONE token added,
+# 左栏 rail（工作 / 部署与接入 / 帮助）+ 默认页 (P1-1, 2026-09-08): ONE token added,
 # `StockPreparationRail` — the NEW spec (apps/web/tests/StockPreparationRail.spec.ts) for the grouped
-# vertical rail that replaced the horizontal tab strip, and for the D2=A landing that came with it:
+# vertical rail that replaced the horizontal tab strip and for the default page.
 # R-01 it is STILL one tablist (same `stock-prep-tabs` container, role=tablist, the new
 # aria-orientation=vertical, every item still role=tab under its ORIGINAL `stock-prep-tab-<key>`, and
 # the role=tab count equals the testid count so a GROUP HEADING can never become a tab); R-02 per-item
@@ -1055,9 +1056,9 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # leaving an empty heading; R-03 深度工具 ▾ folds all seven legacy MVP tabs, starts `hidden`, opens on
 # click, and a folded tab still activates its panel (折叠不下线); R-04 the narrow-screen form is a media
 # query rather than a second, conditionally-rendered container (the R11 lesson from
-# ApprovalCenterView's no-op split div); the four D2 landing postures at the DOM level
-# (未装完→开始使用 / 装完→记录与排查 / 读不到→开始使用 / 一线→今天要处理, the last of which also
-# asserts the operator issues NO preflight read at all); `?tab=` accepting old and new keys; and the
+# ApprovalCenterView's no-op split div); 项目列表 opens without a preflight for everyone who can see
+# it, including admins. Queue-only readers start on 数据冲突确认. The suite also covers
+# `?tab=` accepting old and new keys, including `getting-started` for 部署, and the
 # 位置纪律 pin that `stock-prep-admin-action-notice` is still outside the whole v-if/v-else-if chain.
 # `StockPreparationWorkspace.spec.ts` / `StockPreparationProjectBoard.spec.ts` /
 # `stockPrepPermissionMatrix.spec.ts` all changed in the SAME wave and are already tokenized — no new
@@ -1741,6 +1742,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
 # iPaaS S4-d (2026-12-23): `multitable-automation-steps-preview.spec.ts`, a full file name at its case-insensitive
 # position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
+# Row fill (2026-12-26): `multitable-row-fill.spec.ts` follows `multitable-rollup-aggregation-fe` and
+# `multitable-call-connection-authoring.spec.ts` precedes the editor spec. Neither overlaps another token.
 # iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
 # position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
 # iPaaS S4-c (2026-12-23): `multitable-transform-records-editor.spec.ts`, a full file name at its case-insensitive
@@ -1763,7 +1766,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
 # file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
 # manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Invitation page (2026-12-26): ONE token added, `AcceptInviteView.spec.ts`, the new spec of
+# src/views/AcceptInviteView.vue, which no CI entry ran before. Inserted at its case-insensitive position, before
+# `accountAvatar.spec.ts`. It matches exactly one file under apps/web/tests, and a substring check in BOTH directions
+# over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
@@ -1972,6 +1981,7 @@ exec npx vitest run \
   directoryManagementView \
   directoryMemberComparison \
   employeeCardOAuthFlow \
+  EmployeeDirectoryView.spec.ts \
   executionHistory.spec.ts \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
@@ -2063,6 +2073,7 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-authoring.spec.ts \
   multitable-call-connection-editor.spec.ts \
   multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
@@ -2203,6 +2214,7 @@ exec npx vitest run \
   multitable-richtext-wiring \
   multitable-role-workspace \
   multitable-rollup-aggregation-fe \
+  multitable-row-fill.spec.ts \
   multitable-run-integration-job-editor \
   multitable-scoped-permissions \
   multitable-sheet-cursor-state \
@@ -2413,6 +2425,7 @@ exec npx vitest run \
   templateGalleryFilter \
   tests/adminAuditView.spec.ts \
   tests/authorizationAuditFeed.spec.ts \
+  tests/directory-web-login.spec.ts \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-batch-clarification.spec.ts \
@@ -2438,6 +2451,7 @@ exec npx vitest run \
   todoCountsRealtime \
   ui-foundation-style-guard \
   uiFoundationTexture \
+  use-notification-inbox.spec.ts \
   useApprovalBatchActions \
   useApprovalDirectory \
   useAttendanceAdminConfig \

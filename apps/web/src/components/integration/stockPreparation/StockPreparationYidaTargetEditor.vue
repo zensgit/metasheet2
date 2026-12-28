@@ -1,5 +1,5 @@
 <template>
-  <section class="target-edit" data-testid="sp-yida-target-editor" @input="touched = true" @change="touched = true">
+  <section class="target-edit" data-testid="sp-yida-target-editor">
     <header>
       <strong>{{ !target ? '添加宜搭目标' : previous ? '编辑推送配置' : '关联本表' }}</strong>
       <button type="button" :disabled="saving" data-testid="sp-target-cancel" @click="emit('close')">返回列表</button>
@@ -25,6 +25,7 @@ type="button" :disabled="saving" data-testid="sp-target-connection-toggle"
       </button>
     </div>
     <StockPreparationYidaConnectionReuse
+      ref="connection"
       v-show="!catalog || showConnection"
       :state="state" :session-client="sessionClient" :locked="saving" for-target
       :preset="target ? { ...target, connectionId: previous?.connectionId } : undefined"
@@ -101,21 +102,22 @@ const name = ref(props.previous?.name ?? (primary.value ? '产品资料表' : ''
 const viewId = ref(props.previous?.viewId ?? ''), enabled = ref(props.previous?.enabled ?? true)
 const reviewRef = ref(''), confirmed = ref(false), register = ref(false), saving = ref(false), error = ref('')
 const catalog = shallowRef<YidaTargetCatalog | null>(null)
-// Input events bubble up from every field, including the credential inputs of the connection picker.
-const touched = ref(false)
-defineExpose({ dirty: touched, saving })
+const connection = ref<InstanceType<typeof StockPreparationYidaConnectionReuse>>()
+const initialName = name.value
 const rows = ref<YidaSheetMapping[]>([])
 const unknownView = computed(() => !!viewId.value && !props.views.some(view => view.id === viewId.value))
 const duplicate = computed(() => !target.value && props.targets.some(item => item.appType === catalog.value?.appType && item.formUuid === catalog.value?.formUuid))
 const unavailable = computed(() => props.previous?.config.fieldMap.some(entry => !rows.value.some(row => row.target === entry.target)))
 // Every re-read clears the catalog first. What was filled in waits here until the same form is read again.
 const draft = shallowRef<{ appType: string; formUuid: string; rows: YidaSheetMapping[] } | null>(null)
+const dirty = computed(() => name.value !== initialName || viewId.value !== (props.previous?.viewId ?? '')
+  || enabled.value !== (props.previous?.enabled ?? true) || !!connection.value?.dirty || !!catalog.value || !!draft.value)
+defineExpose({ dirty, saving })
 const rereadNote = ref('')
 function readCatalog(value: YidaTargetCatalog | null) {
   if (catalog.value) draft.value = { appType: catalog.value.appType, formUuid: catalog.value.formUuid, rows: rows.value }
   showConnection.value = false
   catalog.value = value
-  if (value) touched.value = true
   const kept = value && draft.value?.appType === value.appType && draft.value.formUuid === value.formUuid ? draft.value.rows : []
   rows.value = value ? targetMappingRows(value, props.fields, primary.value, props.previous, kept) : []
   rereadNote.value = kept.length ? describeReread(kept) : ''

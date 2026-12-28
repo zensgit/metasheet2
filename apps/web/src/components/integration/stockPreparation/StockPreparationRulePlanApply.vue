@@ -317,7 +317,7 @@ header { justify-content: space-between; }
 .filters { gap: 8px 20px; }
 .actions { justify-content: flex-end; }
 h3, p { margin: 0; overflow-wrap: anywhere; }
-h3 { font-size: 1.05rem; }
+h3 { font-size: var(--ms-font-size-section-title); }
 h3:focus { outline: none; }
 .muted, small { color: var(--ms-text-2, #596b82); }
 small { display: block; }

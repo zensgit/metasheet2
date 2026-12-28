@@ -74,6 +74,7 @@ const port = {
   refuse: null as string | null,
   denyKeyedFor: null as string | null,
   share: undefined as unknown,
+  sharedConfigId: undefined as string | undefined,
   ownerId: undefined as string | undefined,
 }
 
@@ -102,7 +103,7 @@ const storedRule = (extra: Row = {}): Row => ({
   ...extra,
 })
 
-function makeService(options: { memberships?: string[]; registeredTenant?: string | null } = {}) {
+function makeService(options: { memberships?: string[]; registeredTenant?: string | null; unreadable?: RegExp } = {}) {
   const rules = new Map<string, Row>()
   let writes = 0
   const parsed = (values: Row) => Object.fromEntries(Object.entries(values).map(([key, value]) => [
@@ -131,12 +132,15 @@ function makeService(options: { memberships?: string[]; registeredTenant?: strin
     selectFrom: (table: string) => builder('select', table),
     updateTable: (table: string) => builder('update', table),
   }
-  const { memberships = [TENANT], registeredTenant = TENANT } = options
+  const { memberships = [TENANT], registeredTenant = TENANT, unreadable } = options
   const queryFn = vi.fn(async (sql: string, params: unknown[] = []) => {
+    if (unreadable?.test(sql)) throw new Error('unreadable')
     if (/FROM user_orgs/i.test(sql)) return { rows: memberships.map((org_id) => ({ org_id })), rowCount: memberships.length }
     if (/FROM meta_fields WHERE sheet_id = \$1 AND id = ANY/.test(sql) && params[0] === SHEET) {
-      const known: Record<string, string> = { fld_item: 'string', fld_done: 'boolean', fld_files: 'attachment' }
-      return { rows: (params[1] as string[]).flatMap((id) => (known[id] ? [{ id, type: known[id] }] : [])), rowCount: 0 }
+      const known: Record<string, string> = { fld_item: 'string', fld_done: 'boolean', fld_files: 'attachment', fld_plm: 'string', fld_fixed: 'number' }
+      const properties: Record<string, unknown> = { fld_plm: { humanWriteLock: 'plm_system' }, fld_fixed: { readOnly: true } }
+      const property = (id: string) => (/^SELECT [^*]*\bproperty\b/.test(sql) ? { property: properties[id] ?? {} } : {})
+      return { rows: (params[1] as string[]).flatMap((id) => (known[id] ? [{ id, type: known[id], ...property(id) }] : [])), rowCount: 0 }
     }
     if (/FROM integration_stock_prep_project_target WHERE sheet_id = \$1/.test(sql) && params[0] === SHEET && registeredTenant) {
       return { rows: [{ sheet_id: SHEET, tenant_id: registeredTenant, project_no: 'P-1', status: 'active', object_id: 'obj_1' }], rowCount: 1 }
@@ -177,20 +181,21 @@ beforeEach(() => {
   authority.unavailable = false
   authority.asked = []
   authority.owner = 'active'
-  Object.assign(port, { described: [], reads: 0, refuse: null, denyKeyedFor: null, share: undefined, ownerId: undefined })
+  Object.assign(port, { described: [], reads: 0, refuse: null, denyKeyedFor: null, share: undefined, sharedConfigId: undefined, ownerId: undefined })
   registerConnectionCallPort('plugin-integration-core', {
     async describeRead({ context, operation, acceptShared }) {
       const user = context.user.id
       port.described.push({ user, configId: operation.configId, workspaceId: operation.workspaceId })
       if (port.denyKeyedFor === user && operation.configId === 'cfg_keyed') return { ok: false, reason: 'principal_unauthorized' }
       if (port.refuse) return { ok: false, reason: port.refuse }
-      if (port.share && !acceptShared) return { ok: false, reason: 'system_unavailable' }
+      const share = !port.sharedConfigId || port.sharedConfigId === operation.configId ? port.share : undefined
+      if (share && !acceptShared) return { ok: false, reason: 'system_unavailable' }
       if (!COLUMNS[operation.configId]) return { ok: false, reason: 'operation_not_found' }
       return {
         ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: 'ws_row',
         contentKey: `content-${operation.configId}`, mode: 'list_page', rowSource: 'adapter_records',
         requiredNamedInputs: operation.configId === 'cfg_keyed' ? ['key'] : [], columns: COLUMNS[operation.configId],
-        ...(port.share && port.ownerId !== user ? { share: port.share } : {}),
+        ...(share && port.ownerId !== user ? { share } : {}),
       }
     },
     async callRead() { port.reads += 1; return {} },
@@ -343,11 +348,20 @@ describe('the reference graph', () => {
     expect(await refusal(h, h.create(body(actions)))).toContain(needle)
   })
 
-  it.each(['Hello {{steps.items.output.count}}', '{{ steps.items.output.count }}', 'steps.items.output.count'])('refuses %j in an action that would render it blank', async (text) => {
+  it.each([
+    'Hello {{steps.items.output.count}}', '{{ steps.items.output.count }}', 'Hi {{ steps.v2.pdf }}',
+    'steps.items.output.count', ' steps.items.output.first.itemCode\n',
+  ])('refuses %j in an action that would render it blank', async (text) => {
     const h = makeService()
     expect(await refusal(h, h.create(body([items, notify({ nested: [{ text }] })])))).toContain('only call_connection inputs')
     // Also once the call itself is gone.
     expect(await refusal(h, h.create(body([notify({ text })])))).toContain('only call_connection inputs')
+  })
+
+  it.each(['steps.v2.pdf is ready', 'steps.items.output', 'steps.items.output.count rows'])('takes %j for ordinary text', async (text) => {
+    const h = makeService()
+    await h.create(body([items, notify({ nested: [{ text }] })]))
+    await h.create(body([notify({ text })]))
   })
 
   it('leaves such text alone in ordinary rules while step outputs are off', async () => {
@@ -456,6 +470,11 @@ describe('a rule that reads from a picked row', () => {
       expect(h.rules.get(rule.id)).toMatchObject({ enabled: false, action_config: { rowInput: { ...rowInput, writeBack: { fld_item: 'out' } } } })
     })
 
+    it('may read a field only the PLM pull writes', async () => {
+      const h = makeService()
+      await h.create(body([byRow({ rowInput: { columns: { item: 'fld_plm' }, writeBack: { fld_item: 'name' } } })], off))
+    })
+
     it('is still never switched on', async () => {
       const h = makeService()
       expect(await refusal(h, h.create(body([back({ fld_item: 'name' })])))).toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
@@ -465,6 +484,8 @@ describe('a rule that reads from a picked row', () => {
       ['a column only the first step has', [back({ fld_item: 'name' }), shape({ fromStep: 'found' }, 'name')], 'names a column the last'],
       ['a field of another sheet', [back({ fld_other: 'name' })], 'field of this sheet'],
       ['a field of the wrong kind', [back({ fld_files: 'name' })], 'field of this sheet'],
+      ['a field only the PLM pull writes', [back({ fld_item: 'name', fld_plm: 'name' })], 'rowInput.writeBack.fld_plm must be a field people may edit'],
+      ['a read-only field', [back({ fld_fixed: 'name' })], 'rowInput.writeBack.fld_fixed must be a field people may edit'],
     ])('refuses %s', async (_label, actions, needle) => {
       const h = makeService()
       expect(await refusal(h, h.create(body(actions as Action[], off)))).toContain(needle)
@@ -474,6 +495,77 @@ describe('a rule that reads from a picked row', () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', value)
       const h = makeService()
       expect(await refusal(h, h.create(body([back({ fld_item: 'name' })], off)))).toMatch(/^ROW_WRITEBACK_DISABLED: /)
+    })
+
+    describe('row fill', () => {
+      const flag = 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED'
+      const input = { ...rowInput, writeBack: { fld_item: 'name' }, forEditors: true }
+      const fill = byRow({ rowInput: input })
+      beforeEach(() => { vi.stubEnv(flag, 'true') })
+
+      it('keeps the opt-in through save, reload and serialization', async () => {
+        const h = makeService()
+        const { id } = await h.create(body([fill], off))
+        const rule = serializeAutomationRule((await h.service.getRule(id))!)
+        expect(rule.actionConfig.rowInput).toEqual(input)
+        expect(parsePersistedCallConnectionConfig(rule.actions?.[0].config)?.rowInput).toEqual(input)
+      })
+
+      it.each([
+        ...[false, 'true', 1, null].map((forEditors) => ({ ...input, forEditors })),
+        { ...rowInput, forEditors: true },
+        { ...input, writeBack: {} },
+      ])('refuses %j both on save and on reload', async (rowInput) => {
+        const h = makeService()
+        expect(await refusal(h, h.create(body([byRow({ rowInput })], off)))).toMatch(/^VALIDATION_ERROR: .*rowInput\./)
+        expect(parsePersistedCallConnectionConfig(stamped('cfg_keyed', { rowInput }))).toBeNull()
+      })
+
+      it.each([undefined, 'false', 'TRUE', '1', ' true'])('refuses an opt-in while its switch is %j', async (value) => {
+        vi.stubEnv(flag, value)
+        const h = makeService()
+        expect(await refusal(h, h.create(body([fill], off)))).toMatch(/^ROW_FILL_DISABLED: /)
+        expect(port.described).toHaveLength(0)
+        await h.create(body([back(input.writeBack)], off))
+      })
+
+      it('refuses a share on a later read even when the first is private', async () => {
+        const h = makeService()
+        port.share = SHARE
+        port.sharedConfigId = 'cfg_list'
+        const first = byRow({ rowInput: { ...input, writeBack: { fld_item: 'qty' } } })
+        expect(await refusal(h, h.create(body([first, call()], off)))).toMatch(/^ROW_FILL_SHARED_CONNECTION: /)
+        expect(port.described.map(({ configId }) => configId)).toEqual(['cfg_keyed', 'cfg_list'])
+      })
+
+      it.each([COLLEAGUE, null])('only the creator may opt in or edit any step while opted in (actor %j)', async (actor) => {
+        const h = makeService()
+        h.seed(off)
+        expect(await refusal(h, h.patch({ actions: [fill] }, actor))).toMatch(/^ROW_FILL_CREATOR_ONLY: /)
+        await h.patch({ actions: [fill] })
+        expect(await refusal(h, h.patch({ actions: [fill, notify()] }, actor))).toMatch(/^ROW_FILL_CREATOR_ONLY: /)
+      })
+
+      it('compares a pair-only edit to the first snapshot even if the trigger check sees the requested actions', async () => {
+        const h = makeService()
+        h.seed({ ...off, actions: null })
+        const before = await h.service.getRule('atr_1')
+        await h.patch({ actionConfig: fill.config })
+        vi.spyOn(h.service, 'getRule').mockResolvedValueOnce(before)
+        expect(await refusal(h, h.patch({ actionConfig: fill.config, triggerConfig: CRON }, COLLEAGUE))).toMatch(/^ROW_FILL_CREATOR_ONLY: /)
+      })
+
+      it('lets a colleague rename, resave unchanged actions or remove the opt-in', async () => {
+        const h = makeService()
+        h.seed(off)
+        await h.patch({ actions: [fill] })
+        expect(await h.patch({ actions: [fill] }, COLLEAGUE)).toMatchObject({ action_config: { rowInput: input } })
+        vi.stubEnv(flag, 'false')
+        expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^ROW_FILL_DISABLED: /)
+        expect(await h.patch({ name: 'renamed' }, COLLEAGUE)).toMatchObject({ name: 'renamed' })
+        const rule = await h.patch({ actions: [back(input.writeBack)] }, COLLEAGUE)
+        expect(rule?.action_config?.rowInput).toEqual({ ...rowInput, writeBack: input.writeBack })
+      })
     })
   })
 
@@ -712,6 +804,14 @@ describe('where the action may stand', () => {
       expect(port.reads).toBe(0)
     })
 
+    it('names a branch read that cannot be used to the creator alone', async () => {
+      const h = makeService()
+      h.seed({ ...saved(), enabled: false })
+      port.refuse = 'system_inactive'
+      expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^CALL_CONNECTION_OPERATION_UNAVAILABLE: actions\[0\]\.config\.defaultBranch\.actions\[0\]\.config\.operation .*\(system_inactive\)/)
+      expect(await refusal(h, h.patch({ enabled: true }, COLLEAGUE))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
+    })
+
     it('checks the onError switch for a branch-only read both at save and at enable', async () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'false')
       const h = makeService()
@@ -749,6 +849,9 @@ describe('where the action may stand', () => {
       vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'false')
       expect(await retry()).toMatchObject({ status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: expect.stringContaining('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED') })
       h.seed(saved())
+      vi.stubEnv(STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV, 'false')
+      expect(await retry()).toMatchObject({ status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: expect.stringContaining('project-sheet registry') })
+      vi.stubEnv(STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV, 'true')
       expect(await retry()).toMatchObject({ execution: { id: 'axe_2' } })
     })
 
@@ -841,14 +944,23 @@ describe('where the action may stand', () => {
 
 describe('whose authority', () => {
   it.each([
-    ['no tenant', { memberships: [] }, 'none found'],
-    ['two tenants', { memberships: [TENANT, 'tenant_2'] }, 'several found'],
-    ['a sheet of another tenant', { registeredTenant: 'tenant_2' }, "registered to the creator's tenant"],
-    ['an ordinary sheet', { registeredTenant: null }, 'active registered project sheet'],
-  ])('refuses %s', async (_label, options, needle) => {
+    ['no tenant', { memberships: [] }, /^CALL_CONNECTION_CREATOR_ORG: .*none found/],
+    ['two tenants', { memberships: [TENANT, 'tenant_2'] }, /^CALL_CONNECTION_CREATOR_ORG: .*several found/],
+    ['a creator whose tenants cannot be read', { unreadable: /FROM user_orgs/ }, /^CALL_CONNECTION_CHECK_UNAVAILABLE: .*membership could not be read/],
+    ['a sheet of another tenant', { registeredTenant: 'tenant_2' }, /^CALL_CONNECTION_SHEET_NOT_PROJECT: .*registered to the creator's tenant/],
+    ['an ordinary sheet', { registeredTenant: null }, /^CALL_CONNECTION_SHEET_NOT_PROJECT: .*active registered project sheet/],
+    ['a sheet whose registration cannot be read', { unreadable: /FROM integration_stock_prep_project_target/ }, /^CALL_CONNECTION_CHECK_UNAVAILABLE: .*registration could not be read/],
+  ])('refuses %s', async (_label, options, refused) => {
     const h = makeService(options)
-    expect(await refusal(h, h.create(body([call()])))).toContain(needle)
+    expect(await refusal(h, h.create(body([call()])))).toMatch(refused)
     expect(port.described).toEqual([])
+  })
+
+  it('refuses a rule without a creator, and every sheet while there are no project sheets', async () => {
+    const h = makeService()
+    expect(await refusal(h, h.create(body([call()]), null))).toMatch(/^CALL_CONNECTION_CREATOR_ORG: /)
+    vi.stubEnv(STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV, 'false')
+    expect(await refusal(h, h.create(body([call()])))).toMatch(/^PROJECT_SHEETS_DISABLED: /)
   })
 
   it('refuses a creator the port refuses, naming only the closed reason', async () => {
@@ -883,6 +995,24 @@ describe('whose authority', () => {
     expect(port.described.at(-1)!.user).toBe(COLLEAGUE)
   })
 
+  it('tells the creator alone why a read of the stored rule cannot be used', async () => {
+    const h = makeService()
+    const enable = (actor: string) => refusal(h, h.patch({ enabled: true }, actor))
+    port.refuse = 'system_inactive'
+    h.seed({ enabled: false })
+    expect(await enable(CREATOR)).toBe("CALL_CONNECTION_OPERATION_UNAVAILABLE: actions[0].config.operation cannot be used by the rule's creator (system_inactive); the rule was not saved")
+    expect(await enable(COLLEAGUE)).toBe("CALL_CONNECTION_USER_UNAUTHORIZED: you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run")
+    h.seed({ enabled: false, actions: null })
+    expect(await enable(CREATOR)).toContain(': actionConfig.operation cannot be used')
+    port.refuse = null
+    port.denyKeyedFor = CREATOR
+    h.seed({ enabled: false, actions: [stamped('cfg_list'), stamped('cfg_keyed', { inputs: { key: 'A' } })].map((config) => ({ type: 'call_connection', config })) })
+    expect(await enable(CREATOR)).toContain(': actions[1].config.operation cannot be used')
+    authority.unavailable = true
+    expect(await enable(CREATOR)).toMatch(/^CALL_CONNECTION_OPERATION_UNAVAILABLE: .*\(authority_unavailable\)/)
+    expect(await enable(COLLEAGUE)).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
+  })
+
   it('a rule can always be switched off, by anyone who may edit it, with everything else gone', async () => {
     authority.authorized.clear()
     clearConnectionCallPortForTest()
@@ -914,7 +1044,10 @@ describe('whose authority', () => {
     await h.patch({ enabled: true })
     const archived = makeService({ registeredTenant: null })
     archived.seed(seed)
-    expect(await refusal(archived, archived.patch({ enabled: true }))).toContain('active registered project sheet')
+    expect(await refusal(archived, archived.patch({ enabled: true }))).toMatch(/^CALL_CONNECTION_SHEET_NOT_PROJECT: .*active registered project sheet/)
+    const unreadable = makeService({ unreadable: /FROM integration_stock_prep_project_target/ })
+    unreadable.seed(seed)
+    expect(await refusal(unreadable, unreadable.patch({ enabled: true }))).toMatch(/^CALL_CONNECTION_CHECK_UNAVAILABLE: /)
   })
 
   it.each([undefined, 'TRUE', ' true', '1'])('while scheduled reads are off (%s), such a rule is stored switched off only', async (value) => {
@@ -976,7 +1109,11 @@ describe('whose authority', () => {
     internals.approvalBridgeService = { hasCreatedApprovalForAnyExecution: async () => false }
     internals.executeRule = vi.fn(async () => ({ id: 'axe_2' }))
     const spent = () => internals.queryFn.mock.calls.filter(([sql]) => /first_retry_attempted_at = NOW/.test(String(sql))).length
-    expect(await h.service.retryExecution('axe_1', OUTSIDER)).toMatchObject({ status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED' })
+    const unauthorized = { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: "you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run" }
+    expect(await h.service.retryExecution('axe_1', OUTSIDER)).toEqual(unauthorized)
+    port.refuse = 'system_inactive'
+    expect(await h.service.retryExecution('axe_1', CREATOR), 'a save tells the creator more').toEqual(unauthorized)
+    port.refuse = null
     vi.stubEnv(CALL_FLAG, 'false')
     expect(await h.service.retryExecution('axe_1', COLLEAGUE)).toMatchObject({ status: 409, code: 'CALL_CONNECTION_DISABLED' })
     vi.stubEnv(CALL_FLAG, 'true')

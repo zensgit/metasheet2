@@ -32,6 +32,8 @@ const listFullSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
+  integrationAutomationRowWriteBack: false,
+  integrationAutomationRowFill: false,
   integrationAutomationCallConnectionSchedule: true as boolean,
 }))
 
@@ -250,6 +252,8 @@ describe('call_connection rule editor', () => {
   beforeEach(() => {
     flagState.integrationAutomationCallConnection = false
     flagState.automationStepOutputs = false
+    flagState.integrationAutomationRowWriteBack = false
+    flagState.integrationAutomationRowFill = false
     listReads.mockReset()
     listSystems.mockReset()
     listFullSystems.mockReset()
@@ -301,6 +305,17 @@ describe('call_connection rule editor', () => {
     expect(fieldInput(box, 'callConnectionStepKey').value).toBe('orders')
   })
 
+  it('says first of all which sheets such a rule can be on', async () => {
+    flagState.integrationAutomationCallConnection = true
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: {} }] }) })
+    await flush()
+    const first = () => panel(container).firstElementChild?.textContent?.trim()
+    expect(first()).toBe('带读取步骤的规则只能放在本组织已登记、在用的项目表上。')
+    useLocale().setLocale('en')
+    await flush()
+    expect(first()).toBe('A rule with a read step can only be on a registered, active project sheet of this organization.')
+  })
+
   it('req 2: groups own and shared reads and keeps only missing connections unmatched', async () => {
     listReads.mockResolvedValue(READS)
     listSystems.mockResolvedValue(SYSTEMS)
@@ -331,6 +346,28 @@ describe('call_connection rule editor', () => {
     expect(q(container, '[data-field="callConnectionUnlisted"]')?.getAttribute('role')).toBe('status')
     expect(q(container, '[data-field="callConnectionUnlisted"]')?.textContent?.trim())
       .toBe('有 1 条已批准的读取找不到对应连接，没有列出来。')
+  })
+
+  it('tells reads of the same table apart by connection and version, leaving out what is not known', async () => {
+    listReads.mockResolvedValue([
+      { ...ORDERS, version: 1 },
+      { ...ORDERS, id: 'cfg_orders_2', version: 2 },
+      { ...SHARED, object: ORDERS.object, version: 1 },
+      { ...LINES, systemId: 'sys_unnamed' },
+    ])
+    listSystems.mockResolvedValue([
+      { id: 'sys_sql', access: 'own', name: '总部库' },
+      { id: 'sys_unnamed', access: 'own' },
+      { id: 'sys_shared', access: 'shared', name: '分厂库' },
+    ])
+    const { container } = mountEditor({ rule: rule() })
+    await flush()
+    expect(epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).map((opt) => opt.textContent)).toEqual([
+      '总部库 · 销售订单 · 单条 · v1',
+      '总部库 · 销售订单 · 单条 · v2',
+      '订单行 · 列表',
+      '分厂库 · 销售订单 · 单条 · v1',
+    ])
   })
 
   it('none reads are not options, are counted, and do not hide the only non-empty group name', async () => {
@@ -407,7 +444,7 @@ describe('call_connection rule editor', () => {
   })
 
   it('keeps the saved read id and name when its connection becomes none', async () => {
-    listReads.mockResolvedValue([ORDERS])
+    listReads.mockResolvedValue([{ ...ORDERS, version: 3 }])
     listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'none' }])
     const config = reactive({
       ccConfigId: 'cfg_orders',
@@ -438,6 +475,7 @@ describe('call_connection rule editor', () => {
         rowInputOn: true,
         isFirstRead: true,
         writeBackOn: false,
+        rowFillOn: false,
         resultColumns: ['orderNo', 'qty'],
         mergedColumns: [],
         sharedRowColumns: [],
@@ -452,7 +490,7 @@ describe('call_connection rule editor', () => {
       configId: config.ccConfigId,
       selected: epSelectValue(select),
       label: epOptions(select).find((opt) => opt.value === 'cfg_orders')?.textContent,
-    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单 · 单条' })
+    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单 · 单条 · v3' })
   })
 
   it('req 3: a 403 is a status sentence and keeps the selection; other failures can be retried', async () => {
@@ -1080,12 +1118,129 @@ describe('call_connection rule editor', () => {
     expect((payload.actions as Array<{ config: unknown }>)[0].config).toMatchObject({ rowInput, inputs: { key: '{{row.item}}' } })
   })
 
+  describe('offering a row fill to editors', () => {
+    const columns = { item: 'fld_name' }
+    const writeBack = { fld_name: 'orderNo' }
+    const offered = { columns, writeBack, forEditors: true }
+    const checkbox = (container: HTMLElement) => fieldInput(panel(container), 'callConnectionForEditors')
+
+    beforeEach(() => {
+      flagState.integrationAutomationCallConnection = true
+      flagState.automationStepOutputs = true
+      flagState.integrationAutomationRowWriteBack = true
+      flagState.integrationAutomationRowFill = true
+      listReads.mockResolvedValue([ORDERS])
+      listSystems.mockResolvedValue(SYSTEMS)
+    })
+
+    async function open(rowInput: Record<string, unknown>) {
+      const saved = vi.fn()
+      const { container, app } = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [{ type: 'call_connection', config: storedCall({ rowInput, inputs: { key: '{{row.item}}' } }) }],
+        }),
+        onSave: saved,
+      })
+      await flush()
+      return { container, app, saved }
+    }
+
+    it('keeps a stored offer when the rule is opened and saved', async () => {
+      const { container, saved } = await open(offered)
+      expect(checkbox(container).checked).toBe(true)
+      expect(panel(container).textContent).not.toContain('这样的规则只能预览')
+      const payload = await save(container, saved)
+      expect(payload.actions).toMatchObject([{ config: { rowInput: offered } }])
+    })
+
+    it('explains the choice before it is made and saves only an explicit opt-in', async () => {
+      const { container, saved } = await open({ columns, writeBack })
+      expect(checkbox(container).checked).toBe(false)
+      expect(panel(container).textContent).toContain('让能改这张表的同事也能用')
+      expect(panel(container).textContent).toContain('改了编号就能查到别的编号的这几列。规则显示为停用时也能用；要停止，由建规则的人取消勾选，或者删除规则。')
+      checkbox(container).click()
+      await flush()
+      const payload = await save(container, saved)
+      expect(payload.actions).toMatchObject([{ config: { rowInput: offered } }])
+    })
+
+    it('lets a stored offer be taken off while the switch is off', async () => {
+      flagState.integrationAutomationRowFill = false
+      const unshared = await open({ columns, writeBack })
+      expect(q(panel(unshared.container), '[data-field="callConnectionForEditors"]')).toBeNull()
+      closeEditor(unshared.app)
+
+      const { container, saved } = await open(offered)
+      expect(checkbox(container).checked).toBe(true)
+      checkbox(container).click()
+      await flush()
+      const payload = await save(container, saved)
+      expect((payload.actionConfig as Record<string, unknown>).rowInput).toEqual({ columns, writeBack })
+    })
+
+    it('clears the choice with the last write-back line and leaves it off when a new line is added', async () => {
+      const { container } = await open(offered)
+      const box = panel(container)
+      q(box, '[data-field="callConnectionWriteBackRemove"]')!.click()
+      await flush()
+      expect(checkbox(container).checked).toBe(false)
+      expect(checkbox(container).disabled).toBe(true)
+      q(box, '[data-field="callConnectionWriteBackAdd"]')!.click()
+      await flush()
+      expect(checkbox(container).disabled).toBe(true)
+      epSetSelect(q(box, '[data-field="callConnectionWriteBackColumn"]'), 'orderNo')
+      epSetSelect(q(box, '[data-field="callConnectionWriteBackField"]'), 'fld_name')
+      await flush()
+      expect(checkbox(container).disabled).toBe(false)
+      expect(checkbox(container).checked).toBe(false)
+    })
+
+    it('points to an unfinished extra mapping without blaming the picked row', async () => {
+      const { container } = await open(offered)
+      q(panel(container), '[data-field="callConnectionWriteBackAdd"]')!.click()
+      await flush()
+      expect(blockKeys(container)).toContain('callConnection:write_back_incomplete:0')
+      expect(blockKeys(container)).not.toContain('callConnection:row_input:0')
+      expect(checkbox(container).disabled).toBe(false)
+    })
+  })
+
+  it.each([
+    ['steps.v2.pdf is ready', true],
+    ['steps.orders.output', true],
+    ['steps.orders.output.count rows', true],
+    ['steps.orders.output.count', false],
+    [' steps.orders.output.first.orderNo\n', false],
+    ['Hi {{ steps.v2.pdf }}', false],
+  ])('another action may say %j: %s', (message, allowed) => {
+    const actions = [{ type: 'call_connection', config: {} }, { type: 'send_notification', config: { message } }]
+    expect(validateCallConnectionPlacement({ actionType: 'call_connection', actionConfig: {}, actions }) === null).toBe(allowed)
+  })
+
+  it.each([
+    ['foreign_steps', '{{steps.orders.output.count}} rows', '动作 2：这里不能用前面步骤的结果，请去掉这种引用。只有「读取外部连接」的编号和分支的条件能用。'],
+    ['foreign_row', 'about {{row.item}}', '动作 2：这里不能用点选的那一行，请去掉这种引用。只有「读取外部连接」的编号能用。'],
+  ])('%s names the action to change and leads to it, not to the read', async (code, message, sentence) => {
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }, { type: 'send_notification', config: { userIds: ['user_1'], message } }] }),
+    })
+    await flush()
+    expect(blockText(container, `callConnection:placement:${code}`)).toBe(sentence)
+    const scrolled: Array<string | undefined> = []
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { scrolled.push(this.dataset.actionIndex) } })
+    q(container, `[data-reason-key="callConnection:placement:${code}"]`)?.click()
+    await flush()
+    expect(scrolled).toEqual(['1'])
+  })
+
   it('req 11: everyday wording, and the panel styles use tokens', () => {
     const keys = [
       'editor.libraryDescCallConnection',
       'editor.libraryLockCallConnectionSwitchOff',
       'editor.libraryLockCallConnectionTrigger',
       'editor.libraryLockCallConnectionSuspending',
+      'callConnection.sheetHint',
       'callConnection.disabled',
       'callConnection.stepOutputsOff',
       'callConnection.readLabel',

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 
-// The address bar and 项目列表 say the same thing after Back, Forward, a link and the list's own controls.
-// The real shell runs on a real vue-router: the filters used to be lost between its guard and `route`.
+// `?pull=1` and `?removed=1`: the address bar and 项目列表 say the same thing on load, on a link and on Back.
+// The real shell runs on a real vue-router. The other filters are covered in StockPreparationWorkspace.spec.ts.
 
 const mocks = vi.hoisted(() => ({
   permissions: [] as string[],
@@ -78,12 +78,6 @@ const get = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelec
 const home = <T extends HTMLElement = HTMLElement>(id: string) => get<T>(`stock-prep-operator-home-${id}`)
 const panel = () => get('stock-prep-panel')?.dataset.active
 const url = () => router.currentRoute.value.fullPath
-const reads = (suffix: string) => mocks.apiFetch.mock.calls.filter(([path]) => path.split('?')[0].endsWith(suffix)).length
-function type(value: string): void {
-  const input = home<HTMLInputElement>('search')!
-  input.value = value
-  input.dispatchEvent(new Event('input'))
-}
 /** Everything the URL can carry, as the reader sees it. */
 const shown = () => ({
   search: home<HTMLInputElement>('search')?.value,
@@ -112,86 +106,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-describe('项目列表 follows the address bar', () => {
-  it('project page → top link → search → Back → Forward: the search is back in the URL and in the list', async () => {
-    await open(`/stock-prep?projectNo=${A}`)
-    expect(panel()).toBe('project-board')
-    await go(() => router.push('/stock-prep'))
-    expect(shown()).toEqual(plain)
-    await go(() => type(B))
-    expect(url()).toBe(`/stock-prep?tab=home&q=${B}`)
-
-    await go(() => router.back())
-    expect(url()).toBe(`/stock-prep?projectNo=${A}`)
-    expect(panel()).toBe('project-board')
-    await go(() => router.forward())
-    expect(url()).toBe(`/stock-prep?tab=home&q=${B}`)
-    expect(panel()).toBe('home')
-    expect(shown()).toEqual({ ...plain, search: B, rows: [B] })
-  })
-
-  // An administrator's own landing page is not the list, so the link's `tab` has to count too.
-  it.each([
-    ['an operator', operator],
-    ['a workbench administrator', [...operator, 'stock-prep:admin', 'integration:admin']],
-  ])('a link from a project page to the filtered list keeps every filter for %s, with one summary read', async (_who, permissions) => {
-    mocks.permissions = [...permissions]
-    await open(`/stock-prep?projectNo=${B}`)
-    expect(panel()).toBe('project-board')
-    await go(() => router.push(`/stock-prep?tab=home&sel=${A}&status=pending_decision&source=mvp&detail=1&keep=context`))
-    expect(panel()).toBe('home')
-    expect(shown()).toMatchObject({ status: 'pending_decision', source: 'mvp', details: true, summary: A })
-    expect(shown().rows).toEqual(expect.arrayContaining([A, C]))
-    expect(shown().rows).not.toContain(B)
-    expect(reads(`/projects/${A}/board`)).toBe(1)
-    expect(url()).toBe(`/stock-prep?tab=home&sel=${A}&status=pending_decision&source=mvp&detail=1&keep=context`)
-  })
-
-  it('filtered list → top link clears every filter; a new search and Back show the first ones again', async () => {
-    const first = `/stock-prep?tab=home&q=SYN&status=pending_decision&source=mvp&detail=1&sel=${A}`
-    await open(first)
-    const filtered = shown()
-    expect(filtered).toMatchObject({ search: 'SYN', status: 'pending_decision', source: 'mvp', details: true, summary: A })
-    const directoryReads = reads('/operator/projects')
-    const replace = vi.spyOn(router, 'replace')
-
-    await go(() => router.push('/stock-prep'))
-    expect(url()).toBe('/stock-prep')
-    expect(shown()).toEqual(plain)
-    expect(replace, 'following the URL writes nothing back').not.toHaveBeenCalled()
-
-    await go(() => type(B))
-    expect(url()).toBe(`/stock-prep?tab=home&q=${B}`)
-    expect(replace).toHaveBeenCalledTimes(1)
-    await go(() => router.back())
-    expect(url()).toBe(first)
-    expect(shown()).toEqual(filtered)
-    await go(() => router.forward())
-    expect(shown()).toEqual({ ...plain, search: B, rows: [B] })
-    expect(replace).toHaveBeenCalledTimes(1)
-    expect(reads('/operator/projects'), 'the list is not read again').toBe(directoryReads)
-  })
-
-  it('keeps every keystroke while its own URL writes land, and adds no history entry', async () => {
-    await open(`/stock-prep?projectNo=${A}`)
-    await go(() => router.push('/stock-prep?keep=context'))
-    const push = vi.spyOn(router, 'push')
-    let text = ''
-    for (const key of 'syn-b ') {
-      text += key
-      type(text)
-      // Uneven gaps: some keystrokes arrive while the previous write is still on its way.
-      for (let i = 0; i < text.length; i += 1) await Promise.resolve()
-      expect(home<HTMLInputElement>('search')!.value).toBe(text)
-    }
-    await settle()
-    expect(home<HTMLInputElement>('search')!.value).toBe('syn-b ')
-    expect(router.currentRoute.value.query).toEqual({ keep: 'context', tab: 'home', q: 'syn-b' })
-    expect(push).not.toHaveBeenCalled()
-    await go(() => router.back())
-    expect(url()).toBe(`/stock-prep?projectNo=${A}`)
-  })
-
+describe('项目列表 follows `pull` and `removed` in the address bar', () => {
   it('`?pull=1` works on load, on Back and from a project page', async () => {
     await open('/stock-prep?pull=1&keep=context')
     const pulls = { ...plain, pull: 'true', rows: [C] }

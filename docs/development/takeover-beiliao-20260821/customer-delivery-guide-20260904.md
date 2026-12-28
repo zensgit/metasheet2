@@ -373,7 +373,9 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 >
 > **同一本确认账本的另外两条路由同样是租户级**:`GET …/confirmation-decisions?projectNo=<任意本租户项目>`(读档 `stock-prep:read`)会返回该项目的全部待确认行,`POST …/confirmation-decisions/confirm`(操作档)只按 `decisionId` 改判、不看项目。所以"按项目保护账本"这句话在本期任何一条路由上都不成立。
 
-**5-4 项目备料页 tab 的落地行为**:登录后访问 `/stock-prep`(路由不带 tab 参数)。一线操作员账号自动落在"项目备料"tab;平台管理员账号自动落在"确认队列"tab,需手动点开"项目备料"。也可以直接带 `?projectNo=<项目号>` 深链到某个项目。
+**5-4 打开备料工作台**
+
+登录后访问 `/stock-prep`，一线操作员和管理员默认进入「项目列表」。只有队列只读权限的账号进入「数据冲突确认」。带 `?projectNo=<项目号>` 的链接可直接打开有权查看的项目。
 
 **5-5 租户声明硬门(feature flag,默认关)**
 
@@ -404,7 +406,7 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 
 ## 6. 验收路径(客户自测)
 
-一线操作员用自己账号登录 → `/stock-prep`(自动落在"项目备料"tab,也可用 `?projectNo=<项目号>` 深链)。
+一线操作员用自己的账号登录，访问 `/stock-prep` 进入「项目列表」，也可用 `?projectNo=<项目号>` 直接打开项目。
 
 | # | 操作 | 期望 |
 |---|---|---|
@@ -433,7 +435,7 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 
 > **以下描述的界面 r17 才出现在 222;r16b 没有。** r17 起,`/stock-prep` 新增两块界面,做法都是"寄生"在既有 tab 内——零 tab 结构改动、零路由改动、零接口改动,既有卡片的 testid 与顺序一个字节没动。**r17 已于 2026-09-08 上 222(main `61ecc67d1`)。**
 
-**接入向导(寄生在「安装」tab 顶部,平台管理员可见)**
+**接入向导（r17 位于「安装」页顶部，现已独立为「部署」页，见 §6.4）**
 
 - 六步地图(数据源 → 源预检 → 绑定 → 装包 → 谁能用 → 首个项目试算),每步六态徽标之一:`done`(已完成)/`pending_items`(还差几件事)/`not_checked`(未检查——手动探测项从没跑过)/`held`(需要别人做)/`unknown`(? 看不到——当前账号读不到答案)/`blocked`(有阻塞)。「未检查」与「? 看不到」是两回事:前者是手动探测项从没人手动跑过,后者是跑过但这个账号得不到答案。
 - 九步安装计划**提前**渲染:没点任何按钮之前就能看到一行摘要(几步系统自己跑、几步要人做,跳过不等于失败)以及五个"需要人工做"的步骤的解释文字。
@@ -452,7 +454,7 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 **五处诚实文案 + `ledger_missing` 空态按钮**
 
 - 源预检 `no-go` 判定旁补一句免责声明(这是一份诊断,不是一道闸门,不阻断拉取);两张预检卡之间补一句关系说明(上面查的是客户的库,下面查的是这台系统自己);源预检按钮旁补"这会去读客户的库,按需跑,不会自动跑";对账按钮旁补"对账按工厂执行,不按项目"(可能让同事正在排队的行作废)。
-- 确认队列空态 `ledger_missing`("记录确认结果的表还没建好")新增 **[去装:开始使用]** 按钮,一击跳转到「安装」tab 的接入向导——按钮带权限门(与壳过滤 `install` tab 用的是同一个判据),只有能打开安装页的账号才看得到这个按钮。
+- 确认队列提示「记录确认结果的表还没建好」时（`ledger_missing`），有权打开接入向导的账号可以点 **[去「部署」]** 直接进入向导。
 
 **任务首页(寄生在「项目看板」tab,`?projectNo=` 不带值时渲染,操作员日常入口)**
 
@@ -491,8 +493,8 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 
 登录后 `/stock-prep` 页左侧变成一条分组的竖排导航;窄屏下自动折成横排。底层结构没变:容器仍然是同一个 tablist,每一项仍然是一个 tab,只是换了方向和分组。三组,外加一个默认收起的折叠区:
 
-- **【工作】**:今天要处理(一线的落地页)/ 项目备料 / 项目查询 / 确认队列。
-- **【部署与接入】**:开始使用(接入向导,独立成一页,不再挤在安装页顶部)/ 数据来源与体检(装完之后回来复查的地方,不再重复渲染向导内容)/ 记录与排查(新面板,见下)。
+- **【工作】** 的默认页为「项目列表」，打开项目后可见「项目备料」。只读账号从「数据冲突确认」进入。
+- **【部署与接入】** 下有「部署」（Deployment，接入向导）、「数据来源与体检」（安装后复查）和「记录与排查」（见下文）。
 - **【帮助】**:怎么用这个页面(同一页里含错误码对照)。
 - **深度工具 ▾**:旧版 tab 折进这个可展开分组,**默认收起**,渲染在整条左栏的最下面(三组之下)。r18 时是七个;2026-10-27 owner 裁定「不用就去掉」后下线了「仪表盘」「备料行」「异常队列」三个,现在是**四个**:项目工作台 / BOM 快照批次与差异 / 物料映射确认 / 单位换算确认(`apps/web/src/services/integration/stockPreparation/workbenchAccess.ts` 的 `advanced` 列表)。
 
@@ -510,9 +512,9 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 
 **落地页(登录后 `/stock-prep` 自动停在哪一页)**:
 
-- 一线(持 `stock-prep:operate` 且 `stock-prep:read`,即 222 上的 `stock-prep-operator` 角色)落在「今天要处理」;带项目号的链接,或在项目工作区里刷新,直接打开该项目,不会被弹回首页。
-- 备料管理员与平台管理员:这套部署还没装完,或者当前账号读不到部署状态(权限不够、接口暂时不可用等),落在「开始使用」;已经装完,落在「记录与排查」。
-- 只有 `stock-prep:read` 的纯只读账号仍然落在确认队列,这一档没变。
+- 能查看「项目列表」的账号都默认进入该页，包括一线操作员、备料管理员和平台管理员。带项目号的链接或在项目工作区里刷新，仍会直接打开该项目。
+- 管理员首次接入时，从【部署与接入】选择「部署」。原链接 `?tab=getting-started` 仍可直接打开向导。
+- 只有 `stock-prep:read` 的只读账号仍进入「数据冲突确认」。
 - **旧的 `?tab=` 链接仍然能打开对应的页面**,不会因为换了导航就失效。例外是 2026-10-27 下线的三个旧版 tab:`?tab=dashboard`、`?tab=prep-line`、`?tab=exception-queue` 不再打开任何页面,而是落到这个账号的落地页(不报错);它们背后的后端路由和表没有删。(2026-12-24 起 `?tab=material-mapping`、`?tab=unit-conversion` 也一样,见上面的订正。)
 
 **权限口径对齐(重要)**
@@ -527,16 +529,16 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 
 | 主体 | 可见项 | 落地页 |
 |---|---|---|
-| 纯 `stock-prep:read` | 确认队列、帮助 | 确认队列 |
-| `operate` 且 `read`(222 上的 `stock-prep-operator` 角色) | 今天要处理、项目备料、确认队列、帮助 | 今天要处理;带项目号时 → 项目备料 |
-| `stock-prep:admin` | 上面四项 + 开始使用、数据来源与体检、记录与排查 | 装完 → 记录与排查;未装完或读不到 → 开始使用 |
+| 纯 `stock-prep:read` | 数据冲突确认、帮助 | 数据冲突确认 |
+| `operate` 且 `read`(222 上的 `stock-prep-operator` 角色) | 项目列表、项目备料、数据冲突确认、帮助 | 项目列表，带项目号时 → 项目备料 |
+| `stock-prep:admin` | 上面四项 + 部署、数据来源与体检、记录与排查 | 项目列表，带项目号时 → 项目备料 |
 | 平台管理员(持 `admin` 角色) | 全部导航项(含深度工具四项,默认折叠;r18 时为七项) | 同上 |
 | 裸 `integration:admin`(没有 `admin` 角色) | 全部导航项——r18 之前这一档只看得到深度工具那一格折叠标题 | 同平台管理员 |
 | 通配持有者(`stock-prep:*` / 没有 `admin` 角色的 `*:*` / `stock-prep:write`) | 只剩确认队列,且队列内没有可用控件 | 确认队列 |
 
-> 上表以合并到 main 的权限矩阵回归结果为准(逐主体、逐导航项、逐落地姿态的全称对拍全绿)。222 上验证过前五行:`stock-prep-operator` 角色与平台管理员两档一个 tab 都没变;最后两行(裸 `integration:admin`、通配持有者)r18 之前与服务端相反,现已对齐。
+> 之前的权限矩阵回归已通过，前五行的导航权限也在演示机上验证过。最后两行（裸 `integration:admin`、通配持有者）在 r18 之前与服务端相反，现已对齐。表中的默认页按当前工作台更新，未包含在当时的验证中。
 
-> **2026-10-13 订正（演示机现状）**：旧一线角色 `stock-prep-operator` 已于 2026-10-13 在演示机上删除；一线角色现为「操作人员」（`stock-prep_frontline`）+「审批与提交」（`approvals_operator`），见 `runbook-operator-merge-20261012.md`「执行记录」。上文「222 上的 `stock-prep-operator` 角色」两处今后读作「操作人员」。
+> **2026-10-13 订正（演示机现状）**：旧一线角色 `stock-prep-operator` 已于 2026-10-13 在演示机上删除；一线角色现为「操作人员」（`stock-prep_frontline`）+「审批与提交」（`approvals_operator`），见 `runbook-operator-merge-20261012.md`「执行记录」。上表中的 `stock-prep-operator` 今后读作「操作人员」。
 
 **就地确认**
 
@@ -556,11 +558,11 @@ PATCH /api/admin/users/<用户 id>/namespaces/stock-prep/admission
 
 **安装页三分区**
 
-向导独立成「开始使用」页之后,「数据来源与体检」页重新分成三块:
+向导独立为「部署」页后，「数据来源与体检」页重新分成三块。
 
 - 「即将安装的内容」——原来一长条文字,现在拆成几个可折叠的小节,**默认只展开第一节**(会建哪几张表),其余收起。
 - 「装完之后回来复查」区——包住部署自检、两卡关系说明、源预检、「开始安装」按钮、列映射副驾、错误码对照入口。**源绑定卡仍然在向导正下方**,还没有搬进向导本身(见下方待裁决项)。
-- 不管界面当前是向导态、复查态还是完整态,**读取失败的报错条都会显示**——此前只有非向导模式才显示,新部署的管理员第一次打开就落在向导态,即便这时候连管理员目录都读不到,也要看得见报错码、下一步该做什么,以及「复制这条报错」按钮。
+- 不管界面当前是向导态、复查态还是完整态，**读取失败的报错条都会显示**。管理员首次打开向导时，即使读不到管理员目录，也能看到报错码、下一步该做什么，以及「复制这条报错」按钮。
 
 **向导第⑤步真实检测**
 
@@ -803,19 +805,15 @@ pm2 restart metasheet-backend --update-env
 
 **顺手清理的配置**:`STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS` 这份 env 允许清单**没有过期机制**,回退或窗口结束后需要人工清理;接力链回退也是去掉对应的 env 路径键。**清理和关掉都不能只删行再重启**:启动脚本只把 `app.env` 里写着的键装进进程(`scripts/ops/attendance-onprem-start-pm2.ps1:51-71`),常规路径是 `pm2 restart … --update-env`(`:378`),从文件里删掉的键会留在运行中的进程里(本指南 :717 的实测)。所以要按这个顺序做:先把这两个键改成"空"——只写 `KEY=` 不行:Windows PowerShell 5.1 下启动脚本的 `Set-Item Env:KEY ''` 不会建这个变量,效果等于删行(开发机 PS 5.1 实测,`r61-release-checklist-draft-20260928.md:407`)。要写成英文双引号包一个空格 `KEY=" "`:启动脚本会去掉两边的引号、留下一个空格(`scripts/ops/attendance-onprem-start-pm2.ps1:57-71`),读取方去空格后就当没配。必须用启动脚本重启,不要用 §7.1 那种手工把 `app.env` 装进当前 shell 的写法(它不去引号)。这一整套在现场没有从头到尾试过:重启后 `pm2 env <后端 id>` 里这个键如果还是旧值,就停下报 owner,不要改用 `pm2 delete`(首次启动在 PS 5.1 下会失败,见 R-91 [52] (c))。要整体关掉沙箱写入,同时把 `STOCK_PREP_SANDBOX_MODE` 改成 `false`(它只认精确的 `true`,`plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs:3193`;这一项不是空值,PS 5.1 下照常生效)。读取方:接力链路径去空格后为空就当没配(`packages/core-backend/src/plugin-runtime-config.ts:72`),允许清单去空格并丢掉空项(`stock-preparation-table-actions.cjs:3196-3199`)。再用 `attendance-onprem-start-pm2.ps1` 重启,用 `pm2 env <后端 id>` 核对这几个键已是空格或 `false`;接力链再用**配置时那个绑定本租户的令牌**请求一次 `GET /api/integration/stock-preparation/handoff?projectNo=<项目号>`,应返回 `configured:false`(换了租户也会答 `configured:false`,所以要用同一个令牌)。都对了,最后才从 `app.env` 里删掉这几行。
 
-**每日自动备份(常规运维,不同于上面升级前的一次性手工备份)**:222 上已注册 Windows 计划任务 `metasheet-daily-pg-dump`(以 `SYSTEM` 身份运行,每日 03:30 触发,脚本 `C:\metasheet\secrets\daily-pg-dump.ps1`,所在目录 ACL 仅 `Administrators`/`SYSTEM` 可读),执行 `pg_dump -Fc` 把整库导出到 `C:\metasheet\output\backups\daily\metasheet-<时间戳>.dump`,保留最近 14 天(超过的自动清理),日志写 `daily-pg-dump.log`。首次运行已验证成功。恢复方法与下面「最后手段」相同,把路径换成要恢复的那个 `.dump` 文件:
+**每日自动备份(常规运维,不同于上面升级前的一次性手工备份)**:222 上已注册 Windows 计划任务 `metasheet-daily-pg-dump`(以 `SYSTEM` 身份运行,每日 03:30 触发,脚本 `C:\metasheet\secrets\daily-pg-dump.ps1`,所在目录 ACL 仅 `Administrators`/`SYSTEM` 可读),执行 `pg_dump -Fc` 把整库导出到 `C:\metasheet\output\backups\daily\metasheet-<时间戳>.dump`,保留最近 14 天(超过的自动清理),日志写 `daily-pg-dump.log`。首次运行已验证成功。恢复方法与下面「最后手段」相同,`-Backup` 换成要恢复的那个 `.dump` 文件。同样只在确认要接受"备份时间点之后所有模块的新数据被抹掉"这个代价时才用,必须先经 owner/客户方确认。
+
+**最后手段(数据库级,慎用)**:只在"迁移本身跑成功了,但之后发现数据被破坏"这种场景使用,**必须先经 owner/客户方确认**——若该部署上同时运行其他业务模块(如考勤、审批),退回后备份时间点之后**所有模块**的新数据都看不到了。恢复到一个**新的**数据库,核对无误再换过去,正在用的库不动。完整步骤见 `ipaas-rollout-runbook-20261225.md` 第 12 节,下面命令里的 `$root`、`$envFile`、`$pgbin` 照那份手册第 1 节设。只恢复数据、程序版本没有变的,跳过放回安装目录那一步:
 
 ```powershell
-pg_restore --clean --if-exists -d $env:DATABASE_URL "C:\metasheet\output\backups\daily\metasheet-<时间戳>.dump"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Restore-Backup.ps1" -EnvFile $envFile -PgBin $pgbin -Backup "$backupDir\pre-upgrade-db.dump" -NewDatabase metasheet_old
 ```
 
-同样只在确认要接受"备份时间点之后所有模块的新数据被抹掉"这个代价时才用,必须先经 owner/客户方确认。
-
-**最后手段(数据库级,慎用)**:只在"迁移本身跑成功了,但之后发现数据被破坏"这种场景使用,**必须先经 owner/客户方确认**——若该部署上同时运行其他业务模块(如考勤、审批),`pg_restore --clean` 类操作会把备份时间点之后**所有模块**的新数据一并抹掉:
-
-```powershell
-pg_restore --clean --if-exists -d $env:DATABASE_URL "$backupDir\pre-upgrade-db.dump"
-```
+**不要用这里以前写的 `pg_restore --clean --if-exists`。** 2026-12-25 在副本上照做过一遍:它直接改正在用的库,出错后仍继续往下跑,结果考勤的 `attendance_scheduled_run_targets` 整张表空了,另有 5 张考勤表有数据时也会这样;升级之后用它退回,新旧两版的表还会混在一起,之后再升级也失败。安装包里没有 `Restore-Backup.ps1` 的,从新版安装包里取出来放到同一位置,不要改用旧命令。
 
 ---
 

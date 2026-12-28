@@ -108,6 +108,7 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import TasksView from '../src/views/tasks/TasksView.vue'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
+import { dueFilterHidesNewTask } from '../src/tasks/tasksListQuery'
 import { TASK_SEARCH_DEBOUNCE_MS, TASK_SEARCH_MAX_LENGTH, taskSearchTerm, titleHoldsTaskSearch } from '../src/tasks/tasksSearch'
 
 let app: App | null = null
@@ -147,9 +148,12 @@ function taskItem(over: Partial<{
   id: string
   title: string
   status: 'open' | 'done'
+  viewerCompleted: unknown
+  viewerAssigned: unknown
   completion_mode: 'all' | 'any'
   created_by: string
   due_at: string | null
+  completed_at: unknown
 }> = {}) {
   return {
     id: 't1',
@@ -313,6 +317,36 @@ describe('G2-core status switch — switching', () => {
     await flush()
     expect(h.completeTask).toHaveBeenCalledWith('t1')
     expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'all')
+  })
+
+  it.each([
+    ['open', 'stay'],
+    ['all', 'stay'],
+    ['done', 'stay'],
+    ['open', 'left during load'],
+  ] as const)('focuses the current %s switch after a failed row reload (%s)', async (status, move) => {
+    window.localStorage.setItem(KEY, status)
+    const done = status === 'done'
+    const item = taskItem({ status: done ? 'done' : 'open', completion_mode: 'any' })
+    const pending = deferred<{ kind: 'error'; status: number }>()
+    h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [item] }).mockReturnValueOnce(pending.promise)
+    h.completeTask.mockResolvedValue({ kind: 'ok' })
+    h.reopenTask.mockResolvedValue({ kind: 'ok' })
+    const el = await mountReady()
+    const action = shown(el, done ? 'tasks-reopen-button' : 'tasks-complete-button')!
+    action.focus()
+    action.click()
+    await flush()
+    expect(shown(el, 'tasks-list-loading')).not.toBeNull()
+    if (move === 'left during load') {
+      const search = shown(el, 'tasks-search-input')!
+      search.focus()
+      search.blur()
+    }
+    pending.resolve({ kind: 'error', status: 500 })
+    await flush()
+    expect(shown(el, 'tasks-list-error')).not.toBeNull()
+    expect(document.activeElement).toBe(move === 'stay' ? statusButton(el, status) : document.body)
   })
 })
 
@@ -589,6 +623,110 @@ describe('G2-core status switch — with the all-mode row link and the create du
     },
   } as const
 
+  it.each(['assigned', 'created'])('completed_at | %s describes only valid completions to the title link', async (view) => {
+    const when = '2026-12-25T13:05:30.123+08:00'
+    rows = [
+      taskItem({ id: 'done', status: 'done', completed_at: when }),
+      taskItem({ id: 'open', completed_at: when }),
+      taskItem({ id: 'old', status: 'done' }),
+      ...[null, [when], 'bad', '2026-12-25', '2026-12-25T13:05:30', '2026-02-30T13:05:30Z', '2026-12-25T25:05:30Z']
+        .map((completed_at, i) => taskItem({ id: `bad-${i}`, status: 'done', completed_at })),
+    ]
+    window.localStorage.setItem(KEY, 'all')
+    const el = await mountReady()
+    if (view === 'created') shown(el, 'tasks-view-switch-created')!.click()
+    await flush(12)
+    expect(onBoard(el)).toBe(view === 'assigned')
+    expect(el.querySelectorAll('[data-testid="tasks-list-item-link"]')).toHaveLength(rows.length)
+    const row = el.querySelector<HTMLElement>('[data-task-id="done"]')!
+    const time = shown(row, 'tasks-list-item-completed-at')!
+    expect(time?.tagName).toBe('TIME')
+    expect(time.getAttribute('datetime')).toBe(when)
+    expect(time.textContent).toBe(`已完成于 ${formatViewerInstant(when)}`)
+    expect(document.getElementById(shown(row, 'tasks-list-item-link')!.getAttribute('aria-describedby')!)).toBe(time)
+    expect(time.classList.contains('tasks-view__item-status')).toBe(true)
+    for (const { id, status } of rows.slice(1)) {
+      const other = el.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!
+      expect(shown(other, 'tasks-list-item-completed-at')).toBeNull()
+      expect(other.querySelector('.tasks-view__item-status')?.textContent).toBe(status === 'done' ? '已完成' : '进行中')
+    }
+  })
+
+  it.each(['assigned', 'created'])('viewerCompleted | %s shows waiting only on open rows and keeps their titles accessible', async (view) => {
+    rows = [
+      ...rows.map((row) => ({ ...row, viewerCompleted: true })),
+      taskItem({ id: 'old', title: 'Old' }),
+      taskItem({ id: 'invalid', title: 'Invalid', completion_mode: 'any', viewerCompleted: 'true' }),
+      taskItem({ id: 'todo', title: 'Todo', viewerCompleted: false }),
+    ]
+    const el = await mountReady()
+    if (view === 'created') shown(el, 'tasks-view-switch-created')!.click()
+    await flush(12)
+    expect(onBoard(el)).toBe(view === 'assigned')
+    expect(pressed(el)).toEqual(['open'])
+    const openActions = {
+      'All Open': 'none', 'Any Open': 'none', Old: 'detail:在任务详情中完成', Invalid: 'complete', Todo: 'detail:在任务详情中完成',
+    }
+    expect(rowActions(el)).toEqual(openActions)
+    for (const id of ['a1', 'y1', 'old', 'invalid', 'todo']) {
+      const row = el.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!
+      const status = row.querySelector('.tasks-view__item-status')!
+      const title = shown(row, 'tasks-list-item-link')!
+      const waiting = id === 'a1' || id === 'y1'
+      expect(status.textContent).toBe(waiting ? '我的部分已完成，等待其他人' : '进行中')
+      if (waiting) {
+        expect(document.getElementById(title.getAttribute('aria-describedby')!)).toBe(status)
+        expect(row.textContent).not.toContain('在任务详情中完成')
+      }
+    }
+    statusButton(el, 'all').click()
+    await flush(12)
+    expect(h.listTasks).toHaveBeenLastCalledWith(view, undefined, 'all')
+    expect(rowActions(el)).toEqual({ ...openActions, ...EXPECTED.done })
+    for (const id of ['a2', 'y2']) {
+      expect(el.querySelector(`[data-task-id="${id}"] .tasks-view__item-status`)?.textContent).toBe('已完成')
+    }
+  })
+
+  it.each([
+    ['u1', { mine: 'reopen', follow: 'none', made: 'complete', old: 'complete' }],
+    [null, { mine: 'reopen', follow: 'complete', made: 'complete', old: 'complete' }],
+  ])('viewerAssigned | a task only followed offers no complete or reopen (viewer %s)', async (viewer, want) => {
+    h.getCurrentUserId.mockResolvedValue(viewer)
+    const any = { completion_mode: 'any' as const, created_by: 'u9' }
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [
+      taskItem({ id: 'mine', ...any, status: 'done', viewerAssigned: true }),
+      taskItem({ id: 'follow', ...any, viewerAssigned: false }),
+      taskItem({ id: 'made', ...any, created_by: 'u1', viewerAssigned: false }),
+      taskItem({ id: 'old', ...any }),
+    ] })
+    const el = await mountReady()
+    await flush(12)
+    const offered = Object.fromEntries([...el.querySelectorAll<HTMLElement>('[data-task-id]')].map((row) => [
+      row.dataset.taskId, shown(row, 'tasks-complete-button') ? 'complete' : shown(row, 'tasks-reopen-button') ? 'reopen' : 'none',
+    ]))
+    expect(offered).toEqual(want)
+    expect(el.querySelector('[data-task-id="follow"] [data-testid="tasks-list-item-link"]')).not.toBeNull()
+  })
+
+  it.each([true, false])('viewerCompleted | reload decides whether to wait (%s) after inline completion', async (viewerCompleted) => {
+    rows = [taskItem({ completion_mode: 'any' })]
+    h.completeTask.mockResolvedValue({ kind: 'ok', done: false })
+    const el = await mountReady()
+    const reload = deferred<{ kind: 'ok'; items: Row[] }>()
+    h.listTasks.mockReturnValueOnce(reload.promise)
+    shown(el, 'tasks-complete-button')!.click()
+    await flush()
+    expect(h.completeTask).toHaveBeenCalledWith('t1')
+    expect(h.listTasks).toHaveBeenCalledTimes(2)
+    expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+    expect(el.textContent).not.toContain('我的部分已完成，等待其他人')
+    reload.resolve({ kind: 'ok', items: [taskItem({ viewerCompleted })] })
+    await flush(12)
+    expect(el.querySelector('.tasks-view__item-status')?.textContent).toBe(viewerCompleted ? '我的部分已完成，等待其他人' : '进行中')
+    expect(rowActions(el)).toEqual({ 'Task One': viewerCompleted ? 'none' : 'detail:在任务详情中完成' })
+  })
+
   it('g2core|fe|6390|on the assigned view board, every status shows all-mode rows as a detail link and any-mode rows with their inline action', async () => {
     // The board mounts with the rows and then reads the groups and the placements: two more flushes.
     const el = await mountReady()
@@ -733,6 +871,25 @@ describe('G2-core status switch — a new task the filter leaves out', () => {
   function notice(el: HTMLElement): HTMLElement | null {
     return shown(el, 'tasks-create-hidden-notice')
   }
+
+  it('says when the reminder time of the new task had already passed, until the next create', async () => {
+    const el = await mountReady()
+    const live = shown(el, 'tasks-create-reminder-live')
+    expect(live?.getAttribute('role')).toBe('status')
+    expect(live?.textContent?.trim()).toBe('')
+    h.createTask.mockResolvedValueOnce({ kind: 'ok', id: 'late', reminderMissed: true })
+    await create(el, 'Late')
+    expect(live?.textContent).toContain('任务已创建，但提醒时间已过，不会发送提醒。')
+    expect(live?.querySelector('[to]')?.getAttribute('to')).toBe('/tasks/late')
+    await create(el, 'Next')
+    expect(live?.textContent?.trim()).toBe('')
+    h.createTask.mockResolvedValueOnce({ kind: 'ok', id: 'late', reminderMissed: true })
+    await create(el, 'Late again')
+    expect(live?.textContent?.trim()).not.toBe('')
+    statusButton(el, 'done').click()
+    await flush()
+    expect(live?.textContent?.trim()).toBe('')
+  })
 
   it('g2core|fe|hidden|under 已完成 a create shows the inline notice with its two ways to the task, and the list stays under 已完成', async () => {
     window.localStorage.setItem(KEY, 'done')
@@ -1148,11 +1305,18 @@ describe('title search on the list page', () => {
 
   it('search|fe|a refused text reads as such; any other failure keeps the generic line', async () => {
     const el = await mountReady()
-    h.listTasks.mockResolvedValue({ kind: 'error', status: 422 })
+    h.listTasks.mockResolvedValue({ kind: 'error', status: 422, code: 'INVALID_QUERY' })
     await search(el, 'refused')
     expect(shown(el, 'tasks-list-error')?.textContent?.trim()).toBe('搜索内容无效，请修改后重试')
     expect(shown(el, 'tasks-list-error')?.getAttribute('role')).toBe('alert')
     h.listTasks.mockResolvedValue({ kind: 'error', status: 500 })
+    await search(el, 'alpha')
+    expect(shown(el, 'tasks-list-error')?.textContent?.trim()).toBe('加载任务失败，请稍后重试')
+  })
+
+  it.each(['INVALID_CURSOR', undefined])('search|fe|a 422 about something else (%s) is not blamed on the text', async (code) => {
+    const el = await mountReady()
+    h.listTasks.mockResolvedValue({ kind: 'error', status: 422, code })
     await search(el, 'alpha')
     expect(shown(el, 'tasks-list-error')?.textContent?.trim()).toBe('加载任务失败，请稍后重试')
   })
@@ -1257,6 +1421,37 @@ describe('title search on the list page', () => {
       expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
     })
 
+    it.each(['new row', 'other row', 'empty', 'failed', 'left during load'] as const)(
+      'keyboard Show open keeps the search and focuses the new row or the open switch (%s)', async (result) => {
+        window.localStorage.setItem(KEY, 'done')
+        const el = await mountReady()
+        await search(el, '采购')
+        const title = result === 'new row' ? '采购计划' : '发货计划'
+        await create(el, title)
+        const pending = deferred<{ kind: 'ok'; items: ReturnType<typeof taskItem>[] } | { kind: 'error'; status: number }>()
+        h.listTasks.mockReturnValueOnce(pending.promise)
+        const showOpen = shown(el, 'tasks-create-hidden-show-open')!
+        showOpen.focus()
+        showOpen.click()
+        await flush()
+        expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open', '采购')
+        expect(shown(el, 'tasks-list-loading')).not.toBeNull()
+        expect(document.activeElement).toBe(document.body)
+        if (result === 'left during load') {
+          box(el).focus()
+          box(el).blur()
+        }
+        const items = result === 'empty' ? [] : [taskItem({ title: '采购清单' })]
+        if (result === 'new row') items.push(taskItem({ id: 'n1', title }))
+        pending.resolve(result === 'failed' ? { kind: 'error', status: 500 } : { kind: 'ok', items })
+        await flush()
+        expect(box(el).value).toBe('采购')
+        const expected = result === 'new row' ? el.querySelector('[data-task-id="n1"]')
+          : result === 'left during load' ? document.body : statusButton(el, 'open')
+        expect(document.activeElement).toBe(expected)
+      },
+    )
+
     it('search|fe|hidden|a pasted leading zero-width mark in the box does not make the notice contradict the list', async () => {
       const el = await mountReady()
       await search(el, '\u200Balpha')
@@ -1297,6 +1492,418 @@ describe('title search on the list page', () => {
       expect(titleHoldsTaskSearch('snakeXcase', '_')).toBe(false)
       expect(titleHoldsTaskSearch('\u200BAlpha plan', '\u200Balpha\u0085')).toBe(true)
       expect(taskSearchTerm(' \u200B\uFEFF\u0085 ')).toBe('')
+    })
+  })
+})
+
+describe('due filter and order beside the status switch', () => {
+  async function choose(el: HTMLElement, testid: string, value: string): Promise<void> {
+    const select = shown(el, testid) as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  const valueOf = (el: HTMLElement, testid: string) => (shown(el, testid) as HTMLSelectElement).value
+  const optionsOf = (el: HTMLElement, testid: string) =>
+    Array.from((shown(el, testid) as HTMLSelectElement).options, (option) => [option.value, option.text])
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [], total: 0, nextCursor: null })
+  })
+  afterEach(() => window.localStorage.clear())
+
+  it('both are labelled selects that start at the default, which sends nothing new', async () => {
+    const el = await mountReady()
+    expect((shown(el, 'tasks-due-filter') as HTMLSelectElement).labels?.[0]?.textContent).toBe('截止日期')
+    expect((shown(el, 'tasks-sort') as HTMLSelectElement).labels?.[0]?.textContent).toBe('排序方式')
+    expect(optionsOf(el, 'tasks-due-filter')).toEqual([
+      ['any', '不限'], ['overdue', '已逾期'], ['today', '今天截止'], ['tomorrow', '明天截止'], ['week', '本周截止'], ['none', '无截止日期'],
+    ])
+    expect(optionsOf(el, 'tasks-sort')).toEqual([
+      ['default', '默认'], ['updated_desc', '最近更新'], ['created_desc', '最近创建'], ['due_asc', '截止最早'],
+    ])
+    expect([valueOf(el, 'tasks-due-filter'), valueOf(el, 'tasks-sort')]).toEqual(['any', 'default'])
+    expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'open']])
+    expect(h.resolveViewerTimeZone).not.toHaveBeenCalled()
+    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+  })
+
+  it('each choice is one read from page one, and going back to the default is the plain read', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'week')
+    await choose(el, 'tasks-sort', 'due_asc')
+    await choose(el, 'tasks-due-filter', 'any')
+    await choose(el, 'tasks-sort', 'default')
+    expect(h.listTasks.mock.calls).toEqual([
+      ['assigned', undefined, 'open'],
+      ['assigned', undefined, 'open', '', { due: 'week', sort: null }],
+      ['assigned', undefined, 'open', '', { due: 'week', sort: 'due_asc' }],
+      ['assigned', undefined, 'open', '', { due: 'any', sort: 'due_asc' }],
+      ['assigned', undefined, 'open'],
+    ])
+  })
+
+  it('both stay across views and statuses, and a fresh page starts at the default', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'today')
+    await choose(el, 'tasks-sort', 'created_desc')
+    ;(shown(el, 'tasks-view-switch-created') as HTMLButtonElement).click()
+    await flush()
+    ;(shown(el, 'tasks-status-switch-all') as HTMLButtonElement).click()
+    await flush()
+    expect(h.listTasks).toHaveBeenLastCalledWith('created', undefined, 'all', '', { due: 'today', sort: 'created_desc' })
+    app?.unmount()
+    host?.remove()
+    h.listTasks.mockClear()
+    const fresh = await mountReady()
+    expect([valueOf(fresh, 'tasks-due-filter'), valueOf(fresh, 'tasks-sort')]).toEqual(['any', 'default'])
+    expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'all']])
+  })
+
+  it('已完成 does not offer 已逾期, and switching to it drops a chosen 已逾期 in one read', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'overdue')
+    expect(shown(el, 'tasks-due-filter-note')?.textContent).toBe('「已逾期」以本次查询的时间为准。')
+    h.listTasks.mockClear()
+    ;(shown(el, 'tasks-status-switch-done') as HTMLButtonElement).click()
+    await flush()
+    expect(h.listTasks.mock.calls).toEqual([['assigned', undefined, 'done']])
+    expect(valueOf(el, 'tasks-due-filter')).toBe('any')
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toEqual(['any', 'today', 'tomorrow', 'week', 'done_week', 'none'])
+    expect(shown(el, 'tasks-due-filter-note')).toBeNull()
+    await choose(el, 'tasks-due-filter', 'week')
+    ;(shown(el, 'tasks-status-switch-open') as HTMLButtonElement).click()
+    await flush()
+    expect(valueOf(el, 'tasks-due-filter')).toBe('week')
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).toContain('overdue')
+  })
+
+  it('done_week | keeps all or done and resets once on open', async () => {
+    const el = await mountReady()
+    const select = shown(el, 'tasks-due-filter') as HTMLSelectElement
+    statusButton(el, 'all').click()
+    await flush()
+    expect(optionsOf(el, 'tasks-due-filter')).toContainEqual(['done_week', '本周完成'])
+    expect(select.labels?.[0]?.textContent).toBe('截止或完成日期')
+    h.listTasks.mockClear()
+    await choose(el, 'tasks-due-filter', 'done_week')
+    expect(pressed(el)).toEqual(['all'])
+    expect(window.localStorage.getItem(KEY)).toBe('all')
+    const note = shown(el, 'tasks-due-filter-note')!
+    expect(note.textContent).toBe('按实际完成时间筛选，本周从周一算起。')
+    expect(document.getElementById(select.getAttribute('aria-describedby')!)).toBe(note)
+    statusButton(el, 'done').click()
+    await flush()
+    expect(valueOf(el, 'tasks-due-filter')).toBe('done_week')
+    expect(select.labels?.[0]?.textContent).toBe('截止或完成日期')
+    statusButton(el, 'open').click()
+    await flush()
+    expect(h.listTasks.mock.calls).toEqual([
+      ['assigned', undefined, 'all', '', { due: 'done_week', sort: null }],
+      ['assigned', undefined, 'done', '', { due: 'done_week', sort: null }],
+      ['assigned', undefined, 'open'],
+    ])
+    expect(valueOf(el, 'tasks-due-filter')).toBe('any')
+    expect(optionsOf(el, 'tasks-due-filter').map(([value]) => value)).not.toContain('done_week')
+    expect(select.labels?.[0]?.textContent).toBe('截止日期')
+    expect(shown(el, 'tasks-due-filter-note')).toBeNull()
+    expect(select.hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  it('done_week | narrow date controls and status can wrap', async () => {
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/@media \(max-width: 720px\)[^@]*\n\s*\.tasks-view__list-choice[^{]*\{[^}]*flex-wrap:\s*wrap;/)
+    expect(source).toMatch(/\.tasks-view__list-choice select\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/)
+    expect(source).toMatch(/\.tasks-view__item-status\s*\{[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
+  it('done_week | search, view, more and refresh keep the query', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      window.localStorage.setItem(KEY, 'done')
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'done_week')
+      await choose(el, 'tasks-sort', 'created_desc')
+      h.listTasks.mockClear()
+      const input = shown(el, 'tasks-search-input') as HTMLInputElement
+      input.value = 'report'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      vi.advanceTimersByTime(TASK_SEARCH_DEBOUNCE_MS)
+      await flush()
+      const page = (id: string, nextCursor: string | null) =>
+        ({ kind: 'ok', items: [taskItem({ id, status: 'done' })], total: 2, nextCursor })
+      h.listTasks.mockResolvedValueOnce(page('a', 'first')).mockResolvedValueOnce(page('b', null))
+        .mockResolvedValueOnce(page('a', 'fresh')).mockResolvedValueOnce(page('c', null))
+      shown(el, 'tasks-view-switch-created')!.click()
+      await flush()
+      shown(el, 'tasks-list-load-more')!.click()
+      await flush()
+      const ids = () => Array.from(el.querySelectorAll('[data-task-id]'), (row) => row.getAttribute('data-task-id'))
+      expect(ids()).toEqual(['a', 'b'])
+      shown(el, 'tasks-list-refresh')!.click()
+      await flush()
+      const query = { due: 'done_week', sort: 'created_desc' }
+      expect(h.listTasks.mock.calls).toEqual([
+        ['assigned', undefined, 'done', 'report', query],
+        ['created', undefined, 'done', 'report', query],
+        ['created', { cursor: 'first' }, 'done', 'report', query],
+        ['created', undefined, 'done', 'report', query],
+        ['created', { cursor: 'fresh' }, 'done', 'report', query],
+      ])
+      expect(ids()).toEqual(['a', 'c'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('done_week | grouping keeps earlier, later and undated tasks', async () => {
+    window.localStorage.setItem(KEY, 'done')
+    const el = await mountReady()
+    await choose(el, 'tasks-group-by', 'due')
+    const completed_at = '2026-12-25T13:00:00.000Z'
+    const items = [
+      taskItem({ id: 'none', status: 'done', completed_at }),
+      taskItem({ id: 'earlier', status: 'done', completed_at, due_at: '2001-01-01T12:00:00Z' }),
+      taskItem({ id: 'later', status: 'done', completed_at, due_at: '2099-01-01T12:00:00Z' }),
+    ]
+    h.listTasks.mockResolvedValue({ kind: 'ok', items, total: items.length, nextCursor: null })
+    await choose(el, 'tasks-due-filter', 'done_week')
+    expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'done', '', { due: 'done_week', sort: null })
+    const groups = el.querySelectorAll<HTMLElement>('[data-testid="tasks-list-group"]')
+    expect(Array.from(groups, (group) => [group.dataset.group, group.nextElementSibling?.getAttribute('data-task-id')]))
+      .toEqual([['later', 'later'], ['earlier', 'earlier'], ['none', 'none']])
+    expect(el.querySelectorAll('[data-testid="tasks-list-item"]')).toHaveLength(3)
+    expect(el.querySelectorAll('[data-testid="tasks-list-item-completed-at"]')).toHaveLength(3)
+  })
+
+  it('an empty answer names the filters, and offers a refresh that keeps them', async () => {
+    const el = await mountReady()
+    await choose(el, 'tasks-due-filter', 'overdue')
+    expect(shown(el, 'tasks-list-empty')?.textContent?.trim()).toBe('没有符合当前筛选的任务')
+    ;(shown(el, 'tasks-list-refresh') as HTMLButtonElement).click()
+    await flush()
+    expect(h.listTasks.mock.calls.slice(1)).toEqual([
+      ['assigned', undefined, 'open', '', { due: 'overdue', sort: null }],
+      ['assigned', undefined, 'open', '', { due: 'overdue', sort: null }],
+    ])
+  })
+
+  it('says by what an order by due date goes', async () => {
+    const el = await mountReady()
+    expect(shown(el, 'tasks-sort-note')).toBeNull()
+    await choose(el, 'tasks-sort', 'due_asc')
+    expect(shown(el, 'tasks-sort-note')?.textContent).toBe('按截止时刻排序，全天任务算到当天结束。')
+  })
+
+  describe('when the day of the viewer changes', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+      vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    })
+    afterEach(() => vi.useRealTimers())
+
+    const reads = () => h.listTasks.mock.calls.length
+    async function wait(ms: number): Promise<void> {
+      vi.advanceTimersByTime(ms)
+      await flush()
+    }
+
+    it('reads the relative filter again, one read at a time and once a day', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'today')
+      const before = reads()
+      let finish!: (value: unknown) => void
+      h.listTasks.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      await wait(60_000)
+      expect(reads()).toBe(before + 1)
+      // Still being read: the next check does not start a second one.
+      await wait(60_000)
+      expect(reads()).toBe(before + 1)
+      finish({ kind: 'ok', items: [], total: 0, nextCursor: null })
+      await flush()
+      await wait(120_000)
+      expect(reads()).toBe(before + 1)
+    })
+
+    it('done_week | rereads once from Sunday to Monday', async () => {
+      vi.setSystemTime(new Date(2026, 11, 27, 23, 59, 45))
+      window.localStorage.setItem(KEY, 'all')
+      const el = await mountReady()
+      // Personal groups also refresh every 30 seconds.
+      shown(el, 'tasks-view-switch-created')!.click()
+      await flush()
+      h.listTasks.mockResolvedValueOnce({ kind: 'ok', items: [taskItem({ status: 'done' })], total: 1, nextCursor: null })
+      await choose(el, 'tasks-due-filter', 'done_week')
+      expect(shown(el, 'tasks-list-item-link')).not.toBeNull()
+      h.listTasks.mockClear()
+      await wait(60_000)
+      expect(shown(el, 'tasks-list-item-link')).toBeNull()
+      await wait(60_000)
+      expect(h.listTasks.mock.calls).toEqual([['created', undefined, 'all', '', { due: 'done_week', sort: null }]])
+    })
+
+    it('leaves a filter that does not depend on the day alone', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'none')
+      const before = reads()
+      await wait(180_000)
+      expect(reads()).toBe(before)
+    })
+  })
+
+  it('keeps the create key across due, order and status changes', async () => {
+    const el = await mountReady()
+    h.createTask.mockResolvedValue({ kind: 'error', status: 0 })
+    const input = shown(el, 'tasks-create-title') as HTMLInputElement
+    input.value = 'Same draft'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    const submit = async () => {
+      ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    }
+    await submit()
+    await choose(el, 'tasks-due-filter', 'today')
+    await submit()
+    await choose(el, 'tasks-sort', 'created_desc')
+    await submit()
+    ;(shown(el, 'tasks-status-switch-all') as HTMLButtonElement).click()
+    await flush()
+    await submit()
+    const keys = h.createTask.mock.calls.map(([body]) => body.createKey)
+    expect(keys).toHaveLength(4)
+    expect(keys[0]).toMatch(CREATE_KEY)
+    expect([keys[1], keys[2]]).toEqual([keys[0], keys[0]])
+    expect(keys[3]).toBe(keys[0])
+  })
+
+  it('keeps the create key on token refresh but changes it on an organization switch', async () => {
+    const setSession = (tenantId: string, revision: number) => {
+      const payload = btoa(JSON.stringify({ sub: 'same-reader', tenantId, revision }))
+      localStorage.setItem('auth_token', `h.${payload}.s`)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    }
+    setSession('org-a', 1)
+    h.createTask.mockResolvedValue({ kind: 'error', status: 0 })
+    const el = await mountReady()
+    for (const [org, revision] of [['org-a', 1], ['org-a', 2], ['org-b', 3]] as const) {
+      setSession(org, revision)
+      await flush()
+      const input = shown(el, 'tasks-create-title') as HTMLInputElement
+      input.value = 'Same draft'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    }
+    const keys = h.createTask.mock.calls.map(([body]) => body.createKey)
+    expect(keys).toHaveLength(3)
+    expect(keys[0]).toMatch(CREATE_KEY)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).toMatch(CREATE_KEY)
+    expect(keys[2]).not.toBe(keys[0])
+  })
+
+  describe('a new task the due filter leaves out', () => {
+    async function create(el: HTMLElement): Promise<void> {
+      const input = shown(el, 'tasks-create-title') as HTMLInputElement
+      input.value = 'New one'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    }
+    const copy = (el: HTMLElement) => shown(el, 'tasks-create-hidden-text')?.textContent?.trim()
+
+    beforeEach(() => {
+      h.createTask.mockResolvedValue({ kind: 'ok', id: 'n1' })
+    })
+
+    it('done_week | creation explains the filter and links to the task', async () => {
+      window.localStorage.setItem(KEY, 'all')
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'done_week')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。新任务尚未完成，当前筛选为「本周完成」，所以列表中不显示它。')
+      expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
+      expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
+      expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'all', '', { due: 'done_week', sort: null })
+      statusButton(el, 'done').click()
+      await flush()
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。新任务尚未完成，当前筛选为「已完成」，所以列表中不显示它。')
+      shown(el, 'tasks-create-hidden-show-open')!.click()
+      await flush()
+      expect(h.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open')
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('is announced with a link to it until the filter changes', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'today')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。当前截止日期筛选下，列表中不显示它。')
+      expect(shown(el, 'tasks-create-hidden-show-open')).toBeNull()
+      expect(shown(el, 'tasks-create-hidden-open-task')?.getAttribute('to')).toBe('/tasks/n1')
+      await choose(el, 'tasks-due-filter', 'none')
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('is no longer announced once the list shows it', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'overdue')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。当前截止日期筛选下，列表中不显示它。')
+      const item = { id: 'n1', title: 'New one', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [item], total: 1, nextCursor: null })
+      ;(shown(el, 'tasks-list-refresh') as HTMLButtonElement).click()
+      await flush()
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('is not announced when the filter includes it, or when only the order was chosen', async () => {
+      const el = await mountReady()
+      await choose(el, 'tasks-due-filter', 'none')
+      await create(el)
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+      await choose(el, 'tasks-due-filter', 'any')
+      await choose(el, 'tasks-sort', 'due_asc')
+      await create(el)
+      expect(shown(el, 'tasks-create-hidden-notice')).toBeNull()
+    })
+
+    it('keeps the status copy under 已完成 and the view copy in 关注中', async () => {
+      const el = await mountReady()
+      ;(shown(el, 'tasks-status-switch-done') as HTMLButtonElement).click()
+      await flush()
+      await choose(el, 'tasks-due-filter', 'today')
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。新任务尚未完成，当前筛选为「已完成」，所以列表中不显示它。')
+      ;(shown(el, 'tasks-status-switch-open') as HTMLButtonElement).click()
+      await flush()
+      ;(shown(el, 'tasks-view-switch-following') as HTMLButtonElement).click()
+      await flush()
+      await create(el)
+      expect(copy(el)).toBe('任务已创建。当前视图和筛选下，列表中不显示它。')
+    })
+
+    it('goes by the same day and overdue rules as the to-do page', () => {
+      // A Wednesday, in the zone the tests run in.
+      const now = new Date(2026, 11, 23, 15)
+      const hides = (due: Parameters<typeof dueFilterHidesNewTask>[0], dueDate?: string, dueTime?: string) =>
+        dueFilterHidesNewTask(due, { ...(dueDate ? { dueDate } : {}), ...(dueTime ? { dueTime } : {}) }, now)
+      expect(hides('any')).toBe(false)
+      expect([hides('done_week'), hides('done_week', '2026-12-23'), hides('done_week', '2026-12-23', '15:00')]).toEqual([true, true, true])
+      expect([hides('none'), hides('none', '2026-12-23')]).toEqual([false, true])
+      for (const due of ['overdue', 'today', 'tomorrow', 'week'] as const) expect(hides(due), due).toBe(true)
+      expect([hides('today', '2026-12-23'), hides('today', '2026-12-23', '09:00'), hides('today', '2026-12-24')]).toEqual([false, false, true])
+      expect([hides('tomorrow', '2026-12-24', '23:59'), hides('tomorrow', '2026-12-23')]).toEqual([false, true])
+      expect(['2026-12-20', '2026-12-21', '2026-12-27', '2026-12-28'].map((day) => hides('week', day))).toEqual([true, false, false, true])
+      expect([hides('overdue', '2026-12-22'), hides('overdue', '2026-12-23')]).toEqual([false, true])
+      expect([hides('overdue', '2026-12-23', '14:59'), hides('overdue', '2026-12-23', '15:00')]).toEqual([false, true])
     })
   })
 })

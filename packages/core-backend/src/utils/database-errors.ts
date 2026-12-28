@@ -11,6 +11,43 @@ export interface DatabaseError extends Error {
   code?: string
 }
 
+const CONNECTION_LOSS_CODES = new Set([
+  '53300', '57P01', '57P02', '57P03',
+  'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
+])
+
+// Exact pg and pg-pool messages. A query read timeout says nothing about connectivity, nor does
+// 'timeout exceeded when trying to connect': that one is a full pool.
+const PG_CONNECTION_LOSS_MESSAGES = new Set([
+  'Connection terminated',
+  'Connection terminated unexpectedly',
+  'Connection terminated due to connection timeout',
+  'timeout expired',
+  'Client has encountered a connection error and is not queryable',
+  'Client was closed and is not queryable',
+])
+
+/** Only use at a database call site. Other services share the same socket codes. */
+export function isDatabaseConnectionLossError(error: unknown): boolean {
+  // Bound the whole traversal, including cycles and wide aggregates.
+  const limit = 16
+  const pending = [error]
+  for (const current of pending) {
+    if (!current || typeof current !== 'object') continue
+    if ('code' in current && current.code != null) {
+      const code = current.code
+      if (typeof code === 'string' && (/^08[0-9A-Z]{3}$/.test(code) || CONNECTION_LOSS_CODES.has(code))) return true
+      continue
+    }
+    if (PG_CONNECTION_LOSS_MESSAGES.has(readErrorMessage(current))) return true
+    if ('cause' in current && pending.length < limit) pending.push(current.cause)
+    if (current instanceof AggregateError && Array.isArray(current.errors)) {
+      pending.push(...current.errors.slice(0, limit - pending.length))
+    }
+  }
+  return false
+}
+
 /**
  * Checks if an error is a database schema error (missing table/relation).
  * Used for graceful degradation when optional tables don't exist.

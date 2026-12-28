@@ -5,6 +5,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { Router } from 'express'
+import { resolveClientAddress } from '../auth/client-address'
 import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
@@ -12,6 +13,10 @@ import jwt, { type SignOptions } from 'jsonwebtoken'
 import { authService, type User } from '../auth/AuthService'
 import { isSessionRenewalBusyError } from '../auth/user-access-lock'
 import { buildOnboardingPacket, getAccessPreset } from '../auth/access-presets'
+import {
+  evaluateCommercialLicenseRuntime,
+  isCommercialEditionEntitledInRuntime,
+} from '../security/commercial-license-runtime'
 import {
   buildAuthUrl,
   DingTalkLoginPolicyError,
@@ -32,6 +37,8 @@ import {
 } from '../auth/invite-accept-writes'
 import { INVITE_NOT_PENDING, isInviteTokenPending } from '../auth/invite-ledger'
 import { verifyInviteToken } from '../auth/invite-tokens'
+import { isAuthLoginAliasCutoverEnabled } from '../auth/login-alias-service'
+import { normalizeLoginIdentifier } from '../auth/login-identifier'
 import { validatePassword } from '../auth/password-policy'
 import { classifyRecoveryConflict, sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
@@ -78,11 +85,13 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
-import { isAutomationStepOutputsEnabled, isBranchStepsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowWriteBackEnabled, isStepOnErrorEnabled } from '../multitable/automation-call-connection'
+import { isAutomationStepOutputsEnabled, isBranchStepsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowFillEnabled, isRowWriteBackEnabled, isStepOnErrorEnabled } from '../multitable/automation-call-connection'
 import { isStepConditionsEnabled } from '../multitable/automation-step-condition-values'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
+import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
+import { isRequestStrict } from '../org/multi-org-mode'
 import { parseUserActivationStatus } from '../auth/user-activation'
 import { isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { auditLog } from '../audit/audit'
@@ -139,13 +148,19 @@ export type LocalStrictDingTalkAuthRouterInput = {
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-function buildFeaturePayload(authUser: User) {
+export function buildFeaturePayload(authUser: User) {
   const permissions = Array.isArray(authUser.permissions) ? authUser.permissions : []
-  const attendance = authUser.role === 'admin' || permissions.some((permission) => permission.startsWith('attendance:'))
-  const attendanceAdmin = authUser.role === 'admin' || permissions.includes('attendance:admin')
-  const attendanceImport = attendanceAdmin || permissions.includes('attendance:write')
-  const workflow = FEATURE_FLAGS.workflowEnabled
-  const plm = isPlmEnabled(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
+  const license = evaluateCommercialLicenseRuntime()
+  const attendanceEntitled = isCommercialEditionEntitledInRuntime('attendance', license)
+  const workflowEntitled = isCommercialEditionEntitledInRuntime('workflow', license)
+  const plmEntitled = isCommercialEditionEntitledInRuntime('k3_plm', license)
+  const elearningEntitled = isCommercialEditionEntitledInRuntime('elearning', license)
+
+  const attendance = attendanceEntitled && (authUser.role === 'admin' || permissions.some((permission) => permission.startsWith('attendance:')))
+  const attendanceAdmin = attendanceEntitled && (authUser.role === 'admin' || permissions.includes('attendance:admin'))
+  const attendanceImport = attendanceEntitled && (attendanceAdmin || permissions.includes('attendance:write'))
+  const workflow = workflowEntitled && FEATURE_FLAGS.workflowEnabled
+  const plm = plmEntitled && isPlmEnabled(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
   const mode = resolveEffectiveProductMode(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
 
   return {
@@ -174,12 +189,12 @@ function buildFeaturePayload(authUser: User) {
     // W6-3 (#4556) OD-W6-7=(a): the group effective-policy panel's default-OFF, two-layer gate
     // (master env switch AND per-org exact allowlist — see w6-group-effective-policy-panel-flag.ts).
     // Never inferred from role/mode/plugin state.
-    attendanceApprovalCenter: process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED === 'true',
-    attendanceGroupEffectivePolicyPanel: isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1(authUser.tenantId),
+    attendanceApprovalCenter: attendanceEntitled && process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED === 'true',
+    attendanceGroupEffectivePolicyPanel: attendanceEntitled && isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1(authUser.tenantId),
     // E-learning V0.1 named pilot: master flag only. Never inferred from admin
     // role, product mode, or plugin state.
-    elearning: isElearningEnabled(),
-    elearningGradeSharing: isElearningGradeSharingEnabled() ? true : undefined,
+    elearning: elearningEntitled && isElearningEnabled(),
+    elearningGradeSharing: (elearningEntitled && isElearningGradeSharingEnabled()) ? true : undefined,
     // Tasks: true only when TASKS_ENABLED is exactly 'true', i.e. exactly when tasksRouter() mounts
     // /api/tasks. The web hides the 任务 entry, its badge and the /tasks route otherwise, so a
     // server without the flag issues no /api/tasks request at all. Never inferred from role.
@@ -202,6 +217,7 @@ function buildFeaturePayload(authUser: User) {
     integrationAutomationCallConnectionSchedule: isCallConnectionScheduleEnabled(),
     // Off: 403 ROW_WRITEBACK_DISABLED for a rule that names fields to write back to, and no write is offered.
     integrationAutomationRowWriteBack: isRowWriteBackEnabled(),
+    integrationAutomationRowFill: isRowFillEnabled(),
     // Off: 403 STEP_ON_ERROR_DISABLED for a rule whose read or convert step says onError 'continue'.
     integrationAutomationStepOnError: isStepOnErrorEnabled(),
     // Off: 403 STEP_CONDITIONS_DISABLED for a rule whose branch asks about a step's result.
@@ -315,11 +331,7 @@ function getAuthRateLimitConfig(): AuthRateLimitConfig {
 }
 
 function getClientIP(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for']
-  if (typeof forwarded === 'string') {
-    return forwarded.split(',')[0].trim()
-  }
-  return req.ip || req.socket.remoteAddress || 'unknown'
+  return resolveClientAddress(req)
 }
 
 function strictDingTalkRequestFields(req: Request): { ipAddress: string; userAgent: string | null } {
@@ -327,6 +339,34 @@ function strictDingTalkRequestFields(req: Request): { ipAddress: string; userAge
     ipAddress: getClientIP(req),
     userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
   }
+}
+
+// MO-S1: a strict server's mode, added to a call only when strict, so compatibility calls keep their shape. Every
+// route that verifies, issues, renews, lists or switches a session passes it, so one server answers one way.
+function strictMode(req: Request): [multiOrgStrict?: boolean] {
+  return isRequestStrict(req) ? [true] : []
+}
+
+function strictOption(req: Request): { multiOrgStrict?: boolean } {
+  return isRequestStrict(req) ? { multiOrgStrict: true } : {}
+}
+
+/** The same for the strict DingTalk session calls, which take it under another name. */
+function activeOrgOption(req: Request): { requireActiveOrg?: boolean } {
+  return isRequestStrict(req) ? { requireActiveOrg: true } : {}
+}
+
+function strictOptions(req: Request): [options?: { multiOrgStrict: boolean }] {
+  return isRequestStrict(req) ? [{ multiOrgStrict: true }] : []
+}
+
+/** The organization a session signed for this request may carry. */
+function resolveRequestSessionTenant(
+  req: Request, userId: string, client?: Parameters<typeof authService.resolveSessionTenantId>[2],
+): Promise<string | undefined> {
+  const requested = resolveRequestTenantId(req)
+  if (isRequestStrict(req)) return authService.resolveSessionTenantId(userId, requested, client, true)
+  return client ? authService.resolveSessionTenantId(userId, requested, client) : authService.resolveSessionTenantId(userId, requested)
 }
 
 function resolveRequestTenantId(req: Request): string | undefined {
@@ -359,8 +399,8 @@ function checkRateLimit(
     return { allowed: false, retryAfter: Math.ceil((entry.blockExpires - now) / 1000) }
   }
 
-  // Reset if window expired
-  if (!entry || entry.resetTime < now) {
+  // A fully refunded window must not shorten the next attempt's window.
+  if (!entry || entry.count === 0 || entry.resetTime < now) {
     rateLimitStore.set(key, {
       count: 1,
       resetTime: now + config.windowMs,
@@ -385,6 +425,12 @@ function resetRateLimit(key: string): void {
   rateLimitStore.delete(key)
 }
 
+// Spellings that find the same account count together: the lookup drops spaces, with aliases on also dashes and +86.
+function loginLimitKey(ip: string, identifier: string): string {
+  const spelling = (isAuthLoginAliasCutoverEnabled() && normalizeLoginIdentifier(identifier)) || identifier.replace(/\s+/g, '')
+  return `login:${ip}:${spelling.toLowerCase()}`
+}
+
 // Rate limit middleware for login
 const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
   const ip = getClientIP(req)
@@ -394,8 +440,8 @@ const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
       : typeof req.body?.email === 'string'
         ? req.body.email
         : '',
-  ).toLowerCase()
-  const key = `login:${ip}:${identifier}`
+  )
+  const key = loginLimitKey(ip, identifier)
 
   const config = getAuthRateLimitConfig()
   const result = checkRateLimit(key, config.maxLoginAttempts, config)
@@ -408,6 +454,17 @@ const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
     })
   }
   next()
+}
+
+// Anyone who can reach the server could otherwise create an account and be signed in at once.
+// Accounts are normally made by an administrator, an invitation or directory sync.
+const requireSelfRegistrationEnabled = (_req: Request, res: Response, next: NextFunction) => {
+  if (process.env.AUTH_SELF_REGISTRATION_ENABLED === 'true') return next()
+  return res.status(403).json({
+    success: false,
+    error: 'Self-registration is disabled. Ask an administrator for an account.',
+    code: 'SELF_REGISTRATION_DISABLED',
+  })
 }
 
 // Rate limit middleware for registration
@@ -486,7 +543,13 @@ type DingTalkAccessSnapshot = {
   }
 }
 
-async function requireAuthenticatedUser(req: Request, res: Response): Promise<{ token: string; user: User } | null> {
+function sendAuthUnavailable(res: Response) {
+  return res.status(503).json({ success: false, error: 'Authentication is temporarily unavailable.', code: 'AUTH_UNAVAILABLE' })
+}
+
+async function requireAuthenticatedUser(
+  req: Request, res: Response, options: { reportRecoveryConflict?: boolean } = {},
+): Promise<{ token: string; user: User } | null> {
   const authHeader = req.headers.authorization
   const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
 
@@ -498,7 +561,14 @@ async function requireAuthenticatedUser(req: Request, res: Response): Promise<{ 
     return null
   }
 
-  const user = await authService.verifyToken(token)
+  let user: User | null
+  try {
+    user = await authService.verifyToken(token, { ...strictOption(req), throwOnReadFailure: true })
+  } catch (error) {
+    if (options.reportRecoveryConflict && sendIfRecoveryConflict(res, error)) return null
+    sendAuthUnavailable(res)
+    return null
+  }
   if (!user) {
     res.status(401).json({
       success: false,
@@ -816,7 +886,7 @@ async function issueAuthSessionToken(
     requiresEmptyScope?: boolean
   },
 ): Promise<string> {
-  const tenantId = await authService.resolveSessionTenantId(user.id, resolveRequestTenantId(req))
+  const tenantId = await resolveRequestSessionTenant(req, user.id)
   const tokenUser = tenantId ? { ...user, tenantId } : user
   let token: string
   if (options.origin?.kind === 'password') {
@@ -895,6 +965,7 @@ function requiresPasswordChange(user: User | null | undefined): boolean {
  */
 authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
   const ip = getClientIP(req)
+  let attempt: RateLimitEntry | undefined
 
   try {
     const legacyEmail = typeof req.body?.email === 'string' ? req.body.email : ''
@@ -909,12 +980,20 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
         error: 'Account identifier and password are required'
       })
     }
+    // PostgreSQL refuses a text with a NUL character, and that is not an outage.
+    if (identifier.includes('\0')) {
+      return res.status(400).json({ success: false, error: 'Invalid account identifier' })
+    }
 
-    // 尝试登录
+    // Keep the charged window: a concurrent success or expiry can replace it while we wait.
+    const key = loginLimitKey(ip, identifier)
+    attempt = rateLimitStore.get(key)
     const result = await authService.login(identifier, password, {
       ipAddress: ip,
       userAgent: req.headers['user-agent'] || null,
       tenantId: resolveRequestTenantId(req),
+      ...strictOption(req),
+      throwOnDatabaseFailure: true,
     })
 
     if (!result) {
@@ -926,7 +1005,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
     }
 
     // Success - reset rate limit
-    resetRateLimit(`login:${ip}:${identifier.toLowerCase()}`)
+    resetRateLimit(key)
     logger.info(`Successful login for ${identifier} from ${ip}`)
 
     // 返回用户信息和token
@@ -940,6 +1019,10 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
       }
     })
   } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'AUTH_UNAVAILABLE') {
+      if (attempt && !attempt.blocked) attempt.count--
+      return sendAuthUnavailable(res)
+    }
     logger.error('Login error', error instanceof Error ? error : undefined)
     res.status(500).json({
       success: false,
@@ -950,9 +1033,10 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
 
 /**
  * 用户注册
+ * Off unless AUTH_SELF_REGISTRATION_ENABLED is exactly 'true'.
  * Protected by configurable rate limiting: default 3 registrations per IP per 15 minutes
  */
-authRouter.post('/register', registerRateLimiter, async (req: Request, res: Response) => {
+authRouter.post('/register', requireSelfRegistrationEnabled, registerRateLimiter, async (req: Request, res: Response) => {
   const ip = getClientIP(req)
 
   try {
@@ -1017,7 +1101,7 @@ authRouter.post('/register', registerRateLimiter, async (req: Request, res: Resp
     }
 
     // 注册成功，自动生成token
-    const tenantId = await authService.resolveSessionTenantId(user.id, resolveRequestTenantId(req))
+    const tenantId = await resolveRequestSessionTenant(req, user.id)
     const token = authService.createToken(tenantId ? { ...user, tenantId } : user, { externalAuth: false })
     logger.info(`Successful registration for ${cleanEmail} from ${ip}`)
 
@@ -1130,7 +1214,6 @@ function sendAuthWriteOutcomeUnknown(res: Response): Response {
 
 authRouter.post('/invite/accept', async (req: Request, res: Response) => {
   try {
-    const ip = getClientIP(req)
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : ''
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
     const requestedName = typeof req.body?.name === 'string' ? sanitizeName(req.body.name) : ''
@@ -1207,7 +1290,7 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
 
     const passwordHash = await bcrypt.hash(password, getBcryptSaltRounds())
     // Ledger-first + user password in one transaction (see applyInviteAcceptanceWrites).
-    await applyInviteAcceptanceWrites({
+    const passwordChangeWatermark = await applyInviteAcceptanceWrites({
       inviteToken: token,
       userId: payload.userId,
       email: payload.email,
@@ -1215,15 +1298,30 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       requestedName,
     })
 
-    const result = await authService.login(payload.email, password, {
-      ipAddress: ip,
-      userAgent: req.headers['user-agent'] || null,
-      tenantId: resolveRequestTenantId(req),
-    })
+    // Issued like the session after a password change: a token of the second the watermark was
+    // written in counts as revoked. The acceptance is committed, so a failure here must not reach
+    // the answers below that say nothing was written.
+    let result: { user: User; token: string } | null = null
+    try {
+      const user = await authService.checkPasswordLogin(payload.email, password)
+      if (user) {
+        const sessionToken = await issueAuthSessionToken(user, req, {
+          expectedAccessGeneration: Number(user.access_generation ?? 0),
+          passwordChangeWatermark,
+          origin: closedPasswordOrigin(),
+        })
+        // Roles can change while we wait for the next second.
+        const currentUser = await authService.verifyToken(sessionToken, ...strictOptions(req))
+        if (currentUser) result = { user: currentUser, token: sessionToken }
+      }
+    } catch (error) {
+      logger.error('Automatic login after invite acceptance failed', error instanceof Error ? error : undefined)
+    }
     if (!result) {
       return res.status(500).json({
         success: false,
         error: 'Invite accepted but automatic login failed',
+        code: 'INVITE_ACCEPTED_LOGIN_REQUIRED',
       })
     }
 
@@ -1446,6 +1544,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
             return binding.refreshStrictSession({
               caller: client,
               payload: strictPayload,
+              ...activeOrgOption(req),
               ...strictDingTalkRequestFields(req),
             })
           })
@@ -1469,7 +1568,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
     }
 
     // 刷新token
-    const newToken = await authService.refreshToken(token)
+    const newToken = await authService.refreshToken(token, ...strictMode(req))
 
     if (!newToken) {
       return res.status(401).json({
@@ -1485,7 +1584,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
       }
     })
   } catch (error) {
-    if (isSessionRenewalBusyError(error)) {
+    if (isSessionRenewalBusyError(error) || (error as { code?: unknown } | null)?.code === 'AUTH_UNAVAILABLE') {
       res.set('Retry-After', '1')
       return res.status(503).json({ success: false, error: 'Token refresh unavailable', code: 'SESSION_REFRESH_UNAVAILABLE' })
     }
@@ -1502,24 +1601,9 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
  */
 authRouter.post('/logout', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    const user = await authService.verifyToken(token)
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
-
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
+    const { token, user } = authenticated
     const payload = authService.readTokenPayload(token)
     const sessionId = typeof payload?.sid === 'string' && payload.sid.trim().length > 0 ? payload.sid.trim() : null
     const sessionRevocation = sessionId
@@ -1546,10 +1630,7 @@ authRouter.post('/logout', async (req: Request, res: Response) => {
     })
   } catch (error) {
     logger.error('Logout error', error instanceof Error ? error : undefined)
-    res.status(500).json({
-      success: false,
-      error: 'Internal server error'
-    })
+    return sendAuthUnavailable(res)
   }
 })
 
@@ -1560,7 +1641,7 @@ authRouter.get('/session-orgs', async (req: Request, res: Response) => {
     const authResult = await requireAuthenticatedUser(req, res)
     if (!authResult) return
     const { user } = authResult
-    const orgs = await authService.listActiveMembershipOrgIds(user.id)
+    const orgs = await authService.listActiveMembershipOrgIds(user.id, ...strictMode(req))
     const currentOrgId = typeof user.tenantId === 'string' && orgs.includes(user.tenantId)
       ? user.tenantId : null
     return res.json({ success: true, data: { orgs, currentOrgId } })
@@ -1594,6 +1675,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
               caller: client,
               payload: signed,
               orgId,
+              ...activeOrgOption(req),
               ...strictDingTalkRequestFields(req),
             })
           })
@@ -1622,7 +1704,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
     const orgId = namedOrgId(body.orgId) ?? body.orgId
     const switched = await authService.switchOrdinarySessionOrg(token, user, orgId, {
       ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
-    })
+    }, ...strictMode(req))
     if (switched.kind === 'not_member') {
       return res.status(403).json({ success: false, error: 'Not a member of the requested organization', code: 'SESSION_ORG_NOT_MEMBER' })
     }
@@ -1776,7 +1858,7 @@ authRouter.get('/dingtalk/access', async (req: Request, res: Response) => {
 
 authRouter.post('/dingtalk/unbind', async (req: Request, res: Response) => {
   try {
-    const authResult = await requireAuthenticatedUser(req, res)
+    const authResult = await requireAuthenticatedUser(req, res, { reportRecoveryConflict: true })
     if (!authResult) return
 
     return res.status(403).json({
@@ -1785,7 +1867,6 @@ authRouter.post('/dingtalk/unbind', async (req: Request, res: Response) => {
       code: 'self_service_disabled',
     })
   } catch (error) {
-    if (sendIfRecoveryConflict(res, error)) return
     logger.error('DingTalk self-unbind error', error instanceof Error ? error : undefined)
     return res.status(500).json({
       success: false,
@@ -1944,7 +2025,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
     }
 
     if (stateCheck.intent === 'bind') {
-      const authResult = await requireAuthenticatedUser(req, res)
+      const authResult = await requireAuthenticatedUser(req, res, { reportRecoveryConflict: true })
       if (!authResult) return
 
       const expectedUserId = stateCheck.bindUserId || ''
@@ -2009,7 +2090,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
             unionId: profile.unionId,
           },
         }, async (client) => {
-          const tenantId = await authService.resolveSessionTenantId(activateUserId, resolveRequestTenantId(req), client)
+          const tenantId = await resolveRequestSessionTenant(req, activateUserId, client)
           const registered = await registerDingTalkSession(client, activateUserId, req)
           return { ...registered, tenantId }
         })
@@ -2073,6 +2154,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
           code,
           selector: { connectionId: loginSource.connectionId, corpId: loginSource.corpId },
           expectedAppKey: loginSource.appKey,
+          ...activeOrgOption(req),
           ...strictDingTalkRequestFields(req),
         })
         if (strictOutcome.status === 'issued') {
@@ -2187,8 +2269,8 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
  */
 authRouter.post('/login/dingtalk/container', async (req: Request, res: Response) => {
   try {
-    const flag = String(process.env.DINGTALK_CONTAINER_LOGIN_ENABLED ?? '').trim().toLowerCase()
-    if (!localStrict && !['true', '1', 'yes'].includes(flag)) {
+    const containerLoginEnabled = isDingTalkContainerLoginEnabled()
+    if (!localStrict && !containerLoginEnabled) {
       return res.status(404).json({
         success: false,
         error: 'DingTalk container login is not enabled',
@@ -2222,7 +2304,7 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
       connectionId: req.body?.connectionId, corpId: req.body?.corpId,
     }, localStrict?.loginSourceEnv)
     if (loginSource.strict) refuseDingTalkSource()
-    if (!['true', '1', 'yes'].includes(flag)) {
+    if (!containerLoginEnabled) {
       return res.status(404).json({
         success: false, error: 'DingTalk container login is not enabled', code: 'container_login_disabled',
       })
@@ -2304,29 +2386,12 @@ authRouter.post('/login/dingtalk/container', async (req: Request, res: Response)
  */
 authRouter.get('/verify', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    // 验证token
-    const user = await authService.verifyToken(token)
-
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
 
     res.json({
       success: true,
-      data: { user }
+      data: { user: authenticated.user }
     })
   } catch (error) {
     logger.error('Token verification error', error instanceof Error ? error : undefined)
@@ -2342,26 +2407,9 @@ authRouter.get('/verify', async (req: Request, res: Response) => {
  */
 authRouter.get('/me', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    const user = await authService.verifyToken(token)
-
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
-
-    const authUser = user as User
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
+    const authUser = authenticated.user
 
     res.json({
       success: true,
@@ -2384,23 +2432,9 @@ authRouter.get('/me', async (req: Request, res: Response) => {
  */
 authRouter.get('/users', async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : null
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        error: 'No token provided'
-      })
-    }
-
-    const user = await authService.verifyToken(token)
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        error: 'Invalid token'
-      })
-    }
+    const authenticated = await requireAuthenticatedUser(req, res)
+    if (!authenticated) return
+    const { user } = authenticated
     if (user.role !== 'admin') {
       return res.status(403).json({
         success: false,

@@ -51,25 +51,32 @@ export async function checkEmptyDingTalkScope(client: StrictLoginGrantCaller): P
   })
 }
 
+/** The application this process signs DingTalk users in with, and the enterprise it is pinned to, from its environment. */
+export function readDingTalkLoginAppEnv(env: Environment = process.env): { appKey: string; configuredCorp: string | null } {
+  return {
+    appKey: env.DINGTALK_CLIENT_ID?.trim() || env.DINGTALK_APP_KEY?.trim() || '',
+    configuredCorp: env.DINGTALK_CORP_ID?.trim() || null,
+  }
+}
+
+/** The connections that application resolves to; a second row means it does not resolve to one. */
+export const DINGTALK_LOGIN_SOURCE_SQL = `SELECT id::text, org_id, corp_id, status FROM directory_integrations
+        WHERE provider = 'dingtalk' AND config->>'appKey' = $1
+          AND ($2::text IS NULL OR corp_id = $2)
+        ORDER BY id LIMIT 2`
+
 export function resolveDingTalkLoginSource(
   selector: Selector = {},
   env: Environment = process.env,
 ): Promise<DingTalkLoginSource> {
   const id = checkedSelector(selector.connectionId)
   const corp = checkedSelector(selector.corpId)
-  const appKey = env.DINGTALK_CLIENT_ID?.trim() || env.DINGTALK_APP_KEY?.trim() || ''
-  const configuredCorp = env.DINGTALK_CORP_ID?.trim() || null
+  const { appKey, configuredCorp } = readDingTalkLoginAppEnv(env)
   if (corp && configuredCorp && corp !== configuredCorp) refuseDingTalkSource()
   return readSource(() => transaction(async (client) => {
     await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     // Select with the server's exchange application before applying a caller's selectors.
-    const result = await client.query(
-      `SELECT id::text, org_id, corp_id, status FROM directory_integrations
-        WHERE provider = 'dingtalk' AND config->>'appKey' = $1
-          AND ($2::text IS NULL OR corp_id = $2)
-        ORDER BY id LIMIT 2`,
-      [appKey, configuredCorp],
-    )
+    const result = await client.query(DINGTALK_LOGIN_SOURCE_SQL, [appKey, configuredCorp])
     const rows = result.rows
     const explicit = id !== undefined || corp !== undefined
     const row = rows.length === 1 ? rows[0] : undefined

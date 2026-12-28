@@ -211,7 +211,10 @@
       <p>以下是独立的服务器确认流程，仅当前目标的 owner 且具备集成管理员权限可用；本页预演不是发送许可。</p>
       <p v-if="!persistentInput" data-testid="sp-yida-owner-needs-preview">单行发送确认需要本页的预演结果：请先在第 3 步预演一次。</p>
       <button v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open" :disabled="!persistentInput" @click="ownerSendOpen = true">{{ bi('打开旧版单行推送确认', 'Open the older single-row push') }}</button>
-      <StockPreparationYidaOwnerSendPanel v-if="ownerSendOpen" :draft-input="persistentInput" :multi-target="state.multiTargetEnabled" @locked-change="ownerSendLocked = $event" />
+      <StockPreparationYidaOwnerSendPanel
+        v-if="ownerSendOpen" :draft-input="persistentInput" :multi-target="state.multiTargetEnabled"
+        @locked-change="ownerSendLocked = $event" @draft-saved="rememberSavedInputs"
+      />
     </section>
     </div>
   </section>
@@ -226,6 +229,7 @@ import { exportYidaRuleTemplate } from '../../../../../../plugins/plugin-integra
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationYidaConnectionReuse from './StockPreparationYidaConnectionReuse.vue'
 import StockPreparationYidaOwnerSendPanel from './StockPreparationYidaOwnerSendPanel.vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { createYidaInitializationClient, YidaInitializationClientError, yidaCredentialHasInnerBlank,
   type YidaConnectionTestOutcome, type YidaConnectionTestForm, type YidaConnectionTestResult, type YidaFormFieldDefinition,
   type YidaFormReadRejection, type YidaFormReadRejectionCategory, type YidaInitializationMaterial, type YidaInitializationState,
@@ -729,6 +733,7 @@ function archiveRuleDraft(input: YidaOwnerDraftInput): void {
     archivedName.value = name
   } catch { archivedName.value = '' }
 }
+let submittedText = ''
 async function save(): Promise<void> {
   if (!maySave.value || !persistentInput.value || !commandId.value) return
   const active = generation, hadDrafts = draftsOn.value
@@ -745,6 +750,8 @@ async function save(): Promise<void> {
         attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, ...suppliedOrganization(), executionIdentity: material.userId } })
     // The request owns its detached strings; the inputs no longer hold them.
     clearPrivate()
+    // Steps 2 and 3 remain editable while initialization or its status reread is pending.
+    submittedText = JSON.stringify(draftContent())
     const result = await pending
     if (active !== generation) return
     state.value = result; uncertain.value = false
@@ -881,6 +888,14 @@ function draftContent(): YidaSetupDraftContent {
 }
 // What an untouched page holds: never stored as a draft of its own.
 const blankDraftText = JSON.stringify(draftContent())
+function rememberSavedInputs(): void { lastSavedText = JSON.stringify(draftContent()) }
+useWorkbenchDraft(() => {
+  // Credentials never enter the draft. Only check whether any typed input would be lost.
+  if (!initialized.value && !usingConnection.value
+    && (connectionName.value || material.userId || secretFields.some(key => !!material[key]))) return true
+  const baseline = invalidated.value ? blankDraftText : lastSavedText || blankDraftText
+  return JSON.stringify(draftContent()) !== baseline
+})
 function clearDraftTimer(): void { if (draftTimer !== null) { clearTimeout(draftTimer); draftTimer = null } }
 function stopDrafts(): void { clearDraftTimer(); draftLoaded = false; draftAgain = false; restoredDraft.value = null; draftState.value = 'off' }
 function resetDraftInputs(): void {
@@ -922,7 +937,7 @@ async function loadDraft(): Promise<void> {
         : connection ? `已选回应用连接「${connection.name}」：凭据由服务器保管，请重新测试连接并读取字段。`
           : '凭据不随草稿保存：请重新填写 appKey、appSecret、systemToken、userId，再测试连接并读取字段。'
       restoredDraft.value = { at: clock(found.updatedAt), credentialHint }
-      lastSavedText = JSON.stringify(draftContent())
+      rememberSavedInputs()
       draftSavedAt.value = clock(found.updatedAt); draftState.value = 'saved'
     } else draftState.value = 'idle'
     draftLoaded = true
@@ -1025,7 +1040,13 @@ const rootEl = ref<HTMLElement | null>(null)
 const shownStep = ref(1)
 /** Stays true once the setup is known to be done: a later refusal or session change never brings the steps back. */
 const setupDone = ref(false)
-watch(initialized, done => { if (done) setupDone.value = true }, { flush: 'sync' })
+watch(initialized, done => {
+  if (done) {
+    setupDone.value = true
+    lastSavedText = submittedText
+    submittedText = ''
+  }
+}, { flush: 'sync' })
 const legacyOpen = ref(false)
 const legacyShown = computed(() => legacyOpen.value || ownerSendLocked.value)
 function stepVisible(step: number): boolean { return setupDone.value || shownStep.value === step }

@@ -65,7 +65,8 @@ describe('webhookTargetHint', () => {
   it('names the reason in zh and en and never echoes the URL', () => {
     const cases: Array<[string, string, string]> = [
       ['http://example.com/hook', '只能使用 https://', 'Only https://'],
-      ['https://10.0.0.5/secret-path', '内网或本机地址', 'intranet or local address'],
+      ['https://10.0.0.5/secret-path', '不是公网地址', 'not a public address'],
+      ['https://192.0.2.10/secret-path', '不是公网地址', 'not a public address'],
       ['https://svc.internal/secret-path', '内网域名', 'intranet name'],
       ['not a url', '不是有效的网址', 'not a valid URL'],
     ]
@@ -79,16 +80,28 @@ describe('webhookTargetHint', () => {
     }
   })
 
-  it('help line says public https only, and that a name resolving to an intranet address is refused at send time', () => {
+  it('explains that one non-public answer prevents delivery', () => {
     expect(webhookTargetHelpText(true)).toContain('只能填公网可访问的 https 地址')
+    expect(webhookTargetHelpText(true)).toContain('一个非公网地址')
     expect(webhookTargetHelpText(true)).toContain('发送时被拒绝')
     expect(webhookTargetHelpText(false)).toContain('publicly reachable https address')
+    expect(webhookTargetHelpText(false)).toContain('one non-public address')
     expect(webhookTargetHelpText(false)).toContain('refused when sending')
   })
 })
 
 describe('webhookTargetSaveErrorMessage', () => {
   const prefixZh = webhookTargetLabel('refused.prefix', true)
+
+  it('explains non-public refusals on both save paths in both languages', () => {
+    for (const message of [
+      'send_webhook target refused (non-public) at actions[0].config.url',
+      'WEBHOOK_TARGET_REJECTED:non-public',
+    ]) {
+      expect(webhookTargetSaveErrorMessage({ message }, false)).toContain('not a public address')
+      expect(webhookTargetSaveErrorMessage({ message }, true)).toContain('不是公网地址')
+    }
+  })
 
   it('maps the rule-save refusal (code + class in the message) to the same copy as the live hint', () => {
     const err = Object.assign(new Error('send_webhook target refused (private) at actions[0].config.url'), {

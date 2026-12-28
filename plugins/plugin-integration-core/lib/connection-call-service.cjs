@@ -19,7 +19,7 @@ const { B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ } = require('./b2a-trial-reg
 const OPERATION_KEYS = ['kind', 'configId', 'workspaceId', 'contentKey']
 const INPUT_KEYS = ['key', 'pageIndex']
 const DESCRIBE_KEYS = ['context', 'operation', 'inputs', 'acceptShared']
-const CALL_KEYS = [...DESCRIBE_KEYS, 'rowSource', 'signal', 'checkpoint', 'automation', 'grantId']
+const CALL_KEYS = [...DESCRIBE_KEYS, 'rowSource', 'signal', 'checkpoint', 'automation', 'grantId', 'largeRead']
 const ORIGINS = new Set(['schedule', 'steps_preview', 'steps_draft'])
 const ID_SHAPE = /^[A-Za-z0-9_:.-]{1,128}$/
 
@@ -48,7 +48,7 @@ function reasonOfThrown(error) {
   return 'source_error'
 }
 
-/** The database driver's dates become the text the HTTP route's JSON body already shows for the same read. */
+/** A moment, from a column that keeps one, becomes ISO text; days and clock times without a zone already come as text. */
 function withTextDates(row) {
   return Object.fromEntries(Object.entries(row).map(([column, cell]) => [
     column,
@@ -117,6 +117,8 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
 
     async callRead(request = {}) {
       const { context, operation, inputs, rowSource, signal, checkpoint, automation } = closedObject(request, CALL_KEYS, 'request')
+      const largeRead = Object.hasOwn(request, 'largeRead')
+      if (largeRead && request.largeRead !== true) throw new TypeError('ConnectionCallPort: largeRead is invalid')
       const startedAt = Date.now()
       const settle = (reason, extra = {}) => ({
         reason, capReached: false, complete: false, durationMs: Date.now() - startedAt, ...extra,
@@ -149,6 +151,7 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
           readPurpose: B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
           readRun,
           rowCap: CONFIGURED_READ_AUTOMATION_ROW_CAP,
+          ...(largeRead ? { largeRead: true } : {}),
           ...(grantId ? { grantId } : {}),
         })
       } catch (error) {

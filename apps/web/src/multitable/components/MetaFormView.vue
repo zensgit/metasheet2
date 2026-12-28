@@ -132,8 +132,8 @@
             @input="onNumberInput(field.id, $event)"
           />
           <label v-else-if="field.type === 'boolean'" class="meta-form-view__check">
-            <input type="checkbox" :disabled="isFieldReadOnly(field.id)" :checked="!!formData[field.id]" @change="formData[field.id] = ($event.target as HTMLInputElement).checked" />
-            {{ formData[field.id] ? lc('cell.yes') : lc('cell.no') }}
+            <input type="checkbox" :disabled="isFieldReadOnly(field.id)" :checked="isCheckboxChecked(formData[field.id])" @change="formData[field.id] = ($event.target as HTMLInputElement).checked" />
+            {{ isCheckboxChecked(formData[field.id]) ? lc('cell.yes') : lc('cell.no') }}
           </label>
           <div
             v-else-if="field.type === 'date'"
@@ -431,6 +431,7 @@ import {
 import {
   formatDateOnlyValue,
   formatFieldDisplay,
+  isCheckboxChecked,
   locationAddressValue,
   locationValueFromAddress,
 } from '../utils/field-display'
@@ -442,6 +443,7 @@ import { isSystemField } from '../utils/system-fields'
 import { isFieldAlwaysReadOnly } from '../utils/field-permissions'
 import { isFieldConditionallyRequired, isFieldVisible } from '../utils/field-visibility'
 import { resolveFormPages } from '../utils/form-layout'
+import { isSameFormValue } from '../utils/form-submission'
 import { MtButton } from '../ui'
 
 const props = defineProps<{
@@ -1076,16 +1078,6 @@ function isEmptyFormValue(value: unknown): boolean {
   if (typeof value === 'string') return value.trim() === ''
   if (Array.isArray(value)) return value.length === 0
   return false
-}
-
-function isSameFormValue(left: unknown, right: unknown): boolean {
-  if (Array.isArray(left) || Array.isArray(right)) {
-    const leftValues = Array.isArray(left) ? left.map(String) : left == null ? [] : [String(left)]
-    const rightValues = Array.isArray(right) ? right.map(String) : right == null ? [] : [String(right)]
-    if (leftValues.length !== rightValues.length) return false
-    return leftValues.every((value, index) => value === rightValues[index])
-  }
-  return left === right
 }
 </script>
 

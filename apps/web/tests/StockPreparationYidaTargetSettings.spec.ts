@@ -222,7 +222,8 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
     const controller = await ready({}, observed)
     reply(ok(list(slots)), ok(settingsList(configured.map(slot => setting(slot)))))
     await controller.load()
-    app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', fields, views: [], manage: manage.value }) })
+    const views = [{ id: 'view1', name: '示例视图', sheetId: 'sheet1', type: 'grid' }]
+    app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', fields, views, manage: manage.value }) })
     app.mount(root)
     await flush()
     return controller
@@ -291,10 +292,21 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
       expect(confirm).not.toHaveBeenCalled()
       expect(controller.editing.value).not.toBeNull()
     })
+    it('does not ask once changes are reverted', async () => {
+      const confirm = asks(false)
+      await mount()
+      await openEditor()
+      await type('sp-target-name', '合成草稿')
+      await type('sp-target-name', setting(1).name)
+      await click('sp-target-enabled')
+      await click('sp-target-enabled')
+      expect(panel.value!.mayLeave()).toBe(true)
+      expect(confirm).not.toHaveBeenCalled()
+    })
     it.each([
       ['a typed name', () => type('sp-target-name', '合成草稿')],
       ['a checkbox', () => click('sp-target-enabled')],
-      ['the push range', () => type('sp-target-view', '')],
+      ['the push range', () => type('sp-target-view', 'view1')],
       ['a form that was read', async () => { reply(formRead(1)); await click('sp-yida-reuse-read') }],
       ['a typed credential', async () => {
         await click('sp-yida-new-open')

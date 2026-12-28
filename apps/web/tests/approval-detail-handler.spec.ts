@@ -3,6 +3,7 @@ import { useLocale } from '../src/composables/useLocale'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, reactive, ref, type App as VueApp } from 'vue'
 import ApprovalDetailView from '../src/views/approval/ApprovalDetailView.vue'
+import { ApprovalApiError } from '../src/approvals/api'
 
 const pushSpy = vi.fn().mockResolvedValue(undefined)
 const mockRouteParams = reactive<{ id: string }>({ id: 'apv_a' })
@@ -392,6 +393,21 @@ describe('ApprovalDetailView handler submission', () => {
     expect(query('approval-handler-readonly-files')!.textContent).toContain('not supported')
     expect(query('approval-handler-required-error')!.textContent).toContain('cannot be edited here')
     expect(confirm().disabled).toBe(true); confirm().click(); expect(dispatchActionMock).not.toHaveBeenCalled()
+  })
+  it('shows the same Chinese batch refusal in the dialog and banner', async () => {
+    useLocale().setLocale('zh-CN')
+    await mountView()
+    await openHandle()
+    await fillRequired()
+    dispatchActionMock.mockRejectedValueOnce(new ApprovalApiError(
+      'Save the results for every batch record before completing handling', 422, 'BATCH_RESULTS_INCOMPLETE',
+    ))
+    confirm().click()
+    await flushUi()
+    const message = '请先在“逐条办理结果”中保存本批所有记录，再完成办理。'
+    expect(query('approval-action-dialog-error')?.textContent).toBe(message)
+    expect(query('approval-detail-error-banner')?.textContent).toContain(message)
+    expect(container.textContent).not.toContain('Save the results for every batch record')
   })
   it('preserves inputs and server failures, refuses double submits, and allows retry', async () => {
     await mountView(); await openHandle(); await fillRequired()

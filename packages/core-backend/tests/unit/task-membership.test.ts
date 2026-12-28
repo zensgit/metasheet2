@@ -7,6 +7,7 @@ import {
   applyAddFollower,
   applyRemoveAssignee,
   applyRemoveFollower,
+  applyReplaceAssignee,
   applySwitchCompletionMode,
   type TaskMembershipStatus,
 } from '../../src/tasks/task-membership'
@@ -182,6 +183,43 @@ describe('task-membership', () => {
       const removed = applyRemoveAssignee({ mode: 'all', status, rows, now: NOW, actorId: ACTOR, userId: 'a' })
       expect(removed.status).toBe('done')
       expect(removed.rows).toEqual([row('b', NOW), row('c', null)])
+    })
+  })
+
+  describe('applyReplaceAssignee', () => {
+    const now = new Date('2026-12-27T00:00:00.000Z')
+    const row = (userId: string, done = false) => ({ userId, completedAt: done ? new Date(0) : null })
+    const replace = (rows: ReturnType<typeof row>[], opts: { mode?: 'all' | 'any'; status?: 'open' | 'done' } = {}) =>
+      applyReplaceAssignee({ mode: opts.mode ?? 'all', status: opts.status ?? 'open', rows, now, actorId: 'c', fromUserId: 'a', toUserId: 'z' })
+
+    it.each(['all', 'any'] as const)('%s: hands the open part over and keeps the others and the status', (mode) => {
+      const others = mode === 'all' ? [row('b', true), row('d', true)] : [row('b')]
+      expect(replace([row('a'), ...others], { mode })).toEqual({
+        ok: true, rows: [...others, row('z')], status: 'open',
+        events: [
+          { type: 'assignee_added', userId: 'c', targetUserId: 'z' },
+          { type: 'assignee_removed', userId: 'c', targetUserId: 'a' },
+        ],
+      })
+    })
+
+    it('works with as many assignees as the limit allows', () => {
+      const rows = ['a', ...Array.from({ length: TASK_ASSIGNEE_SOFT_LIMIT - 1 }, (_, i) => `u${i}`)].map((id) => row(id))
+      const result = replace(rows)
+      expect(result.ok && result.rows).toHaveLength(TASK_ASSIGNEE_SOFT_LIMIT)
+    })
+
+    it('is a noop when the change is already there, on a done task too', () => {
+      expect(replace([row('z', true)], { status: 'done' })).toEqual({ ok: true, rows: [row('z', true)], status: 'done', events: [] })
+    })
+
+    it.each([
+      ['the person is gone', [row('b')], 'open', 'changed'],
+      ['the new person is on the task already', [row('a'), row('z')], 'open', 'changed'],
+      ['the person has completed their part', [row('a', true), row('b')], 'open', 'completed'],
+      ['the task is done', [row('a'), row('b', true)], 'done', 'completed'],
+    ] as const)('refuses when %s', (_name, rows, status, reason) => {
+      expect(replace([...rows], { status })).toEqual({ ok: false, reason })
     })
   })
 

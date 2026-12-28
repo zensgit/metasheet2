@@ -4,7 +4,7 @@ run-name: Prod Health Probe Monitor${{ vars.PROD_HEALTH_PROBE_SILENCE == 'true' 
 
 # Steady-state external health probe for the deployed prod stack.
 #
-# - Probes GET /api/health on the prod host from a GitHub-hosted runner every
+# - Probes GET /api/health on the prod host from an external runner every
 #   5 minutes (GitHub cron jitter is acceptable and expected).
 # - Alerts ONLY after 3 consecutive failing runs. Consecutive-failure state is
 #   derived from this workflow's own completed-run history via the Actions API
@@ -49,7 +49,9 @@ env:
 
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    # Preserve the 5-minute probe. Only a private main run may opt into the
+    # dedicated external runner. Never take a free-form label from an input.
+    runs-on: ${{ github.event.repository.private == true && github.ref == 'refs/heads/main' && vars.MS2_PROD_HEALTH_RUNNER == 'ms2-prod-health' && 'ms2-prod-health' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - name: Checkout tested monitor helper

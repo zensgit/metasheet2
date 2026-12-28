@@ -26,7 +26,7 @@
       <!--
         R-11 ON A HELP PAGE. A link is a control, so it renders only when its destination is one this
         principal actually has. A `stock-prep:read` queue watcher sees this page (it is static copy)
-        but has neither 项目列表 nor 开始使用; the shell refuses a key
+        but has neither 项目列表 nor 部署; the shell refuses a key
         this principal cannot see, so a link to them would silently do nothing.
       -->
       <button
@@ -99,8 +99,7 @@ interface StockPrepHelpFlow {
 // A PAGE NAME INSIDE THIS COPY IS QUOTED IN THE READER'S OWN LOCALE — 「项目列表」 in the zh strings,
 // 'Projects' in the en ones, and so on for every rail item named below. Every en name here is the
 // literal `en` label of that rail item in StockPreparationWorkspace.vue's `views` array — Projects /
-// Getting Started / Sources & Health Check / Records & Diagnostics — so a future rename has exactly two
-// places to touch, and they are named here.
+// Deployment / Sources & Health Check / Records & Diagnostics.
 const flows: StockPrepHelpFlow[] = [
   {
     key: 'daily',
@@ -123,18 +122,18 @@ const flows: StockPrepHelpFlow[] = [
     key: 'onboarding',
     zhTitle: '第一次装这套东西',
     enTitle: 'Setting it up the first time',
-    zhWho: '给管理员:第一次把这套部署接起来的人。',
-    enWho: 'For the administrator setting a deployment up for the first time.',
-    zhBody: '「开始使用」里是一张七步地图:连接客户的数据库、让备料能用这条连接、确认只读不写、选定备料用哪条数据来源、建表、'
+    zhWho: '给负责首次接入的管理员。',
+    enWho: 'For administrators setting up stock prep for the first time.',
+    zhBody: '「部署」页列出七个步骤，依次是连接客户的数据库、让备料能用这条连接、确认只读不写、选定备料用哪条数据来源、建表、'
       + '给一线开权限、用一个项目试一遍。任何一步都能点开看 —— 它是地图,不是闸机,前一步没做完也不挡着您看后一步。'
       + '装完之后再回来复查,去「数据来源与体检」。',
-    enBody: 'Getting Started lays out seven steps: connect the customer database, let stock prep use that connection, confirm it only reads, choose the data'
+    enBody: 'The Deployment page lists seven steps. Connect the customer database, let stock prep use that connection, confirm it only reads, choose the data'
       + ' source stock prep reads, create the tables, give the floor access, then try it with one project. Every step'
       + ' opens — it is a map, not a turnstile, and an unfinished step never blocks the next one. Come back to'
       + ' Sources & Health Check afterwards to re-check.',
     target: 'getting-started',
-    zhLink: '去「开始使用」',
-    enLink: 'Go to Getting Started',
+    zhLink: '去「部署」',
+    enLink: 'Go to Deployment',
   },
   {
     key: 'troubleshooting',

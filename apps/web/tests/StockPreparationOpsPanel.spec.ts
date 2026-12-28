@@ -933,10 +933,18 @@ describe('BOM备料 记录与排查面板 (P1-4/P1-5)', () => {
   // 数据落点 — reuses ②'s already-read data, issues no read of its own.
   // -------------------------------------------------------------------------
 
+  it('points to the project list when each project has its own sheet', async () => {
+    installRoutes({ sourceBinding: () => envelope({ ...sourceBindingPayload(), projectSheetsEnabled: true }) })
+    const root = await mountPanel()
+    expect(text(root, 'stock-prep-ops-data-location')).toContain('每个项目有自己的备料表，在「项目列表」里点「打开表格」。')
+    expect(root.textContent).not.toContain('全工厂共用')
+  })
+
   it('数据落点 shows the already-read pack version and object id, with no new network call', async () => {
     const root = await mountPanel()
     const callCountAfterMount = h.apiFetch.mock.calls.length
     expect(text(root, 'stock-prep-ops-data-location-summary')).toContain('备料主表')
+    expect(text(root, 'stock-prep-ops-data-location')).toContain('全工厂共用')
     const tech = node(root, 'stock-prep-ops-data-location-tech')!
     expect(tech.textContent).toContain('factory-a')
     expect(tech.textContent).toContain(CANONICAL_OBJECT_ID)

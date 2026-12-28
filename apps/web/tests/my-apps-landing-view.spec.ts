@@ -166,6 +166,7 @@ describe('MyAppsLandingView', () => {
 
     const root = await mountView()
 
+    expect(root.querySelector('a[href="/employee-directory"]')?.textContent).toBe('内部通讯录')
     const card = root.querySelector('[data-testid="my-apps-landing-app-card"]')
     expect(card).not.toBeNull()
     expect(card?.textContent).toContain('After Sales')

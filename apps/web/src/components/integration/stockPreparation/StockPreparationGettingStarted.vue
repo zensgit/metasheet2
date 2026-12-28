@@ -2,7 +2,7 @@
   <section class="stock-prep-gs" data-testid="stock-prep-getting-started">
     <header class="stock-prep-gs__header">
       <div class="stock-prep-gs__heading">
-        <h2 class="stock-prep-gs__title" data-testid="stock-prep-getting-started-title">{{ bi('开始使用', 'Getting started') }}</h2>
+        <h2 class="stock-prep-gs__title" data-testid="stock-prep-getting-started-title">{{ bi('部署', 'Deployment') }}</h2>
         <!-- `done` only: 未检查 / 看不到 / 需要别人做 are not progress. -->
         <p class="stock-prep-gs__progress" data-testid="stock-prep-getting-started-progress">
           <span>{{ bi('进度', 'Progress') }} {{ progress.done }}/{{ progress.total }}</span>
@@ -419,7 +419,7 @@
 </template>
 
 <script setup lang="ts">
-// BOM备料 接入向导「开始使用」(P0-4).
+// BOM备料 接入向导「部署」(P0-4).
 //
 // PRESENTATIONAL. Every prop below is state `StockPreparationInstallView.vue` already owns and loads,
 // so the page renders before any button is pressed. That view runs the DEPLOYMENT check once by itself when
@@ -1051,14 +1051,9 @@ function copyInstallTodo(): void {
     const plain = blockerPlain(blocker.code)
     return plain ? `· ${blocker.code} — ${bi(plain.zh, plain.en)}` : `· ${blocker.code}`
   })
-  // THE ROUTE IN THIS SENTENCE IS A PLACE ON A SCREEN, so it moves when the screen does. P1-1 gave
-  // 开始使用 its own rail item, which means it is no longer 「『数据来源与体检』最上面的那一段」 — an
-  // administrator following the old wording would land on a page with no wizard on it. Asserted in
-  // StockPreparationGettingStarted.spec.ts so the next move of this view reddens a test rather than
-  // a chat message somebody already pasted.
   const head = bi(
-    '备料工作台第 4 步(建表)还没过。请平台管理员打开备料工作台 → 左栏「开始使用」→ 第④步 → 点「开始安装」。重复运行是安全的。',
-    'Stock-prep step 4 (create the tables) has not passed. Please have a platform administrator open the stock-preparation workbench → "Getting started" in the left rail → step ④ → press "Start install". Running it again is safe.',
+    '备料工作台第 4 步(建表)还没过。请平台管理员打开备料工作台 → 顶部菜单 → 部署与接入 → 部署 → 第④步 → 点「开始安装」。重复运行是安全的。',
+    'Stock-prep step 4 (create the tables) has not passed. Please have a platform administrator open the stock-preparation workbench → top menu → Deployment & Access → Deployment → step ④ → press "Start install". Running it again is safe.',
   )
   const detail = lines.length > 0
     ? `\n${bi('还差这些:', 'Outstanding:')}\n${lines.join('\n')}`
@@ -1093,7 +1088,7 @@ const handoffCopyLabel = handoffCopy.state
  * THE ONE PAYLOAD THAT LEAVES THIS SYSTEM. It gets pasted into a customer group chat, so every
  * sentence has to survive being read by someone who cannot check it against the page.
  * It therefore does NOT name a landing tab — which tab a person lands on depends on their own
- * permissions (`landsOnStockPrepProjectBoard`: read+operate → 项目备料页; read-only → 数据冲突确认), and
+ * permissions (read+operate → 项目列表, read-only → 数据冲突确认), and
  * an earlier cut asserted 「进去直接是数据冲突确认」 for everyone, which is wrong for exactly the audience
  * this message is addressed to. It also does not claim the deployment "装好了" — this component
  * cannot know that a project has ever run through it.
@@ -1126,11 +1121,11 @@ function copyHandoffMessage(): void {
   --sub: var(--ms-text-2);
   --line: var(--ms-border-light);
   --paper: var(--ms-bg-card);
-  --blue: var(--sp-accent, var(--ms-color-primary));
-  --inset: clamp(16px, 2.1vw, 30px);
+  --blue: var(--ms-color-primary);
+  --inset: var(--ms-space-4);
   container: getting-started / inline-size;
   display: grid;
-  gap: 18px;
+  gap: var(--ms-space-4);
   min-width: 0;
   color: var(--ink);
   font-size: 14px;
@@ -1156,7 +1151,7 @@ function copyHandoffMessage(): void {
 }
 
 .stock-prep-gs__title {
-  font-size: clamp(22px, 2.1vw, 29px);
+  font-size: var(--ms-font-size-page-title);
   font-weight: 700;
   line-height: 1.35;
 }
@@ -1166,7 +1161,6 @@ function copyHandoffMessage(): void {
   align-items: center;
   gap: 12px;
   color: var(--sub);
-  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1187,7 +1181,6 @@ function copyHandoffMessage(): void {
 
 .stock-prep-gs__intro {
   color: var(--sub);
-  font-size: 15px;
 }
 
 .stock-prep-gs__next {
@@ -1210,7 +1203,6 @@ function copyHandoffMessage(): void {
   background: transparent;
   color: var(--blue);
   font: inherit;
-  font-size: 15px;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -1222,7 +1214,7 @@ function copyHandoffMessage(): void {
 
 .stock-prep-gs__map {
   display: grid;
-  gap: 18px;
+  gap: var(--ms-space-4);
   min-width: 0;
 }
 
@@ -1235,19 +1227,19 @@ function copyHandoffMessage(): void {
 }
 
 .stock-prep-gs__group-title {
-  font-size: 17px;
+  font-size: var(--ms-font-size-section-title);
   font-weight: 650;
 }
 
 .stock-prep-gs__group > .stock-prep-gs__group-title {
-  padding: 16px var(--inset);
+  padding: 12px var(--inset);
 }
 
 .stock-prep-gs__complete {
   display: grid;
   gap: 10px;
-  padding: 22px var(--inset);
-  border-color: light-dark(#067451, #72dfb0);
+  padding: var(--inset);
+  border-color: var(--ms-color-success);
 }
 
 .stock-prep-gs__rows {
@@ -1266,10 +1258,10 @@ function copyHandoffMessage(): void {
 
 .stock-prep-gs__head {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto 14px;
+  grid-template-columns: 16px minmax(0, 1fr) auto 12px;
   align-items: center;
-  gap: 4px 14px;
-  padding: 16px var(--inset);
+  gap: 4px 10px;
+  padding: 12px var(--inset);
   list-style: none;
 }
 
@@ -1299,7 +1291,6 @@ summary.stock-prep-gs__head::after {
 }
 
 .stock-prep-gs__glyph {
-  font-size: 15px;
   text-align: center;
 }
 
@@ -1312,7 +1303,6 @@ summary.stock-prep-gs__head::after {
 }
 
 .stock-prep-gs__step-label {
-  font-size: 16px;
   font-weight: 600;
 }
 
@@ -1334,11 +1324,11 @@ summary.stock-prep-gs__head::after {
 .stock-prep-gs__badge,
 .stock-prep-gs__glyph { color: var(--sub); }
 .stock-prep-gs__badge--success,
-.stock-prep-gs__glyph--success { color: light-dark(#067451, #72dfb0); }
+.stock-prep-gs__glyph--success { color: var(--sp-success); }
 .stock-prep-gs__badge--warning,
-.stock-prep-gs__glyph--warning { color: light-dark(#985300, #f8c36c); }
+.stock-prep-gs__glyph--warning { color: var(--sp-warning); }
 .stock-prep-gs__badge--danger,
-.stock-prep-gs__glyph--danger { color: light-dark(#b13435, #ff9a95); }
+.stock-prep-gs__glyph--danger { color: var(--sp-danger); }
 
 /* Body and note start under the label, not under the glyph. */
 .stock-prep-gs__body,
@@ -1346,7 +1336,7 @@ summary.stock-prep-gs__head::after {
   display: grid;
   gap: 12px;
   min-width: 0;
-  padding: 0 var(--inset) 18px calc(var(--inset) + 34px);
+  padding: 0 var(--inset) 12px calc(var(--inset) + 26px);
 }
 
 .stock-prep-gs__note {
@@ -1374,8 +1364,8 @@ summary.stock-prep-gs__head::after {
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  min-height: 40px;
-  padding: 6px 18px;
+  min-height: var(--ms-control-height);
+  padding: 4px 12px;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
   background: var(--paper);
@@ -1393,16 +1383,14 @@ summary.stock-prep-gs__head::after {
 
 .stock-prep-gs__button--small {
   justify-self: start;
-  min-height: 32px;
-  padding: 3px 12px;
-  font-size: 13px;
+  padding: 3px 10px;
 }
 
 /* One solid button per screen: 「开始安装」, or the hand-off when that is this reader's real action. */
 .stock-prep-gs__button--primary,
 .stock-prep-gs__button--primary:hover {
-  border-color: #245dce;
-  background: #245dce;
+  border-color: var(--ms-color-primary);
+  background: var(--ms-color-primary);
   color: #fff;
   font-weight: 600;
 }
@@ -1433,7 +1421,7 @@ summary.stock-prep-gs__head::after {
   display: grid;
   gap: 3px;
   padding-left: 12px;
-  border-left: 3px solid light-dark(#d88b22, #f8c36c);
+  border-left: 3px solid var(--ms-color-warning);
   color: var(--sub);
 }
 
@@ -1447,8 +1435,8 @@ summary.stock-prep-gs__head::after {
   gap: 3px;
   padding: 10px 14px;
   border-radius: 8px;
-  background: color-mix(in srgb, #e36c37 9%, var(--paper));
-  color: light-dark(#9f361a, #ffb196);
+  background: color-mix(in srgb, var(--ms-color-danger) 8%, var(--paper));
+  color: var(--sp-danger);
 }
 
 .stock-prep-gs__token {
@@ -1493,8 +1481,6 @@ summary.stock-prep-gs__head::after {
 }
 
 @container getting-started (max-width: 560px) {
-  .stock-prep-gs__title { font-size: 21px; }
-  .stock-prep-gs__head { gap: 4px 10px; padding-block: 14px; }
   .stock-prep-gs__body,
   .stock-prep-gs__note { padding-left: var(--inset); }
 }

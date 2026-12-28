@@ -709,6 +709,15 @@ async function computeStockPreparationPreflight({
   // ---- 6. THE CARRY TARGET BINDING ----------------------------------------------------------
   const boundTarget = await resolveBoundActionTarget({ tableActions, tenantId, actionId })
   const carryBinding = await inspectCarryTargetBinding({ context, projectId, target: boundTarget })
+  // With one sheet per project, carry, export and handoff all resolve the project's own sheet and
+  // never the bound one, so a fault in this binding refuses nothing. A new project sheet does take
+  // its customer columns and its write permission from the bound object: where there is a column list
+  // the binding must name one of its objects (check 5 covers their permission), and without one the
+  // object itself must be allowed. Without the registry the routes get no project resolver and still
+  // use the bound sheet, whatever the switch says.
+  const boundObjectId = boundTarget && boundTarget.objectId
+  const boundTargetUnused = stockPreparationProjectSheetsEnabled(env) && Boolean(projectTargetStore)
+    && (targets.length > 0 ? targets.some((target) => target.objectId === boundObjectId) : sandboxEnabled && allowlist.includes(boundObjectId))
   checks.carryTargetBinding = Object.freeze({
     configured: carryBinding.configured === true,
     fieldMapMode: carryBinding.fieldMapMode,
@@ -719,11 +728,11 @@ async function computeStockPreparationPreflight({
     // The wall's own verdict for this binding: null when this host exposes no ownership port and the
     // question therefore cannot be answered here at all.
     ownershipState: carryBinding.ownership ? carryBinding.ownership.state : null,
-    carryWouldRefuseWith: carryBinding.ownership && !carryBinding.ownership.ok
+    carryWouldRefuseWith: !boundTargetUnused && carryBinding.ownership && !carryBinding.ownership.ok
       ? carryBinding.ownership.refusalCode
       : null,
   })
-  if (carryBinding.ownership && !carryBinding.ownership.ok) {
+  if (!boundTargetUnused && carryBinding.ownership && !carryBinding.ownership.ok) {
     // The materials export and the handoff advance ask the SAME ownership question through the same
     // wall (http-routes.cjs assertStockPreparationTargetBelongsToTenant), each answering in its own
     // vocabulary — so the one verdict is quoted in all three routes' codes.
@@ -747,7 +756,7 @@ async function computeStockPreparationPreflight({
       },
     }))
   }
-  if (carryBinding.missingHumanFields.length > 0) {
+  if (!boundTargetUnused && carryBinding.missingHumanFields.length > 0) {
     blockers.push(blocker({
       code: PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_HUMAN_FIELDS_UNBOUND,
       what: `the bound table action target does not bind ${carryBinding.missingHumanFields.length} human_preserved column(s): ${carryBinding.missingHumanFields.join(', ')}. Apply, dry-run and the export never touch those columns, so all of them work - but the K2 carry confirm writes them through this same fieldIdMap, so the first operator to carry a re-keyed row is refused per request. Bind the whole template, not only the columns the schema gate asks for`,

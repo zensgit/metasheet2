@@ -23,7 +23,7 @@
       v-if="retryAttempt"
       type="button"
       data-testid="notification-test-retry"
-      :disabled="pendingWrite || loading || !endpoints?.delivery.testSendAvailable"
+      :disabled="pendingWrite || loading || !retryTarget"
       @click="void retryTest()"
     >
       {{ t.retryTest }}
@@ -66,11 +66,11 @@
             >
               <div class="notification-card__title">
                 <strong>{{ endpoint.connection.label }}</strong>
-                <span class="notification-badge" :class="{ 'notification-badge--off': !endpoint.usable }">
+                <span :id="`notification-endpoint-status-${index}`" class="notification-badge" :class="{ 'notification-badge--off': !endpoint.usable }">
                   {{ endpointStatus(endpoint) }}
                 </span>
               </div>
-              <p v-if="endpoint.unusableReason" class="notification-reason">
+              <p v-if="endpoint.unusableReason" :id="`notification-endpoint-reason-${index}`" class="notification-reason">
                 {{ notificationReason(endpoint.unusableReason, t) }}
               </p>
               <div class="notification-actions">
@@ -87,27 +87,27 @@
                   type="button"
                   :data-testid="`notification-revoke-${index}`"
                   :disabled="pendingWrite || loading"
-                  @click="openRevoke(endpoint)"
+                  @click="openRevoke(endpoint, $event)"
                 >
                   {{ t.revoke }}
                 </button>
                 <button
                   type="button"
                   :data-testid="`notification-test-${index}`"
-                  :disabled="pendingWrite || loading || !endpoints.delivery.testSendAvailable"
-                  :aria-describedby="!endpoints.delivery.testSendAvailable ? `notification-test-reason-${index}` : undefined"
-                  @click="openTest(endpoint)"
+                  :disabled="pendingWrite || loading || !canTestEndpoint(endpoint)"
+                  :aria-describedby="testSendDescribedBy(endpoint, index)"
+                  @click="openTest(endpoint, $event)"
                 >
                   {{ t.testSend }}
                 </button>
               </div>
               <p
-                v-if="!endpoints.delivery.testSendAvailable"
+                v-if="testSendReason(endpoint)"
                 :id="`notification-test-reason-${index}`"
                 class="notification-reason"
                 :data-testid="`notification-test-reason-${index}`"
               >
-                {{ deliveryReason }}
+                {{ testSendReason(endpoint) }}
               </p>
             </article>
           </div>
@@ -197,7 +197,10 @@
                 :id="`notification-fallback-${topic.topic}`"
                 v-model="drafts[topic.topic].fallbackEndpointId"
                 :data-testid="`notification-fallback-${topic.topic}`"
-                :disabled="pendingWrite || loading || !hasUsableChannels || !drafts[topic.topic].primaryEndpointId"
+                :disabled="
+                  pendingWrite || loading || !drafts[topic.topic].primaryEndpointId ||
+                  (!hasUsableChannels && !drafts[topic.topic].fallbackEndpointId)
+                "
               >
                 <option value="">{{ t.noFallback }}</option>
                 <option
@@ -235,6 +238,7 @@
                 <input
                   :id="`notification-quiet-start-${topic.topic}`"
                   v-model="drafts[topic.topic].quietStart"
+                  :aria-describedby="quietErrorIds[topic.topic]"
                   type="time"
                   :data-testid="`notification-quiet-start-${topic.topic}`"
                   :disabled="pendingWrite || loading || !drafts[topic.topic].quietEnabled"
@@ -245,6 +249,7 @@
                 <input
                   :id="`notification-quiet-end-${topic.topic}`"
                   v-model="drafts[topic.topic].quietEnd"
+                  :aria-describedby="quietErrorIds[topic.topic]"
                   type="time"
                   :data-testid="`notification-quiet-end-${topic.topic}`"
                   :disabled="pendingWrite || loading || !drafts[topic.topic].quietEnabled"
@@ -255,6 +260,7 @@
                 <input
                   :id="`notification-time-zone-${topic.topic}`"
                   v-model="drafts[topic.topic].timeZone"
+                  :aria-describedby="quietErrorIds[topic.topic]"
                   type="text"
                   autocomplete="off"
                   :data-testid="`notification-time-zone-${topic.topic}`"
@@ -273,8 +279,14 @@
           <p class="notification-effect" :data-testid="`notification-effective-${topic.topic}`">
             {{ effectiveText(topic) }}
           </p>
-          <p v-if="formErrors[topic.topic]" class="notification-error" role="alert" :data-testid="`notification-form-error-${topic.topic}`">
-            {{ formErrors[topic.topic] }}
+          <p
+            v-if="quietErrorIds[topic.topic]"
+            :id="quietErrorIds[topic.topic]"
+            class="notification-error"
+            role="alert"
+            :data-testid="`notification-form-error-${topic.topic}`"
+          >
+            {{ t.quietInvalid }}
           </p>
           <button type="submit" :data-testid="`notification-save-${topic.topic}`" :disabled="pendingWrite || loading">
             {{ pendingWrite ? t.saving : t.save }}
@@ -324,6 +336,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onAuthSessionSwitch, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useLocale } from '../composables/useLocale'
 import {
   createNotificationTestIdempotencyKey,
@@ -372,6 +385,14 @@ const endpoints = ref<NotificationEndpointsListing | null>(null)
 const topics = ref<NotificationTopic[]>([])
 const drafts = ref<Record<string, TopicDraft>>({})
 const formErrors = ref<Record<string, string>>({})
+const quietErrorIds = computed(() => {
+  const ids: Record<string, string> = {}
+  for (const topic of Object.keys(formErrors.value)) {
+    const draft = drafts.value[topic]
+    if (draft && !validQuietDraft(draft)) ids[topic] = `notification-form-error-${topic}`
+  }
+  return ids
+})
 const pendingWrite = ref(false)
 const actionMessage = ref('')
 const actionResultElement = ref<HTMLElement | null>(null)
@@ -379,6 +400,7 @@ const retryAttempt = ref<{ endpoint: NotificationEndpoint; idempotencyKey: strin
 const dialog = ref<DialogState | null>(null)
 const dialogElement = ref<HTMLElement | null>(null)
 const browserTimeZone = resolveNotificationBrowserTimeZone()
+let pageSession = readAuthSessionSignature()
 let active = true
 let readGeneration = 0
 let writeGeneration = 0
@@ -393,7 +415,6 @@ const visibleCandidates = computed(() => {
   return listing.candidates.filter((candidate) => candidate.endpointId === null || !listed.has(candidate.endpointId))
 })
 const noChannelsText = computed(() => visibleCandidates.value.some((candidate) => candidate.addressable) ? t.value.noEnabledChannels : t.value.noUsableChannels)
-const deliveryReason = computed(() => endpoints.value?.delivery.reason ? notificationReason(endpoints.value.delivery.reason, t.value) : t.value.testSendUnavailable)
 
 function topicName(topic: NotificationTopic['topic']): string {
   return topic === 'task_reminder' ? t.value.topicTaskReminder : topic
@@ -417,19 +438,51 @@ function makeDraft(topic: NotificationTopic): TopicDraft {
   }
 }
 
-function resetDrafts(listing: NotificationPreferencesListingShape): void {
-  drafts.value = Object.fromEntries(listing.topics.map((topic) => [topic.topic, makeDraft(topic)]))
+function draftAfterChannelChange(topic: NotificationTopic): TopicDraft {
+  const fresh = makeDraft(topic)
+  const previous = topicByName(topic.topic)
+  if (!previous || previous.preference?.revision !== topic.preference?.revision) return fresh
+
+  const draft = drafts.value[topic.topic]
+  const primary = endpointById(draft.primaryEndpointId)
+  const fallback = endpointById(draft.fallbackEndpointId)
+  // A revoked choice must not turn into an unintended request to clear a stored channel.
+  const primaryLost = draft.primaryEndpointId && draft.primaryEndpointId !== fresh.primaryEndpointId &&
+    (!primary || !isUsableEndpoint(primary))
+  const fallbackLost = draft.fallbackEndpointId && draft.fallbackEndpointId !== fresh.fallbackEndpointId &&
+    (!primary || !fallback || !isUsableEndpoint(fallback) || fallback.connection.provider === primary.connection.provider)
+  if (primaryLost || fallbackLost) {
+    return { ...draft, primaryEndpointId: fresh.primaryEndpointId, fallbackEndpointId: fresh.fallbackEndpointId }
+  }
+  return draft
 }
 
-interface NotificationPreferencesListingShape {
-  topics: NotificationTopic[]
+function syncSession(): boolean {
+  const current = readAuthSessionSignature()
+  if (current === pageSession && current !== 'invalid') return true
+  pageSession = current
+  invalidateReads()
+  writeGeneration += 1
+  pendingWrite.value = false
+  endpoints.value = null
+  topics.value = []
+  drafts.value = {}
+  formErrors.value = {}
+  retryAttempt.value = null
+  dialog.value = null
+  focusBeforeDialog = null
+  actionMessage.value = ''
+  loadState.value = 'error'
+  return false
 }
 
-async function loadData(): Promise<void> {
+async function loadData(afterChannelChange = false): Promise<void> {
+  syncSession()
+  if (pageSession === 'invalid') return
   const generation = ++readGeneration
   loading.value = true
   const [endpointResult, preferenceResult] = await Promise.all([listNotificationEndpoints(), listNotificationPreferences()])
-  if (!active || generation !== readGeneration) return
+  if (!active || generation !== readGeneration || !syncSession()) return
   loading.value = false
   if (endpointResult.kind === 'disabled' || preferenceResult.kind === 'disabled') {
     endpoints.value = null
@@ -444,8 +497,11 @@ async function loadData(): Promise<void> {
     return
   }
   endpoints.value = endpointResult.value
+  const buildDraft = afterChannelChange && readStoredToken() !== null
+    ? draftAfterChannelChange
+    : makeDraft
+  drafts.value = Object.fromEntries(preferenceResult.value.topics.map((topic) => [topic.topic, buildDraft(topic)]))
   topics.value = preferenceResult.value.topics
-  resetDrafts(preferenceResult.value)
   formErrors.value = {}
   loadState.value = 'ready'
 }
@@ -461,7 +517,7 @@ function invalidateReads(): void {
 }
 
 function beginWrite(): number | null {
-  if (pendingWrite.value || loading.value || !active) return null
+  if (!active || pendingWrite.value || loading.value || loadState.value !== 'ready' || !syncSession()) return null
   pendingWrite.value = true
   actionMessage.value = ''
   formErrors.value = {}
@@ -470,11 +526,19 @@ function beginWrite(): number | null {
 }
 
 function writeIsCurrent(token: number): boolean {
-  return active && token === writeGeneration
+  return active && token === writeGeneration && syncSession()
 }
 
-function endWrite(token: number): void {
-  if (writeIsCurrent(token)) pendingWrite.value = false
+function endWrite(token: number, revealResult = false): void {
+  if (!writeIsCurrent(token)) return
+  pendingWrite.value = false
+  if (!revealResult || !actionMessage.value) return
+  void nextTick(() => {
+    const result = actionResultElement.value
+    if (!writeIsCurrent(token) || !result || document.activeElement !== document.body) return
+    result.focus({ preventScroll: true })
+    result.scrollIntoView?.({ block: 'nearest' })
+  })
 }
 
 function validationFieldText(field: string): string {
@@ -502,12 +566,18 @@ async function establish(candidate: Pick<NotificationCandidate, 'connection' | '
   if (!writeIsCurrent(token)) return
   if (result.kind === 'ok') {
     invalidateReads()
-    actionMessage.value = t.value.established
-    await loadData()
+    await loadData(true)
+    if (!writeIsCurrent(token)) return
+    const current = endpointById(result.endpoint.id)
+    if (current) {
+      actionMessage.value = isUsableEndpoint(current) ? t.value.established : endpointStatus(current)
+    } else if (endpoints.value) {
+      actionMessage.value = t.value.statusUnavailable
+    }
   } else {
     actionMessage.value = writeFailureText(result)
   }
-  endWrite(token)
+  endWrite(token, true)
 }
 
 async function reenable(endpoint: NotificationEndpoint): Promise<void> {
@@ -516,6 +586,28 @@ async function reenable(endpoint: NotificationEndpoint): Promise<void> {
 
 function isUsableEndpoint(endpoint: NotificationEndpoint): boolean {
   return endpoint.status === 'active' && endpoint.usable
+}
+
+function testSendReason(endpoint: NotificationEndpoint): string {
+  const delivery = endpoints.value?.delivery
+  if (!delivery?.enabled || !delivery.testSendAvailable) {
+    return delivery?.reason ? notificationReason(delivery.reason, t.value) : t.value.testSendUnavailable
+  }
+  // Unusable rows already describe their status next to the channel.
+  if (!isUsableEndpoint(endpoint)) return ''
+  if (!endpoint.capability.effective) return notificationReason('capability_off', t.value)
+  if (!endpoint.verified) return notificationReason('not_verified', t.value)
+  return ''
+}
+
+function canTestEndpoint(endpoint: NotificationEndpoint): boolean {
+  return isUsableEndpoint(endpoint) && !testSendReason(endpoint)
+}
+
+function testSendDescribedBy(endpoint: NotificationEndpoint, index: number): string | undefined {
+  if (testSendReason(endpoint)) return `notification-test-reason-${index}`
+  if (isUsableEndpoint(endpoint)) return undefined
+  return endpoint.unusableReason ? `notification-endpoint-reason-${index}` : `notification-endpoint-status-${index}`
 }
 
 function endpointById(id: string): NotificationEndpoint | undefined {
@@ -625,12 +717,12 @@ async function save(topic: NotificationTopic): Promise<void> {
     drafts.value = { ...drafts.value, [topic.topic]: makeDraft(result.topic) }
     actionMessage.value = t.value.saved
   } else if (result.kind === 'conflict' && result.code === 'PREFERENCE_STALE') {
-    actionMessage.value = t.value.preferenceConflict
     await loadData()
+    if (writeIsCurrent(token) && loadState.value === 'ready') actionMessage.value = t.value.preferenceConflict
   } else {
     actionMessage.value = writeFailureText(result)
   }
-  endWrite(token)
+  endWrite(token, true)
 }
 
 function effectiveText(topic: NotificationTopic): string {
@@ -639,8 +731,8 @@ function effectiveText(topic: NotificationTopic): string {
   return `${t.value.effectiveNotNow}${t.value.effectiveReasonSeparator}${notificationReason(topic.applies.reason, t.value)}`
 }
 
-function rememberFocus(): void {
-  focusBeforeDialog = document.activeElement instanceof HTMLElement ? document.activeElement : null
+function rememberFocus(event: MouseEvent): void {
+  focusBeforeDialog = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null
 }
 
 function restoreFocus(): void {
@@ -649,16 +741,16 @@ function restoreFocus(): void {
   if (target?.isConnected) target.focus()
 }
 
-function openRevoke(endpoint: NotificationEndpoint): void {
-  if (pendingWrite.value) return
-  rememberFocus()
+function openRevoke(endpoint: NotificationEndpoint, event: MouseEvent): void {
+  if (pendingWrite.value || !syncSession()) return
+  rememberFocus(event)
   dialog.value = { kind: 'revoke', endpoint }
   void nextTick(() => dialogElement.value?.querySelector<HTMLButtonElement>('[data-testid="notification-dialog-cancel"]')?.focus())
 }
 
-function openTest(endpoint: NotificationEndpoint): void {
-  if (pendingWrite.value || !endpoints.value?.delivery.testSendAvailable) return
-  rememberFocus()
+function openTest(endpoint: NotificationEndpoint, event: MouseEvent): void {
+  if (pendingWrite.value || !syncSession() || !canTestEndpoint(endpoint)) return
+  rememberFocus(event)
   dialog.value = { kind: 'test', endpoint }
   void nextTick(() => dialogElement.value?.querySelector<HTMLButtonElement>('[data-testid="notification-dialog-cancel"]')?.focus())
 }
@@ -692,8 +784,12 @@ function onDialogKeydown(event: KeyboardEvent): void {
 async function confirmDialog(): Promise<void> {
   const current = dialog.value
   if (!current || pendingWrite.value) return
+  const generation = writeGeneration
   dialog.value = null
-  await nextTick(() => actionResultElement.value?.focus())
+  await nextTick(() => {
+    if (writeIsCurrent(generation)) actionResultElement.value?.focus()
+  })
+  if (!writeIsCurrent(generation)) return
   if (current.kind === 'revoke') await revoke(current.endpoint)
   else await sendTest(current.endpoint)
 }
@@ -706,7 +802,7 @@ async function revoke(endpoint: NotificationEndpoint): Promise<void> {
   if (result.kind === 'ok') {
     invalidateReads()
     actionMessage.value = t.value.revoked
-    await loadData()
+    await loadData(true)
   } else {
     actionMessage.value = writeFailureText(result)
   }
@@ -742,16 +838,21 @@ function testResultText(result: NotificationTestSendResult): string {
   }
 }
 
-async function executeTest(endpoint: NotificationEndpoint, idempotencyKey: string, token: number): Promise<void> {
+async function executeTest(endpoint: NotificationEndpoint, idempotencyKey: string, token: number, retry = false): Promise<void> {
   const result = await testNotificationEndpoint(endpoint.id, idempotencyKey)
   if (!writeIsCurrent(token)) return
-  retryAttempt.value = result.kind === 'network_error' || result.kind === 'error' ? { endpoint, idempotencyKey } : null
+  const keepRetry = result.kind === 'network_error' || result.kind === 'error' || (retry && result.kind === 'in_progress')
+  retryAttempt.value = keepRetry ? { endpoint, idempotencyKey } : null
   actionMessage.value = testResultText(result)
   endWrite(token)
 }
 
 async function sendTest(endpoint: NotificationEndpoint): Promise<void> {
-  if (!endpoints.value?.delivery.testSendAvailable) return
+  const current = endpointById(endpoint.id)
+  if (!current || !canTestEndpoint(current)) {
+    actionMessage.value = (current && testSendReason(current)) || t.value.testEndpointUnusable
+    return
+  }
   const token = beginWrite()
   if (token === null) return
   retryAttempt.value = null
@@ -763,23 +864,35 @@ async function sendTest(endpoint: NotificationEndpoint): Promise<void> {
     endWrite(token)
     return
   }
-  await executeTest(endpoint, idempotencyKey, token)
+  await executeTest(current, idempotencyKey, token)
 }
+
+const retryTarget = computed(() => {
+  const attempt = retryAttempt.value
+  if (!attempt) return null
+  const current = endpointById(attempt.endpoint.id)
+  if (!current || !canTestEndpoint(current)) return null
+  return { endpoint: current, idempotencyKey: attempt.idempotencyKey }
+})
 
 async function retryTest(): Promise<void> {
-  const attempt = retryAttempt.value
-  if (!attempt || pendingWrite.value || !endpoints.value?.delivery.testSendAvailable) return
+  const target = retryTarget.value
+  if (!target) return
   const token = beginWrite()
   if (token === null) return
-  await executeTest(attempt.endpoint, attempt.idempotencyKey, token)
+  await executeTest(target.endpoint, target.idempotencyKey, token, true)
 }
 
+const stopSession = onAuthSessionSwitch(syncSession)
 onMounted(() => {
+  window.addEventListener('storage', syncSession)
   void loadData()
 })
 
 onBeforeUnmount(() => {
   active = false
+  stopSession()
+  window.removeEventListener('storage', syncSession)
   invalidateReads()
   writeGeneration += 1
 })
@@ -847,6 +960,11 @@ defineExpose({ loadState, loading, endpoints, topics, drafts, pendingWrite, acti
 
 .notification-card__title {
   flex-wrap: wrap;
+}
+
+.notification-card__title strong,
+.notification-dialog p {
+  overflow-wrap: anywhere;
 }
 
 .notification-card__title strong {
@@ -973,6 +1091,15 @@ fieldset:disabled select {
   .notification-card__title {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .notification-card .notification-actions {
+    flex-wrap: wrap;
+  }
+
+  .notification-card .notification-actions > button {
+    flex: 1 1 auto;
+    min-height: 44px;
   }
 }
 </style>

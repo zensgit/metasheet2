@@ -20,7 +20,7 @@
       <p v-if="notSent && !problem" role="alert">
         {{ bi('暂时无法核对项目登记，还没有保存。您的修改仍在，请稍后再点保存。', 'The project registration could not be checked, so nothing was saved. Your edits are still here. Try saving again.') }}
       </p>
-      <p v-if="saved" role="status">{{ settingsOnly ? bi('已保存到本订单，将用于后续批次。', 'Order plan saved for future batches.') : bi('已保存到本订单，仅用于变更分级。', 'Order plan saved for classification only.') }}</p>
+      <p v-if="saved" role="status">{{ settingsOnly ? bi('已保存到本订单。本项目开启分批拉取后，从下一批起使用。', 'Order plan saved. Once this project has batched pulls, it is used from the next batch.') : bi('已保存到本订单，仅用于变更分级。', 'Order plan saved for classification only.') }}</p>
       <p v-else-if="recovered && !problem && panel?.hasEdits" class="note" role="status">
         {{ bi('已恢复本页未保存的方案草稿。请核对后再保存。', 'Your unsaved plan was restored on this page. Review it before saving.') }}
       </p>
@@ -226,6 +226,9 @@ async function compareLatest() {
   }
 }
 function discardAndReload() {
+  // On a settings page a save writes the plan that is chosen, so a choice alone is worth a question too.
+  const chosen = props.settingsOnly && state.value?.canSave && panel.value?.hasUnsavedRuleEdit
+  if ((hasEdits() || chosen) && !window.confirm(bi('放弃未保存的方案修改，重新读取本单？', 'Discard your unsaved plan changes and reload this order?'))) return
   if (problem.value !== 'read') drafts?.clear()
   heading.value?.focus()
   void reload()
@@ -310,4 +313,5 @@ h5 { font-size: 1rem; margin: 0 0 .5rem; }
 p { margin: .45rem 0; font-size: .875rem; }
 .note { color: var(--ms-text-secondary); }
 button { color: var(--ms-color-primary); background: none; border: 0; text-decoration: underline; cursor: pointer; }
+button + button { margin-inline-start: .75rem; }
 </style>
