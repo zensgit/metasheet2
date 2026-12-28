@@ -152,8 +152,14 @@ const timeAttrs = computed(() => ({
 
 function publish(): void {
   const next = datePart.value && timePart.value ? compose(datePart.value, timePart.value) : ''
+  const wasSlotInvalid = slotInvalid.value
   setSlotInvalid(next === null)
-  if (next === null || next === (lastEmitted ?? props.remindAt)) return
+  if (next === null) return
+  if (next === (lastEmitted ?? props.remindAt)) {
+    // Pinned prop matches this recovered gap; the parent dedupes it against the latest draft.
+    if (wasSlotInvalid && lastEmitted === null && next !== '') emit('update:remindAt', next)
+    return
+  }
   sourceIso.value = next || null
   lastEmitted = next
   emit('update:remindAt', next)
