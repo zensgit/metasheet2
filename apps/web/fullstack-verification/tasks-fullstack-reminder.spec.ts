@@ -41,40 +41,59 @@ function recordPatches(page: Page, path: string): Record<string, unknown>[] {
   return patches
 }
 
-async function advanceClock(page: Page, elapsed: number) {
-  await page.clock.setFixedTime(new Date(Date.parse(NOW) + elapsed))
+async function advanceClock(page: Page, elapsed: number, now = NOW) {
+  await page.clock.setFixedTime(new Date(Date.parse(now) + elapsed))
 }
 
-async function openEditor(page: Page, path: string, title: string) {
-  await page.clock.setFixedTime(new Date(NOW))
+async function openEditor(page: Page, path: string, title: string, now = NOW) {
+  await page.clock.setFixedTime(new Date(now))
   await page.goto(path)
   await expect(page.getByTestId('tasks-detail-editor-title')).toHaveValue(title)
   expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('America/Los_Angeles')
   // Vue's capture and bubble listeners must observe an instant later than mount.
-  await advanceClock(page, 1000)
+  await advanceClock(page, 1000, now)
 }
 
 for (const scenario of [
   { name: 'today after a moved reminder', partial: '今', completed: '今天', key: 'Enter', serverReminder: MOVED_REMINDER },
   { name: 'compact date after a moved reminder', partial: '2026-12-', completed: '20261220', key: 'Tab', serverReminder: MOVED_REMINDER },
   { name: 'today after a cleared reminder', partial: '今', completed: '今天', key: 'Enter', serverReminder: null },
+  {
+    name: 'today after a skipped time and a moved reminder',
+    partial: '今', completed: '今天', key: 'Enter', serverReminder: '2028-03-14T09:30:12.345Z', fromGap: true,
+  },
+  {
+    name: 'compact date after a skipped time and a cleared reminder',
+    partial: '2028-03-', completed: '20280311', key: 'Tab', serverReminder: null, fromGap: true,
+  },
 ] as const) {
   test(`${scenario.name} keeps an invalid draft and restores the original instant`, async ({ page }, info) => {
-    const task = await createReminderTask(info, ORIGINAL_REMINDER)
+    const fromGap = 'fromGap' in scenario
+    const { now, original, originalDay, originalTime } = fromGap
+      ? { now: '2028-03-11T09:10:00.000Z', original: '2028-03-11T10:30:12.345Z', originalDay: '2028-03-11', originalTime: '02:30' }
+      : { now: NOW, original: ORIGINAL_REMINDER, originalDay: '2026-12-20', originalTime: '09:30' }
+    const task = await createReminderTask(info, original)
     const list = await apiAs<{ id: string }>('member_a', 'POST', '/api/task-lists', {
       name: titleFor(info, 'reminder list'),
     })
     const patches = recordPatches(page, task.apiPath)
-    await openEditor(page, task.pagePath, task.title)
+    await openEditor(page, task.pagePath, task.title, now)
 
     const title = page.getByTestId('tasks-detail-editor-title')
     const date = page.getByTestId('tasks-detail-editor-remind-at-input')
     const time = page.getByTestId('tasks-detail-editor-remind-at-time')
     const save = page.getByTestId('tasks-detail-editor-submit')
+    const gap = page.getByTestId('tasks-detail-editor-remind-at-gap')
     const nextTitle = titleFor(info, 'edited')
     await title.fill(nextTitle)
-    await expect(date).toHaveValue('2026-12-20')
-    await expect(time).toHaveValue('09:30')
+    await expect(date).toHaveValue(originalDay)
+    await expect(time).toHaveValue(originalTime)
+    if (fromGap) {
+      await date.fill('2028-03-12')
+      await date.press('Tab')
+      await expect(gap).toBeVisible()
+      await expect(save).toBeDisabled()
+    }
     await date.fill(scenario.partial)
     await date.press('Tab')
     await expect(date).toHaveValue(scenario.partial)
@@ -82,7 +101,7 @@ for (const scenario of [
     await expect(save).toBeDisabled()
 
     const before = await apiAs<TaskSnapshot>('member_a', 'GET', task.apiPath)
-    expect(before).toMatchObject({ title: task.title, remindAt: ORIGINAL_REMINDER })
+    expect(before).toMatchObject({ title: task.title, remindAt: original })
     await apiAs('member_a', 'PATCH', task.apiPath, {
       expectedVersion: before.version, remindAt: scenario.serverReminder,
     })
@@ -92,7 +111,7 @@ for (const scenario of [
     await select.focus()
     await expect(select).toBeFocused()
     await select.selectOption(list.id)
-    await advanceClock(page, 1500)
+    await advanceClock(page, 1500, now)
     const [addResponse, reloadResponse] = await Promise.all([
       taskResponse(page, 'POST', itemsPath),
       taskResponse(page, 'GET', task.apiPath),
@@ -108,15 +127,17 @@ for (const scenario of [
     await expect(date).toHaveValue(scenario.partial)
     await expect(date).toHaveAttribute('aria-invalid', 'true')
     await expect(save).toBeDisabled()
+    if (fromGap) await expect(gap).toBeVisible()
     expect(patches).toEqual([])
 
     await expect(date).toBeEnabled()
-    await advanceClock(page, 2000)
+    await advanceClock(page, 2000, now)
     await date.fill(scenario.completed)
-    await date.press(scenario.key)
-    await expect(date).toHaveValue('2026-12-20')
-    await expect(time).toHaveValue('09:30')
+    await page.keyboard.press(scenario.key)
+    await expect(gap).toHaveCount(0)
     await expect(save).toBeEnabled()
+    const dayBeforeSave = await date.isVisible() ? await date.inputValue() : null
+    const timeBeforeSave = await time.isVisible() ? await time.inputValue() : null
     const [saveResponse, savedReadResponse] = await Promise.all([
       taskResponse(page, 'PATCH', task.apiPath),
       taskResponse(page, 'GET', task.apiPath),
@@ -125,20 +146,22 @@ for (const scenario of [
     expect(saveResponse.status()).toBe(200)
     expect(savedReadResponse.status()).toBe(200)
     const expectedPatch = {
-      expectedVersion: current.version, title: nextTitle, remindAt: ORIGINAL_REMINDER,
+      expectedVersion: current.version, title: nextTitle, remindAt: original,
     }
     expect(saveResponse.request().postDataJSON()).toEqual(expectedPatch)
     expect(patches).toEqual([expectedPatch])
+    expect(dayBeforeSave).toBe(originalDay)
+    expect(timeBeforeSave).toBe(originalTime)
 
     expect(await apiAs('member_a', 'GET', task.apiPath)).toMatchObject({
-      title: nextTitle, remindAt: ORIGINAL_REMINDER, version: current.version + 1,
+      title: nextTitle, remindAt: original, version: current.version + 1,
     })
     await page.reload()
     await expect(date).toBeEnabled()
     await expect(page.getByTestId('tasks-detail-title')).toHaveText(nextTitle)
     await expect(title).toHaveValue(nextTitle)
-    await expect(date).toHaveValue('2026-12-20')
-    await expect(time).toHaveValue('09:30')
+    await expect(date).toHaveValue(originalDay)
+    await expect(time).toHaveValue(originalTime)
     expect(patches).toEqual([expectedPatch])
   })
 }
