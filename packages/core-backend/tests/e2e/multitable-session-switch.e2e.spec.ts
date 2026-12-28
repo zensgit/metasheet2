@@ -314,7 +314,12 @@ test('calendar drawer reuses the authorized range and drops date badges after a 
   // This editing lane starts without plugins. Only the existing attendance GET is synthetic.
   const endpoint = '/api/attendance/effective-calendar'
   const reads: boolean[] = []
+  const readRanges: Array<[string, string]> = []
   let denied = false
+  let fresh = false
+  let holdFreshRead = false
+  let releaseFreshRead!: () => void
+  const freshReadReleased = new Promise<void>(resolve => { releaseFreshRead = resolve })
   let unexpected = 0
   page.on('request', req => {
     const path = new URL(req.url()).pathname
@@ -327,19 +332,24 @@ test('calendar drawer reuses the authorized range and drops date badges after a 
     const to = query.get('to') ?? ''
     reads.push(req.method() === 'GET' && query.get('userId') === userId &&
       req.headers().authorization === `Bearer ${grid.token}` && Boolean(from && to))
+    readRanges.push([from, to])
     if (denied) {
       await route.fulfill({ status: 403, json: { ok: false, error: { code: 'FORBIDDEN' } } })
       return
     }
-    const base = { source: 'manual', isWorkingDay: false, name: 'Synthetic holiday' }
+    const base = { source: 'manual', isWorkingDay: false, name: fresh ? 'Fresh synthetic holiday' : 'Synthetic holiday' }
     const holiday = { kind: 'holiday', source: 'manual', isWorkingDay: false, label: base.name }
-    const working = { source: 'user', isWorkingDay: true, label: 'Synthetic override' }
+    const working = { source: 'user', isWorkingDay: true, label: fresh ? 'Fresh synthetic override' : 'Synthetic override' }
     const rule = { source: 'rule', isWorkingDay: false }
     const items = [
       { date: '2026-01-01', base, effective: { source: 'manual', isWorkingDay: false, label: base.name }, layers: [holiday], overlays: [] },
       { date: '2026-01-03', base, effective: working, layers: [holiday, { kind: 'calendar_policy', ...working }], overlays: [] },
       { date: '2026-01-04', base: rule, effective: rule, layers: [{ kind: 'base_rule', ...rule }], overlays: [] },
     ].filter(item => item.date >= from && item.date <= to)
+    if (holdFreshRead) {
+      holdFreshRead = false
+      await freshReadReleased
+    }
     await route.fulfill({ json: { ok: true, data: { mode: 'userId', from, to, timezone: 'UTC', items } } })
   })
 
@@ -367,6 +377,34 @@ test('calendar drawer reuses the authorized range and drops date badges after a 
   await expect(input).toHaveValue('2026-01-01')
   expect(reads).toEqual([true])
 
+  // A same-range permission refresh drops the old badges immediately and shares one fresh read with the open drawer.
+  fresh = true
+  holdFreshRead = true
+  const urlBeforeRefresh = page.url()
+  await page.evaluate(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions', storageArea: window.localStorage }))
+  })
+  try {
+    await expect.poll(() => reads.length).toBe(2)
+    expect(reads).toEqual([true, true])
+    expect(readRanges[1]).toEqual(readRanges[0])
+    await expect(page.locator('.meta-calendar__holiday')).toHaveCount(0)
+    await input.click()
+    await expect(rest).toHaveAccessibleName('January 1, 2026')
+    await expect(work).toHaveAccessibleName('January 3, 2026')
+  } finally {
+    releaseFreshRead()
+  }
+  await expect(page.locator('.meta-calendar__holiday--rest .meta-calendar__holiday-title')).toHaveText('Fresh synthetic holiday')
+  await expect(page.locator('.meta-calendar__holiday--working.meta-calendar__holiday--overridden .meta-calendar__holiday-title'))
+    .toHaveText('Fresh synthetic override')
+  await expect(rest).toHaveAccessibleName(/January 1, 2026.*\brest\b/i)
+  await expect(work).toHaveAccessibleName(/January 3, 2026.*\bwork(ing)?\b/i)
+  expect(page.url()).toBe(urlBeforeRefresh)
+  expect(reads).toEqual([true, true])
+  await rest.click()
+  await expect(panel).toBeHidden()
+
   // Host navigation still reads each visible range once. A refused range cannot reuse the earlier chips.
   denied = true
   const nav = page.locator('.meta-calendar__nav-btn')
@@ -383,7 +421,7 @@ test('calendar drawer reuses the authorized range and drops date badges after a 
   await expect(rest).toHaveAccessibleName('January 1, 2026')
   await expect(work).toHaveAccessibleName('January 3, 2026')
   await expect(input).toHaveValue('2026-01-01')
-  expect(reads).toEqual([true, true, true])
+  expect(reads).toEqual([true, true, true, true])
   expect(unexpected).toBe(0)
   expect(patches.count()).toBe(0)
   expect(await getRecord(grid.client, grid.sheetId, grid.a)).toMatchObject({
