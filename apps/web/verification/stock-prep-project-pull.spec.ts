@@ -312,7 +312,13 @@ test('大项目还在写入时按浏览器后退：先问一次，留下就继�
   })
   await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&harnessBrowserHistory=true&tab=home`)
   await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
-  await page.evaluate(no => { window.location.hash = '#/stock-prep?projectNo=' + no }, projectNo)
+  // Enter it the way the router does. A hand-set hash keeps the old `position`, and a refused Back then goes back once more.
+  await page.evaluate(no => {
+    const { state } = window.history
+    const current = '/stock-prep?projectNo=' + no
+    window.history.pushState({ ...state, back: state.current, current, forward: null, position: state.position + 1 }, '', '#' + current)
+    window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+  }, projectNo)
   await page.getByTestId(sync + 'run').click()
   await page.getByTestId(prompt + '-confirm').click()
   const channel = page.getByTestId('stock-prep-large-bom-pull')

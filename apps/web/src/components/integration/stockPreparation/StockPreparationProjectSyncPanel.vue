@@ -1474,12 +1474,16 @@ onUnmounted(() => {
 function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket: StockPrepProjectSyncRunTicket, confirmHomeWrite = false) {
   dryRunWatchEpoch += 1
   return (hooks: Parameters<typeof runStockPreparationProjectSync>[3]) => {
-    stillAsks = runGuard.isCurrent(ticket) && (Boolean(hooks?.confirmWrite) || confirmHomeWrite)
+    const alwaysAsks = Boolean(hooks?.confirmWrite) || confirmHomeWrite
     return runStockPreparationProjectSync(api, target, (step) => {
       // A step of a run the board has moved away from is not painted (see `runGuard` below); the run goes on.
       if (!runGuard.isCurrent(ticket)) return
       // Render each step AS IT LANDS: a run that stops at the plan must still show the plan's counts.
-      if (step.id === 'dry-run') dryRunProgress.value = null
+      if (step.id === 'dry-run') {
+        dryRunProgress.value = null
+        // From here a re-pull writes by itself. If its plan needs a yes after all, that question is up before anyone can leave.
+        if (step.status === 'ok' && !alwaysAsks) stillAsks = false
+      }
       results.value = [...results.value, step]
     }, { ...hooks,
       // A run that asks nothing before writing (a re-pull, a repair, the shared sheet) still asks when the plan holds
@@ -1620,8 +1624,9 @@ const largeBomRunning = computed<boolean>(() => {
 })
 
 /**
- * The run in hand cannot finish without an answer given on this page. Once another project is open that answer is no.
- * A run that no longer needs one goes on after a switch, so a switch alone does not stop it.
+ * The run in hand may still need its project on screen: to be asked before it writes, or to hand a large BOM to the
+ * background channel. Nobody knows which until PLM has answered, so opening another project then may drop the write.
+ * A run that no longer needs it goes on after a switch, so a switch alone does not stop it.
  */
 let stillAsks = false
 /** Closing the page stops every pull here. The 核对 is finished by the server and loses nothing. */
@@ -1631,7 +1636,7 @@ useWorkbenchPull((nextProjectNo): PullStop => {
   if (nextProjectNo) {
     // Opening the project of a finished list pull keeps its background write. One still in hand is dropped (the watch below).
     if (nextProjectNo === props.projectNo?.trim() && !(props.homePull && pulling)) return null
-    if (!stillAsks && !targetPrompt.value) return null
+    if (!targetPrompt.value) return stillAsks && !largeBomPanelEl.value?.writing ? 'reading' : null
   }
   return targetPrompt.value ? 'waiting' : 'running'
 })
@@ -1846,7 +1851,7 @@ async function onRepair(): Promise<void> {
   largeBomChannel.value = null
   const ticket = runGuard.ticket()
   const trialScope = pinRestoredTrial(target, ticket)
-  stillAsks = false
+  stillAsks = true
   busy.value = true
   let outcome: StockPrepProjectPullOutcome
   try {

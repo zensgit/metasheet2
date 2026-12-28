@@ -2485,12 +2485,16 @@ describe('StockPreparationWorkspace shell', () => {
     const first = 'SYN-OLD-1'
     const other = 'SYN-OLD-2'
     const running = '还在拉取数据，现在离开会停在半路，备料表可能不完整，要重新拉取才能补齐。确定离开吗？'
+    const reading = '还在读取 PLM，现在离开，这次拉取可能不会写入，要回来再拉取一次。确定离开吗？'
     const waiting = '拉取正在等您确认，现在离开就停在这里，还没写入的数据要重新拉取才有。确定离开吗？'
     const actions = '/api/integration/table-actions/'
     const activeTarget = { projectNo: first, status: 'active', sheetId: 'syn-sheet', viewId: 'syn-view', rowCount: 3, activeRowCount: 3,
       rowCountBounded: false, may: { create: false, archive: false, restore: false } }
     let confirm: ReturnType<typeof vi.spyOn>
     let target: Record<string, unknown> | null
+    let trial: Record<string, unknown>
+    let expansion: Promise<void> | null
+    let sheetBroken: boolean
     let finishRead: () => void
     let finishWrite: () => void
     let chunks: number
@@ -2499,6 +2503,9 @@ describe('StockPreparationWorkspace shell', () => {
       h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
       answerListReads()
       target = null
+      trial = { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }
+      expansion = null
+      sheetBroken = false
       chunks = 0
       confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
       const read = new Promise<void>(resolve => { finishRead = resolve })
@@ -2508,18 +2515,26 @@ describe('StockPreparationWorkspace shell', () => {
       h.apiFetch.mockImplementation(async (url: string, options?: RequestInit) => {
         const path = url.split('?')[0]
         if (path.endsWith('/target')) {
-          return target ? ok(target) : Response.json({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }, { status: 404 })
+          return target ? ok(options?.method === 'POST' ? { ...target, created: false } : target) : Response.json({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }, { status: 404 })
         }
         if (path.endsWith('/project-fields')) return ok({ status: 'active', fields: {}, may: { update: true } })
         if (!path.startsWith(actions)) return lists(url, options)
         if (path.endsWith('/dry-run-jobs')) {
           // Before the press the page only looks for an earlier trial.
+          if (options?.method === 'POST' && sheetBroken) {
+            return Response.json({ ok: false, error: { code: 'TARGET_SCHEMA_INCOMPLETE' } }, { status: 422 })
+          }
           if (options?.method === 'POST') return ok({ jobId: 'syn-trial', status: 'running' })
           if (!h.apiFetch.mock.calls.some(([called, sent]) => called.includes('/dry-run-jobs') && sent?.method === 'POST')) {
             return Response.json({ ok: false, error: { code: 'NOT_FOUND' } }, { status: 404 })
           }
           await read
-          return ok({ status: 'succeeded', result: { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} } })
+          return ok({ status: 'succeeded', result: trial })
+        }
+        if (path.endsWith('/apply')) {
+          chunks += 1
+          await written
+          return ok({ status: 'succeeded', apply: { counts: { created: 5 } } })
         }
         const job = { jobId: 'syn-large', status: 'completed', authoritative: true }
         if (path.endsWith('/apply-jobs')) return ok({ jobId: 'syn-write', status: 'queued', counts: {} })
@@ -2529,7 +2544,10 @@ describe('StockPreparationWorkspace shell', () => {
           return ok({ jobId: 'syn-write', status: 'succeeded', counts: { created: 5 } })
         }
         if (path.endsWith('/plan')) return ok({ ...job, evidence: { plan: { counts: { add: 5, update: 0, skip: 0, inactive: 0, manual_confirm: 0 } } } })
-        if (path.includes('/large-bom/')) return ok(job)
+        if (path.includes('/large-bom/')) {
+          await expansion
+          return ok(job)
+        }
         return Response.json({ ok: false }, { status: 404 })
       })
     })
@@ -2616,6 +2634,72 @@ describe('StockPreparationWorkspace shell', () => {
       expect(confirm.mock.calls).toEqual([[running]])
       finishWrite()
       await vi.waitFor(() => expect(phase(root)).toBe('done'))
+    })
+
+    /** A project that already has its sheet: nothing is asked after 「重新拉取」 unless the plan needs it. */
+    async function pullAgain() {
+      target = activeTarget
+      const mounted = await pull()
+      await press(mounted.root, 'project-sync-target-prompt-confirm')
+      return mounted
+    }
+
+    it('asks before another project is opened while a re-pull still reads PLM; staying lets a large project write', async () => {
+      const { root, router } = await pullAgain()
+      await openOther(root)
+      expect(confirm.mock.calls).toEqual([[reading]])
+      expect(router.currentRoute.value.query).toEqual({ projectNo: first })
+      let finishExpansion!: () => void
+      expansion = new Promise<void>(resolve => { finishExpansion = resolve })
+      finishRead()
+      // The background channel reads PLM too, and its plan may still need a yes.
+      await vi.waitFor(() => expect(phase(root)).toBeDefined())
+      expect(chunks).toBe(0)
+      await openOther(root)
+      expect(confirm.mock.calls).toEqual([[reading], [reading]])
+      expect(router.currentRoute.value.query).toEqual({ projectNo: first })
+      finishExpansion()
+      await vi.waitFor(() => expect(chunks).toBe(1))
+      expect(phase(root)).toBe('applying')
+      await openOther(root)
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: other }))
+      expect(confirm).toHaveBeenCalledTimes(2)
+      finishWrite()
+      await vi.waitFor(() => expect(phase(root)).toBe('done'))
+    })
+
+    it('opens the other project on a yes while a re-pull still reads PLM, and nothing is written', async () => {
+      const { root, router } = await pullAgain()
+      confirm.mockReturnValue(true)
+      await openOther(root)
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: other }))
+      expect(confirm.mock.calls).toEqual([[reading]])
+      finishRead()
+      await flushUi(20)
+      expect(phase(root)).toBeUndefined()
+      expect(chunks).toBe(0)
+    })
+
+    it('asks the same while the pull after a repair still reads PLM', async () => {
+      sheetBroken = true
+      const { root, router } = await pullAgain()
+      await waitForSelector(root, '[data-testid="stock-prep-project-sync-repair-action"]:enabled')
+      sheetBroken = false
+      await press(root, 'project-sync-repair-action')
+      await openOther(root)
+      expect(confirm.mock.calls).toEqual([[reading]])
+      expect(router.currentRoute.value.query).toEqual({ projectNo: first })
+    })
+
+    it('asks nothing when another project is opened after a small re-pull has begun to write', async () => {
+      trial = { status: 'ready', canApply: true, dryRunToken: 'syn-token', counts: { add: 5, update: 0, skip: 0, inactive: 0, manual_confirm: 0 } }
+      const { root, router } = await pullAgain()
+      finishRead()
+      await vi.waitFor(() => expect(chunks).toBe(1))
+      await openOther(root)
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ projectNo: other }))
+      expect(confirm).not.toHaveBeenCalled()
+      finishWrite()
     })
 
     it('names the unsaved edits in the same question while PLM is still being read', async () => {
