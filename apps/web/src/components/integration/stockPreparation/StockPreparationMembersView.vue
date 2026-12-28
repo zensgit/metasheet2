@@ -299,6 +299,13 @@ function syncEdits(): void {
 
 watch(() => props.initialOutcome, (next) => { if (next) outcome.value = next })
 watch(view, syncEdits, { immediate: true })
+// Once the user takes an edit back, later edits start from the newest version: the notice is not about them.
+watch(edits, () => {
+  for (const [roleId, changed] of Object.entries(changedByOthers)) {
+    if (!hasUnsavedEdits(roleId)) delete changedByOthers[roleId]
+    else if (rolePatch(roleId).name === undefined) changed.name = false
+  }
+}, { deep: true })
 
 async function loadSheetChoices(): Promise<void> {
   if (!view.value || view.value.customRoles.length === 0) {

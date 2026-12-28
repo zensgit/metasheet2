@@ -601,6 +601,26 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       expect(changedNotice(root)).toBeNull()
     })
 
+    it.each([
+      ['with a re-read in between', true],
+      ['without a re-read', false],
+    ])('both renamed, then the user takes the other name: a later name is not called a clash (%s)', async (_name, readAgain) => {
+      const { root, server } = await open(['read'])
+      box(root, 'operate').click()
+      rename(root, '我的名称')
+      server.name = '别人的名称'
+      await reread(root)
+      expect(changedNotice(root)).toContain('名称也被别人改成了「别人的名称」')
+      rename(root, '别人的名称')
+      await nextTick()
+      if (readAgain) await reread(root)
+      rename(root, '新的名称')
+      await nextTick()
+      // The tick is still the one made before the others' change, so the notice itself stays.
+      expect(changedNotice(root)).toContain('这个角色刚被别人改过')
+      expect(changedNotice(root)).not.toContain('名称也被别人改成了')
+    })
+
     it('only others renamed: takes the new name, keeps the tick, and does not claim a name was kept', async () => {
       const { root, server } = await open(['read'])
       box(root, 'operate').click()
@@ -625,6 +645,10 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       box(root, 'operate').click()
       await nextTick()
       expect(changedNotice(root), 'the user took the edit back').toBeNull()
+      box(root, 'operate').click()
+      await nextTick()
+      expect(changedNotice(root), 'a new edit made on the already up-to-date role').toBeNull()
+      box(root, 'operate').click()
       server.codes = ['read']
       await reread(root)
       expect(ticked(root)).toEqual(['read'])
