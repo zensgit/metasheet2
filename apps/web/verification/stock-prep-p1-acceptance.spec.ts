@@ -870,6 +870,56 @@ test.describe('工作台落地页', () => {
     expectNoUnmockedRoutes(log)
   })
 
+  test('成员与权限重读后保留隐藏权限，撤回勾选后仍可单独改名', async ({ page }, testInfo) => {
+    const log = await installStockPrepRoutes(page, 'ready')
+    const id = 'stock-prep_c_00000001'
+    const base = '**/stock-preparation/members'
+    const patches: unknown[] = []
+    let newGrant = false
+    let roleName = '备料员'
+    await page.route(base, route => route.fulfill({ json: { ok: true, data: {
+      enabled: true, actor: { delegated: true, scopeConfigured: true, isPlatformAdmin: false },
+      grantableCodes: ['stock-prep:read', 'stock-prep:operate'],
+      selectableCodes: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
+      builtInRoles: [], otherRoles: [],
+      customRoles: [{
+        id, name: roleName, kind: 'custom', installed: true, editable: true, members: [],
+        permissionCodes: newGrant ? ['stock-prep:read', 'stock-prep:pull'] : ['stock-prep:read'],
+      }],
+    } } }))
+    await page.route(`${base}/custom-roles`, route => {
+      newGrant = true
+      return route.fulfill({ status: 201, json: { ok: true, data: { roleId: 'stock-prep_c_00000002' } } })
+    })
+    await page.route(`${base}/custom-roles/${id}`, route => {
+      const patch = route.request().postDataJSON()
+      patches.push(patch)
+      roleName = patch.name
+      return route.fulfill({ json: { ok: true, data: { roleId: id } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=stockadmin&scenario=ready&tab=members`)
+    const role = page.getByTestId(`stock-prep-members-role-${id}`)
+    const tick = role.getByTestId(`stock-prep-members-custom-role-code-${id}-stock-prep:operate`)
+    const save = role.getByTestId('stock-prep-members-custom-role-save')
+    await tick.check()
+    await role.getByTestId(`stock-prep-members-custom-role-name-${id}`).fill('采购')
+    // Creating a second role causes a re-read just after another administrator added pull.
+    await page.getByTestId('stock-prep-members-custom-role-new-name').fill('仓管')
+    await page.getByTestId('stock-prep-members-custom-role-create').click()
+    await expect(role.getByTestId('stock-prep-members-role-limited')).toBeVisible()
+    await expect(tick).toBeChecked()
+    await expect(tick).toBeDisabled()
+    await expect(save).toBeDisabled()
+    await testInfo.attach('role-limited', { body: await role.screenshot(), contentType: 'image/png' })
+    await role.getByTestId('stock-prep-members-reset-ticks').click()
+    await expect(tick).not.toBeChecked()
+    await save.click()
+    await expect(role.locator('strong').first()).toHaveText('采购')
+    await expect(role.getByTestId('stock-prep-members-role-limited')).toBeVisible()
+    expect(patches).toEqual([{ name: '采购' }])
+    expectNoUnmockedRoutes(log)
+  })
+
   test('落地 · 工作台管理员(stock-prep:admin)→ 与平台管理员同判定,但 rail 里没有深度工具', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready' })
     await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')

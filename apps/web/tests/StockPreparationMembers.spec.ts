@@ -655,22 +655,47 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       expect(changedNotice(root)).toBeNull()
     })
 
-    it('a code the user cannot edit is never sent, but others changing it still shows the notice', async () => {
+    it('never replaces the role with a partial set after someone adds a code the user cannot edit', async () => {
       const { root, server } = await open(['read'], ['read', 'operate'])
       box(root, 'operate').click()
       server.codes = ['read', 'pull']
       await reread(root)
       expect(box(root, 'pull')).toBeNull()
       expect(changedNotice(root)).not.toBeNull()
-      expect(await save(root)).toMatchObject([{ permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }])
+      expect(await save(root)).toEqual([])
+      expect(server.codes).toEqual(['read', 'pull'])
+      expect(ticked(root)).toEqual(['read', 'operate'])
+      expect(root.querySelector('[data-testid="stock-prep-members-role-limited"]')?.textContent).toContain('请让有完整权限的管理员修改')
+
+      // Reverting only the ticks leaves the typed name intact. A rename is still allowed.
+      rename(root, '采购')
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reset-ticks"]')!.click()
+      await nextTick()
+      expect(ticked(root)).toEqual(['read'])
+      expect(await save(root)).toEqual([{ name: '采购' }])
+      expect(server.codes).toEqual(['read', 'pull'])
+    })
+
+    it('keeps a partial editor read-only until the full role becomes editable again', async () => {
+      const { root, server } = await open(['read', 'pull'], ['read', 'operate'])
+      expect(box(root, 'operate').disabled).toBe(true)
+      expect(await save(root)).toEqual([])
+      server.grantable.push('pull')
+      await reread(root)
+      expect(box(root, 'operate').disabled).toBe(false)
+      box(root, 'operate').click()
+      const requests = await save(root)
+      expect(requests).toHaveLength(1)
+      expect([...requests[0].permissionCodes].sort()).toEqual(['stock-prep:operate', 'stock-prep:pull', 'stock-prep:read'])
     })
 
     it('a stored code that only now becomes editable stays ticked and is not taken for someone else\'s change', async () => {
       const { root, server } = await open(['read', 'pull'], ['read', 'operate'])
-      box(root, 'operate').click()
+      rename(root, '采购')
       server.grantable = ['read', 'operate', 'pull']
       await reread(root)
-      expect(ticked(root)).toEqual(['read', 'operate', 'pull'])
+      expect(ticked(root)).toEqual(['read', 'pull'])
+      expect(nameInput(root).value).toBe('采购')
       expect(changedNotice(root)).toBeNull()
     })
   })

@@ -98,6 +98,26 @@
             ) }}
           </template>
         </p>
+        <p
+          v-if="role.editable && hasUneditableCodes(role)"
+          class="sp-members__warn"
+          data-testid="stock-prep-members-role-limited"
+          role="status"
+        >
+          {{ bi(
+            '这个角色有您不能授予的权限。您可以改名称，权限请让有完整权限的管理员修改。',
+            'This role has permissions you cannot grant. You can rename it. Ask an administrator with all its permissions to change them.',
+          ) }}
+          <template v-if="rolePatch(role.id).permissionCodes !== undefined">
+            {{ bi('要保存名称，请先撤回未保存的勾选。', 'Discard your pending checkbox changes before saving the name.') }}
+            <button
+              type="button"
+              data-testid="stock-prep-members-reset-ticks"
+              :disabled="busy"
+              @click="edits[role.id].codes = [...baselines[role.id].codes]"
+            >{{ bi('撤回勾选修改', 'Discard checkbox changes') }}</button>
+          </template>
+        </p>
         <div v-if="role.editable" class="sp-members__edit">
           <input
             v-model="edits[role.id].name"
@@ -110,6 +130,7 @@
             <input
               v-model="edits[role.id].codes"
               type="checkbox"
+              :disabled="hasUneditableCodes(role)"
               :value="code"
               :data-testid="`stock-prep-members-custom-role-code-${role.id}-${code}`"
             >
@@ -118,8 +139,8 @@
           <button
             type="button"
             data-testid="stock-prep-members-custom-role-save"
-            :disabled="busy"
-            @click="saveRole(role.id)"
+            :disabled="busy || (hasUneditableCodes(role) && rolePatch(role.id).permissionCodes !== undefined)"
+            @click="saveRole(role)"
           >
             {{ bi('保存', 'Save') }}
           </button>
@@ -395,9 +416,16 @@ function hasUnsavedEdits(roleId: string): boolean {
 useWorkbenchDraft(() => !!draftName.value.trim() || draftCodes.value.length > 0
   || !!view.value?.customRoles.some(({ id }) => tableTicks[id]?.length || hasUnsavedEdits(id)))
 
-function saveRole(roleId: string): void {
+// The API replaces the whole permission list. Sending only the visible ticks would revoke hidden grants.
+function hasUneditableCodes(role: StockPrepMembersRole): boolean {
+  return role.permissionCodes.some(code => !editableCodes.value.includes(code))
+}
+
+function saveRole(role: StockPrepMembersRole): void {
+  const roleId = role.id
   if (!edits[roleId]) return
   const patch = rolePatch(roleId)
+  if (patch.permissionCodes !== undefined && hasUneditableCodes(role)) return
   if (patch.name === undefined && patch.permissionCodes === undefined) {
     failure.value = null
     notice.value = { zh: '没有需要保存的修改。', en: 'Nothing to save.' }
