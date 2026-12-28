@@ -30,7 +30,10 @@ export function checkOpenIdSheet(sheet: WorkSheet, labels: string[], excel: type
 
 export type OpenIdRow = { index: number; email: string; userId?: string; openId: string; error?: string }
 
-export function splitOpenIdRows(rows: Array<Record<string, string>>) {
+export function splitOpenIdRows(
+  rows: Array<Record<string, string>>,
+  members: readonly { id: string; email: string | null }[] = [],
+) {
   const ordinary: Array<Record<string, string>> = []
   const reviews: OpenIdRow[] = []
   const candidates: OpenIdRow[] = rows.map((row, i) => ({
@@ -41,13 +44,27 @@ export function splitOpenIdRows(rows: Array<Record<string, string>>) {
   }))
   const proposals = candidates.filter(row => row.openId)
   if (!proposals.length) return { ordinary: rows, reviews }
-  // At most 100 data rows. A blank duplicate of a proposal must not become a separate profile write.
+  // Compare aliases locally only. Never populate the proposal from a paginated member list.
+  const emailById = new Map(members.map(member => [member.id, member.email?.trim().toLowerCase()]))
+  const knownEmails = new Set(emailById.values())
+  function conflict(row: OpenIdRow) {
+    const duplicate = '同一成员或 OpenID 在表内重复'
+    let uncertain = false
+    for (const other of row.openId ? candidates : proposals) {
+      if (other === row) continue
+      if ((row.email && row.email === other.email) || (row.userId && row.userId === other.userId) ||
+          (row.openId && row.openId === other.openId)) return duplicate
+
+      const [byId, byEmail] = row.userId ? [row, other] : [other, row]
+      if (!byId.userId || byId.email || !byEmail.email || byEmail.userId) continue
+      if (emailById.get(byId.userId) === byEmail.email) return duplicate
+      if (!emailById.has(byId.userId) && !knownEmails.has(byEmail.email)) uncertain = true
+    }
+    return uncertain ? '无法确认是否同一成员，请补齐邮箱或用户 ID 后重新导入' : undefined
+  }
   for (const row of candidates) {
-    const duplicate = (row.openId ? candidates : proposals).some(other => other !== row && (
-      (row.email && row.email === other.email) || (row.userId && row.userId === other.userId) ||
-      (row.openId && row.openId === other.openId)
-    ))
-    if (duplicate) row.error = '同一成员或 OpenID 在表内重复'
+    const error = conflict(row)
+    if (error) row.error = error
     else if (!row.openId) {
       ordinary.push(rows[row.index - 1])
       continue

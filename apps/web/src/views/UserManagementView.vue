@@ -6514,7 +6514,7 @@ async function onImportFile(event: Event): Promise<void> {
     setStatus(limitMessage, 'error')
     return
   }
-  const split = splitOpenIdRows(rows)
+  const split = splitOpenIdRows(rows, users.value)
   if (split.reviews.length && !openIdReviewEnabled.value) {
     setStatus(reviewUnavailable, 'error')
     openIdFileError = 'invite'
@@ -6800,7 +6800,7 @@ async function onReimportFile(event: Event): Promise<void> {
     setReimportStatus(limitMessage, 'error')
     return
   }
-  const split = splitOpenIdRows(rows)
+  const split = splitOpenIdRows(rows, users.value)
   if (split.reviews.length && !openIdReviewEnabled.value) {
     setReimportStatus(reviewUnavailable, 'error')
     openIdFileError = 'reimport'

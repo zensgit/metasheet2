@@ -79,6 +79,40 @@ describe('DingTalk OpenID spreadsheet review', () => {
     }
     expect(splitOpenIdRows([byEmail, byEmail])).toEqual({ ordinary: [byEmail, byEmail], reviews: [] })
   })
+  it('blocks the same known member identified once by email and once by ID without changing the proposal', () => {
+    const members = [{ id: person.userId, email: person.email.toUpperCase() }]
+    const email = { email: person.email }
+    const id = { userId: person.userId }
+    for (const [proposal, blank] of [[email, id], [id, email]]) {
+      const proposed = { ...proposal, openId: person.openId }
+      for (const rows of [[proposed, blank], [blank, proposed]]) {
+        const split = splitOpenIdRows(rows, members)
+        expect(split.ordinary).toEqual([])
+        expect(split.reviews.map(row => row.error)).toEqual(['同一成员或 OpenID 在表内重复', '同一成员或 OpenID 在表内重复'])
+      }
+    }
+    const separate = splitOpenIdRows([{ ...id, openId: person.openId }, { email: another.email }], members)
+    expect(separate.ordinary).toEqual([{ email: another.email }])
+    expect(separate.reviews).toEqual([{ index: 1, userId: person.userId, email: '', openId: person.openId }])
+  })
+  it('holds only incomparable off-page rows and never fills in identifiers from the list', () => {
+    const id = { userId: person.userId, openId: person.openId }
+    const email = { 邮箱: person.email, department: '采购' }
+    const ordinary = { userId: 'different-id', email: another.email }
+    const error = '无法确认是否同一成员，请补齐邮箱或用户 ID 后重新导入'
+    for (const rows of [[id, email, ordinary], [email, id, ordinary]]) {
+      const split = splitOpenIdRows(rows)
+      expect(split.ordinary).toEqual([ordinary])
+      expect(split.reviews.map(row => row.error)).toEqual([error, error])
+    }
+    const other = { id: another.userId, email: person.email }
+    expect(splitOpenIdRows([id, email], [other])).toEqual({
+      ordinary: [email], reviews: [{ ...id, email: '', index: 1 }],
+    })
+    expect(splitOpenIdRows([id, { email: person.email, openId: another.openId }]).reviews.map(row => row.error))
+      .toEqual([error, error])
+    expect(splitOpenIdRows([{ userId: person.userId }, email]).reviews).toEqual([])
+  })
   it('checks source cell types even on an offset sheet with a formatted value', async () => {
     const { utils } = await import('xlsx')
     const labels = ['邮箱', '钉钉 OpenID']
