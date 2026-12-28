@@ -5040,6 +5040,90 @@ describe('UserManagementView', () => {
     expect(container!.textContent).toContain('未开通钉钉扫码')
   })
 
+  it.each(['close', 'switch', 'unmount', 'stay'])('retries a DingTalk read only in its live detail panel (%s)', async action => {
+    const { apiFetch } = await vi.importActual<typeof import('../src/utils/api')>('../src/utils/api')
+    const base = createApiImplementation(callLog)
+    const route = '/api/admin/users/user-1/dingtalk-access'
+    let rejectRead!: (error: Error) => void
+    const pending = new Promise<Response>((_, reject) => { rejectRead = reject })
+    const read = vi.fn<Parameters<typeof fetch>, ReturnType<typeof fetch>>()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(Response.json({ ok: true, data: lateDingTalkPayload('fresh-openid', true) }))
+    vi.stubGlobal('fetch', read)
+    onTestFinished(() => vi.unstubAllGlobals())
+    apiFetchMock.mockImplementation((path: string, init?: RequestInit) =>
+      path === route ? apiFetch(path, init) : base(path, init))
+    await mountMembers()
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => read.mock.calls.length === 1)
+
+    if (action === 'switch') await openListedUser(container!, 'Bravo')
+    if (action === 'unmount') {
+      app!.unmount()
+      app = null
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      rejectRead(new TypeError('Load failed'))
+      await vi.advanceTimersByTimeAsync(0)
+      if (action === 'close') container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      await vi.advanceTimersByTimeAsync(1200)
+      expect(read).toHaveBeenCalledTimes(action === 'stay' ? 2 : 1)
+      if (action !== 'stay') expect(read.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+    if (action === 'close') {
+      await openListedUser(container!, 'Alpha')
+      await waitForCondition(() => container!.textContent!.includes('fresh-openid'))
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(container!.querySelector('[data-testid="dingtalk-access-load-failure"]')).toBeNull()
+    }
+  })
+
+  it('does not read DingTalk access when the member panel closed before access loaded', async () => {
+    const base = createApiImplementation(callLog)
+    let finish!: () => void
+    apiFetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/api/admin/users/user-1/access') await new Promise<void>(resolve => { finish = resolve })
+      return base(path, init)
+    })
+    await mountMembers()
+    findUserRow(container!, 'Alpha').querySelector<HTMLButtonElement>('button.user-admin__user-body')!.click()
+    await waitForCondition(() => !!finish)
+    container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+    finish()
+    await waitForCondition(() => callLog.includes('/api/admin/users/user-1/member-admission'))
+    expect(callLog).not.toContain('/api/admin/users/user-1/dingtalk-access')
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => callLog.includes('/api/admin/users/user-1/dingtalk-access'))
+  })
+
+  it('does not let a cancelled DingTalk read overwrite a reopened member', async () => {
+    const base = createApiImplementation(callLog)
+    let finish!: () => void
+    const first = new Promise<void>(resolve => { finish = resolve })
+    let reads = 0
+    apiFetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (!path.endsWith('/dingtalk-access')) return base(path, init)
+      if (++reads === 1) {
+        await first
+        return createJsonResponse({ ok: true, data: lateDingTalkPayload('old-value', false) })
+      }
+      return createJsonResponse({ ok: true, data: lateDingTalkPayload('new-value', true) })
+    })
+    await mountMembers()
+    await openListedUser(container!, 'Alpha')
+    await waitForCondition(() => reads === 1)
+    container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+    await openListedUser(container!, 'Alpha')
+    finish()
+    await settleRendered()
+    expect(reads).toBe(2)
+    expect(container!.textContent).toContain('Open ID：new-value')
+    expect(container!.textContent).not.toContain('old-value')
+  })
+
   it('keeps a late DingTalk read from the previous member off the member selected now', async () => {
     let releaseRead: () => void = () => {}
     const readGate = new Promise<void>((resolve) => {
