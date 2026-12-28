@@ -176,7 +176,7 @@
             :title="filter.key === 'ready' ? bi(readyTooltip.zh, readyTooltip.en) : undefined"
             @click="toggleFilter(filter.key)"
           >
-            {{ filter.label }} <span>{{ filter.count }}</span>
+            {{ filter.label }} <span v-if="countsKnown">{{ filter.count }}</span>
           </button>
         </div>
         <button
@@ -455,8 +455,8 @@
     </details>
 
     <footer class="sp-home__footer" data-testid="stock-prep-home-footer">
-      <div v-if="cards.length && !groupUnread" class="sp-home__total" role="status" aria-atomic="true">
-        <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
+      <div v-if="cards.length && !groupUnread && (countsKnown || isFiltered)" class="sp-home__total" role="status" aria-atomic="true">
+        <span v-if="countsKnown" data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
         <span v-if="isFiltered">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
       <div class="sp-home__tools" :class="{ 'sp-home__tools--expanded': toolsExpanded }">
@@ -893,6 +893,8 @@ const actionable = computed(() => countActionableOperatorHomeCards(cards.value))
 
 const directorySettled = computed(() => props.directoryLoaded === true)
 const directoryAvailable = computed(() => props.directory !== null)
+/** Until the list was read, the rows are only what this computer remembers, so no count is the total. */
+const countsKnown = computed(() => directorySettled.value && directoryAvailable.value)
 
 const emptyState = computed(() => resolveOperatorHomeEmptyState({
   directorySettled: directorySettled.value,

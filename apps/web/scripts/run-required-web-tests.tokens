@@ -629,6 +629,7 @@ StockPreparationProjectArchive
 StockPreparationProjectBatches.spec.ts
 StockPreparationProjectBoard
 StockPreparationProjectDelete
+StockPreparationProjectListUrl
 StockPreparationProjectOverview
 StockPreparationProjectQuery
 StockPreparationProjectSync.spec.ts
