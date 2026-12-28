@@ -39,6 +39,8 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 /** Why a sealing site feeds NO probed store. Each reason names what was checked. */
 const EXEMPTIONS = {
+  'openid-review-transient':
+    'Two short-lived seals for one member preview and one private operator handoff. Neither is stored in the database. Key rotation invalidates the review and requires a new preview.',
   'shared-primitive':
     'security/encrypted-secrets.ts is the `enc:` primitive itself (encryptStoredSecretValue is called by normalizeStoredSecretValue, createCipheriv by encryptStoredSecretValue); it persists nothing — its callers are pinned individually.',
   'recovery-archive-crypto':
@@ -70,6 +72,7 @@ const CENSUS: Readonly<Record<string, CensusEntry>> = {
   // Two encrypted short-lived operator files (verify proof, re-anchor request) and one durable rollback snapshot; a
   // re-anchor copies the snapshot on the server and seals nothing new. Neither file contains a reusable provider token.
   [`${CS}/auth/dingtalk-identity-repair.ts :: encryptStoredSecretValue`]: { count: 3, stores: ['dingtalk_login_repairs'] },
+  [`${CS}/auth/dingtalk-openid-review.ts :: encryptStoredSecretValue`]: { count: 2, exempt: 'openid-review-transient' },
   // directory_integrations.config: appSecret + workNotificationAgentId (create + update)
   [`${CS}/directory/directory-sync.ts :: normalizeStoredSecretValue`]: { count: 4, stores: ['directory_integrations'] },
   // directory_integrations.config.approvalCardLinkSecret

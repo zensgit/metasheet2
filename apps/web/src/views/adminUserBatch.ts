@@ -1,9 +1,13 @@
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
 
+import { checkOpenIdHeaders, openIdHeader } from './openIdImport'
 import { onboardingColumns, parseBatchOnboardingFields, type BatchOnboardingFields } from './batchOnboardingFields'
 
 const importLabels = { name: '姓名', email: '邮箱', roleId: '分配角色', department: '部门', ...onboardingColumns, attendanceGroupId: '考勤组', defaultShiftId: '默认班次' }
 export const USER_IMPORT_HEADERS = Object.values(importLabels)
+function importHeaders(reviewEnabled: boolean): string[] {
+  return reviewEnabled ? [...USER_IMPORT_HEADERS, openIdHeader] : USER_IMPORT_HEADERS
+}
 const referenceHeaders = ['参考类别', '参考名称或说明', '参考填写值', '参考所属组织']
 
 export function normalizeImportRows(rows: Record<string, string>[]) {
@@ -55,9 +59,22 @@ export type UpdatePreviewRow = {
   changes: Array<{ field: string; before: string; after: string }>
 }
 
-export function buildImportTemplateCsv(reference: string[][] = []): string {
-  const headers = [...USER_IMPORT_HEADERS, ...referenceHeaders]
-  const blanks = USER_IMPORT_HEADERS.map(() => '')
+export function buildImportSheet(excel: typeof import('xlsx').utils, reviewEnabled: boolean) {
+  const headers = importHeaders(reviewEnabled)
+  const sheet = excel.aoa_to_sheet([headers])
+  sheet['!cols'] = headers.map(() => ({ wch: 22 }))
+  if (reviewEnabled) {
+    // Preserve leading zeros and long identifiers when the administrator types into the template.
+    excel.sheet_add_aoa(sheet, Array.from({ length: ADMIN_USER_BATCH_LIMIT }, () => [{ t: 's', v: '', z: '@' }]),
+      { origin: { r: 1, c: headers.indexOf(openIdHeader) } })
+  }
+  return sheet
+}
+
+export function buildImportTemplateCsv(reference: string[][] = [], reviewEnabled = false): string {
+  const columns = importHeaders(reviewEnabled)
+  const headers = [...columns, ...referenceHeaders]
+  const blanks = columns.map(() => '')
   const rows = [headers, ...reference.map(line => [...blanks, ...line])]
   return '\ufeff' + rows.map(row => sanitizeCsvRow(row)).join('\n') + '\n'
 }
@@ -70,8 +87,8 @@ export function buildUpdateExportCsv(users: Array<{
   roleIds?: readonly string[] | null
   department?: string | null
   is_active: boolean
-}>): string {
-  const lines = [sanitizeCsvRow(USER_UPDATE_HEADERS)]
+}>, reviewEnabled = false): string {
+  const lines = [sanitizeCsvRow(reviewEnabled ? [...USER_UPDATE_HEADERS, openIdHeader] : USER_UPDATE_HEADERS)]
   for (const user of users) {
     lines.push(sanitizeCsvRow([
       user.id,
@@ -83,6 +100,7 @@ export function buildUpdateExportCsv(users: Array<{
       user.department || '',
       user.is_active ? 'true' : 'false',
       exportedRoleIds(user.roleIds),
+      ...(reviewEnabled ? [''] : []),
     ]))
   }
   return `\ufeff${lines.join('\n')}\n`
@@ -99,6 +117,7 @@ export function parseCsv(text: string): Array<Record<string, string>> {
   const table = parseCsvTable(cleaned)
   if (table.length === 0) return []
   const headers = table[0].map((cell) => cell.trim())
+  checkOpenIdHeaders(headers)
   return table.slice(1).filter((line) => line.some((cell) => cell.trim())).map((line) => {
     const record: Record<string, string> = {}
     headers.forEach((header, index) => {

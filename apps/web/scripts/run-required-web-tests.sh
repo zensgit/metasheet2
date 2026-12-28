@@ -1780,6 +1780,7 @@ exec npx vitest run \
   adminAuthorizationConfirm.spec.ts \
   adminPageContentSearch.spec.ts \
   adminUserBatch \
+  dingTalkOpenIdReview.spec.ts \
   amountAutoSum \
   approval-amount-in-words \
   approval-assignee-source \

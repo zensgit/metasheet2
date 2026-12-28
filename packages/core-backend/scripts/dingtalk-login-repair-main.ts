@@ -26,7 +26,10 @@ import {
  * branch). A verb with two sets accepts exactly one of them.
  */
 const FIELDS: Readonly<Record<string, readonly (readonly string[])[]>> = {
-  verify: [['userId', 'password', 'code', 'actorId', 'actorPassword']],
+  verify: [
+    ['userId', 'password', 'code', 'actorId', 'actorPassword'],
+    ['userId', 'password', 'code', 'actorId', 'actorPassword', 'reviewCode'],
+  ],
   preview: [['proof']],
   apply: [['proof', 'digest', 'confirm']],
   'rollback-preview': [['id', 'actorId', 'actorPassword']],
@@ -97,6 +100,7 @@ export async function run(argv: string[]): Promise<unknown> {
       input.code,
       input.actorId,
       input.actorPassword,
+      input.reviewCode,
     )
     await local(() =>
       writeFile(out, JSON.stringify({ proof }), {
@@ -106,7 +110,7 @@ export async function run(argv: string[]): Promise<unknown> {
     )
     return {
       verified: true,
-      expiresInSeconds: 300,
+      ...(input.reviewCode ? { expiresWithReview: true } : { expiresInSeconds: 300 }),
       localSessionIssued: false,
       businessRowsChanged: false,
     }
