@@ -1780,7 +1780,6 @@ exec npx vitest run \
   adminAuthorizationConfirm.spec.ts \
   adminPageContentSearch.spec.ts \
   adminUserBatch \
-  dingTalkOpenIdReview.spec.ts \
   amountAutoSum \
   approval-amount-in-words \
   approval-assignee-source \
@@ -1976,6 +1975,7 @@ exec npx vitest run \
   dingtalk-internal-view-link-warnings \
   dingtalk-public-form-link-warnings \
   dingtalk-recipient-field-warnings \
+  dingTalkOpenIdReview.spec.ts \
   directoryConfigPickers \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
