@@ -776,6 +776,7 @@ export class MetaSheetServer {
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.
   private yidaConnectionTestRuntime = createYidaConnectionTestRuntime({
     database: { transaction: yidaOwnerTransaction },
+    verifyBinding: (trx, scope, targetRef) => this.yidaInitializationRuntime.verifyBinding(trx, scope, targetRef),
     fetch: globalThis.fetch.bind(globalThis),
     readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,
     // ADR addendum 2026-11-23: the one form-definition read inside the same test click; its own default-OFF switch.

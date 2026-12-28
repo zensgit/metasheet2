@@ -7,7 +7,7 @@ import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransa
 import {
   createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
   createInternalYidaApprovedTargetTransactionReader, createInternalYidaApprovedTargetTransactionWriter,
-  effectiveYidaExecutionIdentity,
+  createInternalYidaBindingVerifier, effectiveYidaExecutionIdentity,
 } from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
@@ -102,7 +102,7 @@ function draftView(checked, reused) {
 export function createYidaInitializationBinding(options) {
   try {
     const parsed = record(options, ['security']), security = securityCapability(parsed.security)
-    return Object.freeze({ createInitializationProducer(inputContext) {
+    return Object.freeze({ verifyBinding: createInternalYidaBindingVerifier({ security }), createInitializationProducer(inputContext) {
       try {
         const actor = record(inputContext, ['actorId', 'tenantId', 'workspaceId'])
         if (actor.workspaceId !== null) fail()

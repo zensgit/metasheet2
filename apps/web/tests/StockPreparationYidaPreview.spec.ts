@@ -862,6 +862,24 @@ describe('宜搭表单配置 — four operator steps', () => {
       expect(absent('reuse-error')).toBe(true)
       if (action === 'session') expect(absent('reuse')).toBe(true)
     })
+    it('keeps other connections available when the first form cannot be used', async () => {
+      await mountWithConnections([other], { ...status, multiTargetEnabled: true, credentialUnavailable: true })
+      expect(q('status').textContent).toContain('第一张表单的凭据不可用')
+      expect(absent('reuse-create')).toBe(true)
+      expect(q('reuse-select').textContent).toContain(other.name)
+    })
+    it.each([
+      ['zh-CN', '这张表单的凭据已更换过，不能再导入登记时的连接。请选用已保存的连接，或新增一条连接。'],
+      ['en', 'The credentials for this form have changed. You can no longer import the original connection. Select a saved connection or add a new one.'],
+    ])('explains how to proceed after an import refusal in %s', async (language, message) => {
+      useLocale().setLocale(language)
+      await mountWithConnections([other], status)
+      await type('reuse-name', connection.name); await check('reuse-confirm')
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED', 409))
+      await click('reuse-save')
+      expect(q('reuse-error').textContent).toBe(message)
+      expect(q('reuse-select').textContent).toContain(other.name)
+    })
     it('does not replay an uncertain save, and allows manual list recovery', async () => {
       await mountWithConnections([], status)
       await type('reuse-name', connection.name); await check('reuse-confirm')

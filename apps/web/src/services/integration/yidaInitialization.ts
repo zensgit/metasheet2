@@ -25,6 +25,10 @@ export interface YidaInitializationConnectionInput {
 export interface YidaInitializationState {
   readonly commandId: string
   readonly status: 'ready' | 'initialized'
+  /** Absent before initialization. An initialized reply without a generation means one. */
+  readonly credentialGeneration?: number
+  readonly credentialChangedAt?: string
+  readonly credentialUnavailable?: true
   readonly draft: YidaOwnerDraft | null
   readonly canSend: false
   readonly tokenIssued: false
@@ -155,6 +159,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: [503], YIDA_INITIALIZATION_FORM_READ_REQUIRED: [409],
   // Issue #7066: a saved connection of another application / revoked, unknown or another tenant's.
   YIDA_INITIALIZATION_APP_MISMATCH: [409], YIDA_INITIALIZATION_CONNECTION_REVOKED: [409],
+  YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED: [409],
   YIDA_CONNECTION_TEST_APP_MISMATCH: [409], YIDA_CONNECTION_TEST_CONNECTION_REVOKED: [409],
   YIDA_SAVED_CONNECTION_INPUT: [400], YIDA_SAVED_CONNECTION_DISABLED: [403], YIDA_SAVED_CONNECTION_DENIED: [403],
   YIDA_SAVED_CONNECTION_NOT_FOUND: [404], YIDA_SAVED_CONNECTION_CONFLICT: [409], YIDA_SAVED_CONNECTION_VERIFY_REQUIRED: [409],
@@ -222,7 +227,7 @@ function state(value: unknown, expectedCommand: string | null): YidaInitializati
   const savedBit = has('savedConnectionsEnabled'), draftBit = has('setupDraftsEnabled')
   const keys = [...stateKeys, ...(probeBit ? ['connectionTestEnabled'] : []), ...(multiBit ? ['multiTargetEnabled'] : []),
     ...(formBit ? ['formFieldsReadEnabled'] : []), ...(savedBit ? ['savedConnectionsEnabled'] : []), ...(draftBit ? ['setupDraftsEnabled'] : [])]
-  const row = object(value, keys)
+  const row = object(value, keys, ['credentialGeneration', 'credentialChangedAt', 'credentialUnavailable'])
   const commandId = uuid(row.commandId)
   if (expectedCommand !== null && commandId !== expectedCommand) invalid()
   if (row.canSend !== false || row.tokenIssued !== false || row.externalWriteAttempted !== false || typeof row.sendEnabled !== 'boolean'
@@ -232,7 +237,27 @@ function state(value: unknown, expectedCommand: string | null): YidaInitializati
   if (formBit && typeof row.formFieldsReadEnabled !== 'boolean') invalid()
   if (savedBit && typeof row.savedConnectionsEnabled !== 'boolean') invalid()
   if (draftBit && typeof row.setupDraftsEnabled !== 'boolean') invalid()
+  const unavailable = has('credentialUnavailable')
+  if (unavailable && (row.credentialUnavailable !== true || row.status !== 'initialized' || row.multiTargetEnabled !== true
+    || has('credentialGeneration') || has('credentialChangedAt'))) invalid()
+  let credentialGeneration = row.status === 'initialized' && !unavailable ? 1 : undefined
+  if (has('credentialGeneration')) {
+    const generation = row.credentialGeneration
+    if (row.status !== 'initialized' || typeof generation !== 'number' || !Number.isInteger(generation)
+      || generation < 1 || generation > 2147483647) invalid()
+    credentialGeneration = generation
+  }
+  let credentialChangedAt: string | undefined
+  if (has('credentialChangedAt')) {
+    const changed = row.credentialChangedAt
+    if (credentialGeneration === undefined || credentialGeneration === 1 || typeof changed !== 'string'
+      || !isoPattern.test(changed) || !Number.isFinite(Date.parse(changed)) || new Date(changed).toISOString() !== changed) invalid()
+    credentialChangedAt = changed
+  }
   return Object.freeze({ commandId, status: row.status, draft: row.draft === null ? null : draft(row.draft),
+    ...(unavailable ? { credentialUnavailable: true as const } : {}),
+    ...(credentialGeneration === undefined ? {} : { credentialGeneration }),
+    ...(credentialChangedAt === undefined ? {} : { credentialChangedAt }),
     canSend: false, tokenIssued: false, externalWriteAttempted: false, sendEnabled: row.sendEnabled,
     connectionTestEnabled: row.connectionTestEnabled === true, multiTargetEnabled: row.multiTargetEnabled === true,
     formFieldsReadEnabled: row.formFieldsReadEnabled === true, savedConnectionsEnabled: row.savedConnectionsEnabled === true,
@@ -538,6 +563,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         response = await fetch(path, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
           headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(path === endpoint && method === 'GET' ? { 'X-MetaSheet-Yida-Targets-Version': '2' } : {}),
             ...(includeFormReadDetail ? { 'X-MetaSheet-Yida-Form-Read-Version': '2', 'X-MetaSheet-Yida-Form-Read-Options': '1' } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
@@ -597,6 +623,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       ready = false
       const result = await request('POST', endpoint, 201, body, signal, initializationState(commandId))
       if (result.status !== 'initialized') invalid()
+      if (result.credentialUnavailable || (result.credentialGeneration ?? 1) !== 1) invalid()
       initialized = result
       return result
     },

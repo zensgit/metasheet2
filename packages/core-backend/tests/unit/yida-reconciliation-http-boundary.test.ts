@@ -28,7 +28,12 @@ const view = (patch: Row = {}) => Object.freeze({ runId, commandId, targetRef: '
   nextPageNumber: 2, pagesDone: 1, totalCountFirst: 0, totalCountLast: 0, counts: counts(), lastErrorCode: null, tokenIssued: true,
   canSend: false, externalWriteAttempted: false, businessVerified: false, historyVerified: false, formOwnershipVerified: false, ...patch })
 const ready = () => ({ commandId: initCommand, status: 'ready', draft: null, canSend: false, tokenIssued: false, externalWriteAttempted: false })
-const initPort: YidaInitializationHttpPort = { async status() { return ready() }, async initialize() { return ready() } }
+const initPort: YidaInitializationHttpPort = { async status() { return ready() }, async initialize() {
+  return { ...ready(), status: 'initialized', credentialGeneration: 1, draft: {
+    targetRef: runId, operationId: commandId, status: 'unverified', identityKind: 'local-unverified', canSend: false,
+    canApply: false, tokenIssued: false, externalWriteAttempted: false, rowCount: 1, rows: [{ rowKey: initCommand, index: 0 }], reused: false,
+  } }
+} }
 
 /** The actual host runtime over a synthetic live-ACL model (the same model as yida-reconciliation-runtime.test.ts). */
 async function host(enablement: unknown, multiTarget: unknown = 'false', anchorOwner: string = actor.actorId) {

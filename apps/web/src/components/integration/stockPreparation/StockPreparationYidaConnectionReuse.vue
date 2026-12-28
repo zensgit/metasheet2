@@ -44,8 +44,8 @@
       </div>
     </fieldset>
     <p v-if="pending === 'list'" role="status">正在读取连接列表…</p>
-    <p v-else-if="listed && !choices.length">尚无可用连接。可从已启用的第一张表单创建连接。</p>
-    <details v-if="listed" :open="!connections.length" data-testid="sp-yida-reuse-create">
+    <p v-else-if="listed && !choices.length">尚无可用连接。<template v-if="!state.credentialUnavailable">可从已启用的第一张表单创建连接。</template></p>
+    <details v-if="listed && !state.credentialUnavailable" :open="!connections.length" data-testid="sp-yida-reuse-create">
       <summary>从已启用表单创建命名连接</summary>
       <p>沿用第一张表单在服务器保存的应用凭据和默认执行人。创建后，同一组织内有权限的人员可以选择此连接。</p>
       <label>连接名称
@@ -117,6 +117,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useLocale } from '../../../composables/useLocale'
 import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
@@ -131,6 +132,7 @@ const props = defineProps<{
 }>()
 type Catalog = Readonly<{ connectionId: string; appType: string; formUuid: string; fields: readonly YidaFormFieldDefinition[] }>
 const emit = defineEmits<{ 'catalog-change': [catalog: Catalog | null] }>()
+const { locale } = useLocale()
 const enabled = computed(() => props.state.status === 'initialized' && props.state.savedConnectionsEnabled)
 const canRead = computed(() => props.state.connectionTestEnabled && props.state.formFieldsReadEnabled)
 const connections = shallowRef<readonly YidaSavedConnection[]>([])
@@ -292,6 +294,10 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
     if (code.endsWith('_DENIED') || code === 'UNAUTHORIZED' || code === 'YIDA_INITIALIZATION_SESSION_CHANGED') {
       resetSelection(); connections.value = []; listed.value = false
       error.value = '当前账号无权操作或登录状态已变化，请重新登录。'
+    } else if (code === 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED') {
+      error.value = locale.value === 'zh-CN'
+        ? '这张表单的凭据已更换过，不能再导入登记时的连接。请选用已保存的连接，或新增一条连接。'
+        : 'The credentials for this form have changed. You can no longer import the original connection. Select a saved connection or add a new one.'
     } else if (code === 'YIDA_INITIALIZATION_CONFLICT' || code === 'YIDA_SAVED_CONNECTION_CONFLICT') {
       error.value = kind === 'revoke' ? '此连接已被更改，未撤销。请刷新连接列表后重新核对。' : '连接或表单状态已变化，请刷新列表核对是否已有同名连接。'
     } else if (code.endsWith('_APP_MISMATCH')) {

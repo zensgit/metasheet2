@@ -29,15 +29,16 @@
         <div class="sp-target-settings__tools">
           <slot v-if="setting" name="pick" :target="target" :setting="setting"><span><strong>{{ setting.name }}</strong></span></slot>
           <strong v-else>{{ target.slot === 1 ? '产品资料表' : '目标 ' + target.slot }}</strong>
-          <span class="sp-target-settings__state" :data-enabled="!!setting?.enabled">
+          <span v-if="target.credentialUnavailable" class="sp-target-settings__state">凭据不可用</span>
+          <span v-else class="sp-target-settings__state" :data-enabled="!!setting?.enabled">
             {{ !setting ? '已登记，未关联本表' : setting.enabled ? '已启用' : '已停用' }}
           </span>
           <button
-            v-if="c.canEdit" type="button" :disabled="c.blocked" :data-testid="'sp-target-edit-' + target.slot"
+            v-if="c.canEdit" type="button" :disabled="c.blocked || target.credentialUnavailable" :data-testid="'sp-target-edit-' + target.slot"
             @click="c.edit(target, setting)"
           >{{ setting ? '编辑' : '关联本表' }}</button>
           <button
-            v-if="setting" type="button" :data-testid="'sp-target-toggle-' + target.slot" :disabled="c.blocked"
+            v-if="setting" type="button" :data-testid="'sp-target-toggle-' + target.slot" :disabled="c.blocked || target.credentialUnavailable"
             @click="c.toggle(setting)"
           >{{ setting.enabled ? '停用' : '启用' }}</button>
         </div>

@@ -21,7 +21,7 @@ type Dependencies = HistoryDependencies & {
   enabled(): boolean
   resolveSavedConnection: YidaSavedConnectionResolver
   verifyTargetConnection(actor: Actor, input: { targetRef: string; connectionId: string; config: unknown },
-    options: { signal: AbortSignal }): Promise<Readonly<{ connectionVersion: number }>>
+    options: { signal: AbortSignal }): Promise<Readonly<{ connectionVersion: number; credentialGeneration: number }>>
   hasVerifiedFormRead(actor: Actor, input: YidaInitializationInput): boolean
 }
 const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
@@ -223,6 +223,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
       const sheetId = text(action.sheetId)
       const target = action.kind !== 'list' ? targets.find(t => t.targetRef === action.targetRef) : undefined
       if (action.kind !== 'list' && !target) fail('CONFLICT')
+      if (target?.credentialUnavailable && (action.kind === 'save' || action.kind === 'state' || action.kind === 'draft')) fail('UNAVAILABLE')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
       if (next && target!.slot === 1 && identityAltered(next.config)) fail()
       const { capabilities } = await access(req, actor, sheet, sheetId, next)
@@ -260,6 +261,17 @@ export function createYidaTargetSettings(deps: Dependencies) {
           if (!connection) fail('CONNECTION_REVOKED')
           if (connection.appType !== target!.appType) fail('APP_MISMATCH')
           if (connection.version !== verified?.connectionVersion) conflict('YIDA_SETTING_CONNECTION_CHANGED')
+          // The saved connection and the target's own material can change independently.
+          // The initialization lock now excludes a further change through commit.
+          const current = await trx.query(`SELECT m.generation FROM public.integration_yida_approved_target t
+            JOIN public.integration_yida_credential_materials m ON m.credential_ref=t.credential_ref
+            WHERE t.target_ref=$1 AND t.slot=$2 AND t.tenant_id=$3 AND t.owner_id=$4 AND t.workspace_id IS NULL
+              AND t.status='manually_confirmed' AND t.evidence_version=1 AND t.credential_generation=1
+              AND m.tenant_id=t.tenant_id AND m.owner_id=t.owner_id AND m.workspace_id IS NULL AND m.status='current'`,
+          [target!.targetRef, target!.slot, actor.tenantId, actor.actorId])
+          if (!verified || !Number.isInteger(verified.credentialGeneration) || verified.credentialGeneration < 1
+            || verified.credentialGeneration > 2147483647 || current.rows.length !== 1
+            || current.rows[0].generation !== verified.credentialGeneration) conflict('YIDA_SETTING_CONNECTION_CHANGED')
           if (!deps.hasVerifiedFormRead(actor, { commandId: command, material: connection.material,
             draft: { config: next.config }, attestation: {} })) fail('FORM_READ_REQUIRED')
         }

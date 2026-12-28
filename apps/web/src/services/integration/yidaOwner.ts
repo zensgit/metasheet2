@@ -31,6 +31,10 @@ export interface YidaOwnerSelection {
 /** Y2: one owner-attested target as the server lists it (owner-authorized, no-store reply). */
 export interface YidaOwnerTarget {
   readonly slot: number
+  /** An available target without a generation on the wire uses its original credentials. */
+  readonly credentialGeneration?: number
+  readonly credentialChangedAt?: string
+  readonly credentialUnavailable?: true
   readonly targetRef: string
   readonly appType: string
   readonly formUuid: string
@@ -222,11 +226,21 @@ function targetList(value: unknown): readonly YidaOwnerTarget[] {
     || !Array.isArray(row.targets) || row.targets.length < 1 || row.targets.length > 16) invalid()
   let previous = 0
   const targets = row.targets.map(item => {
-    const target = object(item, ['slot', 'targetRef', 'appType', 'formUuid'])
+    const target = object(item, ['slot', 'targetRef', 'appType', 'formUuid'], ['credentialGeneration', 'credentialChangedAt', 'credentialUnavailable'])
     const slot = integer(target.slot, previous + 1, 16)
     if (previous === 0 && slot !== 1) invalid()
     previous = slot
-    return Object.freeze({ slot, targetRef: uuid(target.targetRef), appType: canonical(target.appType), formUuid: canonical(target.formUuid) })
+    const locator = { slot, targetRef: uuid(target.targetRef), appType: canonical(target.appType), formUuid: canonical(target.formUuid) }
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(target, key)
+    if (has('credentialUnavailable')) {
+      if (target.credentialUnavailable !== true || has('credentialGeneration') || has('credentialChangedAt')) invalid()
+      return Object.freeze({ ...locator, credentialUnavailable: true as const })
+    }
+    const credentialGeneration = has('credentialGeneration') ? integer(target.credentialGeneration, 1, 2147483647) : 1
+    const changed = has('credentialChangedAt')
+    if (changed && credentialGeneration === 1) invalid()
+    return Object.freeze({ ...locator, credentialGeneration,
+      ...(changed ? { credentialChangedAt: historyTime(target.credentialChangedAt) } : {}) })
   })
   if (new Set(targets.map(item => item.targetRef)).size !== targets.length) invalid()
   return Object.freeze(targets)
@@ -510,7 +524,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
     },
     /** Y2: the owner's targets; the server answers the generic 404 NOT_FOUND while its switch is off. */
     targets(signal?: AbortSignal): Promise<readonly YidaOwnerTarget[]> {
-      return request('/targets', 'GET', 200, targetList, undefined, signal)
+      return request('/targets', 'GET', 200, targetList, undefined, signal, requestTimeoutMs, { 'X-MetaSheet-Yida-Targets-Version': '2' })
     },
     registerTarget(input: { commandId: string; connectionId: string; reviewRef: string; config: YidaTargetConfig }, signal?: AbortSignal) {
       const body = checkedInput(() => {
@@ -526,9 +540,10 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         const made = object((value as Row).registered, ['commandId', 'slot', 'targetRef', 'draft'])
         const target = targets.find(t => t.targetRef === made.targetRef && t.slot === made.slot)
         if (!target || target.slot < 2 || made.commandId !== body.commandId || target.appType !== body.draft.config.target.appType
+          || target.credentialGeneration !== 1
           || target.formUuid !== body.draft.config.target.formUuid || draft(made.draft).rowCount !== 1) invalid()
         return { targets, target }
-      }, body, signal)
+      }, body, signal, requestTimeoutMs, { 'X-MetaSheet-Yida-Targets-Version': '2' })
     },
     /** `columnIds`: every column a mapping of this sheet may use, by the rule the server also applies when saving. */
     listSettings(sheetId: string, signal?: AbortSignal): Promise<{ settings: readonly YidaTargetSetting[]; columnIds: ReadonlySet<string> }> {

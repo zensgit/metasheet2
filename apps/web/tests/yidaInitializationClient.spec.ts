@@ -45,11 +45,24 @@ describe('Yida initialization actual service boundaries', () => {
   const clients: ReturnType<typeof createYidaInitializationClient>[] = []
   afterEach(() => { for (const client of clients.splice(0)) client.dispose() })
   const client = () => { const value = createYidaInitializationClient(); clients.push(value); return value }
+  it('reads the current generation on status but rejects it as a first-registration receipt', async () => {
+    fetchSpy.mockResolvedValueOnce(json(initialized()))
+    await expect(client().observe()).resolves.toMatchObject({ credentialGeneration: 1 })
+    const current = { credentialGeneration: 2, credentialChangedAt: '2026-12-27T01:02:03.004Z' }
+    const changed = { ...initialized(), ...current }
+    fetchSpy.mockResolvedValueOnce(json(changed))
+    await expect(client().observe()).resolves.toMatchObject(current)
+    const value = client()
+    fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
+    fetchSpy.mockResolvedValueOnce(json(changed, 201))
+    await expect(value.initialize(payload())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+  })
   it('sends a reviewed target without an organization and retains the other required evidence', async () => {
     const value = client(), sample = payload()
     const { organizationId: _organizationId, ...attestation } = sample.attestation
     fetchSpy.mockResolvedValueOnce(json(ready())); await value.observe()
-    fetchSpy.mockResolvedValueOnce(json(initialized(), 201)); await value.initialize({ ...sample, attestation })
+    fetchSpy.mockResolvedValueOnce(json(initialized(), 201))
+    expect((await value.initialize({ ...sample, attestation })).credentialGeneration).toBe(1)
     expect(JSON.parse(fetchSpy.mock.calls[1][1].body).attestation).toEqual(attestation)
   })
   // R-107 revision: omission is the absent key only. A present '' or blank is refused here too (the panel drops the key).
@@ -72,6 +85,10 @@ describe('Yida initialization actual service boundaries', () => {
   it.each([
     { ...ready(), canSend: true }, { ...ready(), tokenIssued: true }, { ...ready(), externalWriteAttempted: true },
     { ...ready(), material }, { ...ready(), draft: metadata() }, { ...initialized(), draft: null }, { ...ready(), sendEnabled: 'true' },
+    { ...ready(), credentialGeneration: 1 }, { ...initialized(), credentialGeneration: '2' },
+    { ...initialized(), credentialGeneration: 0 }, { ...initialized(), credentialGeneration: 2147483648 },
+    { ...initialized(), credentialGeneration: 1, credentialChangedAt: '2026-12-27T01:02:03.004Z' },
+    { ...initialized(), credentialGeneration: 2, credentialChangedAt: 'bad' },
     { ...initialized(), draft: { ...metadata(), rows: [{ rowKey: ids.row, index: 1 }] } },
     { ...initialized(), draft: { ...metadata(), rowCount: 2, rows: [{ rowKey: ids.row, index: 0 }, { rowKey: ids.row, index: 1 }] } },
     { ...initialized(), draft: { ...metadata(), canApply: true } },
@@ -163,6 +180,12 @@ describe('saved application connections (issue #7066)', () => {
     expect((await value.observe()).savedConnectionsEnabled).toBe(false)
   })
   const fromInitialized = { commandId: ids.command, name: summary.name, confirm: true as const }
+  it('preserves the dedicated refusal if the initialized credentials changed before import', async () => {
+    const value = await observed(initialized())
+    const code = 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED'
+    fetchSpy.mockResolvedValueOnce(error(code, 409))
+    await expect(value.saveConnectionFromInitialized(fromInitialized)).rejects.toMatchObject({ code })
+  })
   const anotherForm = { commandId: ids.command, mode: 'saved' as const, connectionId,
     form: { appType: summary.appType, formUuid: 'FORM-SYN-02' } }
   const savedRead = { commandId: ids.command, mode: 'saved', outcome: 'ok', tokenIssued: true,

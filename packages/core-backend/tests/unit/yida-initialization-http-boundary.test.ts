@@ -89,12 +89,33 @@ describe('YiDa initialization HTTP contract — no IO fake host port', () => {
     expect(f.calls[1].input).toEqual(request); expect(f.calls[1].signal.aborted).toBe(false)
     expect(JSON.stringify(initialized())).not.toContain(request.material.appSecret)
   })
+  it('projects the current generation on status and each target, while new registrations must start at one', async () => {
+    const owner = { multiTargetEnabled: () => true } as YidaOwnerHttpPort
+    const current = { credentialGeneration: 2, credentialChangedAt: '2026-12-27T01:02:03.004Z' }
+    const changed = { ...initialized(), ...current }
+    const target = { slot: 1, targetRef, appType: 'synthetic-app', formUuid: 'first-form', ...current }
+    const original = { slot: 2, targetRef: commandId, appType: 'synthetic-app', formUuid: 'second-form' }
+    const list = { targets: [target, original], registered: null, canSend: false, tokenIssued: false, externalWriteAttempted: false }
+    const value = { ...port(changed).value, status: async () => changed, targets: async () => list }
+    expect(await dispatch('GET', undefined, value)).toEqual({ status: 200, result: { ok: true, data: { ...changed, sendEnabled: false } } })
+    expect(await dispatch('GET', undefined, value, { url: '/targets', owner })).toEqual({ status: 200, result: { ok: true, data: list } })
+    expect((await dispatch('POST', input(), value)).status).toBe(503)
+    expect((await dispatch('GET', undefined, { ...value, status: async () => ({ ...ready(), credentialGeneration: 1 }) })).status).toBe(503)
+    for (const patch of [{ credentialGeneration: undefined }, { credentialGeneration: '2' }, { credentialGeneration: 0 },
+      { credentialGeneration: 1 }, { credentialGeneration: 1.5 }, { credentialGeneration: 2147483648 }, { credentialChangedAt: 'bad' },
+      { credentialUnavailable: true }, { credentialUnavailable: false }]) {
+      const bad = { ...value, status: async () => ({ ...changed, ...patch }),
+        targets: async () => ({ ...list, targets: [{ ...target, ...patch }] }) }
+      expect((await dispatch('GET', undefined, bad)).status).toBe(503)
+      expect((await dispatch('GET', undefined, bad, { url: '/targets', owner })).status).toBe(503)
+    }
+  })
   it.each(['/initialization', '/targets'])('%s accepts omitted organizationId and rejects explicitly invalid values before the host', async url => {
     const request = input(), { organizationId: _organizationId, ...attestation } = request.attestation
     const f = port()
     const value: YidaInitializationHttpPort = { ...f.value, async registerTarget(owner, body, options) {
       f.calls.push({ actor: owner, input: body, signal: options.signal })
-      return { targets: [{ slot: 1, targetRef: commandId, appType: 'synthetic-app', formUuid: 'first-form' },
+      return { targets: [{ slot: 1, targetRef: commandId, appType: 'synthetic-app', formUuid: 'first-form', credentialGeneration: 2 },
         { slot: 2, targetRef, appType: 'synthetic-app', formUuid: 'second-form' }],
         registered: { commandId, slot: 2, targetRef, draft: initialized().draft },
         canSend: false, tokenIssued: false, externalWriteAttempted: false }

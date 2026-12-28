@@ -251,6 +251,20 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
     expect(root.textContent).toContain('未发送数据')
     expect(calls()).toEqual(['GET /initialization', 'GET /targets', 'POST /target-settings/list', 'POST /target-settings/state'])
   })
+  it('keeps both settings listed and disables only the target with unavailable credentials', async () => {
+    await mount([1, 2], [1, 2], { credentialUnavailable: true })
+    expect(fetchSpy.mock.calls[0][1].headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
+    const response = list([1, 2])
+    Object.assign(response.targets[0], { credentialUnavailable: true })
+    reply(ok(response), ok(settingsList([setting(1), setting(2)])))
+    await click('sp-target-reload')
+    expect(root.textContent).toContain('凭据不可用')
+    expect(q('sp-target-mapping-1').textContent).toContain('配置 v1')
+    expect(q('sp-target-edit-1').disabled).toBe(true)
+    expect(q('sp-target-toggle-1').disabled).toBe(true)
+    expect(q('sp-target-edit-2').disabled).toBe(false)
+    expect(q('sp-target-add').disabled).toBe(false)
+  })
   it('shows the messages only when the host is not managing', async () => {
     manage.value = false
     const controller = await mount()

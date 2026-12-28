@@ -4,6 +4,7 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getRequestContext, getRequestContextStorage } from '../context/request-context'
 import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { readYidaCredentialGeneration, yidaFormBindingForTest, type YidaBindingVerifier } from './yida-effective-binding'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import type { YidaInitializationInput } from './yida-initialization-runtime'
 import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
@@ -67,6 +68,7 @@ export type YidaConnectionTestRuntimeDependencies = {
   // Issue #7066: INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED (exact 'true'); absent = OFF. Gates mode 'saved' only.
   readSavedConnectionsEnablement?: () => unknown
   resolveSavedConnection?: YidaSavedConnectionResolver
+  verifyBinding?: YidaBindingVerifier
 }
 // APP_MISMATCH / CONNECTION_REVOKED (issue #7066, mode 'saved' only): the connection belongs to another YiDa
 // application than the form named, or it is revoked, unknown or another tenant's. Both before any network.
@@ -339,8 +341,6 @@ type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBin
 /** How long a successful candidate test (pair + form read) lets the owner save or replace that exact material. */
 export const YIDA_CONNECTION_TEST_SAVE_WINDOW_MS = 15 * 60 * 1000
 
-// Check the permanent slot using only identifiers and status. The connection probe never decrypts
-// the existing application or touches its approved target.
 async function requireInitializedSlot(trx: Queryable, actor: YidaConnectionTestActor, commandId: string) {
   const results = await trx.query(`SELECT slot, command_id, owner_id, tenant_id, workspace_id, target_ref,
     operation_id, credential_ref, credential_generation FROM integration_yida_initializations WHERE slot=1`)
@@ -357,11 +357,7 @@ async function requireInitializedSlot(trx: Queryable, actor: YidaConnectionTestA
     const ref = first[key]
     if (typeof ref !== 'string' || !ref.trim() || ref !== target[key]) fail('CONFLICT')
   }
-  const material = await trx.query(`SELECT owner_id, tenant_id, workspace_id, generation, status
-    FROM integration_yida_credential_materials WHERE credential_ref=$1`, [first.credential_ref])
-  const source = material.rows[0]
-  if (material.rows.length !== 1 || source.generation !== 1 || source.status !== 'current'
-    || source.owner_id !== actor.actorId || source.tenant_id !== actor.tenantId || source.workspace_id !== null) fail('CONFLICT')
+  return first
 }
 
 /** Owner-only, token-only connection test. Order: capture -> enabled() -> one RC authorization
@@ -381,6 +377,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
   const readSavedEnablement = dependencies.readSavedConnectionsEnablement ?? (() => 'false')
   if (typeof readSavedEnablement !== 'function') fail('UNAVAILABLE')
   const resolveSaved = dependencies.resolveSavedConnection
+  const verifyBinding = dependencies.verifyBinding
   let active: Registration | undefined, generation = 0, terminal = false, terminalDrain: Promise<void> | undefined
   const formReadKey = randomBytes(32)
   function formReadFingerprint(actor: YidaConnectionTestActor, input: { commandId: string; material: { appKey: string; appSecret: string } },
@@ -476,10 +473,12 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             try { anchored = command(anchor.command_id) } catch { fail('UNAVAILABLE') }
             if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')
             if (input.commandId !== anchored) fail('CONFLICT')
+            const form = input.form
+            const binding = form && (input.mode === 'saved' || adding)
+              ? await checked(() => yidaFormBindingForTest(trx, actor, anchored, form, verifyBinding)) : undefined
+            if (binding === null) fail('CONFLICT')
             if (input.mode === 'saved') {
-              // Issue #7066: a saved connection already holds verified material; reading one more form of its
-              // application seals nothing, so the slot state does not matter. The connection must be this
-              // tenant's, active, and of the application the form names.
+              // Issue #7066: the connection must be this tenant's, active, and of the application the form names.
               let resolved: Awaited<ReturnType<YidaSavedConnectionResolver>>
               try { resolved = await checked(() => resolveSaved!(trx, actor.tenantId, input.connectionId)) }
               catch (error) { checkpoint(); if (ownErrors.has(error as object)) throw error; fail('UNAVAILABLE') }
@@ -489,7 +488,9 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
               checkpoint(); return { commandId: anchored, material: resolved.material }
             }
             if (adding) {
-              await requireInitializedSlot(trx, actor, anchored)
+              const first = await checked(() => requireInitializedSlot(trx, actor, anchored))
+              // Only a new form relies on the first binding. A registered form authenticates its own.
+              if (binding !== 'verified' && !await checked(() => readYidaCredentialGeneration(trx, actor, first, verifyBinding))) fail('CONFLICT')
               checkpoint(); return { commandId: anchored, material: undefined }
             }
             // A plain candidate verifies a pair BEFORE it is sealed; once the slot holds an
