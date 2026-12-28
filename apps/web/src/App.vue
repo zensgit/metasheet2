@@ -392,8 +392,9 @@
     </nav>
     <!-- CI trigger: lockfile update -->
     <main class="app-main">
+      <p v-if="signingOut" role="status">{{ isZh ? '正在退出登录…' : 'Signing out…' }}</p>
       <!-- Epoch counts identity changes only. The token and session signature are not part of the key. -->
-      <router-view :key="route.name === 'approval-create' ? approvalCreateIdentityEpoch + ':' + route.path : undefined" />
+      <router-view v-else :key="route.name === 'approval-create' ? approvalCreateIdentityEpoch + ':' + route.path : undefined" />
     </main>
   </div>
 </template>
@@ -456,8 +457,9 @@ const { accountDisplayChange, clearToken, getAccessSnapshot, getToken, hasPermis
 const { locale, isZh, setLocale } = useLocale()
 setMultitableApiErrorLocaleResolver(() => isZh.value)
 
+const signingOut = ref(false)
 const showNav = computed(() => {
-  return route.meta?.hideNavbar !== true
+  return !signingOut.value && route.meta?.hideNavbar !== true
 })
 
 useDirectorySearchViewport()
@@ -893,6 +895,8 @@ const accountAvatarToneClass = computed(() => (
 ))
 
 async function logout(): Promise<void> {
+  if (signingOut.value) return
+  signingOut.value = true
   const token = getToken()
   clearToken()
   try {
@@ -901,16 +905,24 @@ async function logout(): Promise<void> {
     // Ignore local session cleanup failures; logout should still leave the view.
   }
   if (token) {
+    let deadline: number | undefined
     try {
-      void fetch(`${getApiBase()}/api/auth/logout`, {
+      // WebKit can cancel even a keepalive POST on navigation. Bound the wait when offline.
+      const request = fetch(`${getApiBase()}/api/auth/logout`, {
         method: 'POST',
         keepalive: true,
         headers: {
           Authorization: `Bearer ${token}`,
         },
-      }).catch(() => null)
+      })
+      await Promise.race([
+        request,
+        new Promise<void>(resolve => { deadline = window.setTimeout(resolve, 2000) }),
+      ])
     } catch {
-      // Ignore logout network failures and still clear local session.
+      // Local sign-out must still finish when the server is unreachable.
+    } finally {
+      window.clearTimeout(deadline)
     }
   }
   window.location.assign('/login')
