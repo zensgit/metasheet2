@@ -214,7 +214,7 @@ function sourcePaths(node, cli, browserCandidate) {
     ...(browserCandidate ? [browserCandidate.executablePath] : []),
     ...TEST_FILES.map(file => path.join(backend, file)),
     ...['stock-preparation-yida-owner-browser-fixture.ts', 'stock-preparation-yida-owner-http-fixture.ts',
-      'yida-native-module-import.cjs'].map(file => path.join(backend, 'tests/utils', file))]
+      'yida-native-module-import.cjs', 'yida-subject-version.ts'].map(file => path.join(backend, 'tests/utils', file))]
 }
 function verifyHashes(owner) {
   for (const [file, sha] of Object.entries(owner.hashes)) assert.equal(fileHash(file), sha)

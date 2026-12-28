@@ -3,8 +3,8 @@ import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getRequestContext, getRequestContextStorage } from '../context/request-context'
 import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
-import { resolveYidaIdentity, type YidaOwnerScope } from './yida-owner-identity'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, resolveYidaIdentity, type YidaOwnerScope, type YidaMembership } from './yida-owner-identity'
 import { readYidaCredentialGeneration, yidaFormBindingForTest, type YidaBindingVerifier } from './yida-effective-binding'
 import { lockYidaInitializationSlot, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import type { YidaInitializationInput } from './yida-initialization-runtime'
@@ -445,7 +445,8 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
           checkpoint()
           const authorized = await checked(() => transaction(async raw => {
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => checked(() => raw.query(sql, params)) })
-            try { await checked(() => assertAutomationIntegrationActor(trx, operator)) }
+            let membership: YidaMembership
+            try { membership = await checked(() => lockYidaOperator(trx, operator)) }
             catch (error) {
               checkpoint()
               if (error && typeof error === 'object' && !types.isProxy(error)
@@ -459,7 +460,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             if (anchors.rows.length !== 1 || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
             let anchored: string
             try { anchored = command(anchor.command_id) } catch { fail('UNAVAILABLE') }
-            const identity = resolveYidaIdentity(trx, operator, anchor)
+            const identity = resolveYidaIdentity(trx, operator, anchor, membership)
             if (!identity) fail('DENIED')
             if (input.commandId !== anchored) fail('CONFLICT')
             const form = input.form

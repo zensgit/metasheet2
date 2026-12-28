@@ -9,6 +9,7 @@ import { types } from 'node:util'
 import { Pool, type PoolClient } from 'pg'
 import ts from 'typescript'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { YIDA_SUBJECT_ENSURE } from '../utils/yida-subject-version'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
 import * as authority from '../../src/integration/automation-live-authority'
 import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
@@ -134,6 +135,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     schema = 'yida_initialization_' + randomUUID().replaceAll('-', '')
     await admin.query(`CREATE SCHEMA ${ident(schema)}`); await admin.query(`SET search_path TO ${ident(schema)}`)
     await admin.query(`CREATE TABLE user_roles(user_id text,role_id text);
+      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1);
       CREATE TABLE role_permissions(role_id text,permission_code text);
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
@@ -194,8 +196,8 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     await provision()
     const source = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-initialization-runtime.ts'), 'utf8')
     // Bypass just the owner comparison after the second admin's own live checks.
-    const guard = 'resolveYidaIdentity(trx, operator, anchor)'
-    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor)'
+    const guard = 'resolveYidaIdentity(trx, operator, anchor, membership)'
+    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor, membership)'
     expect(source.split(guard)).toHaveLength(2)
     const code = ts.transpileModule(source.replace(guard, bypass), { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
@@ -232,7 +234,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
           await rejected(runtime.initialize(actor, input(anchor.commandId)), 'ENCRYPTION_NOT_READY')
           // The live ACL and slot reads ran (the bit is the anchor owner's only); no writer statement did.
           expect(sql.some(text => text.includes('FROM integration_yida_initialization_anchor'))).toBe(true)
-          expect(sql.some(text => /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(text))).toBe(false)
+          expect(sql.some(text => text !== YIDA_SUBJECT_ENSURE && /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(text))).toBe(false)
           expect(commits).toEqual([])
         }
       }

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Client } from 'pg'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { YIDA_SUBJECT_ENSURE } from '../utils/yida-subject-version'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { YIDA_SOURCE_BINDING_UP_SQL } from '../../src/db/migrations/zzzz20261106110300_add_integration_yida_source_binding'
 import { YIDA_TARGET_REANCHORS_DOWN_SQL, YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
@@ -99,6 +100,7 @@ realdb('YiDa effective binding with live ACL and native stores', () => {
     schema = 'yida_binding_' + randomUUID().replaceAll('-', '')
     await client.query(`CREATE SCHEMA "${schema}"; SET search_path TO "${schema}";
       CREATE TABLE user_roles(user_id text,role_id text);
+      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1);
       CREATE TABLE role_permissions(role_id text,permission_code text);
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
@@ -137,7 +139,7 @@ realdb('YiDa effective binding with live ACL and native stores', () => {
       await runtime?.stop()
       if (schema) await client.query(`DROP SCHEMA "${schema}" CASCADE`)
       expect(globalThis.fetch).not.toHaveBeenCalled()
-      expect(reads.filter(sql => !/^\s*SELECT\b/iu.test(sql))).toEqual([])
+      expect(reads.filter(sql => sql !== YIDA_SUBJECT_ENSURE && !/^\s*SELECT\b/iu.test(sql))).toEqual([])
     } finally { await client.end(); vi.restoreAllMocks(); vi.unstubAllEnvs() }
   })
 

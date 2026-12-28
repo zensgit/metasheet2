@@ -78,6 +78,7 @@ const statuses: Readonly<Record<string, number>> = Object.freeze({
   // Y9 sweep: the cursor was issued under another listed target set — restart the sweep without `after`.
   YIDA_ISSUE_CONFIRM_CURSOR_STALE: 409,
   YIDA_SEND_APPROVAL_INPUT: 400, YIDA_SEND_APPROVAL_NOT_FOUND: 404, YIDA_SEND_APPROVAL_CONFLICT: 409,
+  YIDA_SEND_APPROVAL_APPROVER_MISMATCH: 403,
   YIDA_SEND_APPROVAL_EXPIRED: 409, YIDA_SEND_APPROVAL_REVOKED: 409,
   YIDA_SEND_APPROVAL_CANCELLED: 409, YIDA_SEND_APPROVAL_UNAVAILABLE: 503,
   // Gate 4 (R-71 ⑦.2): the row exceeds the shared send budget; refused before any grant/admission.

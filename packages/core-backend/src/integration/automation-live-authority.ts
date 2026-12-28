@@ -59,10 +59,10 @@ function normalizedPermissionCodes(values: unknown[]): string[] {
  * -> namespace admissions. Role display names/users.is_admin are deliberately not authority.
  * Missing tables and every query failure reject, even when ordinary RBAC permits degradation.
  */
-export async function assertAutomationIntegrationActor(
+export async function lockAutomationIntegrationActor(
   trx: Queryable,
   input: AutomationIntegrationActor,
-): Promise<void> {
+): Promise<readonly string[]> {
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || !isCanonicalId(input.actorId) || !isCanonicalId(input.tenantId)
     || !Object.prototype.hasOwnProperty.call(input, 'workspaceId') || input.workspaceId !== null) {
@@ -147,14 +147,17 @@ export async function assertAutomationIntegrationActor(
     throw new AutomationActorAuthorityError('AUTOMATION_ACTOR_AUTHORITY_DENIED')
   }
 
-  const codes = new Set(normalizedPermissionCodes([
-    ...rolePermissions.map((row) => row.permission_code),
+  // Keep the origin of these codes. A caller requiring an appointment through
+  // a role must use *only* the rows reached through the locked user_roles.
+  const roleCodes = Object.freeze(normalizedPermissionCodes(rolePermissions.map(row => row.permission_code)))
+  const directCodes = normalizedPermissionCodes([
     ...directPermissions.map((row) => row.permission_code),
     ...(Array.isArray(user.permissions) ? user.permissions : []),
-  ]))
+  ])
+  const codes = new Set([...roleCodes, ...directCodes])
   // Match the integration HTTP admin gate exactly: wildcards alone do not qualify.
   // role:admin is a non-namespace-controlled permission in the existing RBAC contract.
-  if (effectiveRole === 'admin' || codes.has('role:admin')) return
+  if (effectiveRole === 'admin' || codes.has('role:admin')) return roleCodes
 
   const roleNamespaces = new Set(roles.flatMap((role) => deriveGrantNamespaces({
     roleId: role.role_id as string,
@@ -164,7 +167,11 @@ export async function assertAutomationIntegrationActor(
   })))
   if (codes.has('integration:admin') && roleNamespaces.has('integration')
     && admissions.length === 1 && admissions[0]?.namespace === 'integration'
-    && admissions[0]?.enabled === true) return
+    && admissions[0]?.enabled === true) return roleCodes
 
   throw new AutomationActorAuthorityError('AUTOMATION_ACTOR_AUTHORITY_DENIED')
+}
+
+export async function assertAutomationIntegrationActor(trx: Queryable, input: AutomationIntegrationActor): Promise<void> {
+  await lockAutomationIntegrationActor(trx, input)
 }

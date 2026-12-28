@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { Request, Response } from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime,
@@ -10,6 +9,7 @@ import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware,
   type YidaConnectionTestHttpPort, type YidaInitializationHttpPort, type YidaOwnerHttpPort,
   type YidaSavedConnectionHttpPort } from '../../src/routes/integration-yida-owner'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../../src/integration/yida-owner-http-observation'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // Issue #7066 saved connections. CONTROL/QUERY CONTRACT ONLY: a synthetic query model, a reversible synthetic
 // encryption and the actual Express router with fake ports. No PostgreSQL, socket or real credential.
@@ -23,7 +23,7 @@ const material = () => ({ appKey: 'synthetic-app-key-0123456789', appSecret: 'sy
   systemToken: 'synthetic-system-token', userId: 'synthetic-executor-01' })
 const anchor = () => ({ slot: 1, command_id: commandId, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null })
 
-function fixture(options: { enablement?: unknown; allowed?: boolean; verified?: boolean; seeded?: Row[] } = {}) {
+function fixture(options: { member?: boolean; enablement?: unknown; allowed?: boolean; verified?: boolean; seeded?: Row[] } = {}) {
   let enablement: unknown = Object.hasOwn(options, 'enablement') ? options.enablement : 'true'
   let allowed = options.allowed ?? true
   const table = new Map<string, Row>()
@@ -34,10 +34,13 @@ function fixture(options: { enablement?: unknown; allowed?: boolean; verified?: 
     sql.push(text)
     let rows: Row[] = []
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
-    else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: 'admin' }] : []
-    else if (/FROM role_permissions\b|FROM user_permissions\b/u.test(text)) rows = []
+    else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: options.member ? 'yida_members' : 'admin' }] : []
+    else if (/FROM role_permissions\b/u.test(text)) rows = options.member ? [{ role_id: 'yida_members', permission_code: 'admin:yida-operate' }] : []
+    else if (/FROM user_permissions\b/u.test(text)) rows = []
     else if (/FROM users\b/u.test(text)) rows = [{ id: params?.[0], role: allowed ? 'admin' : 'user', is_active: true,
       activation_status: 'activated', permissions: [] }]
     else if (/FROM user_orgs\b/u.test(text)) rows = [{ user_id: params?.[0], org_id: params?.[1], is_active: true }]
@@ -195,11 +198,9 @@ describe('YiDa saved connections — runtime', () => {
   })
   it('binds a successful probe to the operator and keeps the saved connection under the fixed owner', async () => {
     const operator = { ...actor, actorId: 'synthetic-operator' }
-    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
-      tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: operator.actorId,
-    })
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
     try {
-      const f = fixture()
+      const f = fixture({ member: true })
       const first = await f.runtime.save(operator, saved())
       const row = f.table.get(first.connectionId)
       expect(row).toMatchObject({ created_by: actor.actorId, updated_by: actor.actorId })
@@ -207,10 +208,12 @@ describe('YiDa saved connections — runtime', () => {
       expect(row?.updated_by).toBe(actor.actorId)
       await f.runtime.revoke(operator, first.connectionId, { expectedVersion: 2 })
       expect(row).toMatchObject({ updated_by: actor.actorId, status: 'revoked' })
+      expect(f.sql.filter(sql => sql === YIDA_SUBJECT_SHARE || sql.includes('FROM user_roles')))
+        .toEqual(['save', 'replace', 'revoke'].flatMap(() => [YIDA_SUBJECT_SHARE, expect.stringContaining('FROM user_roles')]))
       for (const operation of ['save', 'replace']) expect(f.verify).toHaveBeenCalledWith(operator, expect.objectContaining({ operation }))
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
-    } finally { resolve.mockRestore() }
+    } finally { vi.unstubAllEnvs() }
   })
   it('saves one active connection: masked hints only, the material sealed under the row binding', async () => {
     const f = fixture()

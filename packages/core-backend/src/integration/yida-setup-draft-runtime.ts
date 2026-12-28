@@ -1,7 +1,7 @@
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
-import { resolveYidaIdentity } from './yida-owner-identity'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, resolveYidaIdentity, type YidaMembership } from './yida-owner-identity'
 import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
 
 // YiDa setup drafts (issue #7066, 「填写过程中刷新后继续」). The 宜搭表单配置 panel autosaves what the admin has typed so
@@ -9,9 +9,8 @@ import type { YidaInitializationDatabase } from './yida-initialization-bootstrap
 // reference — and a refresh (F5) offers to continue it. Every value is optional: a draft may be saved before any test
 // or mapping.
 //
-// Isolation: one draft per (tenant, admin, target form), the target form being the slot's initialization command. Every
-// call re-proves the same authority as 测试连接 (live integration admin + the slot-1 anchor's owner and tenant) inside
-// its own transaction, so another account, another tenant or an admin who lost the permission reads nothing.
+// One draft per tenant, fixed owner and initialization command. Each call authorizes the signed-in operator
+// in the same transaction as the draft read or write. Appointed operators share the registered draft.
 //
 // What is never here: credential material (the closed payload has no such key), tokens, test outcomes, the field list,
 // the preview result, the acknowledgement. A saved connection is referenced by id only and dropped on read when it is
@@ -162,9 +161,10 @@ function timestamp(value: unknown): string {
   return date.toISOString()
 }
 
-/** Live integration admin + the slot-1 anchor's owner and tenant (the 测试连接 authority); returns the target command. */
+/** Live operator and registered scope (the 测试连接 authority); returns the target command. */
 async function authorize(trx: Queryable, operator: YidaSetupDraftActor) {
-  try { await assertAutomationIntegrationActor(trx, operator) }
+  let membership: YidaMembership
+  try { membership = await lockYidaOperator(trx, operator) }
   catch (error) {
     if (error && typeof error === 'object' && !types.isProxy(error)
       && Object.getPrototypeOf(error) === AutomationActorAuthorityError.prototype
@@ -174,7 +174,7 @@ async function authorize(trx: Queryable, operator: YidaSetupDraftActor) {
   const anchors = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
   const anchor = anchors.rows[0] as Row | undefined
   if (anchors.rows.length !== 1 || !anchor || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
-  const identity = resolveYidaIdentity(trx, operator, anchor)
+  const identity = resolveYidaIdentity(trx, operator, anchor, membership)
   if (!identity) fail('DENIED')
   let commandId: string
   try { commandId = uuid(anchor.command_id) } catch { fail('UNAVAILABLE') }

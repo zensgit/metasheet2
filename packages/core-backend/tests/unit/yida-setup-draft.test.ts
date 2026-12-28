@@ -4,7 +4,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { captureYidaSetupDraftContent, createYidaSetupDraftRuntime, YIDA_SETUP_DRAFT_MAX_AGE_DAYS } from '../../src/integration/yida-setup-draft-runtime'
@@ -12,6 +11,7 @@ import { createIntegrationYidaOwnerRouter, yidaOwnerNoStoreMiddleware,
   type YidaConnectionTestHttpPort, type YidaInitializationHttpPort, type YidaOwnerHttpPort,
   type YidaSetupDraftHttpPort } from '../../src/routes/integration-yida-owner'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../../src/integration/yida-owner-http-observation'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // Issue #7066 「填写过程中刷新后继续」: setup drafts. CONTROL/QUERY CONTRACT ONLY: a synthetic query model, a reversible
 // synthetic encryption and the actual Express router with fake ports. No PostgreSQL, socket or real credential.
@@ -29,7 +29,7 @@ const content = (overrides: Row = {}) => ({
 })
 const key = (row: Row) => `${row.tenant_id}|${row.owner_id}|${row.command_id}`
 
-function fixture(options: { enablement?: unknown; allowed?: boolean; initialized?: boolean; owner?: string; activeConnections?: string[]; now?: number } = {}) {
+function fixture(options: { member?: boolean; enablement?: unknown; allowed?: boolean; initialized?: boolean; owner?: string; activeConnections?: string[]; now?: number } = {}) {
   let enablement: unknown = Object.hasOwn(options, 'enablement') ? options.enablement : 'true'
   let allowed = options.allowed ?? true
   let initialized = options.initialized ?? false
@@ -42,9 +42,12 @@ function fixture(options: { enablement?: unknown; allowed?: boolean; initialized
     sql.push(text)
     let rows: Row[] = []
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
-    else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: 'admin' }] : []
-    else if (/FROM role_permissions\b|FROM user_permissions\b/u.test(text)) rows = []
+    else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: options.member ? 'yida_members' : 'admin' }] : []
+    else if (/FROM role_permissions\b/u.test(text)) rows = options.member ? [{ role_id: 'yida_members', permission_code: 'admin:yida-operate' }] : []
+    else if (/FROM user_permissions\b/u.test(text)) rows = []
     else if (/FROM users\b/u.test(text)) rows = [{ id: params?.[0], role: allowed ? 'admin' : 'user', is_active: true,
       activation_status: 'activated', permissions: [] }]
     else if (/FROM user_orgs\b/u.test(text)) rows = [{ user_id: params?.[0], org_id: params?.[1], is_active: true }]
@@ -119,12 +122,13 @@ describe('YiDa setup drafts — runtime', () => {
   })
   it('uses the fixed owner for draft storage and sealing and the operator for live checks', async () => {
     const operator = { ...actor, actorId: 'synthetic-operator' }
-    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
-      tenantId: actor.tenantId, fixedOwnerId: actor.actorId, operatorId: operator.actorId,
-    })
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
     try {
-      const f = fixture()
+      const f = fixture({ member: true })
       await write(f, 0, {}, operator)
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FOR SHARE')).slice(0, 2)).toEqual([
+        [YIDA_SUBJECT_SHARE, [operator.actorId]], [expect.stringContaining('FROM user_roles'), [operator.actorId]],
+      ])
       expect([...f.table.values()]).toMatchObject([{ owner_id: actor.actorId }])
       expect(JSON.parse(f.security.encrypt.mock.calls[0][0]).ownerId).toBe(actor.actorId)
       expect((await f.runtime.read(operator)).draft?.content).toEqual(content())
@@ -132,7 +136,7 @@ describe('YiDa setup drafts — runtime', () => {
       expect(f.table.size).toBe(0)
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
-    } finally { resolve.mockRestore() }
+    } finally { vi.unstubAllEnvs() }
   })
   it('the stored row is one sealed envelope bound to tenant, owner, command and version (no plaintext column)', async () => {
     const f = fixture()
@@ -231,7 +235,7 @@ describe('YiDa setup drafts — runtime', () => {
     await write(f, 0, { connectionId })
     await f.runtime.read(actor)
     await f.runtime.discard(actor, { commandId })
-    const writes = f.sql.filter(text => /^\s*(INSERT|UPDATE|DELETE)/u.test(text))
+    const writes = f.sql.filter(text => text !== YIDA_SUBJECT_ENSURE && /^\s*(INSERT|UPDATE|DELETE|TRUNCATE)/iu.test(text))
     expect(writes.every(text => text.includes('integration_yida_setup_drafts'))).toBe(true)
     expect(f.sql.some(text => /material_encrypted|integration_yida_credential_materials|send_approvals/u.test(text))).toBe(false)
   })

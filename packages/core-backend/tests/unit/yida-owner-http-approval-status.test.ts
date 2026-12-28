@@ -47,6 +47,14 @@ async function call(owner: YidaOwnerHttpPort, url: string, requestBody: unknown)
 }
 
 describe('owner HTTP: the approval service\'s closed codes and their statuses', () => {
+  it('refuses another approver’s submission or retry with the same values-free 403', async () => {
+    const owner = { ...port(() => new YidaSendApprovalError('APPROVER_MISMATCH')), multiTargetEnabled: () => true }
+    const body = { grantId: operationId, submissionId: confirmationId }
+    const denied = { status: 403, body: { ok: false, error: { code: 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH' } } }
+    expect(await call(owner, '/submissions', body)).toEqual(denied)
+    expect(await call(owner, '/submissions/retry', { ...body, acknowledgeOnce: true })).toEqual(denied)
+  })
+
   it('accepts only paired preview digests with an explicit target on the multi-target route', async () => {
     const requests: unknown[] = []
     const multi: YidaOwnerHttpPort = {

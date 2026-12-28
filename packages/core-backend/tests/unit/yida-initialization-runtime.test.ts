@@ -18,6 +18,7 @@ import { createYidaInitializationRuntime, getYidaSealMaterialIssues, YIDA_SHORT_
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
 import { createInternalYidaSendExecutionAuthority } from '../../src/integration/yida-send-approval-service'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // CONTROL/QUERY CONTRACT ONLY: actual ACL code is called over a synthetic query
 // model. This is not PostgreSQL/JWT/actual-producer positive authority evidence.
@@ -26,6 +27,7 @@ type Row = Record<string, unknown>
 type State = { anchor?: Row; result?: Row; target?: Row; material?: Row; operation?: Row; members?: Row[] }
 const actor = Object.freeze({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null })
 const secondAdmin = Object.freeze({ ...actor, actorId: 'synthetic-second-admin' })
+const isBusinessWrite = (sql: string) => sql !== YIDA_SUBJECT_ENSURE && /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql)
 const commandId = '00000000-0000-4000-8000-000000000001'
 // Invisible test characters are built from code units at run time, so the source holds neither a raw
 // invisible character nor an escape that an editor could rewrite into one.
@@ -86,7 +88,7 @@ beforeEach(() => {
   for (const [key, value] of Object.entries(syntheticEncryption)) setEnv(key, value)
 })
 afterEach(() => { for (const [key, value] of savedEnv) setEnv(key, value) })
-function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?: boolean; changedOnCreate?: boolean;
+function fixture(options: { member?: boolean; missing?: boolean; badXids?: boolean; badIsolation?: boolean; changedOnCreate?: boolean;
   beforeQuery?: (sql: string) => Promise<void>; beforeCommit?: () => Promise<void>; lostCommit?: boolean;
   createRuntime?: typeof createYidaInitializationRuntime; readMultiTarget?: () => unknown } = {}) {
   let state: State = { anchor: options.missing ? undefined : emptyAnchor() }, working = state, xid = 0
@@ -97,11 +99,16 @@ function fixture(options: { missing?: boolean; badXids?: boolean; badIsolation?:
     await options.beforeQuery?.(text)
     let rows: Row[] = []
     if (text === 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED') rows = []
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (/^(ROLLBACK TO )?SAVEPOINT yida_preview$/u.test(text)) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('transaction_isolation')) rows = [{ isolation: options.badIsolation ? 'serializable' : 'read committed' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: options.badXids ? String(++xid) : 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
-    else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: 'admin' }] : []
-    else if (/FROM role_permissions\b|FROM user_permissions\b/u.test(text)) rows = []
+    else if (/FROM user_roles\b/u.test(text)) rows = allowed ? [{ role_id: options.member ? 'yida_members' : 'admin' }] : []
+    else if (/FROM role_permissions\b/u.test(text)) rows = allowed && options.member
+      ? [{ role_id: 'yida_members', permission_code: 'admin:yida-operate' }] : []
+    else if (/FROM user_permissions\b/u.test(text)) rows = []
     else if (/FROM users\b/u.test(text)) rows = [{ id: params?.[0], role: allowed ? 'admin' : 'user', is_active: true, activation_status: 'activated', permissions: [] }]
     else if (/FROM user_orgs\b/u.test(text)) rows = memberships ? [{ user_id: params?.[0], org_id: params?.[1], is_active: true }] : []
     else if (/FROM user_namespace_admissions\b/u.test(text)) rows = []
@@ -199,7 +206,7 @@ describe('#7250 create a named connection from the initialized slot', () => {
       organizationId: summary.organizationId, material: input().material })
     expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true)
     expect(f.initialize).toHaveBeenCalledTimes(1)
-    expect(f.sql.some(sql => /INSERT|UPDATE|DELETE/u.test(sql))).toBe(false)
+    expect(f.sql.some(isBusinessWrite)).toBe(false)
   })
   it('requires explicit confirmation, the original anchor command and live actor before accessing the slot', async () => {
     const { f, read, write } = await ready()
@@ -305,7 +312,7 @@ describe('#7251 compare a named connection against a selected approved target', 
       organizationId: saved.organizationId, material: saved.material })
     expect(f.state).toEqual(before)
     expect(f.sql.some(sql => sql.includes('integration_yida_approved_target') && sql.includes('FOR UPDATE'))).toBe(true)
-    expect(f.sql.some(sql => /^(INSERT|UPDATE|DELETE)/u.test(sql.trim()))).toBe(false)
+    expect(f.sql.some(sql => sql !== YIDA_SUBJECT_ENSURE && /^(INSERT|UPDATE|DELETE|TRUNCATE)/iu.test(sql.trim()))).toBe(false)
     expect(f.initialize).toHaveBeenCalledTimes(1)
     Object.assign(f.state.material!, changedMaterial)
     expect(await f.runtime.verifyTargetConnection(actor, request())).toEqual({ connectionVersion: saved.version, credentialGeneration: 2 })
@@ -365,12 +372,26 @@ describe('#7251 compare a named connection against a selected approved target', 
 })
 
 describe('initialization host control and exact persistence query contracts', () => {
+  it('initializes as a member under the fixed registration and refuses an unappointed registrant', async () => {
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      const { f } = await active({ member: true })
+      await f.runtime.initialize(secondAdmin, input())
+      expect(f.createProducer).toHaveBeenCalledWith(actor)
+      expect(f.state.result).toMatchObject({ owner_id: actor.actorId, tenant_id: actor.tenantId })
+      expect(f.query).toHaveBeenCalledWith(expect.stringContaining('FROM users'), [secondAdmin.actorId])
+      const empty = await active()
+      await rejected(empty.f.runtime.initialize(actor, input()), 'DENIED')
+      expect(empty.f.createProducer).not.toHaveBeenCalled()
+      expect(empty.f.commits).toBe(0)
+    } finally { vi.unstubAllEnvs() }
+  })
   it('registers and derives ready while send is OFF, without crypto, producer or writes', async () => {
     const { f } = await active()
     expect(f.transactions).toBe(0)
     expect(await f.runtime.status(actor)).toEqual({ commandId, status: 'ready', draft: null, canSend: false, tokenIssued: false, externalWriteAttempted: false })
     expect(f.sql.findIndex(sql => sql.includes('FROM users'))).toBeLessThan(f.sql.findIndex(sql => sql.includes('pg_advisory_xact_lock')))
-    expect(f.sql.some(sql => /INSERT|UPDATE|DELETE/u.test(sql))).toBe(false)
+    expect(f.sql.some(isBusinessWrite)).toBe(false)
     expect(f.createProducer).not.toHaveBeenCalled()
     expect(f.security.encrypt).not.toHaveBeenCalled()
     expect(f.security.decrypt).not.toHaveBeenCalled()
@@ -386,8 +407,8 @@ describe('initialization host control and exact persistence query contracts', ()
   it('kills only the anchor equality guard with a qualified second-admin empty-slot status control', async () => {
     const source = readFileSync(path.resolve(__dirname, '../../src/integration/yida-initialization-runtime.ts'), 'utf8')
     // Bypass just the owner comparison after the second admin's own live checks.
-    const guard = 'resolveYidaIdentity(trx, operator, anchor)'
-    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor)'
+    const guard = 'resolveYidaIdentity(trx, operator, anchor, membership)'
+    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor, membership)'
     expect(source.split(guard)).toHaveLength(2)
     const { f } = await active({ createRuntime: loadMutant(source.replace(guard, bypass)).createYidaInitializationRuntime })
     // This MUST become unauthorized ready. No producer/FK/error can mask removal.
@@ -635,7 +656,7 @@ describe('L4 refuses before any writer unless the encryption material passes the
         // dependencies.security), so "no producer was created" is the no-crypto guarantee. The real host security
         // service is exercised by the real-DB suites.
         expect(f.createProducer).not.toHaveBeenCalled(); expect(f.initialize).not.toHaveBeenCalled()
-        expect(f.sql.some(sql => /INSERT|UPDATE|DELETE/u.test(sql))).toBe(false)
+        expect(f.sql.some(isBusinessWrite)).toBe(false)
         expect(f.commits).toBe(0); expect(f.state.result).toBeUndefined(); expect(f.state.target).toBeUndefined()
         expect(fetchSpy).not.toHaveBeenCalled()
         expect(await f.runtime.status(actor)).toEqual({ commandId, status: 'ready', draft: null, canSend: false, tokenIssued: false, externalWriteAttempted: false })
@@ -798,7 +819,7 @@ describe('L4 also refuses public or obviously invalid material that passes the p
         const failure = await insideOwnerRequest(() => f.runtime.initialize(actor, input())).then(() => undefined, (error: unknown) => error)
         expect(failure).toMatchObject({ code: 'YIDA_INITIALIZATION_ENCRYPTION_NOT_READY', message: 'YIDA_INITIALIZATION_ENCRYPTION_NOT_READY' })
         expect(f.createProducer).not.toHaveBeenCalled(); expect(f.initialize).not.toHaveBeenCalled()
-        expect(f.sql.some(sql => /INSERT|UPDATE|DELETE/u.test(sql))).toBe(false)
+        expect(f.sql.some(isBusinessWrite)).toBe(false)
         expect(f.commits).toBe(0); expect(f.state.result).toBeUndefined(); expect(f.state.target).toBeUndefined()
         expect(fetchSpy).not.toHaveBeenCalled(); expect(warnings.seen).toEqual([])
         expect(await f.runtime.status(actor)).toEqual({ commandId, status: 'ready', draft: null, canSend: false, tokenIssued: false, externalWriteAttempted: false })
@@ -909,6 +930,18 @@ describe('Y2 multi-target switch: the initialization runtime refuses on its own'
 })
 
 describe('operator-only persistent anchor control contract', () => {
+  it('checks the account being provisioned before inserting the anchor when role mode is enabled', async () => {
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      const unappointed = fixture({ missing: true })
+      const input = { ownerId: actor.actorId, tenantId: actor.tenantId }
+      await rejected(bootstrap.provisionYidaInitializationAnchor(unappointed, input), 'DENIED')
+      expect(unappointed.state.anchor).toBeUndefined()
+      expect(unappointed.commits).toBe(0)
+      const appointed = fixture({ missing: true, member: true })
+      await expect(bootstrap.provisionYidaInitializationAnchor(appointed, input)).resolves.toMatchObject(input)
+    } finally { vi.unstubAllEnvs() }
+  })
   it('provisions once, reuses the same stored command and rejects identity/command drift', async () => {
     const f = fixture({ missing: true })
     const first = await bootstrap.provisionYidaInitializationAnchor({ database: f.database }, { ownerId: actor.actorId, tenantId: actor.tenantId })
@@ -932,7 +965,7 @@ describe('operator-only persistent anchor control contract', () => {
       if (deny === 'admin') f.allowed = false; else f.memberships = false
       await rejected(bootstrap.provisionYidaInitializationAnchor({ database: f.database }, { ownerId: actor.actorId, tenantId: actor.tenantId }), 'DENIED')
       expect(f.state.anchor).toBeUndefined()
-      expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock(') || sql.startsWith('INSERT'))).toBe(false)
+      expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock(') || isBusinessWrite(sql))).toBe(false)
     }
     const broken = fixture({ missing: true, beforeQuery: async sql => { if (sql.includes('FROM user_orgs')) throw new Error('private') } })
     await rejected(bootstrap.provisionYidaInitializationAnchor({ database: broken.database }, { ownerId: actor.actorId, tenantId: actor.tenantId }), 'UNAVAILABLE')

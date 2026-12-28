@@ -3,6 +3,7 @@
 // transport, remote identity verification or external send is exercised here.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_OWNER_PERMISSION_UP_SQL, YIDA_OWNER_PERMISSION_DOWN_SQL } from '../../src/db/migrations/zzzz20261228090000_add_yida_owner_permission'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -21,7 +22,7 @@ const ADMISSION = 'integration_yida_send_admissions', AUDIT = 'integration_yida_
 const LEDGER = 'integration_yida_delivery_ledger', LEDGER_AUDIT = 'integration_yida_delivery_audit'
 const OP = 'integration_yida_draft_operations', MEMBERS = 'integration_yida_draft_rows'
 const PIN = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'
-// D21 (slice Y5): approve and admit first ENSURE the actor's subject authorization version row (an idempotent upsert of
+// D21: every operator check first ensures the actor's subject authorization version row (an idempotent upsert of
 // a version row, never a grant, admission, audit or ledger row) and hold it FOR SHARE. "No INSERT" in this file means
 // no business write: only this exact statement is exempt, every other INSERT still fails those assertions.
 const SUBJECT_VERSION_ENSURE = /^INSERT INTO subject_authorization_versions \(subject_id\) VALUES \(\$1\) ON CONFLICT \(subject_id\) DO NOTHING$/
@@ -386,6 +387,36 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
       if (owner) { if (schema) await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); owner.release() }
       await pool?.end()
     } finally { for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value } }
+  })
+
+  it('registers the YiDa permission once with no grants and keeps it while any role or user holds it', async () => {
+    await owner.query('BEGIN')
+    try {
+      await owner.query(`SET LOCAL search_path TO ${ident(schema)}`)
+      await owner.query('CREATE TABLE permissions (code text PRIMARY KEY, name text, description text)')
+      const catalogue = async () => (await owner.query('SELECT code, name FROM permissions')).rows
+      const registered = [{ code: 'admin:yida-operate', name: 'YiDa operator' }]
+      await owner.query(YIDA_OWNER_PERMISSION_UP_SQL)
+      await owner.query(YIDA_OWNER_PERMISSION_UP_SQL)
+      expect(await catalogue()).toEqual(registered)
+      expect((await owner.query("SELECT * FROM role_permissions WHERE permission_code = 'admin:yida-operate'")).rows).toEqual([])
+      expect((await owner.query("SELECT * FROM user_permissions WHERE permission_code = 'admin:yida-operate'")).rows).toEqual([])
+
+      await owner.query("INSERT INTO role_permissions VALUES ('synthetic-role','admin:yida-operate')")
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual(registered)
+      expect((await owner.query("DELETE FROM role_permissions WHERE permission_code = 'admin:yida-operate'")).rowCount).toBe(1)
+      await owner.query("INSERT INTO user_permissions VALUES ('synthetic-owner','admin:yida-operate')")
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual(registered)
+      expect((await owner.query("DELETE FROM user_permissions WHERE permission_code = 'admin:yida-operate'")).rowCount).toBe(1)
+      await owner.query(`UPDATE users SET permissions = '["admin:yida-operate"]' WHERE id = 'synthetic-owner'`)
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual(registered)
+      await owner.query("UPDATE users SET permissions = '[]' WHERE id = 'synthetic-owner'")
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual([])
+    } finally { await owner.query('ROLLBACK') }
   })
 
   it.each(['original', 'equal_integer', 'equal_decimal_exact'])('seals full actual source, plan and expanded selected row: %s', async mode => {
@@ -1407,7 +1438,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     clearRecordDenies: () => owner.query('DELETE FROM public.record_permissions WHERE sheet_id = $1', [ids().sheet]),
   }
 
-  it('D21 lock order: approve and admit hold the actor\'s subject version row BEFORE the live-authority rows, then — inside the same transaction — the registry FOR SHARE, the sheet version row and the bound record, all before the first write; inspect never does', async () => {
+  it('D21 locks the subject before live authority on approve, admit and inspect, with sheet checks only on approve and admit', async () => {
     const f = await boundFixture()
     first.statements.length = 0
     const granted = await first.service.approve(f.request)
@@ -1423,10 +1454,12 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect([admit[0], admit[1], indexOf(admit, SUBJECT_ENSURE), indexOf(admit, SUBJECT_SHARE)]).toEqual(['BEGIN', PIN, 2, 3])
     const admitChain = ascending(admit, [SUBJECT_SHARE, USERS_SHARE, REGISTRY_SHARE, SHEET_SHARE, RECORD_SHARE, LEDGER_INSERT])
     expect(admitChain.every((index, i) => index >= 0 && (i === 0 || index > admitChain[i - 1]))).toBe(true)
-    // inspect / observe never re-authorize and never take a protocol row.
+    // Inspection needs the same subject lock, without re-authorizing the source.
     first.statements.length = 0
     await first.service.inspect({ grantId: granted.grantId })
-    expect(first.statements.some(statement => statement.includes('authorization_versions') || REGISTRY_SHARE.test(statement) || RECORD_SHARE.test(statement))).toBe(false)
+    expect(first.statements.filter(statement => SUBJECT_SHARE.test(statement))).toHaveLength(1)
+    expect(indexOf(first.statements, SUBJECT_SHARE)).toBeLessThan(indexOf(first.statements, /FROM user_roles/))
+    expect(first.statements.some(statement => SHEET_SHARE.test(statement) || REGISTRY_SHARE.test(statement) || RECORD_SHARE.test(statement))).toBe(false)
     expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
   })
 

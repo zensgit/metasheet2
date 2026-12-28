@@ -8,6 +8,7 @@ import type { YidaInitializationDatabase } from '../../src/integration/yida-init
 import type { YidaBindingVerifier } from '../../src/integration/yida-effective-binding'
 import type { YidaSavedConnectionResolved } from '../../src/integration/yida-saved-connection-runtime'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // Issue #7066: one saved connection, a second form of the same YiDa application. CONTROL/QUERY CONTRACT ONLY:
 // synthetic query models, the actual runtimes and the actual plugin probe over an injected fetch. No PostgreSQL,
@@ -34,6 +35,8 @@ const definitionsResponse = () => new Response(JSON.stringify({ success: true, r
 
 function aclAnswer(text: string, params: unknown[] | undefined): Row[] {
   if (text.includes('transaction_isolation')) return [{ isolation: 'read committed' }]
+  if (text === YIDA_SUBJECT_ENSURE) return []
+  if (text === YIDA_SUBJECT_SHARE) return [{ subject_id: params?.[0], version: '1' }]
   if (text.includes('pg_current_xact_id')) return [{ xid: 'synthetic-stable-xid' }]
   if (text.includes('pg_advisory_xact_lock')) return [{}]
   if (/FROM user_roles\b/u.test(text)) return [{ role_id: 'admin' }]
@@ -116,7 +119,7 @@ describe('connection test with a saved connection (mode saved)', () => {
     expect(result).toMatchObject({ mode: 'candidate', outcome: 'ok', tokenRetained: false,
       formRead: { outcome: 'ok' }, externalWriteAttempted: false, canSend: false })
     expect(f.fetchCalls.map(call => call.url.split('?')[0])).toEqual([OAUTH, FORM_FIELDS])
-    expect(f.queries.some(sql => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(sql))).toBe(false)
+    expect(f.queries.some(sql => sql !== YIDA_SUBJECT_ENSURE && /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(sql))).toBe(false)
     expect(f.runtime.hasVerifiedConnection(actor, proof())).toBe(true)
     expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), operation: 'replace' })).toBe(false)
     expect(f.runtime.hasVerifiedConnection(actor, { ...proof(), commandId: connectionId })).toBe(false)

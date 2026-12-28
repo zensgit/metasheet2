@@ -276,6 +276,7 @@ test('missing, ambiguous and extra active switches fail closed', () => {
     input + '\nexport ' + source + '=true',
     input + '\nINTEGRATION_YIDA_RECONCILE_READ_ENABLED=true',
     input + '\nINTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED=true',
+    input + '\nINTEGRATION_YIDA_OWNER_ROLE_ENABLED=true',
     input + '\nINTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED=true',
     input + '\n\0',
     input + '\rbroken',

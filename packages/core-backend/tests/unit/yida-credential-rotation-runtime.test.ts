@@ -4,7 +4,7 @@ import type { Queryable } from '../../src/multitable/automation-durable-dispatch
 import { createYidaConnectionTestRuntime, YIDA_CONNECTION_TEST_SAVE_WINDOW_MS } from '../../src/integration/yida-connection-test-runtime'
 import type { YidaBindingVerifier } from '../../src/integration/yida-effective-binding'
 import { createYidaInitializationRuntime } from '../../src/integration/yida-initialization-runtime'
-import * as identity from '../../src/integration/yida-owner-identity'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 const actor = { actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null }
 const commandId = randomUUID(), connectionId = randomUUID()
@@ -22,12 +22,16 @@ const enabled = () => 'true'
 const security = { encrypt: vi.fn(), decrypt: vi.fn() }
 function fixture(operator = actor, verifyBinding?: YidaBindingVerifier) {
   const statements: string[] = []
-  const state = { initialized: true, confirmed: true, flag: 'true' as unknown }
-  const trx: Queryable = { async query(sql) {
+  const state = { member: true, initialized: true, confirmed: true, flag: 'true' as unknown }
+  const trx: Queryable = { async query(sql, params) {
     statements.push(sql)
     let rows: Record<string, unknown>[] = []
     if (sql.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (sql === YIDA_SUBJECT_ENSURE) rows = []
+    else if (sql === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (sql.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-xid' }]
+    else if (sql.includes('FROM user_roles')) rows = state.member ? [{ role_id: 'yida_members' }] : []
+    else if (sql.includes('FROM role_permissions')) rows = state.member ? [{ role_id: 'yida_members', permission_code: 'admin:yida-operate' }] : []
     else if (sql.includes('FROM users')) rows = [{ id: operator.actorId, role: 'admin', is_active: true, activation_status: 'activated' }]
     else if (sql.includes('FROM user_orgs')) rows = [{ user_id: operator.actorId, org_id: operator.tenantId, is_active: true }]
     else if (sql.includes('FROM integration_yida_initialization_anchor')) rows = [anchor]
@@ -65,9 +69,7 @@ describe('YiDa owner rotation inside the initialization runtime', () => {
     vi.stubEnv('ENCRYPTION_KEY', randomBytes(32).toString('hex'))
     vi.stubEnv('ENCRYPTION_SALT', randomBytes(32).toString('hex'))
     const operator = { ...actor, actorId: 'synthetic-operator' }
-    const resolve = vi.spyOn(identity, 'resolveYidaIdentity').mockReturnValue({
-      fixedOwnerId: anchor.owner_id, operatorId: operator.actorId, tenantId: actor.tenantId,
-    })
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
     const scope = { ownerId: anchor.owner_id, tenantId: actor.tenantId, workspaceId: null }
     const verifyBinding = vi.fn(async () => ({ ...scope, slot: 1, targetRef: request.targetRef, draftTargetRef: randomUUID(),
       operationId: receipt.operation_id, credentialRef: receipt.credential_ref, credentialGeneration: 1, evidenceVersion: 1 as const }))
@@ -82,12 +84,15 @@ describe('YiDa owner rotation inside the initialization runtime', () => {
     expect(await f.runtime.rotateCredentials(operator, request)).toEqual(answer)
     expect(f.createInitializationProducer).toHaveBeenCalledWith(actor)
     expect(f.write).toHaveBeenCalledTimes(1)
+    expect(f.statements.filter(sql => sql === YIDA_SUBJECT_SHARE || sql.includes('FROM user_roles')))
+      .toEqual([YIDA_SUBJECT_SHARE, expect.stringContaining('FROM user_roles'), YIDA_SUBJECT_SHARE, expect.stringContaining('FROM user_roles')])
     expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM integration_yida_target_reanchors'),
       [request.commandId, request.targetRef, receipt.credential_ref, 2, actor.tenantId, anchor.owner_id, 2])
-    expect(resolve).toHaveBeenCalledTimes(2)
-    for (const args of resolve.mock.calls) expect(args).toEqual([expect.anything(), operator, anchor])
     expect(query.mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
       .toEqual([[operator.actorId], [operator.actorId]])
+    f.state.member = false
+    await expect(f.runtime.rotateCredentials(operator, request)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_DENIED' })
+    expect(f.write).toHaveBeenCalledTimes(1)
   })
   it('refuses a disabled switch and malformed input before the first query', async () => {
     const f = fixture()

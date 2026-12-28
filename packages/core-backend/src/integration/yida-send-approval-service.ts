@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
-import { isAuthorizationVersionConflict, lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz-version-protocol'
-import { assertAutomationIntegrationActor } from './automation-live-authority'
-import { resolveYidaIdentity, yidaFixedActor, type YidaOwnerScope } from './yida-owner-identity'
+import { isAuthorizationVersionConflict } from '../multitable/authz-version-protocol'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaOwnerScope } from './yida-owner-identity'
 import type { YidaSourceOperation } from './yida-sheet-source'
 
 // Internal host service only. Trusted authentication must supply context; this
@@ -31,13 +30,13 @@ type Row = Record<string, unknown>
 //   SOURCE_REQUIRED_EMPTY     a row whose required field is empty, with no other problem than that or an unmapped option.
 // Database, decryption and every other failure keep UNAVAILABLE.
 type ErrorCode = 'INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'EXPIRED' | 'REVOKED' | 'CANCELLED' | 'UNAVAILABLE' | 'LIMIT' | 'IDENTITY_RESERVED'
-  | 'GENERATED_LAYOUT_CONFLICT' | SourceProblem
+  | 'GENERATED_LAYOUT_CONFLICT' | 'APPROVER_MISMATCH' | SourceProblem
 type SourceProblem = 'SOURCE_UNBOUND' | 'SOURCE_PROJECT_MISMATCH' | 'SOURCE_KEY_MISMATCH' | 'SOURCE_KEY_FIELD_MISMATCH'
   | 'SOURCE_OPTION_UNMAPPED' | 'SOURCE_REQUIRED_EMPTY'
 const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
   'SOURCE_OPTION_UNMAPPED', 'SOURCE_REQUIRED_EMPTY'])
 const CODES = new Set<unknown>(['INPUT', 'NOT_FOUND', 'CONFLICT', 'EXPIRED', 'REVOKED', 'CANCELLED', 'UNAVAILABLE', 'LIMIT', 'IDENTITY_RESERVED',
-  'GENERATED_LAYOUT_CONFLICT', ...SOURCE_PROBLEMS])
+  'GENERATED_LAYOUT_CONFLICT', 'APPROVER_MISMATCH', ...SOURCE_PROBLEMS])
 const ownErrors = new WeakMap<object, ErrorCode>()
 const MAX_TTL = 900000
 const MAX_PLAIN = 16 * 1024 * 1024
@@ -228,6 +227,9 @@ type Dependencies = {
   database: { transaction<T>(callback: (trx: Queryable) => Promise<T>): Promise<T> }
   security: { encrypt(value: string): Promise<string>; decrypt(value: string): Promise<string> }
   context: Context
+  // Scope for the synchronous plugin factories only. Every transaction verifies
+  // this against its locked permanent target, including execution rechecks.
+  fixedOwnerId?: string
   // The actual private plugin factory supplies this port, never a request body.
   // It is data/execution infrastructure, not a substitute for live host authority.
   primitives: YidaSendAuthorityPrimitives
@@ -284,8 +286,8 @@ export type YidaSendExecutionHandle = Readonly<{
   close(): void
 }>
 
-function createApprovalInternals({ database, security, context, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding, checkSetting }: Dependencies,
-  executionPrimitives?: YidaSendExecutionPrimitives) {
+function createApprovalInternals({ database, security, context, fixedOwnerId: scopedOwnerId, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding, checkSetting }: Dependencies,
+  executionPrimitives?: YidaSendExecutionPrimitives, onApproverMismatch?: () => void) {
   const multi = multiTarget === true
   const reviewSource = multi && !!checkSetting
   const sheetSourceOnly = !multi && sheetSource === true
@@ -296,26 +298,23 @@ function createApprovalInternals({ database, security, context, primitives, mult
   const operator: Context = Object.freeze({ actorId: id(rawContext.actorId), tenantId: id(rawContext.tenantId), workspaceId: null })
   if (rawContext.workspaceId !== null) fail('INPUT')
   const candidate = resolveYidaIdentity(null, operator, 'candidate') ?? fail('NOT_FOUND')
-  const { tenantId, fixedOwnerId, operatorId } = candidate
+  const { tenantId, operatorId } = candidate
+  const fixedOwnerId = scopedOwnerId === undefined ? candidate.fixedOwnerId : id(scopedOwnerId)
   const owner = Object.freeze({ tenantId, fixedOwnerId })
   if (!database || typeof database.transaction !== 'function' || !security || typeof security.encrypt !== 'function'
     || typeof security.decrypt !== 'function' || !primitives
     || ['resolveSelectionInTransaction', 'executionPayloadDigest', 'sendBudget', 'sealGeneratedLayoutInTransaction', 'prepareInTransaction']
       .some(key => typeof primitives[key as keyof YidaSendAuthorityPrimitives] !== 'function')) fail('UNAVAILABLE')
 
-  // D21 phase 1: the actor's subject authorization version row FOR SHARE BEFORE the
-  // live-actor rows, so this holder's order on the subject layer is the writer rule's (subject row → users): an
-  // access-graph writer that bumped the subject row first waits here until the commit instead of forming a cycle
-  // with the `users FOR SHARE` the live-actor check takes next. The sheet version rows and the bound record follow
-  // inside the re-authorization. A lock conflict (40P01 / 40001 / 55P03) is CONFLICT, never a pass.
-  async function lockSubjectVersion(trx: Queryable) {
-    try { await lockSubjectAuthorizationVersionForAdmission(trx, operatorId) }
+  // Keep the D21 subject lock's conflict classification for every send path.
+  async function lockOperator(trx: Queryable) {
+    try { return await lockYidaOperator(trx, operator) }
     catch (error) { fail(isAuthorizationVersionConflict(error) ? 'CONFLICT' : 'UNAVAILABLE') }
   }
   // The callback also learns the locked target's slot: slot 1 is the material TEST copy (R-71 decision 1), the
   // one target that may take unbound rows without being listed (D20).
   async function transaction<T>(callback: (trx: Queryable, targetRef: string, bound: TargetBinding, slot: number) => Promise<T>,
-    checkpoint = noCheckpoint, selector?: TargetSelector, subjectLock: boolean | 'preview' = false): Promise<T> {
+    checkpoint = noCheckpoint, selector?: TargetSelector, mode?: 'preview'): Promise<T> {
     try {
       if (selector !== undefined && !multi) fail('INPUT')
       return await checked(checkpoint, () => database.transaction(async trx => {
@@ -323,19 +322,18 @@ function createApprovalInternals({ database, security, context, primitives, mult
         await checked(checkpoint, () => trx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'))
         // The authorization lock helpers can initialize missing version rows. A preview must
         // discard those local effects too, while taking the same locks in the same order.
-        if (subjectLock === 'preview') await trx.query('SAVEPOINT yida_preview')
+        if (mode === 'preview') await trx.query('SAVEPOINT yida_preview')
         const run = async (target: string, binding: TargetBinding, slot: number) => {
           const result = await checked(checkpoint, () => callback(trx, target, binding, slot))
-          if (subjectLock === 'preview') await trx.query('ROLLBACK TO SAVEPOINT yida_preview')
+          if (mode === 'preview') await trx.query('ROLLBACK TO SAVEPOINT yida_preview')
           return result
         }
-        if (subjectLock) await checked(checkpoint, () => lockSubjectVersion(trx))
-        await checked(checkpoint, () => assertAutomationIntegrationActor(trx, operator))
+        const membership = await checked(checkpoint, () => lockOperator(trx))
         if (selector === undefined) {
           const result = await checked(checkpoint, () => trx.query('SELECT slot, target_ref, tenant_id, workspace_id, owner_id, evidence_version, status FROM integration_yida_approved_target WHERE slot = 1 FOR UPDATE'))
           const slot = result.rows[0]
           if (result.rows.length !== 1 || slot.tenant_id !== tenantId || slot.workspace_id !== null
-            || resolveYidaIdentity(trx, operator, slot)?.fixedOwnerId !== fixedOwnerId) fail('NOT_FOUND')
+            || resolveYidaIdentity(trx, operator, slot, membership)?.fixedOwnerId !== fixedOwnerId) fail('NOT_FOUND')
           if (slot.slot !== 1 || slot.status !== 'manually_confirmed' || slot.evidence_version !== 1) fail('UNAVAILABLE')
           return run(id(slot.target_ref), null, 1)
         }
@@ -352,7 +350,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
         const result = await checked(checkpoint, () => trx.query('SELECT slot, target_ref, tenant_id, workspace_id, owner_id, evidence_version, status, draft_target_ref FROM integration_yida_approved_target WHERE target_ref = $1 FOR UPDATE', [wanted]))
         const slot = result.rows[0]
         if (result.rows.length !== 1 || slot.target_ref !== wanted || slot.tenant_id !== tenantId
-          || slot.workspace_id !== null || resolveYidaIdentity(trx, operator, slot)?.fixedOwnerId !== fixedOwnerId) fail('NOT_FOUND')
+          || slot.workspace_id !== null || resolveYidaIdentity(trx, operator, slot, membership)?.fixedOwnerId !== fixedOwnerId) fail('NOT_FOUND')
         if (!Number.isInteger(slot.slot) || Number(slot.slot) < 1 || Number(slot.slot) > MAX_SLOT || slot.status !== 'manually_confirmed'
           || slot.evidence_version !== 1) fail('UNAVAILABLE')
         const binding: TargetBinding = Object.freeze({ draftTargetRef: id(slot.draft_target_ref) })
@@ -495,15 +493,23 @@ function createApprovalInternals({ database, security, context, primitives, mult
     cipher(row.snapshot_encrypted)
     return row
   }
+  // 095 makes the approve event immutable and unique per grant, with a non-null
+  // actor. Submission and retry visibility use the same locked grant query.
+  // Only a missing historical event falls back to the fixed id.
+  const approverColumn = ` (
+    SELECT a.actor_id FROM integration_yida_send_approval_audit a
+    WHERE a.grant_id=g.grant_id AND a.event='approve'
+    ) AS approved_by,`
+  const approvedByOperator = (row: Row) => (row.approved_by === null ? fixedOwnerId : row.approved_by) === operatorId
   // Read after locking the target. A later re-anchor ends the grant's window even
   // on history-only paths, which must never open the material or renew the grant.
-  const grantQuery = `SELECT g.*, EXISTS (
+  const grantQuery = (withApprover = false) => `SELECT g.*,${withApprover ? approverColumn : ''} EXISTS (
     SELECT 1 FROM integration_yida_target_reanchors r
     WHERE r.target_ref=g.target_ref AND r.tenant_id=g.tenant_id AND r.owner_id=g.owner_id
       AND r.workspace_id IS NULL AND r.new_generation>g.credential_generation
     ) AS superseded FROM integration_yida_send_approvals g`
-  async function grant(trx: Queryable, targetRef: string, grantId: string): Promise<Row> {
-    const result = await trx.query(`${grantQuery} WHERE grant_id = $1 AND tenant_id = $2 AND workspace_id IS NULL AND owner_id = $3 AND target_ref = $4 FOR UPDATE OF g`,
+  async function grant(trx: Queryable, targetRef: string, grantId: string, withApprover = false): Promise<Row> {
+    const result = await trx.query(`${grantQuery(withApprover)} WHERE grant_id = $1 AND tenant_id = $2 AND workspace_id IS NULL AND owner_id = $3 AND target_ref = $4 FOR UPDATE OF g`,
       [grantId, tenantId, fixedOwnerId, targetRef])
     if (result.rows.length !== 1) fail('NOT_FOUND')
     return checkGrant(result.rows[0], targetRef)
@@ -641,7 +647,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (reviewed && (!selector || typeof parsed.planDigest !== 'string' || !DIGEST.test(parsed.planDigest)
       || typeof parsed.rowPayloadDigest !== 'string' || !DIGEST.test(parsed.rowPayloadDigest))) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
-      const previous = await trx.query(`${grantQuery} WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE OF g`,
+      const previous = await trx.query(`${grantQuery()} WHERE tenant_id = $1 AND owner_id = $2 AND confirmation_id = $3 FOR UPDATE OF g`,
         [tenantId, fixedOwnerId, confirmationId])
       if (previous.rows.length > 1) fail('UNAVAILABLE')
       if (previous.rows.length) {
@@ -702,7 +708,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
         ? millis(inserted[key]) !== value : inserted[key] !== value)) fail('UNAVAILABLE')
       await audit(trx, grantId, 'approve')
       return Object.freeze({ ...await metadata(trx, inserted), reused: false })
-    }, noCheckpoint, selector, true)
+    }, noCheckpoint, selector)
   }
   async function inspect(input: unknown) {
     const grantId = id(record(input, ['grantId']).grantId)
@@ -759,7 +765,8 @@ function createApprovalInternals({ database, security, context, primitives, mult
     const retry = Object.hasOwn(parsed, 'retryConfirmed')
     if (retry && parsed.retryConfirmed !== true) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
-      const row = await grant(trx, targetRef, grantId)
+      const row = await grant(trx, targetRef, grantId, true)
+      if (!approvedByOperator(row)) fail('APPROVER_MISMATCH')
       if (row.superseded !== false) fail('CONFLICT')
       const state = await facts(trx, row)
       if (retry) {
@@ -828,7 +835,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       const admissionId = id(result.rows[0].id), ledgerId = id(ledger.id)
       if (approval.status !== 'admitted' || approval.admissionId !== admissionId || approval.ledgerId !== ledgerId) fail('UNAVAILABLE')
       return { approval, anchor: Object.freeze({ grantId, admissionId, submissionId, ledgerId, grant: grantAnchor(row) }) }
-    }, noCheckpoint, grantSelector(grantId), true)
+    }, noCheckpoint, grantSelector(grantId))
   }
   async function admit(input: unknown): Promise<ApprovalResult> {
     // A public admission never inserts anything into the execution-permit map.
@@ -857,10 +864,10 @@ function createApprovalInternals({ database, security, context, primitives, mult
   async function observe(input: unknown) {
     const grantId = id(record(input, ['grantId']).grantId)
     return transaction(async (trx, targetRef) => {
-      const row = await grant(trx, targetRef, grantId), { admission } = await facts(trx, row)
+      const row = await grant(trx, targetRef, grantId, multi), { admission } = await facts(trx, row)
       const ledger = admission ? await delivery(trx, row, admission) : null
       const approval = await metadata(trx, row)
-      const retryAvailable = multi && admission && ledger?.status === 'prepared' && !approval.revoked && row.superseded === false
+      const retryAvailable = multi && approvedByOperator(row) && admission && ledger?.status === 'prepared' && !approval.revoked && row.superseded === false
         && await now(trx) < approval.expiresAt && (await retryHistory(trx, admission))?.retrySubmissionId === null
       return Object.freeze({ approval, ...(retryAvailable ? { retryAvailable: true as const } : {}),
         delivery: ledger ? Object.freeze({ id: id(ledger.id), status: ledger.status as string, durable: true as const }) : null })
@@ -960,14 +967,19 @@ function createApprovalInternals({ database, security, context, primitives, mult
         || types.isProxy(view.payload) || !Object.isFrozen(view.payload)) fail('UNAVAILABLE')
       canonical(result)
       return result
-    }, noCheckpoint, selector, reviewSource ? 'preview' : false)
+    }, noCheckpoint, selector, 'preview')
   }
   const permits = new WeakMap<object, ExecutionAnchor>()
   async function admitForExecution(input: unknown) {
     if (!executionPrimitives) fail('UNAVAILABLE')
     // No permit exists while BEGIN/prepare/audit/COMMIT is pending, or when the
     // COMMIT response is lost. Historical recovery never recreates a permit.
-    const { approval, anchor } = await persistAdmission(input, true)
+    const { approval, anchor } = await persistAdmission(input, true).catch(error => {
+      // The send port deliberately closes all foreign errors. Only the core
+      // can attest to this refusal, after the transaction has rolled back.
+      if (ownErrors.get(error) === 'APPROVER_MISMATCH') onApproverMismatch?.()
+      throw error
+    })
     if (!anchor || approval.reused) return Object.freeze({ approval, permit: null })
     const permit = Object.freeze({})
     permits.set(permit, anchor)
@@ -1008,7 +1020,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       }
       checkpoint()
       return { row, selected, material }
-    }, checkpoint, grantSelector(anchor.grantId), reviewSource)
+    }, checkpoint, grantSelector(anchor.grantId))
   }
   function takeExecution(permit: unknown): YidaSendExecutionHandle {
     const found = permits.get(permit as object)
@@ -1082,9 +1094,9 @@ export function createYidaSendApprovalService(dependencies: Dependencies) {
   return createApprovalInternals(dependencies).approvals
 }
 
-export function createInternalYidaSendExecutionAuthority(dependencies: YidaSendExecutionDependencies) {
+export function createInternalYidaSendExecutionAuthority(dependencies: YidaSendExecutionDependencies, onApproverMismatch?: () => void) {
   try {
     if (!dependencies?.primitives || typeof dependencies.primitives.loadExecutionMaterialInTransaction !== 'function') fail('UNAVAILABLE')
-    return createApprovalInternals(dependencies, dependencies.primitives)
+    return createApprovalInternals(dependencies, dependencies.primitives, onApproverMismatch)
   } catch (error) { closeError(error) }
 }

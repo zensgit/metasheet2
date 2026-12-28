@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
-import { assertAutomationIntegrationActor } from './automation-live-authority'
 import { lockYidaInitializationSlot } from './yida-initialization-bootstrap'
-import { resolveYidaIdentity, type YidaOwnerScope } from './yida-owner-identity'
+import { lockYidaOperator, resolveYidaIdentity, type YidaOwnerScope } from './yida-owner-identity'
 import type { YidaInitializationActor as YidaActor } from './yida-initialization-runtime'
 
 type Selector = { kind: 'anchor' } | { kind: 'first' } | { kind: 'target'; targetRef: string }
@@ -141,12 +140,12 @@ export function createYidaBindingResolver(verify: YidaBindingVerifier) {
       const anchorOnly = selector.kind === 'anchor'
       if (anchorOnly && purpose !== 'inspect') fail()
 
-      await assertAutomationIntegrationActor(trx, operator)
+      const membership = await lockYidaOperator(trx, operator)
       await lockYidaInitializationSlot(trx)
       const anchors = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
       const anchor = anchors.rows[0]
       if (anchors.rows.length !== 1 || anchor.slot !== 1 || anchor.workspace_id !== null || !uuid(anchor.command_id)) fail()
-      const resolved = resolveYidaIdentity(trx, operator, anchor)
+      const resolved = resolveYidaIdentity(trx, operator, anchor, membership)
       if (!resolved) fail()
       const { fixedOwnerId } = resolved
       const identity = { tenantId, workspaceId: null, fixedOwnerId, actingUserId: resolved.operatorId }

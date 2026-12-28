@@ -128,7 +128,7 @@ export interface YidaHistoryItem {
   readonly sourceChanged?: true
 }
 export interface YidaOwnerObservation {
-  /** Present only when the server has proof that a prepared delivery failed before creation. */
+  /** Present only for the approver when the server proves a prepared delivery failed before creation. */
   readonly retryAvailable?: true
   readonly approval: YidaOwnerApproval
   readonly delivery: Readonly<{ id: string; status: YidaOwnerDeliveryStatus; durable: true }> | null
@@ -145,6 +145,7 @@ export interface YidaOwnerSubmission extends YidaOwnerObservation {
   readonly durable: boolean
 }
 export type YidaOwnerApprovalResult = YidaOwnerApproval & Readonly<{ reused: boolean }>
+export const YIDA_APPROVER_REQUIRED = '只有批准此行的人才能提交或重试。未使用的授权可以撤销后重新批准。'
 
 const prefix = '/api/integration/yida-owner-send'
 const maximumBodyBytes = 1024 * 1024
@@ -164,7 +165,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   YIDA_OWNER_RUNTIME_UNAVAILABLE: [503], YIDA_OWNER_RUNTIME_CANCELLED: [409],
   YIDA_SEND_APPROVAL_INPUT: [400], YIDA_SEND_APPROVAL_NOT_FOUND: [404], YIDA_SEND_APPROVAL_CONFLICT: [409],
   YIDA_SEND_APPROVAL_EXPIRED: [409], YIDA_SEND_APPROVAL_REVOKED: [409], YIDA_SEND_APPROVAL_CANCELLED: [409],
-  YIDA_SEND_APPROVAL_UNAVAILABLE: [503],
+  YIDA_SEND_APPROVAL_UNAVAILABLE: [503], YIDA_SEND_APPROVAL_APPROVER_MISMATCH: [403],
   // Gate 4 (R-71 ⑦.2): the selected row exceeds the shared send budget; nothing was approved.
   YIDA_SEND_APPROVAL_LIMIT: [422],
   // Identity fence (design baseline v2.3 §3.3, D16): this material row was already created under the target.

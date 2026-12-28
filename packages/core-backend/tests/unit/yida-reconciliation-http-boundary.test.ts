@@ -13,6 +13,7 @@ import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../../src/integration/yida-own
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import { draftInput, syntheticMaterial } from '../utils/stock-preparation-yida-owner-http-fixture'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 type Row = Record<string, unknown>
 const actor = Object.freeze({ actorId: 'synthetic-http-owner', tenantId: 'synthetic-http-tenant', workspaceId: null })
@@ -42,6 +43,8 @@ async function host(enablement: unknown, multiTarget: unknown = 'false', anchorO
     let rows: Row[] = []
     const user = params?.[0]
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
     else if (/FROM user_roles\b/u.test(text)) rows = [{ role_id: 'admin' }]

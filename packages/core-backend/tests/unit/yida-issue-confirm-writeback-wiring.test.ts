@@ -11,6 +11,7 @@
 import { EventEmitter } from 'node:events'
 import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import * as live from '../../src/integration/automation-live-authority'
 import * as versions from '../../src/multitable/authz-version-protocol'
@@ -602,10 +603,8 @@ describe('the write condition (re-decided inside the record write transaction)',
   const codes = YIDA_ISSUE_CONFIRM_WRITE_CONDITION_CODES
   it('keeps the ledger owner in the plugin and trace but locks the operator for both writeback verdicts', async () => {
     const operator = { ...actor, actorId: 'synthetic-wb-operator' }
-    const resolve = vi.spyOn(ownerIdentity, 'resolveYidaIdentity').mockReturnValue({
-      fixedOwnerId: actor.actorId, operatorId: operator.actorId, tenantId: actor.tenantId,
-    })
-    const present = vi.spyOn(live, 'assertAutomationIntegrationActor').mockResolvedValue(undefined)
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    const present = vi.spyOn(live, 'lockAutomationIntegrationActor').mockResolvedValue(['admin:yida-operate'])
     const lock = vi.spyOn(versions, 'lockAuthorizationVersionsForAdmission').mockResolvedValue({
       sheetVersions: [], subjectVersion: { subjectId: operator.actorId, version: 1 }, record: null, lockOrder: [],
       authority: { roleIds: ['admin'], rolePermissions: [{ roleId: 'admin', permissionCode: 'stock-prep:admin' }],
@@ -617,6 +616,8 @@ describe('the write condition (re-decided inside the record write transaction)',
     }))
     const query = vi.fn(async (sql: string, _params?: unknown[]) => {
       if (sql.startsWith('SET TRANSACTION')) return { rows: [], rowCount: null }
+      if (sql === YIDA_SUBJECT_ENSURE) return { rows: [], rowCount: 0 }
+      if (sql === YIDA_SUBJECT_SHARE) return { rows: [{ subject_id: operator.actorId, version: '1' }], rowCount: 1 }
       if (sql.includes('FROM integration_yida_approved_target')) return { rows: [{ slot: 1, target_ref: trace.targetRef,
         tenant_id: actor.tenantId, workspace_id: null, owner_id: actor.actorId, status: 'manually_confirmed', evidence_version: 1 }], rowCount: 1 }
       if (sql === YIDA_ISSUE_CONFIRM_WRITE_PROJECT_SQL) return { rows: [{ status: 'active', sheet_id: scope.sheetId }], rowCount: 1 }
@@ -655,12 +656,20 @@ describe('the write condition (re-decided inside the record write transaction)',
       expect(condition).toEqual({ ...bindingScope, trace })
       expect(present.mock.calls.map(([, who]) => who)).toEqual([operator, operator, operator])
       expect(lock.mock.calls.map(([, input]) => input.actorId)).toEqual([operator.actorId, operator.actorId])
+      // Only the initial target proof needs a separate subject lock. Both verdicts already have D21.
+      expect(query.mock.calls.filter(([sql]) => sql === YIDA_SUBJECT_SHARE)).toEqual([[YIDA_SUBJECT_SHARE, [operator.actorId]]])
       expect(sheetAccess.mock.calls.map(([, , input]) => input.userId)).toEqual([operator.actorId, operator.actorId])
-      expect(resolve.mock.calls.filter(([trx]) => trx)).toHaveLength(3)
       expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM integration_yida_delivery_ledger'),
         [trace.ledgerId, actor.tenantId, actor.actorId, trace.targetRef, scope.sheetId, trace.outcome, trace.date, trace.timeZone])
+      present.mockResolvedValue([])
+      expect(await yidaIssueConfirmLiveRecheck({ transaction: work => work({ query }) },
+        { ...identity, operatorId: operator.actorId }, bindingScope)).toBe(false)
+      const check = await prepareYidaIssueConfirmWriteCondition(query, condition, { fenced: true, sheetId: scope.sheetId })
+      await expect(check!()).rejects.toMatchObject({ code: codes.AUTHORITY_REVOKED })
+      expect(sheetAccess).toHaveBeenCalledTimes(2)
     } finally {
       vi.restoreAllMocks()
+      vi.unstubAllEnvs()
       await runtime.stop()
     }
   })

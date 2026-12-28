@@ -82,8 +82,11 @@
       <button type="button" data-testid="sp-yida-owner-refresh" :disabled="busy" @click="refreshObservation">手动刷新持久记录（只读）</button>
       <button type="button" data-testid="sp-yida-owner-revoke" :disabled="busy || grant.revoked" @click="revoke">撤销此授权</button>
       <p v-if="grant.revoked" data-testid="sp-yida-owner-revoked">授权已撤销；撤销前已准入的发送仍可能在途，撤销不代表远端写入已取消。</p>
-      <p v-if="submissionCommand" data-testid="sp-yida-owner-frozen">此页面已经提交过一次命令，已冻结再次创建。保留原提交标识，仅可手动查看记录或撤销授权。结果以服务器持久记录为准；请记下授权号 {{ grant.grantId }}，刷新页面后可在下方按授权号查看。</p>
-      <p v-if="submissionCommand && errorCode" data-testid="sp-yida-owner-submit-uncertain">这次提交的应答不确定或被拒绝，服务器可能已经完成创建。请先手动刷新持久记录，不要换页面重试。本页提交最多等待 60 秒，这只是本页的等待时限，不代表服务器已经停止或完成。</p>
+      <p v-if="errorCode === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH'" data-testid="sp-yida-owner-approver-mismatch">{{ YIDA_APPROVER_REQUIRED }}</p>
+      <template v-else-if="submissionCommand">
+        <p data-testid="sp-yida-owner-frozen">此页面已经提交过一次命令，已冻结再次创建。保留原提交标识，仅可手动查看记录或撤销授权。结果以服务器持久记录为准；请记下授权号 {{ grant.grantId }}，刷新页面后可在下方按授权号查看。</p>
+        <p v-if="errorCode" data-testid="sp-yida-owner-submit-uncertain">这次提交的应答不确定或被拒绝，服务器可能已经完成创建。请先手动刷新持久记录，不要换页面重试。本页提交最多等待 60 秒，这只是本页的等待时限，不代表服务器已经停止或完成。</p>
+      </template>
       <p v-if="deliveryStatus" data-testid="sp-yida-owner-delivery">持久记录状态：{{ deliveryStatus }}。</p>
       <p v-if="deliveryStatus === 'acknowledged'" data-testid="sp-yida-owner-acknowledged">仅收到协议应答，尚未核验业务创建成功。</p>
       <p v-else-if="deliveryStatus" data-testid="sp-yida-owner-unverified">尚未核验业务创建成功；发送中或结果未知时不可重试创建。</p>
@@ -113,6 +116,7 @@ import { randomUuid } from '../../../utils/uuid'
 import { yidaTransformSourceColumns } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import {
   createYidaOwnerClient,
+  YIDA_APPROVER_REQUIRED,
   YidaOwnerClientError,
   type YidaOwnerApproval,
   type YidaOwnerApprovalInput,

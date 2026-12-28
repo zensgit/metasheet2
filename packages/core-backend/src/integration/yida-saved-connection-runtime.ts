@@ -2,12 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getEncryptionMaterialIssues } from '../security/encrypted-secrets'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
-import { resolveYidaIdentity, yidaFixedActor } from './yida-owner-identity'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
 import { YidaInitializationError, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import { getYidaSealMaterialIssues } from './yida-initialization-runtime'
 
-// YiDa saved connections (issue #7066). After a read-only 测试连接 that read the form fields, the anchor owner may
+// YiDa saved connections (issue #7066). After a read-only 测试连接 that read the form fields, the authorized operator may
 // save the four credential values as a named connection of ONE YiDa application; the next form of that application
 // is then tested and saved with the connection id only. The material is encrypted here, on the server, and never
 // leaves it: every reply carries the id, the name, appType, organizationId (only when saved with one) and two masked hints.
@@ -171,9 +171,10 @@ export function createYidaSavedConnectionResolver(security: YidaSavedConnectionS
   }
 }
 
-/** Anchor owner + live integration admin, in the caller's RC transaction (the same authority as 测试连接). */
+/** Live operator and registered scope, in the caller's RC transaction (the same authority as 测试连接). */
 async function authorize(trx: Queryable, operator: YidaSavedConnectionActor) {
-  try { await assertAutomationIntegrationActor(trx, operator) }
+  let membership: YidaMembership
+  try { membership = await lockYidaOperator(trx, operator) }
   catch (error) {
     if (error && typeof error === 'object' && !types.isProxy(error)
       && Object.getPrototypeOf(error) === AutomationActorAuthorityError.prototype
@@ -183,7 +184,7 @@ async function authorize(trx: Queryable, operator: YidaSavedConnectionActor) {
   const anchors = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
   const anchor = anchors.rows[0] as Row | undefined
   if (anchors.rows.length !== 1 || !anchor || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
-  const identity = resolveYidaIdentity(trx, operator, anchor)
+  const identity = resolveYidaIdentity(trx, operator, anchor, membership)
   if (!identity) fail('DENIED')
   if (typeof anchor.command_id !== 'string' || !UUID.test(anchor.command_id)) fail('UNAVAILABLE')
   return { commandId: anchor.command_id, fixedActor: yidaFixedActor(identity) }

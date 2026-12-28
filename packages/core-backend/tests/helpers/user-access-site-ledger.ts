@@ -144,6 +144,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/db/migrations/zzzz20261118090000_admin_grant_actor_inputs.ts': { sites: { rowLock: 1 }, state: 'migration' },
   'packages/core-backend/src/db/migrations/zzzz20261209210000_attendance_roster_edit.ts': { sites: { factWrite: 4 }, state: 'migration' },
   'packages/core-backend/src/db/migrations/zzzz20261223220000_org_home_organization.ts': { sites: { factWrite: 3 }, state: 'migration' },
+  'packages/core-backend/src/db/migrations/zzzz20261228090000_add_yida_owner_permission.ts': { sites: { factWrite: 2 }, state: 'migration' },
   'packages/core-backend/src/directory/access-graph-mutex.ts': { sites: { rowLock: 1, write: 1, lockHelper: 1, declaration: 1 }, state: 'row-helper', note: 'Row locks and generation writes for callers that have declared the same users at their own entry.' },
   'packages/core-backend/src/directory/connection-disable.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'Updates directory_integrations config, sync_enabled and updated_at under the source freeze lock.' },
   'packages/core-backend/src/directory/org-directory-sources.ts': { sites: { factWrite: 1 }, state: 'writer-unverified', note: 'MO-A1b discard: deletes the directory_integrations rows of one never-synced directory source, in the command transaction, after the connections, their runs and the source are locked and every referencing row is counted (none may exist). Touches no users row.' },

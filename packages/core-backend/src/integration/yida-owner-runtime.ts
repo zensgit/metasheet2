@@ -1,8 +1,9 @@
 import { types } from 'node:util'
-import { resolveYidaIdentity, yidaFixedActor, yidaOperator } from './yida-owner-identity'
+import { resolveYidaIdentity, yidaFixedActor, yidaOperator, yidaOwnerRoleEnabled } from './yida-owner-identity'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import {
   createInternalYidaSendExecutionAuthority,
+  YidaSendApprovalError,
   yidaSendApprovalErrorCode,
   type YidaSendExecutionPrimitives,
   type YidaSourceBindingReauthorizer,
@@ -475,17 +476,29 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
       // Queue work only after the ORIGINAL promise is recorded. This also
       // handles a plugin factory synchronously requesting deactivation.
       run.pending = Promise.resolve().then(async () => {
+        let approverMismatch = false
         try {
           checkpoint()
-          const identity = resolveYidaIdentity(null, operator, 'candidate') ?? fail('UNAVAILABLE')
+          // The plugin's two factories are synchronous and need the fixed scope
+          // before admission starts. Only in role mode, look up the immutable id
+          // without taking locks. No permission or material is read here. Every
+          // action still locks the operator and verifies the actual target itself.
+          const roleMode = yidaOwnerRoleEnabled()
+          const identity = roleMode ? await database.transaction(async trx => {
+            const target = await trx.query(`SELECT owner_id FROM integration_yida_approved_target
+              WHERE slot = 1 AND tenant_id = $1 AND workspace_id IS NULL`, [operator.tenantId])
+            if (target.rows.length !== 1) throw new YidaSendApprovalError('NOT_FOUND')
+            return Object.freeze({ fixedOwnerId: id(target.rows[0].owner_id), operatorId: operator.actorId, tenantId: operator.tenantId })
+          }) : resolveYidaIdentity(null, operator, 'candidate') ?? fail('UNAVAILABLE')
           const primitives = state.createPrimitives(yidaFixedActor(identity))
           checkpoint()
           // Captured once per run: a switch flip mid-run cannot widen this authority.
           const authority = createInternalYidaSendExecutionAuthority({ database, security, context: operator, primitives,
+            ...(roleMode ? { fixedOwnerId: identity.fixedOwnerId } : {}),
             ...(multiTargetOn() ? { multiTarget: true } : {}), ...(sheetSourceOn() ? { sheetSource: true } : {}),
             unboundTestTargetRefs: unboundTestTargetRefs(),
             ...(checkSetting ? { checkSetting } : {}),
-            ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) })
+            ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}) }, () => { approverMismatch = true })
           checkpoint()
           return await checked(() => work(authority, state, Object.freeze({ ...identity, workspaceId: null }),
             checkpoint, controller.signal, tracked, database))
@@ -494,6 +507,8 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
           // cancellation to UNAVAILABLE. Local lifetime/control takes priority
           // without reading that foreign error or pretending its work settled.
           try { checkpoint() } catch (control) { closeError(control) }
+          // Restore only a host-confirmed refusal. Never inspect a plugin error.
+          if (approverMismatch) throw new YidaSendApprovalError('APPROVER_MISMATCH')
           closeError(error)
         }
         finally {

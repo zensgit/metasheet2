@@ -15,6 +15,7 @@ import express from 'express'
 import { Pool, type PoolClient } from 'pg'
 import winston from 'winston'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { YIDA_SUBJECT_ENSURE } from '../utils/yida-subject-version'
 import { lockYidaInitializationSlot, provisionYidaInitializationAnchor, type YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaConnectionTestRuntime, type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
@@ -332,6 +333,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     schema = 'yida_connection_test_' + randomUUID().replaceAll('-', '')
     await admin.query(`CREATE SCHEMA ${ident(schema)}`); await admin.query(`SET search_path TO ${ident(schema)}`)
     await admin.query(`CREATE TABLE user_roles(user_id text,role_id text);
+      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now());
       CREATE TABLE role_permissions(role_id text,permission_code text);
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
@@ -388,7 +390,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       tokenRetained: false, externalWriteAttempted: false, canSend: false })
     expect(tokenBodies).toEqual([pair()])
     expect(sql.filter(text => text === 'BEGIN')).toHaveLength(1); expect(sql.at(-1)).toBe('COMMIT')
-    expect(sql.some(text => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(text))).toBe(false)
+    expect(sql.filter(text => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(text))).toEqual([YIDA_SUBJECT_ENSURE])
     expect(await counts()).toEqual(before)
     expect(JSON.stringify(result).includes('synthetic-probe-access-token')).toBe(false)
   })
@@ -515,7 +517,6 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     await admin.query(YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
     await admin.query(`CREATE TABLE meta_views(id text PRIMARY KEY,sheet_id text,filter_info jsonb);
       CREATE TABLE meta_records(id text PRIMARY KEY,sheet_id text,data jsonb,version integer NOT NULL DEFAULT 1);
-      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now());
       CREATE TABLE sheet_permission_versions(sheet_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now())`)
     await admin.query(`INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id)
       VALUES('reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
@@ -1029,7 +1030,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     for (const target of [targetRef, thirdRef]) {
       for (const recordId of ['shown', 'second']) items.push(await reviewedItem(target, recordId))
     }
-    expect((await admin.query('SELECT * FROM subject_authorization_versions')).rows).toEqual([])
+    expect((await admin.query('SELECT subject_id, version::int FROM subject_authorization_versions')).rows)
+      .toEqual([{ subject_id: owner.actorId, version: 1 }])
     const approve = (command: Row) => http('POST', '/approvals', command)
     const { selection, command } = items[0]
     const badPlan = { ...command, planDigest: '0'.repeat(64) }

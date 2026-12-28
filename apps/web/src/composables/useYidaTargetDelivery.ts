@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect, type ComputedRef } from 'vue'
 import { buildYidaStaticPlan, type YidaStaticRowIssue } from '../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { randomUuid } from '../utils/uuid'
-import { YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
+import { YIDA_APPROVER_REQUIRED, YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
   type YidaOwnerObservation, type YidaOwnerPreview } from '../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 
@@ -98,7 +98,11 @@ function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {
   if (!rowDataErrors[code]) item.hideContent = true
   item.selected = false
   item.excluded = 'review'
-  if (code.endsWith('_DENIED')) {
+  if (code === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH') {
+    item.uncertain = false
+    item.excluded = 'denied'
+    item.error = YIDA_APPROVER_REQUIRED
+  } else if (code.endsWith('_DENIED')) {
     item.excluded = 'denied'
     item.error = '无权访问此项或来源已不可用，请核对权限并重新预览。'
   } else if (code.endsWith('_IDENTITY_RESERVED')) {
@@ -225,6 +229,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (item.authorizing) return '正在授权'
     if (item.approvalUnknown) return current(item) ? '授权结果待核对' : '历史授权结果待核对，不能加入当前清单'
     if (item.uncertain) return '结果待核实，已暂停发送'
+    if (item.excluded === 'denied') return '无权'
     const state = item.observed?.delivery?.status
     if (state === 'acknowledged') return '已收到成功应答，业务结果待核实'
     if (state === 'outcome_unknown') return '结果未知，请核对宜搭，禁止重发'
@@ -238,7 +243,6 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (item.grant && !unexpired(item.grant)) return '授权已过期，请重新预览'
     if (item.excluded === 'filtered') return '不在目标范围，已跳过'
     if (item.excluded === 'duplicate') return '重复，已跳过'
-    if (item.excluded === 'denied') return '无权'
     if (item.excluded) return '待核对'
     if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，撤销或等到原授权到期后才能重新预览' : '不在本次清单'
     if (item.hideContent && revocable(item)) return '请撤销原授权后重新预览'
@@ -396,7 +400,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       }
       if (generation !== round.value || signal.aborted) return
       const acknowledged = handled.filter(i => i.observed?.delivery?.status === 'acknowledged').length
-      const failed = handled.filter(i => i.observed?.retryAvailable === true).length
+      const failed = handled.filter(i => i.observed?.retryAvailable === true || (i.excluded === 'denied' && !i.uncertain)).length
       const waiting = frozen.filter(i => !handled.includes(i) && sendable(i)).length
       const expired = frozen.length - handled.length - waiting
       progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${handled.length - acknowledged - failed} 项`
@@ -420,7 +424,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
         const result = await props.client.observe(item.grant.grantId, signal)
         accept(item, result)
         item.retryNeedsObservation = false
-      } catch (error) { failure(item, error); item.uncertain = true }
+      } catch (error) { item.uncertain = true; failure(item, error) }
     })
   }
   function revoke(item: YidaDelivery) {
@@ -431,7 +435,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
         const result = await props.client.revoke(item.grant.grantId, signal)
         if (result.status !== 'revoked' || !result.revoked) throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID')
         accept(item, { approval: result, delivery: null })
-      } catch (error) { failure(item, error); item.uncertain = true }
+      } catch (error) { item.uncertain = true; failure(item, error) }
     })
   }
   return { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,

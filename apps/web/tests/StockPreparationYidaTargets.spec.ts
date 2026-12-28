@@ -794,6 +794,25 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-target-preview')
     expect(sent('/target-settings/draft').at(-1)).toMatchObject({ version: 2 })
   })
+  it.each(['submit', 'retry'])('treats a different approver as a clear refusal on %s', async action => {
+    await open(); await prepare([2]); await approve(2)
+    if (action === 'retry') {
+      fetchSpy.mockResolvedValueOnce(ok(submitted(2, 'prepared', true)))
+      await click('sp-send', row(2))
+      await click('sp-retry-check', row(2))
+    }
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH' } }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } }))
+    await click(action === 'retry' ? 'sp-retry' : 'sp-send', row(2))
+    expect(row(2).textContent).toContain('只有批准此行的人才能提交或重试')
+    expect(row(2).textContent).not.toMatch(/结果待核实|结果未确认|可能已重试/u)
+    expect(find('sp-retry')).toBeNull()
+    expect(find('sp-send')).toBeNull()
+    if (action === 'submit') {
+      expect(find('sp-revoke')).toBeTruthy()
+      expect(q('sp-batch-progress').textContent).toContain('明确失败 1 项 · 其余待核对 0 项')
+    }
+  })
   it('needs renewed server proof after a lost retry reply and uses the same retry submission id', async () => {
     await open(); await prepare([2]); await approve(2)
     fetchSpy.mockResolvedValueOnce(ok(submitted(2, 'prepared', true)))

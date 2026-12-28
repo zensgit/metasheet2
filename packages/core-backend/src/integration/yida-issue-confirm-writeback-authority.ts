@@ -1,8 +1,8 @@
-import { resolveYidaIdentity, type YidaIdentity } from './yida-owner-identity'
+import { lockYidaOperator, resolveYidaIdentity, type YidaIdentity } from './yida-owner-identity'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { lockAuthorizationVersionsForAdmission } from '../multitable/authz-version-protocol'
 import { resolveSheetCapabilitiesForAccess } from '../multitable/permission-service'
-import { AutomationActorAuthorityError, assertAutomationIntegrationActor } from './automation-live-authority'
+import { AutomationActorAuthorityError } from './automation-live-authority'
 
 /**
  * YiDa 发料确认日期回写 — THE HOST LIVE RE-CHECK (design baseline v2.3 §7.3, decision D13 a; slice Y9).
@@ -11,7 +11,7 @@ import { AutomationActorAuthorityError, assertAutomationIntegrationActor } from 
  * under the sheet write lease, right before it reads the registered project sheet and patches its one machine cell.
  * The plugin db cannot read users / roles, so the host answers, from rows it locks in ONE fresh read-committed
  * transaction of its own (never the send's, never a request, never the 60 s RBAC cache):
- *   1. the actor is still a LIVE integration admin of this tenant — `assertAutomationIntegrationActor`, the exact
+ *   1. the actor is still a LIVE integration admin with YiDa authority in this tenant — `lockYidaOperator`, the exact
  *      proof every owner route runs (DENIED → false);
  *   2. a stock-prep operator code reaches the actor THROUGH A ROLE (D13 a, "经角色授予"): role-granted
  *      `stock-prep:admin`, or role-granted `stock-prep:operate` together with `stock-prep:read` (the operate tier of
@@ -84,12 +84,12 @@ async function issueConfirmAuthorityVerdict(trx: Queryable,
   // The D21 helper's locked rows (sheet + subject version rows, then the live-authority rows, FOR SHARE).
   const locked = await lockAuthorizationVersionsForAdmission(trx, { sheetIds: [sheetId], actorId: operatorId, tenantId })
   try {
-    await assertAutomationIntegrationActor(trx, operator)
+    const membership = await lockYidaOperator(trx, operator, locked.subjectVersion)
+    if (resolveYidaIdentity(trx, operator, { tenant_id: tenantId, owner_id: ownerId }, membership)?.fixedOwnerId !== ownerId) return false
   } catch (error) {
     if (error instanceof AutomationActorAuthorityError && error.code === 'AUTOMATION_ACTOR_AUTHORITY_DENIED') return false
     throw error
   }
-  if (resolveYidaIdentity(trx, operator, { tenant_id: tenantId, owner_id: ownerId })?.fixedOwnerId !== ownerId) return false
   const roleCodes = locked.authority.rolePermissions.map(row => row.permissionCode.trim())
   if (!issueConfirmRoleGrantSatisfied(roleCodes)) return false
   const query = (sql: string, params?: unknown[]) => trx.query(sql, params)

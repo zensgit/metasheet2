@@ -1,10 +1,8 @@
 import { types } from 'node:util'
 import type { Request } from 'express'
-import { lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz-version-protocol'
 import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
-import { assertAutomationIntegrationActor } from './automation-live-authority'
-import { resolveYidaIdentity, type YidaIdentity, type YidaOwnerScope } from './yida-owner-identity'
+import { lockYidaOperator, resolveYidaIdentity, type YidaIdentity, type YidaOwnerScope } from './yida-owner-identity'
 import {
   lockYidaInitializationSlot, YidaInitializationError, type YidaInitializationDatabase,
   type YidaInitializationCode, yidaInitializationErrorCode,
@@ -204,15 +202,15 @@ export function createYidaTargetSettings(deps: Dependencies) {
     return deps.database.transaction(async trx => {
       // As with draft previews, roll back any local permission-version initialization on reads.
       if (mode === 'history') await trx.query('SAVEPOINT yida_history')
-      if (mode) await lockSubjectAuthorizationVersionForAdmission(trx, operator.actorId)
-      await assertAutomationIntegrationActor(trx, operator)
+      const membership = await lockYidaOperator(trx, operator)
       await lockYidaInitializationSlot(trx)
-      // Keep the owner predicate on the locking read, including for denied callers.
-      const candidate = resolveYidaIdentity(trx, operator, 'candidate') ?? fail('DENIED')
-      const anchor = await trx.query(`SELECT command_id,owner_id,tenant_id FROM public.integration_yida_initialization_anchor
-        WHERE slot=1 AND tenant_id=$1 AND owner_id=$2 AND workspace_id IS NULL FOR SHARE`, [candidate.tenantId, candidate.fixedOwnerId])
+      // Only role mode learns the fixed id from this tenant's registration.
+      const anchor = membership ? await trx.query(`SELECT command_id,owner_id,tenant_id FROM public.integration_yida_initialization_anchor
+        WHERE slot=1 AND tenant_id=$1 AND workspace_id IS NULL FOR SHARE`, [operator.tenantId])
+        : await trx.query(`SELECT command_id,owner_id,tenant_id FROM public.integration_yida_initialization_anchor
+        WHERE slot=1 AND tenant_id=$1 AND owner_id=$2 AND workspace_id IS NULL FOR SHARE`, [operator.tenantId, operator.actorId])
       if (anchor.rows.length !== 1) fail('DENIED')
-      const identity = resolveYidaIdentity(trx, operator, anchor.rows[0])
+      const identity = resolveYidaIdentity(trx, operator, anchor.rows[0], membership)
       if (!identity) fail('DENIED')
       check()
       const result = await work(trx, identity, text(anchor.rows[0].command_id))

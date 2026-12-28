@@ -3,8 +3,8 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getRequestContextStorage } from '../context/request-context'
 import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logger'
 import { DEFAULT_ENCRYPTION_KEY, DEFAULT_ENCRYPTION_SALT, getEncryptionMaterialIssues } from '../security/encrypted-secrets'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
-import { resolveYidaIdentity, yidaFixedActor } from './yida-owner-identity'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
 import { readYidaCredentialGeneration, type YidaBindingVerifier, type YidaCredentialGeneration } from './yida-effective-binding'
 import { rotateYidaCredentials, type YidaRotationFormCheck, type YidaRotationInput,
   type YidaRotationProducer, type YidaRotationResult } from './yida-credential-rotation-runtime'
@@ -366,7 +366,8 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => checked(() => raw.query(sql, params)) })
             // The trusted provider pins RC before this function. Actual PG probes
             // reject transaction-marker forgery/autocommit, not just a TS marker.
-            try { await checked(() => assertAutomationIntegrationActor(trx, operator)) }
+            let membership: YidaMembership
+            try { membership = await checked(() => lockYidaOperator(trx, operator)) }
             catch (error) {
               checkpoint()
               if (error && typeof error === 'object' && !types.isProxy(error)
@@ -381,7 +382,7 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             if (anchors.rows.length !== 1 || anchor.slot !== 1 || anchor.workspace_id !== null) fail('UNAVAILABLE')
             let commandId: string
             try { commandId = command(anchor.command_id) } catch { fail('UNAVAILABLE') }
-            const identity = resolveYidaIdentity(trx, operator, anchor) ?? fail('DENIED')
+            const identity = resolveYidaIdentity(trx, operator, anchor, membership) ?? fail('DENIED')
             const fixedActor = yidaFixedActor(identity)
             const { fixedOwnerId, tenantId } = identity
             if (importInput && importInput.commandId !== commandId) fail('CONFLICT')

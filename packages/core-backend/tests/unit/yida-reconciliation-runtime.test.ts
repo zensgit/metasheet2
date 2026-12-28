@@ -4,8 +4,8 @@ import {
   type YidaReconciliationInput, type YidaReconciliationRuntimeBinding,
 } from '../../src/integration/yida-reconciliation-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
-import * as identity from '../../src/integration/yida-owner-identity'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // R-71 ⑦.5 reconciliation host runtime (RC18): switch, live-ACL + anchor-owner authorization, closed input and
 // closed view, lifecycle drain. The actual live-ACL code runs over a synthetic query model; the plugin port is a
@@ -23,7 +23,7 @@ const view = (patch: Row = {}) => Object.freeze({ runId, commandId, targetRef: '
   nextPageNumber: 2, pagesDone: 1, totalCountFirst: 0, totalCountLast: 0, counts: counts(), lastErrorCode: null, tokenIssued: true,
   canSend: false, externalWriteAttempted: false, businessVerified: false, historyVerified: false, formOwnershipVerified: false, ...patch })
 
-function fixture(options: { anchor?: Row | null; denied?: boolean; enablement?: unknown; multiTarget?: unknown
+function fixture(options: { member?: boolean; anchor?: Row | null; denied?: boolean; enablement?: unknown; multiTarget?: unknown
   step?: (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>; abandon?: (input: unknown) => Promise<unknown> } = {}) {
   let enablement: unknown = Object.hasOwn(options, 'enablement') ? options.enablement : 'true'
   const anchor = options.anchor === undefined ? { slot: 1, owner_id: actor.actorId, tenant_id: actor.tenantId, workspace_id: null } : options.anchor
@@ -32,10 +32,13 @@ function fixture(options: { anchor?: Row | null; denied?: boolean; enablement?: 
     let rows: Row[] = []
     const user = params?.[0]
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
-    else if (/FROM user_roles\b/u.test(text)) rows = options.denied ? [] : [{ role_id: 'admin' }]
-    else if (/FROM role_permissions\b|FROM user_permissions\b/u.test(text)) rows = []
+    else if (/FROM user_roles\b/u.test(text)) rows = options.denied ? [] : [{ role_id: options.member ? 'yida_members' : 'admin' }]
+    else if (/FROM role_permissions\b/u.test(text)) rows = options.member ? [{ role_id: 'yida_members', permission_code: 'admin:yida-operate' }] : []
+    else if (/FROM user_permissions\b/u.test(text)) rows = []
     else if (/FROM users\b/u.test(text)) rows = [{ id: user, role: options.denied ? 'user' : 'admin', is_active: true, activation_status: 'activated', permissions: [] }]
     else if (/FROM user_orgs\b/u.test(text)) rows = [{ user_id: user, org_id: params?.[1], is_active: true }]
     else if (/FROM user_namespace_admissions\b/u.test(text)) rows = []
@@ -70,22 +73,20 @@ async function code(promise: Promise<unknown>): Promise<string | undefined> {
 describe('YiDa ⑦.5 reconciliation host runtime', () => {
   it('checks the operator and gives the reconciliation plugin only the fixed owner on each entry', async () => {
     const operator = { ...actor, actorId: 'synthetic-operator' }
-    const resolve = vi.spyOn(identity, 'resolveYidaIdentity').mockReturnValue({
-      fixedOwnerId: actor.actorId, operatorId: operator.actorId, tenantId: actor.tenantId,
-    })
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
     try {
-      const f = fixture()
+      const f = fixture({ member: true })
       await f.runtime.createPluginCapability().activate(f.binding)
       await f.runtime.step(operator, input())
       await f.runtime.inspect(operator, { runId })
       await f.runtime.abandon(operator, {})
-      expect(resolve).toHaveBeenCalledTimes(3)
-      for (const args of resolve.mock.calls) expect(args).toEqual([expect.anything(), operator,
-        expect.objectContaining({ owner_id: actor.actorId, tenant_id: actor.tenantId })])
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql === YIDA_SUBJECT_SHARE || sql.includes('FROM user_roles')))
+        .toEqual(f.created.flatMap(() => [[YIDA_SUBJECT_SHARE, [operator.actorId]], [expect.stringContaining('FROM user_roles'), [operator.actorId]]]))
+      expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM role_permissions'))).toHaveLength(3)
       expect(f.created.map(config => (config as Row).context)).toEqual([actor, actor, actor])
       expect(vi.mocked(f.query).mock.calls.filter(([sql]) => sql.includes('FROM users')).map(([, params]) => params))
         .toEqual([[operator.actorId], [operator.actorId], [operator.actorId]])
-    } finally { resolve.mockRestore() }
+    } finally { vi.unstubAllEnvs() }
   })
 
   it('authorizes, then hands the actor context and a closed input to the plugin port and returns a closed view', async () => {

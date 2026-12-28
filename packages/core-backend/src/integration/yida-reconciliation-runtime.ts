@@ -1,14 +1,14 @@
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
-import { resolveYidaIdentity, yidaFixedActor } from './yida-owner-identity'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, resolveYidaIdentity, yidaFixedActor, type YidaMembership } from './yida-owner-identity'
 import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
 
 // R-71 ⑦.5 cut-over reconciliation (design baseline v2.3 §8): the FOURTH host-private YiDa runtime, beside the
 // owner, initialization and connection-test runtimes, which stay untouched. Its own default-OFF switch
 // INTEGRATION_YIDA_RECONCILE_READ_ENABLED (exact literal 'true'); it never reads the send switch, so a
-// reconciliation can run while sending stays off. Each call re-proves live integration admin + the anchor
-// owner/tenant (slot 1) in its own short transaction, commits it, and only then lets the plugin port read.
+// reconciliation can run while sending stays off. Each call checks the operator against the registration
+// in its own short transaction, commits it, and only then lets the plugin port read.
 // The plugin port reads YiDa page by page (fixed token + search endpoints only) and inserts local evidence;
 // it has no form-transport path. This runtime receives a closed, values-free view only.
 export type YidaReconciliationActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
@@ -224,7 +224,8 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
           checkpoint()
           const fixedActor = await transaction(async raw => {
             const trx: Queryable = Object.freeze({ query: (sql: string, params?: unknown[]) => { checkpoint(); return raw.query(sql, params) } })
-            try { await assertAutomationIntegrationActor(trx, operator) }
+            let membership: YidaMembership
+            try { membership = await lockYidaOperator(trx, operator) }
             catch (error) {
               checkpoint()
               if (error && typeof error === 'object' && !types.isProxy(error)
@@ -235,7 +236,7 @@ export function createYidaReconciliationRuntime(dependencies: YidaReconciliation
             const anchors = await trx.query('SELECT slot,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
             const anchor = anchors.rows[0]
             if (anchors.rows.length !== 1 || anchor.slot !== 1 || anchor.workspace_id !== null) fail('DENIED')
-            const identity = resolveYidaIdentity(trx, operator, anchor)
+            const identity = resolveYidaIdentity(trx, operator, anchor, membership)
             if (!identity) fail('DENIED')
             checkpoint()
             return yidaFixedActor(identity)

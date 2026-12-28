@@ -628,6 +628,17 @@ describe('StockPreparationYidaOwnerSendPanel explicit owner controls', () => {
     expect(absent('submit')).toBe(true)
   })
 
+  it('explains an approver mismatch without suggesting the submission may have succeeded', async () => {
+    await approve()
+    fetchSpy.mockResolvedValueOnce(error('YIDA_SEND_APPROVAL_APPROVER_MISMATCH', 403))
+    await click('submit')
+    expect(q('error').textContent).toBe('YIDA_SEND_APPROVAL_APPROVER_MISMATCH')
+    expect(q('approver-mismatch').textContent).toContain('只有批准此行的人才能提交或重试')
+    expect(absent('submit-uncertain')).toBe(true)
+    expect(q<HTMLButtonElement>('submit').disabled).toBe(true)
+    expect(q<HTMLButtonElement>('revoke').disabled).toBe(false)
+  })
+
   it('the frozen notice names the grant id and the durable record; the uncertain hint needs a submission and an error', async () => {
     await save(); await selectRow()
     fetchSpy.mockResolvedValueOnce(error('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503))
