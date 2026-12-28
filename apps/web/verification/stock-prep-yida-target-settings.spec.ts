@@ -102,6 +102,32 @@ async function openTargetEditor(page: Page, baseURL: string | undefined, form = 
 }
 
 for (const [device, width, height] of [['desktop', 1360, 1000], ['mobile', 390, 844]] as const) {
+  test('宜搭配置 · ' + device + ' · 选项随表单字段带出，手工改动后显示差异，点按钮才换回', async ({ page, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height })
+    const form = catalog(2)
+    Object.assign(form.fields[0], { label: '设备编号', componentName: 'SelectField', options: ['设备甲', '设备乙'] })
+    const { unmocked, editor } = await openTargetEditor(page, baseURL, form)
+    await editor.getByTestId('sp-target-add-pair').click()
+    await editor.getByTestId('sp-target-add-picker').selectOption('component0')
+    await editor.getByTestId('sp-target-column-component0').selectOption('column0')
+    const box = editor.getByTestId('sp-choice-options-component0')
+    const note = editor.getByTestId('sp-choice-form-component0')
+    await expect(box).toHaveValue('设备甲\n设备乙')
+    await expect(note).toContainText('共 2 个，与上面一致')
+    await note.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('yida-form-options-' + device + '.png'), animations: 'disabled' })
+    await box.fill('设备甲\n设备丙')
+    await expect(note).toContainText('表单里有、上面没有：设备乙')
+    await expect(note).toContainText('上面有、表单里没有：设备丙')
+    await expect(box).toHaveValue('设备甲\n设备丙')
+    await page.screenshot({ path: testInfo.outputPath('yida-form-options-differ-' + device + '.png'), animations: 'disabled' })
+    expect(await note.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await note.getByRole('button', { name: '改用表单的选项' }).click()
+    await expect(box).toHaveValue('设备甲\n设备乙')
+    await expect(box).toBeFocused()
+    expectNoUnmockedRoutes(unmocked)
+  })
+
   test('宜搭配置 · ' + device + ' · 项目号可对应不同设备编号，单选与多选均可本地试算', async ({ page, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height })
     const form = catalog(2)

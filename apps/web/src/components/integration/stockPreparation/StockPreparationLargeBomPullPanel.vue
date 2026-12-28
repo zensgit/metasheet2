@@ -243,12 +243,14 @@ const appliedCountsSentence = computed<string>(() => {
 const ENDED_PHASES: readonly StockPreparationLargeBomPullState['phase'][] = ['confirm_required', 'write_declined', 'done', 'failed']
 /** The background pull lives on this page: until it has ended, leaving the page cuts it off. */
 const running = computed<boolean>(() => !ENDED_PHASES.includes(state.phase))
+/** Nothing is left to ask: the write goes on whatever project the page shows. */
+const writing = computed<boolean>(() => state.phase === 'applying')
 const readTime = computed(() => {
   if (!state.readAt) return ''
   const date = new Date(state.readAt)
   return Number.isFinite(date.getTime()) ? formatLocalTimestamp(date).slice(11, 16) : ''
 })
-defineExpose({ running, readTime })
+defineExpose({ running, writing, readTime })
 
 /** Emitted at most once per mount: a completion is a fact, not a repeating state. */
 let announcedCompletion = false

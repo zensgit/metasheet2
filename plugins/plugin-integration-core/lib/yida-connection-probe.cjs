@@ -8,7 +8,8 @@
 // form write, no persistence, no send switch and no token client cache.
 // probeForm() (ADR addendum 2026-11-23, its own default-OFF host switch) uses that one
 // token for exactly one READ of the form's component definitions, then drops it; the
-// host receives { outcome, form } with field IDs, labels and component names only.
+// host receives { outcome, form } with field IDs, labels, component names and, for a choice control
+// whose list is certain, its option values only.
 
 const { types: { isProxy } } = require('node:util')
 const { ReadableStream, ReadableStreamDefaultReader } = require('node:stream/web')
@@ -77,6 +78,8 @@ const LOCALIZED_COMPONENTS = new Map([
   ['数值', 'NumberField'], ['数字', 'NumberField'],
   ['下拉单选', 'SelectField'], ['单选', 'RadioField'], ['下拉多选', 'MultiSelectField'], ['多选', 'CheckboxField'],
 ])
+const CHOICE_CONTROLS = new Set(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])
+const FORM_MAX_OPTIONS = 64
 // eslint-disable-next-line no-control-regex -- refuse control characters in the private query values and labels.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get
@@ -193,6 +196,86 @@ function labelOf(value, typed) {
   const trimmed = text.trim()
   return trimmed.length <= 256 && !CONTROL.test(trimmed) ? trimmed : ''
 }
+// Option values of one choice control (ADR addendum 2026-12-25). DingTalk types `props` as `any` and the shape has
+// not been seen on a real form, so this is all or nothing: anything not understood gives undefined, never a failed
+// read, and the operator types the list as before. The work is bounded by the byte cap on the whole answer.
+const LIST_SOURCE = /data_?source|remote|linkage|relat|search|async|request|fetch|url/i
+const OPTION_KEYS = new Set(['text', 'value', 'sid', 'defaultChecked', 'disable', 'disabled', 'hidden'])
+function blank(value) {
+  return value === undefined || value === null || value === false || value === ''
+    || (Array.isArray(value) && value.length === 0) || (plainObject(value) && Object.keys(value).length === 0)
+}
+// A public form tool (github.com/openyida/openyida, lib/app/create-form.js) also writes the source settings on a list
+// typed by hand: type 'custom', no address, no formula. Those settings are judged by what they hold, and a setting
+// not known here must be blank. The fetch hooks do nothing without an address.
+const SEARCH_KEYS = new Set(['dataType', 'type', 'beforeFetch', 'afterFetch'])
+function noSearch(value) {
+  return blank(value) || (plainObject(value) && value.url === '' && Object.keys(value).every(key => SEARCH_KEYS.has(key) || blank(value[key])))
+}
+function noFormula(value) {
+  return blank(value) || (plainObject(value) && Object.keys(value).every(key => blank(value[key])
+    || (key === 'event' && plainObject(value.event) && Object.values(value.event).every(blank))))
+}
+function sameList(value, values) {
+  const own = optionValues(value)
+  return own !== undefined && own.length === values.length && own.every(item => values.includes(item))
+}
+function customSource(value, values) {
+  return blank(value) || (plainObject(value) && value.complexType === 'custom' && Object.keys(value).every((key) => {
+    // The stash keeps typed options while another source type is chosen; it is not the list in use.
+    if (key === 'complexType' || key === 'customStashOptions') return true
+    if (key === 'options') return sameList(value.options, values)
+    if (key === 'formula') return noFormula(value.formula)
+    return key === 'searchConfig' ? noSearch(value.searchConfig) : blank(value[key])
+  }))
+}
+// A list that may be loaded or replaced at run time is not the list in `dataSource`. showSearch only adds a search
+// box; filterLocal: false tells the control that a server does the filtering.
+function listedElsewhere(props, values) {
+  return Object.keys(props).some((key) => {
+    const value = props[key]
+    if (key === 'dataSource' || (key === 'showSearch' && typeof value === 'boolean')) return false
+    if (key === 'filterLocal') return value !== true
+    if (key === 'dataSourceType') return !blank(value) && value !== 'custom'
+    if (key === 'searchConfig') return !noSearch(value)
+    if (key === 'defaultDataSource') return !customSource(value, values)
+    return LIST_SOURCE.test(key) && !blank(value)
+  })
+}
+function optionText(text) {
+  // Like a label, the i18n object may arrive serialized as JSON.
+  if (typeof text === 'string' && text.length <= 4096 && text.trimStart().startsWith('{')) {
+    try { text = JSON.parse(text) } catch { return undefined }
+  }
+  return plainObject(text) ? text.zh_CN : text
+}
+function optionValue(entry) {
+  if (!plainObject(entry) || Object.keys(entry).some(key => !OPTION_KEYS.has(key))) return undefined
+  // Unknown whether YiDa accepts a disabled or hidden option from outside, so such a list is not offered at all.
+  if (['disable', 'disabled', 'hidden'].some(key => (entry[key] ?? false) !== false)) return undefined
+  const { text, value } = entry
+  if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
+    || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) return undefined
+  // With two different strings it is unknown which one the form stores.
+  if (text !== undefined && text !== null && text !== value && optionText(text) !== value) return undefined
+  return value
+}
+function optionValues(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > FORM_MAX_OPTIONS) return undefined
+  const values = new Set()
+  for (const entry of list) {
+    const value = optionValue(entry)
+    if (value === undefined || values.has(value)) return undefined
+    values.add(value)
+  }
+  return [...values]
+}
+function optionsOf(props) {
+  if (typeof props === 'string') { try { props = JSON.parse(props) } catch { return undefined } }
+  if (!plainObject(props)) return undefined
+  const values = optionValues(props.dataSource)
+  return values === undefined || listedElsewhere(props, values) ? undefined : Object.freeze(values)
+}
 function componentOf(name, answer) {
   if (typeof name !== 'string' || !name || name.length > 64 || name.trim() !== name || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) {
     readFail('RESPONSE', answer, 'component_type')
@@ -256,9 +339,10 @@ function definitionFields(text, answer, typed) {
       else if (item.behavior == null || item.behavior === '') componentName = 'MissingBehaviorComponent'
       else if (item.behavior !== 'NORMAL') componentName = 'NonEditableComponent'
     }
+    const options = typed && parentId === null && CHOICE_CONTROLS.has(componentName) ? optionsOf(item.props) : undefined
     // Retain affirmative typed evidence only. Absence does not establish that a control is optional.
     fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId,
-      ...(typed && item.required === true ? { required: true } : {}) }))
+      ...(typed && item.required === true ? { required: true } : {}), ...(options ? { options } : {}) }))
   }
   if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')
   return Object.freeze(fields)

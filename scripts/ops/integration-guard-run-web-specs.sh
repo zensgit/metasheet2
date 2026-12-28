@@ -221,6 +221,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationProjectArchive \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
+  StockPreparationProjectListUrl \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \

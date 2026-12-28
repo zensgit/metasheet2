@@ -1166,7 +1166,7 @@ defineExpose({
     const matches = directoryProjects.value.filter(project => project.projectNo === no)
     return matches.length === 1 && typeof matches[0].projectName === 'string' ? matches[0].projectName.trim() : ''
   },
-  confirmRuleLeave: mayLeave,
+  confirmRuleLeave: () => mayLeave(),
 })
 const projectDeleteSucceeded = ref(false)
 let directoryGeneration = 0
@@ -2268,7 +2268,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
 async function openProjectByNo(no: string): Promise<void> {
   const target = no.trim()
   if (!target) return
-  if (target === openedProjectNo.value ? !confirmDrafts() : !confirmRuleLeave()) return
+  if (target === openedProjectNo.value ? !confirmDrafts(target) : !confirmRuleLeave(target)) return
   projectNoInput.value = target
   emit('select-project-no', target)
   await loadBoard(target)
@@ -2700,7 +2700,7 @@ function onHomeOpenMultitable(target?: { sheetId: string; viewId: string }): voi
 watch(() => props.projectNo, (next) => {
   const target = (next ?? '').trim()
   if (target === openedProjectNo.value) return
-  if (!confirmRuleLeave()) {
+  if (!confirmRuleLeave(target)) {
     emit('select-project-no', openedProjectNo.value)
     return
   }
@@ -2791,19 +2791,24 @@ function projectYidaCurrent(): boolean {
   return !checkBoardSession() && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
 }
 
-const confirmDrafts = provideWorkbenchDrafts(bi, () => fieldsChanged.value)
+const { confirmLeave: confirmDrafts, pullStop } = provideWorkbenchDrafts(bi, () => fieldsChanged.value)
 
 /** May the editors in 表设置 be left? A save in flight refuses before anything is asked: the YiDa one is checked here, the
  * rules refuse by themselves and come first. Then each asks about its own unsaved edits, and they close only when both
- * agree: a refusal keeps the edits of both. A changed session keeps none. */
-function mayLeave(): boolean {
+ * agree: a refusal keeps the edits of both. A changed session keeps none.
+ * A pull that would stop is asked about in one question, which names the unsaved edits as well. */
+function mayLeave(nextProjectNo = ''): boolean {
   if (checkBoardSession()) return true
-  return !projectYidaEl.value?.saving && (projectRulesEl.value?.mayLeave() ?? true)
-    && (projectYidaEl.value?.mayLeave() ?? true) && confirmDrafts()
+  if (projectYidaEl.value?.saving) return false
+  if (pullStop(nextProjectNo)) {
+    return !projectRulesEl.value?.saving
+      && confirmDrafts(nextProjectNo, Boolean(projectRulesEl.value?.dirty || projectYidaEl.value?.dirty))
+  }
+  return (projectRulesEl.value?.mayLeave() ?? true) && (projectYidaEl.value?.mayLeave() ?? true) && confirmDrafts(nextProjectNo)
 }
 
-function confirmRuleLeave(): boolean {
-  if (!mayLeave()) return false
+function confirmRuleLeave(nextProjectNo = ''): boolean {
+  if (!mayLeave(nextProjectNo)) return false
   projectRulesEl.value?.close()
   projectYidaEl.value?.close()
   return true
@@ -3014,7 +3019,7 @@ async function confirmLifecycle(): Promise<void> {
   const projectNo = openedProjectNo.value
   if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
   // Archiving closes the editors in 表设置.
-  if (action === 'archive' && !confirmRuleLeave()) return
+  if (action === 'archive' && !confirmRuleLeave(projectNo)) return
   const ticket = ++lifecycleGeneration
   const current = () => ticket === lifecycleGeneration && openedProjectNo.value === projectNo && !checkBoardSession()
   lifecycleBusy.value = true
