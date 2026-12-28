@@ -1621,5 +1621,114 @@ describe('MetaGridTable cell-edit commit reliability round 2 (P1, P3-A..D)', () 
       expect(patchSpy).toHaveBeenCalledWith('r0', 'due', '2027-01-20', 1)
       expect(gridDateInput(root)).toBeNull()
     })
+
+    function bubbleDblclick(target: Element) {
+      target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+    }
+
+    async function openLaidOutCell(
+      layout: 'flat' | 'grouped',
+      patch: ReturnType<typeof vi.fn>,
+      rows: MetaRecord[],
+      fields: MetaField[],
+    ) {
+      const root = mountGrid(rows, patch, {
+        visibleFields: fields,
+        ...(layout === 'grouped' ? { groupFields: [SCORE_FIELD] } : {}),
+      })
+      await flushUi()
+      expect(root.querySelector('[data-test="group-header"]') !== null).toBe(layout === 'grouped')
+      clickThenDblclick(cellAt(root, 0, 1))
+      await flushUi()
+      return root
+    }
+
+    it.each(['flat', 'grouped'] as const)('a valid date survives a bubbling dblclick and Enter commits it once %s', async (layout) => {
+      const patch = vi.fn()
+      const root = await openLaidOutCell(layout, patch, makeDateRows(), DATE_FIELDS)
+      const input = gridDateInput(root)!
+      typeInto(input, '2026-12-23')
+      await flushUi()
+      expect(input.value).toBe('2026-12-23')
+      expect(patch).not.toHaveBeenCalled()
+
+      bubbleDblclick(input)
+      await flushUi()
+      expect(gridDateInput(root)?.value).toBe('2026-12-23')
+      gridDateInput(root)!.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(patch.mock.calls).toEqual([['r0', 'due', '2026-12-23', 1]])
+      expect(gridDateInput(root)).toBeNull()
+    })
+
+    it.each(['flat', 'grouped'] as const)('a valid dateTime survives a bubbling dblclick and Enter commits it once %s', async (layout) => {
+      const patch = vi.fn()
+      const field: MetaField = { id: 'start', name: 'Start', type: 'dateTime', property: { timezone: 'Asia/Shanghai' } }
+      const rows = [{ id: 'r0', version: 1, data: { score: 10, start: '2026-06-18T06:30:00.000Z' } }]
+      const root = await openLaidOutCell(layout, patch, rows, [SCORE_FIELD, field])
+      const input = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')!
+      expect(input.value).toBe('2026-06-18 14:30')
+      typeInto(input, '2026-06-19 08:15')
+      await flushUi()
+      expect(input.value).toBe('2026-06-19 08:15')
+      expect(patch).not.toHaveBeenCalled()
+
+      bubbleDblclick(input)
+      await flushUi()
+      const kept = root.querySelector<HTMLInputElement>('[data-meta-datetime-input]')
+      expect(kept?.value).toBe('2026-06-19 08:15')
+      kept!.dispatchEvent(dateKey({ key: 'Enter', bubbles: true, cancelable: true }))
+      await flushUi()
+
+      expect(patch.mock.calls).toEqual([['r0', 'start', '2026-06-19T00:15:00.000Z', 1]])
+      expect(root.querySelector('[data-meta-datetime-input]')).toBeNull()
+    })
+
+    it.each(['flat', 'grouped'] as const)('an invalid-only date survives a bubbling dblclick and a click on another cell %s', async (layout) => {
+      const patch = vi.fn()
+      const root = await openLaidOutCell(layout, patch, makeDateRows(), DATE_FIELDS)
+      const input = gridDateInput(root)!
+      typeInto(input, '2027-02-29')
+      await flushUi()
+      expect(input.value).toBe('2027-02-29')
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(patch).not.toHaveBeenCalled()
+
+      bubbleDblclick(input)
+      await flushUi()
+      cellAt(root, 1, 0).click()
+      await flushUi()
+
+      expect(patch).not.toHaveBeenCalled()
+      expect(gridDateInput(root)?.value).toBe('2027-02-29')
+      expect(gridDateInput(root)?.getAttribute('aria-invalid')).toBe('true')
+    })
+
+    it.each(['flat', 'grouped'] as const)('two Next month clicks then a bubbling dblclick keep the month and staged day %s', async (layout) => {
+      const patch = vi.fn()
+      const root = await openLaidOutCell(layout, patch, makeDateRows(), DATE_FIELDS)
+      typeInto(gridDateInput(root)!, '2026-12-23')
+      await flushUi()
+      ;(root.querySelector('.ms-date__button') as HTMLButtonElement).click()
+      await flushUi()
+      const popup = () => root.querySelector('[data-ms-date-popup]')
+      expect(popup()).toBeTruthy()
+      const nextMonth = () => popup()!.querySelector('button[aria-label="Next month"]') as HTMLButtonElement
+      nextMonth().click()
+      nextMonth().click()
+      await flushUi()
+      const expectStagedFebruary = () => {
+        expect(popup()).toBeTruthy()
+        expect(popup()!.querySelector('.ms-cal__title')?.textContent).toBe('February 2027')
+        expect(popup()!.querySelector('[data-date="2027-02-23"]')?.getAttribute('tabindex')).toBe('0')
+        expect(gridDateInput(root)?.value).toBe('2026-12-23')
+        expect(patch).not.toHaveBeenCalled()
+      }
+      expectStagedFebruary()
+      bubbleDblclick(nextMonth())
+      await flushUi()
+      expectStagedFebruary()
+    })
   })
 })
