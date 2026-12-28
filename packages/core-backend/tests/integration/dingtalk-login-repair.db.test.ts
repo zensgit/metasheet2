@@ -939,10 +939,11 @@ suite('DingTalk controlled login repair', () => {
     async mode => {
       const { lockUserAccessShared, declareUserAccess } = await import('../../src/auth/user-access-lock')
       const userId = await bareUser()
-      // Only this test uses the short client timeout. The server keeps pg_sleep active long enough
-      // that both the original query and its queued ROLLBACK hit independent client read timeouts.
+      // Only the stalled reader should time out before the server. The healthy reader must
+      // receive the database error and finish its rollback within the existing 3 s bound.
       const isolated = new ConnectionPool({ connectionString: process.env.DATABASE_URL,
-        name: 'synthetic-user-admission-cleanup', max: 1, query_timeout: 250, statement_timeout: 2000 })
+        name: 'synthetic-user-admission-cleanup', max: 1,
+        query_timeout: mode === 'rollback-timeout' ? 250 : 3000, statement_timeout: 2000 })
       const isolatedPool = isolated.getInternalPool(), writer = await pool!.connect()
       const cleanupPoolErrors: string[] = []
       isolatedPool.on('error', error => cleanupPoolErrors.push(String((error as { code?: unknown }).code ?? 'unknown')))
