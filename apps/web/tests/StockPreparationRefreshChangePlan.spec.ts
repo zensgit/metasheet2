@@ -4125,8 +4125,22 @@ describe('Material change dispositions within the governed plan', () => {
       }
     })
 
-    it('asks before leaving via the rail or the router and keeps the page intact when declined', async () => {
-      const state = draftState()
+    it('protects review decisions until cleared or submitted, ignoring the typed project number', async () => {
+      const root = await mountView(reviewState())
+      await typeInto(root, 'stock-prep-refresh-change-review-typed-project-no', PROJECT)
+      expect(warnsBeforeUnload()).toBe(false)
+      await typeInto(root, 'stock-prep-refresh-change-review-notes', pendingName)
+      expect(warnsBeforeUnload()).toBe(true)
+      await typeInto(root, 'stock-prep-refresh-change-review-notes', '')
+      expect(warnsBeforeUnload()).toBe(false)
+      await readyReview(root)
+      expect(warnsBeforeUnload()).toBe(true)
+      await click(control(root, 'stock-prep-refresh-change-review-complete'))
+      expect(warnsBeforeUnload()).toBe(false)
+    })
+
+    it.each(['rules', 'review'])('protects %s edits on the rail and router and keeps them when declined', async kind => {
+      const state = kind === 'rules' ? draftState() : reviewState()
       h.route.query = { tab: 'refresh-queue', projectNo: PROJECT }
       h.apiFetch.mockImplementation(router(state))
       const spa = createRouter({
@@ -4144,7 +4158,9 @@ describe('Material change dispositions within the governed plan', () => {
       const root = container!
       app.mount(root)
       await flush(14)
-      await editCandidate(root, pendingName, 'log')
+      const notesId = 'stock-prep-refresh-change-review-notes'
+      if (kind === 'rules') await editCandidate(root, pendingName, 'log')
+      else await typeInto(root, notesId, pendingName)
       const consent = vi.spyOn(window, 'confirm').mockReturnValue(false)
       try {
         await click(control(root, 'stock-prep-tab-refresh-queue'))
@@ -4155,11 +4171,14 @@ describe('Material change dispositions within the governed plan', () => {
         await spa.push('/outside')
         expect(consent).toHaveBeenCalledTimes(2)
         expect(spa.currentRoute.value.path).toBe('/stock-prep')
-        expect(control(root, panelId).querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe(pendingName)
+        const input = kind === 'rules'
+          ? control(root, panelId).querySelector<HTMLInputElement>('input[type="text"]')
+          : root.querySelector<HTMLInputElement>(`[data-testid="${notesId}"]`)
+        expect(input?.value).toBe(pendingName)
         consent.mockReturnValue(true)
         await click(control(root, 'stock-prep-tab-home'))
         expect(consent).toHaveBeenCalledTimes(3)
-        expect(q(root, panelId)).toBeNull()
+        expect(q(root, kind === 'rules' ? panelId : notesId)).toBeNull()
         expect(warnsBeforeUnload()).toBe(false)
         await spa.push('/outside')
         expect(spa.currentRoute.value.path).toBe('/outside')

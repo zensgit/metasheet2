@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
-import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
+import { AutomationActorAuthorityError } from './automation-live-authority'
+import { lockYidaOperator, type YidaMembership } from './yida-owner-identity'
 import { lockNamespaceAdmissionReads } from '../rbac/namespace-admission'
 
 // ENCRYPTION_NOT_READY: the initialize path refused before any writer because the host's
@@ -12,9 +13,13 @@ import { lockNamespaceAdmissionReads } from '../rbac/namespace-admission'
 // APP_MISMATCH / CONNECTION_REVOKED (issue #7066): the saved connection named instead of material belongs to another
 // YiDa application than the draft's target, or is revoked, unknown or another tenant's; before any writer.
 export type YidaInitializationCode = 'INPUT' | 'DENIED' | 'CONFLICT' | 'INACTIVE' | 'CANCELLED' | 'UNAVAILABLE'
-  | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED' | 'APP_MISMATCH' | 'CONNECTION_REVOKED'
+  | 'ENCRYPTION_NOT_READY' | 'DISABLED' | 'FORM_READ_REQUIRED' | 'APP_MISMATCH' | 'CONNECTION_REVOKED' | 'IMPORT_CREDENTIALS_CHANGED'
+  | 'TARGET_UNAVAILABLE' | 'GENERATION_CHANGED' | 'EXECUTOR_MISMATCH' | 'CONNECTION_TEST_REQUIRED' | 'ORGANIZATION_MISMATCH'
+  | 'SAME_CREDENTIALS' | 'SENDING_IN_PROGRESS' | 'OPEN_AUTHORIZATIONS' | 'COMMAND_CONFLICT'
 const codes = new Set<unknown>(['INPUT', 'DENIED', 'CONFLICT', 'INACTIVE', 'CANCELLED', 'UNAVAILABLE', 'ENCRYPTION_NOT_READY', 'DISABLED',
-  'FORM_READ_REQUIRED', 'APP_MISMATCH', 'CONNECTION_REVOKED'])
+  'FORM_READ_REQUIRED', 'APP_MISMATCH', 'CONNECTION_REVOKED', 'IMPORT_CREDENTIALS_CHANGED',
+  'TARGET_UNAVAILABLE', 'GENERATION_CHANGED', 'EXECUTOR_MISMATCH', 'CONNECTION_TEST_REQUIRED', 'ORGANIZATION_MISMATCH',
+  'SAME_CREDENTIALS', 'SENDING_IN_PROGRESS', 'OPEN_AUTHORIZATIONS', 'COMMAND_CONFLICT'])
 const ownErrors = new WeakMap<object, YidaInitializationCode>()
 export class YidaInitializationError extends Error {
   readonly code: string
@@ -33,6 +38,20 @@ export function yidaInitializationErrorCode(error: unknown): string | undefined 
 }
 export function closeYidaInitializationError(error: unknown): never {
   throw new YidaInitializationError(ownErrors.get(error as object) ?? 'UNAVAILABLE')
+}
+export function yidaInitializationRecord(value: unknown, keys: readonly string[], required = keys): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new YidaInitializationError('INPUT')
+  const properties = Object.getOwnPropertyDescriptors(value)
+  if (Reflect.ownKeys(properties).some(key => typeof key !== 'string' || !keys.includes(key))
+    || required.some(key => !Object.hasOwn(properties, key))) throw new YidaInitializationError('INPUT')
+  const result: Record<string, unknown> = Object.create(null)
+  for (const key of Object.keys(properties)) {
+    const property = properties[key]
+    if (!property.enumerable || !Object.hasOwn(property, 'value')) throw new YidaInitializationError('INPUT')
+    result[key] = property.value
+  }
+  return result
 }
 export type YidaInitializationDatabase = {
   transaction<T>(work: (trx: Queryable) => Promise<T>): Promise<T>
@@ -80,6 +99,7 @@ function input(value: unknown) {
  * the runtime's own actor check runs first, in the same order (actor, then slot).
  * Its operator DB role needs SELECT plus UPDATE (row locks) on users, user_roles,
  * role_permissions, user_permissions, user_orgs and user_namespace_admissions.
+ * It also needs SELECT, INSERT and UPDATE on subject_authorization_versions.
  */
 export async function provisionYidaInitializationAnchor(
   { database }: { database: YidaInitializationDatabase },
@@ -94,13 +114,18 @@ export async function provisionYidaInitializationAnchor(
       // Recycle takes this key exclusively before locking users. Take it before
       // grants here, since purge removes those grants after locking users.
       await lockNamespaceAdmissionReads(trx, fixed.ownerId)
-      try { await assertAutomationIntegrationActor(trx, { actorId: fixed.ownerId, tenantId: fixed.tenantId, workspaceId: null }) }
-      catch (error) {
+      // At registration the account being provisioned is itself the subject
+      // of the live check. Later operations check only the signed-in operator.
+      let membership: YidaMembership
+      try {
+        membership = await lockYidaOperator(trx, { actorId: fixed.ownerId, tenantId: fixed.tenantId, workspaceId: null })
+      } catch (error) {
         if (error && typeof error === 'object' && !types.isProxy(error)
           && Object.getPrototypeOf(error) === AutomationActorAuthorityError.prototype
           && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'AUTOMATION_ACTOR_AUTHORITY_DENIED') throw new YidaInitializationError('DENIED')
         throw new YidaInitializationError('UNAVAILABLE')
       }
+      if (membership && !membership.member) throw new YidaInitializationError('DENIED')
       await lockYidaInitializationSlot(trx)
       const existing = await trx.query('SELECT slot,command_id,owner_id,tenant_id,workspace_id FROM integration_yida_initialization_anchor WHERE slot=1')
       if (existing.rows.length > 1) throw new YidaInitializationError('UNAVAILABLE')

@@ -15,10 +15,11 @@ import express from 'express'
 import { Pool, type PoolClient } from 'pg'
 import winston from 'winston'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { provisionYidaInitializationAnchor, type YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
+import { YIDA_SUBJECT_ENSURE } from '../utils/yida-subject-version'
+import { lockYidaInitializationSlot, provisionYidaInitializationAnchor, type YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaConnectionTestRuntime, type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
-import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from '../../src/integration/yida-saved-connection-runtime'
+import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime, type YidaSavedConnectionMaterial } from '../../src/integration/yida-saved-connection-runtime'
 import { createYidaOwnerRuntime, type YidaOwnerRuntimeBinding } from '../../src/integration/yida-owner-runtime'
 import { checkYidaSetting, createYidaTargetSettings } from '../../src/integration/yida-target-settings'
 import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
@@ -28,6 +29,7 @@ import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz2
 import { YIDA_TARGET_SETTINGS_UP_SQL } from '../../src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings'
 import { YIDA_MATERIAL_REVIEWS_DOWN_SQL, YIDA_MATERIAL_REVIEWS_UP_SQL } from '../../src/db/migrations/zzzz20261217120000_create_integration_yida_material_reviews'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_CONFIG_ACTIONS_DOWN_SQL, YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import { YIDA_SEND_RETRY_EVENTS_UP_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
@@ -84,6 +86,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   let multi = false, readable = true, sheetLive = true
   let controls = components, loseReceipt = false, reviewExport = true, ownerSend = true
   let observeSourceLocks: (() => Promise<void>) | undefined
+  let afterTargetVerification: (() => Promise<void>) | undefined
   let beforeReviewLock: (() => Promise<void>) | undefined
   let hiddenAtReview: string | undefined
   const sheetId = 'synthetic-sheet'
@@ -185,13 +188,14 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const multiSwitch = () => multi ? 'true' : 'false'
     const shared = { database, readMultiTargetEnablement: multiSwitch, readSavedConnectionsEnablement: savedSwitch, readFormFieldsEnablement: savedSwitch,
       resolveSavedConnection: createYidaSavedConnectionResolver(security) }
-    const probeRuntime = createYidaConnectionTestRuntime({ ...shared, fetch: syntheticFetch, readEnablement: () => enablement })
+    const probeRuntime = createYidaConnectionTestRuntime({ ...shared, fetch: syntheticFetch, readEnablement: () => enablement,
+      verifyBinding: (trx, scope, targetRef) => initRuntime.verifyBinding(trx, scope, targetRef) })
     const probeRegistration = await probeRuntime.createPluginCapability().activate(createProbeBinding())
     const savedRuntime = createYidaSavedConnectionRuntime({ database, security, readEnablement: savedSwitch,
       hasVerifiedConnection: (actor, input) => probeRuntime.hasVerifiedConnection(actor, input) })
-    const initRuntime = createYidaInitializationRuntime({ ...shared, security,
+    const initRuntime: ReturnType<typeof createYidaInitializationRuntime> = createYidaInitializationRuntime({ ...shared, security,
       hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input),
-      saveFromInitialized: (trx, actor, input) => savedRuntime.saveFromInitializedInTransaction(trx, actor, input) })
+      saveFromInitialized: savedRuntime.saveFromInitializedInTransaction })
     const initRegistration = await initRuntime.createPluginCapability().activate(createInitBinding({ security }))
     stops.push(() => probeRuntime.stop(), () => probeRegistration.stop(), () => initRuntime.stop(), () => initRegistration.stop())
     // The integration setup silences info; this one request logger runs at info like production.
@@ -227,7 +231,11 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     app.use(PREFIX, createIntegrationYidaOwnerRouter(send, initRuntime, probeRuntime, sheet, undefined, savedRuntime, undefined,
       createYidaTargetSettings({ database, security, reauthorizeSourceBinding, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
-        verifyTargetConnection: (actor, input, options) => initRuntime.verifyTargetConnection(actor, input, options),
+        async verifyTargetConnection(actor, input, options) {
+          const verified = await initRuntime.verifyTargetConnection(actor, input, options)
+          await afterTargetVerification?.()
+          return verified
+        },
         hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input, true) })))
     server = createServer(app)
     await new Promise<void>(resolve => server!.listen({ port: 0, host: '127.0.0.1' }, () => resolve()))
@@ -275,6 +283,21 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     return { commandId, name: '合成应用连接', confirm: true }
   }
   const importConnection = (body: Row) => http('POST', '/connections/from-initialized', body)
+  async function changeCredentials(slot: number, replacement?: YidaSavedConnectionMaterial) {
+    const lib = path.join(root, 'plugins/plugin-integration-core/lib')
+    const store = await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)
+    const identity = { tenantId: owner.tenantId, workspaceId: null, fixedOwnerId: owner.actorId, actingUserId: owner.actorId }
+    const material = replacement ?? { appKey: 'synthetic-next-key', appSecret: randomUUID(), systemToken: randomUUID(), userId: 'synthetic-next-user' }
+    await database.transaction(async trx => {
+      await lockYidaInitializationSlot(trx)
+      const { rows } = await trx.query('SELECT target_ref,credential_ref FROM integration_yida_approved_target WHERE slot=$1', [slot])
+      const change = { commandId: randomUUID(), targetRef: rows[0].target_ref, credentialRef: rows[0].credential_ref,
+        expectedGeneration: 1, material, executionIdentity: material.userId, organizationId: 'synthetic-probe-org' }
+      const createWriter = store.createInternalYidaTargetReanchorWriter as (options: { security: typeof security }) =>
+        (trx: Queryable, principal: typeof identity, request: typeof change) => Promise<unknown>
+      expect(await createWriter({ security })(trx, identity, change)).toMatchObject({ targetRef: change.targetRef, credentialGeneration: 2 })
+    })
+  }
   const readSecondForm = (commandId: string, connectionId: unknown, appType = 'synthetic_stock_app') =>
     http('POST', '/initialization/connection-test', { commandId, mode: 'saved', connectionId, form: { appType, formUuid: secondForm } })
   // A stable snapshot verifies that existing rows have not been replaced or updated. No sealed bytes in diagnostics.
@@ -311,6 +334,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     schema = 'yida_connection_test_' + randomUUID().replaceAll('-', '')
     await admin.query(`CREATE SCHEMA ${ident(schema)}`); await admin.query(`SET search_path TO ${ident(schema)}`)
     await admin.query(`CREATE TABLE user_roles(user_id text,role_id text);
+      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now());
       CREATE TABLE role_permissions(role_id text,permission_code text);
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
@@ -320,6 +344,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean)`)
     await admin.query(ddl)
     await admin.query(YIDA_TARGET_REANCHORS_UP_SQL)
+    await admin.query(YIDA_CONFIG_ACTIONS_UP_SQL)
     for (const actor of [owner, secondAdmin]) {
       await admin.query("INSERT INTO users VALUES($1,'admin',true,'activated','[]')", [actor.actorId])
       await admin.query("INSERT INTO user_roles VALUES($1,'admin')", [actor.actorId])
@@ -332,6 +357,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   }, 30000)
   afterEach(async () => {
     observeSourceLocks = undefined
+    afterTargetVerification = undefined
     beforeReviewLock = undefined
     hiddenAtReview = undefined
     for (const stop of stops.splice(0)) await stop()
@@ -366,7 +392,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       tokenRetained: false, externalWriteAttempted: false, canSend: false })
     expect(tokenBodies).toEqual([pair()])
     expect(sql.filter(text => text === 'BEGIN')).toHaveLength(1); expect(sql.at(-1)).toBe('COMMIT')
-    expect(sql.some(text => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(text))).toBe(false)
+    expect(sql.filter(text => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(text))).toEqual([YIDA_SUBJECT_ENSURE])
     expect(await counts()).toEqual(before)
     expect(JSON.stringify(result).includes('synthetic-probe-access-token')).toBe(false)
   })
@@ -405,9 +431,78 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       draft: { config: source.config, rowsText: source.text, allocation: { mode: 'original' } },
       attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-probe-review', organizationId: 'synthetic-probe-org', executionIdentity: 'synthetic-probe-user' } }), 201)
     expect(made).toMatchObject({ status: 'initialized', connectionTestEnabled: true, sendEnabled: false })
+    expect(made).not.toHaveProperty('credentialGeneration')
     const sealed = await counts()
     denied(await probe(anchor.commandId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
+  })
+
+  const candidate = { mode: 'candidate', purpose: 'add-connection',
+    material: { appKey: 'synthetic-candidate-key', appSecret: 'synthetic-candidate-secret' },
+    form: { appType: 'synthetic_stock_app', formUuid: secondForm, systemToken: 'synthetic-candidate-token', userId: 'synthetic-candidate-user' } }
+  const testAnother = (commandId: string) => http('POST', '/initialization/connection-test', { commandId, ...candidate })
+  const targetHeaders = { 'X-MetaSheet-Yida-Targets-Version': '2' }
+
+  it('reports the current generation and allows another explicit connection test, but keeps import tied to the original credentials', async () => {
+    multi = true
+    const input = await initializedTarget()
+    const status = () => http('GET', '/initialization')
+    const list = () => http('GET', '/targets')
+    const first = data(await status(), 200), [target] = data(await list(), 200).targets as Row[]
+    expect(first.status).toBe('initialized')
+    expect(target.slot).toBe(1)
+    expect(first).not.toHaveProperty('credentialGeneration')
+    expect(target).not.toHaveProperty('credentialGeneration')
+    expect(first).not.toHaveProperty('credentialChangedAt')
+    expect(target).not.toHaveProperty('credentialChangedAt')
+    expect(data(await testAnother(input.commandId), 200)).toMatchObject({ outcome: 'ok', formRead: { outcome: 'ok' } })
+
+    const [original] = await sealedTargetSnapshot()
+    await changeCredentials(1)
+    const changed = await counts()
+    expect(changed).toMatchObject({ integration_yida_target_reanchors: 1, integration_yida_saved_connections: 0 })
+    const { rows } = await admin.query<{ updated_at: Date }>('SELECT updated_at FROM integration_yida_credential_materials')
+    const credentialChangedAt = rows[0].updated_at.toISOString()
+    expect(data(await status(), 200)).toEqual({ ...first, credentialGeneration: 2, credentialChangedAt })
+    expect(data(await list(), 200).targets).toEqual([{ ...target, credentialGeneration: 2, credentialChangedAt }])
+    principal = secondAdmin
+    denied(await importConnection(input), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await testAnother(input.commandId), 403, 'YIDA_CONNECTION_TEST_DENIED')
+    principal = owner
+    denied(await importConnection({ ...input, commandId: otherCommand }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    denied(await importConnection(input), 409, 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED')
+    denied(await probe(input.commandId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
+    try {
+      expect(data(await testAnother(input.commandId), 200)).toMatchObject({ outcome: 'ok', formRead: { outcome: 'ok' } })
+    } finally { clock.mockRestore() }
+    expect(tokenBodies).toEqual([candidate.material, candidate.material])
+    expect(fieldReads.map(url => Object.fromEntries(url.searchParams))).toEqual([candidate.form, candidate.form])
+    expect(await counts()).toEqual(changed)
+    expect(await sealedTargetSnapshot()).toMatchObject([{ target: original.target, initialization: original.initialization }])
+    expect(delivered).toEqual([])
+  })
+
+  it('does not accept or disclose a generation ahead of the last authenticated change', async () => {
+    multi = true
+    const input = await initializedTarget()
+    await changeCredentials(1)
+    await admin.query('UPDATE integration_yida_credential_materials SET generation=3')
+    const before = await counts()
+    denied(await http('GET', '/initialization'), 503, 'YIDA_INITIALIZATION_UNAVAILABLE')
+    const status = data(await http('GET', '/initialization', undefined, targetHeaders), 200)
+    expect(status).toMatchObject({ status: 'initialized', credentialUnavailable: true, multiTargetEnabled: true })
+    expect(status).not.toHaveProperty('credentialGeneration')
+    expect(status).not.toHaveProperty('credentialChangedAt')
+    const [target] = data(await http('GET', '/targets', undefined, targetHeaders), 200).targets as Row[]
+    expect(target).toMatchObject({ slot: 1, credentialUnavailable: true })
+    expect(target).not.toHaveProperty('credentialGeneration')
+    expect(target).not.toHaveProperty('credentialChangedAt')
+    denied(await importConnection(input), 503, 'YIDA_INITIALIZATION_UNAVAILABLE')
+    denied(await testAnother(input.commandId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
+    expect(tokenBodies).toEqual([])
+    expect(fieldReads).toEqual([])
+    expect(await counts()).toEqual(before)
   })
 
   async function managedTarget(withQuantity = false, withChoice = false) {
@@ -424,7 +519,6 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     await admin.query(YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
     await admin.query(`CREATE TABLE meta_views(id text PRIMARY KEY,sheet_id text,filter_info jsonb);
       CREATE TABLE meta_records(id text PRIMARY KEY,sheet_id text,data jsonb,version integer NOT NULL DEFAULT 1);
-      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now());
       CREATE TABLE sheet_permission_versions(sheet_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now())`)
     await admin.query(`INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id)
       VALUES('reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
@@ -475,8 +569,215 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
         return { thirdRef, thirdConfig }
       } finally { clock.mockRestore() }
     }
-    return { old, appType, targetRef, settings, config, fieldMap, fieldCatalog, values, save, post, list, prepare, addTarget }
+    return { commandId: initial.commandId, old, appType, targetRef, settings, config, fieldMap, fieldCatalog, values, save, post, list, prepare, addTarget }
   }
+
+  const roleHeaders = { 'X-MetaSheet-Yida-Owner-Role-Version': '1' }
+  const activity = () => http('GET', '/owner-activity', undefined, roleHeaders)
+
+  it('records only committed setting versions in both modes and refuses changes, truncation and a destructive down', async () => {
+    const { post, save, targetRef } = await managedTarget()
+    const state = (enabled: boolean, expectedVersion: number) => post('state', { sheetId, targetRef, expectedVersion, enabled })
+    const actions = async () => (await admin.query(`SELECT * FROM integration_yida_config_actions
+      WHERE target_ref=$1 ORDER BY created_at, id`, [targetRef])).rows
+    data(await post('save', save), 200)
+    denied(await state(false, 2), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    await admin.query("ALTER TABLE integration_yida_config_actions ADD CONSTRAINT block_log CHECK (action <> 'disable_setting')")
+    expect((await state(false, 1)).status).toBe(503)
+    await admin.query('ALTER TABLE integration_yida_config_actions DROP CONSTRAINT block_log')
+    expect((await actions()).map(row => row.action)).toEqual(['register_target', 'save_setting'])
+    data(await state(false, 1), 200)
+    await admin.query("INSERT INTO role_permissions VALUES ('operators','admin:yida-operate')")
+    await admin.query("INSERT INTO user_roles VALUES ($1,'operators')", [secondAdmin.actorId])
+    principal = secondAdmin
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      data(await state(true, 2), 200)
+      const rows = await actions()
+      expect(rows.slice(1)).toEqual(['save_setting', 'disable_setting', 'enable_setting'].map((action, i) => ({
+        id: expect.any(String), created_at: expect.any(Date), tenant_id: owner.tenantId, owner_id: owner.actorId,
+        operator_id: i === 2 ? secondAdmin.actorId : owner.actorId, action, target_ref: targetRef,
+        result_version: i + 1, command_id: null, connection_id: null, outcome: 'committed', run_updated_at: null,
+      })))
+      for (const statement of ["UPDATE integration_yida_config_actions SET operator_id='different'",
+        'DELETE FROM integration_yida_config_actions', 'TRUNCATE integration_yida_config_actions']) {
+        await expect(admin.query(statement)).rejects.toThrow('YIDA_SEND_APPROVAL_IMMUTABLE')
+      }
+      await expect(admin.query(YIDA_CONFIG_ACTIONS_DOWN_SQL)).rejects.toThrow('YIDA_CONFIG_ACTIONS_PRESENT')
+      expect(await actions()).toEqual(rows)
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  async function initializeActivity() {
+    await initializedTarget()
+    await admin.query(`ALTER TABLE users ADD COLUMN name text, ADD COLUMN username text, ADD COLUMN email text, ADD COLUMN mobile text;
+      CREATE TABLE user_login_aliases(user_id text, normalized_value text);
+      CREATE TABLE directory_accounts(id uuid, external_user_id text, open_id text, union_id text);
+      CREATE TABLE directory_account_links(local_user_id text, directory_account_id uuid)`)
+  }
+
+  it('uses the initialization slot lock and a plain SELECT on the immutable activity anchor', async () => {
+    await initializeActivity()
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      sql.length = 0
+      data(await activity(), 200)
+      const anchor = sql.findIndex(text => text.includes('FROM integration_yida_initialization_anchor'))
+      expect(sql[anchor - 1]).toContain('pg_advisory_xact_lock(')
+      expect(sql[anchor]).not.toMatch(/\bFOR\b/iu)
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('masks account, directory and login identifiers in both operator names and the roster', async () => {
+    await initializeActivity()
+    const account = randomUUID()
+    await admin.query("INSERT INTO role_permissions VALUES ('operators','admin:yida-operate')")
+    await admin.query("INSERT INTO user_roles VALUES ($1,'operators')", [owner.actorId])
+    await admin.query("UPDATE users SET username='user1', email='user@example.test', mobile='12345678' WHERE id=$1", [owner.actorId])
+    await admin.query("INSERT INTO user_login_aliases VALUES ($1,'alias1')", [owner.actorId])
+    await admin.query("INSERT INTO directory_accounts VALUES ($1,'external1','open1','union1'),($2,'external2',NULL,NULL)", [account, randomUUID()])
+    await admin.query('INSERT INTO directory_account_links SELECT $1, id FROM directory_accounts', [owner.actorId])
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      for (const name of [owner.actorId, account, 'external1', 'external2', 'open1', 'union1',
+        ' USER1 ', 'user@example.test', '1234-5678', 'alias1', '登记人']) {
+        await admin.query('UPDATE users SET name=$1 WHERE id=$2', [name, owner.actorId])
+        const operatorName = name === '登记人' ? name : null
+        expect(data(await activity(), 200)).toEqual({ isMember: true, members: [operatorName ?? '未命名成员'],
+          entries: [{ occurredAt: expect.any(String), operatorName, action: 'initialize', form: '表单 1', started: false }] })
+      }
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('gates the roster, role hint and last 100 tenant actions independently of send and multi-target', async () => {
+    await initializeActivity()
+    await admin.query("UPDATE users SET name=CASE WHEN id=$1 THEN '登记人' ELSE '接班人' END", [owner.actorId])
+    const status = () => http('GET', '/initialization', undefined, roleHeaders)
+    const oldStatus = data(await status(), 200)
+    expect(oldStatus).not.toHaveProperty('ownerRoleEnabled')
+    denied(await activity(), 404, 'NOT_FOUND')
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      denied(await http('GET', '/owner-activity'), 404, 'NOT_FOUND')
+      denied(await http('GET', '/owner-activity', undefined, { 'X-MetaSheet-Yida-Owner-Role-Version': '2' }), 404, 'NOT_FOUND')
+      denied(await http('GET', '/owner-activity', undefined, { ...roleHeaders, 'X-Tenant-Id': 'other' }), 400, 'YIDA_OWNER_HTTP_INPUT')
+      const cached = await http('GET', '/initialization')
+      denied(cached, 403, 'YIDA_INITIALIZATION_DENIED')
+      expect(cached.headers['x-yida-owner-reason']).toBeUndefined()
+      const blocked = await status()
+      denied(blocked, 403, 'YIDA_INITIALIZATION_DENIED')
+      expect(blocked.headers['x-yida-owner-reason']).toBe('YIDA_OWNER_MEMBERSHIP_REQUIRED')
+      const initial = { occurredAt: expect.any(String), operatorName: '登记人', action: 'initialize', form: '表单 1', started: false }
+      await admin.query('DELETE FROM subject_authorization_versions WHERE subject_id=$1', [owner.actorId])
+      expect(data(await activity(), 200)).toEqual({ isMember: false, members: [], entries: [initial] })
+      expect((await admin.query('SELECT 1 FROM subject_authorization_versions WHERE subject_id=$1', [owner.actorId])).rows).toEqual([])
+
+      // An active integration administrator with a direct grant may not read it.
+      principal = secondAdmin
+      await admin.query("DELETE FROM user_roles WHERE user_id=$1", [principal.actorId])
+      await admin.query("UPDATE users SET role='user' WHERE id=$1", [principal.actorId])
+      await admin.query("INSERT INTO user_roles VALUES ($1,'integration_admin')", [principal.actorId])
+      await admin.query("INSERT INTO user_namespace_admissions VALUES ($1,'integration',true)", [principal.actorId])
+      await admin.query("INSERT INTO user_permissions VALUES ($1,'integration:admin'),($1,'admin:yida-operate')", [principal.actorId])
+      denied(await activity(), 403, 'YIDA_OWNER_MEMBERSHIP_REQUIRED')
+      await admin.query("INSERT INTO role_permissions VALUES ('operators','admin:yida-operate'),('backup','admin:yida-operate')")
+      await admin.query("INSERT INTO user_roles VALUES ($1,'operators'),($1,'backup')", [principal.actorId])
+      expect(data(await status(), 200)).toEqual({ ...oldStatus, ownerRoleEnabled: true })
+      expect(data(await http('GET', '/initialization'), 200)).toEqual(oldStatus)
+      expect(data(await activity(), 200)).toEqual({ isMember: true, members: ['接班人'], entries: [initial] })
+      await admin.query("UPDATE users SET name='新姓名' WHERE id=$1", [owner.actorId])
+      await admin.query("INSERT INTO user_roles VALUES ($1,'operators')", [owner.actorId])
+      const renamed = data(await activity(), 200)
+      expect(renamed.members).toEqual(expect.arrayContaining(['接班人', '新姓名']))
+      expect(renamed.entries).toEqual([{ ...initial, operatorName: '新姓名' }])
+      await admin.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1', [owner.actorId])
+      expect(data(await activity(), 200)).toEqual({ isMember: true, members: ['接班人'], entries: [{ ...initial, operatorName: null }] })
+      await admin.query(`INSERT INTO integration_yida_config_actions
+        (id,tenant_id,owner_id,operator_id,action,result_version,outcome,created_at)
+        SELECT v,$1,$2,$3,'save_setup_draft',1,'committed','epoch' FROM unnest($4::text[]) v`,
+      [owner.tenantId, owner.actorId, secondAdmin.actorId, Array.from({ length: 101 }, () => randomUUID())])
+      await admin.query(`INSERT INTO integration_yida_config_actions
+        (id,tenant_id,owner_id,operator_id,action,result_version,outcome)
+        VALUES ($1,'another-tenant',$2,$2,'discard_setup_draft',1,'committed')`, [randomUUID(), secondAdmin.actorId])
+      const page = data(await activity(), 200).entries as Row[]
+      expect(page).toHaveLength(100)
+      expect(page.every(item => item.action === 'save_setup_draft' && item.operatorName === '接班人'
+        && Date.parse(String(item.occurredAt)) > 0 && item.form === null)).toBe(true)
+      await admin.query("INSERT INTO user_orgs VALUES ($1,'another-tenant',true)", [secondAdmin.actorId])
+      principal = { ...secondAdmin, tenantId: 'another-tenant' }
+      denied(await activity(), 403, 'YIDA_INITIALIZATION_DENIED')
+      principal = secondAdmin
+      await admin.query("DELETE FROM user_roles WHERE role_id IN ('operators','backup')")
+      denied(await activity(), 403, 'YIDA_OWNER_MEMBERSHIP_REQUIRED')
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it.each([1, 2])('isolates revoked slot %i while keeping the original list, settings and new registrations', async slot => {
+    const { commandId, targetRef, save, post, list, addTarget } = await managedTarget()
+    const saved = data(await post('save', save), 200)
+    const before = data(await http('GET', '/targets'), 200)
+    const targets = before.targets as Row[]
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    await admin.query(`UPDATE integration_yida_credential_materials SET status='revoked',material_encrypted=NULL
+      WHERE credential_ref=(SELECT credential_ref FROM integration_yida_approved_target WHERE slot=$1)`, [slot])
+    expect(data(await http('GET', '/targets'), 200)).toEqual(before)
+    expect(data(await http('GET', '/targets', undefined, targetHeaders), 200).targets).toEqual(
+      targets.map(t => t.slot === slot ? { ...t, credentialUnavailable: true } : t))
+    expect(data(await list(), 200)).toEqual({ settings: [saved] })
+    const update = await post('save', { ...save, expectedVersion: 1 })
+    if (slot === 1) {
+      expect(data(update, 200)).toEqual({ ...saved, version: 2 })
+    } else {
+      denied(update, 503, 'YIDA_INITIALIZATION_UNAVAILABLE')
+      denied(await readSecondForm(commandId, save.connectionId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
+      denied(await testAnother(commandId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
+      denied(await http('POST', '/submissions', { grantId, submissionId: randomUUID() }), 503, 'YIDA_OWNER_RUNTIME_UNAVAILABLE')
+      expect(tokenBodies).toHaveLength(1)
+      expect(delivered).toEqual([])
+    }
+    const { thirdRef } = await addTarget('FORM-SYNTHETIC-C')
+    expect(data(await list(), 200).settings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ targetRef, version: slot === 1 ? 2 : 1 }), expect.objectContaining({ targetRef: thirdRef, version: 1 }),
+    ]))
+    if (slot === 1) {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 12000)
+      try {
+        expect(data(await testAnother(commandId), 200)).toMatchObject({ formRead: { outcome: 'ok' } })
+      } finally { clock.mockRestore() }
+    }
+  })
+
+  it('persists settings after a fresh form read with the current generation-2 connection', async () => {
+    const { commandId, appType, settings, save, post, list } = await managedTarget()
+    const material = { ...candidate.material, systemToken: candidate.form.systemToken, userId: candidate.form.userId }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
+    try {
+      data(await testAnother(commandId), 200)
+      const { connectionId } = data(await http('POST', '/connections', { name: '合成新连接', appType,
+        organizationId: 'synthetic-probe-org', material }), 201)
+      await changeCredentials(2, material)
+      clock.mockReturnValue(Date.now() + 6000)
+      expect(data(await readSecondForm(commandId, connectionId), 200)).toMatchObject({ formRead: { outcome: 'ok' } })
+      data(await post('save', { ...save, connectionId }), 200)
+      expect(data(await list(), 200)).toEqual({ settings: [{ ...settings, connectionId, version: 1 }] })
+    } finally { clock.mockRestore() }
+  })
+
+  it('refuses a settings write when only the selected target changes credentials after verification commits', async () => {
+    const { targetRef, save, post, list } = await managedTarget()
+    // The saved connection and field read remain valid. Commit a real change in the gap between transactions.
+    afterTargetVerification = () => changeCredentials(2)
+    const response = await post('save', save)
+    denied(response, 409, 'YIDA_INITIALIZATION_CONFLICT')
+    expect(response.headers['x-yida-setting-reason']).toBe('YIDA_SETTING_CONNECTION_CHANGED')
+    const [first, second] = data(await http('GET', '/targets'), 200).targets as Row[]
+    expect(first).not.toHaveProperty('credentialGeneration')
+    expect(second).toMatchObject({ slot: 2, targetRef, credentialGeneration: 2 })
+    expect(data(await list(), 200)).toEqual({ settings: [] })
+    expect(await counts()).toMatchObject({ integration_yida_target_settings: 0, integration_yida_target_reanchors: 1 })
+    expect(delivered).toEqual([])
+  })
 
   it('#7251: registers B, saves its five fields, intersects one selected row, invalidates stale grants and retries B only', async () => {
     const { old, appType, targetRef, settings, config, fieldMap, fieldCatalog, values, save, post, list, prepare, addTarget } = await managedTarget()
@@ -827,6 +1128,66 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(delivered).toHaveLength(1)
   }, 30000)
 
+  it('a superseded admission remains in history without a usable retry or a second token exchange', async () => {
+    const { targetRef, post, save } = await managedTarget(true)
+    data(await post('save', save), 200)
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    const original = { grantId, submissionId: randomUUID() }
+    const unused = await reviewedItem(targetRef, 'second')
+    const old = data(await http('POST', '/approvals', unused.command), 201)
+    tokenOutcome = 'reject'
+    expect(data(await http('POST', '/submissions', original), 200)).toMatchObject({ status: 'prepared', retryAvailable: true })
+    tokenOutcome = 'ok'
+    // Direct writer fixture isolates the generation check from the rotation action's expiry guard.
+    await changeCredentials(2)
+    const before = await counts(), attempts = tokenBodies.length
+    expect(data(await http('POST', '/approvals', unused.command), 201))
+      .toMatchObject({ grantId: old.grantId, status: 'expired', remainingAttempts: 0, reused: true })
+    // Neither reservation may be bypassed by changing the credentials.
+    denied(await http('POST', '/preview', unused.selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    denied(await http('POST', '/approvals', { ...command, confirmationId: randomUUID() }), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    const observed = data(await http('GET', '/approvals/' + String(grantId)), 200)
+    expect(observed).toMatchObject({ approval: { status: 'admitted', remainingAttempts: 0 }, delivery: { status: 'prepared' } })
+    expect(observed).not.toHaveProperty('retryAvailable')
+    const [item] = data(await http('POST', '/target-settings/history', { sheetId, targetRef, version: 1, recordIds: ['shown'] },
+      { 'X-MetaSheet-Yida-History-Version': '2' }), 200).items as Row[]
+    expect(item).toMatchObject({ ledgerId: (observed.delivery as Row).id, status: 'prepared' })
+    expect(item).not.toHaveProperty('grantId')
+    expect((await http('POST', '/submissions', original)).status).toBeGreaterThanOrEqual(400)
+    expect((await http('POST', '/submissions/retry', { grantId, submissionId: randomUUID(), acknowledgeOnce: true })).status)
+      .toBeGreaterThanOrEqual(400)
+    expect(await counts()).toEqual(before)
+    expect(tokenBodies).toHaveLength(attempts)
+    expect(delivered).toEqual([])
+  }, 30000)
+
+  it('recovers committed owner confirmations across role activation without accepting an old preview for a new approval', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { selection } = await reviewedItem(targetRef, 'second')
+    const manual = { ...selection, confirmationId: randomUUID(), acknowledgeOnce: true }
+    const approve = (body: Row) => http('POST', '/approvals', body, roleHeaders)
+    const grant = data(await approve(command), 201)
+    const other = data(await approve(manual), 201)
+    const before = await counts()
+    await admin.query("INSERT INTO role_permissions VALUES ('operators','admin:yida-operate')")
+    await admin.query("INSERT INTO user_roles VALUES ($1,'operators')", [owner.actorId])
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      expect(data(await approve(command), 201)).toEqual({ ...grant, reused: true })
+      expect(data(await approve(manual), 201)).toEqual({ ...other, reused: true })
+      for (const invalid of [{ ...command, rowPayloadDigest: '0'.repeat(64) },
+        { ...command, confirmationId: randomUUID() }, { ...manual, confirmationId: randomUUID() }]) {
+        denied(await approve(invalid), 409, 'YIDA_SEND_APPROVAL_PREVIEW_STALE')
+      }
+      readable = false
+      for (const replay of [command, manual]) denied(await approve(replay), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+      expect(await counts()).toEqual(before)
+    } finally { vi.unstubAllEnvs() }
+  }, 30000)
+
   it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
     const { targetRef, post, save, addTarget } = await managedTarget()
     data(await post('save', save), 200)
@@ -837,7 +1198,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     for (const target of [targetRef, thirdRef]) {
       for (const recordId of ['shown', 'second']) items.push(await reviewedItem(target, recordId))
     }
-    expect((await admin.query('SELECT * FROM subject_authorization_versions')).rows).toEqual([])
+    expect((await admin.query('SELECT subject_id, version::int FROM subject_authorization_versions')).rows)
+      .toEqual([{ subject_id: owner.actorId, version: 1 }])
     const approve = (command: Row) => http('POST', '/approvals', command)
     const { selection, command } = items[0]
     const badPlan = { ...command, planDigest: '0'.repeat(64) }
@@ -1011,8 +1373,11 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(data(await importConnection(input), 200)).toEqual(connection)
     denied(await importConnection({ ...input, name: '另一条连接' }), 409, 'YIDA_INITIALIZATION_CONFLICT')
     expect(data(await http('GET', '/connections'), 200)).toEqual({ connections: [connection] })
-    const afterImport = { ...before, integration_yida_saved_connections: 1 }
+    const afterImport = { ...before, integration_yida_saved_connections: 1, integration_yida_config_actions: before.integration_yida_config_actions + 1 }
     expect(await counts()).toEqual(afterImport)
+    const actions = await admin.query(`SELECT operator_id,connection_id,result_version,command_id
+      FROM integration_yida_config_actions WHERE action='create_connection'`)
+    expect(actions.rows).toEqual([{ operator_id: owner.actorId, connection_id: connection.connectionId, result_version: 1, command_id: input.commandId }])
     expect(tokenBodies).toEqual([]); expect(fieldReads).toEqual([])
     const result = data(await readSecondForm(input.commandId, connection.connectionId), 200)
     expect(result).toEqual({ commandId: input.commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
@@ -1024,6 +1389,11 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(data(await http('GET', '/initialization'), 200)).toEqual(status)
     expect(await sealedTargetSnapshot()).toEqual(original)
     expect(await counts()).toEqual(afterImport)
+    await changeCredentials(1)
+    // Neither a replay nor a different name reveals that a connection was already imported.
+    denied(await importConnection(input), 409, 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED')
+    denied(await importConnection({ ...input, name: '另一条连接' }), 409, 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED')
+    expect(data(await http('GET', '/connections'), 200)).toEqual({ connections: [connection] })
     const output = inspect(logs, { depth: null, colors: false, getters: false })
     for (const value of [...Object.values(pair()), 'synthetic-probe-system-token', 'synthetic-probe-user', 'synthetic-probe-access-token'])
       expect(output.includes(value)).toBe(false)
@@ -1059,7 +1429,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     denied(await importConnection(input), 409, 'YIDA_INITIALIZATION_CONFLICT')
     denied(await readSecondForm(input.commandId, connection.connectionId), 409, 'YIDA_CONNECTION_TEST_CONNECTION_REVOKED')
     expect(data(await http('GET', '/connections'), 200)).toEqual({ connections: [] })
-    expect(await counts()).toEqual({ ...before, integration_yida_saved_connections: 1 })
+    expect(await counts()).toEqual({ ...before, integration_yida_saved_connections: 1,
+      integration_yida_config_actions: before.integration_yida_config_actions + 2 })
     expect(tokenBodies).toEqual([]); expect(fieldReads).toEqual([])
   })
 

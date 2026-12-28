@@ -1,5 +1,13 @@
 <template>
   <div class="work-center-nav" :class="{ 'work-center-nav--active': active }">
+    <Teleport v-if="mobileTarget" :to="mobileTarget">
+      <router-link class="nav-link nav-mobile-todo" data-testid="nav-mobile-todo" to="/todo">
+        {{ label('待办', 'To-dos') }}
+        <span v-if="showMobileTotal" class="work-center-nav__badge" role="img" :aria-label="totalAria">{{ totalText }}</span>
+        <span v-if="showPartial" class="work-center-nav__mark" role="img" :title="partialText" :aria-label="partialText">!</span>
+      </router-link>
+    </Teleport>
+    <template v-if="!tile">
     <router-link class="nav-link work-center-nav__title" data-testid="nav-work-center" to="/todo">
       {{ label('工作中心', 'Work Center') }}
     </router-link>
@@ -11,39 +19,47 @@
       :aria-label="totalAria"
     >{{ totalText }}</span>
     <span v-if="showPartial" class="work-center-nav__mark" role="img" :title="partialText" :aria-label="partialText">!</span>
+    </template>
     <ShellNavMenu
       ref="menu"
       menu-id="work-center"
+      :tile="tile"
       :label="menuLabel"
       :active="active"
       :close-key="fullPath"
     >
       <template #trigger>
-        <span class="sr-only">{{ menuLabel }}</span>
+        <template v-if="tile">
+          <Briefcase aria-hidden="true" />
+          {{ label('工作中心', 'Work Center') }}
+          <span v-if="showMobileTotal" class="work-center-nav__badge" data-testid="nav-work-center-count" role="img" :aria-label="totalAria">{{ totalText }}</span>
+          <span v-if="showPartial" class="work-center-nav__mark" role="img" :title="partialText" :aria-label="partialText">!</span>
+        </template>
+        <span v-else class="sr-only">{{ menuLabel }}</span>
       </template>
       <template v-if="showPartial" #header>
         <p class="work-center-nav__note" data-testid="nav-work-center-partial" role="status">{{ partialText }}</p>
       </template>
-      <router-link role="menuitem" class="nav-link" data-testid="nav-todo-center" to="/todo">
+      <router-link role="menuitem" class="nav-link" data-testid="nav-todo-center" to="/todo" v-bind="mobileCurrent?.('/todo')">
         <span>
           {{ label('我的待办', 'My to-dos') }}
           <small v-if="approvals && !publicRoute && handler">
             {{ label(`含办理 ${handler}`, handler === 1 ? 'Includes 1 process step' : `Includes ${handler} process steps`) }}
           </small>
         </span>
-        <span v-if="showTotal" class="work-center-nav__count">{{ totalText }}</span>
+        <span v-if="tile ? showMobileTotal : showTotal" class="work-center-nav__count">{{ totalText }}</span>
       </router-link>
-      <router-link v-if="approvals" role="menuitem" class="nav-link" data-testid="nav-approvals" to="/approvals">
+      <router-link v-if="approvals" role="menuitem" class="nav-link" data-testid="nav-approvals" to="/approvals" v-bind="mobileCurrent?.('/approvals')">
         <span>{{ label('审批中心', 'Approvals') }}</span>
         <span v-if="countVisible(approval)" class="work-center-nav__count">{{ approval }}</span>
       </router-link>
-      <router-link v-if="tasks" role="menuitem" class="nav-link" data-testid="nav-tasks" to="/tasks">
+      <router-link v-if="tasks" role="menuitem" class="nav-link" data-testid="nav-tasks" to="/tasks" v-bind="mobileCurrent?.('/tasks', '/task-lists')">
         <span>{{ taskLabel }}</span>
         <span v-if="countVisible(task)" class="work-center-nav__count">{{ task }}</span>
       </router-link>
       <template v-if="tasks && !publicRoute" #footer>
-        <div v-show="!!reminder" class="work-center-nav__footer" data-testid="nav-work-center-reminder">
-          <router-link v-if="reminder" class="work-center-nav__reminder" data-testid="nav-work-center-reminder-link" :to="reminderHref">{{ reminder }}</router-link>
+        <div v-show="showReminder" class="work-center-nav__footer" data-testid="nav-work-center-reminder">
+          <router-link v-if="reminder" class="work-center-nav__reminder" :class="{ 'work-center-nav__reminder--tile': tile }" data-testid="nav-work-center-reminder-link" :to="reminderHref">{{ reminder }}</router-link>
           <ShellChromeBoundary>
             <TasksTodoBadge ref="badge" :label="reminder || taskLabel" :show-reminder="open" />
           </ShellChromeBoundary>
@@ -55,7 +71,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import ShellNavMenu from '../components/layout/ShellNavMenu.vue'
+import { Briefcase } from '@element-plus/icons-vue'
+import ShellNavMenu, { type MobileNavTile } from '../components/layout/ShellNavMenu.vue'
 import ShellChromeBoundary from '../components/ShellChromeBoundary.vue'
 import TasksTodoBadge from '../tasks/TasksTodoBadge.vue'
 import type { TaskBadgeScope } from '../tasks/tasksApi'
@@ -68,19 +85,25 @@ const props = defineProps<{
   active: boolean
   fullPath: string
   publicRoute: boolean
+  tile?: MobileNavTile
+  mobileTarget?: HTMLElement | null
+  mobileCurrent?: (...paths: string[]) => { 'aria-current'?: 'page' }
 }>()
 
 const menu = ref<{ isOpen: boolean } | null>(null)
 
 const open = computed(() => menu.value?.isOpen ?? false)
 const { total, approval, task, handler, partial } = useWorkCounts(props, open)
-const badge = ref<{ reminderScope: TaskBadgeScope | null } | null>(null)
+const badge = ref<{ reminderScope: TaskBadgeScope | null; state: string; count: number | null } | null>(null)
 const reminder = computed(() => {
   if (!open.value) return null
   if (badge.value?.reminderScope === 'overdue') return label('仅逾期', 'Overdue only')
   if (badge.value?.reminderScope === 'overdue_or_today') return label('逾期与今天到期', 'Overdue or due today')
   return null
 })
+// A phone hides a known zero; loading and unavailable keep their own marks.
+const showReminder = computed(() => !!reminder.value
+  && !(props.tile && badge.value?.state === 'ready' && badge.value.count === 0))
 
 const reminderHref = computed(() => badge.value?.reminderScope === 'overdue' ? '/todo?due=overdue' : '/todo?due=due_now')
 
@@ -90,7 +113,7 @@ function label(zh: string, en: string) {
 }
 
 function countVisible(value: number | null) {
-  return !props.publicRoute && value !== null
+  return !props.publicRoute && value !== null && !(props.tile && value === 0)
 }
 
 const menuLabel = computed(() => label('工作中心菜单', 'Work Center menu'))
@@ -98,6 +121,7 @@ const taskLabel = computed(() => label('任务中心', 'Tasks'))
 const partialText = computed(() => label('部分待办暂不可用', 'Some to-dos are unavailable'))
 const showPartial = computed(() => !props.publicRoute && partial.value)
 const showTotal = computed(() => !props.publicRoute && !partial.value && total.value !== null)
+const showMobileTotal = computed(() => showTotal.value && total.value !== 0)
 
 const totalText = computed(() => {
   const value = total.value
@@ -159,13 +183,29 @@ const totalAria = computed(() => {
   max-width: min(16rem, calc(100vw - 1.5rem));
 }
 
+.nav-mobile-todo {
+  justify-content: center;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 6px;
+}
+
+.work-center-nav :deep(.shell-nav-menu__trigger) > :is(.work-center-nav__badge, .work-center-nav__mark) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding-inline: 2px;
+  font-size: 12px;
+}
+
 .work-center-nav :deep(.shell-nav-menu__items) {
   display: flex;
   flex-direction: column;
   gap: 0.125rem;
 }
 
-.work-center-nav .nav-link[role="menuitem"] {
+.nav-link[role="menuitem"] {
   justify-content: space-between;
   width: 100%;
   box-sizing: border-box;
@@ -179,6 +219,13 @@ const totalAria = computed(() => {
 
 .work-center-nav__reminder {
   color: var(--ms-primary, #2563eb);
+}
+
+.work-center-nav__reminder--tile {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 44px;
 }
 
 .work-center-nav__note,

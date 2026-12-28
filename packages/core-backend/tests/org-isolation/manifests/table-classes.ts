@@ -340,6 +340,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_write_target_configs": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_yida_approved_target": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_yida_approved_target_audit": {"class":"O-parent","owner":"MO-H10","parent":"slot -> integration_yida_approved_target","note":"child row via slot -> integration_yida_approved_target"},
+  "integration_yida_config_actions": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Append-only YiDa configuration actions in the registered organization."},
   "integration_yida_credential_audit": {"class":"O-parent","owner":"MO-H10","parent":"credential_ref -> integration_yida_credential_materials","note":"child row via credential_ref -> integration_yida_credential_materials"},
   "integration_yida_credential_materials": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_yida_delivery_audit": {"class":"O-parent","owner":"MO-H10","parent":"ledger_id -> integration_yida_delivery_ledger","note":"child row via ledger_id -> integration_yida_delivery_ledger"},

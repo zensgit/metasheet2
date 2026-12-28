@@ -30,6 +30,10 @@ const batchConfigReuseContractsStep = {
   id: 'batch-config-reuse-ci-contract',
   run: 'node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs',
 }
+const commercialLicenseStep = {
+  name: 'Offline commercial license and open-core boundaries',
+  run: 'node --test scripts/ops/commercial-license-tool.test.mjs\nnode scripts/ops/open-core-boundary-ratchet.mjs\n',
+}
 // Explicit additive contracts steps: suites promoted from the non-required k3wise-offline-poc job.
 const closeoutContractsStep = {
   name: 'DingTalk closeout env and OAuth-stability contracts (required lane)',
@@ -67,7 +71,7 @@ const permissionStep = {
 // reviewed position, then stripped so the frozen original command is still compared byte-for-byte.
 const lockProtocolStepId = 'external-system-delete-bind-lock-protocol-real-db'
 const lockProtocolJsonReporter = ' --reporter=json --outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json'
-const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 15\n'
+const lockProtocolZeroSkipLine = 'node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 16\n'
 // Explicit additive suite in the same step (slice Y9, the YiDa issue-confirm write-back wiring): one whole file at its
 // reviewed position, right after the delivery-runner suite; asserted once, then stripped like the two additions above.
 const lockProtocolWritebackAddition = '  tests/integration/stock-preparation-yida-issue-confirm-writeback-realdb.test.ts \\\n'
@@ -249,6 +253,8 @@ const grantDbFiles = [
   'tests/integration/org-entry-points-matrix.db.test.ts',
   // MO-S1: the ways around the strict session gate (own scratch database).
   'tests/integration/strict-session-bypasses.db.test.ts',
+  // MO-H0 hard-rule scan (own scratch database, all migrations).
+  'tests/integration/org-hard-rule-scanner.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined
@@ -359,6 +365,8 @@ function assertParallelWorkflow(doc) {
       const batchReuseIndex = actual.findIndex(step => step.id === batchConfigReuseContractsStep.id)
       assert.ok(batchReuseIndex >= 0, 'Keep the batch configuration reuse CI contract')
       assert.deepEqual(actual.splice(batchReuseIndex, 1), [batchConfigReuseContractsStep])
+      assert.deepEqual(actual.splice(batchReuseIndex, 1), [commercialLicenseStep],
+        'Keep the license CLI and open-core checks immediately after the batch reuse contract')
       const inventoryIndex = actual.findIndex(step => step.id === 'dingtalk-production-readiness-inventory-contract')
       assert.ok(inventoryIndex >= 0, 'Keep the original DingTalk production-readiness inventory step')
       assert.deepEqual(actual.splice(inventoryIndex + 1, 1), [closeoutContractsStep],
@@ -467,7 +475,7 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
-        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 187\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 188\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
         assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
         step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
@@ -674,7 +682,11 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '').replace(callConnectionAddition, '').replace(sharedTargetAddition, '').replace(ipaasChainAddition, '')
       }
       if (suite === 'runtime-db' && step.id === lockProtocolStepId) {
+        const rotation = '  tests/integration/yida-credential-rotation-realdb.test.ts \\\n'
         const tail = `  --reporter=verbose${lockProtocolJsonReporter}\n${lockProtocolZeroSkipLine}`
+        assert.equal(step.run.split(rotation).length - 1, 1, 'Run the credential rotation real-DB suite exactly once')
+        assert.ok(step.run.endsWith(rotation + tail), 'Keep the rotation suite last in the lock-protocol file list')
+        step.run = step.run.replace(rotation, '')
         assert.equal(step.run.split(lockProtocolJsonReporter).length - 1, 1, 'The lock-protocol JSON reporter must appear exactly once')
         assert.equal(step.run.split(lockProtocolZeroSkipLine).length - 1, 1, 'The lock-protocol zero-skip check must run exactly once')
         assert.ok(step.run.endsWith(tail), 'Keep the JSON reporter right after --reporter=verbose and the zero-skip check as the last line')

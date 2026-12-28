@@ -186,6 +186,7 @@ import {
   type StockPreparationSourceBindingView,
   type StockPreparationSourceCandidate,
 } from '../../../services/integration/stockPreparation/sourceBinding'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = defineProps<{
   scope: IntegrationScope
@@ -222,6 +223,7 @@ const errorStatus = ref<number | null>(null)
 const refusalReason = ref<string | null>(null)
 const view = ref<StockPreparationSourceBindingView | null>(null)
 const selected = ref('')
+useWorkbenchDraft(() => !!selected.value && selected.value !== view.value?.effectiveExternalSystemId)
 const pending = ref<StockPreparationSourceCandidate | null>(null)
 const saved = ref(false)
 
@@ -368,7 +370,7 @@ defineExpose({ load })
   display: grid;
   gap: 10px;
   min-width: 0;
-  padding: 22px clamp(16px, 2.1vw, 30px);
+  padding: var(--ms-space-4);
   border: 1px solid var(--ms-border-light);
   border-radius: 12px;
   background: var(--ms-bg-card);
@@ -392,13 +394,12 @@ defineExpose({ load })
 .stock-prep-source__h3 {
   margin: 0;
   color: var(--ms-text-1);
-  font-size: 17px;
+  font-size: var(--ms-font-size-section-title);
   font-weight: 650;
 }
 
 .stock-prep-source__current {
   color: var(--ms-text-1);
-  font-size: 15px;
 }
 
 .stock-prep-source__no-restart,
@@ -407,15 +408,15 @@ defineExpose({ load })
 }
 
 .stock-prep-source__error {
-  color: light-dark(#b13435, #ff9a95);
+  color: var(--ms-color-danger);
 }
 
 .stock-prep-source__problem {
-  color: light-dark(#985300, #f8c36c);
+  color: var(--sp-warning);
 }
 
 .stock-prep-source__saved {
-  color: light-dark(#067451, #72dfb0);
+  color: var(--sp-success);
 }
 
 .stock-prep-source__token {
@@ -435,7 +436,7 @@ defineExpose({ load })
 .stock-prep-source__confirm {
   padding: 14px 16px;
   border-radius: 8px;
-  background: color-mix(in srgb, #eb9b18 12%, var(--ms-bg-card));
+  background: color-mix(in srgb, var(--ms-color-warning) 12%, var(--ms-bg-card));
   color: var(--ms-text-1);
 }
 
@@ -448,7 +449,7 @@ defineExpose({ load })
   flex: 0 1 320px;
   min-width: 0;
   max-width: 100%;
-  min-height: 40px;
+  min-height: var(--ms-control-height);
   padding: 0 10px;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
@@ -459,8 +460,8 @@ defineExpose({ load })
 
 .stock-prep-source__save,
 .stock-prep-source__cancel {
-  min-height: 40px;
-  padding: 0 18px;
+  min-height: var(--ms-control-height);
+  padding: 0 12px;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
   background: var(--ms-bg-card);
@@ -472,7 +473,7 @@ defineExpose({ load })
 
 .stock-prep-source__save--confirm {
   border-color: var(--ms-color-primary);
-  color: var(--sp-accent, var(--ms-color-primary));
+  color: var(--ms-color-primary);
   font-weight: 600;
 }
 
@@ -481,7 +482,7 @@ defineExpose({ load })
 }
 
 .stock-prep-source :is(button, select):focus-visible {
-  outline: 2px solid var(--sp-accent, var(--ms-color-primary));
+  outline: 2px solid var(--ms-color-primary);
   outline-offset: 2px;
 }
 

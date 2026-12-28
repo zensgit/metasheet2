@@ -27,6 +27,7 @@
 import express, { Router, type Request, type Response } from 'express'
 import {
   AutomationTestRunRejectedError,
+  runAutomationPreviewTransaction,
   type AutomationService,
   type AutomationStoredRunSheetCheck,
   type AutomationTestRunSampleRecord,
@@ -39,7 +40,7 @@ import {
 import { redactAutomationExecutionForResponse } from '../multitable/automation-log-service'
 import { syntheticPreviewErrorCode } from '../integration/automation-synthetic-preview'
 import { readPickedRow } from '../integration/automation-picked-row'
-import { rowFillAvailable, type RowFillInput } from '../integration/automation-row-fill'
+import { createRowFillService, rowFillAvailable, type RowFillInput } from '../integration/automation-row-fill'
 import {
   offerRowWriteBack,
   parseConfirmation,
@@ -1396,10 +1397,11 @@ export function createAutomationRoutes(
       }
       const svc = resolve()
       if (!svc) throw new StepsPreviewError('UNAVAILABLE')
+      const fills = createRowFillService(svc, runAutomationPreviewTransaction)
       const scope = { actorId, tenantId, sheetId }
       const options = { req, writeBack: await rowWriteBackDeps(req, sheetId, true), clientSignal: controller.signal }
       if (controller.signal.aborted) return
-      if (action === 'list') return res.json({ ok: true, rules: await svc.listRowFills(scope, options) })
+      if (action === 'list') return res.json({ ok: true, rules: await fills.listRowFills(scope, options) })
       let input: RowFillInput
       if (action === 'confirm') input = parseConfirmation(req.body)
       else {
@@ -1407,7 +1409,7 @@ export function createAutomationRoutes(
         if (!recordId) throw new StepsPreviewError('INPUT')
         input = { recordId }
       }
-      const result = await svc.runRowFill({ ...scope, ruleId }, input, options)
+      const result = await fills.runRowFill({ ...scope, ruleId }, input, options)
       if (!controller.signal.aborted) return res.json({ ok: true, ...result })
     } catch (error) {
       if (res.writableEnded || res.destroyed) return

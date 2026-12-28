@@ -170,6 +170,11 @@ jobs:
         id: batch-config-reuse-ci-contract
         run: node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs
 
+      - name: Offline commercial license and open-core boundaries
+        run: |
+          node --test scripts/ops/commercial-license-tool.test.mjs
+          node scripts/ops/open-core-boundary-ratchet.mjs
+
       # Dockerfile.frontend builds apps/web from listed COPYs, and the image build runs only on push to
       # main. No deps, no DB: fails the required `test` check if apps/web/src reaches a file the
       # builder stage does not copy (the #6315 YiDa panel's plugin-lib imports red main this way).
@@ -1926,7 +1931,7 @@ jobs:
       # the no-DB default run in vitest.config.ts and wired here as a WHOLE FILE.
       # #6315 host boundaries (yida-host-*-realdb) boot the actual MetaSheetServer against this
       # migrated database; each file stops its own server, so each needs its own fork (the default).
-      # R-71 gate 10: the JSON report must show all 15 files and every case passed, with zero
+      # R-71 gate 10: the JSON report must show all 16 files and every case passed, with zero
       # skip/todo/pending (scripts/ops/vitest-zero-skip.mjs); vitest's exit code alone is not that proof.
       - name: Run external-system delete x pointer-write lock protocol real-DB proof
         id: external-system-delete-bind-lock-protocol-real-db
@@ -1952,8 +1957,9 @@ jobs:
             tests/integration/yida-host-initialization-barrier-realdb.test.ts \
             tests/integration/yida-host-connection-test-realdb.test.ts \
             tests/integration/yida-connection-test-http-realdb.test.ts \
+            tests/integration/yida-credential-rotation-realdb.test.ts \
             --reporter=verbose --reporter=json --outputFile.json=../../artifacts/yida-realdb/lock-protocol-vitest.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 15
+          node scripts/ops/vitest-zero-skip.mjs artifacts/yida-realdb/lock-protocol-vitest.json 16
 
       # C1/S2 synthetic integration preview (default OFF): two-connection admission/revocation proofs on an
       # owned schema, and the actual-MetaSheetServer acceptance on this migrated database. Whole files with
@@ -2981,6 +2987,7 @@ jobs:
             tests/integration/strict-session.db.test.ts \
             tests/integration/org-entry-points-matrix.db.test.ts \
             tests/integration/strict-session-bypasses.db.test.ts \
+            tests/integration/org-hard-rule-scanner.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
@@ -3027,7 +3034,7 @@ jobs:
             tests/integration/approval-template-groups-backfill-batches-list.db.test.ts \
             tests/integration/approval-template-groups-backfill-down-guard.db.test.ts \
             --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 187
+          node scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 188
           node scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json
 
       - name: Upload approval-db test results

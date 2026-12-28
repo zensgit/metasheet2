@@ -99,4 +99,8 @@ export const TRANSPORT_CLEANUP: Readonly<Record<string, string>> = {
   'listener src/integration/yida-connection-test-runtime.ts createYidaConnectionTestRuntime.execute addListener.call(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
   'listener src/integration/yida-connection-test-runtime.ts createYidaConnectionTestRuntime.execute addListener.call(abort) #2': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
   'listener src/integration/yida-initialization-runtime.ts createYidaInitializationRuntime.execute addListener.call(abort)': 'Forwards an abort to this call\'s own controller, which cancels its own run.',
+  'listener src/org/hard-rule-scan-run.ts cancelBackend canceller.on(error)': 'An error sink (some log or count): without it an idle connection error would end the process.',
+  'listener src/org/hard-rule-scan-run.ts runHardRuleScan client.on(error)': 'An error sink (some log or count): without it an idle connection error would end the process.',
+  'listener src/org/hard-rule-scan-run.ts runHardRuleScan signal.addEventListener(abort)': 'Aborting cancels the statement in flight on this call\'s own database connection, so this call\'s own run ends.',
+  'listener src/routes/admin-directory.ts adminDirectoryRouter res.on(close)': 'The caller of this request went away, or was already answered: aborts or settles this request\'s own run. The route row covers it.',
 }

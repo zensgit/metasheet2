@@ -128,7 +128,8 @@ export const test = base.extend({
         return reject()
       })
       await page.goto(taskOnly ? '/tasks' : '/todo', { waitUntil: 'domcontentloaded' })
-      await expect(page.getByTestId('nav-work-center')).toBeVisible()
+      // A phone keeps only the to-do shortcut on the bar; the rest is behind the menu button.
+      await expect(page.getByTestId(page.viewportSize().width > 768 ? 'nav-work-center' : 'nav-mobile-todo')).toBeVisible()
       return state
     })
     expect(unexpected, 'unhandled request or page error').toBe(0)

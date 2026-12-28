@@ -9,7 +9,7 @@ $calls = Join-Path $fixture 'calls.log'
 $script = Join-Path $PSScriptRoot '../Register-YidaOwner.ps1'
 $encoding = [Console]::OutputEncoding
 $before = @{}
-foreach ($name in 'TEST_DB', 'TEST_CALLS', 'TEST_TOOL_FAILS', 'TEST_CONNECTION_LOST_LATER', 'PGHOST') { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
+foreach ($name in 'TEST_DB', 'TEST_CALLS', 'TEST_TOOL_FAILS', 'TEST_CONNECTION_LOST_LATER', 'PGHOST', 'INTEGRATION_YIDA_OWNER_ROLE_ENABLED') { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 
 function Write-Text([string]$File, [string]$Text) {
   [void][IO.Directory]::CreateDirectory((Split-Path $File))
@@ -87,6 +87,7 @@ console.log('{"ok":true,"status":"provisioned"}')
   $env:TEST_DB = $data
   $env:TEST_CALLS = $calls
   $env:PGHOST = 'console-host'
+  $env:INTEGRATION_YIDA_OWNER_ROLE_ENABLED = 'true'
   $at = @('-RootDir', $site, '-EnvFile', $config)
   $me = $at + @('-Login', 'ADA@example.test')
   $go = $me + @('-Code', '000000000000')
@@ -94,7 +95,7 @@ console.log('{"ok":true,"status":"provisioned"}')
   Set-Database ''
   [void](Expect 'a call without the site' 1 '需要 -RootDir 和 -EnvFile' @('-Login', 'ada@example.test'))
   [void](Expect 'a folder that is not the site' 1 '安装目录里没有登记工具' @('-RootDir', $fixture, '-EnvFile', $config))
-  [void](Expect 'nobody is registered' 0 '还没有登记宜搭负责人' $at)
+  [void](Expect 'nobody is registered' 0 '宜搭还没有固定登记账号' $at)
   [void](Expect 'a registration without an account' 1 '登记需要用 -Login 指定账号' ($at + @('-Code', '000000000000')))
   [void](Expect 'an unknown account' 1 '登录名 nobody@example.test 对应 0 个账号' ($at + @('-Login', 'nobody@example.test', '-Code', '000000000000')))
   Set-Database '' '[]'
@@ -122,6 +123,7 @@ console.log('{"ok":true,"status":"provisioned"}')
   if ($next.Count -ne 1 -or !$code -or !$next[0].EndsWith($want + $code) -or !$result.Text.Contains('localhost:5432/ms(site)')) {
     throw "the next command is not the expected one:`n$($result.Lines -join "`n")"
   }
+  if (!$result.Text.Contains('登记账号决定数据归属') -or !$result.Text.Contains('角色管理中任命或更换宜搭负责人')) { throw 'incorrect handover instructions' }
   [void](Expect 'a code that was not shown' 1 '和查看时不一样了' $go)
   $go = $me + @('-Code', $code)
   Set-Database '' '["o2"]'
@@ -141,17 +143,24 @@ console.log('{"ok":true,"status":"provisioned"}')
   # The command exactly as it was shown, typed in the folder of the script.
   Push-Location (Split-Path $script)
   try { $done = @(Invoke-Expression $next[0]) -join "`n" } finally { Pop-Location }
-  if ($LASTEXITCODE -or (Get-Writes) -ne 'u-1,u-1,u-1' -or !$done.Contains('已登记的宜搭负责人：Ada 张')) { throw "the registration failed:`n$done" }
+  if ($LASTEXITCODE -or (Get-Writes) -ne 'u-1,u-1,u-1' -or !$done.Contains('宜搭固定登记账号：Ada 张')) { throw "the registration failed:`n$done" }
   Write-Host 'ok - the command that was shown registers the account'
   $writes = Get-Writes
-  [void](Expect 'the same registration again' 0 '已登记的宜搭负责人：Ada 张（ada@example.test，账号 ID u-1）' $go $writes)
+  [void](Expect 'the same registration again' 0 '宜搭固定登记账号：Ada 张（ada@example.test，账号 ID u-1）' $go $writes)
   [void](Expect 'a code of another account' 1 '和查看时不一样了' ($me + @('-Code', '000000000000')) $writes)
-  [void](Expect 'a look without an account' 0 '已登记的宜搭负责人：Ada 张' $at $writes)
-  [void](Expect 'a second account' 1 '已经登记了另一个账号，不能更换：Ada 张' ($at + @('-Login', 'bob@example.test')) $writes)
+  [void](Expect 'a look without an account' 0 '宜搭固定登记账号：Ada 张' $at $writes)
+  [void](Expect 'a second account' 1 '已有固定登记账号：Ada 张' ($at + @('-Login', 'bob@example.test')) $writes)
   Set-Database $ada '["o1"]' 'AUTOMATION_ACTOR_AUTHORITY_DENIED'
   [void](Expect 'a registered account that lost its right' 1 '登记的账号现在不能使用宜搭：Ada 张' $me $writes)
   Set-Database $ada '["o1"]' 'AUTOMATION_ACTOR_AUTHORITY_UNAVAILABLE'
   [void](Expect 'a right that could not be checked' 1 '没能核对登记账号的权限：Ada 张' $me $writes)
+  Write-Text $config ($keep + "INTEGRATION_YIDA_OWNER_ROLE_ENABLED=TRUE`r`n")
+  [void](Expect 'nonliteral switch keeps the fixed account check' 1 '没能核对登记账号的权限' $at $writes)
+  Write-Text $config ($keep + "INTEGRATION_YIDA_OWNER_ROLE_ENABLED=true`r`n")
+  [void](Expect 'registered account need not operate in role mode' 0 '成员用本人账号操作' $at $writes)
+  [void](Expect 'role handover never re-registers' 1 '交接负责人请使用角色管理' ($at + @('-Login', 'bob@example.test')) $writes)
+  Set-Database '' '["o1"]' 'YIDA_INITIALIZATION_DENIED'
+  [void](Expect 'first registration needs an appointment' 1 '首次登记还须由平台管理员' $me $writes)
   Write-Host 'YiDa owner registration checks passed'
 } finally {
   [Console]::OutputEncoding = $encoding

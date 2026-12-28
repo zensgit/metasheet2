@@ -1,0 +1,12 @@
+# Optional overlay for docker-compose.app.yml. Provide the public key and .lic
+# in a dedicated directory on the Docker host. Never put an issuer key there.
+# The backend operator controls enforcement separately in docker/app.env.
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: /srv/metasheet/license
+        target: /opt/metasheet/license
+        read_only: true
+        bind:
+          create_host_path: false

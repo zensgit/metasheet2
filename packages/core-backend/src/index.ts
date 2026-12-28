@@ -182,6 +182,7 @@ import { isFieldReadOnlyForPeople, deriveFieldPermissions, isFieldWriteForbidden
 import { AutomationService, setAutomationServiceInstance } from './multitable/automation-service'
 import { tenantContext } from './db/sharding/tenant-context'
 import { attendanceAuditMiddleware, attendanceSecurityMiddleware } from './middleware/attendance-production'
+import { commercialLicenseRouter } from './middleware/commercial-license'
 // W4C-2 (#4556): the single strict IANA validator behind the plugin-attendance
 // `attendanceW4SegmentCalculation` service port (lock 12.2 last sentence).
 import { validateAttendanceIanaTimezoneV1, resolveAttendanceLocalWallTimeV1 } from './attendance/w4c1-strict-time'
@@ -455,6 +456,7 @@ import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
 import { adminDirectoryCapabilitiesRouter } from './routes/admin-directory-capabilities'
 import { adminRealtimeDiagnosticsRouter } from './routes/admin-realtime-diagnostics'
+import { adminCommercialLicenseRouter } from './routes/admin-commercial-license'
 import { meNotificationEndpointsRouter } from './routes/me-notification-endpoints'
 import { meNotificationTestSendRouter } from './routes/me-notification-test-send'
 import { adminNotificationVerificationsRouter } from './routes/admin-notification-verifications'
@@ -767,6 +769,9 @@ export class MetaSheetServer {
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
+    hasVerifiedRotationForm: (actor, command, form, saved) =>
+      this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
     // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
     readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
     saveFromInitialized: (trx, actor, input) =>
@@ -777,6 +782,7 @@ export class MetaSheetServer {
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.
   private yidaConnectionTestRuntime = createYidaConnectionTestRuntime({
     database: { transaction: yidaOwnerTransaction },
+    verifyBinding: (trx, scope, targetRef) => this.yidaInitializationRuntime.verifyBinding(trx, scope, targetRef),
     fetch: globalThis.fetch.bind(globalThis),
     readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,
     // ADR addendum 2026-11-23: the one form-definition read inside the same test click; its own default-OFF switch.
@@ -2334,6 +2340,10 @@ export class MetaSheetServer {
     // DELETE transport probe (authenticated by the global gate above; see routes/method-probe.ts).
     this.app.use(methodProbeRouter())
 
+    // Keep session and organization checks ahead of commercial entitlements.
+    // Covers both core and plugin routes, including the PLM federation aliases.
+    this.app.use(commercialLicenseRouter())
+
     // 路由：认证（登录/注册/token管理）
     this.app.use('/api/auth', authRouter)
     // Security action verification; mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'.
@@ -2572,6 +2582,8 @@ export class MetaSheetServer {
     // Realtime admission diagnostics: reason codes and counters, administrator only. The public
     // health endpoint is not involved and keeps its status and fields.
     this.app.use('/api/admin/realtime', adminRealtimeDiagnosticsRouter())
+    // Commercial offline license diagnostics: read-only entitlement and validity summary, administrator only.
+    this.app.use('/api/admin/license', adminCommercialLicenseRouter())
     this.app.use('/api/admin/directory', adminNotificationVerificationsRouter())
     // User notification endpoints and preferences: the caller's own rows; answers 404 while the switch is off.
     this.app.use(meNotificationEndpointsRouter())

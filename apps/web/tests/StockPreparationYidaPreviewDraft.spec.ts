@@ -248,6 +248,58 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(body(2)).toMatchObject({ commandId: command, expectedVersion: 3, content: { organizationId: '', formUuid: 'FORM-SYN-02' } })
     expect(q('draft-status').textContent).toContain('草稿已保存')
   })
+  it('a restored option list stays as saved, and the page names what the form has now', async () => {
+    await mount(json(ready()), json(stored({ allocationMode: 'original', allocationProjectsText: '' })))
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok',
+        fields: yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options: ['normal', 'later'] } : field) } }))
+    await click('connection-test')
+    expect(q<HTMLTextAreaElement>('map-options-1').value).toBe('normal\nrush')
+    expect(q('map-options-note-1').textContent).toContain('表单里有、这里没有：later。这里有、表单里没有：rush。')
+  })
+  it('reloads untouched options from the form after F5 and clears them on a target change', async () => {
+    async function readForm() {
+      for (const [key, value] of Object.entries(secrets)) await type(key, value)
+      const fields = [
+        ...yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options: ['normal', 'rush'] } : field),
+        { fieldId: 'radioField_other', label: '处理方式', componentName: 'RadioField', parentId: null },
+      ]
+      fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true,
+        tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields } }))
+      await click('connection-test')
+      expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('normal\nrush')
+    }
+    await mount(json(ready()), json(draftView(null)))
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
+    await readForm()
+    await autosave(json(savedReply(1)))
+    const saved = body(3).content
+    app?.unmount(); root?.remove()
+    await mount(json(ready()), json(stored(saved)))
+    await readForm()
+    const target = q<HTMLSelectElement>('map-target-8')
+    target.value = 'radioField_other'; target.dispatchEvent(new Event('change')); await flush()
+    expect(target.value).toBe('radioField_other')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('')
+    expect(saved.mappingRows[8].optionsText).toBe('')
+  })
+  it('a list from the form that is too long for a draft does not stop the draft from saving', async () => {
+    const options = Array.from({ length: 64 }, (_, n) => '选项'.repeat(30) + n)
+    await mount(json(ready()), json(draftView(null)))
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok',
+        fields: yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options } : field) } }))
+    await click('connection-test')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe(options.join('\n'))
+    await autosave(json(savedReply(1)))
+    expect(q('draft-status').textContent).toContain('草稿已保存')
+    const row = body(3).content.mappingRows[8]
+    expect(row).toMatchObject({ target: 'selectField_pri', optionsText: '' })
+    expect(Object.keys(row)).toEqual(['source', 'target', 'control', 'optionsText', 'yidaRequired'])
+  })
   it('another window saved first: 尚未同步 with a conflict, and 用本页内容覆盖草稿 re-reads the version and writes', async () => {
     await mount(json(ready()), json(stored()))
     await type('review', 'SYN-REVIEW-B')

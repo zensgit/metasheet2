@@ -146,6 +146,38 @@ describe('#7251 sheet mappings', () => {
     expect(targetMappingRows(form, fields, false, undefined, []).filter(row => row.fieldId)).toHaveLength(5)
   })
 
+  it('fills a new choice field from the form, and never replaces a saved or typed list', () => {
+    const read = (options?: string[]) => {
+      const form = catalog(2)
+      Object.assign(form.fields[0], { componentName: 'SelectField', ...(options ? { options } : {}) })
+      return form
+    }
+    const fresh = targetMappingRows(read(['甲', '乙']), fields, false)
+    expect(fresh[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '乙'] })
+    const saved = setting(2, buildTargetMapping(read(['甲', '乙']), fresh, fields, false))
+    expect(saved.config.fieldCatalog[0]).toEqual({ id: 'component0', control: 'select', required: false, options: ['甲', '乙'] })
+    expect(targetMappingRows(read(['甲', '丙']), fields, false, saved)[0]).toMatchObject({ optionsText: '甲\n乙', formOptions: ['甲', '丙'] })
+    fresh[0].optionsText = '甲\n丁'
+    expect(targetMappingRows(read(['甲', '丙']), fields, false, undefined, fresh)[0]).toMatchObject({ optionsText: '甲\n丁', formOptions: ['甲', '丙'] })
+    // The next read could not tell: the text stays, and no earlier list is compared with it.
+    const unknown = targetMappingRows(read(), fields, false, undefined, fresh)[0]
+    expect(unknown.optionsText).toBe('甲\n丁')
+    expect(unknown.formOptions).toBeUndefined()
+    expect(targetMappingRows(read(), fields, false)[0].optionsText).toBe('')
+    fresh[0].optionsText = ' '
+    expect(targetMappingRows(read(['甲', '丙']), fields, false, undefined, fresh)[0].optionsText).toBe('甲\n丙')
+  })
+
+  it('does not report a list copied from the form as lost work when that field disappears', () => {
+    const form = catalog(2)
+    Object.assign(form.fields[0], { label: '无对应列', componentName: 'SelectField', options: ['甲'] })
+    const draft = targetMappingRows(form, fields, false)
+    expect(draft[0]).toMatchObject({ fieldId: '', optionsText: '甲' })
+    expect(droppedYidaRows(draft, draft.slice(1))).toEqual([])
+    draft[0].optionsText = '甲\n乙'
+    expect(droppedYidaRows(draft, draft.slice(1))).toEqual(['无对应列'])
+  })
+
   it('accepts a named conflict cause only from the known list and only beside the generic conflict', () => {
     const reason = (code: string, value?: string) => yidaSettingReason(code, new Headers(value ? { 'x-yida-setting-reason': value } : {}))
     expect(reason('YIDA_INITIALIZATION_CONFLICT', 'YIDA_SETTING_EXISTS')).toBe('YIDA_SETTING_EXISTS')
@@ -284,6 +316,25 @@ describe('#7251 owner settings client', () => {
     client = createYidaOwnerClient()
   })
   afterEach(() => { client.dispose(); vi.unstubAllGlobals() })
+  it('reads original, changed and unavailable targets independently and rejects invalid values', async () => {
+    const response = list([1, 2, 3])
+    const read = (patch: object) => {
+      const [first, second, third] = response.targets
+      const targets = [first, { ...second, ...patch }, { ...third, credentialUnavailable: true }]
+      fetchSpy.mockResolvedValueOnce(ok({ ...response, targets }))
+      return client.targets()
+    }
+    const credentialChangedAt = '2026-12-27T01:02:03.004Z'
+    const current = { credentialGeneration: 2, credentialChangedAt }
+    expect(await read(current)).toEqual([{ ...response.targets[0], credentialGeneration: 1 },
+      { ...response.targets[1], ...current }, { ...response.targets[2], credentialUnavailable: true }])
+    expect(fetchSpy.mock.calls[0][1].headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
+    for (const patch of [{ credentialChangedAt }, { credentialGeneration: 1, credentialChangedAt },
+      { credentialUnavailable: false }, { credentialUnavailable: true, ...current }, { ...current, credentialChangedAt: 'bad' },
+      ...['2', 0, 1.5, 2147483648].map(credentialGeneration => ({ credentialGeneration }))]) {
+      await expect(read(patch)).rejects.toThrow('YIDA_OWNER_RESPONSE_INVALID')
+    }
+  })
   it('displays the reviewed multi-choice payload, rejecting malformed option arrays', async () => {
     const { operationId, rowKey } = preview(1)
     const show = (value: unknown) => {
@@ -309,12 +360,16 @@ describe('#7251 owner settings client', () => {
   })
   it('registers a new slot once using only the saved connection and a synthetic draft', async () => {
     const commandId = id(72)
-    fetchSpy.mockResolvedValueOnce(ok(list([1, 2], { commandId, slot: 2, targetRef: id(2), draft: draft(2) }), 201))
+    const response = list([1, 2], { commandId, slot: 2, targetRef: id(2), draft: draft(2) })
+    Object.assign(response.targets[0], { credentialGeneration: 2 })
+    fetchSpy.mockResolvedValueOnce(ok(response, 201))
     const result = await client.registerTarget({ commandId, connectionId: connection.connectionId, reviewRef: 'R1', config: setting(2).config })
     expect(result.target.slot).toBe(2)
+    expect(result.targets.map(t => t.credentialGeneration)).toEqual([2, 1])
     const [url, req] = fetchSpy.mock.calls[0]
     expect(url).toMatch(/owner-send\/targets$/u)
     expect(req.method).toBe('POST')
+    expect(req.headers['X-MetaSheet-Yida-Targets-Version']).toBe('2')
     expect(JSON.parse(req.body)).toEqual({ commandId, connectionId: connection.connectionId,
       attestation: { kind: 'owner-reviewed-target', reviewRef: 'R1' },
       draft: { config: setting(2).config, allocation: { mode: 'original' }, rowsText: registrationRows(setting(2).config, commandId) } })

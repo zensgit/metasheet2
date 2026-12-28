@@ -18,6 +18,7 @@ import { AppRouteNames } from '../src/router/types'
 import {
   SHELL_RECENT_STORE_LIMIT,
   installShellRecentRecorder,
+  isMobileRecentPage,
   readShellRecentOpens,
   readShellRecentUserId,
   recordShellRecentBaseOpen,
@@ -197,6 +198,30 @@ describe('最近: dedupe and cap', () => {
     expect((JSON.parse(localStorage.getItem(shellRecentStorageKey(USER_A.userId)) as string) as unknown[]).length).toBe(20)
   })
 
+  it('reads the v1 list and keeps twenty apps and pages together plus twenty independent bases', () => {
+    signIn(USER_A)
+    const key = `metasheet:shell:recent-opens:v1:user:${USER_A.userId}`
+    const legacy = [
+      { kind: 'base', id: 'old-base', openedAt: '2026-01-02T00:00:00.000Z', sheetId: 's', viewId: 'v' },
+      { kind: 'page', id: 'plm', openedAt: '2026-01-01T00:00:00.000Z' },
+    ]
+    localStorage.setItem(key, JSON.stringify(legacy))
+    expect(readShellRecentOpens()).toEqual(legacy)
+    for (let i = 0; i < 21; i++) {
+      recordShellRecentOpen({ kind: i % 2 ? 'page' : 'app', id: `app-${i}` }, { now: new Date(Date.UTC(2026, 1, 1, 0, i)) })
+    }
+    expect(readShellRecentOpens().at(-1)).toEqual(legacy[0])
+    for (let i = 0; i < 21; i++) {
+      recordShellRecentOpen({ kind: 'base', id: `base-${i}`, sheetId: 's', viewId: 'v' }, { now: new Date(Date.UTC(2026, 2, 1, 0, i)) })
+    }
+    const stored = JSON.parse(localStorage.getItem(key)!) as ShellRecentOpen[]
+    expect(readShellRecentOpens()).toEqual(stored)
+    expect(stored.map((entry) => entry.id)).toEqual([
+      ...Array.from({ length: 20 }, (_, i) => `base-${20 - i}`),
+      ...Array.from({ length: 20 }, (_, i) => `app-${20 - i}`),
+    ])
+  })
+
   it('caps and dedupes a list that was stored longer or with duplicates', () => {
     signIn(USER_A)
     const at = (index: number): string => new Date(Date.UTC(2026, 11, 1, 10, index)).toISOString()
@@ -251,10 +276,10 @@ describe('最近: which navigations are recorded', () => {
     return readShellRecentOpens()
   }
 
-  it('records apps, plugin pages, PLM and 数据工厂, and nothing that is always on the bar', async () => {
+  it('also records the six mobile destinations, but skips the base list, catalog and admin pages', async () => {
     signIn(USER_A)
     expect(await navigateAll([
-      '/attendance', '/approvals', '/todo', '/tasks', '/workflows', '/stock-prep', '/multitable',
+      '/multitable',
       '/multitable/sheet-1/view-1', '/apps', '/plm/audit', '/admin/audit', '/admin/plugins',
     ])).toEqual([])
     const recorded = await navigateAll([
@@ -264,10 +289,35 @@ describe('最近: which navigations are recorded', () => {
     ])
     expect(recorded.map((entry) => `${entry.kind}:${entry.id}`).sort()).toEqual([
       'app:demo-app',
+      'page:approvals',
+      'page:attendance',
       'page:data-factory',
       'page:plm',
       'page:plugin:plugin-demo/board',
+      'page:stock-prep',
+      'page:tasks',
+      'page:todo',
+      'page:workflows',
     ])
+    expect(recorded.filter(({ kind, id }) => kind === 'page' && !isMobileRecentPage(id)).map(({ id }) => id).sort())
+      .toEqual(['data-factory', 'plm', 'plugin:plugin-demo/board'])
+  })
+
+  it('maps named subpages to their entry and ignores unknown names even under a known path', () => {
+    const children = {
+      attendance: ['attendance-admin-group-schedule', 'attendance-admin-group-calendar', 'attendance-admin-group-rules'],
+      approvals: ['approval-create', 'approval-detail', 'approval-attendance'],
+      tasks: ['tasks-settings', 'task-detail', 'task-list-detail'],
+      workflows: ['workflow-designer'],
+    }
+    for (const [id, names] of Object.entries(children)) {
+      for (const name of names) {
+        expect(resolveShellRecentOpenFromRoute({ name, params: { id: 'private-id' } }), name).toEqual({ kind: 'page', id })
+      }
+    }
+    for (const name of ['approval-metrics', 'approval-batch-transfer', 'approval-card-decision', 'unknown']) {
+      expect(resolveShellRecentOpenFromRoute({ name, path: '/approvals/example' })).toBeNull()
+    }
   })
 
   it('records nothing for a navigation that did not happen, or while the caller says not to', async () => {
@@ -328,6 +378,24 @@ describe('最近: resolving rows from live data', () => {
     appRoute: (app: App) => app.entryPath ?? `/apps/${app.id}`,
   }
   const at = (minute: number): string => new Date(Date.UTC(2026, 11, 1, 10, 59 - minute)).toISOString()
+
+  it('keeps all eight visible desktop rows when the six mobile pages follow twenty apps', () => {
+    signIn(USER_A)
+    const visibleApps = Array.from({ length: 8 }, (_, i) => ({
+      id: `app-${i}`, displayName: `App ${i}`, entryPath: null, allowed: true,
+    }))
+    for (let i = 0; i < 20; i++) {
+      recordShellRecentOpen({ kind: 'app', id: `app-${i}` })
+    }
+    const desktopRows = () => resolveShellRecentItems(readShellRecentOpens(), { ...sources, apps: visibleApps })
+    const before = desktopRows()
+    expect(before).toHaveLength(8)
+    for (const id of ['attendance', 'stock-prep', 'todo', 'approvals', 'tasks', 'workflows']) {
+      recordShellRecentOpen({ kind: 'page', id })
+    }
+    expect(desktopRows()).toEqual(before)
+    expect(readShellRecentOpens()).toHaveLength(26)
+  })
 
   it('shows what resolves, under its live name, and hides what does not or may not be opened', () => {
     const entries: ShellRecentOpen[] = [

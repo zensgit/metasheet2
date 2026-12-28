@@ -11,7 +11,7 @@ import {
 } from '../multitable/permission-service'
 import {
   reauthorizeYidaSourceBinding, type YidaSourceReauthorizationDependencies, type YidaSourceReauthorizationQueryable,
-  type YidaSourceReauthorizationVerdict,
+  type YidaSourceReauthorizationVerdict, type YidaSourceOperation,
 } from './yida-sheet-source'
 
 /**
@@ -109,7 +109,7 @@ export function createYidaSourceReauthorizationHostDependencies(): YidaSourceRea
       return new Set(recordIds.filter(recordId => !denied.has(recordId)
         && (scopeMap.size === 0 || deriveRecordPermissions(recordId, caps, scopeMap, rowLevelDeny).canRead)))
     },
-    async loadOperationFilter(trx, actor, binding, operationId) {
+    async loadOperationFilter(trx, tenantId, binding, { operationId, fixedOwnerId }) {
       // checkYidaSetting already holds the operation, setting and (when present) view FOR SHARE on
       // this transaction. Read those exact rows again only after the D21 authority locks are held.
       const result = await trx.query(`SELECT s.enabled, s.version = o.version AS current_version,
@@ -118,7 +118,7 @@ export function createYidaSourceReauthorizationHostDependencies(): YidaSourceRea
         JOIN public.integration_yida_target_settings s USING (tenant_id,owner_id,sheet_id,target_ref)
         LEFT JOIN public.meta_views v ON v.sheet_id=o.sheet_id AND v.id=s.definition->>'viewId'
         WHERE o.operation_id=$1 AND o.tenant_id=$2 AND o.owner_id=$3 AND o.sheet_id=$4 AND o.record_id=$5`,
-      [operationId, actor.tenantId, actor.actorId, binding.sheetId, binding.recordId])
+      [operationId, tenantId, fixedOwnerId, binding.sheetId, binding.recordId])
       if (!result.rows.length) return null // legacy operation
       const row = result.rows[0] as Record<string, unknown>
       if (result.rows.length !== 1 || row.enabled !== true || row.current_version !== true || row.view_id !== row.found_id) return false
@@ -131,8 +131,8 @@ export function createYidaSourceReauthorizationHostDependencies(): YidaSourceRea
 
 /** The operation id is supplied only when the settings guard also ran on this transaction. */
 export function createYidaSourceBindingReauthorizer(dependencies: YidaSourceReauthorizationDependencies = createYidaSourceReauthorizationHostDependencies()) {
-  return (trx: YidaSourceReauthorizationQueryable, actor: unknown, binding: unknown, operationId?: string): Promise<YidaSourceReauthorizationVerdict> =>
-    reauthorizeYidaSourceBinding(trx, actor, binding, dependencies, operationId)
+  return (trx: YidaSourceReauthorizationQueryable, operator: unknown, binding: unknown, operation?: YidaSourceOperation): Promise<YidaSourceReauthorizationVerdict> =>
+    reauthorizeYidaSourceBinding(trx, operator, binding, dependencies, operation)
 }
 
 // `deriveCapabilities` is the multitable derivation `resolveSheetCapabilitiesForAccess` applies to the snapshot;

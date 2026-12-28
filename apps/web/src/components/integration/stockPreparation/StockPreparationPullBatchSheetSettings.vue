@@ -116,6 +116,7 @@ import {
   stockPrepPullBatchSettingsPlain,
   type StockPrepPlainText,
 } from '../../../services/integration/stockPreparation/plainLanguage'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = defineProps<{
   rows: readonly StockPrepPullBatchSheetRow[]
@@ -206,6 +207,7 @@ const busy = computed(() => saving.value || props.disabled === true)
 let mounted = true
 
 const patch = computed(() => (form.value ? changedPullBatchSettingsPatch(form.value.captured, form.value.draft, SHEET_KEYS) : {}))
+useWorkbenchDraft(() => Object.keys(patch.value).length > 0)
 const typedMatches = computed<boolean>(() => form.value !== null && stockPrepProjectNumbersMatch(form.value.projectNo, typed.value))
 
 function isOpen(row: StockPrepPullBatchSheetRow): boolean {

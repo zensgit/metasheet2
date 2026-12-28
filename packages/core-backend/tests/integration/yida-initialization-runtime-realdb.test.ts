@@ -9,10 +9,19 @@ import { types } from 'node:util'
 import { Pool, type PoolClient } from 'pg'
 import ts from 'typescript'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { YIDA_SUBJECT_ENSURE } from '../utils/yida-subject-version'
+import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
+import { YIDA_SETUP_DRAFTS_UP_SQL } from '../../src/db/migrations/zzzz20261204180000_create_integration_yida_setup_drafts'
 import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_CONFIG_ACTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261228100000_create_integration_yida_config_actions'
 import * as authority from '../../src/integration/automation-live-authority'
+import * as configActions from '../../src/integration/yida-config-actions'
+import * as credentialRotation from '../../src/integration/yida-credential-rotation-runtime'
+import * as effectiveBinding from '../../src/integration/yida-effective-binding'
+import * as ownerIdentity from '../../src/integration/yida-owner-identity'
 import * as bootstrap from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding, type YidaInitializationInput } from '../../src/integration/yida-initialization-runtime'
+import { createYidaSetupDraftRuntime } from '../../src/integration/yida-setup-draft-runtime'
 import * as encryptedSecrets from '../../src/security/encrypted-secrets'
 import * as requestContext from '../../src/context/request-context'
 import * as coreLogger from '../../src/core/logger'
@@ -131,6 +140,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     schema = 'yida_initialization_' + randomUUID().replaceAll('-', '')
     await admin.query(`CREATE SCHEMA ${ident(schema)}`); await admin.query(`SET search_path TO ${ident(schema)}`)
     await admin.query(`CREATE TABLE user_roles(user_id text,role_id text);
+      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1);
       CREATE TABLE role_permissions(role_id text,permission_code text);
       CREATE TABLE user_permissions(user_id text,permission_code text);
       CREATE TABLE users(id text PRIMARY KEY,role text,is_active boolean,activation_status text,permissions jsonb);
@@ -140,6 +150,8 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
       CREATE TABLE user_namespace_admissions(user_id text,namespace text,enabled boolean)`)
     await admin.query(ddl)
     await admin.query(YIDA_TARGET_REANCHORS_UP_SQL)
+    await admin.query(YIDA_SAVED_CONNECTIONS_UP_SQL)
+    await admin.query(YIDA_CONFIG_ACTIONS_UP_SQL)
     for (const principal of [actor, secondAdmin]) {
       await admin.query("INSERT INTO users VALUES($1,'admin',true,'activated','[]')", [principal.actorId])
       await admin.query("INSERT INTO user_roles VALUES($1,'admin')", [principal.actorId])
@@ -179,6 +191,28 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     const dto = JSON.stringify(result)
     for (const hidden of [...Object.values(material()), attestation().organizationId]) expect(dto.includes(hidden)).toBe(false)
   })
+  it('logs each draft version, skips rejected saves and records only the discard that removed a row', async () => {
+    await admin.query(YIDA_SETUP_DRAFTS_UP_SQL)
+    const { commandId } = await provision()
+    const drafts = createYidaSetupDraftRuntime({ database: database(), security, readEnablement: () => 'true' })
+    const content = { appType: '', formUuid: '', connectionId: '', mappingRows: [], rowsText: 'synthetic-private-row',
+      allocationMode: 'original', allocationProjectsText: '', reviewRef: 'synthetic-private-review' }
+    const save = (expectedVersion: number) => drafts.write(actor, { commandId, expectedVersion, content })
+    await save(0)
+    await expect(save(0)).rejects.toThrow('YIDA_SETUP_DRAFT_CONFLICT')
+    await save(1)
+    await drafts.discard(actor, { commandId })
+    await drafts.discard(actor, { commandId })
+    expect((await drafts.read(actor)).draft).toBeNull()
+    const { rows } = await admin.query('SELECT * FROM integration_yida_config_actions ORDER BY result_version,action')
+    const scope = { id: expect.any(String), created_at: expect.any(Date), tenant_id: actor.tenantId, owner_id: actor.actorId,
+      operator_id: actor.actorId, connection_id: null, target_ref: null, command_id: null, outcome: 'committed', run_updated_at: null }
+    expect(rows).toEqual([
+      { ...scope, action: 'save_setup_draft', result_version: 1 },
+      { ...scope, action: 'discard_setup_draft', result_version: 2 },
+      { ...scope, action: 'save_setup_draft', result_version: 2 },
+    ])
+  })
   it('second actual qualified admin and alternate actual membership tenant cannot read ready or initialize', async () => {
     const anchor = await provision(), { runtime } = await active()
     await rejected(runtime.status(secondAdmin), 'DENIED')
@@ -190,14 +224,20 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
   it('actual second-admin empty-slot GET isolates and kills removal of the runtime anchor equality guard', async () => {
     await provision()
     const source = readFileSync(path.join(root, 'packages/core-backend/src/integration/yida-initialization-runtime.ts'), 'utf8')
-    const guard = "if (anchor.owner_id !== actor.actorId || anchor.tenant_id !== actor.tenantId) fail('DENIED')"
+    // Bypass just the owner comparison after the second admin's own live checks.
+    const guard = 'resolveYidaIdentity(trx, operator, anchor, membership)'
+    const bypass = 'resolveYidaIdentity(trx, { ...operator, actorId: anchor.owner_id }, anchor, membership)'
     expect(source.split(guard)).toHaveLength(2)
-    const code = ts.transpileModule(source.replace(guard, '// mutation: remove anchor comparison'), { compilerOptions: {
+    const code = ts.transpileModule(source.replace(guard, bypass), { compilerOptions: {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const exports: { createYidaInitializationRuntime?: typeof createYidaInitializationRuntime } = {}
     new Function('require', 'exports', code)((specifier: string) => {
       if (specifier === 'node:util') return { types }
       if (specifier === './automation-live-authority') return authority
+      if (specifier === './yida-effective-binding') return effectiveBinding
+      if (specifier === './yida-owner-identity') return ownerIdentity
+      if (specifier === './yida-config-actions') return configActions
+      if (specifier === './yida-credential-rotation-runtime') return credentialRotation
       if (specifier === './yida-initialization-bootstrap') return bootstrap
       if (specifier === '../security/encrypted-secrets') return encryptedSecrets
       if (specifier === '../context/request-context') return requestContext
@@ -224,7 +264,7 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
           await rejected(runtime.initialize(actor, input(anchor.commandId)), 'ENCRYPTION_NOT_READY')
           // The live ACL and slot reads ran (the bit is the anchor owner's only); no writer statement did.
           expect(sql.some(text => text.includes('FROM integration_yida_initialization_anchor'))).toBe(true)
-          expect(sql.some(text => /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(text))).toBe(false)
+          expect(sql.some(text => text !== YIDA_SUBJECT_ENSURE && /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(text))).toBe(false)
           expect(commits).toEqual([])
         }
       }
@@ -269,12 +309,14 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     expect(sql.some(text => /INSERT INTO "integration_yida_credential_materials"/u.test(text))).toBe(true)
     expect(await counts()).toEqual(Array(9).fill(0)); await noSend()
   })
-  it.each(['integration_yida_credential_audit', 'integration_yida_draft_audit', 'integration_yida_approved_target_audit'])('actual %s INSERT failure rolls back all three writers and initialization result', async audit => {
+  it.each(['integration_yida_credential_audit', 'integration_yida_draft_audit', 'integration_yida_approved_target_audit',
+    'integration_yida_config_actions'])('actual %s INSERT failure rolls back all three writers and initialization result', async audit => {
     const anchor = await provision(), { runtime } = await active()
     await admin.query("CREATE FUNCTION synthetic_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'SYNTHETIC_AUDIT_FAILURE'; END; $$")
     await admin.query(`CREATE TRIGGER synthetic_fail_audit BEFORE INSERT ON ${ident(audit)} FOR EACH ROW EXECUTE FUNCTION synthetic_fail_audit()`)
     await rejected(runtime.initialize(actor, input(anchor.commandId)), 'UNAVAILABLE')
-    expect(sql.some(text => text.includes(`INSERT INTO "${audit}"`))).toBe(true)
+    expect(sql.some(text => text.replaceAll('"', '').includes(`INSERT INTO ${audit}`))).toBe(true)
+    expect((await admin.query('SELECT * FROM integration_yida_config_actions')).rows).toEqual([])
     expect(await counts()).toEqual(Array(9).fill(0)); await noSend()
     expect((await runtime.status(actor)).status).toBe('ready')
   })
@@ -286,19 +328,31 @@ realdb('Approved A initialization — actual PG/live ACL/native producer/transac
     await rejected(runtime.initialize(actor, input(anchor.commandId)), 'UNAVAILABLE')
     expect(await counts()).toEqual([1, 1, 1, 1, 2, 1, 1, 1, 0]); await noSend()
   })
-  it('host rejects forged row metadata even after actual producer writes, rolling back all tables', async () => {
+  it.each(['row metadata', 'receipt generation', 'material generation'])('host rejects forged %s at creation, rolling back all tables', async forged => {
     const anchor = await provision(), underlying = createBinding({ security: {
       encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } })
-    const binding: YidaInitializationRuntimeBinding = { createInitializationProducer(context) {
+    let generations: unknown[] = []
+    const binding: YidaInitializationRuntimeBinding = { ...underlying, createInitializationProducer(context) {
       const producer = underlying.createInitializationProducer(context)
       return { inspectDraftInTransaction: producer.inspectDraftInTransaction,
         async initializeInTransaction(trx, supplied) {
           const actual = await producer.initializeInTransaction(trx, supplied)
+          if (forged === 'receipt generation') return { ...actual, credentialGeneration: 2 }
+          if (forged === 'material generation') {
+            const updated = await trx.query(`UPDATE integration_yida_credential_materials
+              SET generation=2 WHERE credential_ref=$1 RETURNING generation`, [actual.credentialRef])
+            generations = [actual.credentialGeneration, updated.rows[0].generation]
+            return actual
+          }
           return { ...actual, draft: { ...(actual.draft as Row), rows: [{ rowKey: randomUUID(), index: 0 }] } }
         } }
     } }
     const { runtime } = await active({}, security, createYidaInitializationRuntime, binding)
     await rejected(runtime.initialize(actor, input(anchor.commandId)), 'UNAVAILABLE')
+    if (forged === 'material generation') {
+      expect(generations).toEqual([1, 2])
+      expect(sql.some(text => text.includes('FROM integration_yida_credential_materials'))).toBe(true)
+    }
     expect(await counts()).toEqual(Array(9).fill(0)); await noSend()
   })
   it('lost actual COMMIT acknowledgement is unavailable; explicit later status recovers initialized without retry', async () => {

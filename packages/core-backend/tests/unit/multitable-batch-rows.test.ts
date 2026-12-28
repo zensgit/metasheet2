@@ -115,6 +115,7 @@ describe('batch context and source table reads', () => {
   let conditional: boolean
   let recycled: string[]
   let posts: Array<{ nodeKey: string; userId: string }>
+  let ruleReads: 'ok' | 'fail-once'
   const pinned = usePinnedServer()
 
   beforeEach(() => {
@@ -124,6 +125,7 @@ describe('batch context and source table reads', () => {
     conditional = false
     recycled = []
     posts = []
+    ruleReads = 'ok'
     // Record reads are evaluated from the statement itself: a route that forgets the narrowing gets every row back.
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
       const text = sql.replace(/\s+/g, ' ')
@@ -136,6 +138,10 @@ describe('batch context and source table reads', () => {
         if (/FROM approval_instances i/.test(text)) return [{ ok: 1 }]
         if (/FROM users WHERE id/.test(text)) return [{ role: 'user', permissions: [], is_active: true, rbac_admin: false }]
         if (/permission_code AS code/.test(text)) return [{ code: 'multitable:read' }, { code: 'multitable:submit-approval' }, { code: 'approvals:read' }]
+        if (/row_level_read_permissions_enabled/.test(text) && ruleReads === 'fail-once') {
+          ruleReads = 'ok'
+          throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+        }
         if (/row_level_read_permissions_enabled/.test(text)) return [{ enabled: conditional || denied.length > 0 }]
         if (/jsonb_array_length.*conditional_read_rules/.test(text)) return conditional ? [{ ok: 1 }] : []
         if (/conditional_read_rules AS rules/.test(text)) return [{ rules: conditional
@@ -236,6 +242,16 @@ describe('batch context and source table reads', () => {
     expect([read.status, rowsOf(read), read.body.data.page.total, read.body.data.meta.batchRows]).toEqual([200, ['r2', 'r5'], 2, { total: 2 }])
     expect(JSON.stringify(read.body)).not.toContain('r4')
     expect((await footer({ batchRows: 'instance' })).body.data.total).toBe(2)
+  })
+
+  it('refuses the read when it cannot learn whether records are hidden', async () => {
+    denied = ['r4']
+    for (const read of [view, footer]) {
+      ruleReads = 'fail-once'
+      const answer = await read({ batchRows: 'instance' })
+      expect(ruleReads).toBe('ok')
+      expect([answer.status, answer.body.data]).toEqual([500, undefined])
+    }
   })
 
   it('answers every refusal the same way and with no rows', async () => {

@@ -144,6 +144,7 @@ import {
   type StockPrepPlainText,
 } from '../../../services/integration/stockPreparation/plainLanguage'
 import StockPreparationPullBatchSheetSettings from './StockPreparationPullBatchSheetSettings.vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = withDefaults(
   defineProps<{
@@ -225,6 +226,7 @@ onUnmounted(() => stopSessionSwitch())
 // ── the tenant default ──────────────────────────────────────────────────────────────────────────────────────────
 
 const tenantPatch = computed(() => (ready.value ? changedPullBatchSettingsPatch(ready.value.tenant.settings, draft.value) : {}))
+useWorkbenchDraft(() => Object.keys(tenantPatch.value).length > 0)
 
 function ruleHelp(value: string): string {
   const entry = ready.value?.help.firstPullBatchRule[value]

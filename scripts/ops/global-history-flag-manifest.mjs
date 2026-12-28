@@ -237,6 +237,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled',
   },
   {
+    key: 'COMMERCIAL_LICENSE_ENFORCEMENT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF (exact literal true only). When enabled, gates commercial edition feature flags (attendance, workflow, k3_plm, elearning) against an offline Ed25519-signed mslic_v1 license and fails closed when missing, expired, or invalid.',
+    source: 'packages/core-backend/src/security/commercial-license-runtime.ts#isCommercialLicenseEnforcementEnabled',
+  },
+  {
     key: 'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -266,7 +276,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      'Default OFF; byte-exact true lets the owner-run 测试连接 (which itself still needs INTEGRATION_YIDA_CONNECTION_TEST_ENABLED) also name one form: after its single token exchange succeeds, the plugin spends that token on exactly one GET of the fixed DingTalk endpoint 获取表单组件定义列表 (/v1.0/yida/forms/definitions/{appType}/{formUuid}, permission 宜搭表单数据读权限) with the pasted systemToken/userId, then drops the token. The reply carries field IDs, labels and component names only (at most 256), nothing is persisted, no form instance is read or written. Same authority as the test: anchor owner + live integration admin re-proved per call, one in flight, 5 s cooldown; the switch is read before any DB work and again right before the exchange. While OFF the connection-test body keeps its original closed key set (a form key is a 400) and the initialization reply has no formFieldsReadEnabled key. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. It reads the customer YiDa form definition: enabling on a deployed machine and using real credentials are separate owner decisions (AGENTS.md owner-only steps).',
+      'Default OFF; byte-exact true lets the owner-run 测试连接 (which itself still needs INTEGRATION_YIDA_CONNECTION_TEST_ENABLED) also name one form: after its single token exchange succeeds, the plugin spends that token on exactly one GET of the fixed DingTalk endpoint 获取表单组件定义列表 (/v1.0/yida/forms/definitions/{appType}/{formUuid}, permission 宜搭表单数据读权限) with the pasted systemToken/userId, then drops the token. The reply carries field IDs, labels, component names and the required marker only (at most 256 fields) plus, for a top-level choice control whose list is certain, its option values (at most 64 per field); nothing is persisted, no form instance is read or written. Same authority as the test: anchor owner + live integration admin re-proved per call, one in flight, 5 s cooldown; the switch is read before any DB work and again right before the exchange. While OFF the connection-test body keeps its original closed key set (a form key is a 400) and the initialization reply has no formFieldsReadEnabled key. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. It reads the customer YiDa form definition: enabling on a deployed machine and using real credentials are separate owner decisions (AGENTS.md owner-only steps).',
     source: 'packages/core-backend/src/index.ts#yidaConnectionTestRuntime; packages/core-backend/src/integration/yida-connection-test-runtime.ts; plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
   },
   {
@@ -279,6 +289,28 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       'Default OFF; byte-exact true lets the anchor owner, after a read-only 测试连接 that also read one form of a YiDa application, save that application connection under a name (the four pasted values encrypted by the host security service into one local row), list the tenant\'s active connections (id, name, appType, organizationId and two masked hints only — never a credential), replace its material with a freshly tested set (version + 1) or revoke it (material erased). With it on, 测试连接 accepts mode saved (connection id + appType/formUuid: the server resolves and decrypts the connection, refuses another application with APP_MISMATCH and a revoked/unknown/other-tenant one with CONNECTION_REVOKED before any network), and 保存启用 accepts a connectionId instead of the four values (organization and executor come from the connection). Saving or replacing needs the host\'s own evidence that the same owner just tested exactly that material with a form read (VERIFY_REQUIRED otherwise); it also needs the host encryption material to pass the same permanent-seal checks as initialization (ENCRYPTION_NOT_READY). No send authority: sealing a target still copies the material into that target\'s generation-1 record, sending keeps INTEGRATION_YIDA_OWNER_SEND_ENABLED and its approvals, every test stays read-only. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Saving customer credentials at rest on a deployed machine, and using real credentials, are separate owner decisions (AGENTS.md owner-only steps).',
     source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_OWNER_ROLE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF. Byte-exact true requires every YiDa operator, including the registered account, to hold admin:yida-operate through a role and pass the live administrator check in the registered organization. Registration still determines data ownership. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. No installer profile enables this switch.',
+    source: 'packages/core-backend/src/integration/yida-owner-identity.ts; packages/core-backend/src/integration/yida-send-approval-service.ts; packages/core-backend/src/db/migrations/zzzz20261228090000_add_yida_owner_permission.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF. Byte-exact true lets the registered owner with live integration-admin authority change the credentials of one registered YiDa target using a saved connection tested against its form within 15 minutes. This local transaction invalidates prior grants and abandons running reconciliation. No network or send. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Enabling it on a deployed machine requires separate owner approval.',
+    source: 'packages/core-backend/src/index.ts#yidaInitializationRuntime; packages/core-backend/src/integration/yida-credential-rotation-runtime.ts; packages/core-backend/src/routes/integration-yida-owner.ts',
   },
   {
     key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',

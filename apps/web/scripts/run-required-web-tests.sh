@@ -883,8 +883,8 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # file on disk (`usePlmExportActions.ts`, the source module, is not `*.spec.ts` and is never
 # collected as a test by vitest's default include glob regardless of this token).
 #
-# 接入向导「开始使用」(P0-4, 2026-09-08) added `StockPreparationGettingStarted` — a NEW spec for the
-# new six-step wizard component that mounts at the top of the install tab. Substring-collision
+# 接入向导「部署」(P0-4, 2026-09-08) added `StockPreparationGettingStarted` — the spec for the
+# wizard, now a separate page under the existing `getting-started` key. Substring-collision
 # checked: `StockPreparationGettingStarted` shares only the common `StockPreparation` prefix with
 # every sibling token in this list, none of which extend into "GettingStarted", and it is not a
 # substring of any of them either; it matches exactly one file on disk. The install tab's own mount
@@ -1046,9 +1046,9 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # batch before wiring.
 #
 #
-# 左栏 rail（工作 / 部署与接入 / 帮助）+ D2 落地页 (P1-1, 2026-09-08): ONE token added,
+# 左栏 rail（工作 / 部署与接入 / 帮助）+ 默认页 (P1-1, 2026-09-08): ONE token added,
 # `StockPreparationRail` — the NEW spec (apps/web/tests/StockPreparationRail.spec.ts) for the grouped
-# vertical rail that replaced the horizontal tab strip, and for the D2=A landing that came with it:
+# vertical rail that replaced the horizontal tab strip and for the default page.
 # R-01 it is STILL one tablist (same `stock-prep-tabs` container, role=tablist, the new
 # aria-orientation=vertical, every item still role=tab under its ORIGINAL `stock-prep-tab-<key>`, and
 # the role=tab count equals the testid count so a GROUP HEADING can never become a tab); R-02 per-item
@@ -1057,9 +1057,9 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 # leaving an empty heading; R-03 深度工具 ▾ folds all seven legacy MVP tabs, starts `hidden`, opens on
 # click, and a folded tab still activates its panel (折叠不下线); R-04 the narrow-screen form is a media
 # query rather than a second, conditionally-rendered container (the R11 lesson from
-# ApprovalCenterView's no-op split div); the four D2 landing postures at the DOM level
-# (未装完→开始使用 / 装完→记录与排查 / 读不到→开始使用 / 一线→今天要处理, the last of which also
-# asserts the operator issues NO preflight read at all); `?tab=` accepting old and new keys; and the
+# ApprovalCenterView's no-op split div); 项目列表 opens without a preflight for everyone who can see
+# it, including admins. Queue-only readers start on 数据冲突确认. The suite also covers
+# `?tab=` accepting old and new keys, including `getting-started` for 部署, and the
 # 位置纪律 pin that `stock-prep-admin-action-notice` is still outside the whole v-if/v-else-if chain.
 # `StockPreparationWorkspace.spec.ts` / `StockPreparationProjectBoard.spec.ts` /
 # `stockPrepPermissionMatrix.spec.ts` all changed in the SAME wave and are already tokenized — no new
@@ -2364,8 +2364,10 @@ exec npx vitest run \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
   StockPreparationYidaConnectionReuse \
+  StockPreparationYidaCredentialRotation \
   StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
+  StockPreparationYidaOwnerActivity \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \
