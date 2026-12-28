@@ -11,7 +11,7 @@ import { useCalendarHolidays } from '../src/multitable/composables/useCalendarHo
 import { useFormPickerSession } from '../src/multitable/composables/useFormPickerSession'
 import * as calendarApi from '../src/services/attendance/effectiveCalendar'
 import type { CalendarEffectiveItem, CalendarEffectiveResponse } from '../src/services/attendance/effectiveCalendar'
-import { buildCalendarDayMarks, readCalendarEffectiveUserItems } from '../src/multitable/composables/calendarDayMarks'
+import { buildCalendarDayMarks, readCalendarEffectiveUserItems } from '../src/services/attendance/calendarDayMarks'
 
 // Days relative to the day the calendar opens on — the business today (客户反馈 2026-09-24 #4c follow-up), never
 // the browser's day (the old local-midnight + UTC-date form was also a day early on UTC+ hosts).
@@ -875,6 +875,13 @@ describe('MetaCalendarView: in-place settings belong to one view and to a write 
 })
 
 describe('workbench calendar day marks', () => {
+  function calendarSource() {
+    return {
+      read: calendarApi.fetchEffectiveCalendar,
+      project: calendarApi.projectCalendarHolidays,
+    }
+  }
+
   function item(
     date: string,
     source: CalendarEffectiveItem['base']['source'],
@@ -901,7 +908,7 @@ describe('workbench calendar day marks', () => {
     const user = ref<string | null>(null)
     const read = vi.spyOn(calendarApi, 'fetchEffectiveCalendar').mockResolvedValue(october)
     try {
-      const loader = scope.run(() => useCalendarHolidays(user, () => true))!
+      const loader = scope.run(() => useCalendarHolidays(user, () => true, calendarSource()))!
       await loader.load(visible)
       expect(read).not.toHaveBeenCalled()
       user.value = 'viewer'
@@ -941,7 +948,7 @@ describe('workbench calendar day marks', () => {
     let owned = true
     const read = vi.spyOn(calendarApi, 'fetchEffectiveCalendar').mockResolvedValue(october)
     try {
-      const loader = scope.run(() => useCalendarHolidays(ref('viewer'), () => owned))!
+      const loader = scope.run(() => useCalendarHolidays(ref('viewer'), () => owned, calendarSource()))!
       await loader.load(visible)
       expect(loader.calendarDayMarks.value.size).toBe(1)
       expect(loader.calendarHolidays.value).toHaveLength(1)
@@ -964,7 +971,7 @@ describe('workbench calendar day marks', () => {
       .mockImplementationOnce(() => new Promise<CalendarEffectiveResponse>((resolve) => { finish = resolve }))
       .mockResolvedValue(october)
     try {
-      const loader = scope.run(() => useCalendarHolidays(ref('viewer'), () => owned))!
+      const loader = scope.run(() => useCalendarHolidays(ref('viewer'), () => owned, calendarSource()))!
       const september = { from: '2026-09-01', to: '2026-09-30' }
       const previous = loader.load(september)
       await loader.load(visible)
@@ -976,7 +983,7 @@ describe('workbench calendar day marks', () => {
       await loader.load(visible)
       expect(loader.calendarDayMarks.value.size).toBe(0)
       expect(read).toHaveBeenCalledTimes(2)
-      const second = scope.run(() => useCalendarHolidays(ref('next'), () => owned))!
+      const second = scope.run(() => useCalendarHolidays(ref('next'), () => owned, calendarSource()))!
       const pending = second.load(visible)
       owned = false
       await pending
@@ -998,7 +1005,7 @@ describe('workbench calendar day marks', () => {
       const loader = scope.run(() => {
         const sessions = useFormPickerSession(() => {})
         const owner = sessions.capture()
-        return useCalendarHolidays(ref('viewer'), () => !!owner && sessions.holds(owner))
+        return useCalendarHolidays(ref('viewer'), () => !!owner && sessions.holds(owner), calendarSource())
       })!
       await loader.load(visible)
       expect(loader.calendarDayMarks.value.size).toBe(1)

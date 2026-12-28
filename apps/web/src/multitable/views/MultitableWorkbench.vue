@@ -1088,6 +1088,7 @@ import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
 import { scheduleIdle } from '../../utils/scheduleIdle'
 import { randomUuid } from '../../utils/uuid'
+import { fetchEffectiveCalendar, projectCalendarHolidays } from '../../services/attendance/effectiveCalendar'
 import { calendarDayMarksKey } from '../../shared/date/calendarDayMarks'
 import { useWorkbenchCalendarHolidays } from '../composables/useWorkbenchCalendarHolidays'
 import { useFeatureFlags } from '../../stores/featureFlags'
@@ -2346,6 +2347,7 @@ const {
   ownerMoved: calendarHolidayOwnerMoved, claimUser: claimCalendarUser,
 } = useWorkbenchCalendarHolidays({
   currentUserId,
+  source: { read: fetchEffectiveCalendar, project: projectCalendarHolidays },
   isVisible: () => activeViewType.value === 'calendar' && !showDashboardView.value && !assistantFollowUpActive.value,
   alive: () => workbenchAlive,
   captureOwner: () => pickerSessions.capture(),

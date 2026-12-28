@@ -1,21 +1,29 @@
 import { nextTick, onScopeDispose, ref, shallowRef, toRef, watch, type Ref } from 'vue'
-import type { CalendarVisibleRange } from '../../composables/useCalendarDays'
-import {
-  effectiveCalendarItemToChip,
-  fetchEffectiveCalendar,
-  isCalendarEffectiveItemNoteworthy,
-  type CalendarEffectiveChip,
-} from '../../services/attendance/effectiveCalendar'
+import type { CalendarHoliday, CalendarVisibleRange } from '../../composables/useCalendarDays'
 import type { CalendarHolidayFetchState } from '../utils/calendar-holiday-notice'
-import { buildCalendarDayMarks, readCalendarEffectiveUserItems } from './calendarDayMarks'
+
+export interface CalendarHolidaySource<T> {
+  read(input: {
+    from: string
+    to: string
+    userId: string
+    suppressUnauthorizedRedirect: true
+  }): Promise<T>
+  project(
+    result: T,
+    from: string,
+    to: string,
+  ): { holidays: CalendarHoliday[], marks: ReadonlyMap<string, 'work' | 'rest'> } | null
+}
 
 /** Share one authorized visible-range read between calendar chips and the date panels. */
-export function useCalendarHolidays(
+export function useCalendarHolidays<T>(
   user: Readonly<Ref<string | null>>,
   ownsSession: () => boolean,
+  source: CalendarHolidaySource<T>,
   isVisible: () => boolean = () => false,
 ) {
-  const calendarHolidays = shallowRef<CalendarEffectiveChip[]>([])
+  const calendarHolidays = shallowRef<CalendarHoliday[]>([])
   const calendarDayMarks = shallowRef<ReadonlyMap<string, 'work' | 'rest'>>(new Map())
   const state = ref<CalendarHolidayFetchState>('idle')
   const range = shallowRef<CalendarVisibleRange | null>(null)
@@ -85,13 +93,13 @@ export function useCalendarHolidays(
     cached = key
     const request = version
     try {
-      const result = await fetchEffectiveCalendar({ from, to, userId, suppressUnauthorizedRedirect: true })
+      const result = await source.read({ from, to, userId, suppressUnauthorizedRedirect: true })
       if (request !== version) return
       if (!ownsSession() || user.value !== userId) return retire()
-      const items = readCalendarEffectiveUserItems(result, from, to)
-      if (!items) return clear('error')
-      calendarHolidays.value = items.filter(isCalendarEffectiveItemNoteworthy).map(effectiveCalendarItemToChip)
-      calendarDayMarks.value = buildCalendarDayMarks(items, from, to)
+      const projected = source.project(result, from, to)
+      if (!projected) return clear('error')
+      calendarHolidays.value = projected.holidays
+      calendarDayMarks.value = projected.marks
       state.value = calendarHolidays.value.length ? 'ready' : 'empty'
     } catch {
       if (request === version) clear('error')
@@ -108,7 +116,7 @@ export function useCalendarHolidays(
     retire()
   })
 
-  const emptyHolidays: CalendarEffectiveChip[] = []
+  const emptyHolidays: CalendarHoliday[] = []
   const emptyDayMarks: ReadonlyMap<string, 'work' | 'rest'> = new Map()
   return {
     calendarHolidays: guardRead(calendarHolidays, emptyHolidays),

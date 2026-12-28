@@ -1,18 +1,18 @@
 import { effectScope, nextTick, onScopeDispose, shallowRef, toRef, type EffectScope, type Ref } from 'vue'
 import { readAuthSessionSignature } from '../../composables/authPrincipal'
-import type { CalendarVisibleRange } from '../../composables/useCalendarDays'
-import type { CalendarEffectiveChip } from '../../services/attendance/effectiveCalendar'
-import { useCalendarHolidays } from './useCalendarHolidays'
+import type { CalendarHoliday, CalendarVisibleRange } from '../../composables/useCalendarDays'
+import { useCalendarHolidays, type CalendarHolidaySource } from './useCalendarHolidays'
 
-const NO_HOLIDAYS: CalendarEffectiveChip[] = []
+const NO_HOLIDAYS: CalendarHoliday[] = []
 const NO_MARKS: ReadonlyMap<string, 'work' | 'rest'> = new Map()
 
 type HolidayLoader = ReturnType<typeof useCalendarHolidays>
 type SessionOwner = { principal: string | null, tenant: string | undefined }
 type Session = { signature: string, owner: SessionOwner | null }
 
-export function useWorkbenchCalendarHolidays(options: {
+export function useWorkbenchCalendarHolidays<T>(options: {
   currentUserId: Ref<string | null>
+  source: CalendarHolidaySource<T>
   isVisible: () => boolean
   alive: () => boolean
   captureOwner: () => SessionOwner | null
@@ -56,6 +56,7 @@ export function useWorkbenchCalendarHolidays(options: {
     const next = scope.run(() => useCalendarHolidays(
       options.currentUserId,
       () => accept(session),
+      options.source,
       options.isVisible,
     ))
     loader.value = next ?? null
