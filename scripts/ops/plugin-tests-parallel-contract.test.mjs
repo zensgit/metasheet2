@@ -469,7 +469,9 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
-        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 188\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        const openIdReview = '  tests/integration/dingtalk-openid-review.db.test.ts \\\n'
+        assert.equal(step.run.split(openIdReview).length - 1, 1, 'The full OpenID review suite must run exactly once')
+        const approvalTail = openIdReview + '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 189\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
         assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
         step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
@@ -900,6 +902,7 @@ for (const file of [
   'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
   'tests/integration/admin-user-single-birth-transaction.db.test.ts',
   'tests/integration/directory-member-comparison.db.test.ts',
+  'tests/integration/dingtalk-openid-review.db.test.ts',
 ]) test(`${file} has exact whole-file ownership and exclusion`, () => {
   const doc = parseYamlDocument(workflow)
   const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>

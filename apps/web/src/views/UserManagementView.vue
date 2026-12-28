@@ -516,6 +516,8 @@
           </label>
           <button class="user-admin__button" type="button" :disabled="bulkBusy || importPreview.every((row) => !row.ok)" ref="importSubmit" @click="void submitImport()">确认导入</button>
         </div>
+        <p v-if="openIdReviewEnabled && !importIdentities.length" class="user-admin__hint">钉钉 OpenID 选填。新员工开户请留空。填写后该行只用于已有成员的身份复核。</p>
+        <DingTalkOpenIdReview v-if="openIdReviewEnabled && importIdentities.length" :key="importInputGeneration" :rows="importIdentities" />
         <p v-if="importPreview.length" class="user-admin__hint">可导入 {{ importPreview.filter((row) => row.ok).length }} 行，有问题 {{ importPreview.filter((row) => !row.ok).length }} 行。</p>
         <div v-if="importPreview.length" class="user-admin__table">
           <div class="user-admin__preview-row user-admin__preview-row--head"><span>邮箱</span><span>姓名</span><span>角色</span><span>结果</span></div>
@@ -795,6 +797,8 @@
           <p class="user-admin__hint">按用户 ID 或邮箱匹配。先看差异，再写入。部门是文本字段；考勤组不在这里改。</p>
           <p class="user-admin__hint" data-testid="reimport-independent-flow">{{ INDEPENDENT_BATCH_FLOW_MESSAGE }}</p>
           <input type="file" accept=".csv,.xlsx,text/csv" data-testid="reimport-file" @change="void onReimportFile($event)" />
+          <p v-if="openIdReviewEnabled && !updateIdentities.length" class="user-admin__hint">填写钉钉 OpenID 的行只复核登录身份，不更新资料和角色。空白保留当前绑定。</p>
+          <DingTalkOpenIdReview v-if="openIdReviewEnabled && updateIdentities.length" :key="reimportInputGeneration" :rows="updateIdentities" />
           <div v-for="row in reimportPreview" :key="row.index" class="user-admin__hint">
             {{ row.email || row.userId }}：{{ row.message }}<template v-if="row.changes.length">（{{ row.changes.map((change) => `${change.field} ${change.before || '空'} → ${change.after || '空'}`).join('；') }}）</template>
           </div>
@@ -1587,7 +1591,7 @@ import MemberDetailNav from '../components/admin/MemberDetailNav.vue'
 import LocalMemberProfile from '../components/admin/LocalMemberProfile.vue'
 import UserHomeOrgLine from '../components/UserHomeOrgLine.vue'
 import {
-  buildImportTemplateCsv, normalizeImportRows, USER_IMPORT_HEADERS,
+  buildImportTemplateCsv, normalizeImportRows, buildImportSheet,
   buildUpdateExportCsv,
   describeImportLimitExceeded,
   describeReimportReceipt,
@@ -1601,6 +1605,8 @@ import {
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
 import { importOnboardingRows } from './importOnboardingRows'
+import DingTalkOpenIdReview from './DingTalkOpenIdReview.vue'
+import { checkOpenIdSheet, OpenIdImportError, splitOpenIdRows, type OpenIdRow } from './openIdImport'
 import { Close, Lock, Message, OfficeBuilding, Postcard, User as UserIcon } from '@element-plus/icons-vue'
 import UserOnboardingTemplates from './UserOnboardingTemplates.vue'
 import { readOnboardingSettings, type OnboardingSettings } from './userOnboardingSettings'
@@ -2002,6 +2008,10 @@ const inviteNote = ref('')
 const pasteEmails = ref('')
 const pasteRoleId = ref('')
 const parsedImportRows = ref<ImportPreviewRow[]>([])
+const openIdReviewEnabled = ref(false)
+const reviewUnavailable = '钉钉身份复核未开启，含 OpenID 的文件未导入。请先清空该列或联系管理员。'
+const importIdentities = ref<OpenIdRow[]>([])
+const updateIdentities = ref<OpenIdRow[]>([])
 const importInputGeneration = ref(0)
 const EXPLICIT_ADMISSION_CREATE_UNAVAILABLE = '当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。'
 type BatchCreateTarget = {
@@ -3212,11 +3222,13 @@ function releaseMemberBusy(token: MemberToken): void {
   busyToken = null
 }
 
+let openIdFileError: 'invite' | 'reimport' | null = null
 let reimportStatusOwned = false
 let inviteFeedbackOwned = false
 let singleInviteEmailStatusOwned = false
 
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  openIdFileError = null
   inviteFeedbackOwned = false
   status.value = message
   statusTone.value = tone
@@ -3254,6 +3266,7 @@ function dismissReimportOutcome(): void {
 
 function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info', source?: 'access-read'): void {
   if (!memberTokenCurrent(token)) return
+  openIdFileError = null
   reimportStatusOwned = false
   singleInviteEmailStatusOwned = false
   inviteFeedbackOwned = false
@@ -3605,6 +3618,8 @@ function closeInvite(): void {
   if (creating.value) return
   batchCreatePreview.value = null
   interruptedInviteNotice.value = ''
+  if (openIdReviewEnabled.value) importInputGeneration.value++
+  importIdentities.value = []
   inviteOpen.value = false
 }
 
@@ -3929,6 +3944,10 @@ function syncInviteSession(): boolean {
   profileOptions.value = { departments: [], positions: [] }
   importInputGeneration.value++
   parsedImportRows.value = []
+  if (openIdReviewEnabled.value) reimportInputGeneration.value++
+  openIdReviewEnabled.value = false
+  importIdentities.value = []
+  updateIdentities.value = []
   batchCreatePreview.value = null
   pasteEmails.value = ''
   pasteRoleId.value = ''
@@ -4311,17 +4330,22 @@ async function loadRoles(session?: InviteSession): Promise<boolean> {
 }
 
 async function loadAccessPresets(): Promise<void> {
+  const session = readAuthSessionSignature()
   try {
     const response = await apiFetch('/api/admin/access-presets')
     const payload = await readJson(response)
+    if (session !== readAuthSessionSignature()) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载访问预设失败'))
     }
 
-    const data = payload.data as { items?: AccessPreset[] } | undefined
+    const data = payload.data as { items?: AccessPreset[]; capabilities?: { dingTalkOpenIdReview?: boolean } } | undefined
+    openIdReviewEnabled.value = data?.capabilities?.dingTalkOpenIdReview === true
     accessPresets.value = Array.isArray(data?.items) ? data.items : []
     namespaceAdmissionCapability.value = readExplicitNamespaceAdmissionCapability(payload) ? 'ready' : 'unavailable'
   } catch (error) {
+    if (session !== readAuthSessionSignature()) return
+    openIdReviewEnabled.value = false
     namespaceAdmissionCapability.value = 'unavailable'
     setStatus(error instanceof Error ? error.message : '加载访问预设失败', 'error')
   }
@@ -6198,6 +6222,7 @@ function cancelBulkConfirm(): void {
 
 function closeReimport(): void {
   reimportOpen.value = false
+  updateIdentities.value = []
   if (roleReplacementPreview.value?.source === 'reimport') cancelRoleReplacement()
   reimportInputGeneration.value += 1
 }
@@ -6391,6 +6416,7 @@ async function rowsFromUpload(file: File): Promise<Array<Record<string, string>>
     const matrix = xlsx.utils.sheet_to_json<(string | number | null)[]>(sheet, { header: 1, raw: false })
     if (!matrix.length) return []
     const headers = (matrix[0] || []).map((cell) => String(cell || '').trim())
+    checkOpenIdSheet(sheet, headers, xlsx.utils)
     return matrix.slice(1).filter((line) => line.some((cell) => String(cell || '').trim())).map((line) => {
       const record: Record<string, string> = {}
       headers.forEach((header, index) => {
@@ -6424,6 +6450,7 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
     ['填写说明', '选择考勤组或班次会加入其所属组织。班次生效日期留空取入职日期，再留空取当天（UTC）。'],
     ['填写说明', '批量创建生成随机临时密码，插件默认关闭。密码请在创建后单独交付。'],
     ['填写说明', '需要加入内部通讯录时，可从参考中复制所属组织。仅填写部门不会建立组织成员关系。'],
+    ...(openIdReviewEnabled.value ? [['钉钉 OpenID', '选填文本。新员工开户请留空。填入此列只复核已有成员的登录身份，需逐人确认及本人扫码。']] : []),
     ...attendanceOrgOptions.value.map(value => ['所属组织', value, value]),
     ...profileOptions.value.departments.map(value => ['部门', value, value]),
     ...profileOptions.value.positions.map(value => ['岗位', value, value]),
@@ -6435,14 +6462,13 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
   if (!profileComplete) reference.push(['部门与岗位', '目录暂不可用。请手动填写部门和岗位。'])
   if (!rolesLoaded) reference.push(['角色', '角色目录暂不可用，请刷新后重新下载。'])
   if (attendanceSetupLoadError.value) reference.push(['考勤', attendanceSetupLoadError.value])
-  const downloadCsv = () => downloadText('user-import-template.csv', buildImportTemplateCsv(reference), 'text/csv;charset=utf-8')
+  const downloadCsv = () => downloadText('user-import-template.csv', buildImportTemplateCsv(reference, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
   if (kind === 'csv') { downloadCsv(); return }
   try {
     const xlsx = await import('xlsx')
     if (!inviteStillCurrent(session)) return
     const book = xlsx.utils.book_new()
-    const sheet = xlsx.utils.aoa_to_sheet([USER_IMPORT_HEADERS])
-    sheet['!cols'] = USER_IMPORT_HEADERS.map(() => ({ wch: 22 }))
+    const sheet = buildImportSheet(xlsx.utils, openIdReviewEnabled.value)
     xlsx.utils.book_append_sheet(book, sheet, '用户')
     const guide = xlsx.utils.aoa_to_sheet([['类别', '名称或说明', '填写值', '所属组织'], ...reference])
     guide['!cols'] = [{ wch: 16 }, { wch: 86 }, { wch: 40 }, { wch: 22 }]
@@ -6461,23 +6487,26 @@ async function onImportFile(event: Event): Promise<void> {
   const input = event.target
   if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
   const file = input.files[0]
+  if (openIdFileError === 'invite') setStatus('')
   const generation = importInputGeneration.value + 1
   importInputGeneration.value = generation
   batchCreatePreview.value = null
   parsedImportRows.value = []
+  importIdentities.value = []
   let rows: Array<Record<string, string>>
   try {
-    rows = normalizeImportRows(await rowsFromUpload(file))
+    rows = await rowsFromUpload(file)
   } catch (error) {
     if (!inviteStillCurrent(session) || generation !== importInputGeneration.value) return
     parsedImportRows.value = []
     input.value = ''
     const message = error instanceof Error && error.message.trim() ? error.message : '读取文件失败'
     setStatus(message, 'error')
+    if (error instanceof OpenIdImportError) openIdFileError = 'invite'
     return
   }
   if (!inviteStillCurrent(session) || generation !== importInputGeneration.value) return
-  const limitMessage = describeImportLimitExceeded(rows.length)
+  const limitMessage = describeImportLimitExceeded(normalizeImportRows(rows).length)
   storeBatchReport(null, 'other')
   input.value = ''
   if (limitMessage) {
@@ -6485,7 +6514,15 @@ async function onImportFile(event: Event): Promise<void> {
     setStatus(limitMessage, 'error')
     return
   }
-  parsedImportRows.value = validateImportRows(rows, knownRoleIds.value, {
+  const split = splitOpenIdRows(rows, users.value)
+  if (split.reviews.length && !openIdReviewEnabled.value) {
+    setStatus(reviewUnavailable, 'error')
+    openIdFileError = 'invite'
+    return
+  }
+  importIdentities.value = split.reviews
+  rows = split.ordinary
+  parsedImportRows.value = validateImportRows(normalizeImportRows(rows), knownRoleIds.value, {
     roleId: roleCatalog.value, attendanceGroupId: attendanceGroups.value, defaultShiftId: attendanceShifts.value,
   })
 }
@@ -6714,7 +6751,7 @@ async function submitBulkConfirm(): Promise<void> {
 
 async function exportUsersForUpdate(): Promise<void> {
   const source = selectedUserIds.value.length > 0 ? selectedUsers.value : await collectFilteredUsers()
-  downloadText('user-update.csv', buildUpdateExportCsv(source), 'text/csv;charset=utf-8')
+  downloadText('user-update.csv', buildUpdateExportCsv(source, openIdReviewEnabled.value), 'text/csv;charset=utf-8')
   setStatus(`已导出 ${source.length} 名用户，可修改后重新导入`)
 }
 
@@ -6738,9 +6775,11 @@ async function onReimportFile(event: Event): Promise<void> {
   const input = event.target
   if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
   const file = input.files[0]
+  if (openIdFileError === 'reimport') setStatus('')
   input.value = ''
   reimportInputGeneration.value += 1
   const generation = reimportInputGeneration.value
+  updateIdentities.value = []
   reimportPreview.value = []
   reimportReady.value = false
   reimportReceipt.value = null
@@ -6748,9 +6787,10 @@ async function onReimportFile(event: Event): Promise<void> {
   let rows: Array<Record<string, string>>
   try {
     rows = await rowsFromUpload(file)
-  } catch {
+  } catch (error) {
     if (generation !== reimportInputGeneration.value) return
-    setReimportStatus('读取文件失败', 'error')
+    setReimportStatus(error instanceof OpenIdImportError ? error.message : '读取文件失败', 'error')
+    if (error instanceof OpenIdImportError) openIdFileError = 'reimport'
     return
   }
   if (generation !== reimportInputGeneration.value) return
@@ -6760,6 +6800,14 @@ async function onReimportFile(event: Event): Promise<void> {
     setReimportStatus(limitMessage, 'error')
     return
   }
+  const split = splitOpenIdRows(rows, users.value)
+  if (split.reviews.length && !openIdReviewEnabled.value) {
+    setReimportStatus(reviewUnavailable, 'error')
+    openIdFileError = 'reimport'
+    return
+  }
+  updateIdentities.value = split.reviews
+  rows = split.ordinary
   reimportPreview.value = previewUpdateRows(rows, users.value, knownRoleIds.value)
 }
 
@@ -6832,7 +6880,10 @@ async function postUserBatchUpdate(
     if (options.reimport) {
       if (dryRun !== true) {
         await loadUsers()
-        if (reimportGeneration === reimportInputGeneration.value) reimportOpen.value = false
+        if (reimportGeneration === reimportInputGeneration.value) {
+          updateIdentities.value = []
+          reimportOpen.value = false
+        }
       }
       const currentReimport = reimportGeneration === reimportInputGeneration.value
       if (currentReimport) reimportReady.value = dryRun === true && (report.failureCount === 0 || report.successCount > 0)

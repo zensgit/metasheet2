@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
 import { transaction } from './user-access-transaction'
+import { readConfirmedOpenId, requireOpenIdReviewScope, reviewResult, type OpenIdReviewInput } from './dingtalk-openid-review'
 import { query } from '../db/pg'
 import { evaluateUserAuthenticationGate } from './user-activation'
 import {
@@ -35,6 +36,7 @@ type Proof = {
   before: string
   identity: Row
   scannerName: string
+  reviewOrgId?: string
 }
 const canonical = (v: unknown): string =>
   Array.isArray(v)
@@ -218,7 +220,7 @@ async function noHandover(c: Client, userId: string, extra: unknown[] = []) {
   requireRepair(!r.rows.length, 'REPAIR_HANDOVER_ACTIVE')
 }
 /** `links` is the target's DingTalk subset of linked directory rows; local directory rows are never identity evidence. */
-async function ownership(c: Client, p: Proof, links: Row[]) {
+async function ownership(c: Client, p: Pick<Proof, 'identity' | 'userId'>, links: Row[]) {
   const clientId = scope().cfg.clientId
   const rows = (
     await c.query(
@@ -266,7 +268,10 @@ function open(proof: string): Proof {
   requireRepair(isEncryptedSecretValue(proof))
   const p = JSON.parse(decryptStoredSecretValue(proof)) as Proof
   requireRepair(
-    p.purpose === 'dingtalk-login-repair-v2' &&
+    // A previous operator binary must reject a reviewed proof it cannot recheck.
+    (p.reviewOrgId === undefined
+      ? p.purpose === 'dingtalk-login-repair-v2'
+      : hasText(p.reviewOrgId) && p.purpose === 'dingtalk-login-repair-reviewed-v1') &&
       p.expires > Date.now() &&
       p.expires <= Date.now() + 300000 &&
       p.scope === scope().hash,
@@ -274,6 +279,39 @@ function open(proof: string): Proof {
   )
   return p
 }
+/** The workbook can only propose a value. This read-only step never creates a login proof. */
+export async function reviewDingTalkOpenId(
+  actorId: string, orgId: string, sessionId: string, input: OpenIdReviewInput,
+) {
+  const { cfg, hash } = scope()
+  return transaction(async c => {
+    await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const actorCredential = await operator(c, actorId)
+    let userId = input.userId
+    if (input.email) {
+      const rows = (await c.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 2', [input.email])).rows
+      const resolved = rows[0]?.id
+      requireRepair(rows.length === 1 && hasText(resolved) && (!userId || userId === resolved), 'REPAIR_TARGET_MISSING')
+      userId = resolved
+    }
+    requireRepair(hasText(userId) && userId !== actorId, 'REPAIR_TARGET_MISSING')
+    const s = await snapshot(c, userId)
+    active(s)
+    requireRepair(s.identity?.corp_id === cfg.corpId && hasText(s.identity.provider_union_id) &&
+      s.user.local_password_set === true && !s.user.must_change_password, 'REPAIR_PERSON_NOT_PROVEN')
+    const binding = { actorId, actorCredential, userId, before: s.hash, scope: hash }
+    await checks(c, {
+      ...binding, reviewOrgId: orgId,
+      identity: {
+        corp_id: cfg.corpId, provider_union_id: s.identity.provider_union_id,
+        provider_open_id: input.openId, external_key: `${cfg.corpId}:${input.openId}`,
+      },
+    })
+    return reviewResult(input, binding, orgId, sessionId, String(s.user.name ?? ''),
+      hasText(s.identity.provider_open_id) ? s.identity.provider_open_id : null)
+  })
+}
+
 /** Requires both local credentials and an unambiguous directory ownership witness. Unknown persons fail closed. */
 export async function verifyDingTalkRepair(
   userId: string,
@@ -281,6 +319,7 @@ export async function verifyDingTalkRepair(
   code: string,
   actorId: string,
   actorPassword: string,
+  reviewCode?: string,
 ) {
   const { cfg, hash } = scope()
   // The target never acts as its own operator (re-anchoring and the journal CHECKs hold the same rule).
@@ -298,6 +337,9 @@ export async function verifyDingTalkRepair(
       (await bcrypt.compare(password, before.user.password_hash)),
     'REPAIR_TARGET_CREDENTIAL_REQUIRED',
   )
+  const review = reviewCode === undefined ? null : readConfirmedOpenId(reviewCode, {
+    actorId, actorCredential, userId, before: before.hash, scope: hash,
+  })
   // Before any provider call: an active DingTalk source without a stored UnionID can never prove the person.
   requireRepair(
     before.dingtalkLinks
@@ -307,10 +349,13 @@ export async function verifyDingTalkRepair(
   )
   const dt = await exchangeCodeForDingTalkProfile(code)
   requireRepair(dt.openId && dt.unionId, 'REPAIR_PROFILE_INCOMPLETE')
+  if (review) requireRepair(review.expires > Date.now() && review.matches(dt.openId) &&
+    before.identity.provider_union_id === dt.unionId, 'REPAIR_APPROVAL_REQUIRED')
   const p: Proof = {
-    purpose: 'dingtalk-login-repair-v2',
-    nonce: randomUUID(),
-    expires: Date.now() + 300000,
+    purpose: review ? 'dingtalk-login-repair-reviewed-v1' : 'dingtalk-login-repair-v2',
+    nonce: review?.nonce ?? randomUUID(),
+    expires: review?.expires ?? Date.now() + 300000,
+    ...(review ? { reviewOrgId: review.orgId } : {}),
     actorId,
     actorCredential,
     userId,
@@ -324,10 +369,12 @@ export async function verifyDingTalkRepair(
       external_key: `${cfg.corpId}:${dt.openId}`,
     },
   }
-  await ownership({ query }, p, before.dingtalkLinks)
+  if (review) await checks({ query }, p)
+  else await ownership({ query }, p, before.dingtalkLinks)
   return encryptStoredSecretValue(JSON.stringify(p))
 }
-async function checks(c: Client, p: Proof) {
+type RepairCheck = Pick<Proof, 'actorId' | 'actorCredential' | 'userId' | 'identity' | 'before' | 'reviewOrgId'>
+async function checks(c: Client, p: RepairCheck) {
   requireRepair(p.actorId !== p.userId, 'REPAIR_DUAL_CONTROL_REQUIRED')
   requireRepair(
     (await operator(c, p.actorId)) === p.actorCredential,
@@ -338,6 +385,9 @@ async function checks(c: Client, p: Proof) {
   active(s)
   requireRepair(s.hash === p.before, 'REPAIR_SNAPSHOT_CHANGED')
   const { canonicalAccountId } = await ownership(c, p, s.dingtalkLinks)
+  if (p.reviewOrgId !== undefined) {
+    await requireOpenIdReviewScope(c, p.actorId, p.userId, p.reviewOrgId, canonicalAccountId)
+  }
   requireRepair(
     !(
       await c.query(
@@ -482,6 +532,7 @@ export async function applyDingTalkRepair(
     await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     await lock(c, p.userId, [p.actorId])
     const { s, canonicalAccountId } = await checks(c, p)
+    if (p.reviewOrgId !== undefined) requireRepair(p.expires > Date.now(), 'REPAIR_PROOF_INVALID')
     const id = randomUUID()
     // The journal records only DingTalk sources; the single apply-time witness is recorded as the canonical row.
     await c.query(
@@ -520,7 +571,7 @@ export async function applyDingTalkRepair(
       'UPDATE dingtalk_login_repairs SET after_digest=$2,after_segments=$3 WHERE id=$1',
       [id, after.hash, after.segments],
     )
-    await audit(c, id, p.actorId, 'apply')
+    await audit(c, id, p.actorId, 'apply', p.reviewOrgId ? { source: 'openid_review' } : undefined)
     return {
       id,
       digest: after.hash,
