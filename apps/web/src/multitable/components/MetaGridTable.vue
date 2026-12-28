@@ -2465,6 +2465,7 @@ function hasRemoteCursor(recordId: string, fieldId: string): boolean {
 
 function startEdit(row: MetaRecord, field: MetaField) {
   if (!isEditable(row.id, field)) return
+  if (isEditing(row.id, field.id) && (field.type === 'date' || field.type === 'dateTime')) return
   // D2: switching the edit target (dblclick a DIFFERENT cell than the one
   // currently open) must commit-or-close the previous editor first — never
   // let two drafts exist at once. A no-op when the previous draft's value is
