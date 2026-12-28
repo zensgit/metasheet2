@@ -205,6 +205,53 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(errorCode.textContent).toBe('LARGE_BOM_APPLY_TARGET_REQUIRED')
   })
 
+  it.each([
+    {
+      locale: 'zh-CN', error: new TypeError('connection lost'),
+      message: '没有收到写入结果,可能已经写入一部分或全部行。',
+      next: '请先看项目里的数据,再决定要不要重新拉取。',
+    },
+    {
+      locale: 'en', error: new StockPreparationProjectSyncCallError(502, 'run'),
+      message: 'We didn’t receive the write result. Some or all rows may already be saved.',
+      next: 'Check the project data before deciding whether to pull again.',
+    },
+  ])('warns about possible writes when the first chunk has no server answer ($locale)', async ({ locale, error, message, next }) => {
+    h.locale = locale
+    const root = mountPanel({ api: doneApi({ runApplyChunk: vi.fn().mockRejectedValue(error) }) })
+    await flushUi()
+
+    expect(phaseOf(root)).toBe('failed')
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')
+    expect(status?.querySelector('strong')?.textContent).toBe(message)
+    expect(status?.querySelector('span')?.textContent).toBe(next)
+    expect(root.textContent).not.toMatch(/数据没有变化|nothing was changed/)
+  })
+
+  it('keeps the confirmed counts when a later chunk loses its reply', async () => {
+    const runApplyChunk = vi.fn()
+      .mockResolvedValueOnce(applyJob({ status: 'paused', counts: { created: 3 } }))
+      .mockRejectedValueOnce(new TypeError('connection lost'))
+    const root = mountPanel({ api: doneApi({ runApplyChunk }) })
+    await flushUi(12)
+
+    expect(runApplyChunk).toHaveBeenCalledTimes(2)
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-apply-counts"]')?.textContent).toContain('新增 3 行')
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')
+    expect(status?.querySelector('strong')?.textContent).toBe('没有收到写入结果,可能已经写入一部分或全部行。')
+    expect(status?.querySelector('span')?.textContent).toBe('请先看项目里的数据,再决定要不要重新拉取。')
+  })
+
+  it.each(['startExpansion', 'startApply'] as const)('keeps the original fallback when %s fails before any chunk', async (step) => {
+    const error = step === 'startExpansion' ? new StockPreparationProjectSyncCallError(403, step) : new TypeError('connection lost')
+    const api = doneApi({ [step]: vi.fn().mockRejectedValue(error) })
+    const root = mountPanel({ api })
+    await flushUi()
+
+    expect(api.runApplyChunk).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-status"]')?.textContent).toBe('这一步没有保存成功,数据没有变化。')
+  })
+
   it('keeps completed chunk counts and explains the review when a later chunk finds batch splits', async () => {
     const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
     const api = doneApi({
@@ -344,6 +391,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
   it.each([
     ['', undefined],
     [', and says how many of them are parts renamed in PLM', { rowCount: 2, changedFieldCounts: { componentName: 2 }, onlyHolds: false }],
+    [', and says how many of them nobody can pair', { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 1, replacedLineCount: 1, onlyHolds: false }],
   ])('D-04: a plan holding rows for a person renders confirm_required, honestly, with no deep link%s', async (_label, identityChanges) => {
     const api = doneApi({
       planExpansion: vi.fn().mockResolvedValue(expansionJob({

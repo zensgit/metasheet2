@@ -221,7 +221,10 @@ function failure(cause: unknown, submitted: boolean): void {
         error.value = ['项目有关联资料或订阅受到保护。处理后请重新预览。', 'The project has protected related records or subscriptions. Resolve them before previewing again.']
         return
       case 'STOCK_PREPARATION_PROJECT_DELETE_BUSY':
-        error.value = ['项目正在处理。完成后请重新预览。', 'The project is busy. Preview again once processing finishes.']
+        error.value = [
+          '项目正在处理,暂不能删除。处理完再重新预览;如果是中断的拉取,5 分钟后就可以。',
+          'The project is busy and cannot be deleted yet. Preview again when processing finishes. If a pull was interrupted, you can preview again after 5 minutes.',
+        ]
         return
       case 'STOCK_PREPARATION_PROJECT_DELETE_STALE':
         error.value = ['预览后数据已变更。请重新预览。', 'The data changed after the preview. Preview the deletion again.']

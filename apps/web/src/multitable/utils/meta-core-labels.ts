@@ -207,8 +207,8 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // export-xlsx 路由本身也不接收 search),所以文案必须明说「不含搜索」,否则用户会以为搜索词
   // 也筛过了。
   'export.allRows': {
-    en: 'All rows in this view (view filter, search not applied)',
-    zh: '当前视图的全部行（按视图筛选，不含搜索）',
+    en: 'All rows in this view (view filter only; search and temporary filters such as “this batch only” are not applied)',
+    zh: '当前视图的全部行（只按视图筛选；搜索、「只看本批」等临时筛选不生效）',
   },
   'export.selectedRows': { en: 'Selected rows only', zh: '仅选中行' },
   'export.format': { en: 'Format', zh: '格式' },

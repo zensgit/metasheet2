@@ -62,6 +62,7 @@ import {
   isAdminUnboundDirectoryLink,
 } from './directory-link-intent'
 import { assertDingTalkCorpAllowed } from '../integrations/dingtalk/runtime-policy'
+import { YIDA_OPERATE_PERMISSION } from '../integration/yida-owner-identity'
 import {
   deriveDelegatedAdminNamespace,
   isNamespaceAdmissionControlledResource,
@@ -1249,6 +1250,10 @@ export async function setLocalMembershipManager(
           AND i.status = 'active'
           AND a.provider = 'local'
           AND i.org_id = $3
+          AND NOT EXISTS (
+            SELECT 1 FROM directory_account_links profile
+            WHERE profile.directory_account_id = a.id AND profile.link_status = 'profile'
+          )
         FOR UPDATE OF a`,
       [identity.directoryAccountId, identity.directoryDepartmentId, normalizedOrgId],
     )
@@ -1929,6 +1934,17 @@ export function buildDirectoryProjectedGovernanceGrantSet(options: {
   }
 }
 
+async function findYidaOperatorRoleIds(client: AccessGraphTransactionClient, roleIds: string[]): Promise<Set<string>> {
+  const { rows } = await client.query(
+    'SELECT role_id, permission_code FROM role_permissions WHERE role_id = ANY($1::text[])',
+    [roleIds],
+  )
+  // Match the live operator check, including its trimming of stored codes.
+  return new Set(rows
+    .filter((row) => normalizeText(row.permission_code) === YIDA_OPERATE_PERMISSION)
+    .map((row) => normalizeText(row.role_id)))
+}
+
 async function assertDirectoryProjectedGovernanceConfigValid(config: Pick<
   DirectoryIntegrationConfig,
   'memberGroupDefaultRoleIds' | 'memberGroupDefaultNamespaces'
@@ -1953,6 +1969,9 @@ async function assertDirectoryProjectedGovernanceConfigValid(config: Pick<
     const missingRoleIds = roleIds.filter((roleId) => !existingRoleIds.has(roleId))
     if (missingRoleIds.length > 0) {
       throw new DirectoryValidationError(`Projected member-group default roles not found: ${missingRoleIds.join(', ')}`)
+    }
+    if ((await findYidaOperatorRoleIds({ query }, roleIds)).size > 0) {
+      throw new DirectoryValidationError('Projected member-group default roles cannot appoint YiDa operators')
     }
   }
 
@@ -5240,6 +5259,9 @@ export async function syncDirectoryIntegration(
         memberGroupMembershipsUpdatedCount: memberGroupProjection.memberGroupMembershipsUpdatedCount,
         memberGroupGovernedUserCount: memberGroupProjection.memberGroupGovernedUserCount,
         memberGroupDefaultRoleAssignmentsCount: memberGroupProjection.memberGroupDefaultRoleAssignmentsCount,
+        ...(memberGroupProjection.memberGroupDefaultRolesSkippedCount > 0
+          ? { memberGroupDefaultRolesSkippedCount: memberGroupProjection.memberGroupDefaultRolesSkippedCount }
+          : {}),
         memberGroupDefaultNamespaceAdmissionsCount: memberGroupProjection.memberGroupDefaultNamespaceAdmissionsCount,
         ...directoryDiagnosticStats,
       }
@@ -7030,6 +7052,7 @@ async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
 ): Promise<{
   governedUserIds: string[]
   defaultRoleAssignmentsCount: number
+  defaultRolesSkippedCount: number
   defaultNamespaceAdmissionsCount: number
 }> {
   const grantSet = buildDirectoryProjectedGovernanceGrantSet({
@@ -7037,13 +7060,20 @@ async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
     defaultRoleIds: options.defaultRoleIds,
     defaultNamespaces: options.defaultNamespaces,
   })
+  // A role can gain YiDa authority after configuration. The run already holds
+  // the role rows FOR KEY SHARE against the editor's FOR UPDATE until commit.
+  const skipped = grantSet.userIds.length > 0 && grantSet.roleIds.length > 0
+    ? await findYidaOperatorRoleIds(client, grantSet.roleIds)
+    : new Set<string>()
+  const roleIds = grantSet.roleIds.filter((id) => !skipped.has(id))
   if (
     grantSet.userIds.length === 0
-    || (grantSet.roleIds.length === 0 && grantSet.namespaces.length === 0)
+    || (roleIds.length === 0 && grantSet.namespaces.length === 0)
   ) {
     return {
       governedUserIds: [],
       defaultRoleAssignmentsCount: 0,
+      defaultRolesSkippedCount: skipped.size,
       defaultNamespaceAdmissionsCount: 0,
     }
   }
@@ -7052,18 +7082,10 @@ async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
   let defaultRoleAssignmentsCount = 0
   let defaultNamespaceAdmissionsCount = 0
 
-  if (grantSet.roleIds.length > 0) {
-    // This seam's real constraint is its CONFIG VALIDATOR, not this call: on integration
-    // create and update, `assertDirectoryProjectedGovernanceConfigValid` refuses the
-    // platform-admin role id and every delegated-admin role id and requires each id to exist
-    // in the role registry. The scope below therefore states that authority — "exactly the
-    // role ids the validated configuration declares" — rather than re-deriving a narrower one
-    // here. Deliberately NOT tightened to `grantSet.namespaces`: `memberGroupDefaultRoleIds`
-    // and `memberGroupDefaultNamespaces` are independent config fields and an integration may
-    // legitimately set the first without the second today, so tightening is a behaviour change
-    // that needs its own review against live configurations.
-    const governanceScope: RoleAssignmentScope = { kind: 'fixed', roleIds: grantSet.roleIds }
-    for (const roleId of grantSet.roleIds) {
+  if (roleIds.length > 0) {
+    // Keep the validated defaults independent of namespace admissions.
+    const governanceScope: RoleAssignmentScope = { kind: 'fixed', roleIds }
+    for (const roleId of roleIds) {
       const assigned = await assignUserRoles({
         userIds: grantSet.userIds,
         roleId,
@@ -7120,6 +7142,7 @@ async function applyDirectoryProjectedMemberGroupGovernanceInTransaction(
   return {
     governedUserIds: grantSet.userIds,
     defaultRoleAssignmentsCount,
+    defaultRolesSkippedCount: skipped.size,
     defaultNamespaceAdmissionsCount,
   }
 }
@@ -7146,6 +7169,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
   memberGroupMembershipsUpdatedCount: number
   memberGroupGovernedUserCount: number
   memberGroupDefaultRoleAssignmentsCount: number
+  memberGroupDefaultRolesSkippedCount: number
   memberGroupDefaultNamespaceAdmissionsCount: number
   governedUserIds: string[]
 }> {
@@ -7156,6 +7180,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
       memberGroupMembershipsUpdatedCount: 0,
       memberGroupGovernedUserCount: 0,
       memberGroupDefaultRoleAssignmentsCount: 0,
+      memberGroupDefaultRolesSkippedCount: 0,
       memberGroupDefaultNamespaceAdmissionsCount: 0,
       governedUserIds: [],
     }
@@ -7278,6 +7303,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
     memberGroupMembershipsUpdatedCount,
     memberGroupGovernedUserCount: governance.governedUserIds.length,
     memberGroupDefaultRoleAssignmentsCount: governance.defaultRoleAssignmentsCount,
+    memberGroupDefaultRolesSkippedCount: governance.defaultRolesSkippedCount,
     memberGroupDefaultNamespaceAdmissionsCount: governance.defaultNamespaceAdmissionsCount,
     governedUserIds: governance.governedUserIds,
   }

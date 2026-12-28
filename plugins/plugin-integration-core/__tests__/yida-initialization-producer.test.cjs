@@ -1,6 +1,8 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { randomUUID } = require('node:crypto')
+const { isDeepStrictEqual } = require('node:util')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -11,6 +13,8 @@ const actor = () => ({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant',
 const material = () => ({ appKey: ' synthetic-key\t', appSecret: '\nsynthetic-secret ', systemToken: ' synthetic-system ', userId: 'synthetic-executor' })
 const attestation = () => ({ kind: 'owner-reviewed-target', reviewRef: 'synthetic-review', organizationId: 'synthetic-organization', executionIdentity: 'synthetic-executor' })
 const commandId = '11111111-1111-4111-8111-111111111111'
+const REANCHORS = 'integration_yida_target_reanchors'
+const MATERIALS = 'integration_yida_credential_materials'
 async function input() {
   const [, planner] = await modules, example = planner.createYidaProtocolExample()
   return { commandId, material: material(), draft: { config: example.config, rowsText: example.text, allocation: { mode: 'original' } }, attestation: attestation() }
@@ -31,26 +35,36 @@ function fixture() {
   const raw = { async query(sql, params = []) {
     statements.push(sql)
     assert(!/^(BEGIN|SET|COMMIT|ROLLBACK)\b/u.test(sql))
-    const table = /(?:FROM|INTO) "([a-z_]+)"/u.exec(sql)?.[1]
+    const table = /(?:FROM|INTO|UPDATE) "([a-z_]+)"/u.exec(sql)?.[1]
     assert(table && table.startsWith('integration_'))
     const current = rows.get(table) ?? []; rows.set(table, current)
     if (sql.startsWith('INSERT')) {
       if (fault.table === table) throw new Error('PRIVATE_DRIVER_CANARY')
       const names = [.../\(([^)]+)\) VALUES/u.exec(sql)[1].matchAll(/"([a-z_]+)"/gu)].map(match => match[1])
       const row = Object.fromEntries(names.map((name, index) => [name, params[index]]))
+      if (table === REANCHORS) row.created_at = new Date(0)
       current.push(structuredClone(row)); return { rows: [structuredClone(row)], rowCount: 1 }
     }
-    assert(sql.startsWith('SELECT'))
-    const where = / WHERE (.*?)(?: ORDER BY| LIMIT| FOR UPDATE|$)/u.exec(sql)?.[1]
+    const update = sql.startsWith('UPDATE') && table === MATERIALS
+    assert(sql.startsWith('SELECT') || update)
+    const where = / WHERE (.*?)(?: ORDER BY| LIMIT| FOR UPDATE| RETURNING|$)/u.exec(sql)?.[1]
     let found = current.filter(row => !where || where.split(' AND ').every(part => {
       const equal = /"([a-z_]+)" = \$(\d+)/u.exec(part)
       const nil = /"([a-z_]+)" IS NULL/u.exec(part)
       assert(equal || nil)
       return equal ? row[equal[1]] === params[Number(equal[2]) - 1] : row[nil[1]] === null
     }))
-    if (/ORDER BY "ordinal"/u.test(sql)) found = [...found].sort((a, b) => a.ordinal - b.ordinal)
-    const limit = / LIMIT (\d+)/u.exec(sql)
-    if (limit) found = found.slice(0, Number(limit[1]))
+    if (update) {
+      assert(where && found.length <= 1)
+      const set = / SET (.+) WHERE /u.exec(sql)[1]
+      for (const [, column, index] of set.matchAll(/"([a-z_]+)" = \$(\d+)/gu)) {
+        for (const row of found) row[column] = params[Number(index) - 1]
+      }
+    }
+    const order = /ORDER BY "([a-z_]+)" ASC/u.exec(sql)?.[1]
+    if (order) found.sort((a, b) => a[order] - b[order])
+    const limit = / LIMIT (\d+)/u.exec(sql), offset = Number(/ OFFSET (\d+)/u.exec(sql)?.[1] ?? 0)
+    if (limit) found = found.slice(offset, offset + Number(limit[1]))
     return { rows: structuredClone(found), rowCount: found.length }
   } }
   return { raw, rows, statements, fault, security }
@@ -58,11 +72,11 @@ function fixture() {
 test('private binding and producer are closed, actor-bound and inert at construction', async () => {
   const [{ createYidaInitializationBinding }] = await modules, f = fixture(), context = actor()
   const binding = createYidaInitializationBinding({ security: f.security }), producer = binding.createInitializationProducer(context)
-  assert.deepEqual(Object.keys(binding), ['createInitializationProducer'])
+  assert.deepEqual(Object.keys(binding), ['verifyBinding', 'createInitializationProducer'])
   // Y2 adds the two multi-target methods; the host gates them behind INTEGRATION_YIDA_MULTI_TARGET_ENABLED.
   assert.deepEqual(Object.keys(producer), ['initializeInTransaction', 'registerTargetInTransaction',
     'listTargetsInTransaction', 'inspectDraftInTransaction', 'readInitializedConnectionInTransaction',
-    'verifyTargetConnectionInTransaction'])
+    'verifyTargetConnectionInTransaction', 'readRotationTargetInTransaction', 'rotateCredentialsInTransaction'])
   assert(Object.isFrozen(binding) && Object.isFrozen(producer))
   assert.equal(f.statements.length, 0)
   assert.throws(() => createYidaInitializationBinding({ security: f.security, db: {} }), fixed('INPUT'))
@@ -89,6 +103,295 @@ test('real three writers use only actual db.cjs CRUD and inspect real persisted 
   for (const secret of Object.values(request.material)) assert.equal(output.includes(secret), false)
   assert.equal(f.statements.some(sql => /integration_yida_(send_|delivery_|create_fence)/u.test(sql)), false)
 })
+test('private generation-one verifier returns only frozen metadata and locks material once before replay', async () => {
+  const { createInternalYidaBindingVerifier } = await import('../lib/yida-approved-target-store.mjs')
+  const [{ createYidaInitializationBinding }] = await modules, f = fixture(), request = await input()
+  const context = { tenantId: actor().tenantId, workspaceId: null, ownerId: actor().actorId }
+  const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+  const first = await producer.initializeInTransaction(f.raw, request)
+  request.draft.config.target.formUuid = 'FORM-SECOND'
+  delete request.attestation.organizationId
+  const second = await producer.registerTargetInTransaction(f.raw, request)
+  const verify = createInternalYidaBindingVerifier({ security: f.security })
+  for (const made of [first, second]) {
+    f.statements.length = 0
+    const verified = await verify(f.raw, context, made.targetRef)
+    assert.ok(Object.isFrozen(verified))
+    assert.deepEqual(verified, { ...context, slot: made.slot ?? 1, targetRef: made.targetRef,
+      operationId: made.draft.operationId, draftTargetRef: made.draft.targetRef,
+      credentialRef: made.credentialRef, credentialGeneration: 1, evidenceVersion: 1 })
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+    assert.deepEqual(f.statements.filter(sql => sql.endsWith('FOR UPDATE')).map(sql => /FROM "([^"]+)"/u.exec(sql)[1]),
+      ['integration_yida_approved_target', 'integration_yida_credential_materials', 'integration_yida_draft_targets', 'integration_yida_draft_operations'])
+  }
+  for (const ref of [undefined, commandId, first.draft.targetRef]) await assert.rejects(verify(f.raw, context, ref))
+  for (const patch of [{ tenantId: 'other' }, { ownerId: 'other' }]) {
+    await assert.rejects(verify(f.raw, { ...context, ...patch }, first.targetRef))
+  }
+})
+
+test('private binding refuses corrupt seals, changed executor, stale material and mismatched original draft evidence', async () => {
+  const { createInternalYidaBindingVerifier } = await import('../lib/yida-approved-target-store.mjs')
+  const [{ createYidaInitializationBinding }] = await modules
+  const context = { tenantId: actor().tenantId, workspaceId: null, ownerId: actor().actorId }
+  for (const cause of ['seal', 'scope', 'locator', 'key', 'executor', 'draft', 'material', 'revoked', 'stale', 'unsupported']) {
+    const f = fixture(), producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+    const made = await producer.initializeInTransaction(f.raw, await input())
+    const verify = createInternalYidaBindingVerifier({ security: f.security })
+    const target = f.rows.get('integration_yida_approved_target')[0], stored = f.rows.get('integration_yida_credential_materials')[0]
+    const seal = JSON.parse(await f.security.decrypt(target.evidence_encrypted))
+    if (cause === 'scope') seal.ownerId = 'other-owner'
+    if (cause === 'locator') seal.locator.formUuid = 'OTHER-FORM'
+    if (cause === 'key') seal.keyDefinition = {}
+    if (cause === 'executor') seal.attestation.executionIdentity = 'other-executor'
+    if (cause === 'draft') f.rows.get('integration_yida_draft_rows').pop()
+    if (cause === 'material') stored.material_encrypted = 'enc:invalid'
+    if (cause === 'revoked') stored.status = 'revoked'
+    if (cause === 'stale') stored.generation++
+    if (cause === 'unsupported') {
+      const bundle = JSON.parse(await f.security.decrypt(stored.material_encrypted))
+      bundle.credentialGeneration = stored.generation = seal.credentialGeneration = target.credential_generation = 2
+      stored.material_encrypted = await f.security.encrypt(JSON.stringify(bundle))
+    }
+    target.evidence_encrypted = cause === 'seal' ? 'enc:invalid' : await f.security.encrypt(JSON.stringify(seal))
+    f.statements.length = 0
+    await assert.rejects(verify(f.raw, context, made.targetRef), { code: 'YIDA_APPROVED_TARGET_UNAVAILABLE' }, cause)
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+    if (cause === 'unsupported') assert.equal(f.statements.some(sql => sql.includes('integration_yida_credential_materials')), false)
+  }
+})
+
+async function rotationFixture(additional = false) {
+  const { createInternalYidaBindingVerifier, createInternalYidaTargetReanchorWriter } = await import('../lib/yida-approved-target-store.mjs')
+  const { createYidaSendAuthorityPrimitives } = await import('../lib/yida-send-authority-primitives.mjs')
+  const [{ createYidaInitializationBinding }] = await modules, f = fixture(), original = await input()
+  const context = { tenantId: actor().tenantId, workspaceId: null, ownerId: actor().actorId }
+  const identity = { tenantId: context.tenantId, workspaceId: null, fixedOwnerId: context.ownerId, actingUserId: 'synthetic-actor' }
+  const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+  const first = await producer.initializeInTransaction(f.raw, original)
+  if (additional) {
+    original.draft.config.target.formUuid = 'FORM-ADDITIONAL'
+    original.commandId = randomUUID()
+    delete original.attestation.organizationId
+  }
+  const made = additional ? await producer.registerTargetInTransaction(f.raw, original) : first
+  const { targetRef, credentialRef } = made
+  const verify = createInternalYidaBindingVerifier({ security: f.security })
+  const write = createInternalYidaTargetReanchorWriter({ security: f.security })
+  const send = createYidaSendAuthorityPrimitives({ security: f.security, context })
+  const organization = additional ? {} : { organizationId: original.attestation.organizationId }
+  function change(expectedGeneration) {
+    const userId = 'synthetic-next-executor-' + expectedGeneration
+    return { targetRef, credentialRef, expectedGeneration, commandId: randomUUID(), ...organization, executionIdentity: userId,
+      material: { appKey: 'synthetic-next-key-' + expectedGeneration, appSecret: 'synthetic-next-secret-' + expectedGeneration,
+        systemToken: 'synthetic-next-system-' + expectedGeneration, userId } }
+  }
+  return { ...f, original, context, identity, made, producer, change, send,
+    rotate: (request, trx = f.raw, principal = identity) => write(trx, principal, request),
+    verify: () => verify(f.raw, context, targetRef),
+    load: credentialGeneration => send.loadExecutionMaterialInTransaction(f.raw, { targetRef, credentialRef, credentialGeneration }),
+    matches: material => producer.verifyTargetConnectionInTransaction(f.raw, {
+      targetRef, config: original.draft.config, material, ...organization,
+    }) }
+}
+
+function refusedBinding(error) {
+  assert.equal(error.message, 'YIDA_APPROVED_TARGET_UNAVAILABLE')
+  assert.equal(error.code, error.message)
+  assert.deepEqual(Object.keys(error).sort(), ['code', 'name'])
+  assert.equal(Object.hasOwn(error, 'cause'), false)
+  return true
+}
+
+test('re-anchors 1 → 2 → 3 keep the approved form intact and only the new executor can be loaded', async () => {
+  const f = await rotationFixture(), { targetRef, credentialRef, draft } = f.made
+  const original = await f.verify(), approved = structuredClone(f.rows.get('integration_yida_approved_target'))
+  const selection = () => f.send.resolveSelectionInTransaction(f.raw, { targetRef, operationId: draft.operationId, rowKey: draft.rows[0].rowKey })
+  const initial = await selection()
+  const previous = [f.original.material]
+  for (const generation of [2, 3]) {
+    const request = f.change(generation - 1)
+    f.statements.length = 0
+    const result = await f.rotate(request)
+    assert.deepEqual(result, { targetRef, credentialRef, credentialGeneration: generation, commandId: request.commandId })
+    assert.deepEqual(f.statements.filter(sql => sql.endsWith('FOR UPDATE')).map(sql => /FROM "([^"]+)"/u.exec(sql)[1]),
+      ['integration_yida_approved_target', MATERIALS, 'integration_yida_draft_targets', 'integration_yida_draft_operations'])
+    assert.deepEqual(f.rows.get('integration_yida_approved_target'), approved)
+    const rows = f.rows.get(REANCHORS), row = rows.at(-1)
+    assert.equal(rows.length, generation - 1)
+    assert.equal(row.actor_id, f.identity.actingUserId)
+    assert.equal(row.owner_id, f.identity.fixedOwnerId)
+    assert.deepEqual([row.old_generation, row.new_generation], [generation - 1, generation])
+    for (const value of Object.values(request.material)) assert.equal(JSON.stringify(row).includes(value), false)
+    f.statements.length = 0
+    const verified = await f.verify()
+    assert.ok(Object.isFrozen(verified))
+    assert.deepEqual(verified, { ...original, credentialGeneration: generation, reanchorCommandId: request.commandId })
+    assert.deepEqual(await selection(), { ...initial, credentialGeneration: generation })
+    const connection = await f.producer.readInitializedConnectionInTransaction(f.raw)
+    assert.equal(connection.credentialGeneration, generation)
+    assert.ok(isDeepStrictEqual(connection.material, request.material))
+    assert.equal(await f.matches(request.material), true)
+    assert.ok(isDeepStrictEqual(await f.load(generation), { ...f.context, credentialRef, credentialGeneration: generation, ...request.material }))
+    for (const [index, old] of previous.entries()) {
+      assert.equal(await f.matches(old), false)
+      await assert.rejects(f.load(index + 1), { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
+      await assert.rejects(f.send.loadExecutionMaterialInTransaction(f.raw, { credentialRef, credentialGeneration: index + 1 }),
+        { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
+    }
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+    previous.push(request.material)
+  }
+})
+
+test('owner changes bind the whole replay request, even after another change, without exposing material', async () => {
+  const f = await rotationFixture()
+  const change = { ...f.change(1), connectionId: randomUUID() }
+  const { commandId, targetRef, connectionId, executionIdentity: executor } = change
+  const request = { commandId, targetRef, connectionId, expectedGeneration: 1, executor, confirm: true }
+  const inspect = patch => f.producer.readRotationTargetInTransaction(f.raw, { ...request, ...patch })
+  const apply = input => f.producer.rotateCredentialsInTransaction(f.raw, input)
+  f.statements.length = 0
+  assert.equal((await inspect()).command, 'new')
+  assert.equal(await apply({ ...change, material: f.original.material, executionIdentity: f.original.material.userId }), false)
+  assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+  assert.equal((await apply(change)).credentialGeneration, 2)
+  assert.equal((await apply({ ...f.change(2), connectionId: randomUUID() })).credentialGeneration, 3)
+  const replay = await inspect()
+  assert.equal(replay.command, 'replay')
+  for (const value of Object.values(change.material)) assert.equal(JSON.stringify(replay).includes(value), false)
+  for (const patch of [{ connectionId: randomUUID() }, { executor: 'other' }, { expectedGeneration: 2 }]) {
+    assert.equal((await inspect(patch)).command, 'conflict')
+  }
+  assert.equal(f.rows.get(REANCHORS).length, 2)
+})
+
+test('changing just one of the four credential values is a change', async () => {
+  for (const key of Object.keys(material())) {
+    const f = await rotationFixture(), change = f.change(1)
+    const next = { ...f.original.material, [key]: change.material[key] }
+    const result = await f.producer.rotateCredentialsInTransaction(f.raw, {
+      ...change, material: next, executionIdentity: next.userId, connectionId: randomUUID(),
+    })
+    assert.equal(result.credentialGeneration, 2)
+    assert.equal(await f.matches(next), true)
+  }
+})
+
+test('re-anchor refuses stale or foreign input, organization changes and an unconfirmed executor', async () => {
+  const f = await rotationFixture(), request = f.change(1)
+  const caller = structuredClone(request), pending = f.rotate(caller)
+  caller.commandId = randomUUID()
+  caller.material.userId = caller.executionIdentity = 'changed-after-call'
+  assert.equal((await pending).commandId, request.commandId)
+  assert.equal(await f.matches(request.material), true)
+  const next = f.change(2)
+  f.statements.length = 0
+  for (const patch of [{ expectedGeneration: 1 }, { credentialRef: randomUUID() }, { targetRef: randomUUID() },
+    { commandId: 'invalid' }, { organizationId: 'other-organization' }, { executionIdentity: request.material.userId },
+    { material: { ...next.material, userId: ' ' + next.material.userId } },
+    { material: { ...next.material, appSecret: '\u0001'.repeat(4096) } }, { actorId: 'forged' }]) {
+    await assert.rejects(f.rotate({ ...next, ...patch }), refusedBinding)
+  }
+  delete next.organizationId
+  await assert.rejects(f.rotate(next), refusedBinding)
+  assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+  f.fault.table = REANCHORS
+  await assert.rejects(f.rotate(f.change(2)), refusedBinding)
+})
+
+test('re-anchor captures the transaction, actor and material before locking and never calls input getters', async () => {
+  const f = await rotationFixture(), request = f.change(1), original = structuredClone(request)
+  let calls = 0
+  const trap = () => { calls++; throw new Error('PRIVATE_GETTER_CANARY') }
+  const forged = Object.defineProperty({ ...request.material }, 'appSecret', { get: trap })
+  f.statements.length = 0
+  await assert.rejects(f.rotate({ ...request, material: forged }), refusedBinding)
+  await assert.rejects(f.rotate(request, Object.defineProperty({}, 'query', { get: trap })), refusedBinding)
+  await assert.rejects(f.rotate(request, f.raw, new Proxy(f.identity, { get: trap })), refusedBinding)
+  assert.equal(calls, 0)
+  assert.equal(f.statements.length, 0)
+  const pending = f.rotate(request)
+  f.raw.query = trap
+  f.identity.actingUserId = 'other'
+  request.material.appSecret = 'other'
+  request.commandId = randomUUID()
+  const result = await pending
+  assert.equal(result.commandId, original.commandId)
+  assert.equal(f.rows.get(REANCHORS)[0].actor_id, 'synthetic-actor')
+  const stored = JSON.parse(await f.security.decrypt(f.rows.get(MATERIALS)[0].material_encrypted))
+  assert.ok(isDeepStrictEqual(stored.material, original.material))
+  assert.equal(calls, 0)
+})
+
+test('every link is authenticated and the chain must end exactly at the locked material', async () => {
+  const f = await rotationFixture()
+  const stored = f.rows.get(MATERIALS)[0], first = structuredClone(stored)
+  await f.rotate(f.change(1))
+  await f.rotate(f.change(2))
+  const rows = f.rows.get(REANCHORS), saved = structuredClone(rows)
+  const original = structuredClone(stored)
+  const bundle = JSON.parse(await f.security.decrypt(stored.material_encrypted))
+  const prior = JSON.parse(await f.security.decrypt(rows[0].evidence_encrypted))
+  const changed = async patch => {
+    stored.material_encrypted = await f.security.encrypt(JSON.stringify({ ...bundle, material: { ...bundle.material, ...patch } }))
+  }
+  for (const corrupt of [
+    () => rows.shift(), () => rows.pop(), () => rows.push({ ...rows[1], old_generation: 3, new_generation: 4 }),
+    () => Object.assign(stored, first), () => { rows[1].unexpected = true },
+    async () => { rows[0].evidence_encrypted = await f.security.encrypt(JSON.stringify({ ...prior, executionIdentity: 'other' })) },
+    () => { rows[0].evidence_encrypted = 'enc:invalid' }, () => { rows[1].evidence_encrypted = rows[0].evidence_encrypted },
+    () => { rows[0].command_id = randomUUID() }, () => { rows[0].actor_id = 'synthetic-other' },
+    () => { rows[1].old_generation = 1 }, () => { rows[0].tenant_id = 'synthetic-other' },
+    () => { rows[0].credential_ref = randomUUID() }, () => { rows[1].target_ref = randomUUID() },
+    () => changed({ userId: f.original.material.userId }), () => changed({ appSecret: f.original.material.appSecret }),
+  ]) {
+    await corrupt()
+    await assert.rejects(f.verify(), refusedBinding)
+    await assert.rejects(f.rotate(f.change(stored.generation)), refusedBinding)
+    await assert.rejects(f.load(stored.generation))
+    await assert.rejects(f.producer.readInitializedConnectionInTransaction(f.raw), fixed('UNAVAILABLE'))
+    rows.splice(0, rows.length, ...structuredClone(saved))
+    Object.assign(stored, original)
+  }
+  const envelope = JSON.parse(await f.security.decrypt(rows[1].evidence_encrypted))
+  for (const patch of [{ organizationId: null }, { locator: { ...envelope.locator, formUuid: 'OTHER' } },
+    { executionIdentity: f.original.material.userId }, { extra: 'unknown' }]) {
+    rows[1].evidence_encrypted = await f.security.encrypt(JSON.stringify({ ...envelope, ...patch }))
+    await assert.rejects(f.verify(), refusedBinding)
+  }
+})
+
+test('a named second form uses its re-anchored connection for reconciliation without touching slot one', async () => {
+  const { createYidaReconciliationPort } = await import('../lib/yida-reconciliation-port.mjs')
+  const { createMemoryDb } = require('./support/yida-reconciliation-memory-db.cjs')
+  const f = await rotationFixture(true), request = f.change(1)
+  await assert.rejects(f.rotate({ ...request, organizationId: 'unexpected' }), refusedBinding)
+  await f.rotate(request)
+  assert.equal((await f.verify()).slot, 2)
+  assert.equal(await f.matches(request.material), true)
+  const first = await f.producer.readInitializedConnectionInTransaction(f.raw)
+  assert.equal(first.credentialGeneration, 1)
+  assert.ok(isDeepStrictEqual(first.material, material()))
+  const memory = createMemoryDb(), calls = []
+  for (const [table, rows] of f.rows) memory.tables.set(table, structuredClone(rows))
+  const port = createYidaReconciliationPort({ db: memory.db, security: f.security,
+    context: { ...f.context, actorId: f.context.ownerId }, readEnablement: () => 'true', readProjectSheetsEnablement: () => 'false',
+    async fetch(_url, init) {
+      calls.push(JSON.parse(init.body))
+      return new Response(JSON.stringify(calls.length === 1
+        ? { accessToken: 'synthetic-access', expireIn: 7200 } : { pageNumber: 1, totalCount: 0, data: [] }))
+    } })
+  const result = await port.step({ targetRef: f.made.targetRef, commandId: randomUUID(), mode: 'count', projectNo: 'DEMO-P1',
+    projectKeyTarget: 'project', expectedKeyTargets: f.original.draft.config.fieldMap.slice(0, 7).map(field => field.target) })
+  assert.equal(result.status, 'completed')
+  assert.equal(calls.length, 2)
+  assert.ok(isDeepStrictEqual(calls[0], { appKey: request.material.appKey, appSecret: request.material.appSecret }))
+  assert.equal(calls[1].formUuid, f.original.draft.config.target.formUuid)
+  assert.ok(calls[1].systemToken === request.material.systemToken)
+  assert.ok(calls[1].userId === request.material.userId)
+})
+
 test('#7250 private reader authenticates slot 1 only and preserves its optional organization and executor', async () => {
   const [{ createYidaInitializationBinding }] = await modules
   for (const withOrganization of [true, false]) {
@@ -271,7 +574,7 @@ test('actual plugin lifecycle keeps initialization private and latches stop befo
   })
   try {
     await bounded(plugin.activate(f.context), 'ACTIVATE')
-    assert.deepEqual(Object.keys(binding), ['createInitializationProducer'])
+    assert.deepEqual(Object.keys(binding), ['verifyBinding', 'createInitializationProducer'])
     assert.equal(f.namespaces.size, 1)
     assert.equal(Object.keys(f.namespaces.get('integration-core')).some(key => /initialization/iu.test(key)), false)
     assert.equal(f.routes.some(route => /initialization/iu.test(route.path)), false)

@@ -703,7 +703,14 @@ describe('MetaSheetViewRail — active-sheet chevron folds and unfolds the view 
   it('the chevron of a non-active sheet activates it (falls through to select-sheet)', () => {
     const onSelectSheet = vi.fn()
     const root = mountComponent(baseProps({ onSelectSheet }))
-    chevron(root, 1).click()
+    // Vue ignores bubbled clicks stamped in the same millisecond as listener attachment.
+    const openedAt = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(openedAt + 1)
+    try {
+      chevron(root, 1).click()
+    } finally {
+      now.mockRestore()
+    }
     expect(onSelectSheet).toHaveBeenCalledTimes(1)
     expect(onSelectSheet).toHaveBeenCalledWith('s2')
     expect(viewNodes(root)).toHaveLength(3) // s1 is still active and expanded until the parent switches

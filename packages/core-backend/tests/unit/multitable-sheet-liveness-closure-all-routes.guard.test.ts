@@ -1161,15 +1161,15 @@ function guardedYidaSettings(): Exemption {
       const access = functionCode(module, 'access').replace(/\s+/g, ' ')
       const execute = functionCode(module, 'execute')
       const sheet = execute.indexOf('const sheetId = text(action.sheetId)')
-      const check = execute.indexOf('await access(req, actor, sheet, sheetId, next)')
+      const check = execute.indexOf('await access(req, operator, sheet, sheetId, next)')
       const wiring = readSource('index.ts')
-      return h.code.includes('targetSettings.execute(req, owner, sheetSource, targets, input, signal,')
+      return h.code.includes('targetSettings.execute(req, operator, sheetSource, targets, input, signal,')
         && wiring.includes('this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(),')
         && wiring.includes('this.yidaSetupDraftRuntime, createYidaTargetSettings({')
         && host.includes('const { access, capabilities, sheetLiveness } = await resolveSheetReadableCapabilities(req, query, sheetId)')
         && host.includes("live: sheetLiveness === 'live'")
         && access.includes('const rights = await sheet.resolveAccess(req, sheetId); '
-          + "if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
+          + "if (rights.userId !== operator.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')")
         && sheet >= 0 && check > sheet
         && execute.indexOf('await transaction(') > check
         && execute.indexOf('await readYidaSelectedRow(') > check
@@ -1533,6 +1533,21 @@ function businessCheckSheetFact(route: string, module: string, handler: string, 
 
 /** Registrations whose handler cannot be read, each named with the fact that makes it harmless. */
 const OPAQUE_REGISTRATIONS: Record<string, Record<string, { handler: string; reason: string; stillTrue: (o: OpaqueRegistration) => boolean }>> = {
+  'routes/attendance-roster.ts': {
+    'USE <path authenticate> in attendanceRosterRouter': {
+      handler: "(req, res, next) => {\n    res.set('Cache",
+      reason: 'The roster middleware sets a private cache policy and checks the session organization before continuing. '
+        + 'It reads no sheet data. The roster endpoints are scanned separately.',
+      stillTrue: () => functionCode('routes/attendance-roster.ts', 'attendanceRosterRouter').includes([
+        "r.use(authenticate, rbacGuard('attendance', 'admin'), (req, res, next) => {",
+        "        res.set('Cache-Control', 'private, no-store');",
+        '        if (!req.authenticatedTenantId)',
+        "            return jsonError(res, 409, 'SESSION_ORG_REQUIRED');",
+        '        next();',
+        '    });',
+      ].join('\n')),
+    },
+  },
   'routes/permissions.ts': {
     'POST /api/permissions/v2/business-check': {
       handler: 'businessCheck',

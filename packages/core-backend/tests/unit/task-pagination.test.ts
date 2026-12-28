@@ -11,6 +11,18 @@ import {
   taskCursorPageClause,
   taskCursorPage,
 } from '../../src/tasks/task-pagination'
+import {
+  TASK_DUE_FILTERS,
+  TASK_SORTS,
+  decodeTaskQueryCursor,
+  encodeTaskQueryCursor,
+  parseTaskQueryPageParams,
+  taskQueryCursorColumn,
+  taskQueryPage,
+  taskQueryPageClause,
+  withDueFilter,
+  type TaskQueryCursor,
+} from '../../src/tasks/task-list-query'
 import { taskActivityPage, toTaskActivityEvent } from '../../src/tasks/task-events'
 
 describe('task-pagination', () => {
@@ -161,6 +173,10 @@ describe('task cursors', () => {
   const encoded = encodeTaskCursor(cursor)
   const raw = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
+  it('keeps the cursor bytes that pages already handed out', () => {
+    expect(encoded).toBe('WyIyMDI2LTEyLTExVDA5OjA4OjA3LjEyMzQ1NloiLCJ0YXNrLXoiXQ')
+  })
+
   it('round trips a URL-safe cursor without losing microseconds', () => {
     expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/)
     expect(decodeTaskCursor(encoded)).toEqual(cursor)
@@ -217,6 +233,158 @@ describe('task cursors', () => {
     expect(taskCursorPage(rows, 2)).toEqual({ items: [{ id: 'z' }, { id: 'y' }], nextCursor: encodeTaskCursor({ updatedAt: at, id: 'y' }) })
     expect(taskCursorPage(rows.slice(0, 2), 2)).toEqual({ items: [{ id: 'z' }, { id: 'y' }], nextCursor: null })
     expect(taskCursorPage([], 2)).toEqual({ items: [], nextCursor: null })
+  })
+})
+
+describe('cursors of a request with due or sort', () => {
+  const at = '2026-12-11T09:08:07.123456Z'
+  const base = '2026-12-11T01:02:03.000004Z'
+  const dated: TaskQueryCursor = { sort: 'due_asc', due: 'today', key: at, id: 'task-z', base, viewerTz: 'Asia/Shanghai' }
+  const plain: TaskQueryCursor = { sort: 'created_desc', due: 'any', key: at, id: 'task-z', base: null, viewerTz: null }
+  const raw = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
+
+  it('is a versioned array, and every order and filter survives the round trip', () => {
+    expect(JSON.parse(Buffer.from(encodeTaskQueryCursor(dated), 'base64url').toString('utf8')))
+      .toEqual([2, 'due_asc', 'today', [at, 'task-z'], base, 'Asia/Shanghai'])
+    for (const sort of [null, ...TASK_SORTS]) {
+      for (const due of TASK_DUE_FILTERS) {
+        const relative = due !== 'any' && due !== 'none'
+        for (const viewerTz of relative ? ['Asia/Shanghai', null] : [null]) {
+          const cursor: TaskQueryCursor = { sort, due, key: at, id: 'task-z', base: relative ? base : null, viewerTz }
+          expect(decodeTaskQueryCursor(encodeTaskQueryCursor(cursor)), `${sort} ${due}`).toEqual(cursor)
+        }
+      }
+    }
+    const undated = { ...dated, key: null }
+    expect(decodeTaskQueryCursor(encodeTaskQueryCursor(undated))).toEqual(undated)
+  })
+
+  it('neither kind of request accepts the cursor of the other', () => {
+    expect(decodeTaskCursor(encodeTaskQueryCursor(plain))).toBeNull()
+    expect(decodeTaskQueryCursor(encodeTaskCursor({ updatedAt: at, id: 'task-z' }))).toBeNull()
+  })
+
+  it.each([
+    ['another version', [3, null, 'any', [at, 'task'], null, null]],
+    ['a version in text', ['2', null, 'any', [at, 'task'], null, null]],
+    ['a missing field', [2, null, 'any', [at, 'task'], null]],
+    ['an extra field', [2, null, 'any', [at, 'task'], null, null, null]],
+    ['an object', { version: 2 }],
+    ['an unknown order', [2, 'title_asc', 'any', [at, 'task'], null, null]],
+    ['an unknown filter', [2, null, 'next_7d', [at, 'task'], null, null]],
+    ['a null filter', [2, null, null, [at, 'task'], null, null]],
+    ['a list as filter', [2, null, ['any'], [at, 'task'], null, null]],
+    ['a position that is not a pair', [2, null, 'any', [at], null, null]],
+    ['a position that is text', [2, null, 'any', at, null, null]],
+    ['a time without microseconds', [2, null, 'any', ['2026-12-11T09:08:07.123Z', 'task'], null, null]],
+    ['a day that does not exist', [2, null, 'any', ['2026-02-29T00:00:00.000000Z', 'task'], null, null]],
+    ['a blank id', [2, null, 'any', [at, ' '], null, null]],
+    ['a control character in the id', [2, null, 'any', [at, '\u0000'], null, null]],
+    ['no time in the default order', [2, null, 'any', [null, 'task'], null, null]],
+    ['no time under created_desc', [2, 'created_desc', 'any', [null, 'task'], null, null]],
+    ['a relative filter without its time', [2, null, 'today', [at, 'task'], null, null]],
+    ['a relative filter with a malformed time', [2, null, 'overdue', [at, 'task'], 'now', null]],
+    ['a zone that is not text', [2, null, 'today', [at, 'task'], base, 8]],
+    ['a time no filter uses', [2, null, 'any', [at, 'task'], base, null]],
+    ['a zone no filter uses', [2, null, 'none', [at, 'task'], null, 'UTC']],
+  ])('refuses %s', (_label, value) => {
+    expect(decodeTaskQueryCursor(raw(value))).toBeNull()
+  })
+
+  it.each([undefined, null, '', '!', 'abc=', 'Zh', [], {}, 2, Buffer.from([0xff]).toString('base64url')])('refuses malformed text %j', (value) => {
+    expect(decodeTaskQueryCursor(value)).toBeNull()
+  })
+
+  it('accepts 512 characters and refuses a longer valid cursor', () => {
+    const accepted = encodeTaskQueryCursor({ ...plain, id: 'x'.repeat(315) })
+    const rejected = encodeTaskQueryCursor({ ...plain, id: 'x'.repeat(316) })
+    expect(accepted).toHaveLength(512)
+    expect(rejected).toHaveLength(514)
+    expect(decodeTaskQueryCursor(accepted)?.id).toHaveLength(315)
+    expect(decodeTaskQueryCursor(rejected)).toBeNull()
+  })
+
+  it('a cursor for a generated id and the longest zone name fits the limit', () => {
+    const longest = encodeTaskQueryCursor({
+      ...dated, sort: 'updated_desc', due: 'tomorrow', id: `tsk_${'f'.repeat(64)}`, viewerTz: 'America/Argentina/ComodRivadavia',
+    })
+    expect(decodeTaskQueryCursor(longest)).not.toBeNull()
+  })
+
+  it('pages follow the limit and offset rules of the plain list', () => {
+    const cursor = encodeTaskQueryCursor(dated)
+    expect(parseTaskQueryPageParams({})).toEqual({ ok: true, params: { limit: 100, offset: 0 } })
+    expect(parseTaskQueryPageParams({ limit: '2', offset: '4' })).toEqual({ ok: true, params: { limit: 2, offset: 4 } })
+    expect(parseTaskQueryPageParams({ cursor, limit: '2' })).toEqual({ ok: true, params: { limit: 2, offset: 0, cursor: dated } })
+    expect(parseTaskQueryPageParams({ offset: '-1' })).toEqual({ ok: false, reason: 'invalid_offset' })
+    expect(parseTaskQueryPageParams({ cursor: 'bad', limit: '0', offset: 'bad' })).toEqual({ ok: false, reason: 'invalid_limit' })
+    for (const input of [
+      { cursor: 'bad' }, { cursor: '' }, { cursor: null }, { cursor: [cursor] },
+      { cursor, offset: '0' }, { cursor, offset: 'bad' }, { cursor, offset: null },
+      { cursor: encodeTaskCursor({ updatedAt: at, id: 'task-z' }) },
+    ]) expect(parseTaskQueryPageParams(input), JSON.stringify(input)).toEqual({ ok: false, reason: 'invalid_cursor' })
+  })
+})
+
+describe('SQL of a request with due or sort', () => {
+  const at = '2026-12-11T09:08:07.123456Z'
+  const page = { limit: 2, offset: 0 }
+  const cursor: TaskQueryCursor = { sort: null, due: 'any', key: at, id: 'task-z', base: null, viewerTz: null }
+
+  it('the default order and updated_desc are the order of the plain list', () => {
+    for (const sort of [null, 'updated_desc'] as const) {
+      expect(taskQueryPageClause(['me'], sort, { ...page, offset: 4 })).toEqual({
+        sql: `ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $2 OFFSET $3`, params: ['me', 3, 4],
+      })
+      expect(taskQueryPageClause(['me'], sort, { ...page, cursor: { ...cursor, sort } }))
+        .toEqual(taskCursorPageClause(['me'], { ...page, cursor: { updatedAt: at, id: 'task-z' } }))
+      expect(taskQueryCursorColumn(sort)).toContain('tasks.updated_at')
+    }
+  })
+
+  it('created_desc continues strictly after both sort values', () => {
+    expect(taskQueryPageClause(['me', 'org'], 'created_desc', { ...page, cursor: { ...cursor, sort: 'created_desc' } })).toEqual({
+      sql: 'AND (tasks.created_at, tasks.id) < ($3::timestamptz, $4::text) ORDER BY tasks.created_at DESC, tasks.id DESC LIMIT $5',
+      params: ['me', 'org', at, 'task-z', 3],
+    })
+  })
+
+  it('due_asc reaches the rows without a due time last, and the whole OR is in brackets', () => {
+    const order = 'ORDER BY tasks.due_at ASC NULLS LAST, tasks.id ASC'
+    expect(taskQueryPageClause(['me', 'org'], 'due_asc', { ...page, cursor: { ...cursor, sort: 'due_asc' } })).toEqual({
+      sql: `AND ((tasks.due_at, tasks.id) > ($3::timestamptz, $4::text) OR tasks.due_at IS NULL) ${order} LIMIT $5`,
+      params: ['me', 'org', at, 'task-z', 3],
+    })
+    expect(taskQueryPageClause(['me', 'org'], 'due_asc', { ...page, cursor: { ...cursor, sort: 'due_asc', key: null } })).toEqual({
+      sql: `AND (tasks.due_at IS NULL AND tasks.id > $3::text) ${order} LIMIT $4`,
+      params: ['me', 'org', 'task-z', 3],
+    })
+  })
+
+  it('the next cursor comes from the last included row and carries the query, and the helper column is not returned', () => {
+    const query = { sort: 'due_asc', due: 'week', base: at, viewerTz: null } as const
+    const rows = [{ id: 'a', cursor_key: at }, { id: 'b', cursor_key: null }, { id: 'c', cursor_key: null }]
+    const first = taskQueryPage(rows, 1, query)
+    expect(first.items).toEqual([{ id: 'a' }])
+    expect(decodeTaskQueryCursor(first.nextCursor)).toEqual({ ...query, key: at, id: 'a' })
+    expect(decodeTaskQueryCursor(taskQueryPage(rows, 2, query).nextCursor)).toEqual({ ...query, key: null, id: 'b' })
+    expect(taskQueryPage(rows, 3, query).nextCursor).toBeNull()
+    expect(taskQueryPage([], 3, query)).toEqual({ items: [], nextCursor: null })
+  })
+
+  it('the due filter adds one bracketed clause and numbers its binds after those of the condition', () => {
+    const scope = { sql: 'SCOPE', params: ['me', 'org', '%q%'] }
+    const filter = (due: (typeof TASK_DUE_FILTERS)[number], viewerTz: string | null = null) => withDueFilter(scope, { due, base: at, viewerTz })
+    expect(filter('any')).toBe(scope)
+    expect(filter('none')).toEqual({ sql: 'SCOPE AND (tasks.due_date IS NULL AND tasks.due_at IS NULL)', params: scope.params })
+    for (const due of ['today', 'tomorrow', 'week', 'overdue', 'done_week'] as const) {
+      const { sql, params } = filter(due, 'UTC')
+      expect(params, due).toEqual(['me', 'org', '%q%', at, 'UTC'])
+      expect(sql, due).toMatch(/^SCOPE AND \(.+\)$/)
+      expect(sql, due).toContain('$4::timestamptz')
+      expect(sql, due).toContain('COALESCE($5::text, tasks.time_zone)')
+      expect(sql, due).not.toContain('now()')
+    }
   })
 })
 

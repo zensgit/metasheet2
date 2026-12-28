@@ -127,6 +127,7 @@ const {
 const {
   applyStockPreparationPlan,
   countAttemptedHostWrites,
+  decisionChangesRow,
   summarizeApplyResultForEvidence,
   // ONE definition of logical->physical translation, not two. This file used to
   // carry its own byte-identical copy of `mapFieldName`, and the `pre_mapped`
@@ -3999,8 +4000,9 @@ async function applyStockPreparationAction(input = {}) {
   if (!dryRun.canApply) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable')
   }
-  // The yes to parts that were renamed in PLM (name, code, material, version). Only here, behind the token check: the
-  // same source and the same sheet as shown. Any other held row, and every governed project, keeps the held plan.
+  // The yes to parts that were renamed in PLM (name, code, material, version), and to old rows of a part with several
+  // lines that nobody can pair with today's lines. Only here, behind the token check: the same source and the same sheet
+  // as shown. Any other held row, and a renamed part of a governed project, keeps the held plan.
   if (saysYesToIdentityUpdates(input, heldIdentityChangesOf(dryRun.plan))) {
     dryRun.plan = dryRun.planWithIdentityUpdates()
   }
@@ -4097,6 +4099,11 @@ async function applyStockPreparationAction(input = {}) {
   // derives 失败待恢复 after the release) and rethrows the original error.
   let applyResult
   try {
+    // The route's note that this project is being written: stored before the first row, or nothing is written. A governed
+    // project has its execution for that.
+    if (!governedApply && typeof input.onBeforeRowsChange === 'function' && dryRun.plan.decisions.some(decisionChangesRow)) {
+      await input.onBeforeRowsChange()
+    }
     applyResult = await applyStockPreparationPlan({
       permission: input.permission,
       plan: dryRun.plan,

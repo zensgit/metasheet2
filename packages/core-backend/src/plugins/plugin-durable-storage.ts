@@ -86,8 +86,8 @@ export function createMemoryPluginStorage(): MemoryPluginStorage {
     async delete(key: string): Promise<void> {
       storageCache.delete(normalizeStorageKey(key))
     },
-    async list(): Promise<string[]> {
-      return Array.from(storageCache.keys()).sort()
+    async list(prefix = ''): Promise<string[]> {
+      return Array.from(storageCache.keys()).filter((key) => key.startsWith(prefix)).sort()
     },
   }
 }
@@ -149,16 +149,16 @@ export function createPluginDurableStorage(options: DurableStorageOptions): Dura
         [pluginName, normalizeStorageKey(key)],
       )
     },
-    async list(): Promise<string[]> {
+    async list(prefix = ''): Promise<string[]> {
       const result = await runStorageQuery(
         pluginName,
         'list',
         query,
         `SELECT key
            FROM plugin_kv
-          WHERE plugin = $1
+          WHERE plugin = $1${prefix ? ' AND starts_with(key, $2)' : ''}
           ORDER BY key ASC`,
-        [pluginName],
+        prefix ? [pluginName, prefix] : [pluginName],
       )
       return result.rows.map((row) => String((row as { key: string }).key))
     },

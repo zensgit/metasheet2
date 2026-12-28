@@ -38,6 +38,7 @@
           :plans="library.items"
           :rows="rows"
           @changed="libraryChanged"
+          @read-error="accessLost"
           @apply="openApply"
         />
         <p v-if="libraryProblem" role="status" class="library-problem" data-testid="stock-prep-rule-plans-unavailable">
@@ -134,6 +135,7 @@ import { useAuth } from '../../../composables/useAuth'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { isStockPreparationDispatchLocatorHandle } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
+import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
 import { listMaterialRulesUsage, type MaterialRulesUsageRow } from '../../../services/integration/stockPreparation/materialChangeRules'
 import { listRulePlans, type RulePlanItem, type RulePlanList } from '../../../services/integration/stockPreparation/materialRulePlans'
 import { createStockPreparationProjectTargetApi } from '../../../services/integration/stockPreparation/projectTarget'
@@ -244,7 +246,22 @@ function showUsage(usage: MaterialRulesUsageRow[]) {
   if (!usage.some(row => row.plan?.name === planFilter.value)) planFilter.value = ''
 }
 
-/** Read the list again behind the page. A failure keeps the rows on screen and says so. */
+/** Both lists require the same read permission. A late answer from either must not undo the refusal. */
+function accessLost(error: unknown): boolean {
+  if (!(error instanceof StockPreparationConfirmApiError) || error.status !== 403) return false
+  generation++
+  libraryRun++
+  loading.value = libraryLoading.value = false
+  library.value = applying.value = undefined
+  rows.value = []
+  usageStale.value = false
+  const message = serverRefusalText(error)!
+  libraryProblem.value = message
+  unavailable.value = tr(message)
+  return true
+}
+
+/** Read the list again behind the page. Any other failure keeps the rows on screen and says so. */
 async function refreshUsage() {
   // Nothing is listed yet, or a full read is already under way.
   if (loading.value || unavailable.value || props.projectNo) return
@@ -254,8 +271,8 @@ async function refreshUsage() {
   try {
     const usage = await listMaterialRulesUsage({ ...props.scope }, live)
     if (live()) showUsage(usage)
-  } catch {
-    if (live()) usageStale.value = true
+  } catch (error) {
+    if (live() && !accessLost(error)) usageStale.value = true
   }
 }
 
@@ -272,12 +289,13 @@ async function loadLibrary() {
     libraryProblem.value = undefined
     applying.value = list.items.find(item => item.id === applying.value?.id) ?? applying.value
   } catch (error) {
-    if (live()) libraryProblem.value = serverRefusalText(error) ?? ['公共方案暂时无法读取，请重试。', 'The shared plans cannot be read right now. Try again.']
+    if (live() && !accessLost(error)) libraryProblem.value = serverRefusalText(error) ?? ['公共方案暂时无法读取，请重试。', 'The shared plans cannot be read right now. Try again.']
   } finally {
     if (own === libraryRun) libraryLoading.value = false
   }
 }
-function refreshAll() {
+function refreshAll(readError?: unknown) {
+  if (accessLost(readError)) return
   void loadLibrary()
   void refreshUsage()
 }
@@ -329,8 +347,9 @@ async function load() {
       // The editor independently checks the reverse registration and the rules binding before saving.
       sheetId.value = target.sheetId
     } else throw new Error('Project registration changed')
-  } catch {
-    if (live()) unavailable.value = no
+  } catch (error) {
+    if (!live() || (!no && accessLost(error))) return
+    unavailable.value = no
       ? bi('暂时无法核实项目登记，请重试或返回清单。', 'Could not verify the registration. Retry or go back to the list.')
       : bi('暂时无法读取规则清单，请重试。', 'Could not load the list of rules. Try again.')
   } finally {
@@ -349,13 +368,13 @@ watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.work
 </script>
 
 <style scoped>
-/* These three names have no token, so their light fallbacks would stay light in the dark theme. */
-.sp-rules { --ms-color-surface: var(--ms-bg-card, #fff); --ms-bg-surface: var(--ms-color-surface); --ms-color-text: var(--ms-text-1, #19283d); min-width: 0; padding: clamp(16px, 3vw, 28px); border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 10px; background: var(--ms-color-surface, #fff); color: var(--ms-text-1, #19283d); }
+/* Map the embedded rule editor’s surface and text aliases to the application tokens. */
+.sp-rules { --ms-color-surface: var(--ms-bg-card); --ms-bg-surface: var(--ms-bg-card); --ms-color-text: var(--ms-text-1); min-width: 0; padding: var(--ms-space-4); border: 1px solid var(--ms-border-light); border-radius: 10px; background: var(--ms-bg-card); color: var(--ms-text-1); }
 header, label, .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 label { min-width: 0; max-width: 100%; }
 header { justify-content: space-between; margin-bottom: 1rem; }
-h2 { margin: 0; font-size: 1.2rem; }
-h3 { margin: 1.5rem 0 0; font-size: 1.05rem; }
+h2 { margin: 0; font-size: var(--ms-font-size-page-title); }
+h3 { margin: 1.5rem 0 0; font-size: var(--ms-font-size-section-title); }
 .library-problem, .plan-apply { margin-top: 1rem; }
 p { color: var(--ms-text-2, #596b82); }
 .usage { margin-top: 1rem; overflow-x: auto; }

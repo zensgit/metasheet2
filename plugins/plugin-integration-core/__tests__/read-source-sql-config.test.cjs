@@ -244,6 +244,9 @@ async function testProbeRunsTheRecordPlane() {
     await adapter.read({ object: 'dbo.orders', limit: 5, options: { cellsAsShown: true } })
   }
   assert.deepEqual(list.selects.slice(-3).map(({ options }) => options.cellsAsShown), [true, undefined, undefined])
+  const request = { deadlineMs: 1, columns: ['item_name'], select: ['order_no'] }
+  await list.createAdapter(list.system).read({ object: 'dbo.orders', limit: 5, ...request, options: request })
+  assert.deepEqual(list.selects.at(-1).options, { limit: 5, offset: 0 })
 
   // The whole row is turned into text only for a caller that asks for its fingerprint: it can hold pictures nobody chose.
   let texts = 0
@@ -312,6 +315,23 @@ async function testPageIndexAndRowSourceRefusals() {
   const http = validateReadSourceConfig({ ...placeholderConfig(), requiredKind: 'http' }).normalized
   const outcome = await read({ system: { id: SYSTEM_ID, kind: 'http' }, createAdapter: () => ({ async read() { return { records: ROWS } } }) }, http, { pageIndex: 2 })
   assert.equal(outcome.evidence.errorCode, 'READ_SOURCE_PROBE_RESPONSE_UNRECOGNIZED')
+}
+
+async function testLargeReadCapIsReserved() {
+  const source = sqlSource()
+  const large = { rowCap: 1001, automationLargeRead: true }
+  const invalid = reason('execution_row_cap_invalid')
+  for (const execution of [
+    { rowCap: 1001 }, { ...large, rowCap: 1002 }, { ...large, rowCap: '1001' },
+    { ...large, automationLargeRead: 'true' }, { ...large, cursor: '10' }, { ...large, pageIndex: 1 },
+  ]) {
+    await assert.rejects(read(source, listConfig(), undefined, execution), invalid)
+  }
+  await assert.rejects(read(source, placeholderConfig(), undefined, large), invalid)
+  await assert.rejects(read(source, sqlConfig(), { key: 'SO-3' }, large), invalid)
+  assert.equal(source.selects.length, 0)
+  assert.equal((await read(source, listConfig(), undefined, large)).evidence.ok, true)
+  assert.equal(source.selects[0].options.limit, 1001)
 }
 
 // --- routes -----------------------------------------------------------------------------------------
@@ -403,6 +423,7 @@ async function testAuthoringEndToEnd() {
     [PROBE, { params, body: { config: placeholderConfig() } }, 400, 'READ_SOURCE_PROBE_CONTRACT_INVALID', 'config_invalid'],
     [PROBE, { params, body: { config: listConfig(), inputs: { pageIndex: 2 } } }, 400, 'READ_SOURCE_PROBE_CONTRACT_INVALID', 'page_index_not_supported_for_kind'],
     [READ, { params: byId, body: { inputs: { key: 'SO-3' }, rowSource: 'raw_containers' } }, 400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'execution_row_source_not_supported_for_kind'],
+    [READ, { params: byId, body: { inputs: { key: 'SO-3' }, largeRead: true } }, 400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'unexpected_field'],
   ]
   for (const [route, request, status, code, why] of refusals) {
     const res = await call(route, request)
@@ -451,6 +472,7 @@ async function main() {
   await testProbeRunsTheRecordPlane()
   await testProbeFailures()
   await testPageIndexAndRowSourceRefusals()
+  await testLargeReadCapIsReserved()
   await testAuthoringEndToEnd()
   await testWidestFieldMapStaysReadable()
   await testEveryColumnOfAWideTableIsListed()

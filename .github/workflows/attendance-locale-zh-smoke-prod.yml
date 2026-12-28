@@ -4,7 +4,7 @@ run-name: >-
 
 on:
   schedule:
-    - cron: '18 2 * * *'
+    - cron: '18 2 * * 0'
   workflow_dispatch:
     inputs:
       web_url:

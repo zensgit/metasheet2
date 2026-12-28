@@ -24,7 +24,7 @@ export interface ShellRecentBaseSource {
   name: string
 }
 
-/** One page of the 更多 menu, as the menu shows it (same gate, same label). */
+/** One page of the 更多 menu or mobile bar, as the menu shows it (same gate, same label). */
 export interface ShellRecentPageSource {
   id: string
   label: string
@@ -53,6 +53,38 @@ export interface ShellRecentItem {
 function pathOnly(path: string): string {
   const end = path.search(/[?#]/)
   return end < 0 ? path : path.slice(0, end)
+}
+
+export function filterMobileRecentItems<T extends ShellRecentOpen & { to?: string }>(
+  items: readonly T[],
+  now: number,
+  current: Pick<ShellRecentItem, 'kind' | 'id'> | null,
+  currentPath?: string,
+): T[] {
+  return items.filter(item => {
+    const age = now - Date.parse(item.openedAt)
+    return age >= 0 && age <= 7 * 86_400_000
+      && !(item.kind === current?.kind && item.id === current.id)
+      && (!item.to || item.kind === 'base' || pathOnly(item.to) !== currentPath)
+  })
+}
+
+export function shouldGroupMobileRecent(items: readonly ShellRecentItem[], wasGrouped: boolean): boolean {
+  if (wasGrouped) return items.length > 4
+  const bases = items.filter(item => item.kind === 'base').length
+  return items.length > 6 && bases >= 2 && items.length - bases >= 2
+}
+
+export function mobileRecentGroups(items: readonly ShellRecentItem[], grouped: boolean) {
+  if (!items.length) return []
+  if (!grouped) return [{ title: '' as const, items: items.slice(0, 6) }]
+  const rest = items.slice(1)
+  const groups = [
+    { title: 'latest', items: items.slice(0, 1) },
+    { title: 'bases', items: rest.filter(item => item.kind === 'base').slice(0, 3) },
+    { title: 'apps', items: rest.filter(item => item.kind !== 'base').slice(0, 3) },
+  ] as const
+  return groups.filter(group => group.items.length)
 }
 
 export function shellRecentBaseRoute(baseId: string, sheetId: string, viewId: string): string {

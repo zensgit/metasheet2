@@ -675,7 +675,12 @@ test('on-prem archive contract includes migration 066 and the documented postdep
   const verifyScript = readScript('scripts/ops/multitable-onprem-package-verify.sh')
 
   assert.ok(buildScript.includes('"packages/core-backend/migrations"'), 'build must package the full migration directory')
-  assert.ok(buildScript.includes('"packages/openapi/dist-sdk"'), 'build must package the web runtime workspace SDK')
+  const sdk = 'packages/openapi/dist-sdk'
+  const published = JSON.parse(readScript(`${sdk}/package.json`)).files
+  const requiredPaths = buildScript.match(/^REQUIRED_PATHS=\(\n([\s\S]*?)^\)/m)?.[1] ?? ''
+  const sdkPaths = [...requiredPaths.matchAll(/^\s*"(packages\/openapi\/dist-sdk[^"]*)"/gm)].map(match => match[1])
+  assert.deepEqual(sdkPaths.sort(), ['package.json', ...published].map(name => `${sdk}/${name}`).sort(),
+    'build must package exactly the published workspace SDK files and manifest')
   assert.ok(
     verifyScript.includes('"packages/openapi/dist-sdk/package.json"'),
     'verifier must require the web runtime workspace SDK',

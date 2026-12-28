@@ -207,6 +207,26 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     }],
   },
   {
+    key: 'LOCAL_MEMBER_PROFILE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allows administrators to register a default organization member profile and use its primary department in directory phone rules.',
+    source: 'packages/core-backend/src/directory/local-member-profile-flag.ts#localMemberProfileEnabled',
+  },
+  {
+    key: 'EMPLOYEE_DIRECTORY_PHONE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Enables separate organization phone publication, visibility rules and viewer-specific directory responses.',
+    source: 'packages/core-backend/src/employee-directory/phone-policy.ts#directoryPhoneEnabled',
+  },
+  {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -215,6 +235,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     danger: 'low',
     purpose: 'Default OFF; exact true enables the read-only account center.',
     source: 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled',
+  },
+  {
+    key: 'COMMERCIAL_LICENSE_ENFORCEMENT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF (exact literal true only). When enabled, gates commercial edition feature flags (attendance, workflow, k3_plm, elearning) against an offline Ed25519-signed mslic_v1 license and fails closed when missing, expired, or invalid.',
+    source: 'packages/core-backend/src/security/commercial-license-runtime.ts#isCommercialLicenseEnforcementEnabled',
   },
   {
     key: 'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
@@ -246,7 +276,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      'Default OFF; byte-exact true lets the owner-run 测试连接 (which itself still needs INTEGRATION_YIDA_CONNECTION_TEST_ENABLED) also name one form: after its single token exchange succeeds, the plugin spends that token on exactly one GET of the fixed DingTalk endpoint 获取表单组件定义列表 (/v1.0/yida/forms/definitions/{appType}/{formUuid}, permission 宜搭表单数据读权限) with the pasted systemToken/userId, then drops the token. The reply carries field IDs, labels and component names only (at most 256), nothing is persisted, no form instance is read or written. Same authority as the test: anchor owner + live integration admin re-proved per call, one in flight, 5 s cooldown; the switch is read before any DB work and again right before the exchange. While OFF the connection-test body keeps its original closed key set (a form key is a 400) and the initialization reply has no formFieldsReadEnabled key. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. It reads the customer YiDa form definition: enabling on a deployed machine and using real credentials are separate owner decisions (AGENTS.md owner-only steps).',
+      'Default OFF; byte-exact true lets the owner-run 测试连接 (which itself still needs INTEGRATION_YIDA_CONNECTION_TEST_ENABLED) also name one form: after its single token exchange succeeds, the plugin spends that token on exactly one GET of the fixed DingTalk endpoint 获取表单组件定义列表 (/v1.0/yida/forms/definitions/{appType}/{formUuid}, permission 宜搭表单数据读权限) with the pasted systemToken/userId, then drops the token. The reply carries field IDs, labels, component names and the required marker only (at most 256 fields) plus, for a top-level choice control whose list is certain, its option values (at most 64 per field); nothing is persisted, no form instance is read or written. Same authority as the test: anchor owner + live integration admin re-proved per call, one in flight, 5 s cooldown; the switch is read before any DB work and again right before the exchange. While OFF the connection-test body keeps its original closed key set (a form key is a 400) and the initialization reply has no formFieldsReadEnabled key. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. It reads the customer YiDa form definition: enabling on a deployed machine and using real credentials are separate owner decisions (AGENTS.md owner-only steps).',
     source: 'packages/core-backend/src/index.ts#yidaConnectionTestRuntime; packages/core-backend/src/integration/yida-connection-test-runtime.ts; plugins/plugin-integration-core/lib/yida-connection-probe.cjs',
   },
   {
@@ -259,6 +289,28 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       'Default OFF; byte-exact true lets the anchor owner, after a read-only 测试连接 that also read one form of a YiDa application, save that application connection under a name (the four pasted values encrypted by the host security service into one local row), list the tenant\'s active connections (id, name, appType, organizationId and two masked hints only — never a credential), replace its material with a freshly tested set (version + 1) or revoke it (material erased). With it on, 测试连接 accepts mode saved (connection id + appType/formUuid: the server resolves and decrypts the connection, refuses another application with APP_MISMATCH and a revoked/unknown/other-tenant one with CONNECTION_REVOKED before any network), and 保存启用 accepts a connectionId instead of the four values (organization and executor come from the connection). Saving or replacing needs the host\'s own evidence that the same owner just tested exactly that material with a form read (VERIFY_REQUIRED otherwise); it also needs the host encryption material to pass the same permanent-seal checks as initialization (ENCRYPTION_NOT_READY). No send authority: sealing a target still copies the material into that target\'s generation-1 record, sending keeps INTEGRATION_YIDA_OWNER_SEND_ENABLED and its approvals, every test stays read-only. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Saving customer credentials at rest on a deployed machine, and using real credentials, are separate owner decisions (AGENTS.md owner-only steps).',
     source: 'packages/core-backend/src/index.ts#yidaSavedConnectionRuntime; packages/core-backend/src/integration/yida-saved-connection-runtime.ts; packages/core-backend/src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_OWNER_ROLE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF. Byte-exact true requires every YiDa operator, including the registered account, to hold admin:yida-operate through a role and pass the live administrator check in the registered organization. Registration still determines data ownership. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. No installer profile enables this switch.',
+    source: 'packages/core-backend/src/integration/yida-owner-identity.ts; packages/core-backend/src/integration/yida-send-approval-service.ts; packages/core-backend/src/db/migrations/zzzz20261228090000_add_yida_owner_permission.ts',
+  },
+  {
+    key: 'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      'Default OFF. Byte-exact true lets the registered owner with live integration-admin authority change the credentials of one registered YiDa target using a saved connection tested against its form within 15 minutes. This local transaction invalidates prior grants and abandons running reconciliation. No network or send. Does not read, imply or require INTEGRATION_YIDA_OWNER_SEND_ENABLED. Enabling it on a deployed machine requires separate owner approval.',
+    source: 'packages/core-backend/src/index.ts#yidaInitializationRuntime; packages/core-backend/src/integration/yida-credential-rotation-runtime.ts; packages/core-backend/src/routes/integration-yida-owner.ts',
   },
   {
     key: 'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
@@ -1332,6 +1384,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/multitable/automation-execution-ledger.ts#isClassAExecutionClaimEnabled',
   },
   {
+    key: 'AUTOMATION_RULE_FAILURE_NOTIFY_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Default OFF, exact literal 'true' only. After logging a final failure of a live automation run, notify the rule creator in the app if they are still an active sheet member. At most one notice per rule per fixed six-hour window, with no external delivery. When OFF, this check adds no queries.",
+    source: 'packages/core-backend/src/multitable/automation-service.ts#notifyRuleFailure',
+  },
+  {
     key: 'AUTOMATION_WEBHOOK_TIMEOUT_MS',
     type: 'numeric',
     activationValue: 'numeric ms (default 5000; clamped to [1000, 30000]; unset or non-integer = default)',
@@ -1419,8 +1482,19 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF; and by core whenever a rule carrying a call_connection action is saved, left enabled or retried, on every run of the step, and at every check of a manual steps preview (routes/automation.ts steps-preview, which returns the rows to the rule's owner) (packages/core-backend/src/multitable/automation-call-connection.ts, action CHECK zzzz20261223120000). Off: callRead answers action_disabled before any lookup, and such a save is refused 403 CALL_CONNECTION_DISABLED. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows per call), never a write. A run while OFF is skipped(action_disabled), which stops the rule. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
+      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF; and by core whenever a rule carrying a call_connection action is saved, left enabled or retried, on every run of the step, and at every check of a manual steps preview (routes/automation.ts steps-preview, which returns the rows to the rule's owner) (packages/core-backend/src/multitable/automation-call-connection.ts, action CHECK zzzz20261223120000). Off: callRead answers action_disabled before any lookup, and such a save is refused 403 CALL_CONNECTION_DISABLED. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows by default or up to 1,000 for eligible lists with INTEGRATION_AUTOMATION_LARGE_READS_ENABLED), never a write. A run while OFF is skipped(action_disabled), which stops the rule. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
     source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_LARGE_READS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Default OFF. Core checks for the exact literal 'true' once per execution. Approved SQL table lists can return up to 1,000 rows in one query. Legacy lists and rules with row write-back stay at 99. Requires INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED to read. Existing scheduled rules may now reach actions that previously stopped at the row limit.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isLargeReadEnabled',
   },
   {
     key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
@@ -1443,6 +1517,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "iPaaS R-115 ② — a person may confirm that the one row a steps preview read is written to the picked row (packages/core-backend/src/integration/automation-row-writeback.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 ROW_WRITEBACK_DISABLED for a rule carrying rowInput.writeBack), at every preview (OFF: no write is offered) and at the confirmation (OFF: 404, nothing is read or written). The write is the person's own edit, with their field and record rights; no schedule or automation run reaches it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing. danger=high: ON lets data read from an external system be written to business rows.",
     source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "A rule creator can let row editors run an approved external read with the creator's access. When exactly one row matches, editors see only the proposed field changes and can confirm them as their own edit. Requires INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED, AUTOMATION_STEP_OUTPUTS_ENABLED and INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED. Default OFF, exact literal 'true' only.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowFillEnabled',
   },
   {
     key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',

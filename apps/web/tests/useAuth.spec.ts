@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { installPermissionSnapshotRefresh, useAuth } from '../src/composables/useAuth'
-import { effectScope } from 'vue'
+import { computed, effectScope } from 'vue'
 import { getAuthPrincipalKey, onAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { apiFetch, authHeaders } from '../src/utils/api'
 
@@ -683,6 +683,38 @@ describe('useAuth', () => {
       expect(snapshot.email).toBe('user.a@example.test')
     })
 
+    it('refreshes the account display across tabs, on same-person changes and after sign-out', async () => {
+      const scope = effectScope()
+      const auth = scope.run(() => useAuth())!
+      try {
+        const display = computed(() => {
+          void auth.accountDisplayChange?.value
+          const { name, email } = auth.getAccessSnapshot()
+          return [name, email]
+        })
+        auth.setToken(tokenA)
+        auth.primeSession({ data: { user: { id: 'u-a', name: '甲' } } })
+        expect(display.value).toEqual(['甲', 'user.a@example.test'])
+        store.auth_token = store.jwt = tokenB
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        expect(display.value).toEqual(['', 'user.b@example.test'])
+        const read = (name: string) => Response.json({ data: { user: { id: 'u-b', name } } })
+        const fetch = vi.fn().mockResolvedValueOnce(read('乙')).mockResolvedValueOnce(read('丙'))
+        vi.stubGlobal('fetch', fetch)
+        await auth.bootstrapSession()
+        expect(display.value).toEqual(['乙', 'user.b@example.test'])
+        await auth.bootstrapSession(true)
+        expect(display.value).toEqual(['丙', 'user.b@example.test'])
+        auth.primeSession({ data: { user: { id: 'u-b', name: '丁' } } })
+        expect(display.value).toEqual(['丁', 'user.b@example.test'])
+        auth.clearToken()
+        expect(display.value).toEqual(['', ''])
+        expect(fetch).toHaveBeenCalledTimes(2)
+      } finally {
+        scope.stop()
+      }
+    })
+
     it('comes from /api/auth/me when the session is loaded from the server', async () => {
       const auth = useAuth()
       auth.setToken(tokenA)
@@ -993,6 +1025,22 @@ describe('useAuth', () => {
       expect(await auth.getCurrentUserId(false, { revalidate: true })).toBe('current-user')
       expect(me.mock.calls).toEqual([[`Bearer ${token}`]])
     })
+  })
+
+  it.each([0, 503])('keeps the token and checks again after session status %s', async status => {
+    const auth = useAuth()
+    auth.setToken('existing-token')
+    const fetchMock = vi.fn()
+    if (status === 0) fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    else fetchMock.mockResolvedValueOnce(Response.json({ success: false, code: 'AUTH_UNAVAILABLE' }, { status }))
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await auth.bootstrapSession()).toMatchObject({ ok: false, status })
+    expect(auth.getToken()).toBe('existing-token')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await auth.bootstrapSession()).toMatchObject({ ok: true, status: 200 })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('clears stale tokens when bootstrap session receives 401', async () => {

@@ -37,15 +37,7 @@ import type { Database } from '../../src/db/types'
 import type { WebhookDelivery, WebhookEventType } from '../../src/multitable/webhooks'
 import { Logger } from '../../src/core/logger'
 
-/**
- * The REAL client, captured at MODULE LOAD — i.e. BEFORE `tests/setup.ts`'s `beforeAll` replaces the
- * global with `vi.stubGlobal('fetch', vi.fn())`. The request-construction suite at the bottom injects
- * THIS through the `fetchFn` seam so that path runs undici's genuine `fetch` and its genuine exception.
- */
-const NATIVE_FETCH = globalThis.fetch
-
-/** TEST-NET-3 (RFC 5737): documentation-only, not routable. Public as far as the guard is concerned. */
-const PUBLIC_ADDR = '203.0.113.10'
+const PUBLIC_ADDR = '198.20.0.0'
 /** An IP LITERAL target → the guard needs no DNS at all, so the allowed cases touch no resolver. */
 const PUBLIC_URL = `https://${PUBLIC_ADDR}/hook`
 const publicLookup: SsrfLookupFn = async () => [{ address: PUBLIC_ADDR, family: 4 }]
@@ -197,7 +189,7 @@ interface HarnessOpts {
   response?: unknown
   reject?: unknown
   webhookOver?: Record<string, unknown>
-  nativeFetch?: boolean
+  fetchFn?: typeof fetch
   dueDeliveries?: Record<string, unknown>[]
   failWrite?: FailWrite
 }
@@ -216,7 +208,7 @@ function makeHarness(opts: HarnessOpts = {}): Harness {
   })
   const svc = new WebhookService(
     createMockDb(state),
-    (opts.nativeFetch ? NATIVE_FETCH : (fetchSpy as unknown as typeof fetch)) as typeof fetch,
+    opts.fetchFn ?? (fetchSpy as unknown as typeof fetch),
     opts.lookup ?? publicLookup,
   )
   return {
@@ -257,6 +249,7 @@ describe('subscription delivery — internal targets are refused before any requ
     ['https://10.1.2.3/hook', 'private', 'ipv4'],
     ['https://172.16.0.1/hook', 'private', 'ipv4'],
     ['https://192.168.1.5/hook', 'private', 'ipv4'],
+    ['https://203.0.113.10/hook', 'non-public', 'ipv4'],
     ['https://169.254.169.254/latest/meta-data/iam/security-credentials/', 'link-local', 'ipv4'],
     ['https://0.0.0.0/hook', 'unspecified', 'ipv4'],
     ['https://[::1]/hook', 'loopback', 'ipv6'],
@@ -590,26 +583,22 @@ describe('subscription delivery — failure logging is values-free', () => {
 })
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════
-//  6. The credential-bearing URL case, against the REAL client
+//  6. Native request construction
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
-/**
- * `createWebhook` accepts `https://user:pass@host/path` (it only checks that `new URL()` parses), and the
- * guard passes it too (the HOST is public). On this runtime the native client then throws while
- * CONSTRUCTING the Request — before any socket, so this suite makes no network request — and the
- * exception's message IS the whole URL. That is exactly the string the old
- * `logger.error(...err.message)` wrote out.
- */
 describe('subscription delivery — a native request-construction exception leaks nothing', () => {
+  // Exercise the native error without dispatching, even if the runtime starts accepting this URL.
+  const constructRequestOnly: typeof fetch = async (input, init) => {
+    new Request(input, init)
+    throw new Error('Expected request construction to fail')
+  }
   const PW = 'nEver-in-a-log-9182'
   const CRED_URL = `https://svc:${PW}@${PUBLIC_ADDR}/hook?token=QUERY-SEKRET`
 
   test('runtime precondition: the native client throws with the credentials in its message', async () => {
     let caught: unknown
     try {
-      // No socket is opened: the throw happens at Request construction. (If a future runtime changed
-      // that, this assertion fails loudly instead of the suite silently proving nothing.)
-      await NATIVE_FETCH(CRED_URL, { method: 'POST', body: '{}', redirect: 'manual' })
+      await constructRequestOnly(CRED_URL, { method: 'POST', body: '{}', redirect: 'manual' })
     } catch (err) {
       caught = err
     }
@@ -619,7 +608,7 @@ describe('subscription delivery — a native request-construction exception leak
   })
 
   test('the delivery log has the class, not the credentials', async () => {
-    const h = makeHarness({ url: CRED_URL, nativeFetch: true })
+    const h = makeHarness({ url: CRED_URL, fetchFn: constructRequestOnly })
     const warn = spyLogs()
 
     await h.svc.executeDelivery(pendingDelivery())
@@ -632,7 +621,7 @@ describe('subscription delivery — a native request-construction exception leak
   })
 
   test('and neither does the persisted delivery row', async () => {
-    const h = makeHarness({ url: CRED_URL, nativeFetch: true })
+    const h = makeHarness({ url: CRED_URL, fetchFn: constructRequestOnly })
 
     await h.svc.executeDelivery(pendingDelivery())
 

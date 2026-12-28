@@ -16,6 +16,7 @@
 
 const { createHash } = require('node:crypto')
 const { isSqlReadonlyKind } = require('./read-source-config.cjs')
+const { CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP, isLargeReadPlan } = require('./connection-call-admission.cjs')
 const {
   READ_SOURCE_PROBE_TIMEOUT_MS,
   ReadSourceProbeContractError,
@@ -210,7 +211,7 @@ function normalizeTrustedExecution(plan, input) {
   if (!isPlainObject(input)) {
     throw new ReadSourceProbeContractError('execution_options_invalid')
   }
-  if (!Object.keys(input).every((key) => ['rowCap', 'cursor', 'pageIndex', 'rowSource'].includes(key))) {
+  if (!Object.keys(input).every((key) => ['rowCap', 'cursor', 'pageIndex', 'rowSource', 'automationLargeRead'].includes(key))) {
     throw new ReadSourceProbeContractError('execution_options_unexpected_field')
   }
   const rowSource = input.rowSource === undefined ? defaultRowSource(plan) : input.rowSource
@@ -225,8 +226,14 @@ function normalizeTrustedExecution(plan, input) {
   if (rowSource === ADAPTER_RECORDS && plan.mode !== 'list_page' && plan.mode !== 'single_record') {
     throw new ReadSourceProbeContractError('execution_row_source_mode_not_supported')
   }
-  const rowCap = input.rowCap === undefined ? plan.rowCap : Number(input.rowCap)
-  if (!Number.isInteger(rowCap) || rowCap < 1 || rowCap > TRUSTED_EXECUTION_MAX_ROW_CAP) {
+  const requestedCap = input.rowCap
+  const rowCap = requestedCap === undefined ? plan.rowCap : Number(requestedCap)
+  if (Object.hasOwn(input, 'automationLargeRead')) {
+    if (input.automationLargeRead !== true || requestedCap !== CONFIGURED_READ_AUTOMATION_LARGE_ROW_CAP
+      || !isLargeReadPlan(plan) || input.cursor !== undefined || input.pageIndex !== undefined) {
+      throw new ReadSourceProbeContractError('execution_row_cap_invalid')
+    }
+  } else if (!Number.isInteger(rowCap) || rowCap < 1 || rowCap > TRUSTED_EXECUTION_MAX_ROW_CAP) {
     throw new ReadSourceProbeContractError('execution_row_cap_invalid')
   }
   const cursor = input.cursor === undefined || input.cursor === null
@@ -259,7 +266,7 @@ function normalizeTrustedExecution(plan, input) {
     cursor,
     pageIndex,
     // A trusted feeder that NAMES its own page bound is entitled to have that bound reach the adapter.
-    rowCapExplicit: input.rowCap !== undefined,
+    rowCapExplicit: requestedCap !== undefined,
     rowSource,
   }
 }
@@ -391,8 +398,8 @@ function executeFromAdapterRecords(plan, fieldMap, raced, request) {
 
 // Execute a configured read against an already-loaded, already-approved registered system. Contract-level
 // problems throw (route maps to 4xx); read-level outcomes ALWAYS return { evidence, data } — evidence
-// values-free in the probe vocabulary, data null on any failure. `timeoutMs` is dependency injection for
-// tests only; the platform constants are never request-reachable.
+// values-free in the probe vocabulary, data null on any failure. The governed entry supplies `timeoutMs`
+// for a large automation read. The platform constants are never request-reachable.
 async function executeConfiguredRead(
   prepared,
   { system, createAdapter, timeoutMs = READ_SOURCE_PROBE_TIMEOUT_MS },

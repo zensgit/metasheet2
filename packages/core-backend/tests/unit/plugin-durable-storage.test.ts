@@ -42,10 +42,10 @@ function createFakeQuery(): { query: PluginStorageQuery; calls: Array<{ sql: str
         return { rows: [] }
       }
       if (sql.includes('SELECT key')) {
-        const [pluginName] = params ?? []
+        const [pluginName, keyPrefix = ''] = params ?? []
         const prefix = `${String(pluginName)}\0`
         const keys = Array.from(rows.keys())
-          .filter((key) => key.startsWith(prefix))
+          .filter((key) => key.startsWith(prefix + String(keyPrefix)))
           .map((key) => ({ key: key.slice(prefix.length) }))
           .sort((left, right) => left.key.localeCompare(right.key))
         return { rows: keys }
@@ -129,6 +129,23 @@ describe('plugin durable storage', () => {
 
     await expect(integration.get('same-key')).resolves.toBeNull()
     await expect(other.get('same-key')).resolves.toEqual({ owner: 'other' })
+  })
+
+  it('lists only the exact plugin and literal key prefix, including SQL wildcard characters', async () => {
+    const db = createFakeQuery()
+    const first = createPluginDurableStorage({ pluginName: 'plugin-integration-core', query: db.query })
+    const second = createPluginDurableStorage({ pluginName: 'plugin-other', query: db.query })
+    const local = createMemoryPluginStorage()
+    for (const storage of [first, local]) {
+      await storage.set('marks:a_1%:item', true)
+      await storage.set('marks:a21x:item', true)
+      await storage.set('unrelated', true)
+      await second.set('marks:a_1%:other', true)
+      await expect(storage.list('marks:a_1%:')).resolves.toEqual(['marks:a_1%:item'])
+      expect((await storage.list()).sort()).toEqual(['marks:a21x:item', 'marks:a_1%:item', 'unrelated'])
+    }
+    const filtered = db.calls.find((call) => call.sql.includes('starts_with(key, $2)'))
+    expect(filtered?.params).toEqual(['plugin-integration-core', 'marks:a_1%:'])
   })
 
   it('keeps non-integration plugins on non-durable memory storage', async () => {

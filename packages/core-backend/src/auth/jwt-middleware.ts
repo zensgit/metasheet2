@@ -77,13 +77,10 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
   try {
     // MO-S1 (I-06): in strict mode the organization comes from the verified claim alone.
     const strictMode = isRequestStrict(req)
-    const verifyOptions = {
-      ...(readOnlyPermissionCheck ? { readOnlyPermissionCheck: true } : {}),
+    const user = await authService.verifyToken(token, {
+      ...(readOnlyPermissionCheck ? { readOnlyPermissionCheck: true } : { throwOnReadFailure: true }),
       ...(strictMode ? { multiOrgStrict: true } : {}),
-    }
-    const user = Object.keys(verifyOptions).length > 0
-      ? await authService.verifyToken(token, verifyOptions)
-      : await authService.verifyToken(token)
+    })
     if (!user) {
       return {
         ok: false,
@@ -152,17 +149,9 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
 
     req.user = user as Express.Request['user']
     return { ok: true }
-  } catch (err: unknown) {
-    if (readOnlyPermissionCheck) {
-      return { ok: false, statusCode: 503, body: { ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } } }
-    }
-    const errorMessage = err instanceof Error && err.name === 'TokenExpiredError' ? 'expired_token' : 'invalid_token'
-    return {
-      ok: false,
-      statusCode: 401,
-      body: { ok: false, error: { code: 'UNAUTHORIZED', message: 'Invalid token' } },
-      metricReason: errorMessage,
-    }
+  } catch {
+    // Several pages show this sentence as it is.
+    return { ok: false, statusCode: 503, body: { ok: false, error: { code: 'AUTH_UNAVAILABLE', message: '系统暂时无法确认您的登录，请稍后再试。' } } }
   }
 }
 
@@ -202,7 +191,8 @@ export async function optionalJwtAuthMiddleware(req: Request, res: Response, nex
 
   const result = await hydrateAuthenticatedUser(req, token)
   if (isHydrateFailure(result)) {
-    if (result.body.error.code === 'SESSION_ORG_NOT_MEMBER') {
+    // Without an answer nobody knows whether this is a signed-in person: refusing keeps the filled-in form.
+    if (result.statusCode === 503 || result.body.error.code === 'SESSION_ORG_NOT_MEMBER') {
       return res.status(result.statusCode).json(result.body)
     }
     if (isPublicFormAuthBypass(req)) {

@@ -31,14 +31,22 @@ import { BaseDataAdapter, getStringConfig, getNumberConfig } from './BaseAdapter
 import { assertSqlWriteAllowed } from './sql-write-arm-binding'
 import { startSchemaDetailBudget } from './schema-detail-budget'
 import { mssqlRowsAsShown } from './shown-cells'
+import { readDeadline, remainingReadMs, SqlReadTimeout, waitForRead } from './sql-read-deadline'
 
 // Minimal structural typing for the optional `mssql` driver (avoid `any` and a
 // hard build-time dependency on @types/mssql).
 interface MssqlRequest {
+  parent: {
+    acquire(request: MssqlRequest, done: (error: Error | null, connection?: unknown, config?: object) => void): void
+  }
   input(name: string, value: unknown): MssqlRequest
+  cancel(): boolean
   query<T = unknown>(sql: string): Promise<{ recordset?: T[]; rowsAffected?: number[] }>
 }
 interface MssqlConnectionPool {
+  config: object
+  acquire(request: MssqlRequest): Promise<unknown>
+  release(connection: unknown): void
   connect(): Promise<MssqlConnectionPool>
   close(): Promise<void>
   request(): MssqlRequest
@@ -296,7 +304,7 @@ export class MSSQLAdapter extends BaseDataAdapter {
     return this.quoteIdent(key)
   }
 
-  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[]): Promise<QueryResult<T>> {
+  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[], deadline?: number): Promise<QueryResult<T>> {
     // W-1(c) DEFAULT-DENY SQL WRITE GATE — THE ADAPTER-BOUNDARY CHOKEPOINT.
     // Every write this adapter performs funnels here: insert/update/delete/select/stream/batchInsert
     // all build SQL and call query(), and a caller who bypasses DataSourceManager entirely
@@ -331,13 +339,32 @@ export class MSSQLAdapter extends BaseDataAdapter {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
     try {
       const request = this.pool.request()
       const values = params || []
       values.forEach((value, i) => request.input(`p${i}`, value))
       // Framework convention uses $1-style placeholders; translate to mssql @pN.
       const translated = sql.replace(/\$(\d+)/g, (_m, n) => `@p${parseInt(n, 10) - 1}`)
+      if (deadline !== undefined) {
+        // While queued, cancel() only marks the request. Bound this request's checkout
+        // too, returning a late connection without ever handing it to the driver.
+        const pool = this.pool
+        const parent: MssqlRequest['parent'] = Object.create(pool)
+        parent.acquire = (requester, done) => {
+          void waitForRead(pool.acquire(requester), deadline, late => pool.release(late))
+            .then(connection => done(null, connection, pool.config), done)
+        }
+        request.parent = parent
+        timer = setTimeout(() => {
+          timedOut = true
+          request.cancel()
+        }, remainingReadMs(deadline))
+      }
       const result = await request.query<T>(translated)
+      if (timedOut) throw new SqlReadTimeout()
+      if (deadline !== undefined) remainingReadMs(deadline)
       const rows = result.recordset ?? []
       return {
         data: rows as T[],
@@ -346,11 +373,16 @@ export class MSSQLAdapter extends BaseDataAdapter {
         }
       }
     } catch (error) {
-      return { data: [], error: error as Error }
+      // The source's own, stricter request timeout can end a bounded read first (driver code ETIMEOUT).
+      const expired = timedOut || (deadline !== undefined && (error as { code?: string })?.code === 'ETIMEOUT')
+      return { data: [], error: expired ? new SqlReadTimeout() : error as Error }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
   }
 
   async select<T = Record<string, DbValue>>(table: string, options: QueryOptions = {}): Promise<QueryResult<T>> {
+    const deadline = options.deadlineMs === undefined ? undefined : readDeadline(options.deadlineMs)
     const conn = this.config.connection
     const selectClause = options.select?.length
       ? options.select.map(col => this.quoteIdent(col)).join(', ')
@@ -416,7 +448,7 @@ export class MSSQLAdapter extends BaseDataAdapter {
       sql += ` ORDER BY ${orderBy}`
     }
 
-    const result = await this.query<T>(sql, params)
+    const result = deadline === undefined ? await this.query<T>(sql, params) : await this.query<T>(sql, params, deadline)
     return options.cellsAsShown ? { ...result, data: mssqlRowsAsShown(result.data) } : result
   }
 

@@ -58,6 +58,7 @@ describe('subscription target — early error at create and update', () => {
     ['http scheme', 'http://hooks.example.test/in', 'Webhook URL must use HTTPS'],
     ['loopback literal', 'https://127.0.0.1/in', 'WEBHOOK_TARGET_REJECTED:loopback'],
     ['private literal', 'https://10.0.0.8/in', 'WEBHOOK_TARGET_REJECTED:private'],
+    ['documentation literal', 'https://203.0.113.10/in', 'WEBHOOK_TARGET_REJECTED:non-public'],
     ['link-local literal', 'https://169.254.169.254/latest', 'WEBHOOK_TARGET_REJECTED:link-local'],
     ['internal name', 'https://printer.local/in', 'WEBHOOK_TARGET_REJECTED:internal-name'],
     ['localhost', 'https://localhost:8443/in', 'WEBHOOK_TARGET_REJECTED:loopback'],
@@ -83,11 +84,13 @@ describe('subscription target — early error at create and update', () => {
 
   it('create and update accept a public https target without resolving it', async () => {
     const { db, writes } = mockDb()
-    const lookup = vi.fn(async () => [{ address: '203.0.113.10', family: 4 }])
-    const svc = new WebhookService(db, undefined, lookup)
+    const lookup = vi.fn(async () => [{ address: '198.20.0.0', family: 4 }])
+    const send = vi.fn(async () => { throw new Error('Unexpected send') })
+    const svc = new WebhookService(db, send, lookup)
     await expect(create(svc, 'https://hooks.example.test/in')).resolves.toMatchObject({ url: 'https://hooks.example.test/in' })
     await expect(svc.updateWebhook('wh1', 'owner1', { url: 'https://hooks.example.test/other' })).resolves.toBeDefined()
     expect(lookup).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
     expect(writes.length).toBeGreaterThan(0)
   })
 

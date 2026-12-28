@@ -744,7 +744,7 @@ describe('admin user batch routes', () => {
 
   it('moves a confirmed hard delete into the recycle bin without deleting the user row', async () => {
     pg.query.mockResolvedValue({
-      rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, is_active: true, access_generation: 1, c: 2 }],
+      rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, is_active: true, access_generation: 1, c: 2, installed: false }],
     })
 
     const response = await request(pinned.url())
@@ -766,8 +766,35 @@ describe('admin user batch routes', () => {
     }))
   })
 
+  it('refuses to recycle the YiDa owner but allows disabling it and removing its admin role', async () => {
+    const userId = 'synthetic-owner'
+    pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('to_regclass')) return { rows: [{ installed: true, isolation: 'read committed' }] }
+      if (sql.includes('FROM integration_yida_initialization_anchor')) return { rows: params?.[0] === userId ? [{}] : [] }
+      if (sql.includes('COUNT(*)')) return { rows: [{ c: 2 }] }
+      if (sql.includes('is_sign_in_admin')) return { rows: [{ is_sign_in_admin: true }] }
+      if (sql.includes('FROM users')) return { rows: [{ id: userId, email: 'owner@example.test', role: 'admin', is_active: true, activation_status: 'activated' }] }
+      if (sql.includes('FROM roles')) return { rows: [{ id: 'user' }] }
+      if (sql.includes('SELECT role_id FROM user_roles')) return { rows: [{ role_id: 'admin' }] }
+      if (sql.includes('SET access_generation')) return { rows: [{ access_generation: 1 }] }
+      return { rows: [] }
+    })
+    const move = await request(pinned.url()).post('/api/admin/users/batch/delete')
+      .send({ userIds: [userId], mode: 'hard', confirmText: '移入回收站' })
+    expect(move.body.data.results).toMatchObject([{ ok: false, email: null, userId, code: 'YIDA_OWNER_PROTECTED' }])
+    expect(pg.query.mock.calls.some(([sql]) => sql.includes('SET deleted_at'))).toBe(false)
+    expect(sessions.revokeUserSessions).not.toHaveBeenCalled()
+
+    const change = await request(pinned.url()).post('/api/admin/users/batch/update')
+      .send({ items: [{ userId, roleId: 'user', isActive: false }] })
+    expect(change.body.data.successCount).toBe(1)
+    expect(roles.unassignUserRoles).toHaveBeenCalledWith(expect.objectContaining({ roleId: 'admin' }))
+    expect(sessions.revokeUserSessions).toHaveBeenCalledWith(userId, expect.objectContaining({ reason: 'user-disabled' }))
+  })
+
   it('a hard delete answers a busy account as busy and retryable and still moves the accounts after it', async () => {
     pg.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('to_regclass')) return { rows: [{ installed: false }] }
       if (String(sql).includes('pg_advisory_xact_lock($1::int4, $2::int4)') && params?.[1] === deriveUserAccessLockKey('user-busy')) {
         throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
       }
@@ -797,7 +824,7 @@ describe('admin user batch routes', () => {
     }
     function userIs(deletedAt: string | null) {
       pg.query.mockResolvedValue({
-        rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, is_active: true, access_generation: 1, c: 2, deleted_at: deletedAt, purged_at: null }],
+        rows: [{ id: 'user-lin', email: 'linlan@example.com', name: '林岚', role: 'user', department: null, is_active: true, access_generation: 1, c: 2, deleted_at: deletedAt, purged_at: null, installed: false }],
       })
     }
     const recycle = () => request(pinned.url()).post('/api/admin/users/batch/delete').send({ userIds: ['user-lin'], mode: 'hard', confirmText: '移入回收站' })

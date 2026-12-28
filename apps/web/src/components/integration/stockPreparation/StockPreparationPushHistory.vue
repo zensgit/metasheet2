@@ -118,7 +118,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { randomUuid } from '../../../utils/uuid'
-import { YIDA_HISTORY_PAGE_SIZE as pageSize, YidaOwnerClientError,
+import { YIDA_APPROVER_REQUIRED, YIDA_HISTORY_PAGE_SIZE as pageSize, YidaOwnerClientError,
   type YidaHistoryItem, type YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField } from '../../../multitable/types'
@@ -272,14 +272,16 @@ async function checkRetry(entry: Entry) {
       retry.value = shallowReactive({ entry, grantId: approval.grantId, expiresAt: approval.expiresAt, checked: false })
       notice.value = '上次发送已明确失败，未创建记录。可在授权有效期内重试一次。'
     } else {
-      notice.value = delivery.status === 'prepared' ? '此项现在不能重试。上次发送可能尚未结束，或原授权已过期、已撤销、已用过重试机会。'
+      notice.value = delivery.status === 'prepared'
+        ? `此项现在不能重试。${YIDA_APPROVER_REQUIRED}上次发送也可能尚未结束，或原授权已过期、已撤销、已用过重试机会。`
         : '投递状态已变化，请刷新记录。'
     }
-  } catch {
+  } catch (reason) {
     // Nothing was sent and the list is still what the server last returned, so keep it.
     if (!signal.aborted) {
       notice.value = ''
-      error.value = '未能核对原授权，尚未重试。请稍后再试或刷新记录。'
+      error.value = reason instanceof YidaOwnerClientError && reason.code === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH'
+        ? YIDA_APPROVER_REQUIRED : '未能核对原授权，尚未重试。请稍后再试或刷新记录。'
     }
   } finally { if (!signal.aborted) busy.value = false }
 }
@@ -303,9 +305,9 @@ async function submitRetry() {
     const result = await props.client.retry({ grantId: pending.grantId, submissionId: randomUuid(), acknowledgeOnce: true }, signal)
     message = result.status === 'acknowledged' ? '重试已收到宜搭应答，业务结果请在宜搭核实。'
       : '重试未收到成功应答，请以刷新后的状态为准，勿重新创建。'
-  } catch {
-    // The request may have been carried out. Only the ledger can tell; never repeat it here.
-    message = '重试结果未确认，请以刷新后的状态为准，勿在宜搭重新创建。'
+  } catch (reason) {
+    message = reason instanceof YidaOwnerClientError && reason.code === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH'
+      ? YIDA_APPROVER_REQUIRED : '重试结果未确认，请以刷新后的状态为准，勿在宜搭重新创建。'
   }
   emit('busy', false)
   if (!signal.aborted) await refresh(message)

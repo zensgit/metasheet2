@@ -264,6 +264,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import StockPreparationDispositionHistory from './StockPreparationDispositionHistory.vue'
 import StockPreparationRuleMatrix from './StockPreparationRuleMatrix.vue'
 import StockPreparationRulePreferences from './StockPreparationRulePreferences.vue'
@@ -397,6 +398,9 @@ const hasDraft = computed(() => dirty.value || hasUnappliedTrial.value)
 const hasEdits = computed(() => dirty.value || trialCopies.value.length > 0
   || newCopyName.value !== ''
   || (!samePlan(candidate.value, selected.value) && !samePlan(candidate.value, current.value)))
+// Snapshot previews have no order editor to protect their custom plans. A preset alone is recoverable.
+useWorkbenchDraft(() => !props.configuration && (hasEdits.value || localCopies.value.length > 0
+  || !presets.some(plan => samePlan(plan, current.value))))
 function captureDraft(): RuleEditorDraft | null {
   if (!hasEdits.value) return null
   const keepTrial = historyVersion.value === null

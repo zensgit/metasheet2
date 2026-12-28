@@ -125,6 +125,8 @@ else {
     String(server.address().port), '-StagingRoot', path.join(base, 'stage'), '-MigrationPlan', path.join(base, plan), ...extra)
   const writeback = 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED'
   const reconcile = 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED'
+  const rotation = 'INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED'
+  assert.ok(!YIDA_PUSH_FLAGS.includes(rotation))
   const otherSettings = () => Object.fromEntries(Object.entries(runtime()).filter(([key]) =>
     key !== 'unique_id' && key !== 'PM2_USAGE' && !YIDA_PUSH_FLAGS.includes(key)))
   const verify = value => {
@@ -154,7 +156,7 @@ else {
   }
   fs.writeFileSync(state, JSON.stringify(originalApp))
   const baseline = otherSettings()
-  Object.assign(env, { [writeback]: 'true', [reconcile]: 'true', EXTRA: 'terminal-only' })
+  Object.assign(env, { [writeback]: 'true', [reconcile]: 'true', [rotation]: 'true', EXTRA: 'terminal-only' })
   const [id] = fs.readdirSync(backup)
   assert.equal(fs.readFileSync(path.join(backup, id, 'app.env'), 'utf8'), original)
   const undo = (...args) => shell('-File', path.join(root, 'scripts/ops', start), ...site, '-RollbackYidaPush', id, ...args)

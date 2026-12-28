@@ -11,6 +11,18 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 100 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 9007199254740991, default: 0 } }
         - { name: cursor, in: query, schema: { type: string, maxLength: 512 } }
+        - name: due
+          in: query
+          description: Due-date filter in the viewer's time zone; done_week is the tasks completed this week (from Monday) whatever their due date. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow, week and done_week, the same time zone.
+          schema: { type: string, enum: [any, overdue, today, tomorrow, week, none, done_week] }
+        - name: sort
+          in: query
+          description: Order of the rows. Without it they are ordered as updated_desc.
+          schema: { type: string, enum: [updated_desc, created_desc, due_asc] }
+        - name: X-Viewer-Time-Zone
+          in: header
+          description: IANA zone that decides the day for due. When missing or invalid, each task's own zone is used.
+          schema: { type: string }
       responses:
         '200':
           description: Task page or degraded empty page
@@ -19,6 +31,7 @@ paths:
               schema:
                 oneOf:
                   - { $ref: '#/components/schemas/TaskPage' }
+                  - { $ref: '#/components/schemas/TaskQueryPage' }
                   - { $ref: '#/components/schemas/TaskDegradedPage' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
@@ -70,6 +83,11 @@ paths:
                 anyOf:
                   - { $ref: '#/components/schemas/ErrorResponse' }
                   - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: The listId names a list the caller cannot add to; no task was created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '409':
           description: The create key belongs to a different payload or a deleted task
           content:
@@ -713,6 +731,57 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/TaskError' }
                   - { $ref: '#/components/schemas/ElearningError' }
+  /api/tasks/{id}/assignees/{userId}/replacement:
+    post:
+      summary: Hand an assignee's open part over to someone else
+      operationId: replaceTaskAssignee
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TaskMemberInput' }
+      responses:
+        '200':
+          description: Task status, completion mode and assignees
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskMembership' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ErrorResponse' }
+                  - { $ref: '#/components/schemas/ElearningError' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: The assignees have changed, or the task or this assignee's part is already completed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '422':
+          description: Unprocessable entity
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TaskError' }
+                  - { $ref: '#/components/schemas/ElearningError' }
   /api/tasks/{id}/completion-mode:
     patch:
       summary: Update the completion mode of a task
@@ -936,10 +1005,10 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/TaskCommentInput' }
+            schema: { $ref: '#/components/schemas/TaskCommentCreate' }
       responses:
         '200':
-          description: Created comment
+          description: Created comment, or the one an earlier send with this createKey made
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskComment' }
@@ -957,8 +1026,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }
+        '409':
+          description: The createKey stands for another text or for a deleted comment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskError' }
         '422':
-          description: Unprocessable entity
+          description: Unprocessable entity, including an invalid createKey
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TaskError' }

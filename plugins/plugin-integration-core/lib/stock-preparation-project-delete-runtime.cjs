@@ -8,6 +8,7 @@ const { sheetWriteScopeKey } = require('./stock-preparation-project-write-lock.c
 const { PLM_STOCK_PREPARATION_ACTION_ID } = require('./stock-preparation-table-actions.cjs')
 const { READ_RECEIPT_KEY_PREFIX } = require('./stock-preparation-refresh-decisions.cjs')
 const { MANUAL_ROWS_LAST_PULL_KEY_PREFIX } = require('./stock-preparation-manual-rows.cjs')
+const { SHARED_WRITE_MARK_KEY_PREFIX } = require('./stock-preparation-shared-write-marks.cjs')
 const { __internals: dryJobs } = require('./stock-preparation-dry-run-jobs.cjs')
 
 const PLUGIN = 'plugin-integration-core'
@@ -108,7 +109,7 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
       SELECT key, value FROM plugin_kv
       WHERE plugin = $1 AND starts_with(key, $4) AND value->>'tenantId' = $2
     ), candidates AS (
-      SELECT kv.key, kv.value, kv.xmin::text AS version,
+      SELECT kv.key, kv.value, kv.updated_at, kv.xmin::text AS version,
         CASE
           WHEN starts_with(kv.key, $4) THEN 'background'
           WHEN starts_with(kv.key, $5) THEN 'checkpoint'
@@ -134,14 +135,24 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
         OR (starts_with(kv.key, $6) AND (kv.value->>'targetKey' = $10 OR kv.key = ANY($11::text[])))
         OR (starts_with(kv.key, $7) AND (kv.value->>'writeScope' = ANY($12::text[])
           OR (kv.value->>'writeScope' = ANY($13::text[]) AND kv.value->>'parametersHash' = $14)))
-        OR (starts_with(kv.key, $15) AND kv.value->>'tenantId' = $2 AND kv.value->>'projectNo' = $3)
+        OR ((starts_with(kv.key, $15) OR starts_with(kv.key, $21)) AND kv.value->>'tenantId' = $2 AND kv.value->>'projectNo' = $3)
         OR kv.key = ANY($16::text[])
         OR (starts_with(kv.key, $17) AND (kv.key = ANY($18::text[]) OR kv.value->>'targetScopeFingerprint' = ANY($19::text[])))
       )
       ${confirming ? 'FOR UPDATE OF kv NOWAIT' : ''}
     )
     SELECT key, encode(sha256(convert_to(value::text, 'UTF8')), 'hex') AS fingerprint,
-      version, kind, value->>'status' AS status,
+      version, kind,
+      -- A running request holds the activity lock, blocking deletion even if updated_at is old.
+      -- Five minutes exceeds the 120s TTL plus 120s grace after the last write lease renewal.
+      CASE WHEN updated_at < clock_timestamp() - interval '5 minutes' THEN
+        CASE
+          WHEN kind = 'background' AND value->>'status' IN ('queued', 'running', 'paused') THEN 'expired'
+          WHEN kind = 'checkpoint' AND value->>'status' IN ('queued', 'running', 'paused', 'failed') THEN 'expired'
+          WHEN kind = 'trial' AND value->>'status' = 'running' THEN 'failed'
+          ELSE value->>'status'
+        END
+      ELSE value->>'status' END AS status,
       CASE WHEN kind = 'background' THEN value->>'tenantId' IS DISTINCT FROM $2
           OR value#>>'{parameters,projectNo}' IS DISTINCT FROM $3
           OR NOT COALESCE(value#>>'{actionSnapshot,target,sheetId}' = ANY($8::text[] || $9::text[]), false)
@@ -161,7 +172,7 @@ async function planRuntime(tx, scope, sheets, confirming = false) {
     PLUGIN, tenantId, projectNo, BACKGROUND, APPLY, dryJobs.DRY_RUN_JOB_KEY_PREFIX, TOKEN,
     dedicated, shared, targetKey, legacyKeys, dedicated.map(sheetWriteScopeKey), shared.map(sheetWriteScopeKey),
     digest({ projectNo }), READ_RECEIPT_KEY_PREFIX, dedicated.map(id => MANUAL_ROWS_LAST_PULL_KEY_PREFIX + id),
-    POLICY_PREFIX, [...policies.keys()], [...policies.values()], PLM_STOCK_PREPARATION_ACTION_ID,
+    POLICY_PREFIX, [...policies.keys()], [...policies.values()], PLM_STOCK_PREPARATION_ACTION_ID, SHARED_WRITE_MARK_KEY_PREFIX,
   ])
   // A supported old envelope can omit the scope metadata. Its full 256-bit key still
   // establishes ownership. A record carrying our fingerprint under a different key, or a

@@ -1018,16 +1018,12 @@ onMounted(async () => {
   font-size: 12px;
 }
 
-/* §4.4's three NON-verdict tokens, kept visually distinct: 未检查 is `--ms-color-info` ("nobody has
-   asked yet"), `? 看不到` / 读不到 is `--ms-text-3` ("we asked and cannot know"), and 未接入监控 is
-   `--ms-text-3` ("nothing in this application can know"). None of the three borrows success/danger
-   (G4), and 未检查 is the one with its own hue so a grid of tiles shows at a glance which cells are
-   simply waiting for a click. */
+/* §4.4 distinguishes 未检查 by its info tint and 看不到 by its dashed border. */
 .sp-ops__cell-badge--neutral { background: var(--ms-bg-page); color: var(--ms-text-3); }
-.sp-ops__cell-badge--unchecked { background: color-mix(in srgb, var(--ms-color-info) 12%, transparent); color: var(--ms-color-info); }
+.sp-ops__cell-badge--unchecked { background: color-mix(in srgb, var(--ms-color-info) 12%, transparent); color: var(--ms-text-2); }
 .sp-ops__cell-badge--unknown { background: var(--ms-bg-page); color: var(--ms-text-3); border: 1px dashed var(--ms-border-light); }
-.sp-ops__cell-badge--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--ms-color-success); }
-.sp-ops__cell-badge--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--ms-color-warning); }
+.sp-ops__cell-badge--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--sp-success); }
+.sp-ops__cell-badge--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--sp-warning); }
 
 .sp-ops__cell-action {
   align-self: flex-start;

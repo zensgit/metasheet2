@@ -221,6 +221,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationProjectArchive \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
+  StockPreparationProjectListUrl \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \
@@ -238,8 +239,10 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
   StockPreparationYidaConnectionReuse \
+  StockPreparationYidaCredentialRotation \
   StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
+  StockPreparationYidaOwnerActivity \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \

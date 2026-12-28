@@ -28,15 +28,8 @@ import type { WebhookEventType } from '../../src/multitable/webhooks'
 import type { Kysely } from 'kysely'
 import type { Database } from '../../src/db/types'
 
-/**
- * F-3 SSRF gate (`webhook-service.ts` -> `checkWebhookTargetUrl`): delivery now resolves the target and
- * refuses anything internal, and an UNRESOLVABLE name is refused fail-closed. The sink names below are
- * reserved TLDs that never resolve, so the specs inject this deterministic resolver through the service's
- * third constructor argument: a RESOLVER seam only (the guard still judges the address it returns), which
- * keeps these specs off real DNS instead of weakening the gate. TEST-NET-3 (RFC 5737) is public as far as
- * the guard is concerned and is not routable.
- */
-const publicLookup: SsrfLookupFn = async () => [{ address: '203.0.113.10', family: 4 }]
+// The guard checks a deterministic unicast answer. Every delivery uses an injected fetch.
+const publicLookup: SsrfLookupFn = async () => [{ address: '198.20.0.0', family: 4 }]
 
 // ═══════════════════════════════════════════════════════════════════════
 //  Mock DB builder
@@ -46,6 +39,21 @@ const publicLookup: SsrfLookupFn = async () => [{ address: '203.0.113.10', famil
 let executeQueue: unknown[]
 let executeTakeFirstQueue: unknown[]
 let selectArgCalls: unknown[][]
+
+/** Issuance input of an undated session with no sid, matching the creator row below. */
+const ISSUANCE = { expectedAccessGeneration: 0, sessionId: null, issuedAt: null }
+
+/** Raw issuance statements on the transaction connection, answered as for an active creator. */
+function issuanceRows(text: string): Record<string, unknown>[] {
+  if (text.includes('transaction_isolation')) return [{ isolation: 'read committed' }]
+  if (text.includes('AS previous')) return [{ previous: '0' }]
+  if (text.includes('FROM users WHERE id = $1 FOR SHARE')) {
+    return [{ role: 'user', is_active: true, activation_status: 'activated', access_generation: 0, deleted_at: null, purged_at: null }]
+  }
+  if (text.includes('FROM user_sessions')) return [{ present: 1 }]
+  if (text.includes('AS revoked')) return [{ revoked: false }]
+  return []
+}
 
 function makeChain(table?: string): Record<string, unknown> {
   let sharedCreatorFence = false
@@ -91,6 +99,7 @@ function createMockDb(): Kysely<Database> {
             for (const m of ['selectFrom', 'insertInto', 'updateTable', 'deleteFrom']) {
               trxRoot[m] = vi.fn((table: string) => makeChain(table))
             }
+            trxRoot.executeQuery = vi.fn(async (compiled: { sql: string }) => ({ rows: issuanceRows(compiled.sql) }))
             return fn(trxRoot)
           },
         })
@@ -159,7 +168,7 @@ describe('ApiTokenService', () => {
     const result = await svc.createToken('user1', {
       name: 'Test Token',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     expect(result.plainTextToken).toMatch(/^mst_[0-9a-f]{32}$/)
   })
 
@@ -167,7 +176,7 @@ describe('ApiTokenService', () => {
     const result = await svc.createToken('user1', {
       name: 'Once',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     // Push mock rows for listTokens query
     executeQueue.push([{
       id: result.token.id,
@@ -192,7 +201,7 @@ describe('ApiTokenService', () => {
     const result = await svc.createToken('user1', {
       name: 'Hash check',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     const expectedHash = createHash('sha256')
       .update(result.plainTextToken)
       .digest('hex')
@@ -203,19 +212,19 @@ describe('ApiTokenService', () => {
     const result = await svc.createToken('user1', {
       name: 'Prefix',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     expect(result.token.tokenPrefix).toBe(result.plainTextToken.slice(0, 8))
   })
 
   test('createToken rejects empty name', async () => {
     await expect(
-      svc.createToken('user1', { name: '', scopes: ['records:read'] }),
+      svc.createToken('user1', { name: '', scopes: ['records:read'] }, ISSUANCE),
     ).rejects.toThrow('Token name is required')
   })
 
   test('createToken rejects empty scopes', async () => {
     await expect(
-      svc.createToken('user1', { name: 'No scopes', scopes: [] }),
+      svc.createToken('user1', { name: 'No scopes', scopes: [] }, ISSUANCE),
     ).rejects.toThrow('At least one scope is required')
   })
 
@@ -225,7 +234,7 @@ describe('ApiTokenService', () => {
     const created = await svc.createToken('user1', {
       name: 'Valid',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), { ...ACTIVE_CREATOR })
     executeQueue.push([{ id: created.token.id }]) // UPDATE ... RETURNING id
     const result = await svc.validateToken(created.plainTextToken)
@@ -253,7 +262,7 @@ describe('ApiTokenService', () => {
     const created = await svc.createToken('user1', {
       name: 'Used',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     expect(created.token.lastUsedAt).toBeUndefined()
     executeTakeFirstQueue.push(tokenRow(created), { ...ACTIVE_CREATOR })
     executeQueue.push([{ id: created.token.id }]) // UPDATE ... RETURNING id
@@ -265,7 +274,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken fails when creator is missing', async () => {
-    const created = await svc.createToken('user1', { name: 'NoCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'NoCreator', scopes: ['records:read'] }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), undefined)
     const result = await svc.validateToken(created.plainTextToken)
     expect(result.valid).toBe(false)
@@ -273,7 +282,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken fails when creator is pending_activation', async () => {
-    const created = await svc.createToken('user1', { name: 'PendingCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'PendingCreator', scopes: ['records:read'] }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), {
       ...ACTIVE_CREATOR,
       activation_status: 'pending_activation',
@@ -284,7 +293,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken fails when creator is inactive', async () => {
-    const created = await svc.createToken('user1', { name: 'InactiveCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'InactiveCreator', scopes: ['records:read'] }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), {
       ...ACTIVE_CREATOR,
       is_active: false,
@@ -295,7 +304,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken fails when creator activation_status is invalid', async () => {
-    const created = await svc.createToken('user1', { name: 'InvalidCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'InvalidCreator', scopes: ['records:read'] }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), {
       ...ACTIVE_CREATOR,
       activation_status: 'corrupted',
@@ -306,7 +315,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken creator query reads deleted_at and purged_at via to_jsonb(users)', async () => {
-    const created = await svc.createToken('user1', { name: 'JsonbCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'JsonbCreator', scopes: ['records:read'] }, ISSUANCE)
     selectArgCalls = []
     executeTakeFirstQueue.push(tokenRow(created), { ...ACTIVE_CREATOR, deleted_at: null, purged_at: null })
     executeQueue.push([{ id: created.token.id }]) // UPDATE ... RETURNING id
@@ -319,7 +328,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken fails when creator is recycled despite is_active', async () => {
-    const created = await svc.createToken('user1', { name: 'RecycledCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'RecycledCreator', scopes: ['records:read'] }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), {
       ...ACTIVE_CREATOR,
       is_active: true,
@@ -332,7 +341,7 @@ describe('ApiTokenService', () => {
   })
 
   test('validateToken fails when creator is purged despite is_active', async () => {
-    const created = await svc.createToken('user1', { name: 'PurgedCreator', scopes: ['records:read'] })
+    const created = await svc.createToken('user1', { name: 'PurgedCreator', scopes: ['records:read'] }, ISSUANCE)
     executeTakeFirstQueue.push(tokenRow(created), {
       ...ACTIVE_CREATOR,
       is_active: true,
@@ -356,7 +365,7 @@ describe('ApiTokenService', () => {
       { label: 'purged', creator: { ...ACTIVE_CREATOR, is_active: true, deleted_at: null, purged_at: '2026-10-02T00:00:00.000Z' }, reason: /recycle bin/i },
     ] as const
     for (const c of cases) {
-      const created = await svc.createToken('user1', { name: c.label, scopes: ['records:read'] })
+      const created = await svc.createToken('user1', { name: c.label, scopes: ['records:read'] }, ISSUANCE)
       executeTakeFirstQueue.push(tokenRow(created), c.creator)
       const result = await svc.validateToken(created.plainTextToken)
       expect(result.valid, c.label).toBe(false)
@@ -370,7 +379,7 @@ describe('ApiTokenService', () => {
     const created = await svc.createToken('user1', {
       name: 'Revoke me',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push({
       id: created.token.id,
       name: created.token.name,
@@ -405,7 +414,7 @@ describe('ApiTokenService', () => {
     const created = await svc.createToken('user1', {
       name: 'Ts',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push({
       id: created.token.id,
       name: created.token.name,
@@ -439,7 +448,7 @@ describe('ApiTokenService', () => {
     const created = await svc.createToken('user1', {
       name: 'Protected',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push({
       id: created.token.id,
       created_by: 'user1',
@@ -453,7 +462,7 @@ describe('ApiTokenService', () => {
     const created = await svc.createToken('user1', {
       name: 'Idem',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push({
       id: created.token.id,
       created_by: 'user1',
@@ -479,7 +488,7 @@ describe('ApiTokenService', () => {
       name: 'Expired',
       scopes: ['records:read'],
       expiresAt: past,
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push({
       id: created.token.id,
       name: created.token.name,
@@ -504,7 +513,7 @@ describe('ApiTokenService', () => {
       name: 'Future',
       scopes: ['records:read'],
       expiresAt: future,
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push(
       tokenRow(created, { expires_at: future }),
       { ...ACTIVE_CREATOR },
@@ -520,7 +529,7 @@ describe('ApiTokenService', () => {
     const { token } = await svc.createToken('user1', {
       name: 'Scoped',
       scopes: ['records:read', 'records:write'],
-    })
+    }, ISSUANCE)
     expect(ApiTokenService.hasScope(token, 'records:read')).toBe(true)
     expect(ApiTokenService.hasScope(token, 'records:write')).toBe(true)
   })
@@ -529,7 +538,7 @@ describe('ApiTokenService', () => {
     const { token } = await svc.createToken('user1', {
       name: 'Limited',
       scopes: ['records:read'],
-    })
+    }, ISSUANCE)
     expect(ApiTokenService.hasScope(token, 'comments:write')).toBe(false)
   })
 
@@ -539,7 +548,7 @@ describe('ApiTokenService', () => {
     const { plainTextToken: oldPt, token: oldToken } = await svc.createToken('user1', {
       name: 'Rotate me',
       scopes: ['records:read', 'comments:read'],
-    })
+    }, ISSUANCE)
     executeTakeFirstQueue.push({
       id: oldToken.id,
       name: oldToken.name,
@@ -553,7 +562,7 @@ describe('ApiTokenService', () => {
     executeQueue.push([{ id: oldToken.id }]) // Old-token UPDATE ... RETURNING id
     const { plainTextToken: newPt, token: newToken } = await svc.rotateToken(
       oldToken.id,
-      'user1',
+      'user1', ISSUANCE,
     )
 
     executeTakeFirstQueue.push({
@@ -594,9 +603,9 @@ describe('ApiTokenService', () => {
   // ── Listing ───────────────────────────────────────────────────────
 
   test('listTokens returns only tokens for the given user', async () => {
-    const t1 = await svc.createToken('user1', { name: 'A', scopes: ['records:read'] })
-    await svc.createToken('user2', { name: 'B', scopes: ['records:read'] })
-    const t3 = await svc.createToken('user1', { name: 'C', scopes: ['records:write'] })
+    const t1 = await svc.createToken('user1', { name: 'A', scopes: ['records:read'] }, ISSUANCE)
+    await svc.createToken('user2', { name: 'B', scopes: ['records:read'] }, ISSUANCE)
+    const t3 = await svc.createToken('user1', { name: 'C', scopes: ['records:write'] }, ISSUANCE)
 
     executeQueue.push([
       {
@@ -900,6 +909,7 @@ describe('WebhookService', () => {
       created_at: wh.createdAt, failure_count: 1, max_retries: 3,
     })
     const stored = await failSvc.getWebhookById(wh.id)
+    expect(failFetch).toHaveBeenCalledTimes(1)
     expect(stored?.failureCount).toBeGreaterThan(0)
   })
 
@@ -934,6 +944,7 @@ describe('WebhookService', () => {
       created_at: wh.createdAt, failure_count: 10, max_retries: 3,
     })
     const stored = await failSvc.getWebhookById(wh.id)
+    expect(failFetch).toHaveBeenCalledTimes(10)
     expect(stored?.active).toBe(false)
     expect(stored?.failureCount).toBeGreaterThanOrEqual(10)
   })
@@ -993,6 +1004,7 @@ describe('WebhookService', () => {
       events: JSON.stringify(wh.events), active: true, created_by: 'u1', sheet_id: 'sheet1',
       created_at: wh.createdAt, failure_count: 0, max_retries: 3,
     })
+    expect(mixFetch).toHaveBeenCalledTimes(2)
     expect((await mixSvc.getWebhookById(wh.id))?.failureCount).toBe(0)
   })
 
@@ -1059,6 +1071,7 @@ describe('WebhookService', () => {
 
     const retried = await retrySvc.retryFailedDeliveries()
     expect(retried).toBe(1)
+    expect(failOnceFetch).toHaveBeenCalledTimes(2)
   })
 })
 

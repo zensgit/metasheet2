@@ -65,7 +65,8 @@ suite('MO-S2b reference manifests against the migrated schema', () => {
   function registrationProblems(f: Facts) {
     const tables = new Set(f.tables.map(t => t.table))
     const fkColumns = new Set(f.fks.filter(fk => tables.has(fk.table)).flatMap(fk => fk.columns.map(column => `${fk.table}.${column}`)))
-    const referenceColumns = f.columns.map(c => `${c.table}.${c.column}`).filter(key => fkColumns.has(key) || /_ids?$/.test(key.split('.')[1]))
+    const referenceColumns = f.columns.map(c => `${c.table}.${c.column}`)
+      .filter(key => fkColumns.has(key) || /_ids?$/.test(key.split('.')[1]) || REFERENCE_COLUMNS[key]?.outsideNaming)
     const jsonColumns = f.columns.filter(c => c.type === 'json' || c.type === 'jsonb').map(c => `${c.table}.${c.column}`)
     return {
       tables: diff(f.tables.map(t => t.table), Object.keys(TABLE_CLASSES)),

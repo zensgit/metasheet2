@@ -16,8 +16,9 @@ import {
 
 export const SQL_READ_REQUIRED_KIND = 'data-source:sql-readonly' as const
 export const SQL_READ_MAX_FIELDS = 50
-/** The most rows a workflow step takes; the server refuses a read that finds more. */
+/** Published list rows. The server reserves one more row to detect an incomplete result. */
 export const SQL_READ_MAX_ROWS = 99
+export const SQL_LARGE_READ_MAX_ROWS = 1000
 
 const OBJECT_SEGMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const SOURCE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/

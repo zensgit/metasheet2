@@ -678,6 +678,28 @@ describe('stock-prep members port (S5b, R-39)', () => {
     expect(h.audits).toHaveLength(1)
   })
 
+  it('SM-09: a partial grantor cannot delete invisible permissions, even with an exact or omitted baseline', async () => {
+    const h = harness()
+    const input = { actorId: DELEGATED, roleId: CUSTOM }
+    const full = ['stock-prep:read', 'stock-prep:pull']
+    h.world.effective.set(DELEGATED, ['stock-prep:read'])
+    h.world.rolePermissions.push({ role_id: CUSTOM, permission_code: full[1] })
+    const before = h.world.roles.get(CUSTOM)?.name
+    for (const [expectedPermissionCodes, status, code] of [
+      [full.slice(0, 1), 409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'],
+      [full, 403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'],
+      [undefined, 403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'],
+    ] as const) {
+      const error = await refusal(h.port.updateCustomRole({ ...input, name: '不应写入', permissionCodes: [], expectedPermissionCodes }))
+      expect([error.status, error.code]).toEqual([status, code])
+    }
+    expect(h.world.roles.get(CUSTOM)?.name).toBe(before)
+    expect(h.audits).toHaveLength(0)
+    expect(h.invalidated).toEqual([])
+    await expect(h.port.updateCustomRole({ ...input, name: '仅改名' })).resolves.toMatchObject({ name: '仅改名' })
+    expect(h.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code)).toEqual(full)
+  })
+
   it('SM-09: compares permission sets regardless of order or duplicates and distinguishes [] from omission', async () => {
     const h = harness()
     const input = { actorId: PLATFORM_ADMIN, roleId: CUSTOM }
@@ -693,8 +715,10 @@ describe('stock-prep members port (S5b, R-39)', () => {
     const protectedRole = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: [read, 'stock-prep:admin'] }))
     expect([protectedRole.status, protectedRole.code]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES'])
     h.world.rolePermissions.splice(h.world.rolePermissions.indexOf(admin), 1)
-    const malformed = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: null }))
-    expect([malformed.status, malformed.details]).toEqual([400, { field: 'expectedPermissionCodes' }])
+    for (const value of [null, [null], [false], [{}], ['  '], Array(17).fill(read)]) {
+      const malformed = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: value }))
+      expect([malformed.status, malformed.details]).toEqual([400, { field: 'expectedPermissionCodes' }])
+    }
     await h.port.updateCustomRole({ ...input, permissionCodes: [read, pull] })
     const cleared = await h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: [read, pull, read] })
     expect(cleared.removed).toEqual([pull, read])

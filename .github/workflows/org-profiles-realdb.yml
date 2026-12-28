@@ -40,10 +40,13 @@ on:
     # until it has run once via a trigger it responds to. The `paths` filter keeps it off unrelated PRs.
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
+      - 'packages/core-backend/src/routes/employee-directory.ts'
+      - 'packages/core-backend/src/employee-directory/**'
       - 'packages/core-backend/src/org-profile/**'
       - 'packages/core-backend/src/services/imageMagicBytes.ts'
       - 'packages/core-backend/src/util/response.ts'
       - 'packages/core-backend/src/routes/admin-users.ts'
+      - 'packages/core-backend/src/routes/attendance-roster.ts'
       - 'packages/core-backend/src/middleware/auth.ts'
       - 'packages/core-backend/src/auth/**'
       - 'packages/core-backend/src/rbac/**'
@@ -61,6 +64,7 @@ on:
       - 'packages/core-backend/src/db/package-migration-plan.ts'
       - 'packages/core-backend/src/db/migrations/**'
       - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
+      - 'packages/core-backend/tests/fixtures/directory-phone-groups.ts'
       - 'packages/core-backend/tests/fixtures/org-profile-logo.ts'
       - 'packages/core-backend/tests/setup.integration.ts'
       - 'packages/core-backend/tests/globalTeardown.ts'
@@ -75,10 +79,13 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
+      - 'packages/core-backend/src/routes/employee-directory.ts'
+      - 'packages/core-backend/src/employee-directory/**'
       - 'packages/core-backend/src/org-profile/**'
       - 'packages/core-backend/src/services/imageMagicBytes.ts'
       - 'packages/core-backend/src/util/response.ts'
       - 'packages/core-backend/src/routes/admin-users.ts'
+      - 'packages/core-backend/src/routes/attendance-roster.ts'
       - 'packages/core-backend/src/middleware/auth.ts'
       - 'packages/core-backend/src/auth/**'
       - 'packages/core-backend/src/rbac/**'
@@ -96,6 +103,7 @@ on:
       - 'packages/core-backend/src/db/package-migration-plan.ts'
       - 'packages/core-backend/src/db/migrations/**'
       - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
+      - 'packages/core-backend/tests/fixtures/directory-phone-groups.ts'
       - 'packages/core-backend/tests/fixtures/org-profile-logo.ts'
       - 'packages/core-backend/tests/setup.integration.ts'
       - 'packages/core-backend/tests/globalTeardown.ts'

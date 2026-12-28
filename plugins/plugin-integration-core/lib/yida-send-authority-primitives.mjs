@@ -6,7 +6,7 @@ import credentialMaterials from './yida-credential-material-store.cjs'
 import delivery from './yida-delivery-store.cjs'
 import executionDigest from './yida-execution-digest.cjs'
 import sendBudgetModule from './yida-send-budget.cjs'
-import { createInternalYidaApprovedTargetTransactionReader } from './yida-approved-target-store.mjs'
+import { createInternalYidaApprovedTargetTransactionReader, effectiveYidaExecutionIdentity } from './yida-approved-target-store.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import { compileYidaSendDraft, yidaDraftPlanErrorKind } from './yida-draft-plan.mjs'
 import { buildYidaStaticPlan, parseYidaStaticRows, yidaGeneratedLayout, yidaTransformSourceColumns,
@@ -491,7 +491,7 @@ function createPrimitives(options) {
       if (!CONTEXT.every(key => material[key] === fixed[key])
         || material.credentialRef !== requested.credentialRef
         || material.credentialGeneration !== requested.credentialGeneration
-        || material.userId !== approved.envelope.attestation.executionIdentity) fail('CONFLICT')
+        || material.userId !== effectiveYidaExecutionIdentity(approved)) fail('CONFLICT')
       return material
     } catch (error) { closed(error) }
   }

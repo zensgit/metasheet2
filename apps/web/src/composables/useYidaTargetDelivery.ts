@@ -1,6 +1,7 @@
-import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, watchEffect, type ComputedRef } from 'vue'
+import { buildYidaStaticPlan, type YidaStaticRowIssue } from '../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { randomUuid } from '../utils/uuid'
-import { YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
+import { YIDA_APPROVER_REQUIRED, YIDA_PREVIEW_STALE, YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInput, type YidaOwnerClient,
   type YidaOwnerObservation, type YidaOwnerPreview } from '../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 
@@ -29,14 +30,18 @@ export interface YidaDelivery {
   retrySubmissionId?: string
   retryNeedsObservation?: boolean
   uncertain?: boolean
-  error?: string
+  error?: string | ComputedRef<string>
 }
+
+// An unavailable cell is distinct from a visible cell with no value. The note says why the table may look different.
+export type YidaCellLookup = (recordId: string, fieldId: string) => { name: string; value: unknown; note?: string } | undefined
 
 interface DeliveryProps {
   client: YidaOwnerClient
   settings: readonly YidaTargetSetting[]
   selectedIds: readonly string[]
   labels: Readonly<Record<string, string>>
+  readCell?: YidaCellLookup
 }
 
 export function deliverySize(items: readonly YidaDelivery[]) {
@@ -48,18 +53,59 @@ export function deliverySize(items: readonly YidaDelivery[]) {
 // The server answers these only while drafting, after reading the row with the user's current rights.
 // The user has to correct that row, so its name stays.
 const rowDataErrors: Readonly<Record<string, string>> = {
-  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。',
-  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的字段在备料表中是空的，请填写后重新预览。',
+  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。看不出是哪一列时，请先刷新页面。',
+  YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: '有必填的字段在备料表中是空的，请填写后重新预览。看不出是哪一列时，请先刷新页面，并检查当前视图里隐藏的列。',
 }
 
-function markFailure(item: YidaDelivery, error: unknown) {
+function rowDataMessage(item: YidaDelivery, code: string, readCell?: YidaCellLookup) {
+  if (!readCell || item.hideContent || item.preview) return
+  const { config, columns } = item.setting
+  const row: Record<string, unknown> = {}
+  const names = new Map<string, string>()
+  for (const { fieldId, source } of columns) {
+    const cell = readCell(item.recordId, fieldId)
+    if (!cell?.name) continue
+    names.set(source, `「${cell.name}」${cell.note ? `（${cell.note}）` : ''}`)
+    row[source] = cell.value ?? null
+  }
+  if (!names.size) return
+  let issues: YidaStaticRowIssue[]
+  try { issues = buildYidaStaticPlan({ config, rows: [row] }).rows[0].issues } catch { return }
+  const empty = code === 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY'
+  // The planner also sees omitted, unreadable columns as missing. Only name cells we could read.
+  const matches = [...names].filter(([source]) => issues.some(issue => {
+    if (!issue.fields?.some(field => field.source === source)) return false
+    if (!empty) return issue.code === 'FIELD_OPTION_INVALID'
+    return issue.code === 'FIELD_REQUIRED' || (issue.code === 'KEY_MISSING' && !config.emptyKeyFields.includes(source))
+  }))
+  if (!matches.length) return
+  const list = matches.slice(0, 3).map(([source, name]) => {
+    if (empty) return name
+    const value = String(row[source])
+    const chars = Array.from(value)
+    return `${name}的值「${chars.slice(0, 40).join('')}${chars.length > 40 ? '…' : ''}」${value === value.trim() ? '' : '（首尾有空格）'}`
+  }).join(empty ? '' : '、')
+  const subject = `从当前页面的数据看，${list}${matches.length > 3 ? `等 ${matches.length} 列` : ''}`
+  return empty
+    ? `${subject}是空的，推送到这个目标时${matches.length > 1 ? '都' : ''}不能为空。请填写后重新预览。如果表里已经填了，请先刷新页面。`
+    : `${subject}没有对应的宜搭选项。请在目标设置中补充对应关系，或修改备料表中的值后重新预览。如果这一行刚更新过，请先刷新页面。`
+}
+
+function markFailure(item: YidaDelivery, error: unknown, props: DeliveryProps) {
   const code = error instanceof YidaOwnerClientError ? error.code : ''
   // A lost read permission can also surface as a conflict or a masked submission
   // failure. A later grant lookup only proves metadata, never source readability.
   if (!rowDataErrors[code]) item.hideContent = true
   item.selected = false
   item.excluded = 'review'
-  if (code.endsWith('_DENIED')) {
+  if (code === 'YIDA_SEND_APPROVAL_APPROVER_MISMATCH') {
+    item.uncertain = false
+    item.excluded = 'denied'
+    item.error = YIDA_APPROVER_REQUIRED
+  } else if (code === 'YIDA_SEND_APPROVAL_PREVIEW_STALE') {
+    item.confirmation = undefined
+    item.error = YIDA_PREVIEW_STALE
+  } else if (code.endsWith('_DENIED')) {
     item.excluded = 'denied'
     item.error = '无权访问此项或来源已不可用，请核对权限并重新预览。'
   } else if (code.endsWith('_IDENTITY_RESERVED')) {
@@ -68,7 +114,7 @@ function markFailure(item: YidaDelivery, error: unknown) {
   } else if (code.endsWith('_CONFLICT')) {
     item.error = '配置、权限或记录已变化，请重新预览。'
   } else if (rowDataErrors[code]) {
-    item.error = rowDataErrors[code]
+    item.error = computed(() => rowDataMessage(item, code, props.readCell) ?? rowDataErrors[code])
   } else {
     item.error = code ? `操作未完成（${code}），请核对后重新预览。` : '操作未完成，请核对后重新预览。'
   }
@@ -76,7 +122,10 @@ function markFailure(item: YidaDelivery, error: unknown) {
 }
 
 function revocable(item: YidaDelivery) {
-  return item.grant?.status === 'approved' && !item.grant.revoked && !item.uncertain && !item.observed?.delivery
+  // Rotation reports an unused grant as expired, but it still reserves the row until its original deadline.
+  const grant = item.grant
+  return !!grant && (grant.status === 'approved' || (grant.status === 'expired' && grant.expiresAt > Date.now()))
+    && !grant.revoked && !item.uncertain && !item.observed?.delivery
 }
 
 function retain(item: YidaDelivery) {
@@ -97,7 +146,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   const lifetime = new AbortController()
   const { signal } = lifetime
   function failure(item: YidaDelivery, error: unknown) {
-    const unknown = markFailure(item, error)
+    const unknown = markFailure(item, error, props)
     if (!signal.aborted && item.hideContent) hideLabel(item.recordId)
     // A name kept for a data problem goes as soon as another target refuses the same row for any other reason, before or after.
     const sameRow = [...active.value, ...history.value].filter(other => other.recordId === item.recordId)
@@ -154,6 +203,12 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   }
   watch(() => JSON.stringify([props.selectedIds, props.settings.map(s => [s.sheetId, s.targetRef, s.version, s.enabled])]), reset, { flush: 'sync' })
 
+  function credentialsChanged(targetRef: string) {
+    reset()
+    // Keep known grants for revocation. For lost replies only the server can check the reservation.
+    history.value = history.value.filter(item => item.setting.targetRef !== targetRef || !item.approvalUnknown)
+  }
+
   function current(item: YidaDelivery) {
     const setting = selectedTargets.value.get(item.setting.targetRef)
     return selectedRows.value.has(item.recordId) && setting?.sheetId === item.setting.sheetId && setting.version === item.setting.version
@@ -177,6 +232,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (item.authorizing) return '正在授权'
     if (item.approvalUnknown) return current(item) ? '授权结果待核对' : '历史授权结果待核对，不能加入当前清单'
     if (item.uncertain) return '结果待核实，已暂停发送'
+    if (item.excluded === 'denied') return '无权'
     const state = item.observed?.delivery?.status
     if (state === 'acknowledged') return '已收到成功应答，业务结果待核实'
     if (state === 'outcome_unknown') return '结果未知，请核对宜搭，禁止重发'
@@ -190,9 +246,8 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (item.grant && !unexpired(item.grant)) return '授权已过期，请重新预览'
     if (item.excluded === 'filtered') return '不在目标范围，已跳过'
     if (item.excluded === 'duplicate') return '重复，已跳过'
-    if (item.excluded === 'denied') return '无权'
     if (item.excluded) return '待核对'
-    if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，重新预览前请先撤销' : '不在本次清单'
+    if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，撤销或等到原授权到期后才能重新预览' : '不在本次清单'
     if (item.hideContent && revocable(item)) return '请撤销原授权后重新预览'
     if (item.grant) return sendable(item) ? '已授权，待发送' : '请核对授权状态'
     return item.preview ? '可授权' : '正在生成预览'
@@ -348,7 +403,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       }
       if (generation !== round.value || signal.aborted) return
       const acknowledged = handled.filter(i => i.observed?.delivery?.status === 'acknowledged').length
-      const failed = handled.filter(i => i.observed?.retryAvailable === true).length
+      const failed = handled.filter(i => i.observed?.retryAvailable === true || (i.excluded === 'denied' && !i.uncertain)).length
       const waiting = frozen.filter(i => !handled.includes(i) && sendable(i)).length
       const expired = frozen.length - handled.length - waiting
       progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${handled.length - acknowledged - failed} 项`
@@ -372,7 +427,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
         const result = await props.client.observe(item.grant.grantId, signal)
         accept(item, result)
         item.retryNeedsObservation = false
-      } catch (error) { failure(item, error); item.uncertain = true }
+      } catch (error) { item.uncertain = true; failure(item, error) }
     })
   }
   function revoke(item: YidaDelivery) {
@@ -383,9 +438,9 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
         const result = await props.client.revoke(item.grant.grantId, signal)
         if (result.status !== 'revoked' || !result.revoked) throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID')
         accept(item, { approval: result, delivery: null })
-      } catch (error) { failure(item, error); item.uncertain = true }
+      } catch (error) { item.uncertain = true; failure(item, error) }
     })
   }
   return { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-    current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
+    credentialsChanged, current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
 }

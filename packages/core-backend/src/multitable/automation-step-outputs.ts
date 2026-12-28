@@ -36,6 +36,8 @@ import {
 // ── Caps (ADR §5.6, T-layer defaults; every one has a "remove it and it goes red" test) ───────────────
 /** Rows in one published step output (core's own count; the store's hard limit of 10 000 stays). */
 export const STEP_OUTPUT_MAX_ROWS = 100
+export const STEP_OUTPUT_LARGE_MAX_ROWS = 1000
+type StepOutputRowLimit = typeof STEP_OUTPUT_MAX_ROWS | typeof STEP_OUTPUT_LARGE_MAX_ROWS
 /** UTF-8 bytes of one output's canonical JSON (rows in declared column order). */
 export const STEP_OUTPUT_MAX_BYTES = 1024 * 1024
 /** UTF-8 bytes of all outputs published in one execution. */
@@ -292,15 +294,15 @@ function measureCanonicalBytes(
 }
 
 /** §5.6 for one output, named or not: its byte count, or RUN_VALUE_OUTPUT_TOO_LARGE. */
-export function measureStepOutput(rows: unknown, columns: readonly string[]): number {
-  return measureCanonicalBytes(canonicalRows(rows, columns), columns, STEP_OUTPUT_MAX_BYTES)
+export function measureStepOutput(rows: unknown, columns: readonly string[], maxRows: StepOutputRowLimit = STEP_OUTPUT_MAX_ROWS): number {
+  return measureCanonicalBytes(canonicalRows(rows, columns, maxRows), columns, STEP_OUTPUT_MAX_BYTES)
 }
 
 /** Projected by the store's own rule, keys in declared column order. */
-function canonicalRows(rows: unknown, columns: readonly string[]): Array<Record<string, RunValueScalar>> {
+function canonicalRows(rows: unknown, columns: readonly string[], maxRows: StepOutputRowLimit = STEP_OUTPUT_MAX_ROWS): Array<Record<string, RunValueScalar>> {
   const list = plainArray(rows)
   if (!list) fail('RUN_VALUE_INPUT')
-  if (list.length > STEP_OUTPUT_MAX_ROWS) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
+  if (list.length > (maxRows === STEP_OUTPUT_LARGE_MAX_ROWS ? maxRows : STEP_OUTPUT_MAX_ROWS)) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
   return list.map((row) => {
     // One cell past the whole limit is a size refusal; the projection below would call it a malformed cell.
     for (const cell of row && typeof row === 'object' ? Object.values(row) : []) {
@@ -318,7 +320,7 @@ function positionId(position: number): string {
   return `#${position}`
 }
 
-export function createRunValueStoreFromRule(scope: RunValueScope, plan: StepOutputPlan): RuleRunValueStore {
+export function createRunValueStoreFromRule(scope: RunValueScope, plan: StepOutputPlan, maxRows: StepOutputRowLimit = STEP_OUTPUT_MAX_ROWS): RuleRunValueStore {
   if (!plan || typeof plan !== 'object' || !derivedPlans.has(plan)) fail('RUN_VALUE_INPUT')
   const stepCount = plan.stepCount
   const producers = new Map<string, StepOutputProducer>()
@@ -350,7 +352,7 @@ export function createRunValueStoreFromRule(scope: RunValueScope, plan: StepOutp
       if (inner.disposed) fail('RUN_VALUE_DISPOSED')
       const producer = typeof stepKey === 'string' ? producers.get(stepKey) : undefined
       if (!producer) fail('RUN_VALUE_UNDECLARED')
-      const canonical = canonicalRows(rows, producer.columns)
+      const canonical = canonicalRows(rows, producer.columns, maxRows)
       const bytes = measureCanonicalBytes(canonical, producer.columns,
         Math.min(STEP_OUTPUT_MAX_BYTES, EXECUTION_STEP_OUTPUTS_MAX_BYTES - totalBytes))
       const handle = inner.publish(positionId(producer.position), OUTPUT_NAME, canonical)
@@ -443,8 +445,9 @@ export async function runWithStepOutputs<T>(
   scope: RunValueScope,
   plan: StepOutputPlan,
   fn: (store: RuleRunValueStore) => T | Promise<T>,
+  maxRows: StepOutputRowLimit = STEP_OUTPUT_MAX_ROWS,
 ): Promise<T> {
-  const store = createRunValueStoreFromRule(scope, plan)
+  const store = createRunValueStoreFromRule(scope, plan, maxRows)
   const runId = scope.runId
   const tenantId = scope.tenantId
   if (executions.has(runId)) {

@@ -3,7 +3,7 @@
  */
 import '../helpers/assert-rbac-optional-off'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import pg from 'pg'
@@ -205,6 +205,140 @@ describe('tasks M3 comments and deletion real db', () => {
       expect(listedAfterDelete.items).toHaveLength(1)
       expect(listedAfterDelete.items[0]).toMatchObject({ deleted: true, body: null })
       expect(listedAfterDelete.total).toBe(1)
+    })
+
+    describe('createKey', () => {
+      const KEY = '9d4c1b7e-2f3a-4c5d-8e6f-0a1b2c3d4e5f'
+      const count = async (sql: string, taskId: string) =>
+        Number((await poolManager.get().query<{ n: string }>(`SELECT count(*)::text AS n FROM ${sql}`, [taskId])).rows[0]?.n)
+      const written = async (taskId: string) => ({
+        comments: await count('task_comments WHERE task_id = $1', taskId),
+        events: await count(`task_events WHERE task_id = $1 AND event_type = 'commented'`, taskId),
+      })
+      const conflict = { status: 409, code: 'CREATE_KEY_CONFLICT' }
+
+      it('a resend returns the same comment and writes one comment and one event', async () => {
+        const { orgId, userA, userB } = ids('ckreplay')
+        await orgMembers.seed(orgId, [userB])
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA, userB] })
+        const send = (body: string) => addComment({ orgId, actorId: userA, taskId: task.id, body: { body, createKey: KEY } })
+        const first = await send('已备料')
+        const once = await written(task.id)
+        expect(once).toMatchObject({ comments: 1, events: 1 })
+        // The key stands for the stored text, so a resend that differs only in its trimmed ends replays.
+        for (const body of ['已备料', '已备料\n']) expect(await send(body)).toEqual(first)
+        expect(await written(task.id)).toEqual(once)
+        await expect(send('另一句')).rejects.toMatchObject(conflict)
+        expect(await written(task.id)).toEqual(once)
+      })
+
+      it('the same text under another key, or without one, is another comment', async () => {
+        const { orgId, userA } = ids('cksame')
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA] })
+        for (const key of [KEY, `${KEY.slice(0, -1)}0`, undefined, undefined]) {
+          await addComment({ orgId, actorId: userA, taskId: task.id, body: { body: '收到', ...(key ? { createKey: key } : {}) } })
+        }
+        expect(await written(task.id)).toMatchObject({ comments: 4, events: 4 })
+      })
+
+      it('one key belongs to one author on one task', async () => {
+        const { orgId, userA, userB } = ids('ckscope')
+        await orgMembers.seed(orgId, [userB])
+        const one = await createTask({ orgId, creatorId: userA, title: '任务一', assignees: [userA, userB] })
+        const two = await createTask({ orgId, creatorId: userA, title: '任务二', assignees: [userA] })
+        const made = [
+          await addComment({ orgId, actorId: userA, taskId: one.id, body: { body: 'A', createKey: KEY } }),
+          await addComment({ orgId, actorId: userB, taskId: one.id, body: { body: 'B', createKey: KEY } }),
+          await addComment({ orgId, actorId: userA, taskId: two.id, body: { body: 'C', createKey: KEY } }),
+        ]
+        expect(new Set(made.map((row) => row.id)).size).toBe(3)
+        expect(made.map((row) => row.body)).toEqual(['A', 'B', 'C'])
+        for (const [actorId, body, row] of [[userA, 'A', made[0]], [userB, 'B', made[1]]] as const) {
+          expect(await addComment({ orgId, actorId, taskId: one.id, body: { body, createKey: KEY } })).toEqual(row)
+        }
+      })
+
+      it('after an edit a resend returns the current text; after a delete it is refused', async () => {
+        const { orgId, userA } = ids('ckedit')
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA] })
+        const send = (body: string) => addComment({ orgId, actorId: userA, taskId: task.id, body: { body, createKey: KEY } })
+        const first = await send('原文')
+        await updateComment({ orgId, actorId: userA, taskId: task.id, commentId: first.id, body: { body: '改过' } })
+        expect(await send('原文')).toEqual({ ...first, body: '改过' })
+        await expect(send('改过')).rejects.toMatchObject(conflict)
+        await deleteComment({ orgId, actorId: userA, taskId: task.id, commentId: first.id })
+        await expect(send('原文')).rejects.toMatchObject(conflict)
+        expect(await written(task.id)).toMatchObject({ comments: 1, events: 1 })
+      })
+
+      it('a resend by someone who can no longer comment is refused like a first send', async () => {
+        const { orgId, userA, userB } = ids('ckaccess')
+        await orgMembers.seed(orgId, [userB])
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA, userB] })
+        const send = () => addComment({ orgId, actorId: userB, taskId: task.id, body: { body: '评论', createKey: KEY } })
+        await send()
+        const own = () => addComment({ orgId, actorId: userA, taskId: task.id, body: { body: '评论', createKey: KEY } })
+        await own()
+        await removeAssignee({ orgId, actorId: userA, taskId: task.id, userId: userB })
+        await expect(send()).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+        await deleteTaskById({ orgId, actorId: userA, taskId: task.id })
+        await expect(own()).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+      })
+
+      it('eight sends at once make one comment and one event', async () => {
+        const { orgId, userA, userB } = ids('ckrace')
+        await orgMembers.seed(orgId, [userB])
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA, userB] })
+        const all = await Promise.all(Array.from({ length: 8 }, () =>
+          addComment({ orgId, actorId: userA, taskId: task.id, body: { body: '同时', createKey: KEY } })))
+        expect(new Set(all.map((row) => row.id)).size).toBe(1)
+        expect(await written(task.id)).toEqual({ comments: 1, events: 1 })
+      })
+
+      it.each(['commit', 'rollback'] as const)('a resend waits for the first send still in flight: %s', async (end) => {
+        const { orgId, userA } = ids(`ckwait${end}`)
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA] })
+        const holder = await poolManager.get().getInternalPool().connect()
+        try {
+          const pid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid
+          await holder.query('BEGIN')
+          const held = commentId('held', 'x')
+          await holder.query(
+            `INSERT INTO task_comments (id, task_id, author_id, body, create_key, create_key_fingerprint) VALUES ($1, $2, $3, '在途', $4, $5)`,
+            [held, task.id, userA, KEY, createHash('sha256').update(JSON.stringify({ body: '在途' })).digest('hex')],
+          )
+          const resend = addComment({ orgId, actorId: userA, taskId: task.id, body: { body: '在途', createKey: KEY } })
+          void resend.catch(() => undefined)
+          await waitUntilBlocked(pid, 1)
+          await holder.query(end === 'commit' ? 'COMMIT' : 'ROLLBACK')
+          const answered = await within(resend, 5000, 'resend')
+          if (end === 'commit') expect(answered.id).toBe(held)
+          else expect(answered.id).not.toBe(held)
+          // The held insert wrote no event, so a replay leaves none and a first send leaves one.
+          expect(await written(task.id)).toEqual({ comments: 1, events: end === 'commit' ? 0 : 1 })
+        } finally {
+          await holder.query('ROLLBACK').catch(() => undefined)
+          holder.release()
+        }
+      })
+
+      it('over HTTP: a malformed key is 422 and writes nothing, a replay is 200, another text is 409', async () => {
+        const { orgId, userA } = ids('ckhttp')
+        const bearer = await actors.bearer(orgId, userA)
+        const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA] })
+        const post = (body: unknown) => http().post(`/api/tasks/${task.id}/comments`).set('Authorization', `Bearer ${bearer}`).send(body as object)
+        for (const createKey of [null, '', 'short', 'k'.repeat(65), 'bad key!', 12345678, ['abcdefgh']]) {
+          const res = await post({ body: 'x', createKey })
+          expect([res.status, res.body], JSON.stringify(createKey)).toEqual([422, { error: { code: 'INVALID_CREATE_KEY' } }])
+        }
+        expect((await written(task.id)).comments).toBe(0)
+        const first = await post({ body: 'x', createKey: KEY })
+        const again = await post({ body: 'x', createKey: KEY })
+        expect([first.status, again.status]).toEqual([200, 200])
+        expect(again.body).toEqual(first.body)
+        const other = await post({ body: 'y', createKey: KEY })
+        expect([other.status, other.body]).toEqual([409, { error: { code: 'CREATE_KEY_CONFLICT' } }])
+      })
     })
 
     // Every failure on this path is the same 404, so which check fires first
@@ -1175,6 +1309,18 @@ describe('tasks M3 comments and deletion real db', () => {
       expect(await insertError({ ...ok, id: commentId('ddl', 'c'), deletedAt: new Date() })).toEqual({ code: '23514', constraint: 'task_comments_tombstone_body_cleared_chk' })
       expect(await insertError({ ...ok, id: commentId('ddl', 'd'), taskId: `tsk_missing_${randomUUID()}` })).toEqual({ code: '23503', constraint: 'task_comments_task_fk' })
 
+      const keyed = async (key: string | null, fingerprint: string | null) => poolManager.get().query(
+        'INSERT INTO task_comments (id, task_id, author_id, body, create_key, create_key_fingerprint) VALUES ($1, $2, $3, $4, $5, $6)',
+        [commentId('ddl', 'k'), task.id, userA, 'b', key, fingerprint],
+      ).then(() => null, (err: { constraint?: string }) => err.constraint)
+      const print = 'a'.repeat(64)
+      expect(await keyed('short', print)).toBe('task_comments_create_key_chk')
+      expect(await keyed('long-enough', 'A'.repeat(64))).toBe('task_comments_create_key_fingerprint_chk')
+      expect(await keyed('long-enough', null)).toBe('task_comments_create_key_pair_chk')
+      expect(await keyed(null, print)).toBe('task_comments_create_key_pair_chk')
+      expect(await keyed('long-enough', print)).toBeNull()
+      expect(await keyed('long-enough', print)).toBe('uq_tcmt_create_key')
+
       // Accepted row, then a hard delete of the task removes it (ON DELETE CASCADE).
       expect(await insertError(ok)).toEqual({})
       const fk = await poolManager.get().query<{ confdeltype: string; target: string }>(
@@ -1201,6 +1347,9 @@ describe('tasks M3 comments and deletion real db', () => {
       )
       expect(names.rows.map((r) => r.conname)).toEqual([
         'task_comments_author_printable_chk',
+        'task_comments_create_key_chk',
+        'task_comments_create_key_fingerprint_chk',
+        'task_comments_create_key_pair_chk',
         'task_comments_id_generated_chk',
         'task_comments_pkey',
         'task_comments_task_fk',

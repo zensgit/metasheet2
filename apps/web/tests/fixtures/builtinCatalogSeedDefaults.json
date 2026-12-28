@@ -57,6 +57,11 @@
       "description": "Full admin access"
     },
     {
+      "code": "admin:yida-operate",
+      "name": "YiDa operator",
+      "description": "Manage YiDa settings, approve and submit rows, and revoke approvals (role grants only)"
+    },
+    {
       "code": "approval-templates:manage",
       "name": "Approval Templates Manage",
       "description": "Author and manage approval templates (create, edit, publish, archive, template groups) and administer approval delegations; the same template-admin guard also accepts approvals:admin-templates"

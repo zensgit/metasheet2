@@ -716,9 +716,9 @@
           </el-button>
         </div>
 
-        <!-- Integration assistant 1d (R-99 ③): templates A / B. Each fills a NEW draft in the advanced editor
-             (never saved, never enabled here). A template whose session feature is off is listed LOCKED with the
-             reason — the same features the editor gates its trigger / action on. -->
+        <!-- Integration assistant 1d (R-99 ③): rule templates. Each fills a NEW draft in the advanced editor
+             (never saved, never enabled here). A template is listed LOCKED, with the missing feature ids, while
+             any feature it needs is off — the same features the editor gates its trigger / action on. -->
         <section v-if="showTemplates && !showForm && !showRuleEditor" class="meta-automation__templates" data-automation-templates="true">
           <div class="meta-automation__recipe-title">{{ l('manager.templatesTitle') }}</div>
           <p class="meta-automation__templates-hint">{{ l('manager.templatesHint') }}</p>
@@ -739,7 +739,7 @@
                 <span v-if="!offer.open" class="meta-automation__template-badge">{{ l('manager.templateLockedBadge') }}</span>
               </span>
               <span class="meta-automation__recipe-card-desc">{{ l(offer.template.descriptionKey) }}</span>
-              <span v-if="!offer.open" class="meta-automation__template-reason" data-template-locked-reason="true">{{ l(offer.template.lockedReasonKey) }}</span>
+              <span v-if="!offer.open" class="meta-automation__template-reason" data-template-locked-reason="true">{{ automationTemplateLockedReason(offer, isZh) }}</span>
             </button>
           </div>
         </section>
@@ -780,12 +780,14 @@
         >
           <div class="meta-automation__card-header">
             <strong class="meta-automation__card-name">{{ rule.name }}</strong>
+            <el-tag v-if="firstReadConfig(rule)?.rowInput?.forEditors === true" size="small">{{ l('manager.forEditors') }}</el-tag>
             <!-- #6155: keyed by toggleRenderEpoch so a failed toggle re-creates the control; otherwise the native
                  input keeps the checked state the click gave it while `rule.enabled` (and the text) did not move. -->
             <el-checkbox
               :key="`toggle-${toggleRenderEpoch}`"
               class="meta-automation__toggle"
               :model-value="rule.enabled"
+              :disabled="switchingRules.has(rule.id) || isRuleBeingSaved(rule.id)"
               data-automation-toggle="true"
               @change="onToggle(rule)"
             >
@@ -948,7 +950,7 @@
 import MetaBatchResultConfig from './MetaBatchResultConfig.vue'
 import { copyText } from '../../utils/clipboard'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus'
+import { ElButton, ElCheckbox, ElDrawer, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElTag } from 'element-plus'
 import {
   forEachWithConcurrency,
   RECIPIENT_NAME_LOOKUP_CONCURRENCY,
@@ -1038,12 +1040,14 @@ import {
   AUTOMATION_RECIPES,
   applyRecipeToDraft,
   automationRuleTemplateOffers,
+  automationTemplateLockedReason,
   buildAutomationTemplateSeed,
   type AutomationRecipe,
   type AutomationRuleTemplateOffer,
   type AutomationRuleTemplateSeed,
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
+import { firstReadConfig } from '../automationFlowView'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
 import { callConnectionErrorText } from '../callConnectionStepView'
 import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
@@ -1992,9 +1996,9 @@ function closeRuleEditor() {
   ruleEditorSeed.value = null
 }
 
-// Integration assistant 1d (register R-99 ③): templates A / B. A template opens the advanced editor on a NEW
+// Integration assistant 1d (register R-99 ③): rule templates. A template opens the advanced editor on a NEW
 // rule whose draft the editor builds from the seed (its own draftFromRule) — nothing is saved until the author
-// saves through the editor's normal save gate. Open only while the editor's own gating feature is on.
+// saves through the editor's normal save gate. Open only while every feature that template names is on.
 const featureFlags = useFeatureFlags()
 const showTemplates = ref(false)
 const ruleEditorSeed = ref<AutomationRuleTemplateSeed | null>(null)
@@ -2004,7 +2008,8 @@ const templateOffers = computed<AutomationRuleTemplateOffer[]>(() => automationR
 
 function openRuleEditorFromTemplate(offer: AutomationRuleTemplateOffer) {
   // Re-checked here as well as by the disabled button: a locked template never reaches the editor.
-  if (!offer.open || !featureFlags.hasFeature(offer.template.requiredFeature)) return
+  // Open only when every required feature is on — the same rule as automationRuleTemplateOffers.
+  if (!offer.open || !offer.template.requiredFeatures.every((feature) => featureFlags.hasFeature(feature))) return
   editingRule.value = null
   editingRuleId.value = null
   ruleEditorSeed.value = buildAutomationTemplateSeed(offer.template, isZh.value)

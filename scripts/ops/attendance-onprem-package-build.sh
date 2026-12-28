@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=onprem-package-content.sh
+source "${ROOT_DIR}/scripts/ops/onprem-package-content.sh"
 OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/output/releases/attendance-onprem}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 BUILD_WEB="${BUILD_WEB:-1}"
@@ -14,6 +16,8 @@ BUILD_ROOT="${OUTPUT_DIR}/.build/${PACKAGE_NAME}"
 PACKAGE_ROOT="${BUILD_ROOT}/${PACKAGE_NAME}"
 ARCHIVE_TGZ_PATH="${OUTPUT_DIR}/${PACKAGE_NAME}.tgz"
 ARCHIVE_ZIP_PATH="${OUTPUT_DIR}/${PACKAGE_NAME}.zip"
+ARCHIVE_TGZ_TMP_PATH="${BUILD_ROOT}/${PACKAGE_NAME}.tgz"
+ARCHIVE_ZIP_TMP_PATH="${BUILD_ROOT}/${PACKAGE_NAME}.zip"
 CHECKSUM_FILE="${OUTPUT_DIR}/SHA256SUMS"
 PACKAGE_RUN_LABEL="${PACKAGE_TAG%%-*}"
 
@@ -186,6 +190,7 @@ for rel in "${REQUIRED_PATHS[@]}"; do
   copy_path "$rel"
 done
 
+prune_non_runtime_artifacts "$PACKAGE_ROOT"
 write_onprem_workspace_manifest
 write_windows_entrypoints
 
@@ -201,8 +206,14 @@ Package layout guide:
   docs/deployment/attendance-onprem-package-layout-20260306.md
 EOF
 
-run tar -czf "$ARCHIVE_TGZ_PATH" -C "$BUILD_ROOT" "$PACKAGE_NAME"
-run bash -lc "cd \"$BUILD_ROOT\" && zip -qr \"$ARCHIVE_ZIP_PATH\" \"$PACKAGE_NAME\""
+# Always create fresh archives in the clean build directory. Updating an old
+# ZIP in place would retain files that were removed from a later build.
+run tar -czf "$ARCHIVE_TGZ_TMP_PATH" -C "$BUILD_ROOT" "$PACKAGE_NAME"
+(cd "$BUILD_ROOT" && run zip -X -qr "$PACKAGE_NAME.zip" "$PACKAGE_NAME")
+assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_TGZ_TMP_PATH" tgz "tgz package"
+assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
+run mv "$ARCHIVE_TGZ_TMP_PATH" "$ARCHIVE_TGZ_PATH"
+run mv "$ARCHIVE_ZIP_TMP_PATH" "$ARCHIVE_ZIP_PATH"
 write_sha_file "$ARCHIVE_TGZ_PATH"
 write_sha_file "$ARCHIVE_ZIP_PATH"
 

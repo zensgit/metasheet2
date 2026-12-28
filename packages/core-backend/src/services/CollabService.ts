@@ -71,6 +71,8 @@ export class CollabService {
    * in the order they were last asked. They are answered when the instance returns to its baseline.
    */
   private readonly heldJoins = new Map<Socket, Map<string, () => void>>()
+  /** A connection whose sign-in could not be read stays this long: an outage must not become a stream of new ones. */
+  private unreadIdentityCloseDelayMs = 15_000
   /** Connections accepted while protected that have not had their connect-time user room yet. */
   private readonly unjoinedSockets = new Set<Socket>()
   /** Plugin connection handlers of connections that were kept waiting; they run at the release. */
@@ -422,8 +424,11 @@ export class CollabService {
         data.trustedUserId = userId?.trim() || null
         return data.trustedUserId
       } catch (error) {
+        // The check got no answer. The page asks for its rooms once per connection, so end this one:
+        // the page connects again by itself (apps/web/src/utils/realtimeReconnect.ts) and asks again.
         data.trustedUserId = null
         this.logger.warn('WebSocket token verification failed', error instanceof Error ? error : undefined)
+        setTimeout(() => socket.disconnect(), this.unreadIdentityCloseDelayMs).unref()
         return null
       } finally {
         data.authPromise = undefined

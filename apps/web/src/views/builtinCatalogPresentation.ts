@@ -10,7 +10,7 @@
  *
  * Permission sources: the same users migration, seed-rbac.ts, 20250924190000_create_rbac_tables.ts,
  * and the permission INSERT migrations under src/db/migrations (attendance, spreadsheet, comments,
- * multitable, approvals, elearning, stock-prep, tasks). Alternate ON CONFLICT descriptions are
+ * multitable, approvals, elearning, stock-prep, tasks, YiDa). Alternate ON CONFLICT descriptions are
  * aliases of the same code, as are the two compare-and-set stock-prep:admin description updates
  * (zzzz20260927120000 and zzzz20261009120000). Plugin-provisioned names are dynamic and are not
  * in this whitelist.
@@ -53,6 +53,12 @@ function describe(source: string, text: string): DescriptionAlias {
 const PERMISSIONS = new Map<string, PermissionPresentation>([
   ['*:*', permission('所有权限', [], [describe('所有权限', '所有权限')])],
   ['admin:all', permission('全部管理权限', ['Admin All'], [describe('Full admin access', '完整的管理权限')])],
+  ['admin:yida-operate', permission('宜搭负责人', ['YiDa operator'], [
+    describe(
+      'Manage YiDa settings, approve and submit rows, and revoke approvals (role grants only)',
+      '管理宜搭设置、批准和提交数据行、撤销授权（仅通过角色授予）',
+    ),
+  ])],
   ['admin:users', permission('用户管理', [], [describe('管理用户', '管理用户')])],
   ['admin:roles', permission('角色管理', [], [describe('管理角色', '管理角色')])],
   ['admin:permissions', permission('权限管理', [], [describe('管理权限', '管理权限')])],

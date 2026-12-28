@@ -122,7 +122,9 @@
             {{ copy.enterpriseProfileSettings }}
           </button>
         </div>
-        <p v-if="error" class="shell-org-chip__error" role="alert">{{ error }}</p>
+        <Teleport v-if="error" :to="mobileErrorTarget ?? 'body'" :disabled="!mobileErrorTarget">
+          <p class="shell-org-chip__error" role="alert">{{ error }}</p>
+        </Teleport>
       </div>
     </template>
 
@@ -226,6 +228,9 @@ const props = defineProps<{
   switching?: boolean
   error?: string | null
   locale?: AppLocale
+  mobileMenuRevision?: number
+  mobileNavFocusTarget?: () => HTMLButtonElement | null
+  mobileErrorTarget?: HTMLElement | null
 }>()
 
 const copy = computed(() => (props.locale === 'en' ? EN_COPY : ZH_COPY))
@@ -343,11 +348,18 @@ function onTriggerKeydown(event: KeyboardEvent): void {
     openMenu(true)
   } else if (event.key === 'Escape' && menuOpen.value) {
     event.preventDefault()
+    event.stopPropagation()
     closeMenu(true)
   }
 }
 
 function onMenuKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && menuOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeMenu(true)
+    return
+  }
   if (event.key === 'Tab') {
     closeMenu()
     return
@@ -423,10 +435,16 @@ function chooseOrg(item: OrgChipItem): void {
   })
 }
 
+function focusAfterSwitch(): void {
+  if (isUnmounted) return
+  const target = props.mobileNavFocusTarget?.() ?? triggerRef.value
+  target?.focus()
+}
+
 function cancelSwitch(): void {
   pendingSwitch.value = null
   restoreBackgroundInert()
-  void nextTick(() => triggerRef.value?.focus())
+  void nextTick(focusAfterSwitch)
 }
 
 function confirmSwitch(): void {
@@ -436,7 +454,7 @@ function confirmSwitch(): void {
   restoreBackgroundInert()
   const latestTarget = latestSwitchTarget(target)
   if (latestTarget) emit('request-switch', latestTarget.orgId)
-  void nextTick(() => triggerRef.value?.focus())
+  void nextTick(focusAfterSwitch)
 }
 
 function openSettings(): void {
@@ -479,7 +497,11 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   }
 }
 
-watch([menuOpen, () => props.error], () => {
+watch(() => props.mobileMenuRevision, () => {
+  if (menuOpen.value) closeMenu()
+})
+
+watch([menuOpen, () => props.error, () => props.mobileErrorTarget], () => {
   void nextTick(() => {
     if (isUnmounted) return
     fitPanelInViewport()

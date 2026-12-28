@@ -41,7 +41,18 @@ import {
 } from '../tasks/task-completion'
 import { normalizeUserText } from '../tasks/task-ids'
 import { toTaskListMemberships, visibleTaskListIds, type TaskListMemberRole } from '../tasks/task-lists'
-import { parsePageParams, TASK_PAGE_SORT_KEY, TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams, type TaskPageParamsInput } from '../tasks/task-pagination'
+import {
+  isRelativeDueFilter,
+  isTaskDueFilter,
+  isTaskSort,
+  parseTaskQueryPageParams,
+  taskQueryCursorColumn,
+  taskQueryPage,
+  taskQueryPageClause,
+  withDueFilter,
+  type TaskListQuery,
+} from '../tasks/task-list-query'
+import { cursorTimestampSql, parsePageParams, TASK_PAGE_SORT_KEY, TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams, type TaskPageParamsInput } from '../tasks/task-pagination'
 import { pendingScopeForBadge } from '../tasks/task-settings'
 import {
   isDispatchKey,
@@ -60,10 +71,21 @@ import { loadBadgeScope, loadRemindPolicy } from './task-user-settings'
 
 export type Row = Record<string, unknown>
 
-// The personal and named list endpoints expose the same row. Keep wall-clock dates as SQL text
+// The personal and named list endpoints share these columns. Keep wall-clock dates as SQL text
 // so the PostgreSQL driver cannot reinterpret a calendar date in the server's time zone.
 export const TASK_LIST_ROW_COLUMNS = `id, title, status, completion_mode, created_by, due_at,
        due_date::text AS due_date, due_time::text AS due_time, time_zone`
+
+// Only the personal views bind the viewer at $1.
+const PERSONAL_TASK_ROW_COLUMNS = `${TASK_LIST_ROW_COLUMNS}, completed_at, ${subtaskProgressSql('$1')}, EXISTS (
+         SELECT 1 FROM task_assignees a
+         WHERE a.task_id = tasks.id AND a.user_id = $1 AND a.completed_at IS NOT NULL
+       ) AS "viewerCompleted", EXISTS (
+         SELECT 1 FROM task_assignees a WHERE a.task_id = tasks.id AND a.user_id = $1
+       ) AS "viewerAssigned", (
+         SELECT json_build_object('done', count(a.completed_at), 'total', count(*))
+         FROM task_assignees a WHERE a.task_id = tasks.id
+       ) AS assignee_progress`
 
 export interface Db {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }>
@@ -163,6 +185,10 @@ export interface CreatedTask {
   version: number
   reused?: true
   sourceLinked?: true
+  /** The new task's reminder time had already passed, so no reminder will be sent. Ordinary creates only. */
+  reminderMissed?: true
+  /** Created into the list the request named, in the same transaction. */
+  listed?: true
 }
 
 /**
@@ -228,6 +254,8 @@ export async function createTask(input: {
   dispatchKey?: string | null
   /** The client's retry key for one ordinary create; never with record-dispatch fields. */
   createKey?: unknown
+  /** Puts the new task into a list, in the transaction that creates it (`createTaskInList`). */
+  list?: { id: string; add: (db: Db, taskId: string) => Promise<void> }
 }): Promise<CreatedTask> {
   if (input.createKey !== undefined && (
     input.source !== undefined || input.dispatchKey !== undefined || !isCreateKey(input.createKey)
@@ -251,6 +279,7 @@ export async function createTask(input: {
     dates: dates.next,
     dueAt: dates.dueAt,
     remindAt: remind.remindAt,
+    listId: input.list?.id,
   })
   const source = input.source ?? null
   const dispatchKey = input.dispatchKey ?? null
@@ -293,7 +322,9 @@ export async function createTask(input: {
     // any other id is 422 ASSIGNEE_TASK_ACCESS_REQUIRED and nothing is written. The creator is exempt
     // on this call only.
     await assertTaskAccess(db, assignees.filter((userId) => userId !== input.creatorId))
-    if (earlierOrdinary) return { id: earlierOrdinary.taskId, version: earlierOrdinary.version }
+    // The list is part of the fingerprint, so the earlier send put its task into this same list.
+    const listed = input.list ? { listed: true as const } : {}
+    if (earlierOrdinary) return { id: earlierOrdinary.taskId, version: earlierOrdinary.version, ...listed }
     const policy = needsDefaultRemindPolicy({ remindAt: remind.remindAt, dueDate: dates.next.dueDate })
       ? await loadRemindPolicy(db, { orgId: input.orgId, actorId: input.creatorId })
       : null
@@ -330,10 +361,11 @@ export async function createTask(input: {
       )
     }
     const createdEventId = newTaskEventId()
-    await q(
-      `INSERT INTO task_events (id, task_id, actor_id, event_type) VALUES ($1, $2, $3, 'created')`,
+    const createdEvent = await db.query(
+      `INSERT INTO task_events (id, task_id, actor_id, event_type) VALUES ($1, $2, $3, 'created') RETURNING occurred_at`,
       [createdEventId, id, input.creatorId],
     )
+    if (input.list) await input.list.add(db, id)
     // Outbox rows for the `created` event, in this transaction, after the writes: one per assignee
     // other than the creator (2-D1); none while the delivery switches are off. A resend answered above
     // writes no event and so no row.
@@ -347,7 +379,11 @@ export async function createTask(input: {
     // nothing. ASSUMPTION(task-m4): [own-3c-08] a creator who is the only assignee is a recipient.
     counts.note({ before: [], after: assignees })
     // A new row starts at the column default, version 1.
-    return source !== null ? { id, version: 1, sourceLinked: true } : { id, version: 1 }
+    if (source !== null) return { id, version: 1, sourceLinked: true }
+    // The scan sends nothing due before this event was written. A resend answered above does not say so again.
+    const writtenAt = createdEvent.rows[0]?.occurred_at
+    const missed = remindAt !== null && writtenAt !== undefined && remindAt.getTime() < new Date(writtenAt as string | Date).getTime()
+    return { id, version: 1, ...listed, ...(missed ? { reminderMissed: true as const } : {}) }
   })
   // RULED(2026-10-07): [R16] sent only once the transaction above committed.
   counts.publish()
@@ -454,7 +490,7 @@ function taskViewCondition(input: TaskViewInput): TaskScopeCondition {
 async function readTaskRows(db: Db, cond: TaskScopeCondition, page: TaskPageParams) {
   const paged = taskCursorPageClause(cond.params, page)
   const result = await db.query(
-    `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')}, ${TASK_CURSOR_COLUMN} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+    `SELECT ${PERSONAL_TASK_ROW_COLUMNS}, ${TASK_CURSOR_COLUMN} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
     paged.params,
   )
   return taskCursorPage(result.rows, page.limit)
@@ -472,6 +508,58 @@ export async function listTasksPage(input: TaskViewInput & { page?: TaskPagePara
     const page = await readTaskRows(db, cond, pageOrDefault(input.page))
     const total = await readTaskCount(db, cond)
     return { ...page, total }
+  })
+}
+
+/**
+ * The time a relative due filter compares with: the start of this transaction, or the time a cursor
+ * brings. A cursor's time is usable while it is not in the future, at most 24 hours old and, with a
+ * viewer zone, still on the viewer's day. The database's clock decides, since it also set that time.
+ */
+async function readDueBase(db: Db, cursorBase: string | null, viewerTz: string | null): Promise<string> {
+  const result = await db.query(
+    `SELECT ${cursorTimestampSql('clock.base')} AS base,
+            clock.base <= now() AND clock.base >= now() - interval '24 hours'
+              AND ($2::text IS NULL OR (clock.base AT TIME ZONE $2::text)::date = (now() AT TIME ZONE $2::text)::date) AS usable
+     FROM (SELECT COALESCE($1::timestamptz, now()) AS base) AS clock`,
+    [cursorBase, viewerTz],
+  )
+  const row = result.rows[0]
+  if (row?.usable !== true) fail(422, 'INVALID_CURSOR')
+  return String(row.base)
+}
+
+/**
+ * `GET /api/tasks` with `due` or `sort` (task-list-query.ts): the view, status and search condition of
+ * `listTasksPage`, narrowed by the due filter and read in the requested order. Refused in the order
+ * page, view, status, query, sort, due, and last a cursor that belongs to another query.
+ */
+export async function listTaskQueryPage(input: TaskViewInput & {
+  sort: unknown
+  due: unknown
+  viewerTz: string | null
+  page: TaskPageParamsInput
+}): Promise<{ items: Row[]; total: number; nextCursor: string | null; applied: Pick<TaskListQuery, 'sort' | 'due'> }> {
+  const parsed = parseTaskQueryPageParams(input.page)
+  if (parsed.ok === false) fail(422, parsed.reason.toUpperCase())
+  const { cursor, limit } = parsed.params
+  const scope = taskViewCondition(input)
+  const sort = input.sort === undefined ? null : isTaskSort(input.sort) ? input.sort : fail(422, 'INVALID_SORT')
+  const due = input.due === undefined ? 'any' : isTaskDueFilter(input.due) ? input.due : fail(422, 'INVALID_DUE')
+  const relative = isRelativeDueFilter(due)
+  const viewerTz = relative ? input.viewerTz : null
+  if (cursor && (cursor.sort !== sort || cursor.due !== due || cursor.viewerTz !== viewerTz)) fail(422, 'INVALID_CURSOR')
+  return withTaskReadSnapshot('tasks.page', async (db) => {
+    const base = relative ? await readDueBase(db, cursor?.base ?? null, viewerTz) : null
+    const listQuery: TaskListQuery = { sort, due, base, viewerTz }
+    const cond = withDueFilter(scope, listQuery)
+    const paged = taskQueryPageClause(cond.params, listQuery.sort, parsed.params)
+    const result = await db.query(
+      `SELECT ${PERSONAL_TASK_ROW_COLUMNS}, ${taskQueryCursorColumn(listQuery.sort)} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+      paged.params,
+    )
+    const page = taskQueryPage(result.rows, limit, listQuery)
+    return { ...page, total: await readTaskCount(db, cond), applied: { sort: listQuery.sort, due: listQuery.due } }
   })
 }
 

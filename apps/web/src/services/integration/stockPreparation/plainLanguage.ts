@@ -1304,10 +1304,10 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     enNext: 'The puller decides the holds and runs the check (another preview), then export.',
   }),
   STOCK_PREP_EXPORT_STATE_UNREADABLE: Object.freeze({
-    zh: '分批拉取状态读不出,正式导出已拒绝;什么都没有导出。',
-    en: 'The batch-refresh state could not be read, so the formal export was refused; nothing was exported.',
-    zhNext: '请联系平台管理员(数据库可能缺迁移 102/103)。',
-    enNext: 'Ask the platform admin (the database may lack migrations 102/103).',
+    zh: '暂时看不到拉取进度，这次没有导出。',
+    en: 'Pull progress could not be checked. Nothing was exported.',
+    zhNext: '请稍后刷新再试。一直这样，请联系平台管理员。',
+    enNext: 'Refresh and try again shortly. If this continues, contact the platform admin.',
   }),
   STOCK_PREP_EXPORT_SHEET_CHANGED_SINCE_SETTLEMENT: Object.freeze({
     zh: '上次核对之后,备料表的机器列被改动过,正式导出已拒绝;什么都没有导出。',
@@ -1861,11 +1861,18 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
     zhNext: '稍后再导出;如果一直如此,请拉取人员重新试算一次,而且要是一次能应用的试算(结果可以应用,没有被挂起或拒绝)——只有这样的试算才会清掉中断留下的占用(普通操作员的试算清不掉)。',
     enNext: 'Export again shortly; if it persists, ask a puller to preview once, and it must be a preview that can be applied (not suspended or refused) — only such a preview clears what an interrupted pull left (an operator’s cannot).',
   }),
+  // The server notes "a write has started" before the first row changes; without that note it does not write on.
+  'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE/write_mark': Object.freeze({
+    zh: '系统没能记下这次写入已经开始，所以没有往下写。',
+    en: 'The system could not record that this write had started, so it did not go on writing.',
+    zhNext: '请稍后再拉取一次。一直这样，请联系平台管理员。',
+    enNext: 'Pull again shortly. If it keeps happening, ask the platform admin.',
+  }),
   'STOCK_PREP_EXPORT_BLOCKED/write_unfinished': Object.freeze({
     zh: '上次拉取没有写完,表里可能只有一部分数据,所以这次没有导出。',
     en: 'The last pull did not finish writing and the table may hold only part of the data, so nothing was exported.',
-    zhNext: '请拉取人员再拉取一次,会接着写完,写完就可以导出;如果有人正在拉取,请等他写完再导出。',
-    enNext: 'Ask a puller to pull once more: the rest is then written and you can export. If someone is pulling right now, export when that is done.',
+    zhNext: '请拉取人员再拉取一次,会接着写完,写完就可以导出;如果有人正在拉取,请等他写完再导出。再拉取后还是这样,请看拉取结果里没有写进去或要确认的行;处理不了请联系平台管理员。',
+    enNext: 'Ask a puller to pull once more: the rest is then written and you can export. If someone is pulling right now, export when that is done. If this stays after another pull, look in the pull result for rows that were not written or need a decision; if you cannot settle them, contact the platform admin.',
   }),
   'STOCK_PREP_EXPORT_BLOCKED/state': Object.freeze({
     zh: '本项目的分批拉取还有未完成的状态(待确认、待执行、待恢复或待复核),正式导出已暂停;什么都没有导出。',
@@ -1894,8 +1901,8 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
   'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE/write_unfinished': Object.freeze({
     zh: '上次拉取没有写完，这次没有交接。',
     en: 'The last pull did not finish writing, so nothing was handed over.',
-    zhNext: '请拉取人员再拉取一次，写完后再交接。',
-    enNext: 'Ask a puller to pull once more. Hand over after the write finishes.',
+    zhNext: '请拉取人员再拉取一次，写完后再交接。再拉取后还是这样，请看拉取结果里没有写进去或要确认的行；处理不了请联系平台管理员。',
+    enNext: 'Ask a puller to pull once more. Hand over after the write finishes. If this stays after another pull, look in the pull result for rows that were not written or need a decision; if you cannot settle them, contact the platform admin.',
   }),
   // S6-3 (the S6-2 follow-up, R-91): the handoff's TERMINAL hop refused on a held write turn — holder-neutral: during a
   // recovery check (or right after its close, before the release) it is NOT a pull writing.
@@ -2340,6 +2347,13 @@ export const STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN: Record<string, StockPrepPl
     zh: '这个作业是旧版本留下的，需要重新展开后再规划。',
     en: 'This job was left over by an older version; expand again before planning.',
   }),
+})
+
+export const STOCK_PREP_LARGE_BOM_WRITE_RESULT_UNKNOWN: StockPrepPlainEntry = Object.freeze({
+  zh: '没有收到写入结果,可能已经写入一部分或全部行。',
+  en: 'We didn’t receive the write result. Some or all rows may already be saved.',
+  zhNext: '请先看项目里的数据,再决定要不要重新拉取。',
+  enNext: 'Check the project data before deciding whether to pull again.',
 })
 
 export function stockPrepLargeBomErrorPlain(code: string, reason?: string | null): StockPrepPlainEntry {
@@ -3295,8 +3309,8 @@ export const STOCK_PREP_RECONCILE_BUTTON_NOTE: StockPrepPlainText = Object.freez
 
 /** The `ledger_missing` empty state's new P0 button — the death-end fix (D2/§2.3). */
 export const STOCK_PREP_LEDGER_MISSING_ACTION: StockPrepPlainText = Object.freeze({
-  zh: '去装:开始使用',
-  en: 'Go install: Getting started',
+  zh: '去「部署」',
+  en: 'Go to Deployment',
 })
 
 /**
@@ -3836,8 +3850,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'While there are such rows, nothing in the project is written this time. Steps 2 and 3 say what to do.',
   }),
   PLAN_IDENTITY_CHANGES: Object.freeze({
-    zh: '算好了,其中有几行在 PLM 里改了名称、图号、材料或源版本',
-    en: 'Planned; some rows got another name, code, material or version in PLM',
+    zh: '算好了,其中有几行在 PLM 里改了内容',
+    en: 'Planned; some rows changed in PLM',
     zhNext: '写入前会先请您确认这几行,不用去「数据冲突确认」。',
     enNext: 'You are asked about these rows before anything is written; there is nothing to do in “Data Conflicts”.',
   }),
@@ -5400,17 +5414,22 @@ export function stockPrepProjectTargetWritePreviewText(planned: {
  */
 export function stockPrepKeptDuplicatesPromptText(
   kept: { groupCount: number; rowCount: number }, projectNo: string,
-  planned: { add: number; update: number; inactive: number },
+  planned: { add: number; update: number; inactive: number; skip: number },
 ): StockPrepPlainEntry {
   if (planned.add === 0 && planned.update === 0 && planned.inactive === 0) return {
     zh: `选了「几条都留着」的 ${kept.groupCount} 组物料共 ${kept.rowCount} 行，已在项目 ${projectNo} 的备料表里。`,
     en: `All ${kept.rowCount} rows in the ${kept.groupCount} “keep them all” groups are already in project ${projectNo}’s sheet.`,
   }
+  // The preview has totals, not the line numbers of individual groups. Keep the advice conditional
+  // and show it only when new lines can occur alongside an existing (even unchanged) row.
+  const mayMatchExisting = planned.add > 0 && (planned.update > 0 || planned.skip > 0)
+  const matchZh = mayMatchExisting ? '缺少行号时，系统会按数量等信息匹配旧行。如果同时新增了行又改了数量，请先核对已填内容对应哪一行。' : ''
+  const matchEn = mayMatchExisting ? 'Without line numbers, the system uses quantities and other details to match existing rows. If lines were added and quantities changed together, check which line each previous entry belongs to before writing. ' : ''
   return {
     zh: `有 ${kept.groupCount} 组物料是按「几条都留着」写入的,共 ${kept.rowCount} 行,会写进项目 ${projectNo} 的备料表。`,
     en: `${kept.groupCount} group(s) of materials are written under “keep them all”: ${kept.rowCount} rows in total, into project ${projectNo}’s preparation sheet.`,
-    zhNext: '这些行会一行一行分开写,数量各算各的,不会合并;表里已经有的不会重复写。请确认它们都要备料;拿不准就点「先不写」,这次什么都不会写入。',
-    enNext: 'Each row is written on its own with its own quantity; nothing is merged, and rows already in the sheet are not written twice. Make sure all of them are needed. If you are not sure, press “Not now” and nothing is written this time.',
+    zhNext: `各行数量分开算，表里已有的行不会重复写。请确认每行都要备料。${matchZh}拿不准就点「先不写」，这次什么都不会写入。`,
+    enNext: `Each row keeps its own quantity. Existing rows are not written twice. Make sure every row is needed. ${matchEn}If you are unsure, press “Not now” and nothing will be written.`,
   }
 }
 
@@ -5419,6 +5438,20 @@ export function stockPrepIdentityChangesWaitText(rowCount: number): StockPrepPla
   return {
     zh: `另外还有 ${rowCount} 行在 PLM 里改了内容,不用去别处找:等别的行不再拦着,拉取时会直接在这里问您。`,
     en: `Another ${rowCount} row(s) changed in PLM. You need not look for them elsewhere: once no other row holds the project, the pull asks you about them here.`,
+  }
+}
+
+/**
+ * The write prompt's note about old rows that nobody can pair with the lines PLM has now: what becomes of them and of what
+ * people filled in there.
+ */
+export function stockPrepReplacedRowsPromptText(changes: { replacedRowCount: number; replacedLineCount: number }): StockPrepPlainEntry {
+  const { replacedRowCount: rows, replacedLineCount: lines } = changes
+  return {
+    zh: `PLM 里有零件的行变了,系统分不清表里的 ${rows} 行现在对应 PLM 的哪一行。`,
+    en: `The lines of some parts changed in PLM, and the system cannot tell which PLM line ${rows} row(s) in the sheet belong to now.`,
+    zhNext: `确认后,这 ${rows} 行会标成无效,填过的内容还留在里面,要看请换一个能看到无效行的视图;另外新增 ${lines} 行空白的,由人填写的列要重新填。系统不会自己搬填过的内容。拿不准就点「先不写」,这次什么都不会写入。`,
+    enNext: `If you confirm, these ${rows} row(s) are marked inactive. What people filled in stays in them; use a view that shows inactive rows to read it. ${lines} new row(s) are added, and the columns that people fill in have to be filled in again there. The system does not move any entry by itself. If you are not sure, press “Not now” and nothing is written this time.`,
   }
 }
 

@@ -487,6 +487,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/users/profile-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List platform-wide department and position labels for user provisioning */
+        get: operations["getAdminUserProfileOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create an account with optional invitation */
+        post: operations["createAdminManagedUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals": {
         parameters: {
             query?: never;
@@ -1136,6 +1170,40 @@ export interface paths {
          */
         get: operations["getApprovalTemplateVersion"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance-admin/roster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active members and organization-wide department counts */
+        get: operations["listAttendanceRoster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance-admin/roster/{id}/department": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update the official department if the current department matches */
+        put: operations["setRosterDepartment"];
         post?: never;
         delete?: never;
         options?: never;
@@ -12400,6 +12468,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/employee-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search active colleagues in the authenticated session organization */
+        get: operations["listEmployeeDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employee-directory/{id}/work-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Publish or withdraw an organization-specific work email */
+        put: operations["publishMemberWorkEmail"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employee-directory/phone-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read phone visibility settings in the session organization
+         * @description Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Use either memberId or scope=groups. With neither parameter the response has published false and rule null.
+         */
+        get: operations["getDirectoryPhoneSettings"];
+        /**
+         * Apply a previewed change in the session organization
+         * @description Send the previewed change with its proof. Changes in the version or relevant relationships require a fresh preview.
+         */
+        put: operations["saveDirectoryPhoneSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employee-directory/phone-settings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview visibility changes without publishing or returning a phone number */
+        post: operations["previewDirectoryPhoneSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/external-systems": {
         parameters: {
             query?: never;
@@ -21552,6 +21695,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/assignees/{userId}/replacement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hand an assignee's open part over to someone else */
+        post: operations["replaceTaskAssignee"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/completion-mode": {
         parameters: {
             query?: never;
@@ -28776,7 +28936,7 @@ export interface components {
             count: number;
             sources: components["schemas"]["TodoSources"];
         };
-        TaskRow: {
+        TaskNamedListRow: {
             id: string;
             title: string;
             /** @enum {string} */
@@ -28795,10 +28955,60 @@ export interface components {
                 total: number;
             };
         };
+        TaskRow: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "open" | "done";
+            /** @enum {string} */
+            completion_mode: "all" | "any";
+            created_by: string;
+            /** Format: date-time */
+            due_at: string | null;
+            /** Format: date */
+            due_date: string | null;
+            due_time: string | null;
+            time_zone: string | null;
+            subtask_progress: {
+                done: number;
+                total: number;
+            };
+            /**
+             * Format: date-time
+             * @description When the whole task was completed.
+             */
+            readonly completed_at: string | null;
+            /** @description The number of assignees who have completed their part and the total number of assignees. */
+            readonly assignee_progress: {
+                done: number;
+                total: number;
+            };
+            /** @description True only when the viewer is an assignee who has completed their part, regardless of the task's status. */
+            readonly viewerCompleted: boolean;
+            /** @description Whether the viewer is an assignee of the task. */
+            readonly viewerAssigned: boolean;
+        };
+        TaskNamedListPage: {
+            items: components["schemas"]["TaskNamedListRow"][];
+            total: number;
+            nextCursor: string | null;
+        };
         TaskPage: {
             items: components["schemas"]["TaskRow"][];
             total: number;
             nextCursor: string | null;
+        };
+        /** @description The page of a request with due or sort. applied names what the server used. */
+        TaskQueryPage: {
+            items: components["schemas"]["TaskRow"][];
+            total: number;
+            nextCursor: string | null;
+            applied: {
+                /** @enum {string|null} */
+                sort: "updated_desc" | "created_desc" | "due_asc" | null;
+                /** @enum {string} */
+                due: "any" | "overdue" | "today" | "tomorrow" | "week" | "none" | "done_week";
+            };
         };
         TaskDegradedPage: {
             items: components["schemas"]["TaskRow"][];
@@ -28965,10 +29175,22 @@ export interface components {
             dispatchKey?: string;
             /** @description Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey. */
             createKey?: string;
+            /** @description Create the task as an item of this list; both are written or neither is. Never combine with source. */
+            listId?: string;
         };
         TaskCreated: {
             id: string;
             version: number;
+            /**
+             * @description Present when the reminder time had already passed at creation, so no reminder will be sent. A resend with the same createKey omits it.
+             * @enum {boolean}
+             */
+            reminderMissed?: true;
+            /**
+             * @description Present when the request named a list and the task was created in it.
+             * @enum {boolean}
+             */
+            listed?: true;
         };
         TaskCreatedWithSource: {
             id: string;
@@ -29061,6 +29283,11 @@ export interface components {
         };
         TaskCommentInput: {
             body: string;
+        };
+        TaskCommentCreate: {
+            body: string;
+            /** @description Retry identity for one comment. Reuse it only with the same text after an uncertain response. A resend returns the comment already made, as it is now. */
+            createKey?: string;
         };
         TaskComment: {
             id: string;
@@ -30467,6 +30694,156 @@ export interface operations {
             };
         };
     };
+    getAdminUserProfileOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Distinct nonblank labels from nondeleted members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            departments: string[];
+                            positions: string[];
+                        };
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User profile options unavailable */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createAdminManagedUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description Create skips invitation issuance. Invite requires email. Omission preserves email-based issuance for legacy clients.
+                     * @enum {string}
+                     */
+                    onboardingMode?: "create" | "invite";
+                    name: string;
+                    email?: string;
+                    username?: string;
+                    mobile?: string;
+                    department?: string;
+                    position?: string;
+                    employeeNo?: string;
+                    /** Format: date */
+                    hireDate?: string;
+                    /** @description Organization of the selected attendance group or default shift. */
+                    orgId?: string;
+                    /** @description Explicit membership organization. Must match the resolved group or shift organization if either is selected. */
+                    attendanceOrgId?: string;
+                    /** Format: uuid */
+                    attendanceGroupId?: string;
+                    /** Format: uuid */
+                    defaultShiftId?: string;
+                    /** Format: date */
+                    defaultShiftStartDate?: string;
+                    role?: string;
+                    roleId?: string;
+                    presetId?: string;
+                    /** Format: password */
+                    password?: string;
+                    isActive?: boolean;
+                    admissionNamespaces?: string[];
+                } | unknown | unknown | unknown;
+            };
+        };
+        responses: {
+            /** @description The account was created. In explicit invite mode a missing or empty onboarding.acceptInviteUrl means the invitation could not be confirmed. Keep the login instructions and check the invitation ledger instead of repeating account creation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid onboarding mode, account fields or conflicting organization */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown role, organization, attendance group or default shift */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflicting account or concurrent update */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Account creation or snapshot read failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Required schema unavailable or update outcome unconfirmed */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listApprovals: {
         parameters: {
             query?: {
@@ -31681,6 +32058,161 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    listAttendanceRoster: {
+        parameters: {
+            query?: {
+                q?: string;
+                department?: string;
+                unassigned?: boolean;
+                page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Filtered page and counts across all active members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            total: number;
+                            /** @enum {integer} */
+                            pageSize: 30;
+                            groups: {
+                                department: string | null;
+                                count: number;
+                            }[];
+                            items: {
+                                id: string;
+                                name: string | null;
+                                employeeNo: string | null;
+                                position: string | null;
+                                department: string | null;
+                                editable: boolean;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid roster query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Membership or attendance administration required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session organization required */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Roster unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    setRosterDepartment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected: string | null;
+                    department: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Department saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            saved: boolean;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid department */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient permission */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Member outside active roster */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing session organization or concurrent change */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Roster unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getAttendanceGroupEffectivePolicy: {
@@ -34924,6 +35456,613 @@ export interface operations {
             409: components["responses"]["ElearningError"];
             410: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
+        };
+    };
+    listEmployeeDirectory: {
+        parameters: {
+            query?: {
+                q?: string;
+                department?: string;
+                page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Members and department choices currently visible to the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            departments: string[];
+                            canPublish: boolean;
+                            /**
+                             * @description Present only for an active platform administrator when directory phones are enabled
+                             * @enum {boolean}
+                             */
+                            canManagePhone?: true;
+                            page: number;
+                            /** @enum {integer} */
+                            pageSize: 30;
+                            total: number;
+                            items: {
+                                id: string;
+                                name: string | null;
+                                department: string | null;
+                                position: string | null;
+                                /** @description Address published for this organization */
+                                workEmail: string | null;
+                                /** @description Omitted for hidden or unpublished numbers and when disabled. Administrative access does not override visibility. */
+                                phone?: {
+                                    /** @enum {string} */
+                                    level: "masked";
+                                    value: string;
+                                } | {
+                                    /** @enum {string} */
+                                    level: "full";
+                                    value: string;
+                                };
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active membership required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session organization required */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    publishMemberWorkEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected: string | null;
+                    workEmail: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Contact saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid contact */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Current administrator and active membership required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No visible member with this identifier */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session organization missing or contact changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getDirectoryPhoneSettings: {
+        parameters: {
+            query?: {
+                memberId?: string;
+                /** @description Request group rules and eligible departments and roles. Cannot be combined with memberId. */
+                scope?: "groups";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current organization version and visibility settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            version: number;
+                            /** @enum {string} */
+                            defaultLevel: "hidden" | "masked" | "full";
+                            published: boolean;
+                            /**
+                             * @description Only present when the saved personal list is nonempty and none of its viewers are active members of this organization.
+                             * @enum {boolean}
+                             */
+                            allViewersUnavailable?: true;
+                            /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
+                            rule: {
+                                /** @enum {string} */
+                                other: "hidden" | "masked" | "full";
+                                /** @description Each viewer ID must be unique and active in this organization when saved. */
+                                viewers: {
+                                    id: string;
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                }[];
+                            } | null;
+                        } | {
+                            version: number;
+                            /** @description Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number. */
+                            groups: {
+                                owner: {
+                                    /** @enum {string} */
+                                    kind: "all";
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "department";
+                                    /** Format: uuid */
+                                    id: string;
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "role";
+                                    id: string;
+                                    /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                                    members: string[];
+                                };
+                                viewers: ({
+                                    /** @enum {string} */
+                                    kind: "all" | "sameDepartment" | "manager";
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "department";
+                                    /** Format: uuid */
+                                    id: string;
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                } | {
+                                    /** @enum {string} */
+                                    kind: "role";
+                                    id: string;
+                                    /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                                    members: string[];
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                })[];
+                                /** @enum {string} */
+                                other: "hidden" | "masked" | "full";
+                            }[];
+                            /** @description Active departments from the session organization's unique active local directory. */
+                            departments: {
+                                /** Format: uuid */
+                                id: string;
+                                name: string;
+                            }[];
+                            roles: {
+                                id: string;
+                                name: string;
+                                members: {
+                                    id: string;
+                                    name: string | null;
+                                    /**
+                                     * @description The previous role selection has expired. The administrator must explicitly select this member again.
+                                     * @enum {boolean}
+                                     */
+                                    needsReview?: true;
+                                }[];
+                            }[];
+                            unresolved: number;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid query or both memberId and scope supplied */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active platform administrator in the session organization required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature disabled or referenced member, department or role unavailable in the session organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session organization required */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    saveDirectoryPhoneSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    version: number;
+                    /** @enum {string} */
+                    defaultLevel: "hidden" | "masked" | "full";
+                    proof: string;
+                } | {
+                    version: number;
+                    memberId: string;
+                    /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
+                    rule: {
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                        /** @description Each viewer ID must be unique and active in this organization when saved. */
+                        viewers: {
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        }[];
+                    } | null;
+                    /** @description Omit to keep the published number, use null to withdraw it or supply a number to publish it. */
+                    phone?: string | null;
+                    viewerId?: string;
+                    proof: string;
+                } | {
+                    version: number;
+                    /** @description Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number. */
+                    groups: {
+                        owner: {
+                            /** @enum {string} */
+                            kind: "all";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                        };
+                        viewers: ({
+                            /** @enum {string} */
+                            kind: "all" | "sameDepartment" | "manager";
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        })[];
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                    }[];
+                    proof: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Change saved with the new organization version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            saved: true;
+                            version: number;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid settings or proof format */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active platform administrator in the session organization required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature disabled or referenced member, department or role unavailable in the session organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing session organization, stale version, changed relationships or mismatched preview proof */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    previewDirectoryPhoneSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    version: number;
+                    /** @enum {string} */
+                    defaultLevel: "hidden" | "masked" | "full";
+                } | {
+                    version: number;
+                    memberId: string;
+                    /** @description Null uses the group rules, then the organization default when none apply. An individual rule overrides both. */
+                    rule: {
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                        /** @description Each viewer ID must be unique and active in this organization when saved. */
+                        viewers: {
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        }[];
+                    } | null;
+                    /** @description Omit to keep the published number, use null to withdraw it or supply a number to publish it. */
+                    phone?: string | null;
+                    viewerId?: string;
+                } | {
+                    version: number;
+                    /** @description Replace all group rules, or clear them with an empty array. For published numbers without an individual rule, the strictest matching level applies. Unresolved relationships hide the number. */
+                    groups: {
+                        owner: {
+                            /** @enum {string} */
+                            kind: "all";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                        };
+                        viewers: ({
+                            /** @enum {string} */
+                            kind: "all" | "sameDepartment" | "manager";
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "department";
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        } | {
+                            /** @enum {string} */
+                            kind: "role";
+                            id: string;
+                            /** @description Explicitly selected active members of this organization. Role membership is rechecked on each read. */
+                            members: string[];
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        })[];
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result. Group previews count only published numbers without individual exceptions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            proof: string;
+                            expanded: number;
+                            reduced: number;
+                            full: number;
+                            masked: number;
+                            hidden: number;
+                            /** @enum {string} */
+                            viewerLevel?: "hidden" | "masked" | "full";
+                            /** @description Member and viewer pairs with conflicting levels in the same tier */
+                            conflicts?: number;
+                            /** @description Cards with no visible audience after combining rules */
+                            empty?: number;
+                            /** @description Member and viewer pairs with unresolved relationships */
+                            unresolved?: number;
+                            /** @description Expired role selections that require explicit confirmation before saving */
+                            reconfirm?: number;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active platform administrator in the session organization required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature disabled or referenced member, department or role unavailable in the session organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing session organization or stale version */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     listStockPreparationRegisteredBatches: {
@@ -38828,7 +39967,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPage"];
+                    "application/json": components["schemas"]["TaskNamedListPage"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -39849,8 +40988,15 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 cursor?: string;
+                /** @description Due-date filter in the viewer's time zone; done_week is the tasks completed this week (from Monday) whatever their due date. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow, week and done_week, the same time zone. */
+                due?: "any" | "overdue" | "today" | "tomorrow" | "week" | "none" | "done_week";
+                /** @description Order of the rows. Without it they are ordered as updated_desc. */
+                sort?: "updated_desc" | "created_desc" | "due_asc";
             };
-            header?: never;
+            header?: {
+                /** @description IANA zone that decides the day for due. When missing or invalid, each task's own zone is used. */
+                "X-Viewer-Time-Zone"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -39862,7 +41008,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskDegradedPage"];
+                    "application/json": components["schemas"]["TaskPage"] | components["schemas"]["TaskQueryPage"] | components["schemas"]["TaskDegradedPage"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -39925,6 +41071,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description The listId names a list the caller cannot add to; no task was created */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
                 };
             };
             /** @description The create key belongs to a different payload or a deleted task */
@@ -40830,6 +41985,79 @@ export interface operations {
             };
         };
     };
+    replaceTaskAssignee: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskMemberInput"];
+            };
+        };
+        responses: {
+            /** @description Task status, completion mode and assignees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMembership"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description The assignees have changed, or the task or this assignee's part is already completed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
     updateTaskCompletionMode: {
         parameters: {
             query?: never;
@@ -41148,11 +42376,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TaskCommentInput"];
+                "application/json": components["schemas"]["TaskCommentCreate"];
             };
         };
         responses: {
-            /** @description Created comment */
+            /** @description Created comment, or the one an earlier send with this createKey made */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -41180,7 +42408,16 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description The createKey stands for another text or for a deleted comment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity, including an invalid createKey */
             422: {
                 headers: {
                     [name: string]: unknown;

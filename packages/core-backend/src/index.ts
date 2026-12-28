@@ -167,7 +167,7 @@ import {
 import { APIGateway } from './gateway/APIGateway'
 import { getPoolStats } from './db/pg'
 import { getBuildInfo } from './config/build-info'
-import { isDatabaseSchemaError } from './utils/database-errors'
+import { isDatabaseConnectionLossError, isDatabaseSchemaError } from './utils/database-errors'
 import { startOperationAuditRetention } from './audit/operation-audit-retention'
 import { startAuditLogPartitionEnsure } from './audit/audit-partition-schedule'
 import { startMultitableAttachmentCleanup, startMultitableAttachmentBlobPurge } from './multitable/attachment-orphan-retention'
@@ -182,6 +182,7 @@ import { isFieldReadOnlyForPeople, deriveFieldPermissions, isFieldWriteForbidden
 import { AutomationService, setAutomationServiceInstance } from './multitable/automation-service'
 import { tenantContext } from './db/sharding/tenant-context'
 import { attendanceAuditMiddleware, attendanceSecurityMiddleware } from './middleware/attendance-production'
+import { commercialLicenseRouter } from './middleware/commercial-license'
 // W4C-2 (#4556): the single strict IANA validator behind the plugin-attendance
 // `attendanceW4SegmentCalculation` service port (lock 12.2 last sentence).
 import { validateAttendanceIanaTimezoneV1, resolveAttendanceLocalWallTimeV1 } from './attendance/w4c1-strict-time'
@@ -434,6 +435,8 @@ import {
 } from './services/elearning-analytics-export'
 import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
+import { attendanceRosterRouter } from './routes/attendance-roster'
+import { employeeDirectoryRouter } from './routes/employee-directory'
 import { adminUsersRouter } from './routes/admin-users'
 import { adminHomeOrgRouter } from './routes/admin-home-org'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
@@ -451,6 +454,7 @@ import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
 import { adminDirectoryCapabilitiesRouter } from './routes/admin-directory-capabilities'
 import { adminRealtimeDiagnosticsRouter } from './routes/admin-realtime-diagnostics'
+import { adminCommercialLicenseRouter } from './routes/admin-commercial-license'
 import { meNotificationEndpointsRouter } from './routes/me-notification-endpoints'
 import { meNotificationTestSendRouter } from './routes/me-notification-test-send'
 import { adminNotificationVerificationsRouter } from './routes/admin-notification-verifications'
@@ -762,6 +766,9 @@ export class MetaSheetServer {
     security: this.pluginRuntimeSecurityService,
     readMultiTargetEnablement: () => process.env.INTEGRATION_YIDA_MULTI_TARGET_ENABLED,
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
+    readRotationEnablement: () => process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED,
+    hasVerifiedRotationForm: (actor, command, form, saved) =>
+      this.yidaConnectionTestRuntime.hasVerifiedRotationForm(actor, command, form, saved),
     // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
     readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
     saveFromInitialized: (trx, actor, input) =>
@@ -772,6 +779,7 @@ export class MetaSheetServer {
   // switch. Anchor owner + live integration admin are re-proved per call; nothing is persisted.
   private yidaConnectionTestRuntime = createYidaConnectionTestRuntime({
     database: { transaction: yidaOwnerTransaction },
+    verifyBinding: (trx, scope, targetRef) => this.yidaInitializationRuntime.verifyBinding(trx, scope, targetRef),
     fetch: globalThis.fetch.bind(globalThis),
     readEnablement: () => process.env.INTEGRATION_YIDA_CONNECTION_TEST_ENABLED,
     // ADR addendum 2026-11-23: the one form-definition read inside the same test click; its own default-OFF switch.
@@ -838,6 +846,7 @@ export class MetaSheetServer {
   private readonly manageProcessSignals: boolean
   /** MO-A2b / X.8 E1: what this process knows about the multi-organization latch (src/org/multi-org-fence.ts). */
   private readonly multiOrgFence: MultiOrgFence
+  private startupDatabaseLossStep?: string
 
   // IoC Container
   private injector: Injector
@@ -1028,7 +1037,13 @@ export class MetaSheetServer {
 
       database: {
         query: async (sql: string, params?: unknown[]) => {
-          return (await poolManager.get().query(sql, params)).rows
+          try {
+            return (await poolManager.get().query(sql, params)).rows
+          } catch (error) {
+            // A plugin may read something only once, while it is activated, and go on without it.
+            this.recordStartupDatabaseLoss('plugins', error)
+            throw error
+          }
         },
         transaction: async <T>(callback: (trx: import('./types/plugin').DatabaseTransaction) => Promise<T>): Promise<T> => {
           return poolManager.get().transaction(async (client) => {
@@ -2322,6 +2337,10 @@ export class MetaSheetServer {
     // DELETE transport probe (authenticated by the global gate above; see routes/method-probe.ts).
     this.app.use(methodProbeRouter())
 
+    // Keep session and organization checks ahead of commercial entitlements.
+    // Covers both core and plugin routes, including the PLM federation aliases.
+    this.app.use(commercialLicenseRouter())
+
     // 路由：认证（登录/注册/token管理）
     this.app.use('/api/auth', authRouter)
     // Security action verification; mounted only when SECURITY_ACTION_PROOF_ENABLED is exactly 'true'.
@@ -2372,6 +2391,7 @@ export class MetaSheetServer {
     // 路由：角色/权限/表/文件/表权限（占位）
     this.app.use(rolesRouter())
     this.app.use(permissionsRouter())
+    this.app.use('/api/attendance-admin/roster', attendanceRosterRouter())
     this.app.use(attendanceAdminRouter())
     this.app.use(filesRouter())
     this.app.use(spreadsheetsRouter(this.injector))
@@ -2537,6 +2557,7 @@ export class MetaSheetServer {
         socket: this.yjsSocketMetricsSource?.getMetrics() ?? null,
       }),
     }))
+    this.app.use(employeeDirectoryRouter())
     this.app.use(adminUsersRouter())
     // MO-A3a: home organization of a user and the single_home switch (platform administrators).
     this.app.use('/api/admin', adminHomeOrgRouter())
@@ -2558,6 +2579,8 @@ export class MetaSheetServer {
     // Realtime admission diagnostics: reason codes and counters, administrator only. The public
     // health endpoint is not involved and keeps its status and fields.
     this.app.use('/api/admin/realtime', adminRealtimeDiagnosticsRouter())
+    // Commercial offline license diagnostics: read-only entitlement and validity summary, administrator only.
+    this.app.use('/api/admin/license', adminCommercialLicenseRouter())
     this.app.use('/api/admin/directory', adminNotificationVerificationsRouter())
     // User notification endpoints and preferences: the caller's own rows; answers 404 while the switch is off.
     this.app.use(meNotificationEndpointsRouter())
@@ -4139,6 +4162,8 @@ export class MetaSheetServer {
       )
       this.disabledPlugins = new Set(result.rows.map(row => row.name))
     } catch (error) {
+      // Skip activation in the enclosing plugin block, even before startup rolls back.
+      if (this.recordStartupDatabaseLoss('disabled plugin registry', error)) throw error
       if (isDatabaseSchemaError(error)) {
         return
       }
@@ -4683,6 +4708,12 @@ export class MetaSheetServer {
     }
   }
 
+  private recordStartupDatabaseLoss(step: string, error: unknown): boolean {
+    if (!isDatabaseConnectionLossError(error) || !secretManager.get('DATABASE_URL')) return false
+    this.startupDatabaseLossStep ??= step
+    return true
+  }
+
   private async startOnce(): Promise<void> {
     this.assertStartupNotCancelled()
     // IoC: Load configuration
@@ -4743,6 +4774,7 @@ export class MetaSheetServer {
       try {
         await initializeEventBusService(coreAPI)
       } catch (e) {
+        this.recordStartupDatabaseLoss('event bus', e)
         // 降级容错：记录错误但继续启动，使 Redis / metrics 在缺表或总线故障时仍可观测
         this.logger.error('EventBusService initialization failed; continuing in degraded mode', e as Error)
       }
@@ -4808,7 +4840,13 @@ export class MetaSheetServer {
         notificationService,
       )
       pendingAutomationService.init()
-      await pendingAutomationService.loadAndRegisterAllScheduled()
+      // Redis setup is separate and scheduler.ready absorbs election failures.
+      try {
+        await pendingAutomationService.loadAndRegisterAllScheduled()
+      } catch (error) {
+        this.recordStartupDatabaseLoss('scheduled automation rules', error)
+        throw error
+      }
       // Full chain succeeded — publish atomically (nothing downstream can ever observe a partial init).
       this.automationService = pendingAutomationService
       this.automationServiceReady = true
@@ -4952,6 +4990,7 @@ export class MetaSheetServer {
       await initializeDataSourceManager(kyselyDbDataSources)
       this.logger.info('DataSourceManager persistence initialized')
     } catch (e) {
+      this.recordStartupDatabaseLoss('data sources', e)
       this.logger.error('DataSourceManager initialization failed; continuing in degraded mode', e as Error)
     }
 
@@ -4982,6 +5021,7 @@ export class MetaSheetServer {
       await startDirectorySyncScheduler()
       this.logger.info('Directory sync scheduler initialized')
     } catch (e) {
+      this.recordStartupDatabaseLoss('directory sync schedules', e)
       this.logger.error('Directory sync scheduler initialization failed; continuing in degraded mode', e as Error)
     }
 
@@ -5356,6 +5396,7 @@ export class MetaSheetServer {
       const reconciled = await reconcileOrphanedBulkJobs(bulkPool.query.bind(bulkPool) as AiUsageQueryFn)
       this.logger.info(`AI bulk-fill orphaned-job reconcile: ${reconciled} job(s) marked errored`)
     } catch (e) {
+      this.recordStartupDatabaseLoss('orphaned AI jobs', e)
       this.logger.error('AI bulk-fill orphaned-job reconcile failed; continuing in degraded mode', e as Error)
     }
 
@@ -5378,7 +5419,7 @@ export class MetaSheetServer {
     try {
       const collabService = this.injector.get(ICollabService)
       collabService.setTokenVerifier(async (token: string) => {
-        const user = await authService.verifyToken(token, ...this.strictTokenOptions())
+        const user = await authService.verifyToken(token, { ...this.strictTokenOptions()[0], throwOnReadFailure: true })
         return user?.id?.toString() ?? null
       })
       collabService.setSheetRoomAuthChecker(async ({ sheetId, userId }) => {
@@ -5914,6 +5955,9 @@ export class MetaSheetServer {
     this.installGlobalErrorHandler()
 
     this.assertStartupNotCancelled()
+    if (this.startupDatabaseLossStep) {
+      throw new Error(`Database connection lost during startup (${this.startupDatabaseLossStep}). Restart required before serving requests.`)
+    }
     this.logger.info('Starting HTTP server listen phase...')
     await new Promise<void>((resolve, reject) => {
       const onError = (err: NodeJS.ErrnoException) => {

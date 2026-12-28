@@ -4,7 +4,7 @@ import tokenClientModule from './yida-token-client.cjs'
 import tokenExchangeModule from './yida-token-exchange.cjs'
 import readbackModule from './yida-form-readback.cjs'
 import reconciliationStoreModule from './yida-reconciliation-store.cjs'
-import { createInternalYidaApprovedTargetTransactionReader, YidaApprovedTargetError } from './yida-approved-target-store.mjs'
+import { createInternalYidaApprovedTargetTransactionReader, effectiveYidaExecutionIdentity, YidaApprovedTargetError } from './yida-approved-target-store.mjs'
 import {
   YIDA_RECONCILE_LIMITS, assertYidaReconcileLayout, buildYidaReconcileSearchCondition, classifyYidaReconcileRecord,
   yidaObservedBusinessKey, yidaReconcileCompletion, yidaReconcilePayloadDigest, yidaReconcileProjectMatches,
@@ -17,8 +17,8 @@ import {
 // `pagesPerStep` paginated READS, each page classified and committed in its own transaction B.
 //
 // It cannot write to YiDa: it imports no form transport, no delivery runner and no send port, and its only
-// remote calls are the fixed token endpoint and the fixed search endpoint. Transaction B never reads or locks
-// the approved-target row, so a step never holds a slot lock across the network.
+// remote calls are the fixed token endpoint and the fixed search endpoint. Transaction B locks the
+// target again after each response. No slot lock is held across the network.
 const CODES = new Set(['INPUT', 'DISABLED', 'CONFLICT', 'NOT_FOUND', 'CANCELLED', 'UNAVAILABLE'])
 const ownErrors = new WeakMap()
 const CONTEXT = ['tenantId', 'workspaceId', 'ownerId', 'actorId']
@@ -132,7 +132,7 @@ function build(options, internals = {}) {
     ?? credentialMaterials.createInternalYidaCredentialExecutionReader({ security: config.security, context })
   const credentialStore = internals.credentialStore
     ?? credentialMaterials.createYidaCredentialMaterialStore({ db, security: config.security, context })
-  const store = reconciliationStoreModule.createYidaReconciliationStore({ db, context })
+  const store = reconciliationStoreModule.createYidaReconciliationStore({ db, context, readTarget })
 
   function enabled() { if (!literalTrue(readEnablement)) fail('DISABLED') }
   function cancellation(signal) { if (signal !== undefined && aborted.call(signal)) fail('CANCELLED') }
@@ -152,9 +152,10 @@ function build(options, internals = {}) {
       pagesPerStep: bounded(parsed.pagesPerStep, YIDA_RECONCILE_LIMITS.defaultPagesPerStep, 1, YIDA_RECONCILE_LIMITS.maxPagesPerStep) })
   }
 
-  // Transaction A: everything that locks the slot row happens here and is COMMITTED before any network.
+  // Transaction A: acquire the binding and open its run before any network.
   function prepare(request) {
     return db.transaction(async trx => {
+      await trx.setTransactionIsolationLevel('read committed')
       // The internal transaction reader is (trx, targetRef) and always requires current material.
       const approved = await readTarget(trx, request.targetRef)
       const target = approved.target
@@ -162,7 +163,7 @@ function build(options, internals = {}) {
         credentialGeneration: target.credential_generation })
       if (material.tenantId !== context.tenantId || material.ownerId !== context.ownerId || material.workspaceId !== null
         || material.credentialRef !== target.credential_ref || material.credentialGeneration !== target.credential_generation
-        || material.userId !== approved.envelope.attestation.executionIdentity) fail('CONFLICT')
+        || material.userId !== effectiveYidaExecutionIdentity(approved)) fail('CONFLICT')
       assertYidaReconcileLayout({ keyDefinition: approved.envelope.keyDefinition, expectedKeyTargets: request.expectedKeyTargets,
         projectKeyTarget: request.projectKeyTarget })
       // Decision R4: with project sheets ON, only a registered, active project may be reconciled.
@@ -171,6 +172,7 @@ function build(options, internals = {}) {
         if (!registered || registered.status !== 'active') fail('CONFLICT')
       }
       const run = await store.openRunInTransaction(trx, { commandId: request.commandId, targetRef: target.target_ref,
+        credentialGeneration: target.credential_generation,
         projectNo: request.projectNo, projectKeyTarget: request.projectKeyTarget, keyDefinitionDigest: target.key_definition_digest,
         mode: request.mode, pageSize: request.pageSize })
       return { run: store.projectRun(run), locator: approved.envelope.locator, keyDefinition: approved.envelope.keyDefinition,
@@ -189,8 +191,10 @@ function build(options, internals = {}) {
       if (signal !== undefined && (!signal || types.isProxy(signal) || Object.getPrototypeOf(signal) !== AbortSignal.prototype)) fail('INPUT')
       cancellation(signal); enabled()
       const prepared = await prepare(request)
-      // COMMITTED: no slot or material lock is held from here on.
+      // COMMITTED: no slot or material lock is held during remote calls.
       let run = prepared.run
+      const failRun = (code) => store.failRun({ runId: run.runId, pageNumber: run.nextPageNumber, code,
+        targetRef: prepared.targetRef, credentialGeneration: prepared.binding.credentialGeneration })
       if (run.status !== 'running') return view(run, false)
       cancellation(signal); enabled()
       const exchange = tokenExchangeModule.createDingTalkAppTokenExchange({ fetch: config.fetch })
@@ -231,7 +235,7 @@ function build(options, internals = {}) {
             continue
           }
           // The page was not read: nothing of it is stored and the cursor stays; the same commandId resumes.
-          return view(await store.failRun({ runId: run.runId, code }), tokenIssued)
+          return view(await failRun(code), tokenIssued)
         }
         cancellation(signal)
         const entries = page.records.map(item => {
@@ -257,7 +261,7 @@ function build(options, internals = {}) {
         } catch (error) {
           const kind = reconciliationStoreModule.yidaReconciliationStoreErrorKind(error)
           // A concurrent admission took one of this page's fence tuples: the page rolled back as a whole.
-          if (kind === 'RETRY') return view(await store.failRun({ runId: run.runId, code: 'RETRY' }), tokenIssued)
+          if (kind === 'RETRY') return view(await failRun('RETRY'), tokenIssued)
           // Another step of the same run already committed this page: report the run as it now stands.
           if (kind === 'STALE') return view(await store.inspect({ runId: run.runId }), tokenIssued)
           throw error
@@ -284,12 +288,22 @@ function build(options, internals = {}) {
   // view carries the run's commandId, so an owner who lost it can resume the run with it instead.
   async function abandon(input) {
     try {
-      const parsed = record(input, [], ['targetRef'])
+      const parsed = record(input, [], ['targetRef', 'expectedRun'])
       const targetRef = Object.hasOwn(parsed, 'targetRef') ? id(parsed.targetRef) : undefined
+      const expectedRun = Object.hasOwn(parsed, 'expectedRun')
+        ? record(parsed.expectedRun, ['commandId', 'credentialGeneration', 'updatedAt']) : undefined
+      if (expectedRun) {
+        if (typeof expectedRun.commandId !== 'string' || !UUID.test(expectedRun.commandId)
+          || !Number.isInteger(expectedRun.credentialGeneration) || expectedRun.credentialGeneration < 1
+          || expectedRun.credentialGeneration > 2147483647) fail('INPUT')
+        id(expectedRun.updatedAt)
+      }
       enabled()
       const run = await db.transaction(async trx => {
+        await trx.setTransactionIsolationLevel('read committed')
         const approved = await readTarget(trx, targetRef)
-        return store.abandonRunningInTransaction(trx, { targetRef: approved.target.target_ref })
+        return store.abandonRunningInTransaction(trx, { targetRef: approved.target.target_ref,
+          credentialGeneration: approved.target.credential_generation, expectedRun })
       })
       return view(store.projectRun(run), false)
     } catch (error) { closed(error) }

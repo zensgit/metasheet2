@@ -420,6 +420,16 @@ describe('大 BOM 后台通道 — parts renamed in PLM are written only on a ye
     expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptIdentityUpdates: true, clearedSpecCount: 1 }]])
   })
 
+  it('old rows that nobody can pair: the question shows what becomes inactive and what is added, and the yes names the old rows', async () => {
+    const api = planWith({ identityChanges: { rowCount: 0, changedFieldCounts: {}, replacedRowCount: 1, replacedLineCount: 1, onlyHolds: true } })
+    const confirmIdentityChanges = vi.fn(async (_planned: unknown, notes: object) => ({ confirmed: true, ...notes }) as never)
+    await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmIdentityChanges })
+    expect(confirmIdentityChanges.mock.calls).toEqual([[
+      { add: 6, update: 1, skip: 0, inactive: 1, manualConfirm: 0 }, { identityChanges: { rowCount: 0, fields: [], replacedRowCount: 1, replacedLineCount: 1 } },
+    ]])
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptIdentityUpdates: true, replacedRowCount: 1 }]])
+  })
+
   it('with 「几条都留着」 in the same plan: one question, both acknowledgements', async () => {
     const api = planWith({ duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } })
     const confirmKeptDuplicates = vi.fn()
@@ -459,8 +469,10 @@ describe('大 BOM 后台通道 — parts renamed in PLM are written only on a ye
     const jobs = createStockPreparationLargeBomJobApi({}, 'action-1')
     await jobs.startApply('job-1', { acceptIdentityUpdates: true })
     await jobs.startApply('job-1', { acceptIdentityUpdates: true, clearedSpecCount: 2 })
+    await jobs.startApply('job-1', { acceptIdentityUpdates: true, replacedRowCount: 3 })
     expect(wireFetch.mock.calls.map((call) => (call[1] as RequestInit).body)).toEqual([
       '{"confirm":{"acceptIdentityUpdates":true}}', '{"confirm":{"acceptIdentityUpdates":true,"clearedSpecCount":2}}',
+      '{"confirm":{"acceptIdentityUpdates":true,"replacedRowCount":3}}',
     ])
   })
 })

@@ -11,6 +11,7 @@ import type { Request, Response } from 'express'
 import { Router } from 'express'
 
 import { isElearningWatchSurfaceEnabled } from '../elearning/feature-flags'
+import { admitCommercialEdition } from '../middleware/commercial-license'
 import {
   authorizeElearningMediaPlayback,
   ElearningPlaybackError,
@@ -136,6 +137,8 @@ export function createElearningMediaPlaybackRouter(
         requestEnv.JWT_SECRET,
         now,
       )
+      // This signed-ticket route intentionally runs before the global JWT gate.
+      if (!admitCommercialEdition(res, 'elearning', requestEnv)) return
       const auth = await authorize(deps.db, {
         token: token.token,
         orgId: claims.org,

@@ -94,8 +94,8 @@ const selection = ref<string[]>([])
 const batches = computed(() => options.value?.pullBatches ?? [])
 const batch = computed(() => source.value === 'selection' ? undefined : batches.value[Number(source.value)])
 const recordIds = computed(() => source.value === 'selection' ? selection.value : batch.value?.recordIds ?? [])
-// Taken on opening, so a grid refresh behind the dialog does not change the form.
-const loadedSheet = shallowRef<{ fields: MetaField[]; rows: Map<string, Record<string, unknown>> }>({ fields: [], rows: new Map() })
+// Taken on opening, so a grid refresh behind the dialog does not change the form. A preview brings its rows up to date.
+const loadedSheet = shallowRef<{ fields: BatchPushField[]; rows: Map<string, Record<string, unknown>> }>({ fields: [], rows: new Map() })
 const projectNo = computed(() => projectNoPrefill(loadedSheet.value.fields, recordIds.value.map(id => loadedSheet.value.rows.get(id)), props.projectNoFieldId))
 const templates = computed(() => (options.value?.links ?? []).filter(link => !link.unavailable).map(link => ({
   id: link.templateId, name: link.name, status: 'published',
@@ -214,6 +214,15 @@ async function preview(body: BatchPushForm) {
     if (!group.hasRequest) drafts.delete(key)
     throw changed()
   }
+  // A preview replaces the reviewed rows, including values no longer readable. Keep the other
+  // loaded rows for a scope switch, and use the current names and types of still-visible fields.
+  const visibleIds = new Set(loadedSheet.value.fields.map(field => field.id))
+  const fields = plan.fields.filter(field => visibleIds.has(field.id))
+  const rows = new Map(loadedSheet.value.rows)
+  for (const record of group.records) {
+    if (rows.has(record.id)) rows.set(record.id, record.data)
+  }
+  loadedSheet.value = { fields, rows }
   const previews = await props.client.previewBatchRoute(plan.id, [group.id], request)
   if (own !== generation || scope(body).fingerprint !== fingerprint ||
       previews.length !== 1 || previews[0].groupId !== group.id) throw changed()

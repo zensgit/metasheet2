@@ -284,30 +284,43 @@ describe('YiDa sheet/view source (Y2)', () => {
     expect(await code(selected({ conditions: [{ fieldId: 'fld_qty' }] }))).toBe('YIDA_SHEET_SOURCE_UNSUPPORTED')
   })
   it('D21 rechecks an unmapped view field and evaluates its current type and locked value without changing legacy bindings', async () => {
-    const actor = { tenantId: 'tenant', actorId: 'owner', workspaceId: null }
+    const actor = { tenantId: 'tenant', actorId: 'operator', workspaceId: null }
+    const fixedOwnerId = 'owner'
     const binding = { sheetId: 'sheet_synthetic', recordId: 'rec_1', keyFieldId: 'fld_line', keyValue: 'SYN-L1',
       projectNo: 'SYN-P1', fieldBindings: { line: 'fld_line', quantity: 'fld_qty' }, fieldDependencies: { qty: ['fld_qty'] } }
     let readable = true, type = 'select', value = 'open', enabled = true, current = true, queries = 0
     const trx = { async query(sql: string, params?: unknown[]) {
       queries++
       expect(sql).toContain('integration_yida_setting_operations')
-      expect(params).toEqual(['op', actor.tenantId, actor.actorId, binding.sheetId, binding.recordId])
+      expect(params).toEqual(['op', actor.tenantId, fixedOwnerId, binding.sheetId, binding.recordId])
       return { rows: [{ enabled, current_version: current, view_id: 'v', found_id: 'v', filter_info: viewFilter }] }
     } }
     const authorize = createYidaSourceBindingReauthorizer({
       ...createYidaSourceReauthorizationHostDependencies(),
       async sessionReplicationRole() { return 'origin' },
       async lockProjectRegistration() { return { sheetId: binding.sheetId, status: 'active' } },
-      async lockAuthority() { return { permissionCodes: [], isAdmin: false, record: {
-        sheetId: binding.sheetId, recordId: binding.recordId, deletedAt: null,
-        data: record('rec_1', 'SYN-L1', 6, { fld_status: value }).data,
-      } } },
-      async resolveSheetAccess() { return { canRead: true, canExport: true, bounded: false, live: true, capabilities: {} } },
+      async lockAuthority(_trx, { actorId }) {
+        expect(actorId).toBe(actor.actorId)
+        return { permissionCodes: [], isAdmin: false, record: {
+          sheetId: binding.sheetId, recordId: binding.recordId, deletedAt: null,
+          data: record('rec_1', 'SYN-L1', 6, { fld_status: value }).data,
+        } }
+      },
+      async resolveSheetAccess(_trx, { userId }) {
+        expect(userId).toBe(actor.actorId)
+        return { canRead: true, canExport: true, bounded: false, live: true, capabilities: {} }
+      },
       async loadFields() { return keyed.map(field => field.id === 'fld_status' ? { ...field, type } : field) },
-      async readableFieldIds() { return new Set(keyed.filter(f => readable || f.id !== 'fld_status').map(f => f.id)) },
-      async readableRecordIds() { return new Set([binding.recordId]) },
+      async readableFieldIds(_trx, _sheetId, userId) {
+        expect(userId).toBe(actor.actorId)
+        return new Set(keyed.filter(f => readable || f.id !== 'fld_status').map(f => f.id))
+      },
+      async readableRecordIds(_trx, _sheetId, userId) {
+        expect(userId).toBe(actor.actorId)
+        return new Set([binding.recordId])
+      },
     })
-    const check = () => authorize(trx, actor, binding, 'op')
+    const check = () => authorize(trx, actor, binding, { operationId: 'op', fixedOwnerId })
     expect(await check()).toEqual({ authorized: true })
     readable = false
     expect(await check()).toEqual({ authorized: false, code: 'FIELD' })

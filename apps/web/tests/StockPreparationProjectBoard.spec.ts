@@ -5,9 +5,7 @@ import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 // 项目备料页 — THE PAGE, and the four claims it must not get wrong.
 //
-//   B-01 WHO SEES IT. The tab is ABSENT for a read-only operator and for an integration:* holder,
-//        present for the operator tier, and it is the LANDING tab for an operator while a platform
-//        admin keeps today's landing (数据冲突确认).
+//   B-01 An operator and a platform admin start on the project list. Read-only users cannot open it.
 //   B-02 THE HANDOFF BUTTON IS OPTIONAL. A deployment whose handoff route is missing (404), not
 //        wired (501) or unconfigured (`configured:false`) renders NO 通知下一步 control and says so
 //        in 轮到谁 — the page works whether or not that slice has merged.
@@ -82,7 +80,6 @@ import {
   canOpenStockPrepProjectBoard,
   canOpenStockPrepYidaEntries,
   canRunStockPrepProjectSync,
-  landsOnStockPrepProjectBoard,
   STOCK_PREP_OPERATOR_PULL_ACTION_ID,
   STOCK_PREP_OPERATOR_PULL_STEPS,
   STOCK_PREP_PLATFORM_ADMIN_PULL_STEPS,
@@ -875,23 +872,12 @@ describe('项目备料页 — the operator project board', () => {
     }
   })
 
-  // P1-1 / D2=A (2026-09-08). This case is about WHOSE LANDING IS WHOSE, and both halves still say
-  // exactly that — the keys they name moved:
-  //   * the operator lands on 今天要处理 rather than 项目备料. Same component, same pixels: P0 already
-  //     rendered the task home inside the board whenever no project was open, and P1-1 gave that
-  //     page its own rail item. `landsOnStockPrepProjectBoard` — the tier predicate, unchanged — is
-  //     still asserted, because it is still what decides that this actor gets the operator landing.
-  //   * the platform admin no longer keeps 数据冲突确认. That is the D2 ruling itself: landing an admin
-  //     on an empty queue was the documented dead end (设计稿 §2.3 A1). They land on 开始使用 here
-  //     because this file's `routeApi` answers the deployment preflight with `{}`, i.e. not ready —
-  //     and a not-ready (or unreadable) deployment lands on the wizard, never on the health page.
-  it('B-01: an operator LANDS on 项目列表; a platform admin lands where D2 sends them', async () => {
+  it('B-01: operators and platform admins both land on 项目列表', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     let root = mount(StockPreparationWorkspace)
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
-    expect(landsOnStockPrepProjectBoard({ roles: h.roles, permissions: h.permissions })).toBe(true)
     // ...and 项目备料 joins the rail only once a project is open.
     expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     remount()
@@ -900,8 +886,7 @@ describe('项目备料页 — the operator project board', () => {
     h.roles = ['admin']
     root = mount(StockPreparationWorkspace)
     await flush()
-    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('getting-started')
-    expect(landsOnStockPrepProjectBoard({ roles: h.roles, permissions: h.permissions })).toBe(false)
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
   })
 
   it('B-01: the pull control follows the SERVER split, and the two vocabularies are byte-mirrored', () => {
@@ -1822,6 +1807,36 @@ describe('项目备料页 — the operator project board', () => {
     expect(updateProjectFields).not.toHaveBeenCalled()
   })
 
+  it('keeps an edited project note when leaving is declined and returns home silently after reverting it', async () => {
+    const getProjectFields = vi.fn().mockResolvedValue({
+      status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true },
+    })
+    const select = vi.fn()
+    const root = await mountBoard({
+      projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), getProjectFields }, onSelectProjectNo: select,
+    })
+    const note = '[data-testid="stock-prep-project-fields-note"]'
+    const back = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const input = root.querySelector<HTMLInputElement>(note)!
+      input.value = 'edited draft'
+      input.dispatchEvent(new Event('input'))
+      back.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(select).not.toHaveBeenCalled()
+      expect(root.querySelector<HTMLInputElement>(note)?.value).toBe('edited draft')
+      input.value = 'saved'
+      input.dispatchEvent(new Event('input'))
+      back.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(select).toHaveBeenCalledWith('')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    } finally { confirm.mockRestore() }
+  })
+
   it('opens the rules on this page without dropping unsaved project fields', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
     const state = { status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true } }
@@ -2646,6 +2661,27 @@ describe('项目备料页 — the operator project board', () => {
       expect(root.querySelector(yidaName)).toBeNull()
       if (way === 'archive') expect(archive).toHaveBeenCalledOnce()
       else expect(projectNo.value).toBe(way === 'home' ? '' : 'SYN-OTHER')
+    })
+
+    it('asks one question for a pull that waits for an answer and the edits of both editors', async () => {
+      routeRules()
+      const { root, projectNo } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) }, { syncApi: syncApiDouble() })
+      const choice = await editRules(root)
+      const name = await editYida(root)
+      await runPullPanel(root)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]')).not.toBeNull()
+      const question = '拉取正在等您确认，现在离开就停在这里，还没写入的数据要重新拉取才有；没保存的修改也会丢失。确定离开吗？'
+      await wayOut.home(root)
+      await wayOut.address(root, projectNo)
+      expect(confirm.mock.calls).toEqual([[question], [question]])
+      expect(projectNo.value).toBe(PROJECT_NO)
+      expect(root.querySelector(ruleChoice)).toBe(choice)
+      expect(root.querySelector(yidaName)).toBe(name)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]')).not.toBeNull()
+      confirm.mockReset().mockReturnValue(true)
+      await wayOut.home(root)
+      expect(confirm.mock.calls).toEqual([[question]])
+      expect(projectNo.value).toBe('')
     })
 
     it.each(['rules', 'YiDa'])('asks nothing while the %s part is saving, and keeps the other part’s edits', async saving => {
@@ -4209,7 +4245,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelectorAll('[data-testid="stock-prep-project-board-export"]').length).toBe(1)
   })
 
-  it('P1-2: 去装:开始使用 inside 面板 2 still reaches 开始使用 — the host forwards navigate-stage', async () => {
+  it('P1-2: the host forwards navigate-stage from the 去「部署」 button in 面板 2', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:admin']
     routeApiWithConfirmPanel({ boardPending: 2, byStatus: {}, ledgerReady: false })
     const navigateStageSpy = vi.fn()
@@ -4225,7 +4261,7 @@ describe('项目备料页 — the operator project board', () => {
     await flush()
     // NOT a dead button: unlike the two admin-action emitters (absent above), this one rides the
     // `navigate-stage` this host already emits to the shell, and it is re-emitted verbatim.
-    // P1-1 renamed the destination — 开始使用 is a rail item of its own now and the install page
+    // P1-1 renamed the destination — 「部署」 is a rail item of its own now and the install page
     // no longer renders the wizard — so the stage name that reaches the shell moved with it. The
     // forwarding this case exists to pin (host re-emits the child's event unchanged) is unaffected.
     expect(navigateStageSpy).toHaveBeenCalledWith('getting-started')

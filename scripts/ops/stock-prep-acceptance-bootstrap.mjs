@@ -1146,9 +1146,8 @@ export async function runAcceptanceDryRunStep(ctx) {
     )
   }
   // A HELD PLAN AFTER A DRAINED QUEUE IS A REAL TERMINAL STATE, NOT A BROKEN INSTALL. Some
-  // duplicate groups CANNOT be released by confirming them: once a canonical row exists for the
-  // group, the planner re-holds it under clean_to_collision_requires_review (the E1 behaviour
-  // recorded in the O1' conflict matrix, and reproduced on the first live deployment). The
+  // held rows CANNOT be released on the 「数据冲突确认」 page: some kinds have no answer there, and some are
+  // asked about by the pull itself, right before the write (`evidence.plan.identityChanges`). The
   // server mints a token here regardless, but apply recomputes and refuses with
   // TABLE_ACTION_MANUAL_CONFIRM_REQUIRED. Reporting that as FAIL would tell an operator the
   // install is broken when what is really true is that human work is outstanding upstream, in
@@ -1158,8 +1157,8 @@ export async function runAcceptanceDryRunStep(ctx) {
   if (heldCount > 0 && !ACCEPT_HELD_PLAN) {
     ctx.heldPlanCount = heldCount
     return skip(
-      `plan still holds ${heldCount} group(s) after the queue was drained — E1 re-holds cannot be`
-      + ' released by confirmation while a canonical row exists for the group; criteria 1 and 2 not evaluated',
+      `plan still holds ${heldCount} row(s) after the queue was drained — they cannot be`
+      + ' released by a confirmation in the queue; criteria 1 and 2 not evaluated',
     )
   }
   ctx.dryRunToken = data.dryRunToken
@@ -1364,19 +1363,16 @@ export async function runAcceptanceIdempotentStep(ctx) {
 /**
  * Reconcile -> values-free queue -> confirm keep_multiple_rows -> reconcile again.
  *
- * THE E1 ASYMMETRY IS EXPECTED, NOT A BUG. `keep_multiple_rows` is the only resolving
- * duplicate policy, but a group whose canonical row ALREADY EXISTS is re-held on every
- * replan under the `clean_to_collision_requires_review` reason — the collision branch
- * fires precisely when the canonical row exists and does not reclassify the conflict. So
- * a group with no canonical row releases, and one whose canonical row exists stays held,
- * from the same confirmation. That is documented in
- * docs/development/takeover-beiliao-20260821/o1-conflict-matrix-20260829.md (the
- * `duplicate_expanded_key` row, E1 correction) and this step asserts it as EXPECTED: a
- * non-zero pending count after confirming is reported as `e1ReheldCount` and never fails
- * the run.
+ * A GROUP THAT STAYS HELD IS NOT A FAILURE. `keep_multiple_rows` is the only resolving
+ * duplicate policy. On a server from before 2026-12-28, a group whose canonical row ALREADY
+ * EXISTS was re-held on every replan under the `clean_to_collision_requires_review` reason
+ * (docs/development/takeover-beiliao-20260821/o1-conflict-matrix-20260829.md, the
+ * `duplicate_expanded_key` row, E1 correction); since then that row is planned as one of
+ * the group's lines. A non-zero pending count after confirming is reported as
+ * `e1ReheldCount` and never fails the run.
  *
- * HONEST LIMIT: from outside the server there is no oracle for "did this particular
- * group have a canonical row", so the step asserts the DIRECTION (confirming can only
+ * HONEST LIMIT: from outside the server there is no oracle for why a particular group
+ * stays held, so the step asserts the DIRECTION (confirming can only
  * reduce or hold the pending count, never grow it) and reports the delta, rather than
  * claiming to have identified which group did which.
  */

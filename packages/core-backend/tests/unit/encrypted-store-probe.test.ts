@@ -142,6 +142,7 @@ const YIDA_FIELDS = [
   ['integration_yida_draft_targets', 'target_encrypted'],
   ['integration_yida_draft_operations', 'snapshot_encrypted'],
   ['integration_yida_approved_target', 'evidence_encrypted'],
+  ['integration_yida_target_reanchors', 'evidence_encrypted'],
   ['integration_yida_send_approvals', 'snapshot_encrypted'],
 ] as const
 /** maxRows per YiDa store: the two snapshot stores (largest rows) sample 20, the others 50. */
@@ -281,7 +282,8 @@ async function yidaWriterFixtures(): Promise<Record<string, string>> {
       },
     })
     await service.approve({ operationId: draft.operationId, rowKey: draft.rows[0].rowKey, confirmationId: 'synthetic-probe-confirmation' })
-    return Object.fromEntries(YIDA_FIELDS.map(([store, field]) => {
+    const writerFields = YIDA_FIELDS.filter(([store]) => store !== 'integration_yida_target_reanchors')
+    return Object.fromEntries(writerFields.map(([store, field]) => {
       expect(rows(store)).toHaveLength(1)
       const value = rows(store)[0][field]
       expect(typeof value).toBe('string')
@@ -337,6 +339,9 @@ beforeAll(async () => {
   // #7066 setup drafts: same, seeded directly.
   fixture.rows['integration_yida_setup_drafts.payload_encrypted'] = [await p('yida-setup-draft'), M('yida-setup-draft-plain')]
   fixture.plaintexts.push(M('yida-setup-draft-plain'))
+  // The private rotation writer requires a caller-owned transaction, exercised in yida-effective-binding-realdb.
+  fixture.rows['integration_yida_target_reanchors.evidence_encrypted'] = [await p('yida-reanchor'), M('yida-reanchor-plain')]
+  fixture.plaintexts.push(M('yida-reanchor-plain'))
   fixture.plaintexts.push(M('ds-pw-plain'), M('robot-secret-plain'), M('ies-plain'))
 }, 60_000)
 
@@ -386,7 +391,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
     }
   }
 
-  it('the five YiDa durable fields have exact raw host-envelope catalog entries and bounded single-column SQL', () => {
+  it('the YiDa durable fields have exact raw host-envelope catalog entries and bounded single-column SQL', () => {
     assertYidaCatalog(ENCRYPTED_STORE_CATALOG)
   })
 
@@ -424,7 +429,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
     expect(report.material).toEqual({ status: 'ok', issues: [] })
     expect(report.decryptChecked).toBe(true)
     expect(table(report)).toEqual(EXPECTED_UNDER_A)
-    expect(report.totals).toEqual({ encrypted: 19, undecryptable: 0, plaintext: 14, legacyNotChecked: 1, unreadable: 0, missing: 0 })
+    expect(report.totals).toEqual({ encrypted: 20, undecryptable: 0, plaintext: 15, legacyNotChecked: 1, unreadable: 0, missing: 0 })
   })
 
   it('material B (the key changed): every encrypted value is undecryptable; plaintext and legacy counts unchanged', async () => {
@@ -435,7 +440,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
       copy[4] = row[3] // undecryptable = encrypted
       return copy
     }))
-    expect(report.totals).toMatchObject({ encrypted: 19, undecryptable: 19, plaintext: 14, legacyNotChecked: 1 })
+    expect(report.totals).toMatchObject({ encrypted: 20, undecryptable: 20, plaintext: 15, legacyNotChecked: 1 })
   })
 
   it('mixed material: only the values sealed under the OTHER material count as undecryptable', async () => {
@@ -872,7 +877,7 @@ describe('probeEncryptedStores: material and key derivation', () => {
       expect(pbkdf2).not.toHaveBeenCalled()
       expect(pbkdf2Sync).not.toHaveBeenCalled()
       expect(decipher).not.toHaveBeenCalled()
-      expect(report.totals).toMatchObject({ encrypted: 19, undecryptable: 0, plaintext: 14 })
+      expect(report.totals).toMatchObject({ encrypted: 20, undecryptable: 0, plaintext: 15 })
       vi.restoreAllMocks()
     }
   })
@@ -893,7 +898,7 @@ describe('probeEncryptedStores: material and key derivation', () => {
     expect(pbkdf2).toHaveBeenCalledTimes(1)
     expect(pbkdf2Sync).not.toHaveBeenCalled()
     expect(decipher).toHaveBeenCalledTimes(report.totals.encrypted)
-    expect(report.totals.encrypted).toBe(19)
+    expect(report.totals.encrypted).toBe(20)
   })
 
   it('the async derivation yields the byte-identical key the writers derive synchronously', async () => {
@@ -961,9 +966,9 @@ describe('runEncryptedStoreProbeAtStartup: one summary, one warning per broken s
   it('key changed: one info summary + one warn per store field with undecryptable values, each with the fixed re-enter hint', async () => {
     const logger = captureLogger()
     const report = await runEncryptedStoreProbeAtStartup({ resolvePool: () => fakeDatabase(fixture.rows), env: ENV_B, logger })
-    expect(report?.totals.undecryptable).toBe(19)
+    expect(report?.totals.undecryptable).toBe(20)
     expect(logger.info).toHaveBeenCalledTimes(1)
-    expect(logger.info.mock.calls[0][0]).toMatch(/^Encrypted store probe: 19 encrypted value\(s\) across 20 store field\(s\); 19 undecryptable/)
+    expect(logger.info.mock.calls[0][0]).toMatch(/^Encrypted store probe: 20 encrypted value\(s\) across 21 store field\(s\); 20 undecryptable/)
     const broken = EXPECTED_UNDER_A.filter((row) => (row[3] as number) > 0).map((row) => row[0])
     expect(logger.warn).toHaveBeenCalledTimes(broken.length)
     expect(logger.warn.mock.calls.map((call) => `${call[1].store}.${call[1].field}`)).toEqual(broken)

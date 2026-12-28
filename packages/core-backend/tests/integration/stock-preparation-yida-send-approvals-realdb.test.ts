@@ -2,6 +2,8 @@
 // Synthetic trusted future-host context only: no HTTP/JWT authentication, token,
 // transport, remote identity verification or external send is exercised here.
 import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_TARGET_REANCHORS_UP_SQL } from '../../src/db/migrations/zzzz20261227210000_create_integration_yida_target_reanchors'
+import { YIDA_OWNER_PERMISSION_UP_SQL, YIDA_OWNER_PERMISSION_DOWN_SQL } from '../../src/db/migrations/zzzz20261228090000_add_yida_owner_permission'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -20,7 +22,7 @@ const ADMISSION = 'integration_yida_send_admissions', AUDIT = 'integration_yida_
 const LEDGER = 'integration_yida_delivery_ledger', LEDGER_AUDIT = 'integration_yida_delivery_audit'
 const OP = 'integration_yida_draft_operations', MEMBERS = 'integration_yida_draft_rows'
 const PIN = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'
-// D21 (slice Y5): approve and admit first ENSURE the actor's subject authorization version row (an idempotent upsert of
+// D21: every operator check first ensures the actor's subject authorization version row (an idempotent upsert of
 // a version row, never a grant, admission, audit or ledger row) and hold it FOR SHARE. "No INSERT" in this file means
 // no business write: only this exact statement is exempt, every other INSERT still fails those assertions.
 const SUBJECT_VERSION_ENSURE = /^INSERT INTO subject_authorization_versions \(subject_id\) VALUES \(\$1\) ON CONFLICT \(subject_id\) DO NOTHING$/
@@ -75,6 +77,8 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
   let createDraft: (options: { db: unknown; security: HostSecurity; context: Context }) => DraftStore
   let createMaterial: (options: { db: unknown; security: HostSecurity; context: Context }) => MaterialStore
   let createTarget: (options: { db: unknown; security: HostSecurity; context: Context }) => TargetStore
+  let createReanchor: (options: { security: HostSecurity }) =>
+    (trx: Queryable, identity: Row, request: Row) => Promise<{ credentialGeneration: number }>
   let createLedger: (options: { db: unknown }) => LedgerStore
   let compile: (input: Input) => Compiled
   let canonical: (value: unknown) => string
@@ -292,7 +296,9 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     canonical = requireCjs(path.join(lib, 'gip-canonical-json.cjs')).stableCanonicalStringify
     executionDigest = requireCjs(path.join(lib, 'yida-execution-digest.cjs')).buildYidaExecutionPayloadDigest
     createDraft = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan-store.mjs')).href)).createYidaDraftPlanStore
-    createTarget = (await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)).createYidaApprovedTargetStore
+    const targetStore = await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)
+    createTarget = targetStore.createYidaApprovedTargetStore
+    createReanchor = targetStore.createInternalYidaTargetReanchorWriter
     createPrimitives = (await importNative(pathToFileURL(path.join(lib, 'yida-send-authority-primitives.mjs')).href)).createYidaSendAuthorityPrimitives
     compile = (await importNative(pathToFileURL(path.join(lib, 'yida-draft-plan.mjs')).href)).compileYidaDraft
     const integration = path.join(root, 'packages/core-backend/src/integration')
@@ -302,7 +308,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     const planner = await importNative(pathToFileURL(path.join(lib, 'yida-static-plan.mjs')).href)
     plan = planner.buildYidaStaticPlan
     layoutOf = planner.yidaGeneratedLayout
-    createAdditionalWriter = (await importNative(pathToFileURL(path.join(lib, 'yida-approved-target-store.mjs')).href)).createInternalYidaAdditionalTargetTransactionWriter
+    createAdditionalWriter = targetStore.createInternalYidaAdditionalTargetTransactionWriter
     reauthorize = (await import(pathToFileURL(path.join(integration, 'yida-source-reauthorization-host.ts')).href)).createYidaSourceBindingReauthorizer()
     lockUsers = (await import(pathToFileURL(path.join(root, 'packages/core-backend/src/directory/access-graph-mutex.ts')).href)).lockUsersForAccessGraphWrite
     bumpSql = await import(pathToFileURL(path.join(root, 'packages/core-backend/src/multitable/authz-version-protocol.ts')).href) as typeof bumpSql
@@ -341,6 +347,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     // fence's `to_regclass(…)` in zzzz20261106110300) must not find the migrated PUBLIC copy and skip the private one.
     await owner.query(`CREATE SCHEMA ${ident(schema)}`); await owner.query(`SET search_path TO ${ident(schema)}`)
     await owner.query(ddl + '\n' + YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
+    await owner.query(YIDA_TARGET_REANCHORS_UP_SQL)
     // Schema fixture of the six tables/columns actually consumed by live ACL.
     // This is intentionally NOT evidence for the complete user/auth migrations.
     await owner.query(`
@@ -380,6 +387,36 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
       if (owner) { if (schema) await owner.query(`DROP SCHEMA ${ident(schema)} CASCADE`); owner.release() }
       await pool?.end()
     } finally { for (const [key, value] of savedEnv) { if (value === undefined) delete process.env[key]; else process.env[key] = value } }
+  })
+
+  it('registers the YiDa permission once with no grants and keeps it while any role or user holds it', async () => {
+    await owner.query('BEGIN')
+    try {
+      await owner.query(`SET LOCAL search_path TO ${ident(schema)}`)
+      await owner.query('CREATE TABLE permissions (code text PRIMARY KEY, name text, description text)')
+      const catalogue = async () => (await owner.query('SELECT code, name FROM permissions')).rows
+      const registered = [{ code: 'admin:yida-operate', name: 'YiDa operator' }]
+      await owner.query(YIDA_OWNER_PERMISSION_UP_SQL)
+      await owner.query(YIDA_OWNER_PERMISSION_UP_SQL)
+      expect(await catalogue()).toEqual(registered)
+      expect((await owner.query("SELECT * FROM role_permissions WHERE permission_code = 'admin:yida-operate'")).rows).toEqual([])
+      expect((await owner.query("SELECT * FROM user_permissions WHERE permission_code = 'admin:yida-operate'")).rows).toEqual([])
+
+      await owner.query("INSERT INTO role_permissions VALUES ('synthetic-role','admin:yida-operate')")
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual(registered)
+      expect((await owner.query("DELETE FROM role_permissions WHERE permission_code = 'admin:yida-operate'")).rowCount).toBe(1)
+      await owner.query("INSERT INTO user_permissions VALUES ('synthetic-owner','admin:yida-operate')")
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual(registered)
+      expect((await owner.query("DELETE FROM user_permissions WHERE permission_code = 'admin:yida-operate'")).rowCount).toBe(1)
+      await owner.query(`UPDATE users SET permissions = '["admin:yida-operate"]' WHERE id = 'synthetic-owner'`)
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual(registered)
+      await owner.query("UPDATE users SET permissions = '[]' WHERE id = 'synthetic-owner'")
+      await owner.query(YIDA_OWNER_PERMISSION_DOWN_SQL)
+      expect(await catalogue()).toEqual([])
+    } finally { await owner.query('ROLLBACK') }
   })
 
   it.each(['original', 'equal_integer', 'equal_decimal_exact'])('seals full actual source, plan and expanded selected row: %s', async mode => {
@@ -582,6 +619,30 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     const before = await evidence(); await rejected(first.service.admit({ grantId: grant.grantId, submissionId: 'synthetic-submission' }))
     expect(await evidence()).toEqual(before)
     expect((await first.service.inspect({ grantId: grant.grantId })).grantId === grant.grantId).toBe(true)
+  })
+
+  it('a valid re-anchor invalidates an unused grant and admits a fresh approval of the same row', async () => {
+    const f = await fixture(), old = await first.service.approve(f.request)
+    const { tenantId, workspaceId, ownerId } = context()
+    const replacement = { ...material(), appSecret: randomUUID(), userId: 'synthetic-replacement' }
+    await second.client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    try {
+      await createReanchor({ security })({ query: (sql, params) => second.client.query(sql, params) },
+        { tenantId, workspaceId, fixedOwnerId: ownerId, actingUserId: ownerId },
+        { targetRef: f.targetRef, credentialRef: f.credentialRef, expectedGeneration: 1, commandId: randomUUID(),
+          material: replacement, executionIdentity: replacement.userId, organizationId: 'synthetic-organization' })
+      await second.client.query('COMMIT')
+    } catch (error) { await second.client.query('ROLLBACK'); throw error }
+    const before = await evidence()
+    const expired = { grantId: old.grantId, status: 'expired', remainingAttempts: 0, expiresAt: old.expiresAt }
+    expect(await first.service.inspect({ grantId: old.grantId })).toMatchObject(expired)
+    expect(await first.service.approve(f.request)).toMatchObject({ ...expired, reused: true })
+    await rejected(first.service.admit({ grantId: old.grantId, submissionId: 'old-submission' }), 'CONFLICT')
+    expect(await evidence()).toEqual(before)
+    const fresh = await first.service.approve({ ...f.request, confirmationId: 'new-confirmation' })
+    expect((await first.service.admit({ grantId: fresh.grantId, submissionId: 'new-submission' })).status).toBe('admitted')
+    expect((await tableRows(APPROVAL)).map(row => row.credential_generation).sort()).toEqual([1, 2])
+    expect((await tableRows(LEDGER)).map(row => row.credential_generation)).toEqual([2])
   })
 
   it.each(['revoke', 'rotate'])('lost approval COMMIT plus material %s still recovers exact confirmation without renewal or fresh resolution', async mode => {
@@ -1377,7 +1438,7 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     clearRecordDenies: () => owner.query('DELETE FROM public.record_permissions WHERE sheet_id = $1', [ids().sheet]),
   }
 
-  it('D21 lock order: approve and admit hold the actor\'s subject version row BEFORE the live-authority rows, then — inside the same transaction — the registry FOR SHARE, the sheet version row and the bound record, all before the first write; inspect never does', async () => {
+  it('D21 locks the subject before live authority on approve, admit and inspect, with sheet checks only on approve and admit', async () => {
     const f = await boundFixture()
     first.statements.length = 0
     const granted = await first.service.approve(f.request)
@@ -1393,10 +1454,12 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     expect([admit[0], admit[1], indexOf(admit, SUBJECT_ENSURE), indexOf(admit, SUBJECT_SHARE)]).toEqual(['BEGIN', PIN, 2, 3])
     const admitChain = ascending(admit, [SUBJECT_SHARE, USERS_SHARE, REGISTRY_SHARE, SHEET_SHARE, RECORD_SHARE, LEDGER_INSERT])
     expect(admitChain.every((index, i) => index >= 0 && (i === 0 || index > admitChain[i - 1]))).toBe(true)
-    // inspect / observe never re-authorize and never take a protocol row.
+    // Inspection needs the same subject lock, without re-authorizing the source.
     first.statements.length = 0
     await first.service.inspect({ grantId: granted.grantId })
-    expect(first.statements.some(statement => statement.includes('authorization_versions') || REGISTRY_SHARE.test(statement) || RECORD_SHARE.test(statement))).toBe(false)
+    expect(first.statements.filter(statement => SUBJECT_SHARE.test(statement))).toHaveLength(1)
+    expect(indexOf(first.statements, SUBJECT_SHARE)).toBeLessThan(indexOf(first.statements, /FROM user_roles/))
+    expect(first.statements.some(statement => SHEET_SHARE.test(statement) || REGISTRY_SHARE.test(statement) || RECORD_SHARE.test(statement))).toBe(false)
     expect((await evidence()).counts).toEqual([1, 0, 1, 2, 1, 1])
   })
 

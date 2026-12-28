@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Logger } from '../../src/core/logger'
 import { EventBus } from '../../src/integration/events/event-bus'
+import type { ScheduleCallback } from '../../src/multitable/automation-scheduler'
 import { AutomationService } from '../../src/multitable/automation-service'
 
 const RULE_ENABLED_SQL = /SELECT\s+enabled\s+FROM\s+automation_rules\s+WHERE\s+id\s*=\s*\$1/i
@@ -50,7 +51,7 @@ function parseJsonColumns(row: Row): Row {
  * Stateful kysely fake. Every top-level call starts a fresh builder; the terminal `execute` /
  * `executeTakeFirst` applies the op to `rows` (automation_rules only — any other table reads empty).
  */
-function makeDb(rows: Map<string, Row>) {
+function makeDb(rows: Map<string, Row>, executeQuery: ReturnType<typeof vi.fn>) {
   const start = (op: 'select' | 'insert' | 'update' | 'delete', table: string) => {
     const state: { values?: Row; set?: Row; wheres: Where[] } = { wheres: [] }
     const b: Record<string, unknown> = {}
@@ -97,6 +98,11 @@ function makeDb(rows: Map<string, Row>) {
     return b
   }
   return {
+    getExecutor: () => ({
+      transformQuery: (query: unknown) => query,
+      compileQuery: (query: unknown) => query,
+      executeQuery,
+    }),
     selectFrom: vi.fn((t: string) => start('select', t)),
     insertInto: vi.fn((t: string) => start('insert', t)),
     updateTable: vi.fn((t: string) => start('update', t)),
@@ -108,9 +114,11 @@ type Harness = {
   service: AutomationService
   rows: Map<string, Row>
   queryFn: ReturnType<typeof vi.fn>
+  scanSql: ReturnType<typeof vi.fn>
   execute: ReturnType<typeof vi.spyOn>
   scan: ReturnType<typeof vi.spyOn>
-  scheduler: { isRegistered(id: string): boolean; activeCount: number; destroy(): Promise<void> }
+  answers: ReturnType<ScheduleCallback>[]
+  scheduler: { callback: ScheduleCallback; isRegistered(id: string): boolean; activeCount: number; destroy(): Promise<void> }
   enabledReads: string[]
 }
 
@@ -131,12 +139,20 @@ function makeHarness(opts: { enabledReadThrows?: boolean } = {}): Harness {
     if (META_FIELD_TYPE_SQL.test(sqlText)) return { rows: [{ type: 'date' }], rowCount: 1 }
     return { rows: [], rowCount: 0 }
   })
-  const service = new AutomationService(new EventBus(), makeDb(rows) as never, queryFn as never)
+  const scanSql = vi.fn().mockResolvedValue({ rows: [] })
+  const service = new AutomationService(new EventBus(), makeDb(rows, scanSql) as never, queryFn as never)
   const execute = vi.spyOn(service, 'executeRule').mockResolvedValue({} as never)
-  const scan = vi.spyOn(service as never as { evaluateDateReminders: () => Promise<void> }, 'evaluateDateReminders')
+  const scan = vi.spyOn(service as never as { evaluateDateReminders: ScheduleCallback }, 'evaluateDateReminders')
     .mockResolvedValue(undefined)
   const scheduler = (service as never as { scheduler: Harness['scheduler'] }).scheduler
-  const h = { service, rows, queryFn, execute, scan, scheduler, enabledReads }
+  const answers: ReturnType<ScheduleCallback>[] = []
+  const dispatch = scheduler.callback
+  scheduler.callback = (rule) => {
+    const answer = dispatch(rule)
+    answers.push(answer)
+    return answer
+  }
+  const h = { service, rows, queryFn, scanSql, execute, scan, scheduler, answers, enabledReads }
   live.push(h)
   return h
 }
@@ -285,6 +301,7 @@ describe('D — the scheduled lane re-checks the stored `enabled` flag at fire s
 
       await vi.advanceTimersByTimeAsync(WINDOW[kind])
       expect(fires(h, kind)).toBe(0)
+      await expect(h.answers[0]).resolves.toBeUndefined()
       expect(h.enabledReads.length, 'the timer did fire; the gate refused it').toBeGreaterThanOrEqual(1)
     })
   }
@@ -305,10 +322,11 @@ describe('D — the scheduled lane re-checks the stored `enabled` flag at fire s
     const rule = await h.service.createRule('sheet_1', createInput('cron') as never)
     h.rows.delete(rule.id)
     await vi.advanceTimersByTimeAsync(WINDOW.cron)
+    await expect(h.answers[0]).resolves.toBeUndefined()
     expect(h.execute).not.toHaveBeenCalled()
   })
 
-  it('the enabled read FAILS → that tick does not run (fail-closed); the WARN carries the error class, never its text', async () => {
+  it('the enabled read fails → asks for retry and logs the error class only', async () => {
     const h = makeHarness({ enabledReadThrows: true })
     const warn = vi.mocked(console.warn)
     // The scheduler's own catch-all (`runScheduledRule`) logs `err.message` through Logger.error; a read
@@ -317,6 +335,7 @@ describe('D — the scheduled lane re-checks the stored `enabled` flag at fire s
     const rule = await h.service.createRule('sheet_1', createInput('interval') as never)
     await vi.advanceTimersByTimeAsync(MIN)
     expect(h.enabledReads).toEqual([rule.id])
+    await expect(h.answers[0]).resolves.toBe('retry')
     expect(h.execute, 'an unconfirmed rule does not send').not.toHaveBeenCalled()
     expect(loggerError, 'handled in the gate, not by the scheduler catch-all').not.toHaveBeenCalled()
     expect(JSON.stringify([...warn.mock.calls, ...loggerError.mock.calls])).not.toContain('db.internal')
@@ -332,5 +351,105 @@ describe('D — the scheduled lane re-checks the stored `enabled` flag at fire s
     await vi.advanceTimersByTimeAsync(MIN)
     const skip = warn.mock.calls.find((c) => String(c[0]).includes('not enabled'))
     expect(skip?.[1]).toEqual({ ruleId: rule.id, sheetId: 'sheet_1', reason: 'disabled' })
+  })
+})
+
+describe('scheduled retries stop at executeRule, except for ledger-backed date scans', () => {
+  const failure = Object.assign(new TypeError('private driver text'), { code: '57P01' })
+  const description = { errorClass: 'TypeError', errorCode: '57P01' }
+
+  it('a failed sheet read asks for retry, logs only the class and SQLSTATE and runs once on recovery', async () => {
+    const h = makeHarness()
+    const rule = await h.service.createRule('sheet_1', createInput('cron') as never)
+    h.queryFn.mockResolvedValueOnce({ rows: [{ enabled: true }] }).mockRejectedValueOnce(failure)
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    await expect(h.answers[0]).resolves.toBe('retry')
+    expect(h.execute).not.toHaveBeenCalled()
+    expect(console.warn).toHaveBeenCalledWith(expect.any(String), { ruleId: rule.id, sheetId: 'sheet_1', ...description })
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(failure.message)
+
+    h.execute.mockResolvedValueOnce({ status: 'failed' } as never) // even a failed action cannot repeat
+    await vi.advanceTimersByTimeAsync(4 * MIN) // before the next regular fire
+    await expect(h.answers[1]).resolves.toBeUndefined()
+    expect(h.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('a deleted sheet skips without retry', async () => {
+    const h = makeHarness()
+    await h.service.createRule('sheet_1', createInput('cron') as never)
+    h.queryFn.mockResolvedValueOnce({ rows: [{ enabled: true }] })
+      .mockResolvedValueOnce({ rows: [{ deleted_at: new Date() }] })
+    await vi.advanceTimersByTimeAsync(6 * MIN)
+    await expect(h.answers[0]).resolves.toBeUndefined()
+    expect(h.execute).not.toHaveBeenCalled()
+  })
+
+  it('a rejection after cron execution starts propagates and cannot repeat the action', async () => {
+    const h = makeHarness()
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
+    await h.service.createRule('sheet_1', createInput('cron') as never)
+    const err = new Error('action failed')
+    h.execute.mockRejectedValueOnce(err)
+    await vi.advanceTimersByTimeAsync(9 * MIN)
+    await expect(h.answers[0]).rejects.toBe(err)
+    expect(h.execute).toHaveBeenCalledTimes(1)
+  })
+
+  async function dateScan() {
+    const h = makeHarness()
+    const rule = await h.service.createRule('sheet_1', createInput('date_field') as never)
+    h.scan.mockRestore() // use the real scan, with only candidates and claims going to scanSql
+    const sweep = vi.spyOn(h.service, 'sweepDateReminderLedger').mockResolvedValue(0)
+    return { ...h, rule, sweep }
+  }
+
+  it.each([
+    { field: 'unreadable', result: failure, answer: 'retry' },
+    { field: 'missing', result: [], answer: undefined },
+    { field: 'retyped', result: [{ type: 'string' }], answer: undefined },
+  ])('date field $field → skips candidates, answers $answer', async ({ result, answer }) => {
+    const h = await dateScan()
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {})
+    h.queryFn.mockResolvedValueOnce({ rows: [{ enabled: true }] }).mockResolvedValueOnce({ rows: [{ deleted_at: null }] })
+    if (result instanceof Error) h.queryFn.mockRejectedValueOnce(result)
+    else h.queryFn.mockResolvedValueOnce({ rows: result })
+    await vi.advanceTimersByTimeAsync(6 * H)
+    await expect(h.answers[0]).resolves.toBe(answer)
+    if (result instanceof Error) {
+      expect(warn).toHaveBeenCalledWith(expect.any(String), description)
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(failure.message)
+      h.queryFn.mockRejectedValueOnce(result)
+      await expect(h.service.runDateReminderScanNow(h.rule.id)).resolves.toBeUndefined()
+    }
+    expect(h.scanSql).not.toHaveBeenCalled()
+    expect(h.execute).not.toHaveBeenCalled()
+  })
+
+  it('a rejected candidates query asks for retry on the timer and rejects on a manual scan', async () => {
+    const h = await dateScan()
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {})
+    h.sweep.mockRejectedValueOnce(failure)
+    h.scanSql.mockRejectedValue(failure)
+    await vi.advanceTimersByTimeAsync(6 * H)
+    await expect(h.answers[0]).resolves.toBe('retry')
+    expect(h.scanSql).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('sweep failed'), description)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('scan failed'), description)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(failure.message)
+    await expect(h.service.runDateReminderScanNow(h.rule.id)).rejects.toBe(failure)
+    expect(h.execute).not.toHaveBeenCalled()
+  })
+
+  it('a rejected reminder retries the scan but skips the already claimed record', async () => {
+    const h = await dateScan()
+    const due = { rows: [{ id: 'rec_1', data: { fld_due: '2026-06-26' } }] }
+    h.scanSql.mockResolvedValueOnce(due).mockResolvedValueOnce({ rows: [{ record_id: 'rec_1' }] })
+      .mockResolvedValueOnce(due).mockResolvedValueOnce({ rows: [] }) // ON CONFLICT
+    h.execute.mockRejectedValueOnce(new Error('action failed'))
+    await vi.advanceTimersByTimeAsync(6 * H + MIN)
+    await expect(h.answers[0]).resolves.toBe('retry')
+    await expect(h.answers[1]).resolves.toBeUndefined()
+    expect(h.scanSql).toHaveBeenCalledTimes(4)
+    expect(h.execute).toHaveBeenCalledTimes(1)
   })
 })

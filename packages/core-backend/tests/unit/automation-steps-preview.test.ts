@@ -25,6 +25,7 @@ import { activeStepOutputExecutionCount } from '../../src/multitable/automation-
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const FLAGS = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const LARGE_FLAG = 'INTEGRATION_AUTOMATION_LARGE_READS_ENABLED'
 const scope = { actorId: 'u_owner', tenantId: 'tenant_1', sheetId: 'sheet_1', ruleId: 'atr_1' }
 type Row = Record<string, unknown>
 type Read = Parameters<ConnectionCallPort['callRead']>[0]
@@ -104,6 +105,73 @@ describe('a preview', () => {
     actions = [call()]
     expect(await preview()).toMatchObject({ columns: ['code', 'qty'], rows: [{ code: 'SENTINEL-READ', qty: 2 }] })
     expect(await preview({})).toMatchObject({ reason: 'ok' })
+  })
+
+  describe('with large reads enabled', () => {
+    beforeEach(() => {
+      vi.stubEnv(LARGE_FLAG, 'true')
+      const description = describe_()
+      describe_ = () => ({ ...description, mode: 'list_page' })
+    })
+
+    it('returns 1,000 rows from an unnamed read', async () => {
+      actions = [call()]
+      answer = () => rows(Array.from({ length: 1000 }, (_, qty) => ({ code: 'A', qty })))
+      const result = await preview()
+      expect(reads.map((read) => read.largeRead)).toEqual([true])
+      expect(result.rows).toHaveLength(1000)
+      expect(result.rows?.at(-1)).toEqual({ code: 'A', qty: 999 })
+    })
+
+    it('keeps the original output limit for a write-back rule even when writes are disabled', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'false')
+      const rowInput = { columns: { item: 'fld_item' }, writeBack: { fld_qty: 'qty' } }
+      actions = [byRow({ inputs: {}, rowInput }), call()]
+      answer = () => rows(Array.from({ length: 101 }, (_, qty) => ({ code: 'A', qty })))
+      const result = await preview({ recordId: 'rec_1' })
+      expect(result.reason).toBe('output_too_large')
+      expect(reads).toHaveLength(1)
+      expect(reads[0]).not.toHaveProperty('largeRead')
+    })
+
+    it.each([
+      [1001, 1, 'row_cap_reached'], [1000, 1050, 'output_too_large'],
+    ] as const)('withholds all %i rows with %i characters each when over a limit', async (length, width, reason) => {
+      actions = [call({ stepKey: 'found' })]
+      answer = () => rows(Array.from({ length }, (_, qty) => ({ code: 'a'.repeat(width), qty })))
+      const result = await preview()
+      expect(result).toMatchObject({ reason, steps: [{ output: { capReached: reason === 'row_cap_reached', counts: { rows: 0, bytes: 0 } } }] })
+      expect(result).not.toHaveProperty('rows')
+    })
+
+    it('publishes and transforms all 1,000 rows inside a branch for a picked row without write-back', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'true')
+      vi.stubEnv('INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'true')
+      actions = [
+        byRow({ inputs: {} }),
+        { type: 'condition_branch', config: { branches: [{
+          key: 'chosen',
+          conditions: { conditions: [{ fieldId: 'steps.found.output.count', operator: 'equals', value: 1 }] },
+          actions: [call({ stepKey: 'local' }), shape([{ sourceField: 'qty', targetField: 'amount' }], { fromStep: 'local' })],
+        }] } },
+      ]
+      answer = (input) => rows(Array.from({ length: input.automation.stepPath === '0' ? 1 : 1000 }, (_, qty) => ({ code: 'A', qty })))
+      const result = await preview({ recordId: 'rec_1' })
+      expect(reads.map((read) => read.largeRead)).toEqual([true, true])
+      expect(result.steps.map((step) => step.output.counts.rows)).toEqual([1, 1000, 1000])
+      expect(result.rows).toHaveLength(1000)
+      expect(result.rows?.at(-1)).toEqual({ amount: 999 })
+    })
+  })
+
+  it.each(['true', 'false'])('keeps the full creator preview with row fill set to %s', async (value) => {
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
+    vi.stubEnv('INTEGRATION_AUTOMATION_ROW_FILL_ENABLED', value)
+    const writeBack = { fld_qty: 'qty' }
+    actions = [byRow({ rowInput: { columns: { item: 'fld_item' }, writeBack, forEditors: true } })]
+    expect(await preview({ recordId: 'rec_1' })).toMatchObject({
+      reason: 'ok', columns: ['code', 'qty'], rows: [{ code: 'SENTINEL-READ', qty: 2 }], writeBack,
+    })
   })
 
   it('names the rows and columns a transform could not convert, and returns none', async () => {
@@ -492,6 +560,12 @@ describe('the picked row', () => {
 
   it('holds the declared columns only, an empty cell as null', async () => {
     expect(await read({ a: 'f1', b: 'f2' })).toEqual({ a: 'A', b: null })
+  })
+
+  it('for a fill the person needs no export right of their own', async () => {
+    const fill = (extra: Row) => readPickedRow({} as never, { sheetId: 's', recordId: 'rec_1', columns: { a: 'f1' }, fill: true }, allow(access(extra)))
+    expect(await fill({ canExport: false })).toEqual({ a: 'A' })
+    expect(await fill({ canExport: false, canRead: false })).toBeNull()
   })
 
   it.each<[string, Record<string, string>, Partial<PickedRowDependencies> | undefined]>([

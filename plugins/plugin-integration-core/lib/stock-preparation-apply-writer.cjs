@@ -1478,6 +1478,11 @@ function countAttemptedHostWrites(result = {}) {
   return written + failedHostCalls
 }
 
+/** A skipped row needs no write, and a held one waits for a person. */
+function decisionChangesRow({ decision }) {
+  return decision !== DECISIONS.SKIP && decision !== DECISIONS.MANUAL_CONFIRM
+}
+
 function summarizeApplyResultForEvidence(result = {}) {
   const errors = Array.isArray(result.errors) ? result.errors : []
   return {
@@ -1504,6 +1509,7 @@ module.exports = {
   WRITER_PRE_IO_REASONS,
   StockPreparationApplyWriterError,
   applyStockPreparationPlan,
+  decisionChangesRow,
   assertHostFencedWriteSupported,
   // PR-3a (AW-2): the large chunk pre-runs it BEFORE the job turns `running`, so no writer refusal can fire
   // after the job is stored as running (a throw there would strand it — F-7 class).

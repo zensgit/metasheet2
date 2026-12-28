@@ -236,6 +236,8 @@ export interface StockPreparationOperatorProject {
  * been created yet" and "your project is fine and has nothing pending" are the same blank screen.
  */
 export interface StockPreparationOperatorDirectory {
+  /** Only when the shared stock table's last write could not be verified. */
+  pullProgressUnread?: boolean
   /** Requested recent projects with a committed deletion and no current local project root. */
   deletedRecentProjectNos?: string[]
   /** Echo of the tenant the server actually scoped to — a handle, never a business value. */

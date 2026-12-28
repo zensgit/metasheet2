@@ -491,32 +491,293 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
     }
   })
 
-  it('SMW-PAGE: checks the full original permission set and keeps the edit visible on a conflict', async () => {
-    const roleUrl = `${MEMBERS_URL}/custom-roles/${CUSTOM}`
-    const original = ['stock-prep:pull', 'stock-prep:read']
-    const payload = membersPayload({
-      grantableCodes: ['stock-prep:read', 'stock-prep:operate'],
-      customRoles: [role(CUSTOM, { permissionCodes: original })],
-    })
-    answer(() => ok(payload), (url, init) => url === roleUrl && init?.method === 'PATCH'
-      ? refused(409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT') : null)
-    const root = await mountPage({ kind: 'ready', view: clampStockPrepMembersView(payload)! })
-    const operate = `[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:operate"]`
-    expect(root.querySelector(`[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:pull"]`)).toBeNull()
-    root.querySelector<HTMLInputElement>(operate)!.click()
-    await nextTick()
-    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-custom-role-save"]')!.click()
+  it('keeps the other role’s rename on reread and clears the saved edit before reread', async () => {
+    const other = 'stock-prep_c_ffffffff'
+    const roles = [role(CUSTOM, { name: 'A' }), role(other, { name: 'B' })]
+    h.route.query = { tab: 'members' }
+    answer(() => ok(membersPayload({ customRoles: roles })))
+    const root = await mountShell()
+    const name = (id: string) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-members-custom-role-name-${id}"]`)!
+    const save = (id: string) => root.querySelector<HTMLButtonElement>(
+      `[data-testid="stock-prep-members-role-${id}"] [data-testid="stock-prep-members-custom-role-save"]`,
+    )!
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    for (const id of [CUSTOM, other]) {
+      name(id).value += '1'
+      name(id).dispatchEvent(new Event('input'))
+    }
+    roles[0].name = 'A1'
+    h.apiFetch.mockResolvedValueOnce(ok({ roleId: CUSTOM }))
+    save(CUSTOM).click()
     await flush()
+    expect(membersCalls()).toEqual([MEMBERS_URL, `${MEMBERS_URL}/custom-roles/${CUSTOM}`, MEMBERS_URL])
+    expect(name(other).value).toBe('B1')
+    expect(canLeave()).toBe(false)
 
-    const patch = h.apiFetch.mock.calls.find(([url]) => url === roleUrl)
-    expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({
-      permissionCodes: ['stock-prep:read', 'stock-prep:operate'],
-      expectedPermissionCodes: original,
+    let finish!: (response: Response) => void
+    h.apiFetch.mockResolvedValueOnce(ok({ roleId: other })).mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    save(other).click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-members-notice"]')?.textContent).toContain('已保存')
+    expect(save(other).disabled).toBe(true)
+    expect(canLeave()).toBe(true)
+    roles[1].name = 'B1'
+    finish(ok(membersPayload({ customRoles: roles })))
+    await flush()
+  })
+
+  describe('a re-read while a custom role has unsaved edits', () => {
+    const ROLE_URL = `${MEMBERS_URL}/custom-roles/${CUSTOM}`
+    const box = (root: HTMLElement, code: string) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:${code}"]`)!
+    const nameInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>(`[data-testid="stock-prep-members-custom-role-name-${CUSTOM}"]`)!
+    const changedNotice = (root: HTMLElement) => root.querySelector(`[data-testid="stock-prep-members-role-${CUSTOM}"] [data-testid="stock-prep-members-role-changed-by-others"]`)?.textContent ?? null
+    const ticked = (root: HTMLElement) => ['read', 'operate', 'pull'].filter((code) => box(root, code)?.checked)
+    const rename = (root: HTMLElement, value: string) => {
+      nameInput(root).value = value
+      nameInput(root).dispatchEvent(new Event('input'))
+    }
+    /** Another action on the page (turning on one member's plugin access) makes it read the server again. */
+    const reread = async (root: HTMLElement) => {
+      const before = membersCalls().filter((url) => url === MEMBERS_URL).length
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-admit"]')!.click()
+      await flush()
+      expect(membersCalls().filter((url) => url === MEMBERS_URL).length).toBe(before + 1)
+    }
+    const save = async (root: HTMLElement) => {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-members-role-${CUSTOM}"] [data-testid="stock-prep-members-custom-role-save"]`)!.click()
+      await flush()
+      return h.apiFetch.mock.calls.filter(([url]) => url === ROLE_URL).map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+    }
+    /** `server` is the stored role: change it to act as the other administrator. A save is applied to it. */
+    async function open(codes: string[], grantable = ['read', 'operate', 'pull']) {
+      const full = (list: string[]) => list.map((code) => `stock-prep:${code}`)
+      const server = { name: 'A', codes, grantable }
+      const payload = () => membersPayload({
+        grantableCodes: full(server.grantable),
+        customRoles: [role(CUSTOM, { name: server.name, permissionCodes: full(server.codes) })],
+      })
+      answer(() => ok(payload()), (url, init) => {
+        if (url !== ROLE_URL) return null
+        const body = JSON.parse(String(init!.body)) as { name?: string; permissionCodes?: string[]; expectedPermissionCodes?: string[] }
+        if (body.permissionCodes && (body.expectedPermissionCodes?.length !== server.codes.length
+          || !full(server.codes).every(code => body.expectedPermissionCodes?.includes(code)))) {
+          return refused(409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT')
+        }
+        if (body.name !== undefined) server.name = body.name
+        if (body.permissionCodes) server.codes = body.permissionCodes.map((code) => code.replace('stock-prep:', ''))
+        return ok({ roleId: CUSTOM })
+      })
+      const root = await mountPage({ kind: 'ready', view: clampStockPrepMembersView(payload())! })
+      return { root, server }
+    }
+
+    it('keeps edits on 409 and on a failed read, then saves against the newer permissions only after review', async () => {
+      const { root, server } = await open(['read'])
+      const reload = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reload"]')
+      const error = () => root.querySelector('[data-testid="stock-prep-members-error"]')?.textContent
+      rename(root, '采购')
+      box(root, 'operate').click()
+      server.codes = ['read', 'pull']
+      const stale = { name: '采购', permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'] }
+      expect(await save(root)).toEqual([stale])
+      expect(membersCalls()).toEqual([ROLE_URL])
+      expect(error()).toContain('重新读取权限')
+      expect(root.querySelector('[data-testid="stock-prep-members-notice"]')).toBeNull()
+      expect(server.name).toBe('A')
+      expect(ticked(root)).toEqual(['read', 'operate'])
+
+      h.apiFetch.mockResolvedValueOnce(refused(503, 'STOCK_PREP_MEMBERS_BUSY'))
+      reload()!.click()
+      await flush()
+      expect(error()).toContain('稍后重试')
+      expect(nameInput(root).value).toBe('采购')
+      expect(ticked(root)).toEqual(['read', 'operate'])
+      reload()!.click()
+      await flush()
+      expect(membersCalls()).toEqual([ROLE_URL, MEMBERS_URL, MEMBERS_URL])
+      expect(error()).toBeUndefined()
+      expect(reload()).toBeNull()
+      expect(changedNotice(root)).toContain('这个角色刚被别人改过')
+      expect(ticked(root)).toEqual(['read', 'operate', 'pull'])
+      expect(nameInput(root).value).toBe('采购')
+      expect(server.codes).toEqual(['read', 'pull'])
+      expect(await save(root)).toEqual([stale, {
+        name: '采购', permissionCodes: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
+        expectedPermissionCodes: ['stock-prep:read', 'stock-prep:pull'],
+      }])
+      expect(server.codes).toEqual(['read', 'operate', 'pull'])
+      expect(changedNotice(root)).toBeNull()
     })
-    expect(root.querySelector('[data-testid="stock-prep-members-error"]')?.textContent).toContain('重新读取')
-    expect(root.querySelector('[data-testid="stock-prep-members-notice"]')).toBeNull()
-    expect(root.querySelector<HTMLInputElement>(operate)!.checked).toBe(true)
-    expect(membersCalls()).not.toContain(MEMBERS_URL)
+
+    it('an empty baseline guards against newly added hidden grants, even before the first re-read', async () => {
+      const { root, server } = await open([], ['read', 'operate'])
+      box(root, 'read').click()
+      server.codes = ['pull']
+      const stale = { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] }
+      expect(await save(root)).toEqual([stale])
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reload"]')!.click()
+      await flush()
+      expect(box(root, 'read').checked).toBe(true)
+      expect(box(root, 'read').disabled).toBe(true)
+      expect(box(root, 'pull')).toBeNull()
+      expect(await save(root)).toEqual([stale])
+      expect(server.codes).toEqual(['pull'])
+    })
+
+    it('offers a fresh read when the editor lost authority to change the existing permissions', async () => {
+      const { root, server } = await open(['read', 'pull'])
+      rename(root, '采购')
+      box(root, 'pull').click()
+      server.grantable = ['read', 'operate']
+      h.apiFetch.mockResolvedValueOnce(refused(403, 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR'))
+      const stale = { name: '采购', permissionCodes: ['stock-prep:read'], expectedPermissionCodes: ['stock-prep:read', 'stock-prep:pull'] }
+      expect(await save(root)).toEqual([stale])
+      expect(root.querySelector('[data-testid="stock-prep-members-error"]')?.textContent).toContain('不能授予')
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reload"]')!.click()
+      await flush()
+      expect(box(root, 'pull')).toBeNull()
+      expect(box(root, 'read').disabled).toBe(true)
+      expect(nameInput(root).value).toBe('采购')
+      expect(await save(root)).toEqual([stale, { name: '采购' }])
+      expect(server.codes).toEqual(['read', 'pull'])
+    })
+
+    it.each([
+      ['others added a code', ['read'], 'operate', ['read', 'pull'], ['read', 'operate', 'pull']],
+      ['others removed a code', ['read', 'pull'], 'operate', ['read'], ['read', 'operate']],
+      ['others added a code while the user removed one', ['read', 'operate'], 'operate', ['read', 'operate', 'pull'], ['read', 'pull']],
+    ])('%s: it survives, and so does the user\'s own tick', async (_name, start, toggled, others, expected) => {
+      const { root, server } = await open(start)
+      box(root, toggled).click()
+      server.codes = others
+      await reread(root)
+      expect(ticked(root)).toEqual(expected)
+      expect(changedNotice(root)).toContain('这个角色刚被别人改过')
+      expect(changedNotice(root)).not.toContain('名称也被别人改成了')
+      // A second re-read with nothing new keeps both the edit and the notice.
+      await reread(root)
+      expect(ticked(root)).toEqual(expected)
+      expect(changedNotice(root)).not.toBeNull()
+
+      expect(await save(root)).toEqual([{
+        permissionCodes: expected.map((code) => `stock-prep:${code}`),
+        expectedPermissionCodes: others.map((code) => `stock-prep:${code}`),
+      }])
+      expect(ticked(root)).toEqual(expected)
+      expect(changedNotice(root)).toBeNull()
+    })
+
+    it('both renamed: keeps the typed name, says so, and a save leaves the other administrator\'s codes alone', async () => {
+      const { root, server } = await open(['read'])
+      rename(root, '我的名称')
+      server.name = '别人的名称'
+      server.codes = ['read', 'pull']
+      await reread(root)
+      expect(nameInput(root).value).toBe('我的名称')
+      expect(ticked(root)).toEqual(['read', 'pull'])
+      expect(changedNotice(root)).toContain('名称也被别人改成了「别人的名称」')
+      expect(await save(root)).toEqual([{ name: '我的名称' }])
+      expect(server.codes).toEqual(['read', 'pull'])
+      expect(changedNotice(root)).toBeNull()
+    })
+
+    it.each([
+      ['with a re-read in between', true],
+      ['without a re-read', false],
+    ])('both renamed, then the user takes the other name: a later name is not called a clash (%s)', async (_name, readAgain) => {
+      const { root, server } = await open(['read'])
+      box(root, 'operate').click()
+      rename(root, '我的名称')
+      server.name = '别人的名称'
+      await reread(root)
+      expect(changedNotice(root)).toContain('名称也被别人改成了「别人的名称」')
+      rename(root, '别人的名称')
+      await nextTick()
+      if (readAgain) await reread(root)
+      rename(root, '新的名称')
+      await nextTick()
+      // The tick is still the one made before the others' change, so the notice itself stays.
+      expect(changedNotice(root)).toContain('这个角色刚被别人改过')
+      expect(changedNotice(root)).not.toContain('名称也被别人改成了')
+    })
+
+    it('only others renamed: takes the new name, keeps the tick, and does not claim a name was kept', async () => {
+      const { root, server } = await open(['read'])
+      box(root, 'operate').click()
+      server.name = '别人的名称'
+      await reread(root)
+      expect(nameInput(root).value).toBe('别人的名称')
+      expect(changedNotice(root)).toContain('这个角色刚被别人改过')
+      expect(changedNotice(root)).not.toContain('名称也被别人改成了')
+      expect(await save(root)).toMatchObject([{ permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }])
+    })
+
+    it('shows no notice when nobody else changed the role, or when the user has nothing unsaved', async () => {
+      const { root, server } = await open(['read'])
+      box(root, 'operate').click()
+      await reread(root)
+      expect(ticked(root)).toEqual(['read', 'operate'])
+      expect(changedNotice(root)).toBeNull()
+
+      server.codes = ['read', 'pull']
+      await reread(root)
+      expect(changedNotice(root)).not.toBeNull()
+      box(root, 'operate').click()
+      await nextTick()
+      expect(changedNotice(root), 'the user took the edit back').toBeNull()
+      box(root, 'operate').click()
+      await nextTick()
+      expect(changedNotice(root), 'a new edit made on the already up-to-date role').toBeNull()
+      box(root, 'operate').click()
+      server.codes = ['read']
+      await reread(root)
+      expect(ticked(root)).toEqual(['read'])
+      expect(changedNotice(root)).toBeNull()
+    })
+
+    it('never replaces the role with a partial set after someone adds a code the user cannot edit', async () => {
+      const { root, server } = await open(['read'], ['read', 'operate'])
+      box(root, 'operate').click()
+      server.codes = ['read', 'pull']
+      await reread(root)
+      expect(box(root, 'pull')).toBeNull()
+      expect(changedNotice(root)).not.toBeNull()
+      expect(await save(root)).toEqual([])
+      expect(server.codes).toEqual(['read', 'pull'])
+      expect(ticked(root)).toEqual(['read', 'operate'])
+      expect(root.querySelector('[data-testid="stock-prep-members-role-limited"]')?.textContent).toContain('请让有完整权限的管理员修改')
+
+      // Reverting only the ticks leaves the typed name intact. A rename is still allowed.
+      rename(root, '采购')
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-reset-ticks"]')!.click()
+      await nextTick()
+      expect(ticked(root)).toEqual(['read'])
+      expect(await save(root)).toEqual([{ name: '采购' }])
+      expect(server.codes).toEqual(['read', 'pull'])
+    })
+
+    it('keeps a partial editor read-only until the full role becomes editable again', async () => {
+      const { root, server } = await open(['read', 'pull'], ['read', 'operate'])
+      expect(box(root, 'operate').disabled).toBe(true)
+      expect(await save(root)).toEqual([])
+      server.grantable.push('pull')
+      await reread(root)
+      expect(box(root, 'operate').disabled).toBe(false)
+      box(root, 'operate').click()
+      const requests = await save(root)
+      expect(requests).toHaveLength(1)
+      expect([...requests[0].permissionCodes].sort()).toEqual(['stock-prep:operate', 'stock-prep:pull', 'stock-prep:read'])
+    })
+
+    it('a stored code that only now becomes editable stays ticked and is not taken for someone else\'s change', async () => {
+      const { root, server } = await open(['read', 'pull'], ['read', 'operate'])
+      rename(root, '采购')
+      server.grantable = ['read', 'operate', 'pull']
+      await reread(root)
+      expect(ticked(root)).toEqual(['read', 'pull'])
+      expect(nameInput(root).value).toBe('采购')
+      expect(changedNotice(root)).toBeNull()
+    })
   })
 
   it('SMW-PAGE: the add-tables control only exists when project sheets can be listed', async () => {
