@@ -52,6 +52,9 @@ export function readBomRelationsBlock(capabilities: unknown): MetaBomRelationsBl
         && value !== '.' && value !== '..' && !relationIds.has(value)) out[key] = value
     }
   }
+  const project = fields.projectNoFieldId
+  if (typeof project === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(project)
+    && project !== '.' && project !== '..' && !Object.values(out).includes(project)) out.projectNoFieldId = project
   return out as MetaBomRelationsBlock
 }
 

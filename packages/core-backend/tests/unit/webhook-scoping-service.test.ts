@@ -21,9 +21,8 @@ vi.mock('../../src/multitable/webhook-delivery-authority', async (importOriginal
 
 import { WebhookService } from '../../src/multitable/webhook-service'
 
-// The subscription SSRF gate resolves the target before every attempt; a TEST-NET-3 answer (RFC 5737) keeps
-// `hooks.example.test` off real DNS. Nothing is dialled: fetchFn is injected.
-const PUBLIC_LOOKUP = async () => [{ address: '203.0.113.10', family: 4 }]
+// The guard checks a deterministic unicast answer. Every delivery uses an injected fetch.
+const PUBLIC_LOOKUP = async () => [{ address: '198.20.0.0', family: 4 }]
 
 type Op = { kind: string; table: string; data?: unknown }
 

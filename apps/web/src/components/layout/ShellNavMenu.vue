@@ -4,7 +4,6 @@
     class="shell-nav-menu"
     :class="{ 'shell-nav-menu--open': isOpen, 'shell-nav-menu--end': align === 'end' }"
     :data-shell-nav-menu="menuId"
-    @keydown="onKeydown"
     @focusout="onFocusOut"
   >
     <button
@@ -13,16 +12,19 @@
       type="button"
       class="nav-link nav-link--button shell-nav-menu__trigger"
       :class="{ 'shell-nav-menu__trigger--active': active }"
+      :aria-current="inline && active ? 'page' : undefined"
       aria-haspopup="menu"
       :aria-expanded="isOpen ? 'true' : 'false'"
       :aria-controls="panelId"
       :data-shell-nav-menu-trigger="menuId"
+      @keydown="onKeydown"
       @click="onTriggerClick"
     >
       <slot name="trigger">
         <span class="shell-nav-menu__label">{{ label }}</span>
       </slot>
       <svg
+        v-if="!tile"
         class="shell-nav-menu__caret"
         viewBox="0 0 12 12"
         width="10"
@@ -40,15 +42,15 @@
         />
       </svg>
     </button>
-    <!-- v-show, never v-if and never a teleport: the members stay in the document where the nav
-         is, so a gated link is discoverable (by a spec, by a verifier script, by a browser's
-         find-in-page once opened) whether or not the panel is open. -->
+    <!-- Keep members mounted. Only the open mobile grid panel moves to its row end. -->
+    <Teleport :to="tile?.target" :disabled="!tile || !isOpen">
     <div
       v-show="isOpen"
       :id="panelId"
       ref="panelEl"
       class="shell-nav-menu__panel"
       data-shell-nav-menu-panel
+      @keydown="onKeydown"
       @click="onPanelClick"
     >
       <!-- `header` and `footer` sit INSIDE the popup and OUTSIDE the element with role="menu":
@@ -69,6 +71,7 @@
         <slot name="footer" />
       </div>
     </div>
+    </Teleport>
   </div>
 </template>
 
@@ -91,7 +94,12 @@
 // may open with a small heading instead (`shell-nav-menu__group--titled` on the group, then a
 // `shell-nav-menu__group-title` element hidden from assistive technology, with the group named by
 // its `aria-label`). Content that is not a menu item goes in the `header` or `footer` slot.
-import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type Ref } from 'vue'
+
+export type MobileNavTile = {
+  target: HTMLElement | null
+  expanded: Ref<HTMLButtonElement | null>
+}
 
 const props = withDefaults(defineProps<{
   /** Trigger text (unless the `trigger` slot replaces it) and the menu's accessible name. */
@@ -100,6 +108,8 @@ const props = withDefaults(defineProps<{
   menuId?: string
   /** True when one of the member routes is the current route. */
   active?: boolean
+  inline?: boolean
+  tile?: MobileNavTile
   /** Which trigger edge the panel hangs from. It is kept inside the viewport either way. */
   align?: 'start' | 'end'
   /** Any value that changes on navigation. A change closes the menu. */
@@ -122,6 +132,7 @@ const triggerEl = ref<HTMLButtonElement | null>(null)
 const panelEl = ref<HTMLElement | null>(null)
 const itemsEl = ref<HTMLElement | null>(null)
 const isOpen = ref(false)
+const inline = computed(() => props.inline || !!props.tile)
 let waitingForFocus: 'first' | 'last' | undefined
 
 const VIEWPORT_MARGIN_PX = 8
@@ -149,6 +160,7 @@ function fitPanelInViewport(): void {
   panel.style.left = ''
   panel.style.right = ''
   panel.style.maxHeight = ''
+  if (inline.value) return
   const rect = panel.getBoundingClientRect()
   if (rect.width === 0) return
   const viewportWidth = document.documentElement.clientWidth || window.innerWidth
@@ -202,7 +214,8 @@ function unbindWhileOpen(): void {
 async function open(options: { focus?: 'first' | 'last' } = {}): Promise<void> {
   if (!isOpen.value) {
     isOpen.value = true
-    bindWhileOpen()
+    if (props.tile) props.tile.expanded.value = triggerEl.value
+    if (!inline.value) bindWhileOpen()
   }
   await nextTick()
   if (!isOpen.value) return
@@ -231,6 +244,7 @@ watch(() => props.itemsPending, (pending) => {
 function close(options: { restoreFocus?: boolean } = {}): void {
   if (!isOpen.value) return
   isOpen.value = false
+  if (props.tile && props.tile.expanded.value === triggerEl.value) props.tile.expanded.value = null
   waitingForFocus = undefined
   unbindWhileOpen()
   if (options.restoreFocus) triggerEl.value?.focus()
@@ -290,6 +304,8 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function onFocusOut(event: FocusEvent): void {
+  // Collapsing an inline group here would move the target before click.
+  if (inline.value) return
   // Only a KNOWN destination outside the menu closes it. `relatedTarget` is null when focus goes
   // nowhere the page can see (a click on a button in a browser that does not focus buttons);
   // closing on that would close the menu under the trigger's own click and reopen it.
@@ -308,8 +324,11 @@ function onPanelClick(event: MouseEvent): void {
 }
 
 watch(() => props.closeKey, () => close())
+watch(() => props.tile?.expanded.value, active => {
+  if (props.tile && active !== triggerEl.value) close()
+})
 
-onBeforeUnmount(unbindWhileOpen)
+onBeforeUnmount(() => close())
 
 defineExpose({ isOpen, open, close, toggle })
 </script>

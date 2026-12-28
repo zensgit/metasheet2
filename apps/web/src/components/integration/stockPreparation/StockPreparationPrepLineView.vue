@@ -500,7 +500,7 @@ watch(statusFilter, reloadList)
   color: var(--ms-text-1);
   font-variant-numeric: tabular-nums;
   font-weight: var(--ms-font-weight-title);
-  font-size: 18px;
+  font-size: var(--ms-font-size-section-title);
 }
 
 .sp-line__chips {
@@ -514,7 +514,7 @@ watch(statusFilter, reloadList)
   display: inline-block;
   margin-left: var(--ms-space-1);
   color: var(--ms-text-3);
-  font-size: 11px;
+  font-size: 12px;
   word-break: break-all;
 }
 

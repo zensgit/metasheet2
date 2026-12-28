@@ -37,6 +37,7 @@ export const USER_RECYCLE_RESCRUB_CONFIRM_TEXT_EN = 'Rescrub now'
 export const USER_RECYCLE_RESCRUB_CONFIRM_TEXTS = [USER_RECYCLE_RESCRUB_CONFIRM_TEXT, USER_RECYCLE_RESCRUB_CONFIRM_TEXT_EN] as const
 export const USER_TOMBSTONE_NAME = '已清除用户'
 export const USER_RECYCLE_SWEEP_BATCH = 100
+const YIDA_OWNER_PROTECTED = 'YIDA_OWNER_PROTECTED'
 const recycleLogger = new Logger('UserRecycle')
 
 /**
@@ -278,6 +279,25 @@ function item(
   return { index, ok, email, userId, code, message }
 }
 
+// Called after the exclusive namespace key and users row lock. Registration
+// holds the shared key through commit, so read the immutable slot in a fresh
+// statement snapshot. Recycle never needs the registration slot lock.
+async function yidaOwnerRefusal(client: RecycleClient, input: { userId: string; index: number }): Promise<BatchItemResult | null> {
+  const probe = await client.query(
+    `SELECT to_regclass('integration_yida_initialization_anchor') IS NOT NULL AS installed,
+            current_setting('transaction_isolation') AS isolation`,
+  )
+  const row = probe.rows.length === 1 ? probe.rows[0] : undefined
+  if (row?.installed === false) return null
+  if (row?.installed !== true || row.isolation !== 'read committed') throw new Error('YiDa owner check unavailable')
+  const owner = await client.query(
+    'SELECT 1 FROM integration_yida_initialization_anchor WHERE slot = 1 AND owner_id = $1',
+    [input.userId],
+  )
+  if (owner.rows.length === 0) return null
+  return item(input.index, input.userId, null, false, YIDA_OWNER_PROTECTED, '此账号为宜搭固定登记账号，请保留，不要删除。已在回收站的请先恢复。')
+}
+
 export async function applyRecycleMove(
   client: RecycleClient,
   input: { userId: string; actorId: string; retentionDays: number; index: number; now?: Date },
@@ -307,6 +327,8 @@ export async function applyRecycleMove(
   if (textOrNull(row.deleted_at)) {
     return item(input.index, input.userId, email, true, 'ALREADY_IN_RECYCLE', '已在回收站')
   }
+  const refusal = await yidaOwnerRefusal(client, input)
+  if (refusal) return refusal
   if (await isLastSignInPlatformAdmin(client, input.userId)) {
     return item(input.index, input.userId, email, false, 'LAST_PLATFORM_ADMIN', '至少保留一名可登录的平台管理员')
   }
@@ -411,6 +433,8 @@ export async function applyRecyclePurge(
       return item(input.index, input.userId, null, false, 'STALE_RECYCLE_CANDIDATE', '清除候选已变化')
     }
   }
+  const refusal = await yidaOwnerRefusal(client, input)
+  if (refusal) return refusal
   const passwordHash = input.passwordHash ?? await buildUnusablePasswordHash()
   await client.query(`DELETE FROM user_login_aliases WHERE user_id = $1`, [input.userId])
   const integrationRows = await client.query(
@@ -806,6 +830,9 @@ export async function scrubPurgedUserIdentity(
   const aliases = [input.email, input.username, input.mobile]
     .map((value) => (value ? value.trim().toLowerCase() : ''))
     .filter((value) => value.length > 0)
+  if (await relationExists(client, 'directory_member_contacts')) {
+    await client.query('DELETE FROM directory_member_contacts WHERE user_id = $1', [input.userId])
+  }
   if (await relationExists(client, 'directory_account_links')) {
     if (await relationExists(client, 'directory_accounts')) {
       await client.query(
@@ -829,7 +856,9 @@ export async function scrubPurgedUserIdentity(
            SELECT directory_account_id
            FROM directory_account_links
            WHERE local_user_id = $1
-             AND link_status = 'linked'
+             AND (link_status = 'linked' OR (
+               account.provider = 'local' AND link_status = 'profile' AND match_strategy = 'local_member_profile'
+             ))
          )`,
         [input.userId, USER_TOMBSTONE_NAME, input.at],
       )
@@ -837,7 +866,9 @@ export async function scrubPurgedUserIdentity(
     await client.query(
       `UPDATE directory_account_links
        SET local_user_id = NULL,
-           link_status = CASE WHEN link_status = 'linked' THEN 'unlinked' ELSE link_status END,
+           link_status = CASE WHEN link_status = 'linked'
+             OR (link_status = 'profile' AND match_strategy = 'local_member_profile')
+             THEN 'unlinked' ELSE link_status END,
            updated_at = $2::timestamptz
        WHERE local_user_id = $1`,
       [input.userId, input.at],
@@ -1133,6 +1164,9 @@ export async function purgeRecycleUsers(input: {
       if (!isUserAccessBusyError(error)) throw error
       results.push(recycleBusyItem(row))
       continue
+    }
+    if (actorType === 'system' && outcome.code === YIDA_OWNER_PROTECTED) {
+      recycleLogger.logWithoutRequestContext('info', 'User recycle sweeper skipped an account', { code: YIDA_OWNER_PROTECTED })
     }
     if (outcome.ok) invalidateUserPerms(row.userId)
     // A purged account has its watermark written, also when it was purged before: submitting the

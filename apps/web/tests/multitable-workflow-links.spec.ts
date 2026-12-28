@@ -48,13 +48,13 @@ function mount(render: () => ReturnType<typeof h>) {
 }
 function plan(input: { recordIds: string[]; templateLink: TemplateLinkRef }, instanceId: string | null = null) {
   return { id: 'plan', sheetId: 's/1', workflow: { templateLink: input.templateLink },
-    fields: [{ id: 'person', type: 'person' }, { id: 'title', type: 'string' }], groups: [{
+    fields: [{ id: 'person', name: 'Owner', type: 'person' }, { id: 'title', name: 'Material name', type: 'string' }], groups: [{
     id: 'group', instanceId, revision: 'reviewed', records: input.recordIds.map(id => ({
       id, label: 'internal-person-id', data: { person: 'internal-person-id', title: 'Material ' + id }, changed: false,
     })),
   }] }
 }
-function start(ids = ['one', 'two'], sheet: { sheetId?: string; fields?: MetaField[]; rows?: MetaRecord[] } = {}) {
+function start(ids = ['one', 'two'], sheet: { sheetId?: string; fields?: MetaField[]; rows?: MetaRecord[]; projectNoFieldId?: string } = {}) {
   const client = {
     listApprovalTemplates: vi.fn(),
     getBatchWorkflowForm: vi.fn(async (_sheet: string, id: string) => ({
@@ -80,6 +80,51 @@ beforeEach(() => { useLocale().setLocale('en'); fetchApi.mockReset(); signIn('us
 afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); localStorage.removeItem('auth_token') })
 
 describe('start a linked workflow', () => {
+  it.each([[403, '不能从这里发起流程：可能没有审批权限，也可能不能再查看这张表'], [500, '无法读取本表可发起的流程，请重试']])('says whether trying again can help (%i)', async (status, says) => {
+    useLocale().setLocale('zh-CN')
+    fetchApi.mockResolvedValue(new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_SUBMIT_FAILED' } }), { status }))
+    start()
+    await click('linked-workflow-start')
+    expect(document.body.textContent).toContain(says)
+    if (status === 403) expect(document.body.textContent).not.toContain('请重试')
+  })
+  it('reviews project and material labels without showing a technical key or a post answer', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 1, links: [templates[0]] }))
+    const client = start()
+    client.previewBatchPush.mockImplementationOnce(async (_sheet, input) => {
+      const next = plan(input)
+      next.fields = ['项目号', '技术键', '物料编码', '名称', '图号'].map(name => ({ id: name, name, type: 'string' }))
+      const [first, second] = next.groups[0].records
+      Object.assign(first.data, { 项目号: 'P2', 技术键: '{"key":1}', 物料编码: 'M1', 名称: 'Post result', 图号: 'D4' })
+      Object.assign(second.data, { 项目号: '{"key":2}', 名称: 'Post result' })
+      return next
+    })
+    const route = { groupId: 'group', position: 0, labelFieldIds: ['项目号', '技术键', '物料编码', '图号'],
+      preview: { truncated: false, route: [{ nodeKey: 'both', nodeLabel: 'Fill', assignees: [] }] } }
+    client.previewBatchRoute.mockResolvedValueOnce([route])
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'review')
+    await previewed()
+    expect([...get('linked-workflow-review').querySelectorAll('li')].map(item => item.textContent)).toEqual(['P2 · M1 · D4', 'Row 2'])
+  })
+  it('warns about a pending workflow without blocking confirmation and clears the notice on a new preview', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 1, links: [templates[0]], pullBatches }))
+    const client = start()
+    const route = { groupId: 'group', position: 0, pendingOverlap: { count: 1, latestSentAt: '2026-12-25T13:39:00Z' },
+      preview: { truncated: false, route: [{ nodeKey: 'both', nodeLabel: 'Fill', assignees: [] }] } }
+    client.previewBatchRoute.mockResolvedValueOnce([route])
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'review')
+    await previewed()
+    expect(get('batch-pending-overlap').textContent).toContain('1 record is already in a pending workflow (last sent 12-25 21:39)')
+    useLocale().setLocale('zh-CN'); await flush()
+    expect(get('batch-pending-overlap').textContent).toContain('其中有 1 条记录已在进行中的流程里（最近一次 12-25 21:39 发起）')
+    expect(get('record-approval-submit').disabled).toBe(false)
+    await change('linked-workflow-source', '0')
+    expect(document.querySelector('[data-testid=batch-pending-overlap]')).toBeNull()
+    await previewed()
+    expect(document.querySelector('[data-testid=batch-pending-overlap]')).toBeNull()
+  })
   it('only lists linked options, pins the chosen version, reviews the exact PLM batch and sends once', async () => {
     fetchApi.mockResolvedValue(ok({ version: 7, links: templates, pullBatches }))
     const client = start()
@@ -398,6 +443,74 @@ describe('start a linked workflow', () => {
     await previewed()
     await click('record-approval-submit')
     expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'a', definitionId: 'v1', formData: { number: 'typed' } }, 'reviewed')
+  })
+  it.each([
+    { change: 'corrected', sent: 'P-2' },
+    { change: 'corrected', typed: 'typed', sent: 'typed' },
+    { change: 'removed', sent: '' },
+    { change: 'removed', typed: 'typed', sent: 'typed' },
+    { change: 'renamed', sent: '' },
+    { change: 'renamed', projectNoFieldId: 'project', sent: 'P-2' },
+    { change: 'retyped', sent: '' },
+  ])('uses the reviewed project column ($change, typed=$typed, bound=$projectNoFieldId)', async ({ change: edit, typed, sent, projectNoFieldId }) => {
+    fetchApi.mockResolvedValue(ok({ version: 7, links: [templates[0]], pullBatches }))
+    const client = start(['one'], {
+      projectNoFieldId, fields: [{ id: 'project', name: '项目号', type: 'string' }], rows: [{ id: 'one', version: 1, data: { project: 'P-1' } }],
+    })
+    client.getBatchWorkflowForm.mockResolvedValue({ definitionId: 'v1', independentNodeKeys: [],
+      template: { id: 'a', status: 'published', formFields: [{ id: 'number', type: 'text', label: '项目号', required: false }] } })
+    // The grid predates the latest row and field permissions. A different column outside
+    // the visible grid must not become the project number when the original disappears.
+    client.previewBatchPush.mockImplementation(async (_sheet, input) => {
+      const now = plan(input)
+      if (edit === 'removed') {
+        now.fields.push({ id: 'other', name: '项目号', type: 'string' })
+        Object.assign(now.groups[0].records[0].data, { other: 'hidden' })
+      } else {
+        now.fields.push({ id: 'project', name: edit === 'renamed' ? '订单号' : '项目号', type: edit === 'retyped' ? 'number' : 'string' })
+        Object.assign(now.groups[0].records[0].data, { project: 'P-2' })
+      }
+      return now
+    })
+    await click('linked-workflow-start')
+    await flush()
+    expect(get<HTMLInputElement>('record-approval-field-number').value).toBe('P-1')
+    if (typed) await change('record-approval-field-number', typed)
+    await vi.waitFor(() => {
+      expect(get<HTMLInputElement>('record-approval-field-number').value).toBe(sent)
+      expect(get('record-approval-submit').disabled).toBe(false)
+    }, { timeout: 3000 })
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'a', definitionId: 'v1', formData: sent ? { number: sent } : {} }, 'reviewed')
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(typed ? 1 : 2)
+  })
+  it('keeps the other loaded rows when switching between a reviewed selection and a pull batch', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 7, links: [templates[0]], pullBatches }))
+    const client = start(['one'], {
+      fields: [{ id: 'project', name: '项目号', type: 'string' }],
+      rows: ['one', ...pullBatches[0].recordIds].map(id => ({ id, version: 1, data: { project: id === 'one' ? 'P-1' : 'P-3' } })),
+    })
+    client.getBatchWorkflowForm.mockResolvedValue({ definitionId: 'v1', independentNodeKeys: [],
+      template: { id: 'a', status: 'published', formFields: [{ id: 'number', type: 'text', label: '项目号', required: false }] } })
+    client.previewBatchPush.mockImplementation(async (_sheet, input) => {
+      const now = plan(input)
+      now.fields.push({ id: 'project', name: '项目号', type: 'string' })
+      for (const row of now.groups[0].records) Object.assign(row.data, { project: row.id === 'one' ? 'P-2' : 'P-4' })
+      return now
+    })
+    await click('linked-workflow-start')
+    const value = () => get<HTMLInputElement>('record-approval-field-number').value
+    await previewed()
+    expect(value()).toBe('P-2')
+    await change('linked-workflow-source', '0')
+    expect(value()).toBe('P-3')
+    await previewed()
+    expect(value()).toBe('P-4')
+    await change('linked-workflow-source', 'selection')
+    expect(value()).toBe('P-2')
+    await previewed()
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'a', definitionId: 'v1', formData: { number: 'P-2' } }, 'reviewed')
   })
 })
 

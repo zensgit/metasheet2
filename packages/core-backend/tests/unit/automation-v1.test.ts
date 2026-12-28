@@ -127,6 +127,8 @@ export function sheetMemberRosterRows(
   return null
 }
 
+const PUBLIC_WEBHOOK_ADDRESS = '198.20.0.0'
+
 function createMockDeps(overrides: Partial<AutomationDeps> = {}): AutomationDeps {
   return {
     eventBus: new EventBus(),
@@ -147,10 +149,7 @@ function createMockDeps(overrides: Partial<AutomationDeps> = {}): AutomationDeps
       return { rows: [], rowCount: 0 }
     }),
     fetchFn: vi.fn(async () => new Response('OK', { status: 200 })) as unknown as typeof fetch,
-    // G05: `send_webhook` is SSRF-gated and the gate resolves the target name. Inject a deterministic
-    // PUBLIC resolution (TEST-NET-3, RFC 5737 — documentation-only, not routable) so these specs never
-    // touch real DNS. The seam supplies ADDRESSES only; the gate still judges them.
-    ssrfLookupFn: async () => [{ address: '203.0.113.10', family: 4 }],
+    ssrfLookupFn: async () => [{ address: PUBLIC_WEBHOOK_ADDRESS, family: 4 }],
     ...overrides,
   }
 }
@@ -5003,6 +5002,42 @@ describe('AutomationService — Rule CRUD', () => {
     expect(queryFn).not.toHaveBeenCalled()
   })
 
+  it('updateRule refuses a stale edit before writing and accepts the same millisecond in another time zone', async () => {
+    const stored = makeRuleRow({ updated_at: new Date('2026-01-01T00:00:00.001Z') })
+    const edit = { name: 'Updated' }
+    dbExecuteTakeFirstResults.push(stored, stored)
+    dbExecuteResults.push([{ ...stored, ...edit }])
+
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1', '2026-01-01T00:00:00.000Z'))
+      .rejects.toMatchObject({ code: 'AUTOMATION_RULE_CHANGED' })
+    expect(dbSetCalls).toHaveLength(0)
+
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1', '2026-01-01T08:00:00.001+08:00'))
+      .resolves.toMatchObject(edit)
+    expect(dbSetCalls).toHaveLength(1)
+    expect(dbSetCalls[0]).not.toHaveProperty('expectedUpdatedAt')
+  })
+
+  it('updateRule retries a lost write only when the caller did not supply a version', async () => {
+    const version = '2026-01-01T00:00:00.000Z'
+    const stored = makeRuleRow({ updated_at: new Date(version) })
+    const changed = makeRuleRow({ updated_at: new Date('2026-01-01T00:00:00.001Z') })
+    const edit = { name: 'Updated' }
+    const getRule = vi.spyOn(service, 'getRule')
+    dbExecuteTakeFirstResults.push(stored, changed)
+    dbExecuteResults.push([], [{ ...changed, ...edit }])
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1')).resolves.toMatchObject(edit)
+    expect(getRule).toHaveBeenCalledTimes(2)
+    expect(dbSetCalls).toHaveLength(2)
+
+    dbExecuteTakeFirstResults.push(stored, changed)
+    dbExecuteResults.push([], [{ ...changed, ...edit }])
+    await expect(service.updateRule('atr_1', 'sheet_1', edit, 'u1', version))
+      .rejects.toMatchObject({ code: 'AUTOMATION_RULE_CHANGED' })
+    expect(getRule).toHaveBeenCalledTimes(3)
+    expect(dbSetCalls).toHaveLength(3)
+  })
+
   it('A6-2: updateRule accepts wait_for_callback with workflow_job_v1', async () => {
     dbExecuteTakeFirstResults.push(makeRuleRow({
       action_type: 'update_record',
@@ -6614,7 +6649,7 @@ describe('AutomationService — A6-1 opt-in path choice', () => {
 
     const execution = await service.executeRule(execRule({
       executionMode: 'workflow_job_v1',
-      actions: [{ type: 'send_webhook', config: { url: 'https://example.com/hook' } }],
+      actions: [{ type: 'send_webhook', config: { url: `https://${PUBLIC_WEBHOOK_ADDRESS}/hook` } }],
     }), { recordId: 'r1', data: {} })
 
     expect(execution.status).toBe('success')
@@ -6633,7 +6668,7 @@ describe('AutomationService — A6-1 opt-in path choice', () => {
 
     await expect(service.executeRule(execRule({
       executionMode: 'workflow_job_v1',
-      actions: [{ type: 'send_webhook', config: { url: 'https://example.com/hook' } }],
+      actions: [{ type: 'send_webhook', config: { url: `https://${PUBLIC_WEBHOOK_ADDRESS}/hook` } }],
     }), { recordId: 'r1', data: {} })).rejects.toThrow('parent execution insert failed')
     expect(fetchFn).not.toHaveBeenCalled()
   })

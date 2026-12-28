@@ -18,7 +18,7 @@ import { createApp, h as render, nextTick, ref, type App as VueApp } from 'vue'
 //   Q-17 projects removed from the list can still be found.
 //   Q-18 an old link's status says how many projects this list groups elsewhere.
 //   Q-19 a filtered link says nothing about matches while the list is being read, and after a failed
-//        read speaks only for the projects this computer remembers.
+//        read speaks only for the projects this computer remembers. Neither state gives a count or a total.
 // The URL half (which keys are written, the old `?tab=`) is in StockPreparationWorkspace.spec.ts.
 
 const h = vi.hoisted(() => ({ locale: 'zh-CN' as string, apiFetch: vi.fn() }))
@@ -93,7 +93,7 @@ async function flush(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
 }
-async function mount(input: { directory?: Row | null; loaded?: boolean; memory?: StockPrepRecentProjectEntry[]; targets?: Row[]; query?: Record<string, unknown> } = {}): Promise<void> {
+async function mount(input: { canPull?: boolean; directory?: Row | null; loaded?: boolean; memory?: StockPrepRecentProjectEntry[]; targets?: Row[]; query?: Record<string, unknown> } = {}): Promise<void> {
   app?.unmount()
   root.innerHTML = ''
   emitted = []
@@ -103,6 +103,7 @@ async function mount(input: { directory?: Row | null; loaded?: boolean; memory?:
       scope: SCOPE,
       directory: (input.directory === undefined ? three() : input.directory) as never,
       directoryLoaded: input.loaded ?? true,
+      canPull: input.canPull ?? true,
       memory: input.memory ?? [],
       projectTargets: input.targets ? { count: input.targets.length, limit: 200, items: input.targets } as never : null,
       listQuery: input.query ? stockPrepListQueryFromRoute(input.query) : null,
@@ -241,6 +242,10 @@ describe('更多筛选 (Q-01 / Q-06 / Q-09 / Q-14 / Q-17)', () => {
     // An old 项目查询 link always listed them.
     await mount({ query: { tab: 'project-query' } })
     expect(listed()).toEqual([A, B, C])
+    await mount({ query: { removed: '1' }, directory: directory([row(B), row(C)]) })
+    card(B).querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-card-remove"]')!.click()
+    await flush()
+    expect(home('removed-notice')!.textContent).toContain('已标记为从列表移除；因为勾选了一起显示，它仍在下面。')
   })
 })
 
@@ -325,6 +330,26 @@ describe('a filtered link before the list is read, or when it cannot be (Q-19)',
     await flush()
     expect(listed()).toEqual([A])
   })
+
+  it.each([
+    ['being read', false, {}], ['being read', false, { q: '甲项目' }],
+    ['unreadable', true, {}], ['unreadable', true, { q: '甲项目' }],
+  ] as const)('gives no total and no chip count while the list is %s (loaded: %s, link %o)', async (_state, loaded, query) => {
+    await mount({ directory: null, loaded, memory, query })
+    const filtered = 'q' in query
+    expect(listed()).toEqual(filtered ? [] : [A])
+    const chips = [...home('filters')!.querySelectorAll('button')].map((button) => button.textContent!.trim())
+    expect(chips.slice(0, 2)).toEqual(['全部', '待确认'])
+    expect(chips.join('')).not.toMatch(/\d/)
+    expect(get('stock-prep-home-project-total')).toBeNull()
+    const footer = get('stock-prep-home-footer')!
+    expect(footer.textContent).not.toMatch(/共 \d+ 个项目/)
+    expect(footer.textContent!.includes('已筛选')).toBe(filtered)
+
+    await mount({ memory, query })
+    expect(chip('all')).toBe(filtered ? '全部1' : '全部3')
+    expect(get('stock-prep-home-project-total')!.textContent).toBe(filtered ? '共 1 个项目' : '共 3 个项目')
+  })
 })
 
 describe('项目摘要 (Q-04 / Q-07 / Q-08 / Q-15)', () => {
@@ -364,9 +389,10 @@ describe('项目摘要 (Q-04 / Q-07 / Q-08 / Q-15)', () => {
 
   it('says a failed read in words, and says when the project is not in the filtered list', async () => {
     await mount({ query: { q: '乙', sel: A } })
-    expect(summary('error')!.textContent).toContain('还没有数据')
+    expect(summary('error')!.textContent).toContain('还没有拉取过，点「拉取」把数据拉进来。')
     expect(summary('outside-list')).not.toBeNull()
-    await mount({ query: { q: '甲', sel: A } })
+    await mount({ query: { q: '甲', sel: A }, canPull: false })
+    expect(summary('error')!.textContent).toContain('还没有拉取过，请联系负责拉取的同事。')
     expect(summary('outside-list')).toBeNull()
   })
 

@@ -128,6 +128,12 @@ test('按登记表核对项目状态、有效明细、更新日期及导出前�
   const { log, reads } = await openRegisteredProjects(page)
   const rows = page.getByTestId(home + '-card')
   await expect(rows).toHaveCount(samples.length)
+  await expect(page.getByRole('heading', { name: '备料工作台' })).toHaveCSS('font-size', '20px')
+  await expect(page.getByTestId(home + '-search')).toHaveCSS('font-size', '14px')
+  await expect(page.getByTestId('stock-prep-navigation-toggle')).toHaveCSS('font-size', '14px')
+  await expect(rows.first().locator('.sp-home__card-name')).toHaveCSS('font-size', '15px')
+  await expect(rows.first().getByTestId(home + '-card-badge')).toHaveCSS('font-size', '13px')
+  await expect(rows.first().getByTestId(home + '-card-rows')).toHaveCSS('font-size', '14px')
   for (const [index, { count, status }] of samples.entries()) {
     const card = cardFor(page, index)
     await expect(card.getByTestId(home + '-card-rows')).toHaveText(count + ' 行')
@@ -328,7 +334,7 @@ test('桌面项目列表按名称与状态筛选、清空，再由表设置进�
   await expect(page.getByTestId('stock-prep-project-board-status')).toBeVisible()
   await expect(page.getByTestId('stock-prep-project-yida-admin-only')).toContainText('请联系平台管理员')
   await expect(page.getByTestId('stock-prep-project-board-yida')).toHaveCount(0)
-  await expect(page.getByTestId('stock-prep-project-board-yida-preview-toggle')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-project-yida-toggle')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('single-project-board.png') })
   const switchButton = page.getByTestId('stock-prep-project-board-switch')
   await switchButton.focus()
@@ -351,6 +357,10 @@ test('390px 屏幕可浏览列表并用键盘定位唯一搜索框及打开帮�
   await page.screenshot({ path: testInfo.outputPath('narrow-project-list.png') })
 
   const quick = page.getByTestId('stock-prep-home-quick-open')
+  await expect(page.getByTestId(home + '-search')).toHaveCSS('font-size', '16px')
+  for (const target of [quick, page.getByTestId(home + '-search'), page.getByTestId(home + '-card-open').first()]) {
+    expect((await target.boundingBox())?.height).toBeGreaterThanOrEqual(36)
+  }
   await expect(quick).toHaveAccessibleName(/\S/)
   await quick.focus()
   await page.keyboard.press('Enter')

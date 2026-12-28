@@ -249,6 +249,7 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
             <el-option value="date" data-value="date" :label="automationLabel('reshape.date', isZh)" />
             <el-option value="datetime" data-value="datetime" :label="automationLabel('reshape.dateTime', isZh)" />
           </el-select>
+          <div class="ms-tr__hint">{{ automationLabel('reshape.dateHint', isZh) }}</div>
         </template>
 
         <template v-else-if="fn.fn === 'defaultValue'">

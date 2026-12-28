@@ -4,6 +4,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { planRuntime, deleteRuntime, runtimeFenceKeys } = require('../lib/stock-preparation-project-delete-runtime.cjs')
 const { sheetWriteScopeKey } = require('../lib/stock-preparation-project-write-lock.cjs')
+const { SHARED_WRITE_MARK_KEY_PREFIX } = require('../lib/stock-preparation-shared-write-marks.cjs')
 
 const scope = { tenantId: 'tenant-synthetic', projectNo: 'DEMO' }
 const sheets = { dedicatedSheetId: 'own', ownedTargetSheetIds: ['shared', 'own'] }
@@ -15,6 +16,9 @@ function reader(rows, legacy = []) {
       if (sql.includes('WITH candidates AS')) return legacy
       assert.deepEqual(params[7], ['own'])
       assert.deepEqual(params[8], ['shared'])
+      // A project created again under the same number must not start with the old one's unfinished write.
+      assert.match(sql, /starts_with\(kv\.key, \$21\)\) AND kv\.value->>'tenantId' = \$2 AND kv\.value->>'projectNo' = \$3/)
+      assert.equal(params[20], SHARED_WRITE_MARK_KEY_PREFIX)
       assert.deepEqual(params[11], [sheetWriteScopeKey('own')])
       assert.deepEqual(params[12], [sheetWriteScopeKey('shared')])
       return rows

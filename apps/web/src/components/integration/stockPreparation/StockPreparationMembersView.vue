@@ -81,6 +81,43 @@
         <p v-if="role.locked" class="sp-members__warn" data-testid="stock-prep-members-role-locked" role="status">
           {{ lockedNotice() }}
         </p>
+        <p
+          v-if="changedByOthers[role.id] && hasUnsavedEdits(role.id)"
+          class="sp-members__warn"
+          data-testid="stock-prep-members-role-changed-by-others"
+          role="status"
+        >
+          {{ bi(
+            '这个角色刚被别人改过。页面已换成最新内容，您没保存的修改还留着，请看一遍再保存。',
+            'Someone else just changed this role. The page now shows the latest version and your unsaved changes are still here; check them before you save.',
+          ) }}
+          <template v-if="changedByOthers[role.id].name && rolePatch(role.id).name !== undefined">
+            {{ bi(
+              `名称也被别人改成了「${role.name || role.id}」，这里留着您填的名称，保存后会用您的。`,
+              `They also renamed it to "${role.name || role.id}". The name you typed is kept and will be used when you save.`,
+            ) }}
+          </template>
+        </p>
+        <p
+          v-if="role.editable && hasUneditableCodes(role)"
+          class="sp-members__warn"
+          data-testid="stock-prep-members-role-limited"
+          role="status"
+        >
+          {{ bi(
+            '这个角色有您不能授予的权限。您可以改名称，权限请让有完整权限的管理员修改。',
+            'This role has permissions you cannot grant. You can rename it. Ask an administrator with all its permissions to change them.',
+          ) }}
+          <template v-if="rolePatch(role.id).permissionCodes !== undefined">
+            {{ bi('要保存名称，请先撤回未保存的勾选。', 'Discard your pending checkbox changes before saving the name.') }}
+            <button
+              type="button"
+              data-testid="stock-prep-members-reset-ticks"
+              :disabled="busy"
+              @click="edits[role.id].codes = [...baselines[role.id].codes]"
+            >{{ bi('撤回勾选修改', 'Discard checkbox changes') }}</button>
+          </template>
+        </p>
         <div v-if="role.editable" class="sp-members__edit">
           <input
             v-model="edits[role.id].name"
@@ -93,6 +130,7 @@
             <input
               v-model="edits[role.id].codes"
               type="checkbox"
+              :disabled="hasUneditableCodes(role)"
               :value="code"
               :data-testid="`stock-prep-members-custom-role-code-${role.id}-${code}`"
             >
@@ -101,8 +139,8 @@
           <button
             type="button"
             data-testid="stock-prep-members-custom-role-save"
-            :disabled="busy"
-            @click="saveRole(role.id)"
+            :disabled="busy || (hasUneditableCodes(role) && rolePatch(role.id).permissionCodes !== undefined)"
+            @click="saveRole(role)"
           >
             {{ bi('保存', 'Save') }}
           </button>
@@ -191,6 +229,7 @@
 //   * appoint / revoke / plugin admission → the EXISTING /api/admin/role-delegation routes.
 // The page never offers appointing the main administrator (ADR §11.7); the client also refuses it.
 import { computed, reactive, ref, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import StockPreparationMembersList from './StockPreparationMembersList.vue'
 import StockPreparationMembersAppointForm from './StockPreparationMembersAppointForm.vue'
 import { useLocale } from '../../../composables/useLocale'
@@ -232,8 +271,13 @@ const failure = ref<{ zh: string; en: string; code: string | null } | null>(null
 const notice = ref<{ zh: string; en: string } | null>(null)
 const sheetChoices = ref<Array<{ projectNo: string; sheetId: string; status: string }> | null>(null)
 const edits = reactive<Record<string, { name: string; codes: string[] }>>({})
-/** What each custom role looked like when the page read it — Save sends only what differs (S11). */
-const baselines: Record<string, { name: string; codes: string[] }> = {}
+/**
+ * What each custom role looked like when the page read it — Save sends only what differs (S11).
+ * `codes` is what the checkboxes showed; `stored` is the whole set, with codes this grantor cannot edit.
+ */
+const baselines: Record<string, { name: string; codes: string[]; stored: string[] }> = {}
+/** Roles someone else changed while this page held unsaved edits; `name` = both sides renamed it. */
+const changedByOthers = reactive<Record<string, { name: boolean }>>({})
 const tableTicks = reactive<Record<string, string[]>>({})
 const draftName = ref('')
 const draftCodes = ref<string[]>([])
@@ -244,17 +288,45 @@ const editableCodes = computed<string[]>(() => {
   return (STOCK_PREP_CUSTOM_ROLE_SELECTABLE_CODES as readonly string[]).filter((code) => grantable.includes(code))
 })
 
+/** A re-read takes the server's newest values and puts only the user's OWN unsaved changes back on top. */
 function syncEdits(): void {
   for (const role of view.value?.customRoles ?? []) {
+    const pending = role.editable && edits[role.id] ? rolePatch(role.id) : null
+    const before = baselines[role.id]
     const codes = role.permissionCodes.filter((code) => editableCodes.value.includes(code))
-    edits[role.id] = { name: role.name ?? '', codes: [...codes] }
-    baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes] }
+    const mine = pending?.permissionCodes
+    edits[role.id] = {
+      name: pending?.name !== undefined ? edits[role.id].name : role.name ?? '',
+      // A box the user did not touch follows the server; a box they changed stays as they left it.
+      codes: mine
+        ? editableCodes.value.filter((code) => (mine.includes(code) === before.codes.includes(code) ? codes : mine).includes(code))
+        : [...codes],
+    }
+    baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes], stored: [...role.permissionCodes] }
     tableTicks[role.id] = []
+
+    if (!hasUnsavedEdits(role.id)) {
+      delete changedByOthers[role.id]
+    } else if (before) {
+      const renamed = baselines[role.id].name !== before.name
+      const recoded = before.stored.length !== role.permissionCodes.length
+        || before.stored.some((code) => !role.permissionCodes.includes(code))
+      if (renamed || recoded) {
+        changedByOthers[role.id] = { name: (renamed && pending?.name !== undefined) || !!changedByOthers[role.id]?.name }
+      }
+    }
   }
 }
 
 watch(() => props.initialOutcome, (next) => { if (next) outcome.value = next })
 watch(view, syncEdits, { immediate: true })
+// Once the user takes an edit back, later edits start from the newest version: the notice is not about them.
+watch(edits, () => {
+  for (const [roleId, changed] of Object.entries(changedByOthers)) {
+    if (!hasUnsavedEdits(roleId)) delete changedByOthers[roleId]
+    else if (rolePatch(roleId).name === undefined) changed.name = false
+  }
+}, { deep: true })
 
 async function loadSheetChoices(): Promise<void> {
   if (!view.value || view.value.customRoles.length === 0) {
@@ -325,9 +397,8 @@ function createRole(): void {
  * treats it as a rename — which a delegated admin may do even while the role has members outside
  * their scope — instead of a codes change it would refuse.
  */
-function saveRole(roleId: string): void {
+function rolePatch(roleId: string) {
   const edit = edits[roleId]
-  if (!edit) return
   const baseline = baselines[roleId] ?? { name: '', codes: [] }
   const name = edit.name.trim()
   const codes = edit.codes.filter((code) => editableCodes.value.includes(code))
@@ -335,6 +406,26 @@ function saveRole(roleId: string): void {
   if (name !== baseline.name) patch.name = name
   const sameCodes = codes.length === baseline.codes.length && codes.every((code) => baseline.codes.includes(code))
   if (!sameCodes) patch.permissionCodes = codes
+  return patch
+}
+
+function hasUnsavedEdits(roleId: string): boolean {
+  return Object.keys(rolePatch(roleId)).length > 0
+}
+
+useWorkbenchDraft(() => !!draftName.value.trim() || draftCodes.value.length > 0
+  || !!view.value?.customRoles.some(({ id }) => tableTicks[id]?.length || hasUnsavedEdits(id)))
+
+// The API replaces the whole permission list. Sending only the visible ticks would revoke hidden grants.
+function hasUneditableCodes(role: StockPrepMembersRole): boolean {
+  return role.permissionCodes.some(code => !editableCodes.value.includes(code))
+}
+
+function saveRole(role: StockPrepMembersRole): void {
+  const roleId = role.id
+  if (!edits[roleId]) return
+  const patch = rolePatch(roleId)
+  if (patch.permissionCodes !== undefined && hasUneditableCodes(role)) return
   if (patch.name === undefined && patch.permissionCodes === undefined) {
     failure.value = null
     notice.value = { zh: '没有需要保存的修改。', en: 'Nothing to save.' }
@@ -342,6 +433,12 @@ function saveRole(roleId: string): void {
   }
   void run(async () => {
     await updateStockPrepCustomRole(roleId, patch)
+    if (patch.name !== undefined) baselines[roleId].name = patch.name
+    if (patch.permissionCodes !== undefined) {
+      baselines[roleId].codes = patch.permissionCodes
+      baselines[roleId].stored = patch.permissionCodes
+    }
+    delete changedByOthers[roleId]
     return { zh: '已保存。', en: 'Saved.' }
   })
 }

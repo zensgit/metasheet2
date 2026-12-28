@@ -31,7 +31,8 @@ const LEDGERS = [
     remove: `DELETE FROM integration_stock_prep_refresh_execution_intent ${projectFilter}`,
   },
   {
-    table: 'pull_batch_execution', count: 'pullBatchExecutions', busy: 'r.finished_at IS NULL',
+    table: 'pull_batch_execution', count: 'pullBatchExecutions',
+    busy: "r.finished_at IS NULL AND r.joined_at > clock_timestamp() - interval '5 minutes'",
     remove: `DELETE FROM integration_stock_prep_pull_batch_execution ${projectFilter}`,
   },
   {

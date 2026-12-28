@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App as VueApp } from 'vue'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
+import { useLocale } from '../src/composables/useLocale'
 import { defaultMappingRows } from '../src/services/integration/yidaSetupMapping'
 
 // Issue #7066 「填写过程中刷新后继续」. Mocked HTTP/jsdom only: synthetic identifiers and credentials, no real JWT, anchor,
@@ -52,6 +53,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
   let root: HTMLDivElement | null = null
   const fetchSpy = vi.fn()
   beforeEach(() => {
+    useLocale().setLocale('zh-CN')
     localStorage.clear(); sessionStorage.clear(); localStorage.setItem('auth_token', token)
     fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -121,8 +123,25 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     // Restoring sent nothing: no test, no initialization, no draft write.
     vi.advanceTimersByTime(5000); await flush()
     expect(calls()).toEqual(['GET ', 'GET /draft'])
+    // A restored draft starts at step 1, whose test must run again, and is announced above every step.
+    expect(q('form-info').style.display).toBe('')
+    expect(q('save').style.display).toBe('none')
+    for (const step of [2, 3, 4]) {
+      await click(`step-open-${step}`)
+      for (const id of ['draft-restored', 'draft-status']) expect(q(id).closest('fieldset, [style*="none"]')).toBeNull()
+    }
     await click('draft-continue')
     expect(absent('draft-restored')).toBe(true)
+  })
+
+  it('3 · a draft that could not be discarded says so on whichever step shows', async () => {
+    await mount(json(ready()), json(stored()))
+    await click('step-open-3')
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_SETUP_DRAFT_UNAVAILABLE', 503))
+    await click('draft-discard')
+    expect(q('connection-error').textContent).toBe('YIDA_SETUP_DRAFT_UNAVAILABLE')
+    expect(q('connection-error').closest('fieldset, [style*="none"]')).toBeNull()
+    expect(q<HTMLInputElement>('form-uuid').value).toBe('FORM-SYN-02')
   })
 
   it('4 · credentials and tokens never reach the draft, browser storage or the URL', async () => {
@@ -180,7 +199,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     vi.advanceTimersByTime(5000); await flush()
     expect(calls()).toHaveLength(5)
     expect(absent('draft-status')).toBe(true)
-    expect(q('initialized').textContent).toContain('已保存启用')
+    expect(q('initialized').textContent).toContain('首次接入已完成')
   })
 
   it('4 · a draft naming a saved connection selects it again; a revoked one is dropped and the page asks for credentials', async () => {
@@ -228,6 +247,58 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     expect(calls()[2]).toBe('POST /draft')
     expect(body(2)).toMatchObject({ commandId: command, expectedVersion: 3, content: { organizationId: '', formUuid: 'FORM-SYN-02' } })
     expect(q('draft-status').textContent).toContain('草稿已保存')
+  })
+  it('a restored option list stays as saved, and the page names what the form has now', async () => {
+    await mount(json(ready()), json(stored({ allocationMode: 'original', allocationProjectsText: '' })))
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok',
+        fields: yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options: ['normal', 'later'] } : field) } }))
+    await click('connection-test')
+    expect(q<HTMLTextAreaElement>('map-options-1').value).toBe('normal\nrush')
+    expect(q('map-options-note-1').textContent).toContain('表单里有、这里没有：later。这里有、表单里没有：rush。')
+  })
+  it('reloads untouched options from the form after F5 and clears them on a target change', async () => {
+    async function readForm() {
+      for (const [key, value] of Object.entries(secrets)) await type(key, value)
+      const fields = [
+        ...yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options: ['normal', 'rush'] } : field),
+        { fieldId: 'radioField_other', label: '处理方式', componentName: 'RadioField', parentId: null },
+      ]
+      fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true,
+        tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields } }))
+      await click('connection-test')
+      expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('normal\nrush')
+    }
+    await mount(json(ready()), json(draftView(null)))
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
+    await readForm()
+    await autosave(json(savedReply(1)))
+    const saved = body(3).content
+    app?.unmount(); root?.remove()
+    await mount(json(ready()), json(stored(saved)))
+    await readForm()
+    const target = q<HTMLSelectElement>('map-target-8')
+    target.value = 'radioField_other'; target.dispatchEvent(new Event('change')); await flush()
+    expect(target.value).toBe('radioField_other')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('')
+    expect(saved.mappingRows[8].optionsText).toBe('')
+  })
+  it('a list from the form that is too long for a draft does not stop the draft from saving', async () => {
+    const options = Array.from({ length: 64 }, (_, n) => '选项'.repeat(30) + n)
+    await mount(json(ready()), json(draftView(null)))
+    await type('app-type', 'APP_SYN01'); await type('form-uuid', 'FORM-SYN-01')
+    for (const [key, value] of Object.entries(secrets)) await type(key, value)
+    fetchSpy.mockResolvedValueOnce(json({ commandId: command, mode: 'candidate', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+      externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok',
+        fields: yidaFields.map(field => field.componentName === 'SelectField' ? { ...field, options } : field) } }))
+    await click('connection-test')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe(options.join('\n'))
+    await autosave(json(savedReply(1)))
+    expect(q('draft-status').textContent).toContain('草稿已保存')
+    const row = body(3).content.mappingRows[8]
+    expect(row).toMatchObject({ target: 'selectField_pri', optionsText: '' })
+    expect(Object.keys(row)).toEqual(['source', 'target', 'control', 'optionsText', 'yidaRequired'])
   })
   it('another window saved first: 尚未同步 with a conflict, and 用本页内容覆盖草稿 re-reads the version and writes', async () => {
     await mount(json(ready()), json(stored()))

@@ -63,6 +63,15 @@ const IDENTITY_FIELD_IDS = Object.freeze([
 // pairing module's post-condition admits it only as the plan authorizes it).
 const CHANGE_PLAN_UPDATE_TYPE = 'change_plan_update'
 
+// The held type of a row whose IDENTITY_FIELD_IDS changed in PLM, and the type of the UPDATE it becomes once the
+// person who pulls said yes to it. The row's own conflict summary carries the second one.
+const IDENTITY_CONFLICT_TYPE = 'component_identity_conflict'
+const CONFIRMED_IDENTITY_UPDATE_TYPE = 'confirmed_identity_update'
+// A row of a part with several lines and a line of that part, where nobody can tell whether they belong together.
+const UNMATCHED_ROW_TYPE = 'unmatched_duplicate_row'
+const CONFIRMED_REPLACEMENT_TYPE = 'confirmed_duplicate_replacement'
+const REPLACEMENT_STAMP = JSON.stringify({ type: CONFIRMED_REPLACEMENT_TYPE })
+
 // Frozen persisted vocabulary. Tokens are NEVER removed from this list: table-scope policy
 // selections are persisted under `integration:table-action:conflict-policies:` and re-validated
 // against this list on read, so dropping a token would turn "this selection does nothing" into
@@ -866,23 +875,30 @@ const UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES = Object.freeze(
   DUPLICATE_EXPANDED_KEY_POLICIES.filter((policy) => !IMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES.includes(policy)),
 )
 
+// How the rows of one group can be told apart; the name is part of the key such a row is written under.
+const DUPLICATE_DISCRIMINATOR_VALUES = new Map([
+  ['sourceDetail', (row) => firstPresent(row, DUPLICATE_SOURCE_DETAIL_FIELDS)],
+  ['pathParent', (row) => (hasParentContext(row) ? parentContext(row) : undefined)],
+  ['sortLine', (row) => firstPresent(row, DUPLICATE_SORT_LINE_FIELDS)],
+])
+
 function duplicateGroupDiscriminator(rows) {
   if (hasDistinctStableDiscriminator(rows, DUPLICATE_SOURCE_DETAIL_FIELDS)) {
     return {
       kind: 'sourceDetail',
-      valueForRow: (row) => firstPresent(row, DUPLICATE_SOURCE_DETAIL_FIELDS),
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('sourceDetail'),
     }
   }
   if (rows.every(hasParentContext) && distinctCount(rows, parentContextKey) === rows.length) {
     return {
       kind: 'pathParent',
-      valueForRow: parentContext,
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('pathParent'),
     }
   }
   if (hasDistinctStableDiscriminator(rows, DUPLICATE_SORT_LINE_FIELDS)) {
     return {
       kind: 'sortLine',
-      valueForRow: (row) => firstPresent(row, DUPLICATE_SORT_LINE_FIELDS),
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('sortLine'),
     }
   }
   return null
@@ -911,6 +927,187 @@ function baseIdempotencyKeyOf(key) {
 function duplicateResolvedKey(baseKey, groupFingerprint, discriminatorKind, discriminatorValue) {
   const discriminatorHash = stableFingerprint(`${groupFingerprint}\0${discriminatorKind}\0${stableStringify(stableValue(discriminatorValue))}`)
   return `${baseKey}::duplicate:${discriminatorKind}:${discriminatorHash}`
+}
+
+// The key of a new row for one line. A row never changes its key, so an older row may still hold the one that this line
+// number gives; the new row then takes the next `turn`.
+function keptRowKey(baseKey, kind, value, turn = 1) {
+  const fingerprint = stableFingerprint(baseKey)
+  return duplicateResolvedKey(baseKey, turn === 1 ? fingerprint : `${fingerprint}\0${turn}`, kind, value)
+}
+
+// The stored rows of each part and place: the one written while there was a single line (`kind` null), and the ones a
+// person kept apart (「几条都留着」), whose key says by what. A part's own number may hold the separator too.
+const KEPT_ROW_KEY_PATTERN = /^(.*)::duplicate:(sourceDetail|pathParent|sortLine):sha16:[0-9a-f]{16}$/s
+function storedRowsByBaseKey(existingKeyed) {
+  const groups = new Map()
+  for (const [key, rows] of existingKeyed.entries()) {
+    const [, baseKey = key, kind = null] = KEPT_ROW_KEY_PATTERN.exec(key) || []
+    const group = groups.get(baseKey) || []
+    group.push({ key, kind, row: rows[0] })
+    groups.set(baseKey, group)
+  }
+  return groups
+}
+
+function onlyOne(list, test) {
+  const found = list.filter(test)
+  return found.length === 1 ? found[0] : undefined
+}
+
+function wasReplaced(entry) {
+  return entry.row.active === false && entry.row.lastPlmConflictSummary === REPLACEMENT_STAMP
+}
+
+/**
+ * Which stored row is which of today's lines? What a person filled in belongs to one line, so a line is planned under the
+ * key of its own row. Two things tell: the line's number (当前组件排序号 on the sheet, else the key of a kept row; a row
+ * written alone may not say it) and its quantity. One of them is enough only while nothing speaks for another pairing.
+ * `gone` are the active rows and `added` the lines that found nothing: with only rows left over, those lines left PLM; with
+ * only lines left over, they are new; with both, nobody can tell, and the planner asks.
+ */
+function matchStoredRows(baseKey, lines, stored, templateFields) {
+  const active = stored.filter((entry) => entry.row.active !== false)
+  if (stored.length === 0) return { matched: new Map(), gone: [], added: lines.slice() }
+  const sameQuantity = (entry, line) => changedFields(line, entry.row, ['rawQuantity', ...LINEAGE_FIELD_IDS], templateFields).length === 0
+  const numberOf = (line) => sortNumberOrUndefined(firstPresentValue(line, EXPANSION_SORT_KEYS))
+
+  // Match a complete set of distinct line numbers first. For a large unchanged group, a shrink,
+  // or a few edited quantities, only the genuinely unresolved pairs need the cross-product below.
+  const kind = active[0]?.kind
+  if (kind && active.every((entry) => entry.kind === kind)) {
+    const byColumn = kind === 'sortLine' && active.every((entry) => sortNumberOrUndefined(entry.row.ext_componentSortNo) !== undefined)
+      && lines.every((line) => isBlank(line.ext_componentSortNo) && numberOf(line) !== undefined)
+    if (byColumn || kind !== 'sortLine' || active.every((entry) => sortNumberOrUndefined(entry.row.ext_componentSortNo) === undefined)) {
+      const available = new Map(active.map((entry) => [byColumn ? sortNumberOrUndefined(entry.row.ext_componentSortNo) : entry.key, entry]))
+      const direct = new Map()
+      const seen = new Set()
+      const changed = []
+      if (available.size === active.length) {
+        for (const line of lines) {
+          const value = byColumn ? numberOf(line) : DUPLICATE_DISCRIMINATOR_VALUES.get(kind)(line)
+          if (isBlank(value)) break
+          const key = byColumn ? value : keptRowKey(baseKey, kind, value)
+          if (seen.has(key)) break
+          seen.add(key)
+          const entry = available.get(key)
+          available.delete(key)
+          if (entry && sameQuantity(entry, line)) direct.set(line, entry)
+          else changed.push(line)
+        }
+        if (direct.size === lines.length) return { matched: direct, gone: [...available.values()], added: [] }
+        if (direct.size > 0 && direct.size + changed.length === lines.length && available.size === 0) {
+          const paired = new Set(direct.values())
+          const rest = matchStoredRows(baseKey, changed, stored.filter((entry) => !paired.has(entry)), templateFields)
+          for (const [line, entry] of direct) rest.matched.set(line, entry)
+          return rest
+        }
+      }
+    }
+  }
+
+  const linesByKey = new Map()
+  const storedKeys = new Set(stored.map((entry) => entry.key))
+  for (const storedKind of new Set(stored.map((entry) => entry.kind).filter(Boolean))) {
+    const remaining = new Set(stored.filter((entry) => entry.kind === storedKind).map((entry) => entry.key))
+    // Earlier inactive rows may have been deleted. Also look for later turns of the remaining keys,
+    // even when there are fewer rows left than their turn. Stop as soon as all keys are accounted for.
+    for (let turn = 1; remaining.size && turn <= Math.max(stored.length, 16); turn += 1) {
+      for (const line of lines) {
+        const value = DUPLICATE_DISCRIMINATOR_VALUES.get(storedKind)(line)
+        if (isBlank(value)) continue
+        const key = keptRowKey(baseKey, storedKind, value, turn)
+        if (!storedKeys.has(key)) continue
+        remaining.delete(key)
+        linesByKey.set(key, [...(linesByKey.get(key) || []), line])
+      }
+    }
+  }
+  // true, false, or null where one of the two does not say it. A column that the deployment fills itself is no line number.
+  const compareNumber = ({ key, kind, row }, line) => {
+    const before = sortNumberOrUndefined(row.ext_componentSortNo)
+    if ((kind === null || kind === 'sortLine') && isBlank(line.ext_componentSortNo) && before !== undefined && numberOf(line) !== undefined) {
+      return before === numberOf(line)
+    }
+    if (kind === null || isBlank(DUPLICATE_DISCRIMINATOR_VALUES.get(kind)(line))) return null
+    return (linesByKey.get(key) || []).includes(line)
+  }
+  const signs = new Map(stored.map((entry) => [entry, new Map(lines.map((line) => [line, {
+    number: compareNumber(entry, line),
+    quantity: sameQuantity(entry, line),
+  }]))]))
+  const number = (entry, line) => signs.get(entry).get(line).number
+  const quantity = (entry, line) => signs.get(entry).get(line).quantity
+  const either = (entry, line) => number(entry, line) === true || quantity(entry, line)
+  const both = (entry, line) => number(entry, line) === true && quantity(entry, line)
+
+  const matched = new Map()
+  const inactive = stored.filter((entry) => entry.row.active === false)
+  let gone = active
+  let added = lines.slice()
+  const match = (entry, line) => {
+    matched.set(line, entry)
+    gone = gone.filter((other) => other !== entry)
+    added = added.filter((other) => other !== line)
+  }
+
+  // Before kept rows could be paired, a shrink retired all of them and wrote a new row under
+  // the clean key. That row may since have been filled in. A retire from an earlier run must
+  // never veto its successor. A later retire, e.g. a replacement interrupted mid-write, still can.
+  const supersedes = (current, prior) => current.kind === null && prior.kind !== null
+    && prior.row.lastPlmRefreshDecision === DECISIONS.INACTIVE
+    && ((!wasReplaced(prior) && current.row.lastPlmRefreshRunId && current.row.lastPlmRefreshRunId === prior.row.lastPlmRefreshRunId)
+      || Date.parse(current.row.lastPlmRefreshAt) > Date.parse(prior.row.lastPlmRefreshAt))
+
+  // One line, and the only active row is the one written for this place: the same row whatever changed, as for every part
+  // with one line — unless a kept row that left is closer to this line.
+  if (lines.length === 1 && gone.length === 1 && gone[0].kind === null
+    && !inactive.some((entry) => !supersedes(gone[0], entry)
+      && (wasReplaced(entry) || number(entry, lines[0]) === true || (quantity(entry, lines[0]) && !quantity(gone[0], lines[0]))))) {
+    match(gone[0], lines[0])
+  }
+  for (const entry of gone) {
+    const line = onlyOne(added, (candidate) => both(entry, candidate))
+    if (line && onlyOne(gone, (other) => both(other, line))) match(entry, line)
+  }
+  for (let size = -1; size !== added.length;) {
+    size = added.length
+    for (const entry of gone) {
+      const candidates = added.filter((line) => either(entry, line))
+      // A row that does not say its number goes before one that says another number.
+      const yields = (other, line) => candidates.length === 1 && number(entry, line) === null && number(other, line) === false
+      const isOpen = (line) => !gone.some((other) => other !== entry && either(other, line) && !yields(other, line))
+        && (number(entry, line) === true || (
+          // By its quantity alone: not where another row, also one that left before, may just as well be this line.
+          !gone.some((other) => other !== entry && number(other, line) === null && !added.some((any) => either(other, any)))
+          && !inactive.some((other) => !supersedes(entry, other) && either(other, line) && !yields(other, line)
+            && !added.some((any) => any !== line && both(other, any)))
+        ))
+      // Equal quantities alone do not identify a line. A sort order must not choose where human entries land.
+      const line = candidates.length === 1 && isOpen(candidates[0]) ? candidates[0] : undefined
+      if (line) match(entry, line)
+    }
+  }
+  // A confirmed replacement retires the old entries permanently, even if the pull stops before
+  // writing the blank rows. It also supersedes earlier disappearances that fit the same line.
+  // The small lane reuses its run id. Only a strictly later disappearance can restore a newer fill.
+  const replaced = inactive.filter(wasReplaced)
+  const returning = inactive.filter((entry) => !wasReplaced(entry))
+  const canReturn = (entry, line) => both(entry, line) && !replaced.some((other) => either(other, line)
+    && !(Date.parse(entry.row.lastPlmRefreshAt) > Date.parse(other.row.lastPlmRefreshAt)))
+  for (const entry of returning) {
+    const line = onlyOne(added, (candidate) => both(entry, candidate))
+    if (line && !gone.some((other) => either(other, line)) && onlyOne(returning, (other) => canReturn(other, line)) === entry) match(entry, line)
+  }
+  // The order in which a yes makes the rows inactive. Wherever the run breaks off, what is left must not look like a pair:
+  // a row goes before the ones that spoke against its line.
+  const order = (entry) => {
+    const candidates = added.filter((line) => either(entry, line))
+    if (added.some((line) => number(entry, line) === null)) return 2
+    if (candidates.length > 1) return 3
+    return candidates.some((line) => number(entry, line) === true) ? 0 : 1
+  }
+  return { matched, gone: gone.sort((left, right) => order(left) - order(right)), added }
 }
 
 function emptyDuplicateResolutionSummary() {
@@ -975,15 +1172,47 @@ function compactDuplicateResolutionSummary(summary) {
   return out
 }
 
-function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicatePolicyReview }) {
+function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicatePolicyReview, templateFields }) {
   const selections = duplicatePolicySelections(duplicatePolicyReview)
+  const storedRows = storedRowsByBaseKey(existingKeyed)
+  const matches = new Map()
   const keyed = new Map()
+  const inactiveMatches = new Map()
+  // The keys of the stored rows, and of the new rows for the lines, that `matchStoredRows` could not pair.
+  const unmatched = new Set()
   const duplicateExpandedKeys = new Set()
   const resolution = emptyDuplicateResolutionSummary()
 
   for (const [key, rows] of expandedKeyed.entries()) {
-    if (rows.length <= 1) {
+    const stored = storedRows.get(key) || []
+    if (rows.length <= 1 && stored.every((entry) => entry.kind === null && !wasReplaced(entry))) {
       keyed.set(key, rows)
+      continue
+    }
+
+    const { matched, gone, added } = matchStoredRows(key, rows, stored, templateFields)
+    matches.set(key, { matched, gone, added })
+    const keyFor = (row, kind) => {
+      if (matched.has(row)) return matched.get(row).key
+      if (!kind) return key
+      const value = DUPLICATE_DISCRIMINATOR_VALUES.get(kind)(row)
+      let turn = 1
+      while (existingKeyed.has(keptRowKey(key, kind, value, turn))) turn += 1
+      return keptRowKey(key, kind, value, turn)
+    }
+    const setUnmatched = (kind) => {
+      if (gone.length === 0 || added.length === 0) return
+      for (const rowKey of [...gone.map((entry) => entry.key), ...added.map((row) => keyFor(row, kind))]) unmatched.add(rowKey)
+    }
+    if (rows.length <= 1) {
+      // Keep the replacement under a distinct line key even on a retry after the last retire.
+      // A clean key is reserved for an ordinary return or a move from another assembly.
+      const kind = !existingKeyed.has(key) && stored.every((entry) => entry.row.active === false && !wasReplaced(entry)) ? null
+        : ['sourceDetail', 'sortLine', 'pathParent'].find((name) => !isBlank(DUPLICATE_DISCRIMINATOR_VALUES.get(name)(rows[0])))
+      const rowKey = keyFor(rows[0], kind)
+      if (!kind && rowKey !== key) inactiveMatches.set(key, rowKey)
+      keyed.set(rowKey, [{ ...rows[0], idempotencyKey: rowKey }])
+      setUnmatched(kind)
       continue
     }
 
@@ -1001,18 +1230,6 @@ function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicateP
       continue
     }
 
-    if (existingKeyed.has(key)) {
-      duplicateExpandedKeys.add(key)
-      addHeldDuplicateResolution(resolution, {
-        fingerprint,
-        rows,
-        policy: selected.policy,
-        scope: selected.scope,
-        reason: 'clean_to_collision_requires_review',
-      })
-      continue
-    }
-
     const discriminator = duplicateGroupDiscriminator(rows)
     if (!discriminator) {
       duplicateExpandedKeys.add(key)
@@ -1026,11 +1243,7 @@ function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicateP
       continue
     }
 
-    const resolvedRows = rows.map((row) => {
-      const discriminatorValue = discriminator.valueForRow(row)
-      const resolvedKey = duplicateResolvedKey(key, fingerprint, discriminator.kind, discriminatorValue)
-      return { ...row, idempotencyKey: resolvedKey }
-    })
+    const resolvedRows = rows.map((row) => ({ ...row, idempotencyKey: keyFor(row, discriminator.kind) }))
     const uniqueResolvedKeys = new Set(resolvedRows.map((row) => row.idempotencyKey))
     if (uniqueResolvedKeys.size !== rows.length) {
       duplicateExpandedKeys.add(key)
@@ -1045,6 +1258,7 @@ function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicateP
     }
 
     for (const row of resolvedRows) keyed.set(row.idempotencyKey, [row])
+    setUnmatched(discriminator.kind)
     addResolvedDuplicateResolution(resolution, {
       fingerprint,
       rows,
@@ -1054,9 +1268,20 @@ function resolveDuplicateExpandedRows({ expandedKeyed, existingKeyed, duplicateP
     })
   }
 
+  // While a group is held, a row that PLM still has a line for is not gone. Where a line found no row, nobody can say
+  // which row left, and all of them stay until the group is decided.
+  const staying = new Set()
+  for (const key of duplicateExpandedKeys) {
+    const { matched, gone, added } = matches.get(key)
+    for (const entry of [...matched.values(), ...(added.length > 0 ? gone : [])]) staying.add(entry.key)
+  }
+
   return {
     keyed,
     duplicateExpandedKeys,
+    staying,
+    unmatched,
+    inactiveMatches,
     resolution: compactDuplicateResolutionSummary(resolution),
   }
 }
@@ -1380,10 +1605,25 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
   }
 }
 
-function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed) {
+// A deployment whose read plan declares no specification column (`specificationFromName`) gets 规格 from what follows the
+// first space of PLM's 名称及规格. A new name with nothing after it then means that the part has no specification any
+// more, and the old one next to the new name would be a part that PLM never had. Where the sheet has the column 名称及规格,
+// it shows whether the old value came from there; a value from anywhere else stays, as in every update. Where it has not,
+// the old name is the only source there was: people cannot write into 规格 (human-write-lock.ts).
+function specificationLeftWithName(row, existingRow, specificationFromName, nameChanged) {
+  const before = existingRow.ext_nameAndSpec
+  const now = firstPresentValue(row, EXPANSION_NAME_AND_SPEC_KEYS)
+  if (specificationFromName !== true || row.componentSpec !== undefined || now === undefined || isBlank(existingRow.componentSpec)) return false
+  if (isBlank(before)) return nameChanged
+  if (typeof before !== 'string' || now === before) return false
+  const cut = before.indexOf(' ')
+  return cut >= 0 && before.slice(cut + 1) === existingRow.componentSpec
+}
+
+function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
   const patch = {
     ...pickFields(row, plmFields),
-    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type: 'plm_system_refresh', changedFields: changed })),
+    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type, changedFields: changed })),
   }
   assertNoHumanFields(patch, humanFields, 'update patch')
   assertNoMachineWritebackFields(patch, 'update patch')
@@ -1392,7 +1632,7 @@ function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFie
     idempotencyKey: row.idempotencyKey,
     patch,
     changedFields: changed,
-    conflictSummary: makeConflictSummary('plm_system_refresh', { changedFieldCount: changed.length }),
+    conflictSummary: makeConflictSummary(type, { changedFieldCount: changed.length }),
   }
 }
 
@@ -1512,10 +1752,11 @@ function emitCarryOutcome({ decisions, counts, carryDecision, carryStats }) {
   addDecision(decisions, counts, carryDecision)
 }
 
-function makeInactiveDecision(existing, runId, plannedAt, humanFields) {
+function makeInactiveDecision(existing, runId, plannedAt, humanFields, replaced) {
+  const type = replaced ? CONFIRMED_REPLACEMENT_TYPE : 'missing_from_plm'
   const patch = {
     active: false,
-    ...runPatch(runId, plannedAt, DECISIONS.INACTIVE, JSON.stringify({ type: 'missing_from_plm' })),
+    ...runPatch(runId, plannedAt, DECISIONS.INACTIVE, JSON.stringify({ type })),
   }
   assertNoHumanFields(patch, humanFields, 'inactive patch')
   assertNoMachineWritebackFields(patch, 'inactive patch')
@@ -1523,7 +1764,7 @@ function makeInactiveDecision(existing, runId, plannedAt, humanFields) {
     decision: DECISIONS.INACTIVE,
     idempotencyKey: existing.idempotencyKey,
     patch,
-    conflictSummary: makeConflictSummary('missing_from_plm'),
+    conflictSummary: makeConflictSummary(type),
   }
 }
 
@@ -1674,6 +1915,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     expandedKeyed: expanded.keyed,
     existingKeyed: existing.keyed,
     duplicatePolicyReview: input.duplicatePolicyReview,
+    templateFields,
   })
 
   // O1-B: the three ANONYMOUS emitters. Each hold now carries a derived,
@@ -1761,6 +2003,11 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
     : null
 
+  const { staying, unmatched } = resolvedExpanded
+  // The person who pulls was told how many rows cannot be paired, and said yes: the old ones become inactive with what is
+  // filled in there, and PLM's lines are added blank. Nothing moves from the one to the other.
+  const replacesUnmatched = input.acceptIdentityUpdates === true
+
   // W4 carry: the pool of carry SOURCES is exactly the prior-batch rows this
   // plan's missing-from-PLM sweep treats as inactive — the already-inactive ones
   // (SKIP already_inactive below) as they stand, and the ones the sweep is ABOUT
@@ -1778,7 +2025,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       holdsByConflictType: {},
     }
     for (const [key, rows] of existing.keyed.entries()) {
-      if (expanded.keyed.has(key) || resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key)) continue
+      if (resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key) || staying.has(key) || unmatched.has(key)) continue
       // Step 4: a row a continuation protects (or a suspended candidate's old row) is NOT swept, so it
       // is not a predecessor either (design §6.2, third consumer).
       if (governed && (governed.continuedRefFor(key) || governed.candidateProtectHoldFor(key))) continue
@@ -1787,16 +2034,29 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     }
   }
 
-  const reparented = input.preserveReparentedPrepFields === true && !governed && !carryPolicy && strategy.addMissing
+  // A live row moving under an assembly takes precedence over an old inactive row there.
+  // Offer the vacant canonical position to the carry planner. Only a verified move gets it.
+  const canReparent = input.preserveReparentedPrepFields === true && !governed && !carryPolicy && strategy.addMissing
+  const { inactiveMatches } = resolvedExpanded
+  const carryTargets = canReparent && inactiveMatches.size > 0 ? new Map(resolvedExpanded.keyed) : resolvedExpanded.keyed
+  if (canReparent) {
+    for (const key of inactiveMatches.keys()) carryTargets.set(key, expanded.keyed.get(key))
+  }
+  const reparented = canReparent
     ? planReparentedPrepFields({
         existingRows,
         expandedRows,
         existingByKey: existing.keyed,
         expandedByKey: expanded.keyed,
-        resolvedByKey: resolvedExpanded.keyed,
+        resolvedByKey: carryTargets,
         canCarryFrom: (row) => !isForeignExistingRow(row) && (row[EXISTING_ROW_RECORD_REF]?.version ?? 0) > 0,
       })
     : null
+  for (const [key, dormantKey] of inactiveMatches) {
+    if (!reparented?.sources.has(key)) continue
+    resolvedExpanded.keyed.delete(dormantKey)
+    resolvedExpanded.keyed.set(key, expanded.keyed.get(key))
+  }
   // Key holds by the raw position, including a duplicate group before its keys are resolved.
   for (const [key, type] of reparented?.holds ?? []) {
     manualConfirm(decisions, counts, { idempotencyKey: key, type, source: 'reparented_prep_fields' })
@@ -1838,7 +2098,9 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // the sheet (the row deleted) is HELD when the source no longer carries the reviewed value — the decision below
       // stays as computed and the suspension dominates (no token), as for every content hold.
       if (governed) governed.noteMissingReviewedRow(row, key)
-      if (strategy.addMissing) {
+      if (unmatched.has(key) && !replacesUnmatched && strategy.addMissing) {
+        manualConfirm(decisions, counts, { idempotencyKey: key, type: UNMATCHED_ROW_TYPE, source: 'expanded_row' })
+      } else if (strategy.addMissing) {
         const add = makeAddDecision(row, runId, plannedAt, plmFields, humanFields)
         const predecessor = reparented?.sources.get(key)
         if (predecessor) add.prepFieldsFromKey = predecessor
@@ -1881,7 +2143,10 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     }
 
     const identityChanges = changedFields(row, existingRow, IDENTITY_FIELD_IDS, templateFields)
-    if (identityChanges.length > 0) {
+    const clearsSpecification = !governed && plmFields.includes('componentSpec')
+      && (identityChanges.length > 0 || strategy.refreshPlmSystemFields)
+      && specificationLeftWithName(row, existingRow, input.specificationFromName, identityChanges.includes('componentName'))
+    if (identityChanges.length > 0 || clearsSpecification) {
       // Step 5 PR-8 (correction C1): a material / version / code / name change is a held identity conflict — unless a
       // confirmed change plan authorizes exactly it, which makes it the plan's controlled UPDATE.
       const authorized = governed ? governed.authorizedChangeFor(existingRow) : null
@@ -1889,12 +2154,21 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
         continue
       }
+      // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
+      // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
+      // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
+      if (!governed && input.acceptIdentityUpdates === true) {
+        const renamed = clearsSpecification ? { ...row, componentSpec: null } : row
+        const changed = changedFields(renamed, existingRow, plmFields, templateFields)
+        addDecision(decisions, counts, makeUpdateDecision(renamed, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
+        continue
+      }
       manualConfirm(decisions, counts, {
         idempotencyKey: key,
-        type: 'component_identity_conflict',
+        type: IDENTITY_CONFLICT_TYPE,
         source: 'existing_row',
-        changedFields: identityChanges,
-        details: { changedFieldCount: identityChanges.length },
+        changedFields: identityChanges.length > 0 ? identityChanges : ['componentSpec'],
+        details: { changedFieldCount: identityChanges.length || 1, ...(clearsSpecification ? { clearsSpecification } : {}) },
       })
       // Step 4, D-4: governed => a step-4 content hold (identity fields are content triggers; a changed
       // part id would be structure, and never reaches here — the key carries it).
@@ -1928,8 +2202,9 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     addDecision(decisions, counts, makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, refreshChanges))
   }
 
+  const replaced = new Map()
   for (const [key, rows] of existing.keyed.entries()) {
-    if (expanded.keyed.has(key) || resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key)) continue
+    if (resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key) || (expanded.keyed.has(key) && staying.has(key))) continue
     if (governed) {
       // Step 4, design §6.2 consumer 2 (the sweep), placed BEFORE `already_inactive`: an inactive old
       // row under a continuation is a verification failure (old_record_inactive), not a silent skip.
@@ -1951,6 +2226,13 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         continue
       }
     }
+    if (staying.has(key)) {
+      const candidateHold = governed && governed.candidatePositionHoldFor(key)
+      if (candidateHold) {
+        addDecision(decisions, counts, makeContinuationSkipDecision(key, 'suspended_continuation_candidate', { holdFingerprint: candidateHold }))
+      }
+      continue
+    }
     const existingRow = rows[0]
     if (existingRow.active === false) {
       addDecision(decisions, counts, {
@@ -1961,11 +2243,22 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       continue
     }
     if (reparented?.protectedKeys.has(key)) continue
-    const inactive = makeInactiveDecision(existingRow, runId, plannedAt, humanFields)
+    if (unmatched.has(key) && !replacesUnmatched) {
+      manualConfirm(decisions, counts, { idempotencyKey: key, type: UNMATCHED_ROW_TYPE, source: 'existing_row' })
+      continue
+    }
+    const inactive = makeInactiveDecision(existingRow, runId, plannedAt, humanFields, unmatched.has(key))
+    if (unmatched.has(key)) {
+      replaced.set(key, inactive)
+      counts[DECISIONS.INACTIVE] += 1
+      continue
+    }
     const successor = reparented?.successors.get(key)
     if (successor) inactive.prepFieldsSuccessorKey = successor
     addDecision(decisions, counts, inactive)
   }
+  // Before the new rows, in the order of `matchStoredRows`: a run that breaks off leaves nothing that looks like a pair.
+  decisions.unshift(...[...unmatched].filter((key) => replaced.has(key)).map((key) => replaced.get(key)))
 
   // The key is ADDED ONLY when the caller supplied installed properties, so a
   // legacy (pack-unaware) call still produces a byte-identical plan object.
@@ -2033,8 +2326,50 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 }
 
+// The held rows a person can answer in the pull itself: how many, which of the four fields changed, or only 规格 (rows per
+// field id), in how many of them a yes also empties 规格, how many old rows a yes makes inactive and how many new ones it adds because
+// nobody can tell which belong together, and whether nothing else is held. Null without such a row. In a governed plan the
+// changed fields are for its own review.
+function heldIdentityChangesOf(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions)) return null
+  const held = plan.decisions.filter((decision) => decision.decision === DECISIONS.MANUAL_CONFIRM)
+  const rows = plan.continuation ? [] : held.filter((decision) => decision.source === 'existing_row' && decision.conflictSummary.type === IDENTITY_CONFLICT_TYPE)
+  const replaced = held.filter((decision) => decision.conflictSummary.type === UNMATCHED_ROW_TYPE)
+  if (rows.length === 0 && replaced.length === 0) return null
+  const changedFieldCounts = {}
+  for (const fieldId of [...IDENTITY_FIELD_IDS, 'componentSpec']) {
+    const count = rows.filter((decision) => decision.changedFields.includes(fieldId)).length
+    if (count > 0) changedFieldCounts[fieldId] = count
+  }
+  const clearedSpecCount = rows.filter((decision) => decision.conflictSummary.clearsSpecification === true).length
+  const replacedRowCount = replaced.filter((decision) => decision.source === 'existing_row').length
+  return {
+    rowCount: rows.length,
+    changedFieldCounts,
+    ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}),
+    ...(replaced.length > 0 ? { replacedRowCount, replacedLineCount: replaced.length - replacedRowCount } : {}),
+    onlyHolds: rows.length + replaced.length === held.length && plan.suspended !== true,
+  }
+}
+
+// Is the request a yes to these held rows (heldIdentityChangesOf)? Only when nothing else is held, and only with the
+// numbers the person was told of: the specifications a yes empties, and the old rows it makes inactive. A plan that does
+// that to others than those is not what they saw.
+function saysYesToIdentityUpdates(input, held) {
+  return input.acceptIdentityUpdates === true && Boolean(held && held.onlyHolds)
+    && (input.clearedSpecCount || 0) === (held.clearedSpecCount || 0) && (input.replacedRowCount || 0) === (held.replacedRowCount || 0)
+}
+
+function acceptedIdentityUpdateCount(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions)) return 0
+  return plan.decisions.filter((decision) => decision.decision === DECISIONS.UPDATE
+    && isPlainObject(decision.conflictSummary) && decision.conflictSummary.type === CONFIRMED_IDENTITY_UPDATE_TYPE).length
+}
+
 function summarizeConflictPlanForEvidence(plan = {}) {
   const summary = isPlainObject(plan.summary) ? plan.summary : {}
+  const heldIdentityChanges = heldIdentityChangesOf(plan)
+  const acceptedIdentityUpdates = acceptedIdentityUpdateCount(plan)
   return {
     valid: plan.valid === true,
     runIdPresent: summary.runIdPresent === true,
@@ -2070,6 +2405,9 @@ function summarizeConflictPlanForEvidence(plan = {}) {
     ...(isPlainObject(summary.carry) ? { carry: JSON.parse(JSON.stringify(summary.carry)) } : {}),
     // Step 4: the values-free continuation stanza, ONLY when present. `plan.holds` is never read here.
     ...(isPlainObject(summary.continuation) ? { continuation: JSON.parse(JSON.stringify(summary.continuation)) } : {}),
+    // Values-free, and only when there are such rows: what the page asks about, and what a yes made of them.
+    ...(heldIdentityChanges ? { identityChanges: heldIdentityChanges } : {}),
+    ...(acceptedIdentityUpdates > 0 ? { acceptedIdentityUpdates } : {}),
   }
 }
 
@@ -2077,6 +2415,8 @@ module.exports = {
   DECISIONS,
   RUN_FIELD_IDS,
   CHANGE_PLAN_UPDATE_TYPE,
+  CONFIRMED_IDENTITY_UPDATE_TYPE,
+  CONFIRMED_REPLACEMENT_TYPE,
   LINEAGE_FIELD_IDS,
   IDENTITY_FIELD_IDS,
   DENORMALIZED_PLM_FIELD_IDS,
@@ -2095,9 +2435,12 @@ module.exports = {
   UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES,
   PACK_FIELD_OWNERSHIP_REASONS,
   StockPreparationConflictPlannerError,
+  acceptedIdentityUpdateCount,
   baseIdempotencyKeyOf,
   derivePackAwarePlmWritableFields,
   duplicateExpandedKeyDiagnosticsForRows,
+  heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
   __internals: {

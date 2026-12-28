@@ -23,6 +23,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useWorkbenchDraft } from './workbenchDrafts'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { commitAssistantSharedView, previewAssistantSharedView, type AssistantPurchaseFollowUpSource, type AssistantSharedViewDraft } from '../../../multitable/api/businessAssistantDrafts'
 import { PROCUREMENT_FIELDS } from '../../../services/integration/stockPreparation/procurementAssistant'
@@ -34,7 +35,9 @@ const open = ref(false)
 const pending = ref<'preview' | 'commit' | null>(null)
 const busy = computed(() => pending.value !== null)
 const error = ref('')
-const name = ref(t('采购跟进', 'Purchase follow-up'))
+const initialName = t('采购跟进', 'Purchase follow-up')
+const name = ref(initialName)
+useWorkbenchDraft(() => open.value && name.value !== initialName)
 const draft = shallowRef<AssistantSharedViewDraft | null>(null)
 const session = readAuthSessionSignature()
 let generation = 0

@@ -396,12 +396,12 @@ function handleTablistKeydown(event: KeyboardEvent): void {
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-height: 38px;
+  min-height: 36px;
   box-sizing: border-box;
   border: 0;
   border-radius: var(--ms-radius-md);
   background: transparent;
-  padding: 8px 10px;
+  padding: 6px 10px;
   color: var(--ms-text-2);
   font: inherit;
   text-align: left;
@@ -410,8 +410,8 @@ function handleTablistKeydown(event: KeyboardEvent): void {
 
 .sp-rail__icon {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   stroke: currentColor;
   stroke-width: 1.75;
   stroke-linecap: round;
@@ -430,7 +430,7 @@ function handleTablistKeydown(event: KeyboardEvent): void {
   color: var(--sp-accent);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 18px;
   text-align: center;
 }

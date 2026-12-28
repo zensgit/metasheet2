@@ -30,6 +30,7 @@ vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/tasks/tasksApi')>()),
   listTasks: mocks.listTasks,
   getTask: mocks.getTask,
+  getTaskPeople: vi.fn(),
   listComments: mocks.listComments,
   listAllTaskLists: mocks.listAllTaskLists,
   createTask: mocks.createTask,
@@ -37,6 +38,9 @@ vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   searchPeople: mocks.searchPeople,
 }))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: mocks.notifyTasksChanged }))
+vi.mock('../src/tasks/taskActivityApi', () => ({
+  listTaskActivity: async () => ({ kind: 'ok', items: [], nextCursor: null }),
+}))
 vi.mock('../src/views/tasks/TaskListsSidebar.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/views/tasks/TaskPersonalGroups.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/composables/useLocale', () => ({
@@ -44,6 +48,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import { TASKS_EN, TASKS_ZH } from '../src/tasks/labels'
+import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
 import { viewListsNewTask } from '../src/tasks/tasksStatusFilter'
 import TasksView from '../src/views/tasks/TasksView.vue'
 
@@ -163,6 +168,155 @@ afterEach(() => {
   host = null
   vi.useRealTimers()
   window.localStorage.clear()
+})
+
+describe('phone task controls', () => {
+  const filters = 'tasks-filters-toggle'
+  const options = 'tasks-create-options-toggle'
+
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function click(id: string) {
+    control(id).click()
+    await flush()
+  }
+
+  async function select(id: string, value: string) {
+    const field = control<HTMLSelectElement>(id)
+    field.value = value
+    field.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  it('counts only applied filters and restores them on return', async () => {
+    await mount()
+    await click('tasks-view-switch-created')
+    await click('tasks-status-switch-all')
+    await click(filters)
+    expect(control(filters).textContent).toBe('筛选')
+    await select('tasks-due-filter', 'overdue')
+    await select('tasks-sort', 'due_asc')
+    await type('tasks-search-input', ' 图纸 ')
+    await click(filters)
+    expect(control(filters).textContent).toBe('筛选 (2)')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    expect(control(filters).textContent).toBe('筛选 (3)')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('created', undefined, 'all', '图纸', { due: 'overdue', sort: 'due_asc' })
+    await router.push('/tasks?view=created')
+    await flush()
+    expect(control(filters).textContent).toBe('筛选 (3)')
+    await click(filters)
+    await select('tasks-group-by', 'due')
+    expect(control<HTMLSelectElement>('tasks-sort').value).toBe('default')
+    expect(control(filters).textContent).toBe('筛选 (3)')
+    await click('tasks-status-switch-done')
+    await router.push('/tasks/t1')
+    await router.push('/tasks')
+    await flush()
+    expect(control(filters).getAttribute('aria-expanded')).toBe('false')
+    expect(control(filters).textContent).toBe('筛选 (2)')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('created', undefined, 'done', '图纸')
+    expect(control<HTMLInputElement>('tasks-search-input').value).toBe(' 图纸 ')
+    expect(control<HTMLSelectElement>('tasks-group-by').value).toBe('due')
+  })
+
+  it('resets disclosure state on account switch without resetting the existing due filter', async () => {
+    await mount()
+    await click('tasks-lists-toggle')
+    await click(filters)
+    await select('tasks-due-filter', 'today')
+    await type('tasks-search-input', '图纸')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    await click(options)
+    await toggleSelf()
+    mocks.identity = 'viewer-b'
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    for (const id of ['tasks-lists-toggle', filters, options]) expect(control(id).getAttribute('aria-expanded')).toBe('false')
+    expect(control(filters).textContent).toBe('筛选 (1)')
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('assigned', undefined, 'open', '', { due: 'today', sort: null })
+    expect(control(options).textContent).toBe('更多选项')
+  })
+
+  it('marks non-default options in both languages and submits the folded draft', async () => {
+    await mount()
+    await click(options)
+    await toggleSelf()
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await click(options)
+    await toggleSelf()
+    await pick('person-a')
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await click(options)
+    await type('tasks-create-due-date', '2031-03-04')
+    await type('tasks-create-due-time', '09:30')
+    await select('tasks-create-completion-mode', 'any')
+    await click(options)
+    await submit()
+    expect(mocks.createTask.mock.calls[0][0]).toMatchObject({
+      completionMode: 'any', assignees: ['creator', 'person-a'], dueDate: '2031-03-04', dueTime: '09:30',
+    })
+    expect(control(options).textContent).toContain('已设置')
+    isZh.value = false
+    await flush()
+    expect(control(options).textContent).toBe('More options (set)')
+    expect(control(filters).textContent).toBe('Filters')
+    await click(options)
+    await select('tasks-create-completion-mode', 'all')
+    await click(options)
+    expect(control(options).textContent).toBe('More options')
+  })
+
+  it.each(['date', 'time'])('opens the invalid %s draft on a real submit click without writing', async (field) => {
+    await mount()
+    await type('tasks-create-title', '图纸')
+    await click(options)
+    if (field === 'time') await type('tasks-create-due-date', '2031-03-04')
+    const id = `tasks-create-due-${field}`
+    const draft = field === 'date' ? '2031-02-30' : '09:'
+    await type(id, draft)
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await click('tasks-create-submit')
+    expect(mocks.createTask).not.toHaveBeenCalled()
+    expect(control(options).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(control(id))
+    expect(control<HTMLInputElement>(id).value).toBe(draft)
+  })
+
+  it.each([
+    ['INVALID_DATE', 'due-date'],
+    ['INACTIVE_ORG_MEMBER', 'pick-assignees'],
+    ['ASSIGNEE_TASK_ACCESS_REQUIRED', 'pick-assignees'],
+    ['INVALID_MODE', 'completion-mode'],
+  ])('reveals and focuses the field rejected with %s', async (code, field) => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'validation', code })
+    await mount()
+    await click(options)
+    await type('tasks-create-due-date', '2031-03-04')
+    await click(options)
+    expect(control(options).textContent).toContain('已设置')
+    await submit()
+    expect(control(options).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(control(`tasks-create-${field}`))
+  })
+
+  it('keeps unrelated failures folded and uses an enabled field when the picker is unavailable', async () => {
+    mocks.getCurrentUserId.mockResolvedValue(null)
+    mocks.createTask.mockResolvedValueOnce({ kind: 'invalid_title' })
+      .mockResolvedValueOnce({ kind: 'validation', code: 'INVALID_ASSIGNEES' })
+    await mount()
+    await submit()
+    expect(control(options).getAttribute('aria-expanded')).toBe('false')
+    await submit()
+    expect(control(options).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(control('tasks-create-assign-self'))
+  })
 })
 
 describe('Choosing assignees when creating a task', () => {
@@ -376,7 +530,7 @@ describe('Choosing assignees when creating a task', () => {
   })
 
   it.each(['creator unchecked', 'another assignee'] as const)(
-    'clears the old successful draft when only A had %s and B left people at their defaults', async (selection) => {
+    'resets A’s draft with %s when a late success reveals the switch to B', async (selection) => {
       const created = deferred<{ kind: 'ok'; id: string }>()
       mocks.createTask.mockReturnValueOnce(created.promise)
       await mount()
@@ -398,7 +552,7 @@ describe('Choosing assignees when creating a task', () => {
   )
 
   it.each(['creator unchecked', 'another assignee'] as const)(
-    'preserves B’s people edit matching A’s %s after A succeeds', async (selection) => {
+    'keeps B’s retyped title and matching selection (%s) when A succeeds', async (selection) => {
       const created = deferred<{ kind: 'ok'; id: string }>()
       mocks.createTask.mockReturnValueOnce(created.promise)
       await mount()
@@ -409,6 +563,11 @@ describe('Choosing assignees when creating a task', () => {
       mocks.getCurrentUserId.mockResolvedValue('creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush()
+      expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+      expect(control<HTMLInputElement>('tasks-create-assign-self').checked).toBe(true)
+      expect(query('tasks-create-assignee')).toBeNull()
+      expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(true)
+      await type('tasks-create-title', 'Review drawings')
       if (selection === 'creator unchecked') await toggleSelf()
       else await pick('person-a')
       created.resolve({ kind: 'ok', id: 'old-task' })
@@ -419,10 +578,11 @@ describe('Choosing assignees when creating a task', () => {
         .toEqual(selection === 'creator unchecked' ? [] : ['张三移除'])
       expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(false)
       expect(mocks.createTask).toHaveBeenCalledTimes(1)
+      expect(mocks.notifyTasksChanged).toHaveBeenCalledTimes(1)
     },
   )
 
-  it('keeps the current reader’s open picker and its selection when an earlier create clears the submitted title', async () => {
+  it('keeps B’s open picker and selection when A’s create succeeds', async () => {
     const created = deferred<{ kind: 'ok'; id: string }>()
     mocks.createTask.mockReturnValueOnce(created.promise)
     await mount()
@@ -431,6 +591,7 @@ describe('Choosing assignees when creating a task', () => {
     mocks.getCurrentUserId.mockResolvedValue('creator-b')
     window.dispatchEvent(new Event('storage'))
     await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
     await openPicker()
     personCheck('person-b').click()
     await flush()
@@ -443,6 +604,30 @@ describe('Choosing assignees when creating a task', () => {
     await flush()
     expect(control('tasks-create-assignee').getAttribute('data-person-id')).toBe('person-b')
     expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps B’s draft and validation error when A’s create fails late', async () => {
+    const pending = deferred<{ kind: 'invalid_title' }>()
+    mocks.createTask.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ kind: 'validation', code: 'INACTIVE_ORG_MEMBER' })
+    await mount()
+    await submit()
+    mocks.identity = 'viewer-b'
+    mocks.getCurrentUserId.mockResolvedValue('creator-b')
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+    await pick('person-b')
+    await submit()
+    expect(control('tasks-create-error').textContent).toBe(TASKS_ZH.codeInactiveOrgMember)
+    pending.resolve({ kind: 'invalid_title' })
+    await flush()
+    expect(control('tasks-create-error').textContent).toBe(TASKS_ZH.codeInactiveOrgMember)
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
+    expect(control('tasks-create-assignee').getAttribute('data-person-id')).toBe('person-b')
+    expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(false)
+    expect(mocks.createTask).toHaveBeenCalledTimes(2)
+    expect(mocks.notifyTasksChanged).not.toHaveBeenCalled()
   })
 
   it.each(['detail page', 'pending context', 'failed create'] as const)(
@@ -493,22 +678,28 @@ describe('Choosing assignees when creating a task', () => {
   it.each([
     { kind: 'invalid_title' },
     { kind: 'validation', code: 'INACTIVE_ORG_MEMBER' },
-  ])('shows the create error after a silent account change following $kind', async (failure) => {
+  ])('clears A’s draft and replaces $kind with the blocked submit error on a silent switch', async (failure) => {
     mocks.createTask.mockResolvedValueOnce(failure)
     await mount()
     await pick('person-a')
     await submit()
     expect(query('tasks-create-error')).not.toBeNull()
+    expect(control('tasks-create-error').textContent).toBe(
+      failure.kind === 'invalid_title' ? TASKS_ZH.createInvalidTitle : TASKS_ZH.codeInactiveOrgMember,
+    )
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
     mocks.identity = 'viewer-b'
     mocks.getCurrentUserId.mockResolvedValue('creator-b')
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(1)
     expect(control('tasks-create-error').textContent).toBe(TASKS_ZH.createFailed)
-    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+    expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(true)
     expect(query('tasks-create-assignee')).toBeNull()
     await pick('person-b')
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(2)
+    expect(mocks.createTask.mock.calls[1][0].title).toBe('Review drawings')
     expect(mocks.createTask.mock.calls[1][0].assignees).toEqual(['creator-b', 'person-b'])
     expect(query('tasks-create-error')).toBeNull()
   })
@@ -592,13 +783,130 @@ describe('Choosing assignees when creating a task', () => {
 })
 
 describe('C3 ordinary create retry identity', () => {
-  it('keeps one key through lost responses, revocation, conflicts and transient errors until confirmed success', async () => {
+  it('keeps the key through Created by me, search and a detail round trip', async () => {
+    mocks.createTask.mockResolvedValue({ kind: 'error', status: 0 })
+    mocks.getTask.mockResolvedValueOnce({
+      kind: 'ok',
+      task: {
+        id: 't1', title: 'Existing task', status: 'open', completionMode: 'all', createdBy: 'creator',
+        assignees: [], dueAt: null, dueDate: null, dueTime: null, timeZone: null, canComplete: false, canReopen: false,
+      },
+    })
+    await mount()
+    await submit()
+    const first = mocks.createTask.mock.calls[0][0]
+    expect(first.createKey).toMatch(CREATE_KEY)
+    control('tasks-view-switch-created').click()
+    await flush()
+    await type('tasks-search-input', 'Review')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('created', undefined, 'open', 'Review')
+    control('tasks-view-switch-assigned').click()
+    await flush()
+    await router.push('/tasks/t1')
+    await flush()
+    expect(mocks.getTask).toHaveBeenCalledWith('t1')
+    expect(control('tasks-detail-title').textContent).toBe('Existing task')
+    await router.push('/tasks')
+    await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe(first.title)
+    control<HTMLFormElement>('tasks-create-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(mocks.createTask.mock.calls).toEqual([[first], [first]])
+  })
+
+  it('recovers each pending key after edits and retires only the successful one', async () => {
+    mocks.createTask
+      .mockResolvedValueOnce({ kind: 'error', status: 0 })
+      .mockResolvedValueOnce({ kind: 'error', status: 200 })
+      .mockResolvedValueOnce({ kind: 'ok', id: 'original' })
+      .mockResolvedValue({ kind: 'error', status: 0 })
+    await mount()
+    await submit()
+    await toggleSelf()
+    await submit()
+    await toggleSelf()
+    await submit()
+    await toggleSelf()
+    await submit()
+    await toggleSelf()
+    await submit()
+    const [original, edited, retryOriginal, retryEdited, fresh] = mocks.createTask.mock.calls.map(([body]) => body)
+    expect(original.createKey).toMatch(CREATE_KEY)
+    expect(edited.assignees).toEqual([])
+    expect(edited.createKey).toMatch(CREATE_KEY)
+    expect(edited.createKey).not.toBe(original.createKey)
+    expect(retryOriginal).toEqual(original)
+    expect(retryEdited).toEqual(edited)
+    expect(fresh.createKey).toMatch(CREATE_KEY)
+    expect(fresh.createKey).not.toBe(original.createKey)
+  })
+
+  it.each([0, 200, 408, 500, 503])('explains safe same-page retry for an unconfirmed create (%i)', async (status) => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'error', status })
+    await mount()
+    await submit()
+    expect(host!.textContent).toContain('任务可能已经建好')
+    expect(host!.textContent).toContain('直接再次提交不会重复创建')
+    isZh.value = false
+    await flush()
+    expect(host!.textContent).toContain('The task may already exist')
+    expect(host!.textContent).toContain('duplicate')
+    await submit()
+    expect(mocks.createTask.mock.calls[1][0]).toEqual(mocks.createTask.mock.calls[0][0])
+    expect(host!.textContent).not.toContain('The task may already exist')
+  })
+
+  it('asks for verification on 409, then creates anew with a new key', async () => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'error', status: 409 })
+    await mount()
+    await submit()
+    expect(control('tasks-create-error').textContent).toContain('请先核对')
+    expect(host!.textContent).not.toContain('不会重复')
+    isZh.value = false
+    await flush()
+    expect(control('tasks-create-error').textContent).toContain('Check "Created by me" first')
+    await submit()
+    const [[first], [second]] = mocks.createTask.mock.calls
+    expect(second).toEqual({ ...first, createKey: expect.stringMatching(CREATE_KEY) })
+    expect(second.createKey).not.toBe(first.createKey)
+  })
+
+  it('keeps the key after a view switch hides a 409 until the retry shows the warning', async () => {
+    const conflict = { kind: 'error' as const, status: 409 }
+    const retry = deferred<typeof conflict>()
+    mocks.createTask
+      .mockResolvedValueOnce({ kind: 'error', status: 0 })
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce(conflict)
+    await mount()
+    await submit()
+    const first = mocks.createTask.mock.calls[0][0]
+    expect(first.createKey).toMatch(CREATE_KEY)
+    await submit()
+    control('tasks-view-switch-created').click()
+    await flush()
+    retry.resolve(conflict)
+    await flush()
+    expect(query('tasks-create-error')).toBeNull()
+
+    await submit()
+    expect(mocks.createTask.mock.calls).toEqual([[first], [first], [first]])
+    expect(control('tasks-create-error').textContent).toContain('请先核对')
+    await submit()
+    const fresh = mocks.createTask.mock.calls[3][0]
+    expect(fresh).toEqual({ ...first, createKey: expect.stringMatching(CREATE_KEY) })
+    expect(fresh.createKey).not.toBe(first.createKey)
+    expect(query('tasks-create-error')).toBeNull()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+  })
+
+  it('keeps one key through lost responses, revocation and transient errors until confirmed success', async () => {
     mocks.createTask
       .mockResolvedValueOnce({ kind: 'error', status: 0 })
       .mockResolvedValueOnce({ kind: 'validation', code: 'INACTIVE_ORG_MEMBER' })
       .mockResolvedValueOnce({ kind: 'error', status: 503 })
       .mockResolvedValueOnce({ kind: 'error', status: 429 })
-      .mockResolvedValueOnce({ kind: 'error', status: 409 })
       .mockResolvedValueOnce({ kind: 'error', status: 200 })
       .mockResolvedValueOnce({ kind: 'ok', id: 'replayed-task' })
       .mockResolvedValueOnce({ kind: 'ok', id: 'next-task' })
@@ -606,11 +914,11 @@ describe('C3 ordinary create retry identity', () => {
     await submit()
     const firstKey = mocks.createTask.mock.calls[0][0].createKey as string
     expect(firstKey).toMatch(CREATE_KEY)
-    for (let i = 1; i < 7; i++) await submit()
-    expect(mocks.createTask.mock.calls.map(([input]) => input.createKey)).toEqual(Array(7).fill(firstKey))
+    for (let i = 1; i < 6; i++) await submit()
+    expect(mocks.createTask.mock.calls.map(([input]) => input.createKey)).toEqual(Array(6).fill(firstKey))
     await submit()
-    expect(mocks.createTask.mock.calls[7][0].createKey).toMatch(CREATE_KEY)
-    expect(mocks.createTask.mock.calls[7][0].createKey).not.toBe(firstKey)
+    expect(mocks.createTask.mock.calls[6][0].createKey).toMatch(CREATE_KEY)
+    expect(mocks.createTask.mock.calls[6][0].createKey).not.toBe(firstKey)
   })
 
   it('uses a fresh key after the payload changes', async () => {

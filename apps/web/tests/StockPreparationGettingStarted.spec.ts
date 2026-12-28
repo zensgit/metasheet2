@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h as renderNode, nextTick, reactive, type App as VueApp, type Component } from 'vue'
 
-// BOM备料 接入向导「开始使用」(P0-4) — the seven-step map's DOM half.
+// BOM备料 接入向导「部署」(P0-4) — the seven-step map's DOM half.
 //
 // PURELY PRESENTATIONAL — this component issues no fetch of its own. Every prop here is exactly what
 // `StockPreparationInstallView.vue` already owns and passes down.
@@ -263,7 +263,7 @@ function defaultProps(overrides: Props = {}): Props {
   }
 }
 
-describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
+describe('BOM备料 接入向导「部署」(P0-4)', () => {
   let app: VueApp | null = null
   let container: HTMLDivElement | null = null
 
@@ -502,7 +502,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   })
 
   // Review item 5 — THE PATH NOBODY WAS LOOKING AT. `stock-prep:admin` is the documented reader of
-  // 「开始使用」 and holds no `data_sources:read`, so ①a's read 403s EVERY time for them: the badge
+  // 「部署」 and holds no `data_sources:read`, so ①a's read 403s EVERY time for them: the badge
   // is permanently 「? 看不到」 and progress tops out at 6/7. That is honest, but an unexplained
   // permanent shrug on the page's primary audience is not. The 403 gets a REASON; other failures
   // keep the bare badge, because for those the page genuinely does not know why.
@@ -673,6 +673,26 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     // G1: the action itself is rendered ONCE for this card, at its foot — not per blocker row.
     expect(row.querySelector('button')).toBeNull()
     expect(root.querySelectorAll('[data-testid="stock-prep-getting-started-run-install"]').length).toBe(1)
+  })
+
+  it('a table binding this page cannot repair gets the Chinese sentence and no 「开始安装」 promise', async () => {
+    const what = 'the bound table action target cannot be attributed'
+    const root = await mount({
+      preflight: preflight({
+        blockers: [{
+          code: 'STOCK_PREP_CARRY_TARGET_NOT_OWNED',
+          what,
+          fix: { kind: 'http', method: 'POST', path: '/api/integration/stock-preparation/sandbox-target/ensure', run: 'POST .../ensure {}' },
+        }],
+      }),
+      canRunInstall: true,
+    })
+    const row = root.querySelector('[data-testid="stock-prep-getting-started-blocker"]') as HTMLElement
+    expect(row.textContent).toContain('系统没法确认服务器上绑定的备料主表属于您的工厂')
+    expect(row.textContent).not.toContain(what)
+    expect(row.textContent).not.toContain('重复点是安全的')
+    expect(row.querySelector('[data-testid="stock-prep-getting-started-blocker-copy"]')).not.toBeNull()
+    expect(badgeOf(root, 'install-tables')).toBe('blocked')
   })
 
   it('the http reassurance is suppressed for a reader who cannot see the button it refers to', async () => {
@@ -1235,21 +1255,17 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     expect(payload).toContain('STOCK_PREP_CUSTOMER_PACK_NOT_CONFIGURED')
   })
 
-  it('the hand-off to-do routes the reader to where this wizard ACTUALLY is (P1-1)', async () => {
-    // THIS STRING IS PASTED INTO A CHAT WINDOW, so it outlives the screen it was written against and
-    // nobody re-reads it when a view moves. It used to say 「打开备料工作台 →『安装 / 体检』→ 最上面
-    // 的『开始使用』」, which was true while the wizard rode the install page's first screen; P1-1
-    // gave 开始使用 its own rail item and made the install page render without a wizard, so the old
-    // wording sent a platform administrator to a page that has none. Pinned here so the NEXT move of
-    // this view reddens a test rather than a message somebody already sent.
+  it.each([
+    ['zh-CN', '顶部菜单 → 部署与接入 → 部署 → 第④步 → 点「开始安装」'],
+    ['en', 'top menu → Deployment & Access → Deployment → step ④ → press "Start install"'],
+  ])('the copied task directs the administrator to step ④ of the wizard in %s', async (locale, path) => {
+    h.locale = locale
     const root = await mount({ canRunInstall: false, preflight: preflight({ blockers: [httpBlocker()] }) })
     ;(root.querySelector('[data-testid="stock-prep-getting-started-copy-todo-install"]') as HTMLButtonElement).click()
     await nextTick()
     const payload = h.copied[0]
     expectValuesFree(payload)
-    expect(payload).toContain('左栏「开始使用」')
-    expect(payload).toContain('第④步')
-    expect(payload).toContain('开始安装')
+    expect(payload).toContain(path)
     // The tab it no longer lives on must not be named as the way in.
     expect(payload).not.toContain('安装 / 体检')
   })
@@ -1308,7 +1324,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // —— the base slice's three denied cases, now pointing at ①a's half of the split ——
   // The other half of the fold's cost, stated instead of hidden: 数据工厂 carries an
   // `integration:write` route gate that the retired standalone page did not, and a
-  // `stock-prep:admin` holder — the documented reader of 「开始使用」 — does not hold it. For them
+  // `stock-prep:admin` holder — the documented reader of 「部署」 — does not hold it. For them
   // the link would be a redirect dressed as an entry point (R-11 「看得见点不动」), so it is absent
   // and the step says which permission is missing and who to ask.
   it('①a renders a plain-text pointer, not a link, when the principal cannot open 数据工厂', async () => {
@@ -1468,7 +1484,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   it('the title is a single page heading and the steps sit in three groups', async () => {
     const root = await mount()
     const headings = Array.from(root.querySelectorAll('h1, h2, h3')).map((node) => node.textContent?.trim())
-    expect(headings).toEqual(['开始使用', '一、接上数据来源', '二、把表建好', '三、交给一线'])
+    expect(headings).toEqual(['部署', '一、接上数据来源', '二、把表建好', '三、交给一线'])
     const groups = Array.from(root.querySelectorAll('[data-testid="stock-prep-getting-started-group"]'))
     expect(groups.map((group) => group.querySelectorAll('[data-testid="stock-prep-getting-started-step"]').length)).toEqual([4, 1, 2])
   })

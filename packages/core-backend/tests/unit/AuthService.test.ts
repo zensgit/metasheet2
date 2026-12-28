@@ -180,6 +180,42 @@ describe('AuthService.verifyToken', () => {
     sessionMocks.isUserSessionActive.mockResolvedValue(true)
   })
 
+  it.each(['user', 'revocation', 'session', 'tenant', 'strict'])(
+    'only propagates a failed %s read when requested', async source => {
+      process.env.NODE_ENV = 'production'
+      const row = platformAuthUserRow()
+      const failure = new Error('Connection lost')
+      jwtMocks.verify.mockReturnValue({
+        userId: row.id, iat: 1, sid: 'session',
+        ...(source === 'tenant' ? { tenantId: 'org' } : {}),
+        ...(source === 'strict' ? { sid: 'xs.session', xa: true } : {}),
+      })
+      rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read'])
+      poolMocks.query.mockImplementation(async (sql: string) => {
+        if (source === 'user' || sql.includes('FROM user_orgs')) throw failure
+        return { rows: [row] }
+      })
+      if (source === 'revocation') sessionMocks.isUserSessionRevoked.mockRejectedValue(failure)
+      if (source === 'session') sessionMocks.isUserSessionActive.mockRejectedValue(failure)
+      if (source === 'strict') poolMocks.transaction.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+
+      const auth = new AuthService()
+      const legacy = await auth.verifyToken('token')
+      if (source === 'tenant') {
+        expect(legacy?.id).toBe(row.id)
+        expect(legacy?.tenantId).toBeUndefined()
+      } else expect(legacy).toBeNull()
+      await expect(auth.verifyToken('token', { throwOnReadFailure: true })).rejects.toBe(failure)
+    },
+  )
+
+  it('keeps the development user fallback with read failures enabled', async () => {
+    const { id } = platformAuthUserRow()
+    jwtMocks.verify.mockReturnValue({ userId: id, iat: 1 })
+    poolMocks.query.mockRejectedValue(new Error('Connection lost'))
+    await expect(new AuthService().verifyToken('token', { throwOnReadFailure: true })).resolves.toMatchObject({ id })
+  })
+
   it('lists organization choices using only active memberships and an active authenticated actor', async () => {
     poolMocks.query.mockResolvedValueOnce({ rows: [{ org_id: 'org-a' }, { org_id: 'org-b' }] })
     const auth = new AuthService()
@@ -950,6 +986,20 @@ describe('AuthService.refreshToken', () => {
     expect(sessionMocks.createUserSession).not.toHaveBeenCalled()
   })
 
+  it.each(['preflight', 'user', 'transaction'])('reports a lost connection during refresh %s', async stage => {
+    const user = platformAuthUserRow()
+    jwtMocks.verify.mockReturnValue({ userId: user.id, iat: 1 })
+    rbacMocks.listUserPermissions.mockResolvedValue(['attendance:read'])
+    const failure = new Error('Connection terminated unexpectedly')
+    if (stage !== 'preflight') poolMocks.query.mockResolvedValueOnce({ rows: [{ eligible: true }] })
+    if (stage === 'transaction') {
+      poolMocks.query.mockResolvedValueOnce({ rows: [user] })
+      poolMocks.transaction.mockRejectedValueOnce(failure)
+    } else poolMocks.query.mockRejectedValueOnce(failure)
+    await expect(new AuthService().refreshToken('token')).rejects.toMatchObject({ code: 'AUTH_UNAVAILABLE', cause: failure })
+    expect(jwtMocks.sign).not.toHaveBeenCalled()
+  })
+
   it('declines a missing original issue time without registering a session', async () => {
     jwtMocks.verify.mockReturnValue({ userId: 'u-refresh', exp: 2 })
     stubPoolForAuthReads({ userRow: refreshableUserRow('u-refresh') })
@@ -1213,6 +1263,34 @@ describe('AuthService.login', () => {
     sessionMocks.isUserSessionActive.mockReset()
     secretManagerMocks.get.mockReset()
     secretManagerMocks.get.mockReturnValue('unit-test-secret-abcdefghijklmnopqrstuvwxyz123456')
+  })
+
+  it.each(['user', 'tenant', 'session'])('reports a database failure during password login at %s', async stage => {
+    const user = platformAuthUserRow()
+    const failure = new Error('Connection lost')
+    if (stage !== 'user') {
+      const password_hash = await bcrypt.hash(user.id, 4)
+      poolMocks.query.mockResolvedValueOnce({ rows: [{ ...user, password_hash }] })
+    }
+    if (stage === 'session') {
+      jwtMocks.verify.mockReturnValue({ userId: user.id, exp: 2 })
+      sessionMocks.createUserSession.mockRejectedValueOnce(failure)
+    } else poolMocks.query.mockRejectedValueOnce(failure)
+    await expect(new AuthService().login(user.id, user.id, { throwOnDatabaseFailure: true }))
+      .rejects.toMatchObject({ code: 'AUTH_UNAVAILABLE', cause: failure })
+    if (stage === 'session') expect(sessionMocks.createUserSession).toHaveBeenCalledOnce()
+    else expect(jwtMocks.sign).not.toHaveBeenCalled()
+  })
+
+  it('signs in without an organization when that table is missing', async () => {
+    const user = platformAuthUserRow()
+    poolMocks.query.mockResolvedValueOnce({ rows: [{ ...user, password_hash: await bcrypt.hash(user.id, 4) }] })
+      .mockRejectedValueOnce(Object.assign(new Error('relation "user_home_org" does not exist'), { code: '42P01' }))
+    jwtMocks.verify.mockReturnValue({ userId: user.id, exp: 2 })
+    jwtMocks.sign.mockReturnValue('token')
+    const result = await new AuthService().login(user.id, user.id, { throwOnDatabaseFailure: true })
+    expect(result?.token).toBe('token')
+    expect(result?.user.tenantId).toBeUndefined()
   })
 
   it('logs in with a username identifier', async () => {

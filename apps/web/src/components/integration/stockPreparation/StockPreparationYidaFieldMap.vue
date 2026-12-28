@@ -6,7 +6,7 @@
         自动匹配同名字段
       </button>
     </div>
-    <p class="ym__help">从左侧取值，填入右侧的宜搭表单。只匹配名称或常用别名明确、类型一致的字段，保留已选项。</p>
+    <p class="ym__help">从当前备料表取值，填入宜搭表单。只匹配名称或常用别名明确、类型一致的字段，保留已选项。</p>
     <p v-if="message" role="status" class="ym__message" data-testid="sp-target-match-result">{{ message }}</p>
 
     <div v-if="shown.length" class="ym__list">
@@ -285,5 +285,10 @@ function example(row: YidaSheetMapping) {
   .ym__example { grid-row: 2; grid-column: 2 / 4; }
   .ym__remove { grid-row: 2; grid-column: 4; }
   .ym__pair select { padding-inline: 4px; }
+}
+@media (max-width: 480px) {
+  .ym__from, .ym__to { grid-column: 1 / -1; }
+  .ym__arrow { display: none; }
+  .ym__required, .ym__example, .ym__remove { grid-row: 3; }
 }
 </style>

@@ -1,7 +1,8 @@
+import { lockYidaOperator, resolveYidaIdentity, type YidaIdentity } from './yida-owner-identity'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { lockAuthorizationVersionsForAdmission } from '../multitable/authz-version-protocol'
 import { resolveSheetCapabilitiesForAccess } from '../multitable/permission-service'
-import { AutomationActorAuthorityError, assertAutomationIntegrationActor } from './automation-live-authority'
+import { AutomationActorAuthorityError } from './automation-live-authority'
 
 /**
  * YiDa 发料确认日期回写 — THE HOST LIVE RE-CHECK (design baseline v2.3 §7.3, decision D13 a; slice Y9).
@@ -10,7 +11,7 @@ import { AutomationActorAuthorityError, assertAutomationIntegrationActor } from 
  * under the sheet write lease, right before it reads the registered project sheet and patches its one machine cell.
  * The plugin db cannot read users / roles, so the host answers, from rows it locks in ONE fresh read-committed
  * transaction of its own (never the send's, never a request, never the 60 s RBAC cache):
- *   1. the actor is still a LIVE integration admin of this tenant — `assertAutomationIntegrationActor`, the exact
+ *   1. the actor is still a LIVE integration admin with YiDa authority in this tenant — `lockYidaOperator`, the exact
  *      proof every owner route runs (DENIED → false);
  *   2. a stock-prep operator code reaches the actor THROUGH A ROLE (D13 a, "经角色授予"): role-granted
  *      `stock-prep:admin`, or role-granted `stock-prep:operate` together with `stock-prep:read` (the operate tier of
@@ -26,7 +27,7 @@ import { AutomationActorAuthorityError, assertAutomationIntegrationActor } from 
  * same verdict is decided once more INSIDE that write's own transaction (the WRITE CONDITION, below), so a revocation
  * or a project archive that commits after this answer and before the date's COMMIT can no longer let the date in.
  */
-export type YidaIssueConfirmRecheckActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
+export type YidaIssueConfirmRecheckActor = YidaIdentity & Readonly<{ workspaceId: null }>
 export type YidaIssueConfirmRecheckDatabase = { transaction<T>(callback: (trx: Queryable) => Promise<T>): Promise<T> }
 export type YidaIssueConfirmWriteCondition = Readonly<{
   tenantId: string
@@ -77,12 +78,14 @@ export function issueConfirmRoleGrantSatisfied(roleCodes: Iterable<string>): boo
  * throw = no verdict.
  */
 async function issueConfirmAuthorityVerdict(trx: Queryable,
-  scope: Readonly<{ tenantId: string; ownerId: string; sheetId: string }>): Promise<boolean> {
+  scope: Readonly<{ tenantId: string; ownerId: string; sheetId: string }>, operatorId: string): Promise<boolean> {
   const { tenantId, ownerId, sheetId } = scope
+  const operator = { actorId: operatorId, tenantId, workspaceId: null }
   // The D21 helper's locked rows (sheet + subject version rows, then the live-authority rows, FOR SHARE).
-  const locked = await lockAuthorizationVersionsForAdmission(trx, { sheetIds: [sheetId], actorId: ownerId, tenantId })
+  const locked = await lockAuthorizationVersionsForAdmission(trx, { sheetIds: [sheetId], actorId: operatorId, tenantId })
   try {
-    await assertAutomationIntegrationActor(trx, { actorId: ownerId, tenantId, workspaceId: null })
+    const membership = await lockYidaOperator(trx, operator, locked.subjectVersion)
+    if (resolveYidaIdentity(trx, operator, { tenant_id: tenantId, owner_id: ownerId }, membership)?.fixedOwnerId !== ownerId) return false
   } catch (error) {
     if (error instanceof AutomationActorAuthorityError && error.code === 'AUTOMATION_ACTOR_AUTHORITY_DENIED') return false
     throw error
@@ -91,7 +94,7 @@ async function issueConfirmAuthorityVerdict(trx: Queryable,
   if (!issueConfirmRoleGrantSatisfied(roleCodes)) return false
   const query = (sql: string, params?: unknown[]) => trx.query(sql, params)
   const { capabilities, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheetId, {
-    userId: ownerId, permissions: [...locked.authority.permissionCodes], isAdminRole: locked.authority.isAdmin === true,
+    userId: operatorId, permissions: [...locked.authority.permissionCodes], isAdminRole: locked.authority.isAdmin === true,
     authenticatedTenantId: tenantId,
   })
   if (sheetLiveness !== 'live') unavailable()
@@ -103,11 +106,12 @@ export const yidaIssueConfirmLiveRecheck: YidaIssueConfirmRecheck = async (datab
   if (!record) unavailable()
   const tenantId = opaque(record.tenantId), ownerId = opaque(record.ownerId), sheetId = opaque(record.sheetId)
   // The executor's scope is the authenticated owner; a mismatch is a wiring fault, never a verdict.
-  if (tenantId !== actor.tenantId || ownerId !== actor.actorId || actor.workspaceId !== null) unavailable()
+  if (tenantId !== actor.tenantId || ownerId !== actor.fixedOwnerId || actor.workspaceId !== null) unavailable()
+  const operatorId = opaque(actor.operatorId)
   try {
     return await database.transaction(async trx => {
       await trx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-      return issueConfirmAuthorityVerdict(trx, { tenantId, ownerId, sheetId })
+      return issueConfirmAuthorityVerdict(trx, { tenantId, ownerId, sheetId }, operatorId)
     })
   } catch (error) {
     if (error instanceof YidaIssueConfirmRecheckError) throw error
@@ -166,7 +170,8 @@ export class YidaIssueConfirmWriteConditionError extends Error {
   }
 }
 
-const writeConditions = new WeakSet<object>()
+// Keep the operator private even when the plugin carries the condition back to the host.
+const writeConditions = new WeakMap<object, string>()
 
 /**
  * Mint the write condition for the authenticated owner `actor` (the host owner runtime hands this to the executor next
@@ -178,7 +183,7 @@ export const createYidaIssueConfirmWriteCondition: YidaIssueConfirmWriteConditio
   if (!record) unavailable()
   const tenantId = opaque(record.tenantId), ownerId = opaque(record.ownerId), sheetId = opaque(record.sheetId)
   const projectNo = opaque(record.projectNo)
-  if (tenantId !== actor.tenantId || ownerId !== actor.actorId || actor.workspaceId !== null) unavailable()
+  if (tenantId !== actor.tenantId || ownerId !== actor.fixedOwnerId || actor.workspaceId !== null) unavailable()
   const { outcome } = record
   const date = opaque(record.date)
   if ((outcome !== 'written' && outcome !== 'written_inactive') || !/^\d{4}-\d{2}-\d{2}$/.test(date)) unavailable()
@@ -191,7 +196,7 @@ export const createYidaIssueConfirmWriteCondition: YidaIssueConfirmWriteConditio
     timeZone: opaque(record.timeZone),
   })
   const condition = Object.freeze({ tenantId, ownerId, sheetId, projectNo, trace })
-  writeConditions.add(condition)
+  writeConditions.set(condition, opaque(actor.operatorId))
   return condition
 }
 
@@ -205,7 +210,8 @@ export async function prepareYidaIssueConfirmWriteCondition(query: WriteQuery, c
   binding: Readonly<{ sheetId: unknown; fenced: boolean }>): Promise<(() => Promise<void>) | undefined> {
   if (condition === undefined) return
   const codes = YIDA_ISSUE_CONFIRM_WRITE_CONDITION_CODES
-  if (!condition || typeof condition !== 'object' || !writeConditions.has(condition)) {
+  const operatorId = condition && typeof condition === 'object' ? writeConditions.get(condition) : undefined
+  if (operatorId === undefined) {
     throw new YidaIssueConfirmWriteConditionError(403, codes.NOT_ALLOWED)
   }
   const bound = condition as YidaIssueConfirmWriteCondition
@@ -230,7 +236,7 @@ export async function prepareYidaIssueConfirmWriteCondition(query: WriteQuery, c
     }
     let allowed: boolean
     try {
-      allowed = await issueConfirmAuthorityVerdict(trx, bound)
+      allowed = await issueConfirmAuthorityVerdict(trx, bound, operatorId)
     } catch {
       throw new YidaIssueConfirmWriteConditionError(503, codes.UNAVAILABLE)
     }

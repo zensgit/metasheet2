@@ -1,4 +1,4 @@
-// BOM备料 接入向导「开始使用」— 七步地图的纯派生逻辑 (P0-4; ① 拆成 ①a/①b 于 2026-09-10).
+// BOM备料 接入向导「部署」— 七步地图的纯派生逻辑 (P0-4; ① 拆成 ①a/①b 于 2026-09-10).
 //
 // ARCHITECTURE: this module is PURE and issues no read of its own. Five of the six badges are derived
 // from data the install page already fetches through EXISTING calls (the manifest, the deployment
@@ -21,6 +21,7 @@
 // never a gate — the wizard's own buttons (in the .vue) are enabled purely by permission + busy state,
 // completely independent of what this module returns.
 import type { StockPrepDataSourceRegistryState } from './dataSourceRegistry'
+import { installRunCannotClear } from './installRun'
 import { STOCK_PREPARATION_LEGACY_BRIDGE_KIND } from './sourceBinding'
 import type { StockPreparationPreflight, StockPreparationPreflightBlocker } from './installPlan'
 import type { StockPrepOnboardingReadinessState } from './onboardingReadiness'
@@ -120,12 +121,11 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
 
 /**
  * True when a blocker needs a human on the DEPLOYMENT MACHINE, never a button on this page.
- * `installRun.ts`'s `classifyPreflightStep` makes the identical judgement call server-response-side
- * (`blocker.fix?.kind !== 'http'`); this restates it as a named predicate rather than importing that
- * function's internal branch, because the wizard needs the per-blocker verdict, not the step tally.
+ * `installRun.ts`'s `classifyPreflightStep` asks the same of a whole answer; the wizard needs the verdict
+ * per blocker.
  */
 export function stockPrepBlockerNeedsDeploymentData(blocker: StockPreparationPreflightBlocker): boolean {
-  return blocker.fix?.kind !== 'http'
+  return blocker.fix?.kind !== 'http' || installRunCannotClear(blocker)
 }
 
 // ---------------------------------------------------------------------------
@@ -383,7 +383,7 @@ export function stockPrepGettingStartedEvidence(
   // returns nothing — the badge already says 「? 看不到」 and inventing a cause would be this page
   // claiming to know why. A 401/403 is different: the SERVER said why, and this step's most likely
   // reader is exactly the principal it happens to — a `stock-prep:admin` holder, who opens
-  // 「开始使用」 by design and holds no `data_sources:read`, so ①a is `unknown` for them EVERY
+  // 「部署」 by design and holds no `data_sources:read`, so ①a is `unknown` for them EVERY
   // time and their progress tops out at 6/7. Leaving that unexplained is a permanent unexplained
   // shrug on the page's own primary audience.
   if (key === 'source-register' && input.dataSourceRegistry) {

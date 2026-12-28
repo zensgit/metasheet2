@@ -29,6 +29,7 @@ import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261217100000_org_registry'
 import * as homeOrganization from '../../src/db/migrations/zzzz20261223220000_org_home_organization'
+import * as refreshBlockers from '../../src/db/migrations/zzzz20261227180000_refresh_org_scoped_table_blockers'
 import { MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL, MO_A2A_ORGANIZATION_ID_COLUMNS as ORGANIZATION_ID_COLUMNS } from '../../src/db/migrations/_org-registry-columns'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { readOrganizationReadiness, readReadinessSnapshot } from '../../src/org/readiness'
@@ -472,6 +473,66 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
         await c.query('ROLLBACK TO SAVEPOINT s')
         await close(c, id)
         await refused(c.query(`INSERT INTO ${table} (id, org_id) VALUES ('after', $1)`, [id]), 'org_closed', '23514')
+      })
+    })
+  })
+
+  describe('directory coverage on an already migrated database', () => {
+    const ddl = migration.MO_A2A_UP_STATEMENTS.find(s => /^CREATE FUNCTION mo\.mo_scoped_table_blockers\(\)/.test(s))!
+      .replace(/^CREATE /, 'CREATE OR REPLACE ')
+    const definition = async (c: Client) => (await c.query(
+      "SELECT oid, proowner, prosrc, proacl FROM pg_proc WHERE oid = 'mo.mo_scoped_table_blockers()'::regprocedure",
+    )).rows[0]
+
+    // Reconstruct the three previously shipped bodies, removing both the table and its organization column.
+    const phones = ['directory_phone_changes.org_id', 'directory_phone_policies.org_id']
+    const directory = [...phones, 'directory_member_contacts.org_id']
+    it.each([
+      { revision: '7292', missing: [...directory, 'integration_connection_shares.tenant_id'] },
+      { revision: '7437', missing: directory },
+      { revision: '7221', missing: phones },
+    ])('matches a fresh installation after upgrading #$revision', async ({ missing }) => {
+      await inTransaction(async c => {
+        await c.query('REVOKE EXECUTE ON FUNCTION mo.mo_scoped_table_blockers() FROM PUBLIC')
+        const fresh = await definition(c)
+        const old = missing.reduce((source, column) => source
+          .replace(`'${column.split('.')[0]}', `, '').replace(`'${column}', `, ''), ddl)
+        await c.query(old)
+        await c.query(`INSERT INTO org_scoped_tables (table_name, anchor_column, null_policy, key_column) VALUES
+          ('directory_member_contacts', 'org_id', 'forbidden', 'user_id'),
+          ('directory_phone_changes', 'org_id', 'forbidden', 'version'),
+          ('directory_phone_policies', 'org_id', 'forbidden', 'org_id')`)
+        await c.query(`INSERT INTO directory_phone_policies (org_id, version, default_level)
+          VALUES ('default', 1, 'hidden'), ($1, 1, 'hidden')`, [`unknown-${uid()}`])
+        expect((await blockers(c, 'directory_phone_policies')).checked).toBe(false)
+        const before = await rules(c)
+        await refreshBlockers.up(kysely(c))
+        expect(await definition(c)).toEqual(fresh)
+        for (const table of ['directory_member_contacts', 'directory_phone_changes', 'directory_phone_policies']) {
+          expect(await blockers(c, table)).toEqual({
+            checked: true, unattributed: table === 'directory_phone_policies' ? '1' : '0', unresolved: '0', drift: '0',
+          })
+        }
+        await refreshBlockers.up(kysely(c))
+        await refreshBlockers.down(kysely(c))
+        expect(await definition(c)).toEqual(fresh)
+        expect(await rules(c)).toEqual(before)
+      })
+    })
+
+    it('refuses an unknown body even when its signature matches', async () => {
+      await inTransaction(async c => {
+        await c.query(ddl.replace('DECLARE t record', 'DECLARE /* unknown */ t record'))
+        const altered = await definition(c)
+        await expect(refreshBlockers.up(kysely(c))).rejects.toThrow('ORG_SCOPED_BLOCKERS_UNRECOGNIZED')
+        expect(await definition(c)).toEqual(altered)
+      })
+    })
+
+    it('refuses to overwrite local function settings', async () => {
+      await inTransaction(async c => {
+        await c.query('ALTER FUNCTION mo.mo_scoped_table_blockers() SET search_path = pg_catalog, public')
+        await expect(refreshBlockers.up(kysely(c))).rejects.toThrow('ORG_SCOPED_BLOCKERS_UNRECOGNIZED')
       })
     })
   })

@@ -1,12 +1,14 @@
 import { computed, ref, shallowRef } from 'vue'
 import { createYidaInitializationClient, type YidaInitializationState } from '../services/integration/yidaInitialization'
+import { yidaRotationFailure } from '../services/integration/yidaCredentialRotation'
+import { YIDA_MEMBERSHIP_REQUIRED, yidaMembershipMessage } from '../services/integration/yidaOwnerActivity'
 import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 import type { MetaField } from '../multitable/types'
 
 /** Why this page may or may not configure the sheet's YiDa targets. Display only: the server re-checks every request. */
 export type YidaSettingsAccess = 'idle' | 'checking' | 'setup-required' | 'multi-target-off' | 'ready'
-  | 'not-owner' | 'sheet-denied' | 'session-changed' | 'unavailable'
+  | 'not-owner' | 'membership-required' | 'sheet-denied' | 'session-changed' | 'unavailable'
 
 export interface YidaTargetSettingsOptions {
   sheetId: () => string
@@ -21,6 +23,7 @@ export interface YidaTargetSettingsOptions {
   onListLoaded?: (settings: readonly YidaTargetSetting[]) => void
   onListLost?: () => void
   onSaved?: (setting: YidaTargetSetting) => void
+  onRotated?: (targetRef: string) => void
 }
 
 /** The three server switches that adding or changing a mapping needs. Listing and enabling work without them. */
@@ -36,16 +39,21 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   const lifetime = new AbortController()
   const { signal } = lifetime
   const access = ref<YidaSettingsAccess>('idle')
+  const ownerRoleEnabled = ref(false)
   const state = shallowRef<YidaInitializationState>(), client = shallowRef<YidaOwnerClient>()
   const targets = shallowRef<readonly YidaOwnerTarget[]>([]), settings = shallowRef<readonly YidaTargetSetting[]>([])
   const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting } | null>(null)
+  // Keep the generation the owner saw, including on a retry. Never take it from a later list.
+  const rotating = shallowRef<YidaOwnerTarget | null>(null)
+  const rotationNotice = shallowRef<readonly [string, string]>()
+  let refreshingAfterRotation = false
   const columnIds = shallowRef<ReadonlySet<string>>(new Set())
   /** A view may hide a column that a form needs, so what the current view shows does not decide. */
   const columns = computed(() => options.fields().filter(field => columnIds.value.has(field.id)))
   const loaded = ref(false), busy = ref(false), error = ref(''), notice = ref('')
   const blocked = computed(() => busy.value || !!options.blocked?.())
-  // Reading the list clears `loaded` first, so busy with a loaded list is always a write in flight.
-  const saving = computed(() => busy.value && loaded.value)
+  const reading = ref(false)
+  const saving = computed(() => busy.value && !reading.value)
   const missingEditSwitches = computed(() => editSwitches.filter(({ key }) => !state.value?.[key]))
   const canEdit = computed(() => !!state.value && !missingEditSwitches.value.length)
   const entries = computed(() => targets.value.map(target => ({ target, setting: settings.value.find(s => s.targetRef === target.targetRef) })))
@@ -55,19 +63,51 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   function end(reason: YidaSettingsAccess) {
     if (signal.aborted) return
     access.value = reason
+    if (reason !== 'setup-required' && reason !== 'multi-target-off') ownerRoleEnabled.value = false
     lifetime.abort()
     initialization?.dispose(); client.value?.dispose()
     state.value = undefined; client.value = undefined
-    editing.value = null; targets.value = []; settings.value = []; columnIds.value = new Set()
+    editing.value = null; rotating.value = null; targets.value = []; settings.value = []; columnIds.value = new Set()
     loaded.value = false; busy.value = false; error.value = ''; notice.value = ''
   }
   // The clients end the session on a refusal BEFORE the caller's catch runs, and the server uses one code for the owner
   // and for the sheet. Status and target list only prove the owner. What follows them on this client is about the sheet.
   let ownerProven = false
   const refused = (): YidaSettingsAccess => ownerProven ? 'sheet-denied' : 'not-owner'
+  function membershipRequired() {
+    if (refreshingAfterRotation) rotationNotice.value = [
+      '凭据已更换，但无法刷新列表。' + yidaMembershipMessage.zh,
+      'Credentials changed, but list access was denied. ' + yidaMembershipMessage.en,
+    ]
+    // Activity can outlive the settings client while setup or multiple targets are off.
+    if (signal.aborted && ownerRoleEnabled.value) access.value = 'membership-required'
+    else end('membership-required')
+    options.onInvalidated?.(YIDA_MEMBERSHIP_REQUIRED)
+  }
   function invalidated(code: string | undefined, denied: YidaSettingsAccess) {
+    // Denials unmount the dialog before its catch can run. A failed refresh must not
+    // make a confirmed change look like a failed submission.
+    if (code === YIDA_MEMBERSHIP_REQUIRED) return membershipRequired()
+    if (code && refreshingAfterRotation) {
+      rotationNotice.value = [
+        '凭据已更换，但无权刷新列表。请用登记的负责人账号重新登录核对。对账如有中断，先重新完成对账，再只推一行到宜搭核对。',
+        'Credentials changed, but list access was denied. Sign in as the registered owner to check. Restart and finish any interrupted reconciliation, then push one row and check it in YiDa.',
+      ]
+    } else if (rotating.value && code) rotationNotice.value = yidaRotationFailure(code)
     end(code?.endsWith('_DENIED') ? denied : 'session-changed')
     options.onInvalidated?.(code)
+  }
+  async function readStatus() {
+    const observed = await sessionClient().observe(signal)
+    if (signal.aborted) return
+    ownerRoleEnabled.value = observed.ownerRoleEnabled === true
+    if (observed.status !== 'initialized' || !observed.multiTargetEnabled) {
+      // A switch change during the refresh must not dismiss the confirmed receipt.
+      if (refreshingAfterRotation) throw new Error('Target list unavailable')
+      end(observed.status !== 'initialized' ? 'setup-required' : 'multi-target-off')
+      return
+    }
+    state.value = observed
   }
   async function start() {
     if (access.value !== 'idle' || signal.aborted) return
@@ -75,12 +115,9 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     try {
       // Setup status and saved connections never look at a sheet.
       initialization = createYidaInitializationClient({ onInvalidated: code => invalidated(code, 'not-owner') })
-      const observed = await initialization.observe(signal)
+      await readStatus()
       if (signal.aborted) return
-      if (observed.status !== 'initialized') { end('setup-required'); return }
-      if (!observed.multiTargetEnabled) { end('multi-target-off'); return }
       client.value = createYidaOwnerClient({ onInvalidated: code => invalidated(code, refused()) })
-      state.value = observed
       access.value = 'ready'
     } catch { end('unavailable') }
   }
@@ -90,11 +127,19 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     initialization.assertCurrentSession()
     return initialization
   }
-  async function load() {
+  // The project has just read status on entry. The sheet menu already has the list,
+  // but its status may date back to page mount. A refresh needs both.
+  async function load(scope: 'list' | 'status' | 'both' = 'list') {
     if (!client.value || blocked.value) return
-    busy.value = true; loaded.value = false; error.value = ''; notice.value = ''
-    ownerProven = false
+    // Checking the switches alone must not discard a preview when moving from push to settings.
+    if (scope !== 'status') loaded.value = false
+    reading.value = true; busy.value = true; error.value = ''; notice.value = ''
     try {
+      if (scope !== 'list') {
+        await readStatus()
+        if (signal.aborted || !options.active() || scope === 'status') return
+      }
+      ownerProven = false
       const list = await client.value.targets(signal)
       if (signal.aborted || !options.active()) return
       ownerProven = true
@@ -110,14 +155,26 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
       if (signal.aborted) return
       const code = reason instanceof YidaOwnerClientError ? reason.code : ''
       access.value = code === 'NOT_FOUND' ? 'multi-target-off' : code.endsWith('_DENIED') ? refused() : 'unavailable'
-      targets.value = []; settings.value = []; columnIds.value = new Set()
+      loaded.value = false; targets.value = []; settings.value = []; columnIds.value = new Set()
       options.onListLost?.()
       error.value = '无法读取本表的宜搭目标，请检查备料表的读取与导出权限、目标登记和多目标开关。'
-    } finally { busy.value = false }
+    } finally { busy.value = false; reading.value = false }
   }
   function edit(target?: YidaOwnerTarget, setting?: YidaTargetSetting) {
     if (blocked.value || !loaded.value || !canEdit.value) return
     editing.value = { target, setting }; notice.value = ''; error.value = ''
+  }
+  function rotate(target: YidaOwnerTarget) {
+    if (rotating.value || editing.value || blocked.value || !loaded.value || !state.value?.credentialRotationEnabled || !canEdit.value
+      || target.credentialUnavailable || !targets.value.includes(target)) return
+    rotating.value = target; notice.value = ''; error.value = ''
+  }
+  async function rotated() {
+    if (!rotating.value || signal.aborted) return
+    busy.value = false
+    options.onRotated?.(rotating.value.targetRef)
+    refreshingAfterRotation = true
+    try { await load('both') } finally { refreshingAfterRotation = false }
   }
   function saved(setting: YidaTargetSetting) {
     settings.value = [...settings.value.filter(s => s.targetRef !== setting.targetRef), setting]
@@ -139,8 +196,9 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     } finally { busy.value = false }
   }
   return {
-    access, state, client, sessionClient, signal, targets, settings, columns, entries, enabledEntries, loaded, busy, blocked, saving,
-    error, notice, canEdit, missingEditSwitches, editing, start, load, edit, saved, toggle, dispose: () => end('idle'),
+    access, state, client, sessionClient, signal, ownerRoleEnabled, targets, settings, columns, entries, enabledEntries, loaded, busy, blocked, saving,
+    error, notice, canEdit, missingEditSwitches, editing, rotating, rotationNotice, rotate, rotated,
+    start, load, edit, saved, toggle, membershipRequired, dispose: () => end('idle'),
   }
 }
 export type YidaTargetSettingsController = ReturnType<typeof useYidaTargetSettings>

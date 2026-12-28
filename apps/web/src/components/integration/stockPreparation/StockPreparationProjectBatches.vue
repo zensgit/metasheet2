@@ -18,7 +18,10 @@
       </div>
       <template v-else-if="page">
         <p v-if="!page.batches.length" role="status">
-          {{ bi('当前项目暂无可查看的接收批次。', 'No received batches are available for this project.') }}
+          {{ page.page.index === 0
+            ? bi('当前项目表暂无可查看的接收批次。这里仅列当前表的接收登记，换表前的记录或未登记的归档快照不会列出。',
+              'No received batches are available for the current project sheet. Only receipts registered to this sheet appear here. Receipts from an earlier sheet and unregistered snapshots are excluded.')
+            : bi('本页暂无可查看的接收批次，请返回上一页。', 'No received batches are available on this page. Go back to the previous page.') }}
         </p>
         <div v-if="page.batches.length || page.page.index > 0" class="project-batches__tools">
           <label v-if="page.batches.length">

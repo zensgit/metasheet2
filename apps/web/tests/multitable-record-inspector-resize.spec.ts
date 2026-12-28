@@ -648,6 +648,14 @@ describe('MetaRecordInspector resizable panel', () => {
     // browser default `overflow-y: visible`, not the authored `auto`). These are therefore SOURCE-TEXT
     // provision checks -- "the declaration is present in the component" -- not rendered-layout proofs;
     // real-browser verification is this PR's own documented manual-check item.
+    it('[source] the narrow inspector anchors above wrapped tools while the rail keeps its usual container', () => {
+      const css = readSrc('src/multitable/views/MultitableWorkbench.vue').replace(/\s+/g, ' ')
+      const overlay = '.mt-workbench:has(> .mt-workbench__content > .meta-record-drawer--overlay)'
+      expect(css).toContain(`${overlay} { position: relative; }`)
+      expect(css).toContain(`${overlay} > .mt-workbench__content { position: static; }`)
+      expect(css).toMatch(/\.mt-workbench__content \{[^}]*position: relative;/)
+    })
+
     it('[source] .meta-record-drawer__body declares overflow-y:auto + min-height:0 (the scroll container)', () => {
       const src = readSrc('src/multitable/components/MetaRecordInspector.vue')
       const rule = src.match(/\.meta-record-drawer__body\s*\{[^}]*\}/)?.[0] ?? ''

@@ -103,6 +103,38 @@ function spacerHeight(root: HTMLDivElement, selector: string): number {
 }
 
 describe('MetaGridTable row virtualization (A1)', () => {
+  it('windows from the load-time viewport when grid CSS is still missing at mount', async () => {
+    const sheet = document.createElement('style')
+    sheet.textContent = '.meta-grid__table-wrap { overflow-y: visible !important; }'
+    document.head.appendChild(sheet)
+    const readyState = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+    const clientHeight = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('meta-grid__table-wrap') ? 8600 : 0
+    })
+    try {
+      const root = mountGrid(makeRows(240))
+      await nextTick()
+      const before = renderedRowCount(root)
+      // Unstyled content height must not mount every row. Original accepts 8600 and renders all 240.
+      expect(before).toBeGreaterThan(0)
+      expect(before).toBeLessThan(200)
+
+      readyState.mockReturnValue('complete')
+      sheet.textContent = '.meta-grid__table-wrap { overflow-y: auto !important; }'
+      setViewport(root, 436)
+      window.dispatchEvent(new Event('load'))
+      await nextTick()
+
+      const after = renderedRowCount(root)
+      expect(after).toBeGreaterThan(0)
+      expect(after).toBeLessThan(before)
+    } finally {
+      readyState.mockRestore()
+      clientHeight.mockRestore()
+      sheet.remove()
+    }
+  })
+
   it('renders only a windowed subset when N >> page rows', async () => {
     const root = mountGrid(makeRows(2000))
     setViewport(root, 600)

@@ -16,9 +16,8 @@ import type { Kysely } from 'kysely'
 import type { Database } from '../../src/db/types'
 import type { WebhookDelivery } from '../../src/multitable/webhooks'
 
-// The subscription SSRF gate resolves the target before every attempt; a TEST-NET-3 answer (RFC 5737) keeps
-// `hooks.example.test` off real DNS. Nothing is dialled: fetchFn is injected.
-const PUBLIC_LOOKUP = async () => [{ address: '203.0.113.10', family: 4 }]
+// The guard checks a deterministic unicast answer. Every delivery uses an injected fetch.
+const PUBLIC_LOOKUP = async () => [{ address: '198.20.0.0', family: 4 }]
 
 const SWITCH_ENV = 'MULTITABLE_OUTBOUND_WEBHOOKS_DISABLED'
 const SIGNAL_PREFIX = 'outbound webhook ops switch: '

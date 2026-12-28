@@ -43,6 +43,9 @@ export interface ReferenceColumnEntry {
   /** The target is not a foreign-key target on purpose (a composite key that checks the organization, a membership or a
    *  parent row); the note says why. Never for a single-column key except the row's own organization column. */
   logicalTarget?: true
+  /** A reference that neither the column's name (`_id` / `_ids`) nor a foreign key announces: the closed-world guard
+   *  cannot find such a column by itself, so for this row it only checks that the column exists. */
+  outsideNaming?: true
   /** Hard-rule scan item (MO-H0) that counts violations of this column: `x:` same organization as the row, `p-live:`
    *  a live person capability held by a member, `org:` the row's organization column. */
   scan?: string
@@ -54,7 +57,7 @@ export interface ReferenceColumnEntry {
   seed?: true
 }
 
-export interface PayloadBinding { kind: 'type' | 'function' | 'method' | 'callers'; file: string; symbol: string; arg?: number }
+export interface PayloadBinding { kind: 'type' | 'function' | 'method' | 'callers' | 'write'; file: string; symbol: string; arg?: number; write?: string; column?: string }
 
 export interface PersistedReferenceEntry {
   /** `none` = holds no reference to organization data; a list = the JSON paths that do; `open` = untyped,

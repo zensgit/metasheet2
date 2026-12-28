@@ -45,6 +45,7 @@ function config(mode, extra = {}) {
 const LIST = config('list_page')
 const CONFIGS = {
   list: { config: LIST },
+  aliases: { config: config('list_page', { fieldMap: [...LIST.fieldMap, { source: 'code', target: 'copy' }] }) },
   single: { config: config('single_record') },
   resolver: { config: { ...LIST, mode: 'resolver_lookup' } },
   detail: { config: { ...LIST, mode: 'detail_with_lines' } },
@@ -62,6 +63,10 @@ const CONFIGS = {
   legacy_list: { config: { ...LIST, readPath: '/api/items', readMethod: 'GET', containerPaths: ['Rows'], keyField: 'code' } },
   projected: { config: LIST, systemId: 'sys_projected' },
   moved: { config: LIST, systemId: 'sys_moved' },
+  bare: { config: config('list_page', { object: 'items' }) },
+  bare_key: { config: config('single_record', { object: 'items' }) },
+  qualified_in_schema: { config: LIST, systemId: 'sys_schema' },
+  legacy_in_schema: { config: { ...LIST, object: 'items', readPath: '/api/items', readMethod: 'GET', containerPaths: ['Rows'] }, systemId: 'sys_schema' },
 }
 const SYSTEMS = {
   sys_sql: { kind: SQL, owner: OWNER },
@@ -69,6 +74,7 @@ const SYSTEMS = {
   sys_foreign: { kind: SQL, owner: 'u_other' },
   sys_projected: { kind: SQL, owner: OWNER, config: { lookupProjection: { maxRows: 3 } } },
   sys_moved: { kind: SQL, owner: OWNER },
+  sys_schema: { kind: SQL, owner: OWNER, config: { schema: 'hr' } },
   sys_http: { kind: 'http' },
   sys_k3: { kind: 'erp:k3-wise-webapi' },
   sys_bridge: { kind: 'bridge:legacy-sql-readonly' },
@@ -248,6 +254,7 @@ const tests = [
       ['wrong_kind', 'system_unavailable'], ['absent', 'system_unavailable'], ['foreign', 'system_unavailable'],
       ['inactive', 'system_inactive'], ['resolver', 'mode_not_admitted'], ['detail', 'mode_not_admitted'],
       ['legacy_list', 'mode_not_admitted'], ['projected', 'system_overrides_request'],
+      ['bare', 'system_overrides_request'], ['bare_key', 'system_overrides_request'],
       ['dotted', 'columns_not_admitted'], ['reserved', 'columns_not_admitted'], ['digit', 'columns_not_admitted'],
     ]) {
       assert.deepEqual(await m.describe(id), { ok: false, reason }, id)
@@ -261,6 +268,14 @@ const tests = [
     assert.deepEqual(await m.port.describeRead(reader), { ok: false, reason: 'principal_unauthorized' })
     assert.equal(m.log.credentials, 0)
     assert.equal(m.log.selects.length, 0)
+  })],
+
+  ['P-02b a schema on the connection moves neither a full table name nor the older shape', () => withMount({}, async (m) => {
+    for (const id of ['legacy_in_schema', 'qualified_in_schema']) {
+      assert.equal((await m.describe(id)).ok, true, id)
+      assert.equal((await m.call(id)).reason, 'ok', id)
+    }
+    assert.deepEqual(m.log.selects.map(({ object }) => object), ['items', 'public.items'])
   })],
 
   ['P-03 a config saved in a workspace is found with its hint and stamped with its own workspace', () => withMount({}, async (m) => {
@@ -312,6 +327,58 @@ const tests = [
     await withMount(answer([]), async (m) => assert.deepEqual((await m.call('list')).data.rows, []))
   }],
 
+  ['P-06c a large list selects the distinct mapped sources once and refuses the entire overflow', async () => {
+    for (const rows of [1000, 1001]) {
+      await withMount({ rows }, async (m) => {
+        const result = await m.call('aliases', { largeRead: true })
+        assert.deepEqual(m.log.selects.map(({ options }) => options), [{
+          limit: 1001, offset: 0, cellsAsShown: true, exactNames: true, select: ['code', 'qty'], deadlineMs: 8000,
+        }])
+        if (rows === 1000) {
+          assert.equal(result.reason, 'ok')
+          assert.equal(result.data.rows.length, 1000)
+          assert.deepEqual(result.data.rows[999], { itemCode: 'C-999', qty: 999, copy: 'C-999' })
+        } else {
+          assert.equal(result.reason, 'row_cap_reached')
+          assert.equal(result.capReached, true)
+          assert.equal('data' in result, false)
+        }
+      })
+    }
+  }],
+
+  ['P-06d ordinary lists, keyed records and legacy lists retain their original select options', () => withMount({ rows: 100 }, async (m) => {
+    assert.equal((await m.call('list')).reason, 'row_cap_reached')
+    assert.equal((await m.call('single', { inputs: { key: 'C-0' }, largeRead: true })).reason, 'ok')
+    assert.equal((await m.call('legacy_in_schema', { largeRead: true })).reason, 'row_cap_reached')
+    assert.deepEqual(m.log.selects.map(({ options }) => options), [
+      { limit: 100, offset: 0, cellsAsShown: true, exactNames: true },
+      { limit: 100, offset: 0, where: { code: 'C-0' }, cellsAsShown: true, exactNames: true },
+      { limit: 100, offset: 0, cellsAsShown: true },
+    ])
+  })],
+
+  ['P-06e only a capped automation read may opt in, without choosing the cap, columns or time', () => withMount({}, async (m) => {
+    const entry = (options) => m.handlers.governedEntries.runGovernedConfiguredRead(principal(), { configId: 'list' }, options)
+    const valid = { readPurpose: PURPOSE, readRun: { runId: 'r', attended: true }, rowCap: 100, largeRead: true }
+    for (const largeRead of [false, 1, 'true', null, undefined]) {
+      await assert.rejects(m.call('list', { largeRead }), TypeError)
+      await assert.rejects(entry({ ...valid, largeRead }), TypeError)
+    }
+    for (const extra of [{ rowCap: 1001 }, { deadlineMs: 1 }, { timeoutMs: 1 }, { columns: ['code'] }, { automationLargeRead: true }]) {
+      await assert.rejects(m.call('list', { largeRead: true, ...extra }), TypeError)
+      await assert.rejects(entry({ ...valid, ...extra }), TypeError)
+    }
+    await assert.rejects(m.describe('list', { largeRead: true }), TypeError)
+    await assert.rejects(entry({ largeRead: true }), TypeError)
+    for (const key of ['readPurpose', 'readRun', 'rowCap']) {
+      const options = { ...valid }
+      delete options[key]
+      await assert.rejects(entry(options), TypeError)
+    }
+    assert.equal(m.log.describe, 0)
+  })],
+
   ['P-07 every other sign of a partial page fails the step', () => {
     const { incompleteReason } = require(path.join(LIB, 'connection-call-admission.cjs'))
     const page = { done: true, nextCursor: null, adapterRecordCount: 5, effectiveLimit: null, sourceTotalCount: null }
@@ -323,9 +390,12 @@ const tests = [
     assert.equal(incompleteReason({ capReached: true }, { ...page, done: false }), 'row_cap_reached', 'the lowest-numbered signal wins')
   }],
 
-  ['P-08 dates leave as the text the HTTP route shows', () => withMount({
+  ['P-08 a database is asked for its cells as it shows them; what still is a moment leaves as ISO text', () => withMount({
     select: () => ({ data: [{ code: new Date('2026-01-02T03:04:05.000Z'), qty: 1 }] }),
-  }, async (m) => assert.equal((await m.call('list')).data.rows[0].itemCode, '2026-01-02T03:04:05.000Z'))],
+  }, async (m) => {
+    assert.equal((await m.call('list')).data.rows[0].itemCode, '2026-01-02T03:04:05.000Z')
+    assert.equal(m.log.selects[0].options.cellsAsShown, true)
+  })],
 
   ['P-09 a reference that changed since it was pinned is refused before the credential load', () => withMount({}, async (m) => {
     assert.equal((await m.call('list', { operation: { contentKey: 'older' } })).reason, 'operation_changed')
@@ -376,6 +446,29 @@ const tests = [
       while (m.log.selects.length < 2) await new Promise((resolve) => setImmediate(resolve))
       finish({ data: [] })
       assert.equal((await next).reason, 'ok')
+    })
+  }],
+
+  ['P-11b a database timeout ends the source call and frees the slot before the whole-read timer', async () => {
+    let calls = 0
+    const error = Object.assign(new Error(SENTINEL), { name: 'TimeoutError' })
+    await withMount({ select: () => ++calls === 1 ? { data: [], error } : { data: [] } }, async (m) => {
+      const timers = []
+      const realSetTimeout = global.setTimeout
+      global.setTimeout = (fn, ms, ...args) => {
+        timers.push(ms)
+        return realSetTimeout(fn, ms, ...args)
+      }
+      try {
+        const result = await m.call('list', { largeRead: true })
+        assert.equal(result.reason, 'timeout')
+        assert.equal('data' in result, false)
+        assert.equal((await m.call('list')).reason, 'ok')
+      } finally {
+        global.setTimeout = realSetTimeout
+      }
+      assert.deepEqual(timers, [14000, 5000])
+      assert.equal(calls, 2)
     })
   }],
 

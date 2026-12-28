@@ -46,7 +46,7 @@
 
     <!-- boolean -->
     <template v-else-if="field.type === 'boolean'">
-      <span class="meta-cell-renderer__bool">{{ value ? '\u2611' : '\u2610' }}</span>
+      <span class="meta-cell-renderer__bool">{{ isCheckboxChecked(value) ? '\u2611' : '\u2610' }}</span>
     </template>
 
     <!-- select / multiSelect -->
@@ -212,7 +212,7 @@ import MetaAttachmentList from '../MetaAttachmentList.vue'
 import MetaLinkedRecordPopover from '../MetaLinkedRecordPopover.vue'
 import { useLocale } from '../../../composables/useLocale'
 import { isNativePersonField, isPersonField } from '../../utils/link-fields'
-import { formatDateOnlyValue, formatFieldDisplay } from '../../utils/field-display'
+import { formatDateOnlyValue, formatFieldDisplay, isCheckboxChecked } from '../../utils/field-display'
 import { isSystemFieldType } from '../../utils/system-fields'
 import { resolveRatingFieldProperty, resolveButtonFieldProperty } from '../../utils/field-config'
 import { percentGaugeAria, ratingGaugeAria } from '../../utils/meta-core-labels'
@@ -448,7 +448,7 @@ const hasLinkValue = computed(() => {
 const conditionalClass = computed(() => {
   const v = props.value
   if (v === null || v === undefined || v === '') return 'meta-cell-renderer--empty'
-  if (props.field.type === 'boolean') return v ? 'meta-cell-renderer--positive' : 'meta-cell-renderer--negative'
+  if (props.field.type === 'boolean') return isCheckboxChecked(v) ? 'meta-cell-renderer--positive' : 'meta-cell-renderer--negative'
   if (props.field.type === 'number' && typeof v === 'number') {
     if (v > 0) return 'meta-cell-renderer--positive'
     if (v < 0) return 'meta-cell-renderer--negative'

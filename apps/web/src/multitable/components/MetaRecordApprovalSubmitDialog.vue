@@ -221,6 +221,7 @@
           >{{ l('approval.requiredMissing') }}</p>
 
           <div v-if="(submitBatch || previewOnly) && batchRoutePreview" class="meta-approval__hint" :class="{ 'meta-approval__rehearsal': previewOnly }" data-testid="batch-route-preview">
+            <p v-for="notice in overlapNotices" :key="notice" role="status" class="meta-approval__hint--warn" data-testid="batch-pending-overlap">{{ notice }}</p>
             <slot name="preview-summary" />
             <strong>{{ previewOnly ? (isZh ? '试跑流转对象' : 'Rehearsal recipients') : (isZh ? '本批次的流转对象' : 'Workflow recipients for this batch') }}</strong>
             <p v-for="node in batchRoutePreview.route" :key="node.nodeKey">{{ node.nodeLabel }} · {{ routePreviewAssigneeSummary(node, isZh) }}</p>
@@ -281,6 +282,8 @@ import {
   type MetaRecordLabelKey,
 } from '../utils/meta-record-labels'
 import { PROJECT_NO_LABEL, type ProjectNoPrefill } from '../utils/project-no-prefill'
+import { formatBusinessTimestamp } from '../utils/business-timezone'
+import type { BatchRoutePreviewGroup } from '../api/batch-push'
 import { MtButton, MtIconButton } from '../ui'
 import { getVisibleFormFields, pruneHiddenFormData } from '../../approvals/fieldVisibility'
 import { useApprovalPermissions } from '../../approvals/permissions'
@@ -299,6 +302,8 @@ import type {
   MetaRecordApprovalSubmission,
 } from '../types'
 
+type RouteReview = ApprovalRoutePreview & { batchGroups?: Pick<BatchRoutePreviewGroup, 'position' | 'pendingOverlap'>[] }
+
 const props = defineProps<{
   visible: boolean
   sheetId: string
@@ -307,7 +312,7 @@ const props = defineProps<{
   client: MultitableApiClient
   title?: string
   submitBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<void>
-  previewBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<ApprovalRoutePreview>
+  previewBatch?: (request: { templateId: string; formData: Record<string, unknown> }) => Promise<RouteReview>
   /** No creation path is reachable in this mode, including repeated clicks. */
   previewOnly?: boolean
   loadTemplate?: (templateId: string) => Promise<MetaApprovalTemplateDetail>
@@ -359,7 +364,18 @@ const modalRef = ref<HTMLElement | null>(null)
 let previouslyFocused: HTMLElement | null = null
 const drafts = ref<Record<string, string | boolean>>({})
 const submitting = ref(false)
-const batchRoutePreview = ref<ApprovalRoutePreview | null>(null)
+const batchRoutePreview = ref<RouteReview | null>(null)
+// Keep the warning tied to the preview so changing the selection or form clears both.
+const overlapNotices = computed(() => {
+  const groups = batchRoutePreview.value?.batchGroups ?? []
+  return groups.flatMap(({ position, pendingOverlap }) => {
+    if (!pendingOverlap?.count) return []
+    const { count, latestSentAt } = pendingOverlap
+    const time = formatBusinessTimestamp(latestSentAt)?.slice(5)
+    if (isZh.value) return [`${groups.length > 1 ? `第 ${position + 1} 组` : '其中'}有 ${count} 条记录已在进行中的流程里${time ? `（最近一次 ${time} 发起）` : ''}。再次发起会给办理人多发一份。`]
+    return [`${groups.length > 1 ? `Group ${position + 1} · ` : ''}${count} ${count === 1 ? 'record is' : 'records are'} already in a pending workflow${time ? ` (last sent ${time})` : ''}. Starting again will send the handlers another copy.`]
+  })
+})
 const batchRoutePreviewKey = ref('')
 const autoPreviewing = ref(false)
 let autoPreviewRun = 0

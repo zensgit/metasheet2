@@ -1,6 +1,7 @@
 import { Logger } from '../core/logger'
 import { query } from '../db/pg'
 import { SchedulerServiceImpl } from '../services/SchedulerService'
+import { isDatabaseConnectionLossError } from '../utils/database-errors'
 import { DirectoryNotFoundError, DirectorySyncFrozenByTransferError, DirectorySyncInProgressError, reclaimStaleDirectorySyncRuns, syncDirectoryIntegration } from './directory-sync'
 import { deliverDirectoryInactiveLinkedAlert } from './directory-sync-alert-delivery'
 import { resolveDirectoryScheduleTimezone } from './directory-sync-timezone'
@@ -260,6 +261,7 @@ export async function startDirectorySyncScheduler(
       )
     }
   } catch (error) {
+    if (isDatabaseConnectionLossError(error)) throw error
     logger.warn(`Directory sync scheduler bootstrap failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }

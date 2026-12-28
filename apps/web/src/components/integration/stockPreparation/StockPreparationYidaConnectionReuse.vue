@@ -44,8 +44,8 @@
       </div>
     </fieldset>
     <p v-if="pending === 'list'" role="status">正在读取连接列表…</p>
-    <p v-else-if="listed && !choices.length">尚无可用连接。可从已启用的第一张表单创建连接。</p>
-    <details v-if="listed" :open="!connections.length" data-testid="sp-yida-reuse-create">
+    <p v-else-if="listed && !choices.length">尚无可用连接。<template v-if="!state.credentialUnavailable">可从已启用的第一张表单创建连接。</template></p>
+    <details v-if="listed && !state.credentialUnavailable" :open="!connections.length" data-testid="sp-yida-reuse-create">
       <summary>从已启用表单创建命名连接</summary>
       <p>沿用第一张表单在服务器保存的应用凭据和默认执行人。创建后，同一组织内有权限的人员可以选择此连接。</p>
       <label>连接名称
@@ -80,7 +80,7 @@
       <section v-else-if="!adding" class="yida-reuse__new yida-reuse__danger" aria-label="撤销连接" data-testid="sp-yida-reuse-revoke-panel">
         <strong>撤销连接「{{ selected.name }}」？</strong>
         <p>服务器会删除这条连接保存的凭据，不能恢复。同一组织内的人员都不能再用它读取表单或保存推送配置。</p>
-        <p>已登记的目标另存有发送凭据，撤销后仍可继续发送。如果凭据已泄露，还需要到钉钉和宜搭更换密钥。</p>
+        <p>已登记的表单另存有凭据，撤销后仍可继续发送。怀疑泄露时，立即并行处理两件事，哪项能先做就先做，不等另一项。关闭本地发送开关并重启后端，同时请客户管理员在钉钉或宜搭撤销或重置泄露的密钥。随后逐张更换表单凭据并完成对账。</p>
         <p>由第一张表单创建的连接，撤销后不能再从第一张表单创建，只能重新填写凭据新增。</p>
         <p v-if="fields">当前读取的表单字段和未保存的字段对应也会清空。</p>
         <div class="yida-reuse__row">
@@ -117,9 +117,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useLocale } from '../../../composables/useLocale'
 import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
+import { useWorkbenchDraft } from './workbenchDrafts'
 
 const props = defineProps<{
   state: YidaInitializationState
@@ -130,6 +132,7 @@ const props = defineProps<{
 }>()
 type Catalog = Readonly<{ connectionId: string; appType: string; formUuid: string; fields: readonly YidaFormFieldDefinition[] }>
 const emit = defineEmits<{ 'catalog-change': [catalog: Catalog | null] }>()
+const { locale } = useLocale()
 const enabled = computed(() => props.state.status === 'initialized' && props.state.savedConnectionsEnabled)
 const canRead = computed(() => props.state.connectionTestEnabled && props.state.formFieldsReadEnabled)
 const connections = shallowRef<readonly YidaSavedConnection[]>([])
@@ -150,6 +153,14 @@ const confirmingRevoke = ref(false)
 const mayRevoke = computed(() => confirmingRevoke.value && !adding.value && available.value && !!selected.value)
 const materialInputs = ref<HTMLElement>()
 const materialComplete = ref(false)
+const materialEntered = ref(false)
+const initialConnection = ref('')
+const dirty = computed(() => Boolean(name.value || materialEntered.value || newName.value || newOrg.value
+  || (!props.preset && (formUuid.value || newApp.value || newForm.value))
+  || (props.forTarget && selectedId.value !== initialConnection.value)))
+// The project target editor already has a leave prompt of its own.
+defineExpose({ dirty })
+useWorkbenchDraft(() => !props.forTarget && dirty.value)
 const savingCandidate = ref(false)
 const credentialFields = [
   { key: 'appKey', label: '应用 Key（appKey）' }, { key: 'appSecret', label: '应用密钥（appSecret）' },
@@ -163,10 +174,12 @@ const mayAdd = computed(() => adding.value && props.forTarget && available.value
   && (!props.preset || (props.preset.appType === newApp.value && props.preset.formUuid === newForm.value)))
 function checkMaterial() {
   const inputs = materialInputs.value?.querySelectorAll('input')
+  materialEntered.value = !!inputs && [...inputs].some(input => !!input.value)
   materialComplete.value = inputs?.length === 4 && [...inputs].every(input => !!input.value.trim())
 }
 function clearMaterial() {
   materialInputs.value?.querySelectorAll('input').forEach(input => { input.value = '' })
+  materialEntered.value = false
   materialComplete.value = false
 }
 let candidateGeneration = 0
@@ -245,6 +258,7 @@ function clearCatalog() {
   emit('catalog-change', null)
 }
 function resetSelection() {
+  initialConnection.value = ''
   selectedId.value = ''; formUuid.value = ''; confirmed.value = false
   notice.value = ''; error.value = ''; clearCatalog()
 }
@@ -280,6 +294,10 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
     if (code.endsWith('_DENIED') || code === 'UNAUTHORIZED' || code === 'YIDA_INITIALIZATION_SESSION_CHANGED') {
       resetSelection(); connections.value = []; listed.value = false
       error.value = '当前账号无权操作或登录状态已变化，请重新登录。'
+    } else if (code === 'YIDA_INITIALIZATION_IMPORT_CREDENTIALS_CHANGED') {
+      error.value = locale.value === 'zh-CN'
+        ? '这张表单的凭据已更换过，不能再导入登记时的连接。请选用已保存的连接，或新增一条连接。'
+        : 'The credentials for this form have changed. You can no longer import the original connection. Select a saved connection or add a new one.'
     } else if (code === 'YIDA_INITIALIZATION_CONFLICT' || code === 'YIDA_SAVED_CONNECTION_CONFLICT') {
       error.value = kind === 'revoke' ? '此连接已被更改，未撤销。请刷新连接列表后重新核对。' : '连接或表单状态已变化，请刷新列表核对是否已有同名连接。'
     } else if (code.endsWith('_APP_MISMATCH')) {
@@ -309,6 +327,7 @@ async function reload() {
     const preset = props.preset
     if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
       : choices.value.length === 1 ? choices.value[0] : undefined)?.connectionId ?? ''
+    initialConnection.value = selectedId.value
   })
 }
 async function save() {

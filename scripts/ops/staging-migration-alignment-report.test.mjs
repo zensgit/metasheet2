@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -53,8 +53,8 @@ Pending migrations (in load order):
   - zzzz20260411120000_approval_templates_and_instance_extensions
   - zzzz20260519070000_create_plugin_attendance_report_sync_jobs`
 
-function run(args, input = '') {
-  return spawnSync('node', [SCRIPT, ...args], {
+function run(args, input = '', script = SCRIPT) {
+  return spawnSync('node', [script, ...args], {
     cwd: REPO_ROOT,
     input,
     encoding: 'utf8',
@@ -78,9 +78,16 @@ test('classifies staging pending migrations and blocks full migrate recommendati
     const report = JSON.parse(readFileSync(path.join(outDir, 'report.json'), 'utf8'))
     assert.equal(report.applied, 86)
     assert.equal(report.pending, 77)
-    assert.equal(report.categoryCounts.superseded_legacy_noop_marker, 29)
+    assert.equal(report.categoryCounts.superseded_legacy_noop_marker, 30)
     assert.equal(report.categoryCounts.legacy_executable_sql, 5)
-    assert.equal(report.categoryCounts.timestamp_sql, 2)
+    assert.equal(report.categoryCounts.timestamp_sql, 1)
+    for (const name of ['047_create_event_bus_tables', '055_create_attendance_import_tokens', '20250926_create_audit_tables']) {
+      const item = report.items.find((it) => it.name === name)
+      assert.equal(item.category, 'superseded_legacy_noop_marker')
+      assert.equal(item.risk, 'ledger_review')
+    }
+    assert.equal(report.items.find((it) => it.name === '20250925_create_view_tables').category, 'timestamp_sql')
+    assert.equal(report.items.find((it) => it.name === '008_plugin_infrastructure').risk, 'high')
     assert.equal(report.categoryCounts.modern_timestamp_migration, 4)
     assert.equal(report.recommendation.fullMigrateRecommended, false)
     assert.equal(report.recommendation.decision, 'do_not_run_full_migrate')
@@ -100,7 +107,18 @@ Pending migrations (in load order):
   - 20250926_create_audit_tables
 `
 
-    const result = run(['--out-dir', outDir], input)
+    // Exercise the original SQL on a provider where it is still executable. The live provider superseded it in #4084.
+    const script = path.join(tmp, 'scripts/ops', path.basename(SCRIPT))
+    const db = path.join(tmp, 'packages/core-backend/src/db')
+    const audit = 'packages/core-backend/src/db/migrations/20250926_create_audit_tables.sql'
+    mkdirSync(path.dirname(script), { recursive: true })
+    mkdirSync(path.join(db, 'migrations'), { recursive: true })
+    copyFileSync(SCRIPT, script)
+    copyFileSync(path.join(REPO_ROOT, audit), path.join(tmp, audit))
+    writeFileSync(path.join(db, 'migration-provider.ts'), `const SUPERSEDED_LEGACY_SQL_MIGRATIONS = [
+      // '20250926_create_audit_tables' remains executable here.
+    ]`)
+    const result = run(['--out-dir', outDir], input, script)
     assert.equal(result.status, 0, result.stderr)
 
     const report = JSON.parse(readFileSync(path.join(outDir, 'report.json'), 'utf8'))
@@ -108,6 +126,7 @@ Pending migrations (in load order):
     const item = report.items.find((it) => it.name === '20250926_create_audit_tables')
     assert.equal(item.category, 'timestamp_sql')
     assert.equal(item.risk, 'high')
+    assert.equal(report.recommendation.decision, 'do_not_run_full_migrate')
     assert.equal(item.hasCreateTableWithoutIfNotExists, true)
     assert.ok(report.schemaProbeSqlCounts.tables > 0)
     assert.ok(report.schemaProbeSqlCounts.columns > 0)
@@ -153,6 +172,76 @@ No pending migrations — schema is up to date.
     assert.equal(report.pending, 0)
     assert.equal(report.recommendation.decision, 'aligned')
     assert.equal(report.recommendation.fullMigrateRecommended, true)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('flags unguarded CREATE TABLE in the SQL constant used by the Yida reanchor up path', () => {
+  const tmp = makeTmp()
+  try {
+    const name = 'zzzz20261227210000_create_integration_yida_target_reanchors'
+    const table = 'integration_yida_target_reanchors'
+    const columns = [
+      'actor_id', 'command_id', 'created_at', 'credential_ref', 'evidence_encrypted', 'new_generation',
+      'old_generation', 'owner_id', 'target_ref', 'tenant_id', 'workspace_id',
+    ]
+    const input = `Applied: 568\nPending: 1\n\nPending migrations (in load order):\n  - ${name}\n`
+    const result = run(['--out-dir', tmp], input)
+    assert.equal(result.status, 0, result.stderr)
+
+    const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
+    const [item] = report.items
+    assert.equal(item.risk, 'high')
+    assert.equal(item.hasCreateTableWithoutIfNotExists, true)
+    assert.equal(item.hasDropStatement, false)
+    assert.equal(report.recommendation.decision, 'do_not_run_full_migrate')
+    assert.equal(report.recommendation.fullMigrateRecommended, false)
+    assert.deepEqual(report.schemaProbeSqlCounts, { tables: 1, columns: 11, indexes: 0 })
+    assert.deepEqual(report.schemaProbePlan[0].tablesToCheck, [table])
+    assert.deepEqual(report.schemaProbePlan[0].columnsToCheck, columns.map(column => `${table}.${column}`))
+    const probes = readFileSync(path.join(tmp, 'schema-probes.sql'), 'utf8')
+    assert.match(probes, /BEGIN READ ONLY/)
+    assert.doesNotMatch(probes, /\b(?:CREATE|ALTER|DROP)\s+TABLE\b/i)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('follows only the literal bound to sql.raw in up without executing the module', () => {
+  const tmp = makeTmp()
+  try {
+    const name = 'zzzz20261201000000_raw_sql_fixture'
+    const script = path.join(tmp, 'scripts/ops/staging-migration-alignment-report.mjs')
+    const db = path.join(tmp, 'packages/core-backend/src/db')
+    mkdirSync(path.dirname(script), { recursive: true })
+    mkdirSync(path.join(db, 'migrations'), { recursive: true })
+    copyFileSync(SCRIPT, script)
+    writeFileSync(path.join(db, 'migration-provider.ts'), 'const SUPERSEDED_LEGACY_SQL_MIGRATIONS = []')
+    writeFileSync(path.join(db, 'migrations', `${name}.ts`), `
+      throw new Error('never run migration code')
+      const CREATE = 'CREATE TABLE IF NOT EXISTS allowed_table (id int)'
+      const UNUSED = 'CREATE TABLE unrelated_table (id int)'
+      const ROLLBACK = 'DROP TABLE allowed_table'
+      export async function up(db) {
+        // await sql.raw(UNUSED).execute(db)
+        await sql.raw(CREATE).execute(db)
+      }
+      export async function down(db) {
+        await sql.raw(ROLLBACK).execute(db)
+      }
+    `)
+    const result = spawnSync(process.execPath, [script, '--out-dir', tmp], {
+      env: { ...process.env, NODE_PATH: path.join(REPO_ROOT, 'node_modules') },
+      input: `Applied: 0\nPending: 1\nPending migrations (in load order):\n  - ${name}\n`,
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
+    assert.equal(report.items[0].risk, 'low')
+    assert.deepEqual(report.items[0].schemaTargets.createTables, ['allowed_table'])
+    assert.equal(report.items[0].hasDropStatement, false)
+    assert.equal(report.recommendation.decision, 'rehearse_before_migrate')
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

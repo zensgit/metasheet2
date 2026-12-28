@@ -127,7 +127,7 @@ export const GLOBAL_GATE_EXCEPTIONS: readonly GateException[] = [
       'session) and gated separately by DINGTALK_CONTAINER_LOGIN_ENABLED. Declared explicitly because it ' +
       'sits below /api/auth/login, which is an `exact` exception and does not cover its children.',
   },
-  { path: '/api/auth/register', kind: 'exact', reason: 'Self-registration — pre-authentication.' },
+  { path: '/api/auth/register', kind: 'exact', reason: 'Self-registration — pre-authentication; refused unless AUTH_SELF_REGISTRATION_ENABLED is on.' },
   { path: '/api/auth/invite/preview', kind: 'exact', reason: 'Invite preview — authenticated by the invite token in the request.' },
   { path: '/api/auth/invite/accept', kind: 'exact', reason: 'Invite acceptance — authenticated by the invite token in the request.' },
   // NOTE — there is deliberately no `/api/auth/refresh` entry. No route is mounted there and nothing

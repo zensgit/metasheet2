@@ -4,7 +4,7 @@
 // only what the reconciliation store needs: equality/IS NULL where clauses, whole-transaction rollback, the
 // 091 create fence, the reconciled-observed index, the run/page/observation uniques and the running index.
 // It records every statement (table + verb) per transaction and how many transactions are open, so a test can
-// assert "no transaction is open while fetch runs" and "page transactions never touch the approved target".
+// assert that fetch runs without a transaction and that writes take the target lock before the run lock.
 const crypto = require('node:crypto')
 
 function matches(row, where = {}) {

@@ -6,7 +6,8 @@
  * component through the workbench to verify end-to-end prop passing.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, computed, type App as VueApp, type Component } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref, computed, shallowRef, type App as VueApp, type Component } from 'vue'
+import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 
 function stubComponent(name: string) {
   return defineComponent({ name, render() { return h('div', { [`data-stub-${name}`]: 'true' }) } })
@@ -80,12 +81,18 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     },
   }),
 }))
-let yidaProps: { openSettingsOnEntry?: boolean; availableRows?: unknown; labels?: unknown; selectedIds?: unknown; fields?: unknown }
+const demandDates = shallowRef<GridDemandDates | null>(null)
+vi.mock('../src/multitable/composables/useStockPrepDemandDates', () => ({ useStockPrepDemandDates: () => demandDates }))
+let yidaProps: { openSettingsOnEntry?: boolean; availableRows?: unknown; labels?: unknown; selectedIds?: unknown; fields?: unknown
+  readCell?: (recordId: string, fieldId: string) => unknown }
+const rotationUnresolved = ref(false)
+const mayLeaveYida = vi.fn(() => false)
 vi.mock('../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue', () => ({
   default: defineComponent({
     inheritAttrs: false,
-    props: ['availableRows', 'selectedIds', 'labels', 'openSettingsOnEntry', 'fields'],
-    setup(props) {
+    props: ['availableRows', 'selectedIds', 'labels', 'openSettingsOnEntry', 'fields', 'readCell'],
+    setup(props, { expose }) {
+      expose({ rotationUnresolved, mayLeave: mayLeaveYida })
       yidaProps = props
       return () => h('div', { 'data-test-yida': '' })
     },
@@ -251,6 +258,7 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     if (container) container.remove()
     app = null; container = null
     yidaRoute.query.stockPrepYida = undefined
+    rotationUnresolved.value = false
     vi.clearAllMocks()
   })
 
@@ -262,7 +270,7 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     await flushUi()
     expect(container!.querySelector('[data-test-yida]')).toBeNull()
     expect(replaceRoute).toHaveBeenCalledWith({ path: '/table', query: { stockPrepYida: undefined, keep: 'old' }, hash: '#tab' })
-    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/项目页「高级」里的「接入工具」|“Setup tools”, under “Advanced” on the project page/))
+    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/「数据来源与体检」里的「宜搭首次接入」|“First-time Yida setup”, under “Sources & Health Check”/))
   })
 
   it('leaves an eligible project settings link for the mounted Yida dialog', async () => {
@@ -274,6 +282,24 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     expect(container!.querySelector('[data-test-yida]')).not.toBeNull()
     expect(yidaProps.openSettingsOnEntry).toBe(true)
     expect(replaceRoute).not.toHaveBeenCalled()
+  })
+
+  it('guards navigation and reload while a YiDa rotation is unresolved, then releases both', async () => {
+    gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]
+    app = createApp(MultitableWorkbench as Component, yidaRoute.params)
+    const host = app.mount(container!) as InstanceType<typeof MultitableWorkbench>
+    await flushUi()
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    rotationUnresolved.value = true
+    expect(host.getEmbedHostState().blockingReason).toBe('busy')
+    expect(host.confirmPageLeave()).toBe(false)
+    expect(canUnload()).toBe(false)
+    mayLeaveYida.mockReturnValueOnce(true)
+    expect(host.confirmPageLeave()).toBe(true)
+    rotationUnresolved.value = false
+    expect(host.confirmPageLeave()).toBe(true)
+    expect(mayLeaveYida).toHaveBeenCalledTimes(2)
+    expect(canUnload()).toBe(true)
   })
 
   it('limits YiDa choices to displayed readable rows independently of edit and delete rights', async () => {
@@ -299,19 +325,58 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     await nextTick()
     expect(yidaProps.availableRows).toBe(initial)
     expect(yidaProps.selectedIds).toEqual(['visible'])
+    const cell = yidaProps.readCell!
+    expect(cell('visible', 'fld_1')).toEqual({ name: 'Title', value: 'Visible title' })
+    expect(cell('visible', 'marker')).toBeUndefined()
+    // The table shows a calculated date in a cell that is still empty.
+    demandDates.value = { fieldId: 'fld_1', byRecord: new Map([['visible', { recordId: 'visible', effectiveDemandDate: '2026-12-31', status: 'calculated', valid: true }]]) }
+    expect(cell('visible', 'fld_1')).toEqual({ name: 'Title', value: 'Visible title', note: '表里显示的是自动计算的日期' })
+    demandDates.value.byRecord.get('visible')!.status = 'manual'
+    expect(cell('visible', 'fld_1')).toEqual({ name: 'Title', value: 'Visible title' })
+    demandDates.value = null
+    expect(cell('collapsed', 'fld_1')).toBeUndefined()
+    expect(cell('old-page', 'fld_1')).toBeUndefined()
     gridMock.rows.value[0].version++
     await nextTick()
     expect(yidaProps.availableRows).toEqual([])
+    expect(cell('visible', 'fld_1')).toBeUndefined()
     gridMock.displayedRecords.value[0].version++
     await nextTick()
     expect(yidaProps.availableRows).toEqual(initial)
     expect(yidaProps.availableRows).not.toBe(initial)
+    gridMock.visibleFields.value = [{ ...fields[0], property: { hidden: true } }, fields[1]]
+    expect(cell('visible', 'fld_1')).toBeUndefined()
+    gridMock.visibleFields.value = fields
+    // The server reports a column that only this view hides like one without permission, but still sends its value.
+    gridMock.visibleFields.value = [fields[0]]
+    workbenchMock.fieldPermissions.value = { fld_2: { visible: false } }
+    expect(cell('visible', 'fld_2')).toBeUndefined()
+    gridMock.hiddenFieldIds.value = ['fld_2', 'fld_unset', 'fld_secret']
+    expect(cell('visible', 'fld_2')).toEqual({ name: 'Status', value: 'Next', note: '当前视图已隐藏' })
+    const unset = { ...fields[0], id: 'fld_unset', name: 'Never filled' }
+    gridMock.fields.value = [...gridMock.fields.value, unset, { id: 'fld_secret', name: 'Secret', property: { hidden: true } }]
+    gridMock.rows.value[0].data.fld_secret = 'secret'
+    expect(cell('visible', 'fld_unset')).toBeUndefined()
+    expect(cell('visible', 'fld_secret')).toBeUndefined()
+    // Shown again in the toolbar: the list stored with the view still names the column.
+    workbenchMock.views.value[0].hiddenFieldIds = ['fld_2']
+    gridMock.hiddenFieldIds.value = []
+    gridMock.visibleFields.value = [...fields, unset]
+    workbenchMock.fieldPermissions.value = {}
+    expect(cell('visible', 'fld_2')).toEqual({ name: 'Status', value: 'Next' })
+    expect(cell('visible', 'fld_unset')).toEqual({ name: 'Never filled', value: undefined })
+    gridMock.visibleFields.value = fields
+    workbenchMock.views.value[0].hiddenFieldIds = []
+    gridMock.hiddenFieldIds.value = []
     workbenchMock.fieldPermissions.value = { fld_1: { visible: false } }
     await nextTick()
     expect(yidaProps.labels).toEqual({ visible: 'Next' })
+    expect(cell('visible', 'fld_1')).toBeUndefined()
+    expect(cell('visible', 'fld_2')).toEqual({ name: 'Status', value: 'Next' })
     gridMock.fieldPermissions.value = { fld_2: { visible: false } }
     await nextTick()
     expect(yidaProps.labels).toEqual({ visible: 'visible' })
+    expect(cell('visible', 'fld_2')).toBeUndefined()
     // Hidden in this view, yet a form may need them. The dialog keeps only what the server lists for this account.
     expect(yidaProps.fields).toBe(workbenchMock.fields.value)
     gridMock.rowsMatchQuery.value = false

@@ -38,7 +38,11 @@ const CREATOR = `u_cc_creator_${RUN}`
 const OWNER = `u_cc_owner_${RUN}`
 const ADMIN_ELSEWHERE = `u_cc_admin_${RUN}`
 const ROLE = `role_cc_${RUN}`
-const ENV = ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV]
+const ENV = [
+  'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
+  'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'INTEGRATION_AUTOMATION_ROW_FILL_ENABLED',
+  'AUTOMATION_STEP_OUTPUTS_ENABLED', STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV,
+]
 const q = (sqlText: string, params?: unknown[]) => poolManager.get().query(sqlText, params)
 
 /** The row's own workspace, whatever hint the client sent. */
@@ -236,17 +240,17 @@ describeIfDatabase('call_connection rules on real tables', () => {
         { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'item', transform: [{ fn: 'trim' }] }] } } },
         { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.shaped.output.first.item}}' } } },
       ], { executionMode: 'workflow_job_v1' })
-      const setTimer = globalThis.setTimeout
-      // The database driver's own query limit is the same 30 seconds; shortening that one too made this fail on a slow runner.
-      const fromDriver = () => /[\\/]pg[\\/]lib[\\/]/.test(new Error().stack ?? '')
-      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS && !fromDriver() ? 150 : ms, ...args)) as never) as never)
       let answerLate = () => {}
       const outcomes: Array<[() => Promise<unknown>, string]> = [
         [async () => answer(`${SENTINEL}-second`), 'success'],
         [async () => { throw Object.assign(new Error(`${SENTINEL}-message`), { cause: `${SENTINEL}-cause` }) }, 'failed(source_error)'],
         [async () => ({ reason: 'source_error', errorClass: `${SENTINEL}-class`, detail: `${SENTINEL}-detail` }), 'failed(source_error)'],
-        // Really runs out of time; its answer comes after the step has ended.
-        [() => new Promise((resolve) => { answerLate = () => resolve(answer(`${SENTINEL}-late`)) }), 'failed(timeout)'],
+        // Advance only once the intentionally stalled read is pending. Earlier reads and
+        // their database checks must not have to beat a short wall-clock deadline.
+        [() => new Promise((resolve) => {
+          answerLate = () => resolve(answer(`${SENTINEL}-late`))
+          vi.advanceTimersByTime(CALL_CONNECTION_STEP_TIMEOUT_MS)
+        }), 'failed(timeout)'],
       ]
       for (const [second, verdict] of outcomes) {
         read = async ({ inputs }) => {
@@ -254,12 +258,18 @@ describeIfDatabase('call_connection rules on real tables', () => {
           keysAsked.push(inputs.key)
           return second()
         }
-        const execution = await fire(rule.id)
-        executions.push(execution.id)
-        expect(verdicts(execution)).toEqual(['success', 'success', verdict])
+        const stalled = verdict === 'failed(timeout)'
+        if (stalled) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          const execution = await fire(rule.id)
+          executions.push(execution.id)
+          expect(verdicts(execution)).toEqual(['success', 'success', verdict])
+        } finally {
+          if (stalled) vi.useRealTimers()
+        }
       }
       answerLate()
-      await new Promise((resolve) => setTimer(resolve, 20))
+      await new Promise((resolve) => setTimeout(resolve, 20))
     } finally {
       for (const spy of spies) spy.mockRestore()
     }
@@ -389,6 +399,8 @@ describeIfDatabase('call_connection rules on real tables', () => {
       const confirm = ({ recordVersion, digest }: { recordVersion: number; digest: string }) => post('/write-back', { recordId: RECORD, recordVersion, digest })
       const row = async () => (await q(`SELECT version, data FROM meta_records WHERE id = $1`, [RECORD])).rows[0] as { version: number; data: Record<string, unknown> }
 
+      const privateRule = await supertest(app).post(`/sheets/${SHEET}/row-fills/${rule.id}`).send({ recordId: RECORD })
+      expect([privateRule.status, privateRule.body.error?.code]).toEqual([404, 'ROW_FILL_NOT_FOUND'])
       const first = await offer()
       expect(first).toMatchObject({ ready: true, changes: [{ fieldId: RESULT, column: 'code', current: 'before', value: FOUND }] })
       expect((await row()).data[RESULT], 'a preview writes nothing').toBe('before')
@@ -427,6 +439,30 @@ describeIfDatabase('call_connection rules on real tables', () => {
     await expect(db.transaction().execute((trx) => transformDown(trx as never))).rejects.toThrow('transform_records rules still exist')
     expect(await constraintDef()).toContain('transform_records')
     await q(`DELETE FROM automation_rules WHERE id = $1`, [rule.id])
+  })
+
+  it('neither migration is undone while a branch holds its step; json that is no step does not count', async () => {
+    const undo = (migration: typeof down) => db.transaction().execute(async (trx) => {
+      await migration(trx as never)
+      throw new Error('undone') // rolls the narrower constraint back
+    })
+    for (const [type, migration] of [['call_connection', down], ['transform_records', transformDown]] as const) {
+      const actions = [{ type, config: {} }]
+      for (const [actionConfig, list, outcome] of [
+        [{ branches: [{ key: 'a', actions }] }, null, `${type} rules still exist`],
+        [{}, [{ type: 'record_click', config: {} }, { type: 'condition_branch', config: { branches: [], defaultBranch: { key: 'd', actions } } }], `${type} rules still exist`],
+        [{ note: type }, type, 'undone'],
+        [null, null, 'undone'],
+      ] as const) {
+        await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+        await q(
+          `INSERT INTO automation_rules (id, sheet_id, trigger_type, action_type, action_config, actions) VALUES ($1, $2, 'record.created', 'condition_branch', $3::jsonb, $4::jsonb)`,
+          [`rule_nested_${RUN}`, SHEET, JSON.stringify(actionConfig), list && JSON.stringify(list)],
+        )
+        await expect(undo(migration), JSON.stringify([actionConfig, list])).rejects.toThrow(outcome)
+      }
+    }
+    await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
   })
 
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {

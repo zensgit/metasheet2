@@ -8,6 +8,7 @@ import {
 } from '../../src/integration/yida-connection-test-runtime'
 import type { YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YIDA_SUBJECT_ENSURE, YIDA_SUBJECT_SHARE } from '../utils/yida-subject-version'
 
 // CONTROL/QUERY CONTRACT ONLY: the actual live-ACL code runs over a synthetic query model and the
 // actual plugin probe binding runs over an injected fetch. No PostgreSQL, socket or credential.
@@ -51,6 +52,8 @@ function fixture(options: { anchor?: Row | null; initialized?: boolean; target?:
     let rows: Row[] = []
     const user = params?.[0]
     if (text.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (text === YIDA_SUBJECT_ENSURE) rows = []
+    else if (text === YIDA_SUBJECT_SHARE) rows = [{ subject_id: params?.[0], version: '1' }]
     else if (text.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-stable-xid' }]
     else if (text.includes('pg_advisory_xact_lock')) rows = [{}]
     else if (/FROM user_roles\b/u.test(text)) rows = denied.has(String(user)) ? [] : [{ role_id: 'admin' }]
@@ -126,7 +129,9 @@ describe('YiDa connection test host runtime — order, authority and limiter', (
     expect(Object.keys(body)).toEqual(['appKey', 'appSecret'])
     expect(body.appKey === 'synthetic app' && body.appSecret === 'synthetic secret').toBe(true)
     expect(JSON.stringify(result).includes('synthetic-access-token')).toBe(false)
-    expect(f.sql.some(text => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/u.test(text))).toBe(false)
+    expect(f.sql.filter(text => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/iu.test(text))).toEqual([YIDA_SUBJECT_ENSURE])
+    expect(f.sql.filter(text => text.includes('FOR SHARE')).slice(0, 2))
+      .toEqual([YIDA_SUBJECT_SHARE, expect.stringContaining('FROM user_roles')])
     expect(f.sql.findIndex(text => text.includes('FROM users'))).toBeLessThan(f.sql.findIndex(text => text.includes('pg_advisory_xact_lock')))
   })
   it('the actual probe classification reaches the view: upstream_rejected and unreachable', async () => {

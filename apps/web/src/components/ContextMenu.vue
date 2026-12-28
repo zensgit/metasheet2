@@ -246,7 +246,7 @@ onUnmounted(stopListening)
   background-color: var(--context-menu-hover, #f5f5f5);
 }
 
-.context-menu-item:focus-visible {
+.context-menu-item:focus {
   outline: 2px solid var(--ms-color-primary, #409eff);
   outline-offset: -2px;
 }

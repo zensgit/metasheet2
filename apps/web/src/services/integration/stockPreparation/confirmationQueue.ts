@@ -156,7 +156,8 @@ export interface StockPreparationConfirmResult {
 export interface StockPreparationExportResult {
   blob: Blob
   filename: string
-  activeRowCount: number
+  /** Null when the header cannot be read: not known, which is not the same as no row. */
+  activeRowCount: number | null
 }
 
 /**
@@ -212,6 +213,9 @@ export interface StockPreparationOperatorProject {
   archived?: boolean | null
   pulledRowCount?: number | null
   missingComponentsCount?: number | null
+  /** The registry's last pull (closed outcome and error-code shape); `null` for a project with batch refresh. */
+  lastPullOutcome?: string | null
+  lastPullCode?: string | null
   /**
    * Pre-pilot fix batch 8(c) (register R-91) — PRESENT ONLY on a registry row of a server whose refresh governance is
    * wired. `refreshBlocked` is the CLOSED token of the project's unfinished / unreadable refresh state (the server's
@@ -232,6 +236,8 @@ export interface StockPreparationOperatorProject {
  * been created yet" and "your project is fine and has nothing pending" are the same blank screen.
  */
 export interface StockPreparationOperatorDirectory {
+  /** Only when the shared stock table's last write could not be verified. */
+  pullProgressUnread?: boolean
   /** Requested recent projects with a committed deletion and no current local project root. */
   deletedRecentProjectNos?: string[]
   /** Echo of the tenant the server actually scoped to — a handle, never a business value. */
@@ -292,9 +298,10 @@ function parseExportFilename(header: string | null): string {
   return 'stock-preparation-export.xlsx'
 }
 
-function parseExportRowCount(header: string | null): number {
+/** null when the page cannot read the count (another origin, a proxy): an unknown count is not an empty workbook. */
+function parseExportRowCount(header: string | null): number | null {
   const parsed = header ? Number.parseInt(header, 10) : NaN
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
 }
 
 /**
@@ -306,13 +313,15 @@ function parseExportRowCount(header: string | null): number {
  */
 export async function exportStockPreparationPrepLines(
   scope: IntegrationScope & { projectNo: string },
+  assertSession?: () => void,
 ): Promise<StockPreparationExportResult> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/prep-lines/export${query}`)
+  const path = `/api/integration/stock-preparation/prep-lines/export${query}`
+  const response = await (assertSession ? apiFetch(path, { assertSession }) : apiFetch(path))
   if (!response.ok) {
     let payload: IntegrationApiEnvelope<unknown> | null = null
     try {

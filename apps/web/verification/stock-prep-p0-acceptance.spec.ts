@@ -157,9 +157,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     expectNoUnmockedRoutes(log)
   })
 
-  test('P0-04 队列的 ledger_missing 空态上有 [去装:开始使用],一击进向导', async ({ page }) => {
-    // 平台管理员 + 未装完的部署。P1-1 的 D2 把这个账号的落地页移到了 开始使用,所以这里显式走到
-    // 队列 —— 验收条说的是「落在空队列上的人有没有出路」,而出路就是这颗按钮。
+  test('P0-04 队列的 ledger_missing 空态上有 [去「部署」],一击进向导', async ({ page }) => {
     const log = await openStockPrepHarness(page, {
       actor: 'platform',
       scenario: 'fresh',
@@ -173,16 +171,18 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await expect(empty).toBeVisible()
     await expect(empty).toHaveAttribute('data-empty-state', 'ledger_missing')
 
-    await page.locator('[data-testid="stock-prep-confirmation-empty-go-install"]').click()
+    const goToDeployment = page.getByTestId('stock-prep-confirmation-empty-go-install')
+    await expect(goToDeployment).toHaveText('去「部署」')
+    await goToDeployment.click()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'getting-started')
     await expect(page.locator('[data-testid="stock-prep-getting-started"]')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-getting-started-title')).toHaveText('部署')
     expectNoUnmockedRoutes(log)
   })
 
   test('P0-05 向导在没点任何按钮之前,就已经渲染出七步地图与九步计划的 held 解释', async ({ page }) => {
-    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh' })
+    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh', tab: 'getting-started' })
 
-    // D2:未装完 → 落地页就是 开始使用。零点击。
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'getting-started')
     const map = page.locator('[data-testid="stock-prep-getting-started-map"]')
     await expect(map).toBeVisible()
@@ -217,7 +217,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
   })
 
   test('P0-06 env 类 blocker 没有「立即修复」只有复制;http 类旁边有「重复点是安全的」', async ({ page }) => {
-    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh' })
+    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh', tab: 'getting-started' })
     // 部署检查只看本系统,打开页面会自动跑一次,所以这里不按任何按钮;读客户库的源检查不会自动跑。
     await expect(page.locator('[data-testid="stock-prep-getting-started-check-preflight"]')).toHaveText('重新检查')
     expect(log.calls.filter((call) => call.path.endsWith('/source-preflight'))).toEqual([])
@@ -248,6 +248,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const log = await openStockPrepHarness(page, {
       actor: 'platform',
       scenario: 'fresh',
+      tab: 'getting-started',
       routes: { sourceVerdict: 'no-go' },
     })
 
@@ -295,7 +296,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
   })
 
   test('P0-08 错误渲染成两行 + 「复制这条报错」,而且复制出来的内容 values-free', async ({ page }) => {
-    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'defaults500' })
+    const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'defaults500', tab: 'getting-started' })
 
     const error = page.locator('[data-testid="stock-prep-install-error"]')
     await expect(error).toBeVisible()
@@ -359,20 +360,14 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     ) ?? []
     expect(tabCountAssertions.length, 'tab 计数断言(F6 的四处)').toBeGreaterThanOrEqual(4)
 
-    // 落地断言按 KEY 数,不数裸字符串。以前这里是 `/data-active/g` 的 `>= 5` 对着 12 处实际断言:
-    // 注释和模板串也算数,而且删掉 D2 那两条最要紧的(confirmation-queue / home)之后照样绿。
-    // 现在每个键的下界就是它今天的实际条数 —— 删任何一条都红,新增任何一条都不红。
+    // 只统计直接断言面板键的用例。
     const landingByKey = new Map<string, number>()
     for (const match of source.matchAll(/getAttribute\('data-active'\)\)\.toBe\('([a-z-]+)'\)/g)) {
       landingByKey.set(match[1], (landingByKey.get(match[1]) ?? 0) + 1)
     }
-    // 前两条是 D2 裁决本身(只读队列观察者与一线的落地);其余是 rail 各项的切换断言。
-    // 第四个落地键 `ops` 在 jsdom 侧只有切换断言,没有落地断言 —— 落地由本 lane 的「落地 · 平台管理员 + 已装完 →
-    // 记录与排查」在浏览器里证明,不假装这里有。
     const landingFloor: Record<string, number> = {
       'confirmation-queue': 4,
-      home: 2,
-      'getting-started': 2,
+      home: 3,
       install: 1,
       // dashboard retired 2026-10-27 (owner: 「不用就去掉」).
       // 'exception-queue' retired 2026-10-27 (owner: 「不用就去掉」), 'unit-conversion', 'project-workspace' and

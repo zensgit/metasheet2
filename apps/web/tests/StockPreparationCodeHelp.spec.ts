@@ -159,6 +159,12 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
     expect(matched.map((row) => row.dataset.code)).toContain('FORBIDDEN')
   })
 
+  it('H2: finds the two table-binding codes that the setup pages print', () => {
+    for (const code of ['STOCK_PREP_CARRY_TARGET_NOT_OWNED', 'STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND']) {
+      expect(stockPrepCodeHelpSearch(stockPrepCodeHelpEntries(), code).map((entry) => entry.code)).toEqual([code])
+    }
+  })
+
   it('H2: searching by a PROSE substring narrows to the row(s) whose sentence contains it', async () => {
     const root = await mount()
     const input = root.querySelector('[data-testid="stock-prep-code-help-search"]') as HTMLInputElement
@@ -236,7 +242,7 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
   // H7 — 已下线页面
   // ---------------------------------------------------------------------------
 
-  it('H7: no entry names a page retired on 2026-12-24, in either language', () => {
+  it('H7: no entry names a retired page, in either language', () => {
     // The labels those four pages carried in the menu, plus the short names the archive entries used.
     const retired = [
       '项目工作台', 'Project Workspace',
@@ -250,6 +256,19 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
       return retired.filter((name) => text.includes(name)).map((name) => `${entry.group}:${entry.code} -> ${name}`)
     })
     expect(named).toEqual([])
+  })
+
+  it('H7: archive help distinguishes archived snapshots from receipts registered to the active sheet', () => {
+    const archived = STOCK_PREP_SYNC_REASON_PLAIN.BATCH_ARCHIVED
+    expect(archived.zhNext).toContain('有拉取权限')
+    expect(archived.zhNext).toContain('当前项目表已登记的接收批次')
+    expect(archived.enNext).toContain('pull access and an active project sheet')
+    expect(archived.enNext).toContain('receipts registered to the current sheet')
+    const outcomes = Object.entries(STOCK_PREP_SYNC_REASON_PLAIN).filter(([code]) => code.startsWith('BATCH_ARCHIVE'))
+    for (const [, entry] of outcomes) {
+      expect(entry.zhNext ?? '').not.toMatch(/只影响「按批次查看」|「按批次查看」会少这一批|没有页面可以查看/)
+      expect(entry.enNext ?? '').not.toMatch(/only affects “View by batch”|no page shows it/)
+    }
   })
 
   // ---------------------------------------------------------------------------

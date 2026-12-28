@@ -532,7 +532,7 @@ describeIfDatabase.sequential('D21 authorization version protocol (real PostgreS
            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE n.nspname = 'public' AND p.proname LIKE 'metasheet_authz_bump_%'
          UNION ALL
-         SELECT 'trigger ' || c.relname || '.' || t.tgname || ' ' || t.oid::text || ' ' || t.tgfoid::text || ' ' || t.tgenabled
+         SELECT 'trigger ' || c.relname || '.' || t.tgname || ' ' || t.oid::text || ' ' || t.tgfoid::text || ' ' || t.tgenabled::text
            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
           WHERE NOT t.tgisinternal AND t.tgname = ANY($1::text[])
          UNION ALL

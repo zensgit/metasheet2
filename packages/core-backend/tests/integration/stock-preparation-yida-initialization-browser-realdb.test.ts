@@ -129,6 +129,18 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
     return anchor.command_id as string
   }
 
+  // One setup step is on screen at a time, and a browser cannot fill or click in a hidden one.
+  async function openStep(step: 1 | 2 | 3 | 4) {
+    await ui!.page.getByTestId(`sp-yida-step-open-${step}`).click()
+    await ui!.page.locator(`[data-testid="stock-prep-yida-preview-panel"] [data-step="${step}"]`).waitFor()
+  }
+
+  // Once initialized, the local steps and the owner entry are folded together under the older single-row push.
+  async function openLegacy() {
+    await ui!.page.getByTestId('sp-yida-legacy-toggle').click()
+    await ui!.page.getByTestId('sp-yida-preview').waitFor()
+  }
+
   async function fillTarget() {
     await ui!.page.getByTestId('sp-yida-app-type').fill('synthetic_http_app')
     await ui!.page.getByTestId('sp-yida-form-uuid').fill('synthetic_http_form')
@@ -152,14 +164,16 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
     await fillTarget()
     const fields = syntheticMaterial()
     for (const field of materialFields) await page.getByTestId('sp-yida-' + field).fill(fields[field])
-    await page.getByTestId('sp-yida-review').fill('synthetic-http-review')
     await page.getByTestId('sp-yida-organization').fill('synthetic-http-organization')
+    await openStep(4)
+    await page.getByTestId('sp-yida-review').fill('synthetic-http-review')
     expect(await page.getByTestId('sp-yida-ack').count()).toBe(0)
     const save = page.getByTestId('sp-yida-save-submit')
     expect(await save.textContent()).toBe('确认并保存启用')
     expect(await save.getAttribute('aria-describedby')).toBe('sp-yida-save-confirmation')
     expect(await page.locator('#sp-yida-save-confirmation').textContent()).toContain('本次仅保存配置，不向宜搭发送数据')
     expect(await save.isDisabled()).toBe(true)
+    await openStep(1)
     const response = ui!.waitApi('POST', '/initialization/connection-test')
     await page.getByTestId('sp-yida-connection-test').click()
     const result = await realBrowserData(await response, 200)
@@ -168,7 +182,10 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
     await page.getByTestId('sp-yida-form-read-result').filter({ hasText: '已读到这张表单的 9 个字段' }).waitFor()
     expect(host.connectionCalls).toEqual(['token', 'definitions'])
     expect((await host.initializationProof()).counts).toEqual(Array(9).fill(0))
+    await openStep(3)
     await runLocalPreview()
+    // Leaves the save step open for the caller.
+    await openStep(4)
     expect(await save.isEnabled()).toBe(true)
     await noPrivatePersistence(); await noSend()
   }
@@ -266,6 +283,7 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
     await page.getByTestId('sp-yida-initialized').waitFor()
     expect(await page.getByTestId('sp-yida-owner-open').isDisabled()).toBe(true)
     expect(await page.getByTestId('sp-yida-appSecret').isDisabled()).toBe(true)
+    await openLegacy()
     await fillTarget()
     const mappings = expected.config.fieldMap as Array<{ target: string }>
     for (let index = 0; index < mappings.length; index++) {
@@ -358,6 +376,7 @@ databaseSuite('Approved A isolated initialization browser — empty slot and act
       expect(await realBrowserData(await recovered, 200)).toMatchObject({ commandId, status: 'initialized',
         draft: { rowCount: 3, reused: true }, sendEnabled: true })
       await page.getByTestId('sp-yida-initialized').waitFor()
+      await openLegacy()
       await page.locator('[data-testid="sp-yida-owner-open"]:enabled').waitFor()
       expect(await host.initializationProof()).toEqual(proof)
     } finally { held.release() }

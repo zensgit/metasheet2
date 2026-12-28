@@ -427,11 +427,12 @@ export function listNotificationPreferences(): Promise<NotificationReadResult<No
 }
 
 export async function establishNotificationEndpoint(input: { connectionId: string; proofKind: NotificationProofKind }): Promise<NotificationEndpointWriteResult> {
+  const { connectionId, proofKind } = input
   let response: Response
   try {
     response = await apiFetch(ENDPOINTS_PATH, {
       method: 'POST',
-      body: JSON.stringify({ connectionId: input.connectionId, proofKind: input.proofKind }),
+      body: JSON.stringify({ connectionId, proofKind }),
     })
   } catch {
     return { kind: 'error', status: 0 }
@@ -439,7 +440,10 @@ export async function establishNotificationEndpoint(input: { connectionId: strin
   if (response.status !== 200 && response.status !== 201) return writeFailure(response)
   const body = exactRecord(await safeJson(response), ['endpoint'])
   const endpoint = body ? parseEndpoint(body.endpoint) : null
-  return endpoint ? { kind: 'ok', endpoint } : { kind: 'error', status: response.status }
+  if (!endpoint || !isUuid(connectionId) || endpoint.connection.id.toLowerCase() !== connectionId.toLowerCase() || endpoint.proofKind !== proofKind) {
+    return { kind: 'error', status: response.status }
+  }
+  return { kind: 'ok', endpoint }
 }
 
 export async function revokeNotificationEndpoint(endpointId: string): Promise<NotificationRevokeResult> {
@@ -453,14 +457,44 @@ export async function revokeNotificationEndpoint(endpointId: string): Promise<No
   if (response.status !== 200) return writeFailure(response)
   const body = exactRecord(await safeJson(response), ['endpoint'])
   const endpoint = body ? exactRecord(body.endpoint, ['id', 'status', 'revision']) : null
-  if (!endpoint || !isUuid(endpoint.id) || endpoint.status !== 'revoked' || !isRevision(endpoint.revision)) {
+  if (!endpoint || !isUuid(endpoint.id) || endpoint.id.toLowerCase() !== endpointId.toLowerCase() || endpoint.status !== 'revoked' || !isRevision(endpoint.revision)) {
     return { kind: 'error', status: response.status }
   }
   return { kind: 'ok', endpoint: { id: endpoint.id, status: 'revoked', revision: endpoint.revision } }
 }
 
+function matchesPreferenceReceipt(
+  request: NotificationPreferencePatch,
+  preference: NotificationPreference | null,
+): boolean {
+  const hasFields = request.enabled !== undefined || request.primaryEndpointId !== undefined ||
+    request.fallbackEndpointId !== undefined || request.quietHours !== undefined
+
+  function endpointIdsMatch(expected: string | null, actual: string | null): boolean {
+    if (expected === null || actual === null) return expected === actual
+    return isUuid(expected) && expected.toLowerCase() === actual.toLowerCase()
+  }
+
+  function quietHoursMatch(
+    expected: NotificationQuietHours | null,
+    actual: NotificationQuietHours | null,
+  ): boolean {
+    if (expected === null || actual === null) return expected === actual
+    return expected.start === actual.start && expected.end === actual.end && expected.timeZone === actual.timeZone
+  }
+
+  if (preference === null) return request.expectedRevision === 0 && !hasFields
+  if (preference.revision === 0) return false
+  if (request.enabled !== undefined && request.enabled !== preference.enabled) return false
+  if (request.primaryEndpointId !== undefined && !endpointIdsMatch(request.primaryEndpointId, preference.primaryEndpointId)) return false
+  if (request.fallbackEndpointId !== undefined && !endpointIdsMatch(request.fallbackEndpointId, preference.fallbackEndpointId)) return false
+  if (request.quietHours !== undefined && !quietHoursMatch(request.quietHours, preference.quietHours)) return false
+  if (preference.revision === request.expectedRevision) return true
+  return hasFields && preference.revision === request.expectedRevision + 1
+}
+
 export async function patchNotificationPreference(patch: NotificationPreferencePatch): Promise<NotificationPreferenceWriteResult> {
-  const body: Record<string, unknown> = { topic: patch.topic, expectedRevision: patch.expectedRevision }
+  const body: NotificationPreferencePatch = { topic: patch.topic, expectedRevision: patch.expectedRevision }
   if (patch.enabled !== undefined) body.enabled = patch.enabled
   if (patch.primaryEndpointId !== undefined) body.primaryEndpointId = patch.primaryEndpointId
   if (patch.fallbackEndpointId !== undefined) body.fallbackEndpointId = patch.fallbackEndpointId
@@ -479,7 +513,9 @@ export async function patchNotificationPreference(patch: NotificationPreferenceP
   }
   if (response.status !== 200) return writeFailure(response)
   const topic = parseNotificationTopic(await safeJson(response))
-  return topic ? { kind: 'ok', topic } : { kind: 'error', status: response.status }
+  return topic && matchesPreferenceReceipt(body, topic.preference)
+    ? { kind: 'ok', topic }
+    : { kind: 'error', status: response.status }
 }
 
 function header(response: Response, name: string): string | null {

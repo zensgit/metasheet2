@@ -83,6 +83,7 @@ import {
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { query, transaction } from '../db/pg'
 import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
+import { HardRuleScanBusyError, HardRuleScanCancelledError, runHardRuleScan } from '../org/hard-rule-scan-run'
 import {
   actingOrgPreferredDingTalkIntegration, integrationInActingOrg, ownedByActingOrg, requireDirectoryActingOrg, userInActingOrg,
   type DirectoryNotFound, type DirectoryOwnedResource,
@@ -741,11 +742,31 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     }
   })
 
+  // MO-H0 adds the hard-rule scan, run only when asked for (`?scan=hard-rules`): it reads every referencing row, on a
+  // connection of its own, one run at a time, and stops when the caller goes away.
   router.get('/sources/readiness', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
-      jsonOk(res, await readReadinessSnapshot(transaction))
+      const report = await readReadinessSnapshot(transaction)
+      if (req.query?.scan !== 'hard-rules') {
+        jsonOk(res, report)
+        return
+      }
+      if (res.destroyed) return
+      const gone = new AbortController()
+      const closed = () => { if (!res.writableEnded) gone.abort() }
+      res.on('close', closed)
+      try {
+        jsonOk(res, { ...report, hardRules: await runHardRuleScan({ signal: gone.signal }) })
+      } finally {
+        res.off('close', closed)
+      }
     } catch (error) {
+      if (error instanceof HardRuleScanCancelledError) return
+      if (error instanceof HardRuleScanBusyError) {
+        jsonError(res, 409, 'HARD_RULE_SCAN_RUNNING', 'A hard-rule scan is already running')
+        return
+      }
       sendDirectoryFailure(res, error, 'DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness')
     }
   })

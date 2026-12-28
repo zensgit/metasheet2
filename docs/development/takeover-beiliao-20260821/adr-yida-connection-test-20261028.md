@@ -27,7 +27,7 @@
 
 1. **R75 只允许填一次凭据。** `integration_yida_initializations.credential_generation` 被 `CHECK (credential_generation = 1)` 锁死（`packages/core-backend/migrations/096_create_integration_yida_initialization.sql:20`），锚点表与初始化表任何 UPDATE/DELETE/TRUNCATE 都被触发器拒绝（同文件 `:25-46`）。
 2. **凭据第一次被用，是在打开发送开关后第一条真实新建的提交里。** `submit()` 先提交一次性许可、先落 `prepared` 台账行与新建防重占位，再做任何外部 IO（`packages/core-backend/src/integration/yida-send-approval-service.ts:374-410`；台账 `:386-395`；`reused !== false` 即 CONFLICT `:391`）；防重占位是永久的部分唯一索引（`091_create_integration_yida_create_fence.sql:45-46`）。换令牌唯一的非测试调用点就在这条路径里（`plugins/plugin-integration-core/lib/yida-owner-send-port.mjs:125-135`）。
-3. **所以填错 appKey/appSecret = 永久烧掉一条草稿行的新建防重占位**，而且无法改填（见 1）。
+3. **所以填错 appKey/appSecret = 永久烧掉一条草稿行的新建防重占位**，R75 当时无法改填（见 1）。新版可按 [R-102a](adr-yida-credential-rotation-20261121.md) 更换凭据，默认关闭，已有占位仍保留。
 4. **今天没有任何路径能在发送前连宜搭/钉钉。** `POST /initialization/connection-test` 今天落到 404（`packages/core-backend/src/routes/integration-yida-owner.ts:290`）；宿主边界真机测试证明初始化与 owner 路径上 fetch 调用次数为 0（`packages/core-backend/tests/integration/yida-host-boundaries-realdb.test.ts:73,140`）。
 
 结论：必须在「封存之前」验证粘贴的那一对，这正是候选模式；只在封存之后验证（已存模式）对「填错」无能为力。
@@ -116,7 +116,7 @@
 
 | outcome | 含义 | 不能说明什么 |
 |---|---|---|
-| ok | 钉钉为这对 appKey/appSecret 发了令牌（`yida-token-exchange.cjs:126-131`）；令牌已丢弃 | 必要、不充分：只走了 oauth2 accessToken，发送用的 `yida/forms/instances` 路径没走过（§3 L4）；systemToken、userId、appType、formUuid、字段映射、该应用对这个宜搭应用的权限，都要到首次真实新建才知道；之后钉钉侧重置密钥仍会让槽位停摆 |
+| ok | 钉钉为这对 appKey/appSecret 发了令牌（`yida-token-exchange.cjs:126-131`）；令牌已丢弃 | 必要、不充分：只走了 oauth2 accessToken，发送用的 `yida/forms/instances` 路径没走过（§3 L4）；systemToken、userId、appType、formUuid、字段映射、该应用对这个宜搭应用的权限，都要到首次真实新建才知道；钉钉侧重置密钥后按[更换手册](runbook-yida-credential-rotation-20261228.md)处理 |
 | upstream_rejected | 对方应答但没发令牌 | 最常见是凭据不匹配，但限流（429）、5xx、代理拦截页、接口变更都落在这里——状态码在换令牌模块里就被丢弃了（`:99`），系统区分不了 |
 | unreachable | DNS / TLS / 连接 / 重定向失败，包括静默丢包（约 10 秒处 undici 连接超时） | 与凭据无关 |
 | timeout | TCP/TLS 已连上，但 12 秒内没有 HTTP 应答 | 与凭据无关 |
@@ -161,7 +161,7 @@
 
 ## 9. 不在本 ADR 范围内
 
-- **重新初始化 / 凭据接替**：要单向迁移（096:20 与 :25-46、094 的不可变、092 只允许 generation+1 或撤销）、改四处封存读取器、新的运维命令；且已烧掉的新建防重占位无法恢复（R-50 ⑥）。候选模式在封存之前就防住「填错」；对测试机一次性录入，录入前的数据库备份更便宜。只在 owner 明确需要时另立 ADR。
+- **重新初始化 / 凭据接替**：要单向迁移（096:20 与 :25-46、094 的不可变、092 只允许 generation+1 或撤销）、改四处封存读取器、新的运维命令；且已烧掉的新建防重占位无法恢复（R-50 ⑥）。候选模式在封存之前就防住「填错」；对测试机一次性录入，录入前的数据库备份更便宜。后续由 R-102a 裁定在原目标换代，保留初始化记录。
 - **持久的探测日志**：审计表 CHECK 不允许 test 事件（092:25），需要迁移；目前以 owner 在登记册的 values-free 陈述为证据。
 - **把 429/5xx 从 upstream_rejected 分出来**：要改发送路径共用的封存模块。
 - **代理出网**：改变出网姿态会影响发送路径，是基础设施 / owner 决定。
@@ -201,7 +201,7 @@
 **不变的**
 
 - 不写宜搭、不读表单实例、不落库、不加迁移、不写审计行；令牌不出插件；回复里没有凭据。
-- 凭据仍然只在「保存启用」（初始化）时由服务器封存；测试连接通过不等于有写权限——写入权限要到首次真实发送才验证。
+- 首次封存在「保存启用」（初始化）时完成，后续更换见 R-102a；测试连接通过不等于有写权限——写入权限要到首次真实发送才验证。
 - 开关切换仍是一次后端重启；在任何已部署机器上打开它、用真实凭据读客户表单，都是 owner 逐项另批（AGENTS.md owner 层第 ① 条）。
 
 **测试**：插件 `__tests__/yida-connection-probe-form.test.cjs`（8 项，端点写死字面量）；宿主与路由 `packages/core-backend/tests/unit/yida-connection-test-form-fields.test.ts`（30 项：两个开关的每个非字面量值都在任何事务和出网之前 DISABLED、授权后开关被关也在出网前停、畸形插件回执一律 UNAVAILABLE、路由在开关关时 400）；前端客户端 `apps/web/tests/yidaInitializationClient.spec.ts` 的读字段一组。
@@ -222,3 +222,28 @@
 **不变的**：仍是一次换令牌、一次读字段、不写宜搭、不落库；换令牌那一步仍只给四类（封存模块不动，§9 仍成立）；HTTP 仍是 200 + `outcome`；开关、权限、限流、预算都不变。
 
 **现场排查**：`docs/operations/yida-form-read-rejection-troubleshooting.md`（含不升级时的只读手工调用与错误码对照表）。
+
+## 14. 补充说明（2026-12-25）：读字段时带回选择类控件的选项
+
+**读什么**：请求不变（同一次 `formFields` 只读调用），没有新开关、新权限、新迁移，也不写宜搭。对顶层、`NORMAL` 的下拉单选、单选、下拉多选、多选，插件从 `props.dataSource` 多取一个可选键 `options`（选项值的字符串数组，1 至 64 个，每个至多 128 字符）。取不准就没有这个键，读字段照常成功，选项仍由人填写。
+
+**什么算取得准**（全有或全无）：`props` 是对象或 JSON 字符串；`dataSource` 是数组；每项的 `value` 是合规且不重复的字符串；有显示文字时，文字（或其 `zh_CN`）与 `value` 完全相同。以下情况一律不给：文字与值不同（不知道表单存哪一个）；有停用或隐藏的选项（不知道宜搭收不收）；选项里有没见过的键；`filterLocal` 不是 `true`，或名称像数据源、远程、关联、搜索的配置表明列表可能来自别处。
+
+**来源配置按内容判断**：公开工具 openyida（`lib/app/create-form.js`）给手工录入的选项也会写上来源配置，所以有这些键不等于列表来自别处。以下内容按手工录入处理，其它非空内容一律不给选项：`dataSourceType` 为 `custom`；`searchConfig` 的 `url` 为空字符串；`defaultDataSource` 的 `complexType` 为 `custom`、地址和公式为空、其中的 `options` 与 `dataSource` 的值相同。
+
+**兼容**：宿主、路由、前端各自再校验一遍形状。页面带请求头 `X-MetaSheet-Yida-Form-Read-Options: 1` 时路由才返回 `options`，升级前已打开的页面不受影响。没有把版本头升到 `3`，因为只认 `2` 的旧服务器会因此不再给出拒绝原因。日志不记选项。
+
+空的选项列表用表单的选项填上。已保存或手工填写的列表不会被自动替换。推送配置里列出差异，点「改用表单的选项」才替换，首次接入只提示差异。保存后系统不再自动核对。
+
+首次接入的草稿只保留手工填写的选项，包括手工改回原值的情况。刷新页面后，系统会在下次读取表单时重新带出未编辑的选项。切换宜搭字段时，原字段自动带出的选项会清空，手工填写或从旧草稿恢复的内容会保留。
+
+**未证实**：钉钉文档把 `props` 写成 `any`，以上形状没有在真实表单上见过。来源配置的样子只来自第三方工具的源码，不是真实表单的返回。真实表单若带有上面没列出的键，结果就是不给选项，仍需手填。
+
+**已知局限**：表单页面可以用自己的脚本在打开时换掉选项（例如对该字段 `set('dataSource', …)`；依据是公开教程，未在真实表单上验证）。字段定义里仍是原来保存的选项，读取时看不出来，这时带回的列表是错的，设计器里看到的也是同一份旧列表。所以现场要以填写页为准。
+
+**现场核对**（属真实表单读取，按第 11、12 节由 owner 另批）：
+
+1. 选一张带下拉单选的表单，读取一次字段，打开该字段的选项。
+2. 页面写「选项已从宜搭表单读取」时，打开已发布表单的填写页，与填写人实际看到的选项逐个对照文字和个数；不要只对照表单设计器。
+3. 页面仍要求手工填写时，记为「未带回选项」，按原流程填写。
+4. 证据只记控件类型、是否带回、个数是否一致，不记选项内容、表单号或截图。

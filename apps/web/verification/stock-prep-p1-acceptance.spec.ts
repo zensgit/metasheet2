@@ -16,8 +16,8 @@ import {
 
 // ---------------------------------------------------------------------------
 // 备料工作台 —— 设计稿 §6.2 的 P1 七条验收,加上两条 jsdom 天生看不见的回归,以及
-// P1-08(2026-09-08 收尾小修波追加):rail 键盘漫游 + 折叠内 tab 不可达 + tablist 里没有裸露的非 tab
-// 控件 —— 三件都靠真实 KeyboardEvent 与 focus() 才能证明,jsdom 的镜像版本
+// P1-08(2026-09-08 收尾小修波追加):rail 键盘漫游 + tablist 里没有裸露的非 tab
+// 控件 —— 两件都靠真实 KeyboardEvent 与 focus() 才能证明,jsdom 的镜像版本
 // (StockPreparationRail.spec.ts 的 R-05/R-06)只覆盖不需要真实层叠/焦点管理的那一半。
 //
 // 这条 lane 存在的理由,一句话:jsdom 不跑层叠。它读得到 `hidden` 属性,却不知道那条属性有没有被
@@ -25,10 +25,7 @@ import {
 // 下面凡是用 `getComputedStyle` 的断言,都是只有真浏览器能回答的那一类;其余几条是把「不切 tab」
 // 「三行免责常驻」这种流程事实钉在真实网络时序上。
 //
-// D2 的落地裁决在文件末尾单列 —— 它是这条 lane 里最容易被一次改动悄悄推翻的东西。
-// `STOCK_PREP_LANDING_KEYS` 是四个键,所以那里是四态各一条(getting-started / ops / home /
-// confirmation-queue)+ 深链一态 + 两条 rail 组成(工作台管理员、只读观察者)。曾经只写了三态,
-// 而没写的那一个正好是 fixture 里造好却没人进去的世界(`readerOnly` / `reader`);
+// 文件末尾覆盖不同权限的落地页、深链和菜单。
 // scripts/ops/stock-prep-browser-ci-wiring.test.mjs 现在有一条机械断言钉住「每个夹具世界、每个
 // 夹具身份都至少被一条用例打开过」,免得再长出这种死码。
 //
@@ -58,7 +55,9 @@ async function tokenRgb(page: Page, token: string): Promise<string> {
   return page.evaluate((name) => {
     const probe = document.createElement('span')
     probe.style.color = `var(${name})`
-    document.body.appendChild(probe)
+    // The workbench defines its own readable greens; resolve tokens where they apply.
+    const scope = document.querySelector('.stock-prep') ?? document.body
+    scope.appendChild(probe)
     const value = getComputedStyle(probe).color
     probe.remove()
     return value
@@ -329,7 +328,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     for (const key of ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
-    // 物料变更规则与物料变更确认同属 PULL 权限；没打开项目时常驻项是 8(项目查询 已并入 项目列表),全部在 tablist 里面。
+    await expect(page.getByTestId('stock-prep-tab-getting-started')).toHaveText('部署')
+    // 没打开项目时的 8 个常驻项全部在 tablist 里。
     await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(8)
     // 不留空的折叠标题。
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
@@ -354,7 +354,9 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     const tablist = page.locator('[data-testid="stock-prep-tabs"]')
 
     const landing = String(await page.locator('[data-testid="stock-prep-panel"]').getAttribute('data-active') ?? '')
-    await page.locator('[data-testid="stock-prep-tab-help"]').focus()
+    await page.getByTestId('stock-prep-tab-home').focus()
+    await page.keyboard.press('End')
+    await expect(page.getByTestId('stock-prep-tab-help')).toBeFocused()
     await page.keyboard.press('ArrowDown')
     // 帮助 is the last tab — ArrowDown wraps to the first one.
     await expect(page.locator('[data-testid="stock-prep-tab-home"]')).toBeFocused()
@@ -543,8 +545,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // 第三态不许借用绿/红:'unknown' 的字色既不是 success 也不是 danger。
     const glyphColor = await deniedState.locator('.stock-prep-gs__glyph').first()
       .evaluate((el) => getComputedStyle(el).color)
-    expect(glyphColor).not.toBe(await tokenRgb(page, '--ms-color-success'))
-    expect(glyphColor).not.toBe(await tokenRgb(page, '--ms-color-danger'))
+    expect(glyphColor).not.toBe(await tokenRgb(page, '--sp-success'))
+    expect(glyphColor).not.toBe(await tokenRgb(page, '--sp-danger'))
     // 而地图上的第⑤步也读 unknown,不是「没完成」。
     await expect(page.locator('[data-testid="stock-prep-getting-started-step"][data-step="grant-access"]'))
       .toHaveAttribute('data-badge', 'unknown')
@@ -601,7 +603,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     await expect(preflightCell).toHaveAttribute('data-cell-status', 'idle')
     await expect(preflightCell).toContainText('未检查')
 
-    const success = await tokenRgb(page, '--ms-color-success')
+    const success = await tokenRgb(page, '--sp-success')
     const danger = await tokenRgb(page, '--ms-color-danger')
     const badge = preflightCell.locator('.sp-ops__cell-badge')
     const badgeColor = await badge.evaluate((el) => getComputedStyle(el).color)
@@ -654,17 +656,6 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
 
 test.describe('形态回归(jsdom 能写,只是没人写)', () => {
   test('R-01 wizard 形态下,defaults 读 500 时报错条与「复制这条报错」都看得见', async ({ page }) => {
-    // 这条曾经真的错过:报错条本来包在 `mode !== 'wizard'` 里,于是 D2 把新部署的管理员送到的
-    // 那一个形态,恰好是唯一不说「为什么读不到」的形态。
-    //
-    // 分类要说准:这不是 jsdom 盲区。`mode` 是 StockPreparationInstallView.vue 上一个普通的
-    // props('full' | 'wizard' | 'review',默认 'full'),jsdom 完全可以 `mount({ mode: 'wizard' })`
-    // 然后断言 `[data-testid=stock-prep-install-error]` 存在;把报错条包回 `mode !== 'wizard'`
-    // 之后的失败信息是「元素不存在」,纯 DOM 缺席,与层叠无关。真正只有浏览器能答的是 R-02 与
-    // P1-01。这一条留在这条 lane 里的理由,是它 CHECKS THE COMPOSITION —— D2 把哪个账号送到哪个
-    // 形态、那个形态在真实层叠下这一屏上有没有,是壳+路由+组件一起决定的;而
-    // apps/web/tests/StockPreparationInstallView.spec.ts 里今天没有任何一处以 mode:'wizard'
-    // 挂载,所以在 jsdom 侧补一条同类用例,才是它长期该待的地方。
     const log = await openStockPrepHarness(page, {
       actor: 'platform',
       scenario: 'defaults500',
@@ -718,22 +709,20 @@ test.describe('jsdom 盲区回归(只有真层叠能答)', () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// D2 落地裁决 —— 四态,各一条
-// ---------------------------------------------------------------------------
-
-test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', () => {
-  test('落地 · 平台管理员 + 未装完 → 开始使用', async ({ page }) => {
+test.describe('工作台落地页', () => {
+  test('落地 · 平台管理员 + 未装完 → 项目列表', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh' })
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'getting-started')
-    await expect(page.locator('[data-testid="stock-prep-getting-started"]')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    await expect(page.getByTestId('stock-prep-operator-home').getByRole('heading', { name: '备料工作台' })).toBeVisible()
+    expect(log.count('GET', '/stock-preparation/preflight')).toBe(0)
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 平台管理员 + 已装完 → 记录与排查', async ({ page }) => {
+  test('落地 · 平台管理员 + 已装完 → 项目列表', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready' })
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
-    await expect(page.locator('[data-testid="stock-prep-ops-panel"]')).toBeVisible()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
+    expect(log.count('GET', '/stock-preparation/preflight')).toBe(0)
     expectNoUnmockedRoutes(log)
   })
 
@@ -787,14 +776,12 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
   })
 
   test('落地 · 只读队列观察者(只有 stock-prep:read)→ 数据冲突确认,rail 只剩 数据冲突确认 + 帮助', async ({ page }) => {
-    // `STOCK_PREP_LANDING_KEYS` 的第四个键。这是四态里最容易被漏掉的一个:它是 `stockPrepLandingKey`
-    // 的 fallback 分支 —— 既不是管理员、也不满足 operate ∧ read 的那个人。
     const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'confirmation-queue')
     await expect(page.locator('[data-testid="stock-prep-confirmation-queue"]')).toBeVisible()
 
     // R-11「可见即可用」在最窄的主体上:能看见的只有他真能开的两项。这也是反向断言 —— 只读账号
-    // 若看得见 今天要处理 / 开始使用,就是「可见但一点就 403」。
+    // 若看得见「项目列表」或「部署」,就是「可见但一点就 403」。
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(2)
     for (const visible of ['confirmation-queue', 'help']) {
@@ -812,31 +799,108 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     expectNoUnmockedRoutes(log)
   })
 
-  test('旧链接 ?tab=project-workspace / bom-snapshot-diff:落到账号自己的落地页;带项目号时打开该项目', async ({ page }) => {
-    const panel = page.locator('[data-testid="stock-prep-panel"]')
-    for (const tab of RETIRED_PROJECT_TAB_KEYS) {
-      for (const [actor, landing] of [['platform', 'ops'], ['operator', 'home']] as const) {
-        const landed = await openStockPrepHarness(page, { actor, scenario: 'ready', tab })
-        await expect(panel, `${actor} ${tab}`).toHaveAttribute('data-active', landing)
-        await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toHaveCount(landing === 'home' ? 1 : 0)
-        expectNoUnmockedRoutes(landed)
-
-        const project = await openStockPrepHarness(page, { actor, scenario: 'ready', tab, projectNo: SYN_PROJECT_A })
-        await expect(panel, `${actor} ${tab} + projectNo`).toHaveAttribute('data-active', 'project-board')
-        await expect(page.getByTestId('stock-prep-project-context')).toContainText(SYN_PROJECT_A)
-        expectNoUnmockedRoutes(project)
+  for (const tab of RETIRED_PROJECT_TAB_KEYS) {
+    test(`旧链接 ${tab} 按权限落地，前进后退不恢复旧地址或内部项目标识`, async ({ page }) => {
+      const panel = page.getByTestId('stock-prep-panel')
+      const query = { harnessBrowserHistory: 'true', projectId: 'syn-old-handle', keep: 'syn-context' }
+      // The fixture's document URL carries the original parameters. Vue Router owns the hash.
+      const expectDestination = async (destination: 'home' | 'project-board' | 'confirmation-queue') => {
+        await expect(panel).toHaveAttribute('data-active', destination)
+        await expect.poll(() => {
+          const route = new URL(new URL(page.url()).hash.slice(1), page.url()).searchParams
+          return {
+            tab: route.get('tab') ?? destination, projectId: route.getAll('projectId'),
+            projectNo: route.getAll('projectNo'), keep: route.get('keep'),
+          }
+        }).toEqual({
+          tab: destination, projectId: [], projectNo: destination === 'project-board' ? [SYN_PROJECT_A] : [], keep: query.keep,
+        })
+        if (destination === 'project-board') await expect(page.getByTestId('stock-prep-project-context')).toContainText(SYN_PROJECT_A)
+        await expect(panel).not.toContainText(query.projectId)
       }
-      const reader = await openStockPrepHarness(page, { actor: 'reader', scenario: 'readerOnly', tab, projectNo: SYN_PROJECT_A })
-      await expect(panel, `reader ${tab}`).toHaveAttribute('data-active', 'confirmation-queue')
-      expectNoUnmockedRoutes(reader)
-    }
+      const expectNoLegacyReads = (log: StockPrepRouteLog) => {
+        expect(log.count('GET', '/stock-preparation/projects')).toBe(0)
+        expect(log.count('GET', '/stock-preparation/snapshot-batches')).toBe(0)
+        expect(log.calls.some(call => call.url.includes(query.projectId))).toBe(false)
+        expectNoUnmockedRoutes(log)
+      }
+      const admin = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab, query })
+      await expectDestination('home')
+      await page.evaluate(params => {
+        window.location.hash = '#/stock-prep?' + new URLSearchParams(params).toString()
+      }, { tab, ...query, projectNo: SYN_PROJECT_A })
+      await expectDestination('project-board')
+      await page.goBack()
+      await expectDestination('home')
+      await page.goForward()
+      await expectDestination('project-board')
+      expectNoLegacyReads(admin)
+
+      const operator = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready', tab, projectNo: SYN_PROJECT_A, query })
+      await expectDestination('project-board')
+      expectNoLegacyReads(operator)
+      const reader = await openStockPrepHarness(page, { actor: 'reader', scenario: 'readerOnly', tab, projectNo: SYN_PROJECT_A, query })
+      await expectDestination('confirmation-queue')
+      await expect(page.getByTestId('stock-prep-confirmation-project-input')).toHaveValue('')
+      expect(reader.count('GET', '/operator/projects')).toBe(0)
+      expectNoLegacyReads(reader)
+    })
+  }
+
+  test('成员与权限重读后保留隐藏权限，撤回勾选后仍可单独改名', async ({ page }, testInfo) => {
+    const log = await installStockPrepRoutes(page, 'ready')
+    const id = 'stock-prep_c_00000001'
+    const base = '**/stock-preparation/members'
+    const patches: unknown[] = []
+    let newGrant = false
+    let roleName = '备料员'
+    await page.route(base, route => route.fulfill({ json: { ok: true, data: {
+      enabled: true, actor: { delegated: true, scopeConfigured: true, isPlatformAdmin: false },
+      grantableCodes: ['stock-prep:read', 'stock-prep:operate'],
+      selectableCodes: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
+      builtInRoles: [], otherRoles: [],
+      customRoles: [{
+        id, name: roleName, kind: 'custom', installed: true, editable: true, members: [],
+        permissionCodes: newGrant ? ['stock-prep:read', 'stock-prep:pull'] : ['stock-prep:read'],
+      }],
+    } } }))
+    await page.route(`${base}/custom-roles`, route => {
+      newGrant = true
+      return route.fulfill({ status: 201, json: { ok: true, data: { roleId: 'stock-prep_c_00000002' } } })
+    })
+    await page.route(`${base}/custom-roles/${id}`, route => {
+      const patch = route.request().postDataJSON()
+      patches.push(patch)
+      roleName = patch.name
+      return route.fulfill({ json: { ok: true, data: { roleId: id } } })
+    })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=stockadmin&scenario=ready&tab=members`)
+    const role = page.getByTestId(`stock-prep-members-role-${id}`)
+    const tick = role.getByTestId(`stock-prep-members-custom-role-code-${id}-stock-prep:operate`)
+    const save = role.getByTestId('stock-prep-members-custom-role-save')
+    await tick.check()
+    await role.getByTestId(`stock-prep-members-custom-role-name-${id}`).fill('采购')
+    // Creating a second role causes a re-read just after another administrator added pull.
+    await page.getByTestId('stock-prep-members-custom-role-new-name').fill('仓管')
+    await page.getByTestId('stock-prep-members-custom-role-create').click()
+    await expect(role.getByTestId('stock-prep-members-role-limited')).toBeVisible()
+    await expect(tick).toBeChecked()
+    await expect(tick).toBeDisabled()
+    await expect(save).toBeDisabled()
+    await testInfo.attach('role-limited', { body: await role.screenshot(), contentType: 'image/png' })
+    await role.getByTestId('stock-prep-members-reset-ticks').click()
+    await expect(tick).not.toBeChecked()
+    await save.click()
+    await expect(role.locator('strong').first()).toHaveText('采购')
+    await expect(role.getByTestId('stock-prep-members-role-limited')).toBeVisible()
+    expect(patches).toEqual([{ name: '采购' }])
+    expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 工作台管理员(stock-prep:admin)→ 与平台管理员同判定、同一组菜单,rail 里没有深度工具', async ({ page }) => {
-    // 同一条 D2 分支(`canOpenStockPrepInstallView` → deploymentReady ? ops : getting-started)。
-    // legacy MVP 那几项全部下线后,菜单也和平台管理员一样。
+  test('落地 · 工作台管理员(stock-prep:admin)→ 项目列表，菜单中没有深度工具', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'stockadmin', scenario: 'ready' })
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+    expect(log.count('GET', '/stock-preparation/preflight')).toBe(0)
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
     // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 物料变更确认 随码而来。
@@ -960,6 +1024,49 @@ test.describe('原「项目查询」并入项目列表', () => {
     const stored = await page.evaluate(() => Object.entries({ ...localStorage }).flat().join('\n'))
     expect(stored, '搜索词不得出现在 localStorage 的任何键或值里').not.toContain(needle)
     for (const call of log.calls) expect(call.url, '搜索词不得出现在请求 URL 里').not.toContain(needle)
+    expectNoUnmockedRoutes(log)
+  })
+
+  test('浏览器的后退、前进和页内链接:地址栏与项目列表的筛选始终一致,逐字输入不丢字', async ({ page }) => {
+    const log = await openStockPrepHarness(page, {
+      actor: 'operator', scenario: 'ready', projectNo: SYN_PROJECT_A, query: { harnessBrowserHistory: 'true' },
+    })
+    const panel = page.getByTestId('stock-prep-panel')
+    const search = page.getByTestId('stock-prep-operator-home-search')
+    const cards = page.getByTestId('stock-prep-operator-home-card')
+    const pending = page.getByTestId('stock-prep-operator-home-filter-pending_decision')
+    // harness 用 hash 历史:真正的路由地址在 # 后面。
+    const routeQuery = () => new URL(new URL(page.url()).hash.slice(1), page.url()).searchParams
+    const topLink = () => page.evaluate(() => { window.location.hash = '#/stock-prep' })
+    const agrees = async (q: string, only?: string) => {
+      await expect(search).toHaveValue(q)
+      await expect.poll(() => routeQuery().get('q') ?? '').toBe(q)
+      if (only) await expect(cards).toHaveCount(1)
+      await expect(cards.filter({ hasText: only ?? SYN_PROJECT_A })).toBeVisible()
+      if (!only) await expect(cards.filter({ hasText: SYN_PROJECT_B })).toBeVisible()
+    }
+    await expect(panel).toHaveAttribute('data-active', 'project-board')
+
+    await topLink()
+    await agrees('')
+    await search.pressSequentially(SYN_PROJECT_B)
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+    await page.goBack()
+    await expect(panel).toHaveAttribute('data-active', 'project-board')
+    await page.goForward()
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+
+    await topLink()
+    await agrees('')
+    await search.pressSequentially(SYN_PROJECT_A)
+    await pending.click()
+    await agrees(SYN_PROJECT_A, SYN_PROJECT_A)
+    await page.goBack()
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+    await expect(pending).toHaveAttribute('aria-pressed', 'false')
+    await page.goForward()
+    await agrees(SYN_PROJECT_A, SYN_PROJECT_A)
+    await expect(pending).toHaveAttribute('aria-pressed', 'true')
     expectNoUnmockedRoutes(log)
   })
 

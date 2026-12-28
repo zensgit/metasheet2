@@ -2637,7 +2637,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
 
   // 深度工具 has no member left. 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue)
   // were retired on 2026-10-27 (owner: 「不用就去掉」); 「物料映射确认」(material-mapping), 「单位换算确认」
-  // (unit-conversion), 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) on 2026-12-24.
+  // (unit-conversion), 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) are also absent here.
   // Their backend routes and tables stay, and so does the platform-admin gate in the vocabulary.
   const deploy = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'deploy')
   assert.deepEqual(deploy.items.find(item => item.key === 'material-rules'),

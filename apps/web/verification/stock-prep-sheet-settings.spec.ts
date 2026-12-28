@@ -206,7 +206,7 @@ test('从项目经清单进入规则，调整内置方案后另存为独立副�
   expectNoUnmockedRoutes(log)
 })
 
-test('新建公共方案后逐张应用；窄屏不横向溢出，失败提示可见，深色下文字可读', async ({ page }) => {
+test('新建公共方案后逐张应用；窄屏不横向溢出，失败提示可见，系统深色模式下仍用浅色', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 })
   await page.emulateMedia({ colorScheme: 'dark' })
   const { log, changes } = await openRulesWorld(page, 'stockadmin', 'material-rules')
@@ -248,7 +248,7 @@ test('新建公共方案后逐张应用；窄屏不横向溢出，失败提示�
   await expect(row).toContainText('与公共方案一致')
   await expect(created).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
-  // Light text needs a dark surface, in the page and in its controls.
+  await expect(page.locator('.stock-prep')).toHaveCSS('color-scheme', 'light')
   for (const surface of [view, library.getByTestId('stock-prep-rule-plan-source')]) {
     const [text, background] = await surface.evaluate(element => {
       const canvas = document.createElement('canvas').getContext('2d')!
@@ -259,7 +259,7 @@ test('新建公共方案后逐张应用；窄屏不横向溢出，失败提示�
         return canvas.getImageData(0, 0, 1, 1).data[1]
       })
     })
-    expect(text - background).toBeGreaterThan(128)
+    expect(background - text).toBeGreaterThan(128)
   }
   expectNoUnmockedRoutes(log)
 })

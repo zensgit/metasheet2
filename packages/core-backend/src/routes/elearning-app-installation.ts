@@ -1,5 +1,6 @@
 import { json, Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { authenticate } from '../middleware/auth'
+import { admitCommercialEdition } from '../middleware/commercial-license'
 import { isElearningEnabled } from '../elearning/feature-flags'
 import { rbacGuard } from '../rbac/rbac'
 import { isElearningGlobalAdminRequest } from './elearning-admin-access'
@@ -33,7 +34,9 @@ function sendFeatureDisabled(res: Response): void {
  */
 export function requireElearningEnabled(options: { env?: NodeJS.ProcessEnv } = {}): RequestHandler {
   return (_req, res, next) => {
-    if (!isElearningEnabled(options.env ?? process.env)) { sendFeatureDisabled(res); return }
+    const env = options.env ?? process.env
+    if (!isElearningEnabled(env)) { sendFeatureDisabled(res); return }
+    if (!admitCommercialEdition(res, 'elearning', env)) return
     next()
   }
 }
@@ -104,11 +107,13 @@ export function requireElearningAppInstallation(options: {
   env?: NodeJS.ProcessEnv
 }): RequestHandler {
   return (req, res, next) => {
-    if (!isElearningEnabled(options.env ?? process.env)) {
+    const env = options.env ?? process.env
+    if (!isElearningEnabled(env)) {
       sendFeatureDisabled(res); return
     }
     const input = identity(req)
     if (!input) { res.status(403).json({ error: 'ORG_CONTEXT_REQUIRED' }); return }
+    if (!admitCommercialEdition(res, 'elearning', env)) return
     void readElearningAppInstallation(options.getDb(), input.orgId).then((state) => {
       if (state.status !== 'active') { res.status(403).json({ error: 'app_not_enabled' }); return }
       next()

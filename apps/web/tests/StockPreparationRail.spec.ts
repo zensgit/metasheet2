@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h as vh, nextTick, ref, type App as VueApp, type Component, type Ref } from 'vue'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// P1-1 (设计稿 §2.2 / D3=A / D2=A) — 备料工作台的左栏 rail, and where each principal LANDS on it.
+// P1-1 (设计稿 §2.2 / D3=A) — 备料工作台的左栏 rail, and where each principal LANDS on it.
 //
 // The tab strip became a grouped vertical rail. Structurally it is still ONE tablist of the same
 // tabs under the same testids, so this file's job is to hold that claim down at the four places it
@@ -15,16 +15,14 @@ import { join } from 'node:path'
 //        HEADINGS are not tabs and never became tabs.
 //   R-02 THE THREE GROUPS FILTER PER ITEM, per actor, for all four tiers. Asserted as the exact SET
 //        of visible keys rather than a count, so a tab that silently swaps tier is caught by name.
-//   R-03 深度工具 ▾ IS GONE FROM THE SHELL: its last two tabs were retired on 2026-12-24 and no empty
+//   R-03 深度工具 ▾ IS GONE FROM THE SHELL: its last two tabs are removed in this draft and no empty
 //        heading stays behind. The rail component still folds an `advanced` list when it is handed one
 //        (collapsed by default); those cases mount the component directly with made-up keys.
 //   R-04 THE NARROW-SCREEN FORM IS STILL THE SAME TABLIST. The fold to a horizontal strip is CSS
 //        only — there is no second container and no `v-if` on the nav — which is the R11 lesson from
 //        ApprovalCenterView's conditionally-rendered split container that became a no-op div.
 //
-// ...plus the D2=A landing, asserted at the DOM level (the predicate-level half lives in
-// stockPrepPermissionMatrix.spec.ts F-09): 未装完 → 开始使用, 装完 → 记录与排查, 读不到 → 开始使用,
-// 一线 → 今天要处理.
+// Landing depends only on the destination and visible views, including on an uninstalled site.
 //
 // VALUES-FREE: no project number, no part number, no host name, no token appears in this file.
 
@@ -92,10 +90,7 @@ vi.mock('vue-router', async () => {
 
 import StockPreparationWorkspace from '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
 import StockPreparationRail from '../src/components/integration/stockPreparation/StockPreparationRail.vue'
-import {
-  STOCK_PREP_RAIL_GROUPS,
-  canOpenStockPrepRailItem,
-} from '../src/services/integration/stockPreparation/workbenchAccess'
+import * as access from '../src/services/integration/stockPreparation/workbenchAccess'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 
 const RAIL_SRC = readFileSync(
@@ -105,7 +100,7 @@ const RAIL_SRC = readFileSync(
 
 /**
  * Made-up keys for the fold the rail component still supports. The shell hands it an empty `advanced`
- * list since 2026-12-24, when 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) followed
+ * list in this draft, where 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) followed
  * the five legacy tabs retired earlier.
  */
 const FOLDED_KEYS = ['folded-one', 'folded-two'] as const
@@ -154,7 +149,7 @@ const ACTORS: RailActor[] = [
     keys: ['home', 'confirmation-queue', 'help'],
   },
   {
-    // stock-prep:admin — the workbench ceiling. It opens the WHOLE 【部署与接入】 group (开始使用 and
+    // stock-prep:admin — the workbench ceiling. It opens the WHOLE 【部署与接入】 group (部署 and
     // 记录与排查 ride exactly the `canOpenStockPrepInstallView` gate the install tab always did), and
     // through the ladder it also satisfies operate, so 【工作】 comes with it.
     name: 'stock-prep:admin',
@@ -204,27 +199,10 @@ async function flushUi(cycles = 3): Promise<void> {
   }
 }
 
-/**
- * Bounded macrotask wait. The landing for a workbench admin is decided by a REAL `Response.json()`
- * read, which takes macrotask turns; microtask-only flushing would make these cases timing-fragile.
- */
-async function waitForActive(container: HTMLElement, cycles = 40): Promise<string> {
-  for (let i = 0; i < cycles; i += 1) {
-    const panel = container.querySelector('[data-testid="stock-prep-panel"]')
-    const active = panel?.getAttribute('data-active')
-    if (active) return active
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    await nextTick()
-  }
-  throw new Error('Timed out waiting for the panel to settle on a landing key')
+function activePanel(container: HTMLElement): string | null {
+  return container.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active') ?? null
 }
 
-/**
- * Answer every read this page makes. `preflight` is the ONE input D2 turns on:
- *   an object -> the deployment answered with it
- *   null      -> the read FAILS (500), i.e. 「读不到」
- * Everything else answers with an empty, valid envelope — the panels are not what this file tests.
- */
 function answerReads(preflight: Record<string, unknown> | null, membersOn = false): void {
   h.apiFetch.mockImplementation(async (url: string) => {
     const target = String(url)
@@ -349,7 +327,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       .map((el) => String(el.getAttribute('data-testid')))
       .filter((testid) => !testid.includes('group-title-'))
       .map((testid) => testid.replace('stock-prep-rail-group-', ''))
-    expect(rendered).toEqual(STOCK_PREP_RAIL_GROUPS.map((group) => group.group))
+    expect(rendered).toEqual(access.STOCK_PREP_RAIL_GROUPS.map((group) => group.group))
   })
 
   // -------------------------------------------------------------------------
@@ -401,15 +379,15 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
         h.roles = actor.roles
         const root = await mountShell()
         const expected: string[] = []
-        for (const group of STOCK_PREP_RAIL_GROUPS) {
+        for (const group of access.STOCK_PREP_RAIL_GROUPS) {
           for (const item of group.items) {
             if (item.key === 'members' && !membersOn) continue
             // 项目备料 also needs an open project; every actor here starts without one.
             if (item.key === 'project-board') continue
-            if (canOpenStockPrepRailItem(item.gate, { roles: h.roles, permissions: h.permissions })) expected.push(item.key)
+            if (access.canOpenStockPrepRailItem(item.gate, { roles: h.roles, permissions: h.permissions })) expected.push(item.key)
           }
           const advancedGate = group.advancedGate
-          if (advancedGate && canOpenStockPrepRailItem(advancedGate, { roles: h.roles, permissions: h.permissions })) {
+          if (advancedGate && access.canOpenStockPrepRailItem(advancedGate, { roles: h.roles, permissions: h.permissions })) {
             for (const key of group.advanced ?? []) expected.push(key)
           }
         }
@@ -451,7 +429,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       expect([...tabKeys(root)].sort(), `${permissions[0]}: 只剩数据冲突确认`).toEqual(['confirmation-queue'])
       expect(root.querySelector('[data-testid="stock-prep-rail-group-deploy"]'), `${permissions[0]}: 没有【部署与接入】`).toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]'), `${permissions[0]}: 没有深度工具`).toBeNull()
-      expect(await waitForActive(root), `${permissions[0]}: 落数据冲突确认`).toBe('confirmation-queue')
+      expect(activePanel(root), `${permissions[0]}: 落数据冲突确认`).toBe('confirmation-queue')
       app!.unmount()
       app = null
       container!.innerHTML = ''
@@ -472,7 +450,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
   // -------------------------------------------------------------------------
 
   it('R-03: 深度工具 is gone for every account — no toggle, no empty panel, no retired tab', async () => {
-    expect(STOCK_PREP_RAIL_GROUPS.flatMap((group) => [...(group.advanced ?? [])])).toEqual([])
+    expect(access.STOCK_PREP_RAIL_GROUPS.flatMap((group) => [...(group.advanced ?? [])])).toEqual([])
     for (const actor of ACTORS) {
       h.permissions = actor.permissions
       h.roles = actor.roles
@@ -560,6 +538,17 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
   // -------------------------------------------------------------------------
   // R-04 — the narrow-screen form is the same DOM
   // -------------------------------------------------------------------------
+
+  it('uses a fixed light scheme throughout the stock preparation components', () => {
+    const dir = join(__dirname, '../src/components/integration/stockPreparation')
+    const shell = readFileSync(join(dir, 'StockPreparationWorkspace.vue'), 'utf8')
+    expect(shell).toMatch(/color-scheme:\s*light;/)
+    expect(shell).toContain('background: var(--ms-bg-page)')
+    expect(shell).not.toMatch(/--ms-(?:bg-page|bg-card|border|border-light|color-primary|text-1|text-2)\s*:/)
+    for (const file of readdirSync(dir).filter(name => /\.(vue|css)$/.test(name))) {
+      expect(readFileSync(join(dir, file), 'utf8'), file).not.toMatch(/light-dark\s*\(|color-scheme\s*:[^;}]*dark/i)
+    }
+  })
 
   it('R-04: 窄屏 is a media query, not a second container — the tablist is unconditional', () => {
     // Width changes only the position. There is one permission-filtered tablist.
@@ -704,7 +693,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('home')
+    expect(activePanel(root)).toBe('home')
     expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('true')
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.textContent?.trim()).toBe('项目列表')
@@ -717,7 +706,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     const root = await mountShell()
     const board = () => root.querySelector('[data-testid="stock-prep-tab-project-board"]')
     const trigger = root.querySelector('[data-testid="stock-prep-navigation-toggle"]') as HTMLButtonElement
-    expect(await waitForActive(root)).toBe('project-board')
+    expect(activePanel(root)).toBe('project-board')
     expect(board()?.getAttribute('aria-selected')).toBe('true')
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('false')
     // Reading order stays the manifest's: 项目列表, 项目备料, 数据冲突确认, …
@@ -743,7 +732,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     h.roles = []
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { projectNo: 'PROJECT-A' } }
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('project-board')
+    expect(activePanel(root)).toBe('project-board')
     ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
     await flushUi()
     expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).not.toBeNull()
@@ -757,23 +746,17 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(h.router.replace.mock.calls[0][0].query).not.toHaveProperty('projectNo')
   })
 
-  it('导航按钮:英文跟随当前页名;落地页没定之前不报任何页名', async () => {
+  it('导航按钮的英文从项目列表开始，跟随当前页名', async () => {
     h.locale = 'en'
     h.roles = ['admin']
-    let answer: (value: Response) => void = () => {}
-    const reads = h.apiFetch.getMockImplementation()!
-    h.apiFetch.mockImplementation((url: string) => (String(url).includes('/stock-preparation/preflight')
-      ? new Promise<Response>((resolve) => { answer = resolve })
-      : reads(url)))
     const root = await mountShell()
     const trigger = root.querySelector('[data-testid="stock-prep-navigation-toggle"]') as HTMLButtonElement
-    expect(root.querySelector('[data-testid="stock-prep-landing-pending"]')).not.toBeNull()
-    expect(trigger.textContent?.trim()).toBe('Stock preparation')
-    expect(root.querySelector('[role="tab"][aria-selected="true"]')).toBeNull()
-
-    answer(new Response(JSON.stringify({ ok: true, data: INSTALLED }), { status: 200 }))
-    expect(await waitForActive(root)).toBe('ops')
-    expect(trigger.textContent?.trim()).toBe('Records & Diagnostics')
+    expect(trigger.textContent?.trim()).toBe('Projects')
+    expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('true')
+    ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(trigger.textContent?.trim())
+      .toBe(root.querySelector('[data-testid="stock-prep-tab-help"]')?.textContent?.trim())
     ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
     await flushUi()
     expect(trigger.textContent?.trim()).toBe('Projects')
@@ -784,7 +767,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     h.roles = []
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { tab: 'project-board' } }
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('home')
+    expect(activePanel(root)).toBe('home')
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('true')
     expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     // The fold does NOT rewrite the URL — `?tab=project-board` is still an accepted, still-honoured
@@ -799,7 +782,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     // condition (`selectedProjectNo.value.length > 0`) is false, so it never engages below.
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { projectNo: 'PROJECT-A' } }
     const root = await mountShell()
-    expect(await waitForActive(root), 'sanity: §2.3 deep link lands on 项目备料').toBe('project-board')
+    expect(activePanel(root), 'sanity: §2.3 deep link lands on 项目备料').toBe('project-board')
     ;(root.querySelector('[data-testid="stock-prep-tab-project-board"]') as HTMLButtonElement).click()
     await flushUi()
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('project-board')
@@ -939,7 +922,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     const shell = await mountShell()
     const tabs = [...shell.querySelectorAll('[role="tab"]')] as HTMLElement[]
     // PR-7: 8 -> 9 常驻 (物料变更确认, 【工作】 last). 9 -> 8: 项目查询 并入 项目列表 (2026-12-25).
-    // 折叠的旧页到 2026-12-24 全部下线:7 -> 4 -> 2 -> 0。
+    // 此草稿撤下最后两个旧入口:7 -> 4 -> 2 -> 0。
     // 没打开项目,所以没有「项目备料」。
     expect(tabs.length, '8 常驻（含物料变更规则，项目查询已并入项目列表）').toBe(8)
     expectNamedByGroup(shell, tabs)
@@ -1016,57 +999,37 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
   })
 
-  // -------------------------------------------------------------------------
-  // D2=A — the landing, at the DOM level, all four postures
-  // -------------------------------------------------------------------------
-
-  it('D2=A: 未装完 → 平台管理员/工作台管理员落「开始使用」', async () => {
-    h.permissions = ['stock-prep:read', 'stock-prep:admin']
-    h.roles = []
-    answerReads(NOT_INSTALLED)
+  it.each([
+    { actor: 'admin, installed', permissions: ['stock-prep:admin'], preflight: INSTALLED },
+    { actor: 'admin, not installed', permissions: ['stock-prep:admin'], preflight: NOT_INSTALLED },
+    { actor: 'admin, preflight failing', permissions: ['stock-prep:admin'], preflight: null },
+    { actor: 'operator', permissions: ['stock-prep:read', 'stock-prep:operate'], preflight: INSTALLED },
+  ])('opens home immediately for $actor without reading preflight', async ({ permissions, preflight }) => {
+    h.permissions = permissions
+    answerReads(preflight)
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('getting-started')
+    expect(activePanel(root)).toBe('home')
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"] h2')?.textContent).toBe('备料工作台')
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/preflight'))).toBe(false)
   })
 
-  it('D2=A: 装完 → 落「记录与排查」(总览)', async () => {
-    h.permissions = ['stock-prep:read', 'stock-prep:admin']
-    h.roles = []
-    answerReads(INSTALLED)
-    const root = await mountShell()
-    expect(await waitForActive(root)).toBe('ops')
+  it('uses home for a reader when the project list is visible', async () => {
+    // Simulate visibility independently of the current read-only gate.
+    const visible = vi.spyOn(access, 'canOpenStockPrepProjectBoard').mockReturnValue(true)
+    try {
+      const root = await mountShell()
+      expect(activePanel(root)).toBe('home')
+      expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('true')
+    } finally {
+      visible.mockRestore()
+    }
   })
 
-  it('D2=A: 读不到 → 仍落「开始使用」,绝不落「记录与排查」', async () => {
-    // 「看不到」 is not 「装完了」. A refused/failed preflight must not send an admin to a health page
-    // about a deployment nobody could read — that would be telling them a story we do not have.
-    h.permissions = ['stock-prep:read', 'stock-prep:admin']
-    h.roles = []
-    answerReads(null)
-    const root = await mountShell()
-    const active = await waitForActive(root)
-    expect(active).toBe('getting-started')
-    expect(active).not.toBe('ops')
-  })
-
-  it('D2=A: 一线落「今天要处理」,且不为落地发任何 preflight 读', async () => {
-    h.permissions = ['stock-prep:read', 'stock-prep:operate']
-    h.roles = []
-    answerReads(INSTALLED)
-    const root = await mountShell()
-    expect(await waitForActive(root)).toBe('home')
-    // An operator's landing is decided from permissions alone. If it ever started depending on the
-    // preflight, the floor's first paint would wait on a read their tier may not even be allowed.
-    const preflightReads = h.apiFetch.mock.calls
-      .map((call) => String(call[0]))
-      .filter((url) => url.includes('/stock-preparation/preflight'))
-    expect(preflightReads).toEqual([])
-  })
-
-  it('D2=A: 纯 read 的落地一个字没改 —— 仍是数据冲突确认', async () => {
+  it('keeps a reader without project list access on the confirmation queue', async () => {
     h.permissions = ['stock-prep:read']
     h.roles = []
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('confirmation-queue')
+    expect(activePanel(root)).toBe('confirmation-queue')
   })
 
   // -------------------------------------------------------------------------
@@ -1090,14 +1053,14 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       query: { projectNo: 'PROJECT-A' },
     }
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('project-board')
+    expect(activePanel(root)).toBe('project-board')
   })
 
   it('§2.3: 没有 `?projectNo=` 时一线仍落「今天要处理」—— 深链是加法,不是新落地页', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('home')
+    expect(activePanel(root)).toBe('home')
   })
 
   it('§2.3: 点左栏「今天要处理」会把 `?projectNo=` 清掉 —— 地址栏和屏幕不许各说各话', async () => {
@@ -1105,7 +1068,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     h.roles = []
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { projectNo: 'PROJECT-A' } }
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('project-board')
+    expect(activePanel(root)).toBe('project-board')
     ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
     await flushUi()
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
@@ -1123,14 +1086,14 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     h.roles = []
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { projectNo: 'PROJECT-A' } }
     const root = await mountShell()
-    expect(await waitForActive(root)).toBe('confirmation-queue')
+    expect(activePanel(root)).toBe('confirmation-queue')
   })
 
   // -------------------------------------------------------------------------
-  // 开始使用 / 数据来源与体检 — ONE component, two modes, and what each must render
+  // 部署 / 数据来源与体检 — ONE component, two modes, and what each must render
   // -------------------------------------------------------------------------
 
-  it('mode: 「开始使用」出向导 + 源绑定面板 + ② 的检查按钮,不出安装页三分区', async () => {
+  it('mode: 「部署」出向导 + 源绑定面板 + ② 的检查按钮,不出安装页三分区', async () => {
     // The install view's `mode` prop is the whole of P1-1's 「不重复渲染」 claim, and until now no
     // assertion touched either shipped value — the only spec that mounts that component uses the
     // default `'full'`, which no caller passes. Nesting the `mode !== 'wizard'` wrapper one level
@@ -1151,10 +1114,10 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(root.querySelector('[data-testid="stock-prep-getting-started-step-source-verify-denied"]')).not.toBeNull()
   })
 
-  it('mode: 「开始使用」读不到时也说得出为什么 —— 报错条与「复制这条报错」都在', async () => {
+  it('mode: 「部署」读不到时也说得出为什么 —— 报错条与「复制这条报错」都在', async () => {
     // THE BLIND MODE. `mode="wizard"` renders the wizard and (before this fix) nothing else, so the
     // one paragraph this component uses to report its OWN failed reads sat inside the review-only
-    // wrapper. D2 lands a brand-new deployment's admin here, and a refused/500 manifest read left
+    // wrapper. A refused/500 manifest read left
     // them looking at 「? 看不到」 on every step with no HTTP code, no next step and no
     // 复制这条报错 — 「读不到」 rendered as 「没完成」, manufactured by us.
     h.permissions = ['stock-prep:read', 'stock-prep:admin']
@@ -1199,8 +1162,8 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
 
   it('mode: 能跑源预检的人,在向导里就有 ②「检查这个源」这颗按钮', async () => {
     // 线框 B's step table puts ②「在哪做 = 本页」. The card that carries this action lives in the
-    // install page's region ③, i.e. NOT on 开始使用 — so without this entry point ② would read
-    // 「未检查」 for ever on the page D2 lands a new deployment's admin on, with nothing to press.
+    // install page's region ③, i.e. NOT on 「部署」 — so without this entry point ② would read
+    // 「未检查」 for ever in the wizard, with nothing to press.
     h.permissions = []
     h.roles = ['admin']
     const root = await mountShell()
@@ -1210,11 +1173,11 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(root.querySelector('[data-testid="stock-prep-getting-started-step-source-verify-denied"]')).toBeNull()
   })
 
-  it('A1 死路:空队列的「去装:开始使用」按钮真的到得了向导', async () => {
+  it('A1 空队列的去「部署」按钮能打开向导', async () => {
     // 设计稿 §2.3's minimal fix for A1 sends an admin stranded on an empty queue to the wizard. While
     // the wizard rode the install page's first screen, `navigate-stage('install')` did that; P1-1
     // made the install page render `mode="review"`, so the same emit would now land on a page with
-    // no 开始使用 on it. The destination is asserted here rather than in the queue's own suite
+    // no wizard on it. The destination is asserted here rather than in the queue's own suite
     // because only the shell knows what a stage name resolves to.
     const queue = readFileSync(
       join(__dirname, '../src/components/integration/stockPreparation/StockPreparationConfirmationQueueView.vue'),
@@ -1254,11 +1217,11 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     app!.unmount()
     app = null
 
-    // A stale or mistyped key is not an error page: it falls through to whatever D2 decided.
+    // A stale key falls through to the visible landing page.
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { tab: 'no-such-view' } }
     answerReads(NOT_INSTALLED)
     root = await mountShell()
-    expect(await waitForActive(root)).toBe('getting-started')
+    expect(activePanel(root)).toBe('home')
   })
 
   // -------------------------------------------------------------------------
@@ -1274,12 +1237,33 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(root.querySelector('[data-testid="stock-prep-help-card"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-help-code-reference"]')).not.toBeNull()
     // All three flows are described for everyone — that is what a help page is for — but a LINK is a
-    // control, so this actor (who has neither 今天要处理 nor 开始使用 nor 记录与排查) gets none of
+    // control, so this actor (who has neither 项目列表 nor 部署 nor 记录与排查) gets none of
     // the three jump buttons.
     for (const flow of ['daily', 'onboarding', 'troubleshooting']) {
       expect(root.querySelector(`[data-testid="stock-prep-help-flow-${flow}"]`), `${flow} copy`).not.toBeNull()
       expect(root.querySelector(`[data-testid="stock-prep-help-link-${flow}"]`), `${flow} link`).toBeNull()
     }
+  })
+
+  it.each([
+    ['zh-CN', '部署', '去「部署」'],
+    ['en', 'Deployment', 'Go to Deployment'],
+  ])('uses the same wizard name in navigation, help and the page heading in %s', async (locale, title, link) => {
+    h.locale = locale
+    h.roles = ['admin']
+    const root = await mountShell()
+    expect(root.querySelector('[data-testid="stock-prep-tab-getting-started"]')?.textContent?.trim()).toBe(title)
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-help"]')!.click()
+    await flushUi()
+    const flow = root.querySelector('[data-testid="stock-prep-help-flow-onboarding"]')!
+    expect(flow.querySelector('.sp-help__body')?.textContent).toContain(title)
+    const button = flow.querySelector<HTMLButtonElement>('[data-testid="stock-prep-help-link-onboarding"]')!
+    expect(button.textContent?.trim()).toBe(link)
+    button.click()
+    await flushUi()
+    expect(activePanel(root)).toBe('getting-started')
+    expect(root.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent?.trim()).toBe(title)
+    expect(root.querySelector('[data-testid="stock-prep-getting-started-title"]')?.textContent?.trim()).toBe(title)
   })
 
   it('【帮助】 的直链会真的切过去(平台管理员:三条都在)', async () => {

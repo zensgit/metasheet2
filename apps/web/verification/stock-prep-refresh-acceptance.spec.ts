@@ -3742,14 +3742,19 @@ test.describe('备料分批拉取 step 4 PR-7 —— 物料变更确认', () => 
 
 test.describe('BOM 归档快照与实际下发', () => {
   async function openArchive(page: Page, routes?: StockPrepRouteOptions) {
-    // A platform administrator's old link to the snapshot page retired on 2026-12-24 opens the named project.
+    // A platform administrator's old link to the snapshot page opens the named project.
     const log = await openStockPrepHarness(page, {
       actor: 'platform', scenario: 'archivedReceipts', tab: 'bom-snapshot-diff', projectNo: SYN_PROJECT_A, routes,
+      query: { projectId: 'syn-retired-project' },
     })
     await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
     await page.getByTestId('stock-prep-project-batches-open').click()
     const picker = page.getByTestId('stock-prep-project-batches-select')
     await expect(picker.locator('option')).toHaveText(['请选择批次', '第 3 批', '第 2 批'])
+    expect(log.count('GET', '/stock-preparation/projects')).toBe(0)
+    expect(log.count('GET', '/stock-preparation/snapshot-batches')).toBe(0)
+    expect(log.count('GET', `/projects/${SYN_PROJECT_A}/snapshot-batches`)).toBe(1)
+    expect(log.calls.some(call => call.url.includes('syn-retired-project'))).toBe(false)
     await picker.selectOption({ label: '第 3 批' })
     await expect(page.getByTestId('stock-prep-dispatch-history-load')).toBeVisible()
     return log

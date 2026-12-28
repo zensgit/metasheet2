@@ -335,6 +335,8 @@ const pendingPages = reactive<Record<string, StockPrepRecoveryPendingPage>>({})
 let ticket = 0
 
 const unfinished = computed<StockPrepRefreshExecution[]>(() => (listed.value ?? []).filter((execution) => stockPrepExecutionUnfinished(execution)))
+const hasRunbookDraft = computed(() => unfinished.value.some(execution => runbookRef[execution.id]?.trim()))
+defineExpose({ hasRunbookDraft })
 
 const state = computed<CardState>(() => {
   if (listFailed.value) return 'unreadable'
@@ -556,6 +558,7 @@ async function closeUnverified(execution: StockPrepRefreshExecution): Promise<vo
 
 /** The close answer reports what was decided UNDER THE LOCKS; the page re-reads and says 「请重新预览」. */
 function afterClose(executionId: string, answer: StockPrepRecoveryCloseAnswer): void {
+  delete runbookRef[executionId]
   dropReports(executionId)
   emit('closed', {
     result: typeof answer.result === 'string' ? answer.result : 'unknown',
@@ -736,7 +739,7 @@ onBeforeUnmount(() => {
 
 .sp-recovery__title {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--ms-font-size-section-title);
   color: var(--ms-text-1);
 }
 

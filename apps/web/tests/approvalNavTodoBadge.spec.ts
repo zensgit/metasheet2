@@ -237,6 +237,99 @@ describe('app-level approval todo badge', () => {
     await flushUi(8)
   }
 
+  it.each([
+    { isZh: true, count: 112, status: 'ok', text: '99+', label: '112 条待办' },
+    { isZh: false, count: 0, status: 'ok', text: '0', label: '0 to-dos' },
+    { isZh: true, count: 3, status: 'unavailable', text: '!', label: '部分待办暂不可用' },
+    { isZh: false, count: 3, status: 'unavailable', text: '!', label: 'Some to-dos are unavailable' },
+  ])('shares one work count with the mobile shortcut ($label)', async ({ isZh, count, status, text, label }) => {
+    platformSession(true)
+    mocks.isZh = isZh
+    getTodoCountSpy.mockResolvedValue({ count, sources: { approval: 'ok', task: status, handler: 'ok' } })
+    const viewport = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      query === '(max-width: 768px)' ? viewport : Object.assign(new EventTarget(), { matches: false }),
+    )
+    try {
+      const root = await mountApp()
+      const shortcut = root.querySelector('.nav-brand a[href="/todo"]')!
+      expect(shortcut).toBeTruthy()
+      expect(shortcut.textContent).toContain(isZh ? '待办' : 'To-dos')
+      const burger = root.querySelector<HTMLButtonElement>('.nav-burger')!
+      burger.click()
+      await flushUi()
+      const tile = root.querySelector('[data-shell-nav-menu-trigger="work-center"]')!
+      for (const entry of [shortcut, tile]) {
+        const mark = entry.querySelector('[role="img"]')
+        if (count === 0) {
+          expect(mark).toBeNull()
+          expect(entry.textContent).not.toContain('0')
+          expect(entry.getAttribute('aria-label') ?? '').not.toContain('0')
+        } else {
+          expect(mark?.textContent).toBe(text)
+          expect(mark?.getAttribute('aria-label')).toBe(label)
+        }
+      }
+      burger.click()
+      await flushUi()
+      viewport.matches = false
+      viewport.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(root.querySelector('.nav-brand a[href="/todo"]')).toBeNull()
+      const desktop = root.querySelector('.work-center-nav > [role="img"]')!
+      expect(desktop.textContent).toBe(text)
+      expect(desktop.getAttribute('aria-label')).toBe(label)
+      expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval', 'task', 'handler'] }]])
+      expect(realtimeCallCount.value).toBe(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([{ mobile: true }, { mobile: false }])('shows zero counts in the open menu on desktop only (mobile: $mobile)', async ({ mobile }) => {
+    platformSession(true)
+    getTodoCountSpy.mockImplementation(async ({ sources }) => ({ count: 0, sources: Object.fromEntries(sources.map((s: string) => [s, 'ok'])) }))
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 0 })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      Object.assign(new EventTarget(), { matches: mobile && query === '(max-width: 768px)' }))
+    try {
+      const root = await mountApp()
+      if (mobile) root.querySelector<HTMLButtonElement>('.nav-burger')!.click()
+      await flushUi()
+      await toggleMenu(root)
+      const reminder = () => root.querySelector<HTMLElement>('[data-testid="nav-work-center-reminder"]')!
+      expect(Array.from(root.querySelectorAll('.work-center-nav__count'), el => el.textContent)).toEqual(mobile ? [] : ['0', '0', '0'])
+      expect(reminder().style.display).toBe(mobile ? 'none' : '')
+      await toggleMenu(root)
+      fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 2 })
+      await toggleMenu(root)
+      expect(reminder().style.display).toBe('')
+      expect(reminder().textContent).toContain('2')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens the work tile for the three counts without a second aggregate read', async () => {
+    platformSession(true)
+    getTodoCountSpy.mockResolvedValueOnce({ count: 8, sources: { approval: 'ok', task: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
+    vi.stubGlobal('matchMedia', (query: string) =>
+      Object.assign(new EventTarget(), { matches: query === '(max-width: 768px)' }))
+    try {
+      const root = await mountApp()
+      root.querySelector<HTMLButtonElement>('.nav-burger')!.click()
+      await flushUi()
+      expect(root.querySelector('.work-center-nav > a')).toBeNull()
+      await toggleMenu(root)
+      expect(Array.from(root.querySelectorAll('.work-center-nav__count'), el => el.textContent)).toEqual(['8', '3', '5'])
+      expect(getTodoCountSpy.mock.calls.map(([arg]) => arg.sources)).toEqual([['approval', 'task', 'handler'], ['approval'], ['task']])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each([true, false])('opens to-dos directly and exposes only approvals (zh %s)', async (isZh) => {
     platformSession()
     mocks.isZh = isZh
@@ -271,6 +364,8 @@ describe('app-level approval todo badge', () => {
     const footer = root.querySelector('[data-testid="nav-work-center-reminder"]') as HTMLElement
     if (badgeScope === 'off') expect(footer.style.display).toBe('none')
     else expect(footer.textContent).toContain(badgeScope === 'overdue' ? '逾期' : '今天到期')
+    expect(root.querySelector('[data-testid="nav-work-center-reminder-link"]')?.getAttribute('href') ?? null)
+      .toBe(badgeScope === 'off' ? null : badgeScope === 'overdue' ? '/todo?due=overdue' : '/todo?due=due_now')
     expect(total(root)).toBe('8')
   })
 

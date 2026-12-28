@@ -46,7 +46,6 @@ import {
   sessionRevocationFailedItem,
   sessionWatermarkOutcome,
   writePasswordChangeWatermarkOnTransaction,
-  writeSessionWatermarkOnTransaction,
 } from '../../src/auth/session-revocation'
 import { expectedExclusiveDeclaration } from '../helpers/user-access-declaration'
 
@@ -149,27 +148,19 @@ describe('session watermark written on the transaction of its change', () => {
     pgMocks.poolQuery.mockClear()
   })
 
-  it('issues the one watermark statement on the client it is given: no transaction of its own, no declaration, no pool query', async () => {
-    const snapshot = await writeSessionWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })
+  it('issues the one watermark statement on the client it is given and returns only the exact row witness to the session issuer: no transaction of its own, no declaration, no pool query', async () => {
+    const watermark = await writePasswordChangeWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })
     expect(pgMocks.transaction).not.toHaveBeenCalled()
     expect(pgMocks.poolQuery).not.toHaveBeenCalled()
     expect(pgMocks.state.boundaries).toEqual([])
     expect(pgMocks.state.timeouts).toEqual([])
     expect(pgMocks.state.statements).toHaveLength(1)
     expect(pgMocks.state.statements[0].params).toEqual(['user-1', 'user-1', 'invite-accepted'])
-    expect(snapshot).toEqual({ revokedAfter: '2026-11-21T00:00:00.000Z', updatedAt: '2026-11-21T00:00:00.000Z', updatedBy: 'user-1', reason: 'invite-accepted' })
-  })
-
-  it('returns only the exact row witness to the password-change issuer', async () => {
-    const watermark = await writePasswordChangeWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'password-change-required-cleared' })
     expect(watermark).toEqual({ timestampUs: '1795219200123456', rowVersion: '53' })
-    expect(pgMocks.state.statements).toHaveLength(1)
-    expect(pgMocks.transaction).not.toHaveBeenCalled()
-    expect(pgMocks.poolQuery).not.toHaveBeenCalled()
   })
 
   it('is the same statement as the stand-alone write: the clock read at the statement, never lowering a later watermark', async () => {
-    await writeSessionWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })
+    await writePasswordChangeWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })
     const onTransaction = pgMocks.state.statements[0].sql
     pgMocks.state.statements.length = 0
     await revokeUserSessions('user-1', { updatedBy: 'admin-1', reason: 'user-disabled' })
@@ -182,9 +173,9 @@ describe('session watermark written on the transaction of its change', () => {
   it('a failure and a write that returns no row are thrown to the transaction, which rolls back with them', async () => {
     const missing = Object.assign(new Error('relation "user_session_revocations" does not exist'), { code: '42P01' })
     pgMocks.state.fail = { match: 'INSERT INTO user_session_revocations', error: missing }
-    await expect(writeSessionWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })).rejects.toBe(missing)
+    await expect(writePasswordChangeWatermarkOnTransaction({ query: pgMocks.clientQuery }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })).rejects.toBe(missing)
     pgMocks.state.fail = null
-    await expect(writeSessionWatermarkOnTransaction({ query: async () => ({ rows: [] }) }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })).rejects.toThrow('session watermark write returned no row')
+    await expect(writePasswordChangeWatermarkOnTransaction({ query: async () => ({ rows: [] }) }, 'user-1', { updatedBy: 'user-1', reason: 'invite-accepted' })).rejects.toThrow('session watermark write returned no row')
   })
 })
 

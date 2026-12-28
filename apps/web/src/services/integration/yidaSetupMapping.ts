@@ -60,6 +60,8 @@ export interface YidaSetupMappingRow {
   control: YidaSetupControl
   /** Choice fields use one exact option per line. */
   optionsText: string
+  /** First-time setup only: the text the page itself filled in, and the field it came from. Any other text was typed or restored. */
+  filled?: Readonly<{ target: string; text: string }>
   /** The YiDa field is required on the form (unknown from the definition API; the operator confirms it). */
   yidaRequired: boolean
 }

@@ -58,7 +58,14 @@
     </div>
     <p
       v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
-      data-testid="stock-prep-home-pull-error">{{ searchHint || pullError }}</p>
+      data-testid="stock-prep-home-pull-error">
+      {{ searchHint || pullError }}
+      <button
+        v-if="searchHint && typedNumber" type="button" class="sp-home__link"
+        data-testid="stock-prep-home-use-typed-number" @click="pullOrOpen(typedNumber)"
+      >{{ canPull ? bi(`就是这个项目号，拉取「${typedNumber}」`, `This is the full number: pull ${typedNumber}`)
+        : bi(`就是这个项目号，打开「${typedNumber}」`, `This is the full number: open ${typedNumber}`) }}</button>
+    </p>
     <p
       v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
       data-testid="stock-prep-home-pull-status">
@@ -90,7 +97,7 @@
     </p>
 
     <EmptyState
-      v-if="emptyState && (emptyState !== 'nothing_today' || !projectTargets)"
+      v-if="emptyState && (emptyState !== 'nothing_today' || !(projectTargets || fillUnread))"
       class="sp-home__empty"
       :data-testid="'stock-prep-operator-home-empty'"
       :data-empty-state="emptyState"
@@ -145,7 +152,7 @@
 
     <StockPreparationProjectSummary
       v-if="selection" ref="summaryEl" :scope="scope" :project-no="selection"
-      :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
+      :listed="!!selectedCard" :can-pull="canPull" :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
       @close="closeSummary"
       @open-board="emit('open-project', selection)"
       @open-queue="emit('navigate-stage', 'confirmation-queue', selection)"
@@ -169,7 +176,7 @@
             :title="filter.key === 'ready' ? bi(readyTooltip.zh, readyTooltip.en) : undefined"
             @click="toggleFilter(filter.key)"
           >
-            {{ filter.label }} <span>{{ filter.count }}</span>
+            {{ filter.label }} <span v-if="countsKnown">{{ filter.count }}</span>
           </button>
         </div>
         <button
@@ -184,6 +191,11 @@
           data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
         >{{ bi('清除筛选', 'Clear filters') }}</button>
       </div>
+      <p v-if="fillUnread" class="sp-home__hidden-banner" data-testid="stock-prep-operator-home-counts-unread">
+        {{ sharedPullUnread
+          ? bi('暂时看不到拉取进度，导出已暂停。请稍后刷新。', 'Pull progress is unavailable. Refresh shortly to check which projects can be exported.')
+          : bi('各项目填完了没有，现在还没有读到。过一会儿请刷新页面；一直这样请联系管理员。', 'Whether the projects are filled in has not been read yet. Refresh the page shortly; if it stays like this, contact an administrator.') }}
+      </p>
       <div
         class="sp-home__cards" data-testid="stock-prep-operator-home-cards"
       >
@@ -191,7 +203,7 @@
           <span>{{ bi('项目', 'Project') }}</span>
           <span>{{ bi('当前状态', 'Status') }}</span>
           <span>{{ bi('有效明细', 'Active rows') }}</span>
-          <span>{{ bi('最近更新', 'Last update') }}</span>
+          <span>{{ projectTargets ? bi('最近拉取', 'Last pull') : bi('最近更新', 'Last update') }}</span>
           <span>{{ bi('操作', 'Actions') }}</span>
         </div>
         <!-- Nothing is said about matches until the list has been read: a link can start the page filtered. -->
@@ -203,6 +215,8 @@
         >
           {{ !directoryAvailable
             ? bi('完整的项目清单这次没有读到，列表里只有这台电脑记得的项目，其中没有符合条件的。清除筛选后可以查看这些项目。', 'The full project list could not be read. This list only has projects this computer remembers, and none of them match. Clear filters to see them.')
+            : groupUnread
+            ? bi('这一类有哪些项目，现在还没有读到。选择「全部」查看项目。', 'Which projects are in this group has not been read yet. Select All to see the projects.')
             : searchTerm && !searchMatches.length && archivedCards.length
             ? bi(`未归档的项目里没有匹配的，下面「已归档」里有 ${archivedCards.length} 个。清除筛选后可以查看全部项目。`, `No match among projects that are not archived. ${archivedCards.length} under Archived below. Clear filters to see all projects.`)
             : searchTerm && !searchMatches.length && canPull
@@ -241,7 +255,7 @@
             >{{ pullLabel(card) }}</button>
             <button
               v-if="hasStatusAction(card)" type="button" class="sp-home__card-open sp-home__status-action"
-              data-testid="stock-prep-operator-home-card-action" :disabled="exportingProjectNo === card.projectNo"
+              data-testid="stock-prep-operator-home-card-action" :disabled="!directorySettled || exportingProjectNo === card.projectNo"
               @click="onCardAction(card)"
             >{{ cardActionLabel(card) }}</button>
             <p v-if="card.postureFromMemory" class="sp-home__card-note">
@@ -249,6 +263,9 @@
             </p>
             <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
               {{ bi('进度可在项目页上方核对', 'Check progress at the top of the project page') }}
+            </p>
+            <p v-if="pullGapNote(card)" class="sp-home__card-note" data-testid="stock-prep-operator-home-pull-gap">
+              {{ pullGapNote(card) }}
             </p>
             <p
               v-if="workNote(card)" class="sp-home__card-note"
@@ -265,7 +282,10 @@
             <span v-else-if="rowCounts.get(card.projectNo)" data-testid="stock-prep-operator-home-card-rows">{{ rowCounts.get(card.projectNo) }}</span>
             <span v-else class="sp-home__unavailable" :aria-label="bi('明细数未知', 'Count unknown')">—</span>
           </div>
-          <div class="sp-home__updated" :title="bi('最近一次 PLM 变更', 'Last change from PLM')">{{ updatedAt(card.projectNo) || '—' }}</div>
+          <div
+            class="sp-home__updated" data-testid="stock-prep-operator-home-card-updated"
+            :title="projectTargets ? bi('最近一次拉取的时间，不管有没有写入表格', 'Time of the last pull, whether or not it changed the sheet') : bi('最近一次 PLM 变更', 'Last change from PLM')"
+          >{{ updatedAt(card.projectNo) || '—' }}</div>
           <div class="sp-home__card-actions">
             <button
               type="button" class="sp-home__card-action" data-testid="stock-prep-home-open-sheet"
@@ -321,7 +341,7 @@
                   {{ bi('从列表移除', 'Remove from list') }}
                 </button>
                 <small>{{ isRemoved(card)
-                  ? bi('已从列表移除，点上方「全部恢复」可重新显示。', 'Removed from this list. Restore all, above, shows it again.')
+                  ? bi('已标记为从列表移除，点上方「全部恢复」可取消标记。', 'Marked as removed. Select “Restore all” above to undo this.')
                   : canRemoveCard(card)
                   ? bi('只隐藏本机入口，项目数据会保留。', 'Only hides this shortcut on this device.')
                   : bi('还有待办，暂时不能移除。', 'Finish pending work before removal.') }}</small>
@@ -361,10 +381,10 @@
       </div>
     </section>
 
-    <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportPreview = null">
+    <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportDialog?.open || (exportPreview = null)">
       <template v-if="exportPreview">
         <h3 id="sp-export-heading">{{ bi('导出预览', 'Export preview') }}</h3>
-        <p>{{ exportPreview.projectName }} · {{ exportPreview.projectNo }}</p>
+        <p>{{ [exportPreview.projectName, exportPreview.projectNo].filter(Boolean).join(' · ') }}</p>
         <p>{{ rowCounts.get(exportPreview.projectNo) || bi('尚未统计有效明细', 'Active count unavailable') }}</p>
         <p>{{ bi('将导出物料清单。实际行数以导出时核对的项目数据为准。', 'The workbook uses the rows verified at export time.') }}</p>
         <div><button class="sp-home__link" type="button" @click="exportDialog?.close()">{{ bi('取消', 'Cancel') }}</button>
@@ -437,8 +457,8 @@
     </details>
 
     <footer class="sp-home__footer" data-testid="stock-prep-home-footer">
-      <div v-if="cards.length" class="sp-home__total" role="status" aria-atomic="true">
-        <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
+      <div v-if="cards.length && !groupUnread && (countsKnown || isFiltered)" class="sp-home__total" role="status" aria-atomic="true">
+        <span v-if="countsKnown" data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
         <span v-if="isFiltered">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
       <div class="sp-home__tools" :class="{ 'sp-home__tools--expanded': toolsExpanded }">
@@ -593,14 +613,17 @@
 //
 // One filled action for quick open. Per-project actions stay outlined.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import EmptyState from '../../status/EmptyState.vue'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import StockPreparationProjectSummary from './StockPreparationProjectSummary.vue'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
 import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
+import { stockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
 import { readDeferredSummary } from '../../../services/integration/stockPreparation/deferredSummary'
 import { canOpenStockPrepRefreshQueue } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { exportStockPreparationPrepLines } from '../../../services/integration/stockPreparation/confirmationQueue'
@@ -620,9 +643,12 @@ import {
   stockPrepHomeStatusLabel,
   type StockPrepHomeCard,
 } from '../../../services/integration/stockPreparation/operatorHomeCards'
+import { stockPrepPullGapStep } from '../../../services/integration/stockPreparation/operatorNextStep'
+import { stockPrepPullGap } from '../../../services/integration/stockPreparation/projectPosture'
 import {
   resolveStockPrepPullBanner,
   STOCK_PREP_SOURCE_MVP_LABEL,
+  stockPrepAccountRefusalPlain,
   stockPrepErrorPlain,
   stockPrepExportRefreshGatePlain,
   stockPrepExportTenantWallPlain,
@@ -637,6 +663,7 @@ import {
 import {
   createStockPreparationProjectTargetApi,
   ensureStockPreparationProjectOverview,
+  isStockPrepProjectNo,
   probeStockPreparationProjectOverviewReadable,
   refreshStockPreparationProjectOverview,
   stockPrepProjectOverviewOpenTarget,
@@ -668,6 +695,8 @@ const props = withDefaults(
     /** False only while the parent's very first directory read is still in flight. True once it has
      *  settled either way — the two are different facts and this page says different things for them. */
     directoryLoaded?: boolean
+    /** Why that read failed, when the server said so. */
+    directoryErrorCode?: string | null
     /** This browser's memory of projects it opened before, read ONCE by the parent (D1=A's local half). */
     memory?: readonly StockPrepRecentProjectEntry[]
     /**
@@ -690,6 +719,8 @@ const props = withDefaults(
      * says exactly what it said before S2.
      */
     projectTargets?: StockPrepProjectTargetList | null
+    /** The registry list was not read (yet). Then no project with its own sheet is said to be ready: rows may be open. */
+    countsUnread?: boolean
     /**
      * S3 (R-37): whether THIS viewer holds `projectOverview.refresh` — the parent resolves it from the
      * workbench manifest mirror (`grantedStockPrepCapabilities`), the same way it resolves the
@@ -710,6 +741,7 @@ const props = withDefaults(
     scope: () => ({}),
     directory: null,
     directoryLoaded: false,
+    directoryErrorCode: null,
     memory: () => [],
     canPull: true,
     pullingProjectNo: '',
@@ -718,6 +750,7 @@ const props = withDefaults(
     pullNotice: '',
     canOpenRefreshQueue: false,
     projectTargets: null,
+    countsUnread: false,
     canRefreshOverview: false,
     canEnsureOverview: false,
     targetApi: null,
@@ -817,8 +850,34 @@ const hiddenCount = computed(() => effectiveHidden.value.size)
  */
 const partitionedCards = computed(() => partitionOperatorHomeCards(allCards.value
   .filter(card => includeRemoved.value || !isRemoved(card))))
+// Use the newest complete directory and registry snapshot. Never issue one request per project.
+const targetRows = computed(() => {
+  const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
+  for (const row of props.projectTargets?.items ?? []) {
+    indexed.set(row.projectNo, indexed.has(row.projectNo) ? null : row)
+  }
+  return indexed
+})
+/**
+ * The directory, with the row counts of the registry list: the directory can be read while edited sheets are still being
+ * counted again, the list is read after that.
+ */
+const countedProjects = computed(() => directoryProjects.value.map((project) => {
+  const rowCount = typeof project.archived === 'boolean' ? targetRows.value.get(project.projectNo ?? '')?.rowCount : null
+  return typeof rowCount === 'number' ? { ...project, pulledRowCount: rowCount } : project
+}))
+const registeredNos = computed(() => new Set(directoryProjects.value.filter(({ archived }) => typeof archived === 'boolean').map(({ projectNo }) => projectNo)))
+/** Shared projects use the write marks. Only projects with their own sheets depend on the registry counts. */
+const sharedPullUnread = computed(() => props.directory?.pullProgressUnread === true)
+const fillUnread = computed(() => sharedPullUnread.value || (props.countsUnread === true && registeredNos.value.size > 0))
 /** Every project this page knows, including the ones this computer removed from the list. */
-const allCards = computed(() => sortOperatorHomeCards(buildOperatorHomeCards(directoryProjects.value, props.memory ?? [])))
+const allCards = computed(() => {
+  const built = buildOperatorHomeCards(countedProjects.value, props.memory ?? [])
+  if (!fillUnread.value) return sortOperatorHomeCards(built)
+  // Neither the directory nor what this computer remembers says whether rows of a project sheet are still open.
+  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && (sharedPullUnread.value || registeredNos.value.has(card.projectNo))
+    ? { ...card, posture: stockPrepPosture({ progressUnknown: true }), postureFromMemory: false } : card))
+})
 const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)
 function isRemoved(card: StockPrepHomeCard): boolean {
   // The same exception the card builder makes: a project with live pending work is never hidden.
@@ -837,6 +896,8 @@ const actionable = computed(() => countActionableOperatorHomeCards(cards.value))
 
 const directorySettled = computed(() => props.directoryLoaded === true)
 const directoryAvailable = computed(() => props.directory !== null)
+/** Until the list was read, the rows are only what this computer remembers, so no count is the total. */
+const countsKnown = computed(() => directorySettled.value && directoryAvailable.value)
 
 const emptyState = computed(() => resolveOperatorHomeEmptyState({
   directorySettled: directorySettled.value,
@@ -873,6 +934,9 @@ const emptyStateText = computed(() => {
   const state = emptyState.value
   const entry = state ? EMPTY_STATE_TEXT[state] : null
   if (!entry) return { title: '', hint: '' }
+  // The account is refused everywhere, so 「可以用项目号直接打开」 would be untrue.
+  const refused = state === 'directory_unavailable' ? stockPrepAccountRefusalPlain(props.directoryErrorCode) : null
+  if (refused) return { title: bi(refused.zh, refused.en), hint: bi(refused.zhNext ?? '', refused.enNext ?? '') }
   // R-33: a viewer who cannot pull is told who does, not 「可以自己拉」.
   if (state === 'no_projects' && !props.canPull) {
     return {
@@ -1088,6 +1152,8 @@ const toolbar = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
 const keyword = ref(props.listQuery?.search ?? '')
 const searchHint = ref('')
+// Offered with the hint above: what was typed can be complete although it is part of a listed number, as P2026-1 is of P2026-10.
+const typedNumber = ref('')
 const dismissedFeedback = ref(false)
 const pullFeedback = ref<HTMLElement>()
 async function focusPullFeedback() {
@@ -1110,8 +1176,15 @@ function requestPull(projectNo: string) {
   emit('pull-project', projectNo.trim())
 }
 
+function pullOrOpen(projectNo: string) {
+  typedNumber.value = ''
+  if (props.canPull) requestPull(projectNo)
+  else void openSheet(projectNo, true)
+}
+
 function submitSearch() {
-  if (props.pullingProjectNo) return
+  if (props.pullingProjectNo || openingSheet.value) return
+  typedNumber.value = ''
   const value = keyword.value.trim()
   if (!value) {
     searchHint.value = bi('请先在搜索框输入完整项目号。', 'Enter the full project number in the search box.')
@@ -1120,15 +1193,16 @@ function submitSearch() {
   }
   const byNumber = searchMatches.value.find(card => card.projectNo === value)
   const byName = searchMatches.value.filter(card => card.projectName === value)
-  const exact = byNumber ?? (byName.length === 1 ? byName[0] : undefined)
+  // A name that reads like a project number may be meant as one, so the person chooses.
+  const mayBeNumber = isStockPrepProjectNo(value)
+  const exact = byNumber ?? (byName.length === 1 && !mayBeNumber ? byName[0] : undefined)
   if (!exact && searchMatches.value.length) {
     searchHint.value = bi('请填写完整项目号，或在下方选择对应项目操作。', 'Enter the full project number or use the action on the matching row.')
+    if (mayBeNumber) typedNumber.value = value
     searchInput.value?.focus()
     return
   }
-  const target = exact?.projectNo ?? value
-  if (props.canPull) requestPull(target)
-  else void openSheet(target, true)
+  pullOrOpen(exact?.projectNo ?? value)
 }
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
 const pullOnly = ref(props.listQuery?.pullOnly ?? false)
@@ -1143,14 +1217,6 @@ const removedMatchCount = computed(() => !searchTerm.value || includeRemoved.val
 const matchingPulls = computed(() => sourceMatches.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
 const matchingPullCount = computed(() => matchingPulls.value.length)
 const filteredProjects = computed(() => pullOnly.value ? matchingPulls.value : sourceMatches.value)
-// Use the newest complete directory and registry snapshot. Never issue one request per project.
-const targetRows = computed(() => {
-  const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
-  for (const row of props.projectTargets?.items ?? []) {
-    indexed.set(row.projectNo, indexed.has(row.projectNo) ? null : row)
-  }
-  return indexed
-})
 const directoryRows = computed(() => new Map(directoryProjects.value.map(row => [row.projectNo, row])))
 
 function activeCount(no: string) {
@@ -1161,9 +1227,12 @@ function activeCount(no: string) {
 }
 
 function updatedAt(no: string) {
+  // With one sheet per project nobody scans the sheets for their last PLM change; the registry knows the last pull.
   const row = directoryRows.value.get(no)
-  if (!row?.lastChangedFromPlmAt || row.lastChangedFromPlmBounded === true) return ''
-  const date = new Date(row.lastChangedFromPlmAt)
+  const at = props.projectTargets ? targetRows.value.get(no)?.lastPullAt
+    : row?.lastChangedFromPlmBounded === true ? null : row?.lastChangedFromPlmAt
+  if (!at) return ''
+  const date = new Date(at)
   if (Number.isNaN(date.getTime())) return ''
   return new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
 }
@@ -1171,8 +1240,8 @@ function updatedAt(no: string) {
 function needsFill(card: StockPrepHomeCard): boolean {
   if (card.postureFromMemory || card.posture.key !== 'ready' || pendingWork.value.has(card.projectNo)) return false
   const row = targetRows.value.get(card.projectNo)
-  return !!row?.sheetId && (activeCount(card.projectNo) ?? 0) > 0 &&
-    ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
+  // Only active rows count as open. A count that stopped at its limit is a floor: what it found open is open.
+  return row?.status === 'active' && !!row.sheetId && ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
 }
 
 function listStatus(card: StockPrepHomeCard) {
@@ -1182,6 +1251,7 @@ function listStatus(card: StockPrepHomeCard) {
   return card.posture.key
 }
 const activeFilter = ref<StockPrepListStatusKey>(props.listQuery?.status ?? 'all')
+const groupUnread = computed(() => fillUnread.value && (activeFilter.value === 'fill' || activeFilter.value === 'ready'))
 const filters = computed(() => {
   const counts = new Map<string, number>()
   for (const card of filteredProjects.value) {
@@ -1192,7 +1262,8 @@ const filters = computed(() => {
   return order.map(key => ({
     key,
     label: key === 'fill' ? bi('待填写', 'To fill') : bi(...stockPrepHomeStatusLabel(key)),
-    count: key === 'all' ? filteredProjects.value.length : counts.get(key) ?? 0,
+    // Not 0 while the counts are unread: every ready project then shows 「看不到进度」.
+    count: key === 'all' ? filteredProjects.value.length : fillUnread.value && (key === 'fill' || key === 'ready') ? '—' : counts.get(key) ?? 0,
   })).filter(({ key, count }) => (key !== 'not_pulled' && key !== 'blocked') || count || activeFilter.value === key)
 })
 
@@ -1462,6 +1533,15 @@ function workNote(card: StockPrepHomeCard): string {
     : bi(`有${work.holds ? ' ' + work.holds + ' 项' : ''}物料变更等着确认，请联系拉取人员。`, 'Ask a pull operator to confirm the material changes.')
 }
 
+function pullGapNote(card: StockPrepHomeCard): string {
+  if (card.posture.key !== 'pull_incomplete' || card.postureFromMemory) return ''
+  const row = directoryRows.value.get(card.projectNo)
+  const gap = stockPrepPullGap(row ?? {})
+  if (!gap) return ''
+  const step = stockPrepPullGapStep(gap, props.canPull, row?.pulledRowCount ?? null)
+  return bi(step.zh, step.en)
+}
+
 function openPull(card: StockPrepHomeCard): void {
   if (offersPull(card)) emit('open-project-in-refresh', card.projectNo)
 }
@@ -1587,13 +1667,18 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
       `The hidden list is full (limit ${HIDDEN_MAX_ENTRIES}) — project ${notice.projectNo} was not removed this time.`,
     ]
   }
+  if (includeRemoved.value) return [
+    '已标记为从列表移除；因为勾选了一起显示，它仍在下面。',
+    'Marked as removed. It still appears below because you chose to show removed projects.',
+  ]
   return [
     `已从这台电脑的列表里移除项目 ${notice.projectNo}。数据没有删除。点击「全部恢复」可重新显示。`,
     `Removed project ${notice.projectNo} from this computer's list. No data was deleted. Select Restore all to show it again.`,
   ]
 })
 
-const exportPreview = ref<StockPrepHomeCard | null>(null)
+// Shallow: a deep ref would hold a proxy, and confirming looks for this very card in the plain list.
+const exportPreview = shallowRef<StockPrepHomeCard | null>(null)
 const exportDialog = ref<HTMLDialogElement>()
 function canPreviewExport(card: StockPrepHomeCard) {
   return card.posture.key === 'ready' && !card.postureFromMemory && !needsFill(card)
@@ -1641,10 +1726,16 @@ function triggerExportDownload(blob: Blob, filename: string): void {
 }
 
 async function exportCard(projectNo: string): Promise<void> {
+  const signature = () => JSON.stringify([readAuthSessionSignature(), readStockPrepBrowserScope(), props.scope])
+  const requested = signature()
+  const sameSession = () => signature() === requested
   exportNotice.value = null
   exportingProjectNo.value = projectNo
   try {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo })
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+      if (!sameSession()) throw new Error('session changed')
+    })
+    if (!sameSession()) return
     triggerExportDownload(result.blob, result.filename)
     // The SAME sentence the workspace's own export uses for an empty result. A file that downloads
     // with nothing but headers, silently, is how somebody sends an empty sheet on to the next person.
@@ -1657,6 +1748,7 @@ async function exportCard(projectNo: string): Promise<void> {
       }
     }
   } catch (error) {
+    if (!sameSession()) return
     // THE TENANT WALL gets its own words: the bound 备料主表 is not provably this factory's, and
     // 「稍后再点一次」 would send the operator round in circles on a refusal no retry can change.
     const wall = stockPrepExportTenantWallPlain((error as { code?: unknown } | null)?.code)
@@ -1699,16 +1791,16 @@ async function exportCard(projectNo: string): Promise<void> {
 
 <style scoped>
 .sp-home {
-  --ink: var(--ms-text-1, #19283d);
-  --sub: var(--ms-text-2, #596b82);
-  --line: var(--ms-border-light, #e3e9f1);
-  --paper: var(--ms-bg-card, #fff);
-  --blue: var(--sp-accent, #245dce);
+  --ink: var(--ms-text-1);
+  --sub: var(--ms-text-2);
+  --line: var(--ms-border-light);
+  --paper: var(--ms-bg-card);
+  --blue: var(--ms-color-primary);
   --wash: color-mix(in srgb, var(--blue) 6%, var(--paper));
   container: projects / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
   color: var(--ink);
   font-size: 14px;
@@ -1723,8 +1815,8 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home :is(button, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .sp-home svg {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
@@ -1738,14 +1830,14 @@ async function exportCard(projectNo: string): Promise<void> {
   align-items: center;
   gap: 12px;
 }
-.sp-home__toolbar { flex-wrap: wrap; gap: 14px; margin-bottom: 8px; }
-.sp-home .sp-home__heading { margin-right: auto; font-size: clamp(22px, 2.1vw, 29px); font-weight: 700; line-height: 1.35; }
+.sp-home__toolbar { flex-wrap: wrap; gap: 12px; margin-bottom: 4px; }
+.sp-home .sp-home__heading { margin-right: auto; font-size: var(--ms-font-size-page-title); font-weight: 700; line-height: 1.35; }
 .sp-home__search {
   gap: 8px;
-  width: clamp(210px, 32%, 398px);
+  width: clamp(200px, 30%, 340px);
   min-width: 0;
-  height: 48px;
-  padding: 0 16px;
+  height: 36px;
+  padding: 0 12px;
   box-sizing: border-box;
   background: var(--paper);
   border: 1px solid color-mix(in srgb, var(--sub) 20%, var(--line));
@@ -1763,22 +1855,21 @@ async function exportCard(projectNo: string): Promise<void> {
   box-shadow: none;
   color: var(--ink);
   outline: none;
-  font-size: 16px;
 }
-.sp-home__search input::placeholder { color: var(--sub); opacity: .85; }
+.sp-home__search input::placeholder { color: var(--sub); opacity: 1; }
 .sp-home .sp-home__quick {
   gap: 7px;
-  min-height: 48px;
-  padding: 8px 18px;
-  border: 1px solid #245dce;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--blue);
   border-radius: 8px;
-  background: #245dce;
+  background: var(--blue);
   color: #fff;
   font-weight: 600;
-  font-size: 16px;
+  font-size: 14px;
 }
 .sp-home__quick:hover { filter: brightness(.93); }
-.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, #e36c37 9%, var(--paper)); color: light-dark(#9f361a, #ffb196); }
+.sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, var(--ms-color-danger) 6%, var(--paper)); color: var(--sp-danger); }
 .sp-home .sp-home__card-pull { font-weight: 600; }
 .sp-home .sp-home__quick:disabled, .sp-home .sp-home__card-pull:disabled { opacity: .65; cursor: wait; }
 .sp-home__more-filters {
@@ -1819,7 +1910,7 @@ async function exportCard(projectNo: string): Promise<void> {
   margin-right: 9px;
   vertical-align: 2px;
 }
-.sp-home__pull-banner { color: var(--ink); background: color-mix(in srgb, #eb9b18 12%, var(--paper)); }
+.sp-home__pull-banner { color: var(--ink); background: color-mix(in srgb, var(--ms-color-warning) 12%, var(--paper)); }
 .sp-home__empty[data-empty-state="nothing_today"] { padding: 8px 0; }
 .sp-home__destinations, .sp-home__overview, .sp-home__project-sheets { flex-wrap: wrap; gap: 6px 16px; }
 .sp-home__overview-result { flex-basis: 100%; }
@@ -1827,51 +1918,51 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home .sp-home__link, .sp-home .sp-home__card-open, .sp-home .sp-home__card-remove {
   border: 0;
   padding: 3px 0;
-  font-size: 13px;
+  font-size: 14px;
   background: transparent;
   color: var(--blue);
 }
 .sp-home :is(.sp-home__link, .sp-home__card-open, .sp-home__card-remove):enabled:hover { text-decoration: underline; }
 .sp-home__list { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
-.sp-home__filterbar { padding: 0 clamp(16px, 2.1vw, 30px); flex-wrap: wrap; gap: 4px 14px; }
-.sp-home__filters { display: flex; flex: 1 1 auto; gap: 0 30px; flex-wrap: wrap; }
+.sp-home__filterbar { padding: 0 var(--ms-space-4); flex-wrap: wrap; gap: 4px 14px; }
+.sp-home__filters { display: flex; flex: 1 1 auto; gap: 0 20px; flex-wrap: wrap; }
 .sp-home .sp-home__filter {
   display: inline-flex;
   align-items: center;
   flex: none;
   gap: 6px;
-  padding: 19px 0 16px;
-  font-size: 16px;
+  padding: 11px 0 9px;
+  font-size: 14px;
   color: var(--sub);
   border: 0;
   border-bottom: 3px solid transparent;
   background: transparent;
 }
-.sp-home__filter span { font-variant-numeric: tabular-nums; font-size: .95em; }
+.sp-home__filter span { font-variant-numeric: tabular-nums; font-size: 13px; }
 .sp-home .sp-home__filter:hover { color: var(--blue); }
 .sp-home .sp-home__filter--active { font-weight: 600; color: var(--blue); border-color: currentColor; }
 .sp-home__filter-empty { text-align: center; padding: 40px 16px; border-top: 1px solid var(--line); color: var(--sub); }
-.sp-home__cards { --columns: minmax(128px, 1.55fr) minmax(110px, 1fr) minmax(88px, .85fr) minmax(120px, 1fr) minmax(268px, 1.35fr); }
+.sp-home__cards { --columns: minmax(120px, 1.55fr) minmax(104px, 1fr) minmax(76px, .85fr) minmax(108px, 1fr) minmax(240px, 1.35fr); }
 .sp-home__columns, .sp-home__card {
   display: grid;
   grid-template-columns: var(--columns);
   align-items: center;
-  gap: 10px 18px;
+  gap: 8px 14px;
   border-top: 1px solid var(--line);
-  padding: 22px clamp(16px, 2.1vw, 30px);
+  padding: 12px var(--ms-space-4);
 }
 .sp-home__columns {
   background: color-mix(in srgb, var(--sub) 5%, var(--paper));
   color: var(--sub);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
-  padding-block: 13px;
+  padding-block: 9px;
 }
 .sp-home__columns > :last-child { text-align: right; padding-right: 32px; }
 .sp-home__card:last-child { border-radius: 0 0 12px 12px; }
 .sp-home__card:is(:hover, :focus-within) { background: color-mix(in srgb, var(--blue) 3%, var(--paper)); }
 .sp-home__card > *, .sp-home__project-link { min-width: 0; }
-.sp-home .sp-home__card-name, .sp-home__card-no { display: block; font-size: 17px; font-weight: 650; }
+.sp-home .sp-home__card-name, .sp-home__card-no { display: block; font-size: 15px; font-weight: 650; }
 .sp-home .sp-home__project-link {
   padding: 0;
   background: transparent;
@@ -1890,7 +1981,7 @@ async function exportCard(projectNo: string): Promise<void> {
   color: var(--sub);
   font-weight: 400;
 }
-.sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 15px; font-variant-numeric: tabular-nums; }
+.sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 14px; font-variant-numeric: tabular-nums; }
 .sp-home__updated, .sp-home__total { color: var(--sub); }
 .sp-home__footer {
   display: flex;
@@ -1955,9 +2046,9 @@ async function exportCard(projectNo: string): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 11px;
-  border-radius: 8px;
-  font-size: 15px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 9%, var(--paper));
@@ -1970,11 +2061,11 @@ async function exportCard(projectNo: string): Promise<void> {
   background: currentColor;
   border-radius: 50%;
 }
-.sp-home__badge--warning { --tone: light-dark(#985300, #f8c36c); }
-.sp-home__badge--danger { --tone: light-dark(#b13435, #ff9a95); }
+.sp-home__badge--warning { --tone: var(--ms-color-warning); color: var(--sp-warning); }
+.sp-home__badge--danger { --tone: var(--ms-color-danger); color: var(--sp-danger); }
 .sp-home__badge--primary { --tone: var(--blue); }
-.sp-home__badge--success { --tone: light-dark(#067451, #72dfb0); }
-.sp-home__card-actions { flex-wrap: wrap; gap: 6px 12px; justify-content: flex-end; }
+.sp-home__badge--success { --tone: var(--ms-color-success); color: var(--sp-success); }
+.sp-home__card-actions { flex-wrap: wrap; gap: 6px 10px; justify-content: flex-end; }
 .sp-home .sp-home__card-action {
   display: inline-flex;
   align-items: center;
@@ -1984,7 +2075,7 @@ async function exportCard(projectNo: string): Promise<void> {
   padding: 5px 0;
   background: transparent;
   color: var(--blue);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
 }
 .sp-home .sp-home__card-action svg { width: 15px; height: 15px; }
@@ -2026,20 +2117,6 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__archived-item .sp-home__card-action { margin-left: auto; }
 .sp-home__archived-item .sp-home__card-notice { flex-basis: 100%; }
 
-@container projects (min-width: 1080px) {
-  .sp-home__toolbar { margin-block: 6px 12px; gap: 18px; }
-  .sp-home .sp-home__heading { font-size: 32px; }
-  .sp-home__search, .sp-home .sp-home__quick { height: 56px; border-radius: 11px; }
-  .sp-home .sp-home__quick { padding-inline: 23px; }
-  .sp-home .sp-home__search input[type="search"], .sp-home .sp-home__quick, .sp-home .sp-home__filter { font-size: 18px; }
-  .sp-home .sp-home__filter { padding-block: 22px 19px; }
-  .sp-home__columns { padding-block: 15px; font-size: 17px; }
-  .sp-home__card { padding-block: 26px; }
-  .sp-home .sp-home__card-name, .sp-home__project-link .sp-home__card-no:only-child { font-size: 20px; }
-  .sp-home__card-name + .sp-home__card-no { font-size: 15px; }
-  .sp-home__badge, .sp-home .sp-home__card-action, .sp-home__quantity, .sp-home__updated, .sp-home__total { font-size: 17px; }
-  .sp-home__badge { padding: 6px 13px; }
-}
 @container projects (max-width: 880px) {
   .sp-home__filterbar { padding-inline: 12px; }
   .sp-home__filters { gap: 0 16px; }
@@ -2055,8 +2132,6 @@ async function exportCard(projectNo: string): Promise<void> {
 }
 @container projects (max-width: 560px) {
   .sp-home__search { order: 1; width: 100%; height: 42px; }
-  .sp-home__search input { font-size: 16px; }
-  .sp-home .sp-home__heading { font-size: 21px; }
   .sp-home .sp-home__quick { padding: 6px 10px; min-height: 40px; font-size: 14px; }
   .sp-home__toolbar { gap: 10px; }
   .sp-home__more-toggle { order: 2; }
@@ -2072,11 +2147,9 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home .sp-home__filter:focus-visible { outline-offset: -2px; }
   .sp-home__filter span { box-sizing: border-box; min-width: 16px; padding: 0 3px; }
   .sp-home__card-head { gap: 8px; }
-  .sp-home__badge { font-size: 13px; padding: 3px 8px; }
   .sp-home__status { max-width: 142px; }
   .sp-home__card-actions { gap: 6px 14px; }
   .sp-home__footer { gap: 2px 14px; }
   .sp-home__footer, .sp-home__total { font-size: 13px; }
-  .sp-home__card-actions :is(button, summary), .sp-home__footer summary { min-height: 36px; }
 }
 </style>

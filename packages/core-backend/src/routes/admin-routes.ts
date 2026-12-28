@@ -1445,7 +1445,8 @@ router.put(
     logger.warn('Bulk data update requested', {
       context: 'AdminRoutes',
       table,
-      updates,
+      // Names only: the values can be a password or the settings of a data source.
+      fields: Object.keys(updates ?? {}),
       filters,
       estimatedCount,
       initiator: req.ip

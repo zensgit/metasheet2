@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
 import { AUTHORIZATION_PROTOCOL_GAPS, AuthorizationVersionProtocolError } from '../../src/multitable/authz-version-protocol'
 import { isNamespaceAdmissionControlledResource } from '../../src/rbac/namespace-admission'
@@ -12,10 +12,11 @@ import {
   createYidaSendApprovalService, type YidaSendAuthorityPrimitives, type YidaSendAuthoritySelection,
 } from '../../src/integration/yida-send-approval-service'
 import {
-  reauthorizeYidaSourceBinding, YIDA_SOURCE_REAUTHORIZATION_HANDLED_GAPS,
+  reauthorizeYidaSourceBinding, selectedSourceDigest, YIDA_SOURCE_REAUTHORIZATION_HANDLED_GAPS,
   type YidaSheetSourceField, type YidaSourceReauthorizationDependencies, type YidaSourceReauthorizationLockedAuthority,
 } from '../../src/integration/yida-sheet-source'
 import { createYidaSourceReauthorizationHostDependencies } from '../../src/integration/yida-source-reauthorization-host'
+import { checkYidaSetting } from '../../src/integration/yida-target-settings'
 
 type Data = Record<string, unknown>
 const actor = Object.freeze({ actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null })
@@ -252,10 +253,14 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       config: { version: 2 }, selectedRow: { lineId: 'LINE-1' }, source: { rowsText: '[]' }, plan: { rows: [] },
     })
   }
-  function service(options: { bound: boolean; reauthorizer?: unknown; omit?: boolean; multiTarget?: boolean; liveGrant?: boolean }) {
+  function service(options: {
+    bound: boolean; reauthorizer?: unknown; omit?: boolean; multiTarget?: boolean
+    liveGrant?: boolean; operatorId?: string; sourceChanged?: boolean
+  }) {
+    const operatorId = options.operatorId ?? context.ownerId
     const statements: string[] = []
     const inserted: Data[] = []
-    const reauthorizations: Array<{ trx: unknown; actor: unknown; binding: unknown }> = []
+    const reauthorizations: Array<{ trx: unknown; actor: unknown; binding: unknown; operation?: unknown }> = []
     // Every selection the primitive handed out (the binding the re-authorizer receives must be the selection's own).
     const resolved: YidaSendAuthoritySelection[] = []
     const instant = 1_700_000_000_000
@@ -265,15 +270,27 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       if (sql.startsWith('SET TRANSACTION')) return { rows: [], rowCount: null }
       if (sql.includes("current_setting('transaction_isolation')")) return { rows: [{ isolation: 'read committed' }], rowCount: 1 }
       if (sql.includes('pg_current_xact_id')) return { rows: [{ xid: 'synthetic-xid' }], rowCount: 1 }
-      if (sql.includes('subject_authorization_versions')) return sql.includes('FOR SHARE') ? { rows: [{ subject_id: context.ownerId, version: '1' }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      if (sql.includes('subject_authorization_versions')) return sql.includes('FOR SHARE') ? { rows: [{ subject_id: operatorId, version: '1' }], rowCount: 1 } : { rows: [], rowCount: 0 }
       if (sql.includes('FROM user_roles')) return { rows: [{ role_id: 'integration_admin' }], rowCount: 1 }
-      if (sql.includes('FROM role_permissions')) return { rows: [{ role_id: 'integration_admin', permission_code: 'integration:admin' }], rowCount: 1 }
+      if (sql.includes('FROM role_permissions')) return { rows: [
+        { role_id: 'integration_admin', permission_code: 'integration:admin' },
+        { role_id: 'integration_admin', permission_code: 'admin:yida-operate' },
+      ], rowCount: 2 }
       if (sql.includes('FROM user_permissions')) return { rows: [], rowCount: 0 }
-      if (sql.includes('FROM users')) return { rows: [{ id: context.ownerId, role: 'user', is_active: true, activation_status: 'activated', permissions: [] }], rowCount: 1 }
-      if (sql.includes('FROM user_orgs')) return { rows: [{ user_id: context.ownerId, org_id: context.tenantId, is_active: true }], rowCount: 1 }
+      if (sql.includes('FROM users')) return { rows: [{ id: operatorId, role: 'user', is_active: true, activation_status: 'activated', permissions: [] }], rowCount: 1 }
+      if (sql.includes('FROM user_orgs')) return { rows: [{ user_id: operatorId, org_id: context.tenantId, is_active: true }], rowCount: 1 }
       if (sql.includes('FROM user_namespace_admissions')) return { rows: [{ namespace: 'integration', enabled: true }], rowCount: 1 }
       if (sql.startsWith('SELECT slot, target_ref')) return { rows: [{ slot: 1, target_ref: targetRef, tenant_id: context.tenantId, workspace_id: null, owner_id: context.ownerId, evidence_version: 1, status: 'manually_confirmed' }], rowCount: 1 }
-      if (options.liveGrant && sql.includes('FROM integration_yida_send_approvals a')) return { rows: [{ occupied: 1 }], rowCount: 1 }
+      if (sql.includes('FROM public.integration_yida_setting_operations')) {
+        if (!options.bound || params[1] !== context.ownerId) return { rows: [], rowCount: 0 }
+        return { rows: [{ sheet_id: 'sheet_bound', record_id: 'rec_bound', version: 1, current_version: 1, enabled: true,
+          view_id: null, source_digest: selectedSourceDigest({ [F.qty]: 1 }, null) }], rowCount: 1 }
+      }
+      if (sql.includes('FROM public.integration_yida_target_settings')) return { rows: [], rowCount: 0 }
+      if (sql.includes('FROM public.meta_records')) return { rows: [{ data: { [F.qty]: options.sourceChanged ? 2 : 1 } }], rowCount: 1 }
+      if (options.liveGrant && sql.includes('FROM integration_yida_send_approvals a') && params[4] === context.ownerId) {
+        return { rows: [{ occupied: 1 }], rowCount: 1 }
+      }
       if (sql.includes('FROM integration_yida_send_') || sql.includes('FROM integration_yida_delivery_ledger')) return { rows: [], rowCount: 0 }
       if (sql.startsWith('WITH instant')) return { rows: [{ approved_at_ms: String(instant), expires_at_ms: String(instant + Number(params[0])) }], rowCount: 1 }
       if (sql.includes('clock_timestamp()')) return { rows: [{ now_ms: String(instant) }], rowCount: 1 }
@@ -297,25 +314,57 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       async sealGeneratedLayoutInTransaction() { return Object.freeze({ admissible: true, sealed: false }) },
       async prepareInTransaction() { throw new Error('synthetic fixture: no admission here') },
     }
-    const reauthorizeSourceBinding = options.omit ? undefined : (async (trx: unknown, who: unknown, bound: unknown) => {
-      reauthorizations.push({ trx, actor: who, binding: bound })
+    const reauthorizeSourceBinding = options.omit ? undefined : (async (trx: unknown, who: unknown, bound: unknown, operation?: unknown) => {
+      reauthorizations.push({ trx, actor: who, binding: bound, operation })
       if (typeof options.reauthorizer === 'function') return (options.reauthorizer as () => unknown)()
       return options.reauthorizer
     })
     const approvals = createYidaSendApprovalService({
       database: { async transaction<T>(callback: (trx: Queryable) => Promise<T>) { transactionTrx = { query }; return callback(transactionTrx) } },
       security: { async encrypt(text) { return 'enc:' + Buffer.from(text).toString('base64') }, async decrypt(value) { return Buffer.from(value.slice(4), 'base64').toString() } },
-      context: { actorId: context.ownerId, tenantId: context.tenantId, workspaceId: null },
-      ...(options.multiTarget !== undefined ? { multiTarget: options.multiTarget, checkSetting: async () => true } : {}),
+      context: { actorId: operatorId, tenantId: context.tenantId, workspaceId: null },
+      ...(options.operatorId ? { fixedOwnerId: context.ownerId } : {}),
+      ...(options.multiTarget !== undefined ? { multiTarget: options.multiTarget, checkSetting: checkYidaSetting } : {}),
       primitives, ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}),
     })
-    const approve = () => approvals.approve({ operationId: 'synthetic-operation', rowKey: 'synthetic-row', confirmationId: 'synthetic-confirmation' })
+    const command = { operationId: 'synthetic-operation', rowKey: 'synthetic-row', confirmationId: 'synthetic-confirmation' }
+    const approve = () => approvals.approve({ ...command, ...(options.operatorId ? {
+      previewDigest: sha(['yida-preview-v1', context.tenantId, context.ownerId, operatorId, targetRef, command.operationId,
+        command.rowKey, sha('plan'), sha('row'), 'synthetic-credential', 1]),
+    } : {}) })
     return { approve, statements, inserted, reauthorizations, resolved, trx: () => transactionTrx, inspect: () => approvals.inspect({ grantId: 'synthetic-grant' }) }
   }
   const codeOf = async (promise: Promise<unknown>) => {
     try { await promise } catch (error) { return (error as { code: string }).code }
     return 'NO_ERROR'
   }
+
+  it('checks the operator on the source sheet but binds the managed operation and envelope to the fixed owner', async () => {
+    const operatorId = 'synthetic-operator', fixedOwnerId = context.ownerId
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      const s = service({ bound: true, operatorId, multiTarget: true, reauthorizer: Object.freeze({ authorized: true }) })
+      await s.approve()
+      expect(s.reauthorizations).toMatchObject([{ actor: { actorId: operatorId }, operation: { operationId: 'synthetic-operation', fixedOwnerId } }])
+      expect(s.inserted).toMatchObject([{ owner_id: fixedOwnerId }, { actor_id: operatorId, event: 'approve' }])
+      const envelope = JSON.parse(Buffer.from(String(s.inserted[0].snapshot_encrypted).slice(4), 'base64').toString())
+      expect(envelope).toMatchObject({ actorId: fixedOwnerId, ownerId: fixedOwnerId, selection: { ownerId: fixedOwnerId } })
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('finds the fixed owner’s changed source and existing reservation even for a different operator', async () => {
+    const operatorId = 'synthetic-operator'
+    vi.stubEnv('INTEGRATION_YIDA_OWNER_ROLE_ENABLED', 'true')
+    try {
+      const options = { bound: true, operatorId, multiTarget: true, reauthorizer: Object.freeze({ authorized: true }) }
+      const changed = service({ ...options, sourceChanged: true })
+      expect(await codeOf(changed.approve())).toBe('YIDA_SEND_APPROVAL_CONFLICT')
+      expect(changed.inserted).toEqual([])
+      const reserved = service({ ...options, liveGrant: true })
+      expect(await codeOf(reserved.approve())).toBe('YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+      expect(reserved.inserted).toEqual([])
+    } finally { vi.unstubAllEnvs() }
+  })
 
   it('a bound row: the re-authorizer runs on the transaction\'s own trx with the fixed actor and the selection\'s binding, after the subject lock and the live-actor rows and before the grant row; an authorized verdict approves', async () => {
     const s = service({ bound: true, reauthorizer: Object.freeze({ authorized: true }) })
@@ -381,14 +430,16 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
     expect(absent.inserted).toEqual([])
   })
 
-  it('an unbound (pasted) row never reaches the re-authorizer, with or without the dependency; inspect takes no subject lock', async () => {
+  it('locks the subject once before live roles on unbound approval and inspect, without re-authorizing a source', async () => {
     const withIt = service({ bound: false, reauthorizer: Object.freeze({ authorized: false, code: 'FIELD' }) })
     expect((await withIt.approve()).status).toBe('approved')
     expect(withIt.reauthorizations).toEqual([])
     const without = service({ bound: false, omit: true })
     expect((await without.approve()).status).toBe('approved')
+    expect(without.statements.filter(sql => sql.includes('FROM subject_authorization_versions'))).toHaveLength(1)
     without.statements.length = 0
     await expect(without.inspect()).rejects.toMatchObject({ code: 'YIDA_SEND_APPROVAL_NOT_FOUND' })
-    expect(without.statements.some(sql => sql.includes('subject_authorization_versions'))).toBe(false)
+    expect(without.statements[2]).toMatch(/FROM subject_authorization_versions WHERE subject_id = \$1 FOR SHARE$/)
+    expect(without.statements.findIndex(sql => sql.includes('FROM user_roles'))).toBeGreaterThan(2)
   })
 })
