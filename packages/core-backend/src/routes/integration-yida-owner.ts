@@ -650,12 +650,6 @@ export const yidaOwnerJsonOnlyMiddleware: RequestHandler = (req, res, next) => {
     res.status(415).json({ ok: false, error: { code: 'YIDA_OWNER_HTTP_INPUT' } })
     return
   }
-  // This mount precedes session lookups. The runtime checks again before opening its transaction.
-  if (req.method === 'POST' && /^\/credential-rotation\/?$/iu.test(req.path)
-    && process.env.INTEGRATION_YIDA_CREDENTIAL_ROTATION_ENABLED !== 'true') {
-    res.status(403).json({ ok: false, error: { code: 'YIDA_INITIALIZATION_DISABLED' } })
-    return
-  }
   next()
 }
 export const yidaOwnerParseErrorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {

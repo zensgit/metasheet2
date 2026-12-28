@@ -34,12 +34,11 @@ async function post(run: YidaInitializationHttpPort['rotateCredentials'], patch:
 
 describe('YiDa credential rotation owner boundary', () => {
   afterEach(() => { vi.unstubAllEnvs() })
-  it('closes the gate before session lookup and rejects non-JSON posts', async () => {
+  it('asks for a session before it says whether the switch is on, and rejects non-JSON posts', async () => {
     const run = vi.fn()
     for (const value of [undefined, '', 'TRUE', ' true', 'true ', '1']) {
       vi.stubEnv(flag, value)
-      expect(await post(run, { user: undefined })).toEqual({ status: 403,
-        data: { ok: false, error: { code: 'YIDA_INITIALIZATION_DISABLED' } } })
+      expect((await post(run, { user: undefined })).status).toBe(401)
     }
     vi.stubEnv(flag, 'true')
     expect((await post(run, { is: () => false })).status).toBe(415)
