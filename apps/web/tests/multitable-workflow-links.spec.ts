@@ -454,7 +454,7 @@ describe('start a linked workflow', () => {
     // Someone corrected the row after the grid was read.
     client.previewBatchPush.mockImplementation(async (_sheet, input) => {
       const now = plan(input)
-      now.fields.push({ id: 'project', type: 'string' })
+      now.fields.push({ id: 'project', name: '项目号', type: 'string' })
       Object.assign(now.groups[0].records[0].data, { project: 'P-2' })
       return now
     })
