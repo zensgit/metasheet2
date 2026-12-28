@@ -1,4 +1,4 @@
-import type { CalendarEffectiveItem, CalendarEffectiveResponse } from '../../services/attendance/effectiveCalendar'
+import type { CalendarEffectiveItem, CalendarEffectiveResponse } from './effectiveCalendar'
 import { civilIso } from '../../shared/date/calendarDate'
 
 const CALENDAR_SOURCES: ReadonlySet<string> = new Set([
