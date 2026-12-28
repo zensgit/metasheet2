@@ -104,6 +104,7 @@ async function main() {
   assert.match(CLAIM_SQL, /claim_expires_at <= now\(\)/)
   assert.match(CLAIM_SQL, /attempt_count = delivery\.attempt_count \+ 1/)
   assert.match(CLAIM_SQL, /claim_worker_id = btrim\(\$3::text\)/)
+  assert.match(CLAIM_SQL, /tenant.org_id = elearning_notification_deliveries.org_id AND tenant.status = 'active'/)
   assert.equal(CLAIM_SQL.includes("'sent'"), false)
   assert.equal(CLAIM_SQL.includes("'failed'"), false)
   assert.equal(CLAIM_SQL.includes("'outcome_unknown'"), false)
@@ -118,7 +119,9 @@ async function main() {
   }
   assert.match(FINALIZE_SENT_SQL, /status = 'sent'/)
   assert.match(FINALIZE_RETRYING_SQL, /status = 'retrying'/)
-  assert.match(FINALIZE_FAILED_SQL, /status = 'failed'/)
+  assert.match(FINALIZE_FAILED_SQL, /status = CASE WHEN dispatch_state = 'idle'/)
+  assert.match(FINALIZE_FAILED_SQL, /tenant.status = 'suspended'\) THEN 'pending' ELSE 'failed' END/)
+  assert.match(FINALIZE_FAILED_SQL, /THEN NULL ELSE \$4 END/)
   assert.match(FINALIZE_OUTCOME_UNKNOWN_SQL, /status = 'outcome_unknown'/)
   assert.match(RELEASE_PENDING_SQL, /status = 'pending'/)
   assert.equal(RELEASE_PENDING_SQL.includes('attempt_count = attempt_count - 1'), false)
@@ -238,7 +241,7 @@ async function main() {
     assert.equal(result.failed, 1)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[0] === DELIVERY_A
         && entry.params[1] === 'worker-a'
@@ -311,7 +314,7 @@ async function main() {
     assert.equal(result.retrying, 0)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[3] === ATTEMPTS_EXHAUSTED
       )),
@@ -392,7 +395,7 @@ async function main() {
     assert.equal(result.failed, 1)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[3] === 'CHANNEL_REJECTED'
       )),
@@ -484,7 +487,7 @@ async function main() {
     assert.equal(result.retrying, 0)
     assert.equal(
       database.queries.some((entry) => (
-        entry.sql.includes("status = 'failed'")
+        entry.sql === FINALIZE_FAILED_SQL
         && Array.isArray(entry.params)
         && entry.params[3] === ATTEMPTS_EXHAUSTED
       )),

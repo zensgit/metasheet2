@@ -9,7 +9,7 @@ import {
   ElearningCourseAccessError,
   resolveElearningCourseAccess,
 } from './elearning-course-access'
-import { onboardingRetakeSql } from './elearning-onboarding-retake'
+import { onboardingRetakeSql, onboardingRosterSql } from './elearning-onboarding-retake'
 import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
 import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
 import {
@@ -314,6 +314,7 @@ async function advisoryLock(
 }
 
 interface ExamItem {
+  retired: boolean
   itemId: string
   versionId: string
   examId: string
@@ -409,6 +410,7 @@ async function lockExamItem(
     fail('unavailable')
   }
   return {
+    retired: examStatus === 'retired',
     itemId: loadedId,
     versionId,
     examId,
@@ -646,6 +648,10 @@ export async function startElearningExam(
       }
       if (attempts.some((row) => row.status === 'awaiting_manual')) {
         fail('conflict')
+      }
+      if (item.retired && isElearningOnboardingEnabled(env)) {
+        const roster = await tx.query(onboardingRosterSql('start'), [orgId, userId, item.versionId])
+        if (roster.rows.length) fail('exam_closed')
       }
       if (attempts.length >= item.maxAttempts) {
         // The immutable paper still governs ordinary attempts. Only a graded,

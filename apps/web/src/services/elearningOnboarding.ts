@@ -78,6 +78,7 @@ export interface OnboardingPreview {
   eligibleCount: number
   missingHireDateCount: number
   missingLearningAccessCount?: number
+  priorAssignmentCount?: number
 }
 
 export interface OnboardingRecord {
@@ -193,10 +194,12 @@ export async function getOnboardingOverview(send: typeof apiFetch): Promise<Onbo
 }
 
 export async function previewOnboarding(input: OnboardingInput, send: typeof apiFetch): Promise<OnboardingPreview> {
-  const { eligibleCount, missingHireDateCount, missingLearningAccessCount } = await request(send, BASE + '/preview', input)
+  const { eligibleCount, missingHireDateCount, missingLearningAccessCount, priorAssignmentCount } =
+    await request(send, BASE + '/preview', input)
   if (!count(eligibleCount) || !count(missingHireDateCount)
+    || (priorAssignmentCount !== undefined && (!count(priorAssignmentCount) || priorAssignmentCount > eligibleCount))
     || (missingLearningAccessCount !== undefined && !count(missingLearningAccessCount))) invalid()
-  return { eligibleCount, missingHireDateCount, missingLearningAccessCount }
+  return { eligibleCount, missingHireDateCount, missingLearningAccessCount, priorAssignmentCount }
 }
 
 export async function createOnboardingRule(input: OnboardingInput, send: typeof apiFetch): Promise<void> {

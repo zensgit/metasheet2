@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { expect, vi } from 'vitest'
+import { changeOrganizationStatus } from '../../../src/org/org-registry'
 import type { ElearningBatchAssignmentDb } from '../../../src/services/elearning-batch-assignment'
 import type { MultiOrgFixture, OrgKey } from '../../helpers/multi-org-fixture'
 import { publishTrainingCourse } from './onboarding-course'
@@ -62,7 +63,7 @@ export async function checkOnboardingTimer(fx: MultiOrgFixture): Promise<void> {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     expect(startOnboardingRuntime({ services: { elearningOnboarding: { runDue } }, logger: { warn } })).toBe(true)
 
-    const scan = async () => {
+    const scan = async (expectedRuns = 2) => {
       // Force a fresh scan even for the replay, so a skipped tick cannot pass the deduplication check.
       await client.query('UPDATE elearning_onboarding_rules SET last_run_at=NULL WHERE course_version_id=ANY($1::uuid[])', [versions])
       runDue.mockClear()
@@ -73,7 +74,7 @@ export async function checkOnboardingTimer(fx: MultiOrgFixture): Promise<void> {
       expect(warn).not.toHaveBeenCalled()
       const done = await client.query(`SELECT 1 FROM elearning_onboarding_rules WHERE course_version_id=ANY($1::uuid[])
         AND last_run_at IS NOT NULL AND last_error IS NULL AND followup_failure_id IS NULL`, [versions])
-      expect(done.rowCount).toBe(2)
+      expect(done.rowCount).toBe(expectedRuns)
       // The inbox is global. Inspect every recipient of each assignment, including any outside its organization.
       return (await client.query(`SELECT a.org_id AS org, b.course_version_id AS version, a.assigned_by AS owner,
           ARRAY(SELECT user_id FROM elearning_assignment_members WHERE assignment_id=a.id ORDER BY user_id) AS members,
@@ -84,6 +85,10 @@ export async function checkOnboardingTimer(fx: MultiOrgFixture): Promise<void> {
     }
     const firstA = { ...a, members: [aMember], inbox: [aMember], receipts: [] }
     const firstB = { ...b, members: [bMember, moved], inbox: [bMember, moved], receipts: [] }
+    // Organization lifecycle is independent of app installation and membership.
+    await changeOrganizationStatus(client, b.org, 'suspend')
+    expect(await scan(1)).toEqual([firstA])
+    await changeOrganizationStatus(client, b.org, 'resume')
     expect(await scan()).toEqual([firstA, firstB])
 
     // The mover returns to A. B keeps its frozen roster but loses the right to remind that person.

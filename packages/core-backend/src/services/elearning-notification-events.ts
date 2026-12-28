@@ -231,6 +231,7 @@ export async function collectElearningNotificationEvents(
             candidate.assignment_member_id, candidate.enrollment_id,
             candidate.exam_attempt_id
        FROM event_candidates candidate
+       JOIN orgs tenant ON tenant.org_id = candidate.org_id AND tenant.status = 'active'
       WHERE NOT EXISTS (
         SELECT 1
           FROM elearning_notification_deliveries delivery
@@ -349,6 +350,7 @@ export async function checkElearningEventNotificationEligibility(
        SELECT delivery.kind,
               COALESCE(member.course_version_id, enrollment.course_version_id, attempt.course_version_id) AS course_version_id
          FROM elearning_notification_deliveries delivery
+         JOIN orgs tenant ON tenant.org_id = delivery.org_id AND tenant.status = 'active'
          JOIN user_orgs membership
            ON membership.user_id = delivery.recipient_user_id
           AND membership.org_id = delivery.org_id

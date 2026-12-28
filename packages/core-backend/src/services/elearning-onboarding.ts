@@ -10,7 +10,7 @@ import { readElearningAppInstallation } from './elearning-app-installation'
 import { normalizeElearningNotificationTimestamp } from './elearning-notification-delivery'
 import { isElearningNotificationDispatchEnabled } from './elearning-notification-dispatch'
 import { notifyElearningOnboarding } from './elearning-onboarding-inbox'
-import { CAN_OPEN_LEARNING, CANONICAL_USER_ID } from './elearning-onboarding-access'
+import { ACTIVE_ORG_LOCK, CAN_OPEN_LEARNING, CANONICAL_USER_ID, HR_DEPARTMENT, HR_POSITION } from './elearning-onboarding-access'
 import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
 
 type Actor = { orgId: string; actorId: string }
@@ -67,14 +67,15 @@ const PEOPLE = `FROM users u JOIN user_orgs m ON m.user_id = u.id AND m.org_id =
                     AND other.is_active AND other.org_id <> m.org_id)`
 // EXISTS counts a person once even when several courses remain to be assigned.
 const CANDIDATES = `${PEOPLE}
-    AND ($4::text IS NULL OR btrim(u.department) = $4)
-    AND ($5::text IS NULL OR btrim(u.position) = $5)
+    AND ($4::text IS NULL OR ${HR_DEPARTMENT} = $4)
+    AND ($5::text IS NULL OR ${HR_POSITION} = $5)
     AND ($6::text IS NULL OR profile.work_type = $6)
     AND EXISTS (SELECT 1 FROM unnest($2::uuid[]) AS wanted(version)
       WHERE NOT EXISTS (SELECT 1 FROM elearning_assignment_members prior
         WHERE prior.org_id = m.org_id AND prior.course_version_id = wanted.version AND prior.user_id = u.id))`
 const HIRED = `u.hire_date BETWEEN $3::date AND ${TODAY}`
 const ACTIVE_APP = `FROM platform_app_instances app
+  JOIN orgs tenant ON tenant.org_id = app.tenant_id AND tenant.status = 'active'
   WHERE app.tenant_id = app.workspace_id AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning'
     AND app.instance_key = 'primary' AND app.status = 'active'
     AND jsonb_typeof(app.config_json->'notificationsEnabled') = 'boolean'`
@@ -125,8 +126,8 @@ export async function onboardingOverview(tx: Tx, { orgId }: Actor, env: NodeJS.P
     JOIN elearning_course_versions v ON v.org_id = r.org_id AND v.id = r.course_version_id
     WHERE r.org_id = $1 ORDER BY r.created_at DESC, v.id`, [orgId])
   const choices = await tx.query(`SELECT
-      ARRAY(SELECT DISTINCT btrim(u.department) ${PEOPLE} AND btrim(u.department) <> '' ORDER BY 1 LIMIT 500) AS departments,
-      ARRAY(SELECT DISTINCT btrim(u.position) ${PEOPLE} AND btrim(u.position) <> '' ORDER BY 1 LIMIT 500) AS positions,
+      ARRAY(SELECT DISTINCT ${HR_DEPARTMENT} ${PEOPLE} AND ${HR_DEPARTMENT} IS NOT NULL ORDER BY 1 LIMIT 500) AS departments,
+      ARRAY(SELECT DISTINCT ${HR_POSITION} ${PEOPLE} AND ${HR_POSITION} IS NOT NULL ORDER BY 1 LIMIT 500) AS positions,
       ARRAY(SELECT DISTINCT profile.work_type ${PEOPLE} AND profile.work_type IS NOT NULL ORDER BY 1 LIMIT 500) AS "workTypes"`,
   [orgId])
   const certificates = await listOnboardingCertificates(tx, orgId, env)
@@ -185,10 +186,17 @@ export async function configureOnboarding(
   if (mode === 'preview') {
     const counts = await tx.query(`SELECT count(*) FILTER (WHERE hired AND has_access)::int AS "eligibleCount",
         count(*) FILTER (WHERE hired AND NOT has_access)::int AS "missingLearningAccessCount",
+        count(*) FILTER (WHERE hired AND has_access AND prior_assignment)::int AS "priorAssignmentCount",
         count(*) FILTER (WHERE hire_date IS NULL)::int AS "missingHireDateCount"
-      FROM (SELECT u.hire_date, ${HIRED} AS hired, ${CAN_OPEN_LEARNING} AS has_access ${CANDIDATES}) candidates`,
+      FROM (SELECT u.hire_date, ${HIRED} AS hired, ${CAN_OPEN_LEARNING} AS has_access,
+          cardinality($2::uuid[]) > 1 AND EXISTS (SELECT 1 FROM elearning_assignment_members previous
+            WHERE previous.org_id = m.org_id AND previous.user_id = u.id
+              AND previous.course_version_id = ANY($2::uuid[])) AS prior_assignment
+        ${CANDIDATES}) candidates`,
     [orgId, versions, hireFrom, ...filters])
-    return counts.rows[0]
+    // A single-course preview excludes all prior assignments by definition.
+    const { priorAssignmentCount, ...people } = counts.rows[0]
+    return versions.length > 1 ? { ...people, priorAssignmentCount } : people
   }
   if (await missingCreditRule(tx, orgId, env)) throw new OnboardingError('credit_rule_required')
   const created = await tx.query(`INSERT INTO elearning_onboarding_rules
@@ -240,7 +248,8 @@ export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled 
   if (!await verifyOnboardingOwner(tx, orgId, key.ownerId)) throw new OnboardingError('owner_unavailable')
   // Background work does not pass through the HTTP installation guard. Hold
   // the active installation through commit so a disable cannot race a send.
-  const app = await tx.query(`SELECT 1 ${ACTIVE_APP} AND app.tenant_id = $1 FOR SHARE OF app`, [orgId])
+  const app = await tx.query(`SELECT 1 ${ACTIVE_APP} AND app.tenant_id = $1 FOR SHARE OF app, tenant`, [orgId])
+  if (scheduled && !app.rows.length) return { assignedCount: 0 }
   if (app.rows.length !== 1) throw new OnboardingError('unavailable')
   // All assignment writers hold this version FOR SHARE. Wait for earlier
   // writers before the separate READ COMMITTED roster recheck below. Take
@@ -326,7 +335,7 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
       const code = error instanceof OnboardingError && ['owner_unavailable', 'course_unavailable'].includes(error.code)
         ? error.code : 'unavailable'
       await db.query(`UPDATE elearning_onboarding_rules SET last_run_at = clock_timestamp(), last_error = $3
-        WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $4::timestamptz AND ${DUE}`,
+        WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $4::timestamptz AND ${DUE} AND ${ACTIVE_ORG_LOCK}`,
       [key.orgId, key.courseVersionId, code, row.revision])
     }
     // Separate commits keep a transient receipt/notification failure from
@@ -338,7 +347,7 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
     if (row.certificate_key) {
       try { await issueOnboardingCertificates(db, key, env) } catch { certificateFailureRevision = String(row.revision) }
     }
-    try { await runOnboardingFollowups(db, key, certificateFailureRevision) } catch {
+    try { await runOnboardingFollowups(db, key, certificateFailureRevision, env) } catch {
       // Follow-up incidents have their own durable alert and retry path. Keep
       // the ordinary rule error independent so other rules continue running.
       logger.warn('elearning_onboarding_followup_failed')
@@ -346,7 +355,7 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
     if (certificateFailureRevision) {
       await db.query(`UPDATE elearning_onboarding_rules SET last_error = 'unavailable'
         WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $3::timestamptz
-          AND enabled AND last_error IS NULL`, [key.orgId, key.courseVersionId, row.revision])
+          AND enabled AND last_error IS NULL AND ${ACTIVE_ORG_LOCK}`, [key.orgId, key.courseVersionId, row.revision])
     }
   }
 }

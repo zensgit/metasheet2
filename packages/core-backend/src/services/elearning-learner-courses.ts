@@ -3,7 +3,7 @@
  * One row per course version. Public values and errors are values-free.
  */
 import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
-import { onboardingRetakeSql } from './elearning-onboarding-retake'
+import { onboardingRetakeSql, onboardingRosterSql } from './elearning-onboarding-retake'
 import { ELEARNING_MEDIA_MIME } from './elearning-media-validation'
 import {
   ELEARNING_COURSE_PROGRESS_POLICY_VERSION,
@@ -175,6 +175,7 @@ SELECT
   exam.item_id AS exam_item_id,
   ${remaining ? `CASE
     WHEN exam.window_ends_at IS NOT NULL AND exam.window_ends_at <= statement_timestamp() THEN 0
+    ${onboarding ? `WHEN exam.status = 'retired' AND EXISTS (${onboardingRosterSql('list')}) THEN 0` : ''}
     WHEN coalesce(attempt.used, 0) < exam.max_attempts THEN exam.max_attempts - coalesce(attempt.used, 0)
     WHEN attempt.status = 'graded' AND attempt.passed IS FALSE AND attempt.graded_at IS NOT NULL
       AND NOT attempt.any_pass AND NOT attempt.pending
@@ -229,7 +230,7 @@ JOIN LATERAL (
    LIMIT 1
 ) video ON TRUE
 JOIN LATERAL (
-  SELECT i.id AS item_id, i.exam_id AS exam_id, e.max_attempts, e.window_ends_at
+  SELECT i.id AS item_id, i.exam_id AS exam_id, e.status, e.max_attempts, e.window_ends_at
     FROM elearning_course_version_items i
     JOIN elearning_exams e
       ON e.org_id = i.org_id AND e.id = i.exam_id

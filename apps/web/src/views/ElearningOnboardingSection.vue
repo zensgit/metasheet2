@@ -46,7 +46,8 @@
           <form class="trade-fields" @submit.prevent="saveTrade(false)">
             <ElearningAssigneePicker
               v-model="tradeUser" :key="tradeRevision" :is-zh="isZh" :label="tr('Employee', '员工')" :disabled="locked"
-              test-id-prefix="onboarding-employee" paste-test-id="onboarding-employee-id" show-selected-id
+              test-id-prefix="onboarding-employee" paste-test-id="onboarding-employee-id" :show-selected-id="!invalidTradeUser"
+              @paste="checkEmployeePaste"
             />
             <label>
               {{ tr('Trade', '工种') }}
@@ -58,15 +59,23 @@
               </datalist>
             </label>
             <div class="actions">
-              <button type="submit" data-testid="onboarding-save-trade" :disabled="locked || !tradeUser.trim() || !tradeValue.trim()">
+              <button type="submit" data-testid="onboarding-save-trade" :disabled="!canEditTrade || !tradeValue.trim()">
                 {{ tr('Save trade', '保存工种') }}
               </button>
-              <button type="button" data-testid="onboarding-clear-trade" :disabled="locked || !tradeUser.trim()" @click="saveTrade(true)">
+              <button type="button" data-testid="onboarding-clear-trade" :disabled="!canEditTrade" @click="saveTrade(true)">
                 {{ clearing ? tr('Confirm removal', '确认清空') : tr('Remove trade', '清空工种') }}
               </button>
             </div>
+            <p v-if="invalidTradeUser" role="alert" data-testid="onboarding-invalid-employee">
+              {{ tr('Check the employee ID. Select a valid account or paste the exact ID without surrounding spaces or line breaks.',
+                '员工 ID 无效。请重新选择有效的账号，或粘贴准确的员工 ID，避免首尾空白或换行。') }}
+            </p>
           </form>
         </details>
+        <p v-if="publishedUnavailable && !busy && !error" class="notice" role="status" data-testid="onboarding-course-unavailable">
+          {{ tr('The course was published, but its exam may not have opened yet or the course is no longer available. Check the exam window and refresh.',
+            '课程已发布，但考试可能尚未开放或课程已不可用。请核对考试开放时间后刷新。') }}
+        </p>
         <form v-if="available.length" @submit.prevent="preview">
           <slot name="flow" :input="input()" :courses="available" :certificates="overview.certificates ?? []" :edit-trigger="editTrigger" :configure="configure" />
           <div class="fields">
@@ -118,6 +127,10 @@
               {{ tr(`${previewed.missingLearningAccessCount} others match but lack learning access. Grant access so the next scan can assign them.`,
                 `另有 ${previewed.missingLearningAccessCount} 人符合条件但缺少学习权限。请先授权，系统将在后续扫描时补发指派。`) }}
             </p>
+            <p v-if="previewed.priorAssignmentCount" data-testid="onboarding-prior-assignments">
+              {{ tr(`Of these learners, ${previewed.priorAssignmentCount} already have a history of assignments for some courses. Only new automatic assignments get reminders and extra retakes. Check revoked assignments and remaining attempts before issuing certificates.`,
+                `其中 ${previewed.priorAssignmentCount} 人已有部分课程的指派记录。仅本计划新自动指派的课程提供催办和额外补考。若需发证，请先核对旧任务是否已撤销、考试次数是否足够。`) }}
+            </p>
             <p>{{ tr('The roster updates at each run. Prior assignments of the same course version, even revoked ones, are skipped.',
               '每次执行时重新筛选本组织成员。同一课程版本已指派过的学员不会重复收到，已撤销的也会跳过。') }}</p>
             <button type="button" class="primary" data-testid="onboarding-enable" :disabled="locked || !valid || overview.creditRuleMissing" @click="enable">
@@ -125,7 +138,7 @@
             </button>
           </div>
         </form>
-        <p v-else class="hint">
+        <p v-else-if="!publishedCourse" class="hint">
           {{ embedded ? tr('Publish a video course and exam in classroom administration, then refresh.',
             '请先在课堂管理发布视频课与考试，再刷新此处。')
             : tr('To add training, publish a video and exam below and choose “New hire training”.',
@@ -281,6 +294,9 @@ function configure(stepIndex = 0) {
 }
 const tradeList = useId()
 const tradeUser = ref('')
+const invalidTradeUser = computed(() => tradeUser.value !== tradeUser.value.trim()
+  || tradeUser.value.length > 512 || tradeUser.value.includes('\0') || /[\r\n]/.test(tradeUser.value))
+const canEditTrade = computed(() => !locked.value && !!tradeUser.value && !invalidTradeUser.value)
 const tradeValue = ref('')
 const tradeRevision = ref(0)
 const clearing = ref(false)
@@ -323,10 +339,12 @@ const earliest = computed(() => overview.value
   ? new Date(Date.parse(overview.value.today) - 90 * 86_400_000).toISOString().slice(0, 10) : '')
 const available = computed(() => {
   const used = new Set(overview.value?.rules.map(rule => rule.courseVersionId))
-  const courses = (overview.value?.courses ?? []).filter(course => !used.has(course.courseVersionId))
-  const fresh = props.publishedCourse
-  if (fresh && !used.has(fresh.courseVersionId) && !courses.some(c => c.courseVersionId === fresh.courseVersionId)) courses.unshift(fresh)
-  return courses
+  return (overview.value?.courses ?? []).filter(course => !used.has(course.courseVersionId))
+})
+const publishedUnavailable = computed(() => {
+  const id = props.publishedCourse?.courseVersionId
+  return !!id && !overview.value?.rules.some(rule => rule.courseVersionId === id)
+    && !available.value.some(course => course.courseVersionId === id)
 })
 const validPlan = computed(() => {
   const { planTitle, additionalCourseVersionIds: ids, reminderDays, extraAttempts, certificateKey } = settings.value
@@ -371,12 +389,18 @@ watch([courseVersionId, hireFrom, dueDays, settings], () => { previewed.value = 
 watch(() => props.publishedCourse, async course => {
   if (!course || !draft.isCurrent()) return
   settings.value = defaults()
-  courseVersionId.value = course.courseVersionId
-  hireFrom.value = overview.value?.today ?? ''
+  courseVersionId.value = ''
   open.value = true
-  notice.value = error.value = ''
+  await perform(async () => {
+    await reload()
+    if (!draft.isCurrent()) return
+    hireFrom.value = overview.value?.today ?? ''
+    if (available.value.some(item => item.courseVersionId === course.courseVersionId)) {
+      courseVersionId.value = course.courseVersionId
+    }
+  })
   await nextTick()
-  if (draft.isCurrent()) chooser.value?.focus()
+  if (draft.isCurrent()) (chooser.value ?? toggle.value)?.focus()
 })
 
 function problem(code: string) {
@@ -465,15 +489,25 @@ function input(): OnboardingInput {
   }
 }
 
+function checkEmployeePaste(event: ClipboardEvent) {
+  // A single-line input silently removes line breaks before emitting its value.
+  if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'text' || locked.value) return
+  const pasted = event.clipboardData?.getData('text/plain')
+  if (pasted && /[\r\n]/.test(pasted)) {
+    event.preventDefault()
+    tradeUser.value = pasted
+  }
+}
+
 function saveTrade(clear: boolean) {
-  if (locked.value || !tradeUser.value.trim() || (!clear && !tradeValue.value.trim())) return
+  if (!canEditTrade.value || (!clear && !tradeValue.value.trim())) return
   if (clear && !clearing.value) {
     clearing.value = true
     return
   }
   return perform(async () => {
     previewed.value = undefined
-    await setOnboardingWorkType(tradeUser.value.trim(), clear ? '' : tradeValue.value.trim(), draft.fetch)
+    await setOnboardingWorkType(tradeUser.value, clear ? '' : tradeValue.value.trim(), draft.fetch)
     if (!draft.isCurrent()) return
     tradeUser.value = tradeValue.value = ''
     tradeRevision.value++
@@ -639,6 +673,7 @@ h3 { font-size: 1rem; overflow-wrap: anywhere; }
 .trade { font-size: .94rem; }
 .trade summary { cursor: pointer; color: var(--accent); }
 .trade-fields { margin-top: var(--ms-space-2); align-items: start; }
+.trade-fields [role="alert"] { grid-column: 1 / -1; }
 .plan { display: grid; gap: var(--ms-space-3); grid-template-columns: minmax(0, 1fr); }
 .plan > .row { border-top: 1px solid var(--line); padding-top: var(--ms-space-4); }
 .plan > .row h3 { font-size: var(--ms-font-size-section-title); }

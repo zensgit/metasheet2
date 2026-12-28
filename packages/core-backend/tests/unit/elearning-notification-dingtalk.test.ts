@@ -59,6 +59,7 @@ describe('e-learning DingTalk notification adapter', () => {
       expect(sql).toContain('membership.org_id = $1')
       expect(sql).toContain('membership.user_id = $2')
       expect(sql).toContain('membership.is_active = TRUE')
+      expect(sql).toContain("tenant.org_id = membership.org_id AND tenant.status = 'active'")
       expect(sql).toContain('local_user.is_active = TRUE')
       expect(sql).toContain("link.link_status = 'linked'")
       expect(sql).toContain("account.provider = 'dingtalk'")
@@ -201,7 +202,7 @@ describe('e-learning DingTalk notification adapter', () => {
       '考试成绩已公布，请登录学习中心查看成绩及通过情况。',
     ],
   ] as const)('uses the closed generic message for %s', async (kind, content) => {
-    const sendWorkNotification = vi.fn(async () => ({
+    const sendWorkNotification = vi.fn(async (_token: string, _message: DingTalkWorkNotificationInput) => ({
       taskId: 'task-1',
       raw: { errcode: 0, task_id: 1 },
     }))

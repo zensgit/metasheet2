@@ -2,7 +2,9 @@ import { declareUserAccess } from '../auth/user-access-lock'
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import { strictGuardLookups } from '../rbac/strict-guard-lookups'
 import { isActiveElearningMember } from './elearning-active-member'
-import { CAN_OPEN_LEARNING, CANONICAL_USER_ID } from './elearning-onboarding-access'
+import { ACTIVE_ORG_LOCK, CAN_OPEN_LEARNING, CANONICAL_USER_ID } from './elearning-onboarding-access'
+import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
+import { elearningExamLockKey } from './elearning-exam-domain'
 import type { ElearningBatchAssignmentDb, ElearningBatchAssignmentQueryable as Tx } from './elearning-batch-assignment'
 
 type RuleKey = { orgId: string; courseVersionId: string }
@@ -31,6 +33,7 @@ const ACTIVE_RULE = `SELECT r.owner_id, r.last_error, r.updated_at::text AS revi
       = (now() AT TIME ZONE 'Asia/Shanghai')::date) AS alerted,
     (now() AT TIME ZONE 'Asia/Shanghai')::date::text AS today
   FROM elearning_onboarding_rules r
+  JOIN orgs tenant ON tenant.org_id = r.org_id AND tenant.status = 'active'
   JOIN platform_app_instances app
     ON app.tenant_id = r.org_id AND app.workspace_id = r.org_id
    AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning'
@@ -45,9 +48,21 @@ function pendingEvents(lock: boolean) {
 WITH roster AS (
   SELECT m.org_id, m.id AS member_id, m.assignment_id, m.user_id, m.assigned_at,
          m.course_version_id, a.deadline,
+         CASE WHEN r.followup_failure_id IS NOT NULL THEN
+           floor(extract(epoch FROM coalesce(r.last_run_at, statement_timestamp())) / 300)::bigint
+           ELSE 0 END AS retry_tick,
          ${CAN_OPEN_LEARNING} AS can_open_learning,
          p.video_item_id, p.exam_item_id, p.exam_id, e.max_attempts, r.extra_attempts, r.reminder_days,
-         (r.last_error IS NULL AND c.status = 'active' AND c.active_version_id = m.course_version_id
+         -- A failed NEW batch must not suppress earlier rosters. Test the
+         -- prerequisites for acting on an existing assignment independently.
+         (c.status = 'active' AND c.active_version_id = m.course_version_id
+          AND EXISTS (SELECT 1 FROM elearning_course_versions v
+            JOIN elearning_course_version_items video ON video.org_id = v.org_id AND video.course_version_id = v.id
+              AND video.id = p.video_item_id AND video.item_type = 'video'
+            JOIN elearning_media media ON media.org_id = v.org_id AND media.id = video.media_id
+            WHERE v.org_id = r.org_id AND v.id = r.course_version_id AND v.status = 'published' AND media.status = 'ready')
+          AND (NOT ${lock ? '$4' : '$3'}::boolean OR EXISTS (SELECT 1 FROM elearning_credit_rules credit
+            WHERE credit.org_id = r.org_id AND credit.behavior = 'pass_exam' AND credit.status = 'active'))
           AND e.status = 'published'
           AND (e.window_starts_at IS NULL OR e.window_starts_at <= statement_timestamp())
           AND (e.window_ends_at IS NULL OR e.window_ends_at > statement_timestamp())) AS available
@@ -68,7 +83,7 @@ WITH roster AS (
      AND m.revoked_at IS NULL AND c.status <> 'withdrawn' AND e.status IN ('published', 'retired')
      ${lock ? 'AND m.user_id = ANY($3::text[]) ORDER BY u.id FOR SHARE OF u, membership, m, c, e' : ''}
 ), facts AS (
-  SELECT r.*, latest.id AS attempt_id, latest.status, latest.graded_at, latest.passed,
+  SELECT r.*, latest.id AS attempt_id, latest.status, latest.graded_at, latest.passed, latest.deadline_at,
          latest.attempt_count, latest.any_pass, latest.pending_grading, latest.timeouts,
          EXISTS (SELECT 1 FROM elearning_completion_evidence video
             WHERE video.org_id = r.org_id AND video.course_version_id = r.course_version_id
@@ -76,7 +91,7 @@ WITH roster AS (
               AND video.item_type = 'video' AND video.completed_at IS NOT NULL) AS watched
     FROM roster r
     LEFT JOIN LATERAL (
-      SELECT att.id, att.status, att.graded_at, att.passed,
+      SELECT att.id, att.status, att.graded_at, att.passed, att.deadline_at,
              -- Settlement changes expired to graded or awaiting_manual in one transaction.
              -- A new start before this scan must not hide the previous timeout.
              array_agg(att.id) FILTER (WHERE att.expired_at IS NOT NULL
@@ -102,7 +117,7 @@ WITH roster AS (
   -- reminders span several pages. Exhaustion and timeout can describe the
   -- same attempt. Collapse both cases before applying the event budget.
   SELECT DISTINCT ON (p.assignment_id, event.kind, event.event_key)
-         p.org_id, p.assignment_id, p.user_id, event.kind, event.event_key
+         p.org_id, p.assignment_id, p.user_id, p.exam_item_id, p.retry_tick, event.kind, event.event_key
     FROM policy p
     CROSS JOIN LATERAL (VALUES
       ('complete', p.member_id::text, complete),
@@ -120,20 +135,26 @@ WITH roster AS (
       UNION ALL
       SELECT 'exception', timeout.id::text, true FROM unnest(p.timeouts) AS timeout(id) WHERE NOT p.complete
     ) AS event(kind, event_key, needed)
-   WHERE event.needed AND NOT EXISTS (
+   -- A timed exam must be able to submit even while this batch is delivering.
+   -- Revisit it after grading or expiry, without taking its submission lock.
+   WHERE event.needed AND NOT (p.status = 'started' AND p.deadline_at IS NOT NULL) AND NOT EXISTS (
      SELECT 1 FROM elearning_onboarding_followups sent
       WHERE sent.org_id = p.org_id AND sent.assignment_id = p.assignment_id
         -- Earlier versions recorded late alerts against each member.
         AND sent.kind = event.kind AND (event.kind = 'late' OR sent.event_key = event.event_key))
    ORDER BY p.assignment_id, event.kind, event.event_key, p.member_id
+), ranked AS (
+  SELECT *, row_number() OVER (side ORDER BY assignment_id, kind, event_key) - 1 AS ordinal,
+         count(*) OVER side AS side_count
+    FROM distinct_events
+  WINDOW side AS (PARTITION BY kind IN ('due', 'overdue', 'retake'))
 ), events AS (
   -- Interleave recipients so an unavailable owner inbox cannot monopolize
   -- all 50 slots on every retry. Either side can use the other's free slots.
-  SELECT * FROM distinct_events
-   ORDER BY row_number() OVER (
-     PARTITION BY kind IN ('due', 'overdue', 'retake')
-     ORDER BY assignment_id, kind, event_key
-   ), assignment_id, kind, event_key
+  -- During an incident rotate by half a page per five-minute tick so even
+  -- 50 permanently failing recipients cannot keep a later batch off the page.
+  SELECT * FROM ranked
+   ORDER BY mod(ordinal + retry_tick * 25, side_count), assignment_id, kind, event_key
    LIMIT 50
 )`
 }
@@ -155,14 +176,16 @@ async function deliver(tx: Tx, operation: () => Promise<void>): Promise<Error | 
 
 const RECORD_FAILURE = `UPDATE elearning_onboarding_rules
   SET followup_failure_id = coalesce(followup_failure_id, gen_random_uuid())
-  WHERE org_id = $1 AND course_version_id = $2
+  WHERE org_id = $1 AND course_version_id = $2 AND ${ACTIVE_ORG_LOCK}
   RETURNING followup_failure_id`
 
 export async function runOnboardingFollowups(
   db: ElearningBatchAssignmentDb, key: RuleKey, certificateFailureRevision?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const { orgId, courseVersionId } = key
   const params = [orgId, courseVersionId]
+  const creditRequired = isElearningCreditSurfaceEnabled(env)
   const dispatch = (alertOnly = false) =>
     db.transaction(async tx => {
       // Re-read committed receipts and permissions after waiting for locks.
@@ -173,15 +196,31 @@ export async function runOnboardingFollowups(
       const owner = initial.owner_id
       const needsRuleAlert = (row: Record<string, unknown>) => !row.alerted && (row.last_error
         || (certificateFailureRevision !== undefined && row.revision === certificateFailureRevision))
-      const planned = alertOnly ? [] : (await tx.query(
-        pendingEvents(false) + ' SELECT DISTINCT user_id FROM events', params,
-      )).rows.map(row => String(row.user_id)).filter(id => id && id === id.trim())
+      const candidates = alertOnly ? [] : (await tx.query(
+        pendingEvents(false) + ' SELECT DISTINCT user_id, exam_item_id FROM events', [...params, creditRequired],
+      )).rows.filter(row => typeof row.user_id === 'string' && row.user_id && row.user_id === row.user_id.trim())
+      const planned = candidates.map(row => String(row.user_id))
       if (!initial.followup_failure_id && !needsRuleAlert(initial) && !planned.length) return
       await declareUserAccess(tx, { shared: [owner, ...planned] })
       if (!await verifyOnboardingOwner(tx, orgId, owner)) return
+      // A submit/start holds the exclusive exam key. Skip just that learner
+      // without waiting behind a submission or claiming stale reminder receipts.
+      const ready = !planned.length ? [] : (await tx.query(`
+        SELECT user_id FROM unnest($1::text[], $2::text[]) AS candidate(user_id, exam_key)
+        WHERE pg_try_advisory_xact_lock_shared(hashtext(exam_key))`,
+      [planned, candidates.map(row => elearningExamLockKey(orgId, String(row.user_id), String(row.exam_item_id)))]))
+        .rows.map(row => String(row.user_id))
+      if (ready.length) {
+        // Expiry and manual grading serialize on the attempt row instead.
+        // Take these locks before the rule, then re-read in a fresh statement.
+        await tx.query(`SELECT id FROM elearning_exam_attempts
+          WHERE org_id = $1 AND course_version_id = $2 AND user_id = ANY($3::text[])
+            AND status IN ('started', 'submitted', 'awaiting_manual')
+          ORDER BY id FOR SHARE`, [...params, ready])
+      }
       // Hold a single rule lock through delivery, alerting and recovery. A
       // successful older scan cannot clear a newer worker's failure afterwards.
-      const rule = (await tx.query(ACTIVE_RULE + ' FOR NO KEY UPDATE OF r FOR SHARE OF app', params)).rows[0]
+      const rule = (await tx.query(ACTIVE_RULE + ' FOR NO KEY UPDATE OF r FOR SHARE OF app, tenant', params)).rows[0]
       if (!rule || rule.owner_id !== owner || rule.revision !== initial.revision
           || rule.followup_failure_id !== initial.followup_failure_id) return
 
@@ -197,28 +236,40 @@ export async function runOnboardingFollowups(
             WHERE org_id = $1 AND course_version_id = $2`, params)
         })
       }
-      if (planned.length) {
+      if (ready.length) {
         const groups = await tx.query(pendingEvents(true) + `
-          SELECT assignment_id, kind, array_agg(user_id ORDER BY user_id) AS users,
+          SELECT assignment_id, kind, array_agg(user_id ORDER BY event_key) AS users,
                  array_agg(event_key ORDER BY event_key) AS keys
-            FROM events GROUP BY assignment_id, kind ORDER BY assignment_id, kind`, [...params, planned])
+            FROM events GROUP BY assignment_id, kind ORDER BY assignment_id, kind`, [...params, ready, creditRequired])
         for (const row of groups.rows) {
           const kind = row.kind as keyof typeof MESSAGES
           const assignmentId = String(row.assignment_id)
           const learners = kind === 'due' || kind === 'overdue' || kind === 'retake'
-          const error = await deliver(tx, async () => {
-            const keys = row.keys as string[]
+          const send = (keys: string[], userIds: string[]) => deliver(tx, async () => {
             const claimed = await tx.query(`INSERT INTO elearning_onboarding_followups (org_id, assignment_id, kind, event_key)
               SELECT $1, $2, $3, event_key FROM unnest($4::text[]) AS batch(event_key)
               ON CONFLICT DO NOTHING`, [orgId, assignmentId, kind, keys])
             if (claimed.rowCount !== keys.length) throw new Error('onboarding_receipt_conflict')
             await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
               idempotencyKey: JSON.stringify(['onboarding-followup', orgId, assignmentId, kind, keys]),
-              userIds: learners ? row.users as string[] : [owner],
+              userIds,
               sheetId: '', recordId: assignmentId, eventType: 'notification.sent', message: MESSAGES[kind],
             })
           })
-          failed ??= error
+          const keys = row.keys as string[]
+          const users = learners ? row.users as string[] : [owner]
+          const error = await send(keys, users)
+          if (error && learners && keys.length > 1) {
+            // The batch savepoint rolled back both writes. Isolate the bad
+            // recipients without losing the healthy ones or claiming their
+            // receipts twice. Both arrays above use the same event ordering.
+            for (const [index, eventKey] of keys.entries()) {
+              const individualError = await send([eventKey], [users[index]])
+              failed ??= individualError
+            }
+          } else {
+            failed ??= error
+          }
         }
       }
 
@@ -237,7 +288,10 @@ export async function runOnboardingFollowups(
         })
         if (alertError) return failed ?? alertError
       }
-      const keepOpen = alertOnly || !!failed
+      // A successful rotated page can leave a different page in the same
+      // outage. Rearm only after the rule has drained its pending receipts.
+      const keepOpen = alertOnly || !!failed || ready.length < planned.length
+        || (await tx.query(pendingEvents(false) + ' SELECT 1 FROM events LIMIT 1', [...params, creditRequired])).rows.length > 0
       if (!keepOpen || !rule.followup_failure_notified) {
         await tx.query(`UPDATE elearning_onboarding_rules
           SET followup_failure_id = CASE WHEN $3 THEN followup_failure_id ELSE NULL END,

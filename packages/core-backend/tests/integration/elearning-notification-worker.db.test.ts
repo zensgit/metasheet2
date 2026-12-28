@@ -23,8 +23,7 @@ if (!DATABASE_URL) {
   )
 }
 
-const require = createRequire(import.meta.url)
-const worker = require('../../../../plugins/plugin-elearning/lib/notification-worker.cjs') as {
+const worker = createRequire(__filename)('../../../../plugins/plugin-elearning/lib/notification-worker.cjs') as {
   CLAIM_SQL: string
   FINALIZE_SENT_SQL: string
   FINALIZE_OUTCOME_UNKNOWN_SQL: string
@@ -171,6 +170,7 @@ async function seedPublishedCourse(target: PgTarget, org: string): Promise<strin
 }
 
 async function seedAssignmentMember(org: string): Promise<{ memberId: string; userId: string }> {
+  await pool.query("INSERT INTO orgs(org_id, origin, created_by) VALUES ($1,'auto','synthetic-worker')", [org])
   await pool.query(`INSERT INTO platform_app_instances
     (tenant_id, workspace_id, app_id, plugin_id, project_id, status, config_json)
     VALUES ($1,$1,'elearning','plugin-elearning',$1,'active','{"notificationsEnabled":true}')

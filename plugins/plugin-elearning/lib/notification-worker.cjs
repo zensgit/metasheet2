@@ -29,6 +29,9 @@ WITH due AS (
   SELECT id
     FROM elearning_notification_deliveries
    WHERE EXISTS (
+       SELECT 1 FROM orgs tenant
+        WHERE tenant.org_id = elearning_notification_deliveries.org_id AND tenant.status = 'active'
+     ) AND EXISTS (
        SELECT 1 FROM platform_app_instances app
         WHERE app.tenant_id = elearning_notification_deliveries.org_id
           AND app.workspace_id = elearning_notification_deliveries.org_id
@@ -108,11 +111,17 @@ UPDATE elearning_notification_deliveries
  RETURNING id
 `
 
+// A pause may land after claim but before a provider is reached. Only a
+// pre-send refusal is reversible. Never reopen a claimed or uncertain effect.
+const HELD_FOR_SUSPENSION = `dispatch_state = 'idle'
+       AND $4 IN ('NOT_ELIGIBLE', 'NOTIFICATION_INELIGIBLE', 'RECIPIENT_IDENTITY_UNAVAILABLE', 'RECIPIENT_IDENTITY_CHANGED')
+       AND EXISTS (SELECT 1 FROM orgs tenant
+         WHERE tenant.org_id = elearning_notification_deliveries.org_id AND tenant.status = 'suspended')`
 const FINALIZE_FAILED_SQL = `
 /* elearning-notification-worker:finalize-failed */
 UPDATE elearning_notification_deliveries
-   SET status = 'failed',
-       last_error = $4,
+   SET status = CASE WHEN ${HELD_FOR_SUSPENSION} THEN 'pending' ELSE 'failed' END,
+       last_error = CASE WHEN ${HELD_FOR_SUSPENSION} THEN NULL ELSE $4 END,
        claimed_at = NULL,
        claim_expires_at = NULL,
        claim_worker_id = NULL,
@@ -121,7 +130,7 @@ UPDATE elearning_notification_deliveries
    AND status = 'sending'
    AND claim_worker_id = $2
    AND attempt_count = $3::int
- RETURNING id
+ RETURNING id, status
 `
 
 const FINALIZE_OUTCOME_UNKNOWN_SQL = `
@@ -473,7 +482,8 @@ async function runNotificationDeliveryBatch(options) {
         claimAttempt: claimAttemptOf(row),
         code: NOT_ELIGIBLE,
       })
-      if (finalized.ok) result.failed += 1
+      if (finalized.ok && finalized.row.status === 'pending') result.released += 1
+      else if (finalized.ok) result.failed += 1
       else result.lostLease += 1
       continue
     }
@@ -503,7 +513,8 @@ async function runNotificationDeliveryBatch(options) {
       result.lostLease += 1
       continue
     }
-    if (outcome.kind === 'sent') result.sent += 1
+    if (finalized.row.status === 'pending') result.released += 1
+    else if (outcome.kind === 'sent') result.sent += 1
     else if (outcome.kind === 'retryable') result.retrying += 1
     else if (outcome.kind === 'failed') result.failed += 1
     else result.outcomeUnknown += 1

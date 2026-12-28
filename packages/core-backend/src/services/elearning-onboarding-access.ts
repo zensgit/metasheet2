@@ -3,6 +3,13 @@
 // default btrim strips only ASCII space, not tabs, NBSP or the other JS spaces.
 const TRIM_CHARACTERS = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 export const CANONICAL_USER_ID = `(u.id <> '' AND btrim(u.id, '${TRIM_CHARACTERS}') = u.id)`
+// Apply the same edge whitespace policy as the rule editor to imported HR data.
+export const HR_DEPARTMENT = `nullif(btrim(u.department, '${TRIM_CHARACTERS}'), '')`
+export const HR_POSITION = `nullif(btrim(u.position, '${TRIM_CHARACTERS}'), '')`
+
+// A scheduled operation has no interactive organization session. Keep the
+// registry row stable until this operation commits, including after a resume.
+export const ACTIVE_ORG_LOCK = `EXISTS (SELECT 1 FROM orgs WHERE org_id = $1 AND status = 'active' FOR SHARE)`
 
 // Set-based equivalent of the learner router's readGuard, for the users alias u.
 // Apply *before* LIMIT so inaccessible hires cannot starve the next eligible hire.

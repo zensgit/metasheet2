@@ -4,6 +4,7 @@ import { parseElearningCertificateTemplateParameters } from './elearning-certifi
 import { issueElearningCertificate, listActiveElearningCertificateTemplates } from './elearning-certificate-surface'
 import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
 import { verifyOnboardingOwner } from './elearning-onboarding-followup'
+import { HR_DEPARTMENT } from './elearning-onboarding-access'
 
 const PARAMETERS = new Map([
   ['name', 'name'], ['姓名', 'name'], ['plan', 'plan'], ['计划', 'plan'],
@@ -28,7 +29,7 @@ function attainment(lock: boolean) {
   ), memberships AS (
     SELECT r.org_id, r.plan_key, r.course_version_id, r.enabled, m.user_id,
            b.assignment_id IS NOT NULL AS automatic, p.course_id, p.video_item_id, p.exam_item_id, p.exam_id,
-           nullif(btrim(u.department), '') AS department, coalesce(nullif(btrim(u.name), ''), m.user_id) AS name
+           ${HR_DEPARTMENT} AS department, coalesce(nullif(btrim(u.name), ''), m.user_id) AS name
       FROM plan r
       JOIN elearning_assignment_members m ON m.org_id = r.org_id AND m.course_version_id = r.course_version_id
       LEFT JOIN elearning_onboarding_batches b ON b.org_id = m.org_id
@@ -101,6 +102,7 @@ const PLAN = `SELECT r.owner_id, r.course_version_id, r.certificate_key, r.enabl
   JOIN elearning_courses c ON c.org_id = v.org_id AND v.course_id = c.id
   JOIN elearning_certificate_heads h ON h.org_id = r.org_id AND h.certificate_key = r.certificate_key
   JOIN elearning_certificate_revisions rev ON rev.org_id = h.org_id AND rev.id = h.active_revision_id
+  JOIN orgs tenant ON tenant.org_id = seed.org_id AND tenant.status = 'active'
   JOIN platform_app_instances app ON app.tenant_id = seed.org_id AND app.workspace_id = seed.org_id
     AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning'
     AND app.instance_key = 'primary' AND app.status = 'active'
@@ -127,7 +129,7 @@ export async function issueOnboardingCertificates(
     for (const owner of owners) {
       if (!await verifyOnboardingOwner(tx, orgId, owner)) return
     }
-    const rules = (await tx.query(PLAN + ' FOR SHARE OF r, h, v, c, app', params)).rows
+    const rules = (await tx.query(PLAN + ' FOR SHARE OF r, h, v, c, app, tenant', params)).rows
     const first = rules[0]
     if (!first || first.owner_id !== actorId || first.course_version_id !== courseVersionId
         || rules.some(r => !r.enabled || !owners.has(String(r.owner_id))

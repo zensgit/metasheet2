@@ -43,7 +43,7 @@ async function mount(disabled = '', router?: Router) {
         ...(disabled ? { [disabled]: false } : {}),
       },
     })
-    if (path.startsWith(base)) return api(path, options)
+    if (path.startsWith(base) || path.startsWith('/api/elearning/admin/assignees?')) return api(path, options)
     return json({}, 404)
   })
   app = createApp(ElearningAdminView)
@@ -422,10 +422,13 @@ describe('new hire training plans', () => {
     api.mockReturnValueOnce(json(counts))
     await click('preview')
     expect(find('summary')!.textContent).toContain('合并去重')
+    expect(find('prior-assignments')).toBeNull()
     await change('certificate', 'safety')
     expect(find('enable')).toBeNull()
-    api.mockReturnValueOnce(json(counts))
+    api.mockReturnValueOnce(json({ ...counts, priorAssignmentCount: 2 }))
     await click('preview')
+    expect(find('prior-assignments')!.textContent).toContain('其中 2 人已有部分课程的指派记录')
+    expect(find('prior-assignments')!.textContent).toContain('额外补考')
     const input = {
       courseVersionId: id, hireFrom: today, dueDays: 7, reminderDays: 3, extraAttempts: 2,
       planTitle: '入职培训', department: '生产部', position: '技术员', workType: '电工',
@@ -524,6 +527,50 @@ describe('new hire training plans', () => {
     await click('summary-toggle')
     expect(find('metrics')).toBeNull()
     expect(root.textContent).toContain('新人培训暂不可用')
+  })
+
+  it('never changes a different employee’s trade by trimming a selected or pasted ID', async () => {
+    api.mockReturnValueOnce(json(program)).mockReturnValueOnce(json({
+      items: [{ id: '\u3000worker-a', name: '员工甲', email: null }],
+    }))
+    await mount()
+    await click('toggle')
+    await change('trade', ' 电工 ')
+    await change('employee-search', '员工甲')
+    find('employee-search')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    await click('employee-option-0')
+    async function expectBlocked() {
+      expect(find('invalid-employee')?.textContent).toContain('员工 ID 无效')
+      expect(find('save-trade')!.disabled).toBe(true)
+      expect(find('clear-trade')!.disabled).toBe(true)
+      await click('clear-trade')
+      await click('clear-trade')
+      find('trade')!.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+      expect(api).toHaveBeenCalledTimes(2)
+    }
+    await expectBlocked()
+    for (const value of ['worker-a\t', '\u00a0worker-a', ' worker-a ']) {
+      await change('employee-id', value)
+      await expectBlocked()
+    }
+    await change('employee-id', 'worker-a')
+    await click('clear-trade')
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'worker-a\r\n' } })
+    find('employee-id')!.dispatchEvent(paste)
+    await flush()
+    expect(paste.defaultPrevented).toBe(true)
+    await expectBlocked()
+    await change('employee-id', 'worker-b')
+    expect(find('invalid-employee')).toBeNull()
+    expect(find('clear-trade')?.textContent).toContain('清空工种')
+    api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json(program))
+    await click('save-trade')
+    expect(api).toHaveBeenNthCalledWith(3, base + '/work-type', expect.objectContaining({
+      body: JSON.stringify({ userId: 'worker-b', workType: '电工' }),
+    }))
   })
 
   it('edits one employee’s trade, invalidates an earlier preview, and explicitly confirms removal', async () => {

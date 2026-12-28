@@ -8,6 +8,7 @@ import {
   setOnboardingWorkType, type OnboardingPlan,
 } from '../services/elearning-onboarding'
 import { onboardingSummary } from '../services/elearning-onboarding-certificates'
+import { ACTIVE_ORG_LOCK } from '../services/elearning-onboarding-access'
 import { ExportRequestError, readElearningResultActor } from './elearning-assignment-results'
 
 const ROOT = '/api/elearning/onboarding'
@@ -66,6 +67,7 @@ export function createElearningOnboardingRouter(
           return plan ? [plan.ownerId, ...plan.userIds] : []
         } : undefined)
         if (!actor.isGlobalAdmin || !actor.canExportExamResults
+            || !(await tx.query(`SELECT 1 WHERE ${ACTIVE_ORG_LOCK}`, [actor.orgId])).rows.length
             || !await isActiveElearningMember(tx, actor.orgId, actor.actorId)) {
           throw new ExportRequestError(403, 'forbidden')
         }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import express from 'express'
 import { Pool, type PoolClient } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,7 +27,8 @@ import { createElearningPilotRuntime } from '../../src/services/elearning-pilot-
 import { listRecordSubscriptionNotifications } from '../../src/multitable/record-subscription-service'
 import { startElearningWatch, recordElearningHeartbeat } from '../../src/services/elearning-watch-progress'
 import { startElearningExam, submitElearningExam } from '../../src/services/elearning-exam'
-import { collectElearningNotificationEvents } from '../../src/services/elearning-notification-events'
+import { checkElearningEventNotificationEligibility, collectElearningNotificationEvents } from '../../src/services/elearning-notification-events'
+import { changeOrganizationStatus } from '../../src/org/org-registry'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const DATABASE_URL = process.env.DATABASE_URL
@@ -236,7 +238,7 @@ afterAll(async () => {
   }
 })
 
-async function videoExamCourse(publisher = db) {
+async function videoExamCourse(publisher = db, maxAttempts = 1) {
   const mediaId = randomUUID()
   await client.query(
     `INSERT INTO elearning_media(id,org_id,storage_key,mime_type,magic_mime_type,size_bytes,sha256,duration_ms,status,created_by)
@@ -245,7 +247,7 @@ async function videoExamCourse(publisher = db) {
   )
   return publishElearningCourse(publisher, {
     orgId: org, actorId: admin, requestId: randomUUID(), title: 'Exam roster', mediaId,
-    passScore: 6, maxAttempts: 1, questions: [{
+    passScore: 6, maxAttempts, questions: [{
       questionType: 'single_choice', prompt: 'Pick one',
       options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correctOptionIds: ['a'], points: 10,
     }],
@@ -385,7 +387,7 @@ describe('new hire training with the real administrator session and rollback-onl
       SELECT id,'elearning',true,'platform_admin' FROM unnest($1::text[]) id`, [ids])
   }
 
-  async function setup(includeSecondReader = true) {
+  async function setup(includeSecondReader = true, maxAttempts = 1) {
     if (includeSecondReader) await grantRead([b])
     await client.query(`INSERT INTO elearning_credit_rules
       (org_id,id,version,behavior,points,daily_cap,time_zone,status)
@@ -393,7 +395,7 @@ describe('new hire training with the real administrator session and rollback-onl
     await client.query(`INSERT INTO platform_app_instances
       (tenant_id,workspace_id,app_id,plugin_id,project_id,status,config_json)
       VALUES ($1,$1,'elearning','plugin-elearning','Synthetic','active','{"notificationsEnabled":false}'::jsonb)`, [org])
-    const published = await videoExamCourse()
+    const published = await videoExamCourse(db, maxAttempts)
     const { today, courses } = await get<{ today: string; courses: unknown[] }>()
     expect(courses).toEqual([{ courseVersionId: published.courseVersionId, title: 'Exam roster' }])
     const input = { courseVersionId: published.courseVersionId, hireFrom: today, dueDays: 7 }
@@ -407,12 +409,12 @@ describe('new hire training with the real administrator session and rollback-onl
 
   const learner = { orgId: org, userId: a }
   type Course = Awaited<ReturnType<typeof videoExamCourse>>
-  async function watchVideo(published: Course) {
-    const watch = await startElearningWatch(db, { ...learner, itemId: published.videoItemId })
+  async function watchVideo(published: Course, viewer = learner) {
+    const watch = await startElearningWatch(db, { ...viewer, itemId: published.videoItemId })
     await client.query(`UPDATE elearning_learning_sessions SET last_event_at = clock_timestamp() - interval '20 seconds'
       WHERE org_id = $1 AND id = $2`, [org, watch.sessionId])
     expect(await recordElearningHeartbeat(db, {
-      ...learner, sessionId: watch.sessionId!, sequence: 1, positionMs: 10000, playing: true,
+      ...viewer, sessionId: watch.sessionId!, sequence: 1, positionMs: 10000, playing: true,
     })).toMatchObject({ status: 'completed' })
   }
   const sit = (published: Course, flags: NodeJS.ProcessEnv = trainingEnv) =>
@@ -644,6 +646,19 @@ describe('new hire training with the real administrator session and rollback-onl
     expect(await get(path + '/summary')).toMatchObject({ departments: [{ department: '制造部', assigned: 1 }] })
   })
 
+  it('normalizes HR whitespace consistently in choices, preview, assignment and department metrics', async () => {
+    const { input, path } = await setup()
+    await client.query('UPDATE users SET department=$2, position=$3 WHERE id=$1', [a, '\u3000制造部\u00a0', '\t技师\u3000'])
+    await client.query('UPDATE users SET department=$2, position=$2 WHERE id=$1', [b, '\u3000\u00a0'])
+    expect(await get()).toMatchObject({ options: { departments: ['制造部'], positions: ['技师'] } })
+    const plan = { ...input, department: '制造部', position: '技师' }
+    expect(await send('/preview', plan)).toMatchObject({ eligibleCount: 1 })
+    await send('', plan)
+    await tick()
+    expect(await get(path + '/records')).toMatchObject({ rows: [{ learnerName: a }] })
+    expect(await get(path + '/summary')).toMatchObject({ departments: [{ department: '制造部', assigned: 1 }] })
+  })
+
   it('keeps the full HR department and position when the first 80 characters coincide', async () => {
     const { input, path } = await setup()
     const department = '甲'.repeat(99) + '一'
@@ -712,7 +727,7 @@ describe('new hire training with the real administrator session and rollback-onl
       name: '安全培训合格证', templateText: '#姓名# 已于 #完成日期# 完成 #计划#', backgroundImageUrl: null,
     })
     const plan = { ...input, additionalCourseVersionIds: [second.courseVersionId], planTitle: '岗前安全', certificateKey }
-    expect(await send('/preview', plan)).toMatchObject({ eligibleCount: 1 })
+    expect(await send('/preview', plan)).toMatchObject({ eligibleCount: 1, priorAssignmentCount: manual ? 1 : 0 })
     expect(await send('', plan)).toEqual({ ok: true })
     await tick()
     const overview = await get<{ rules: { planKey: string }[] }>()
@@ -809,6 +824,76 @@ describe('new hire training with the real administrator session and rollback-onl
     const events = await client.query(`SELECT kind FROM elearning_notification_deliveries
       WHERE org_id = $1 AND recipient_user_id = $2 ORDER BY kind`, [org, a])
     expect(events.rows).toEqual([{ kind: 'result_published' }, { kind: 'training_available' }])
+  })
+
+  it('holds training and result events during organization suspension, including previously queued deliveries', async () => {
+    const { input, published, path } = await setup()
+    await client.query(`UPDATE platform_app_instances SET config_json='{"notificationsEnabled":true}'
+      WHERE tenant_id=$1 AND app_id='elearning'`, [org])
+    await send('', input)
+    await tick()
+    await watchVideo(published)
+    await answer(published, 'a')
+    const report = await get<{ rows: { assignedAt: string }[] }>(path + '/records')
+    const collect = () => collectElearningNotificationEvents(db, {
+      since: report.rows[0].assignedAt, assignments: true, results: true,
+    })
+    const events = async () => (await client.query(`SELECT id, kind FROM elearning_notification_deliveries
+      WHERE org_id=$1 AND recipient_user_id=$2 ORDER BY kind`, [org, a])).rows
+    await changeOrganizationStatus(client, org, 'suspend')
+    await collect()
+    expect(await events()).toEqual([])
+    await changeOrganizationStatus(client, org, 'resume')
+    await collect()
+    await collect()
+    const queued = await events()
+    expect(queued.map(event => event.kind)).toEqual(['result_published', 'training_available'])
+    // now() is frozen at the start of this rollback-only test transaction.
+    await client.query('UPDATE elearning_notification_deliveries SET next_attempt_at=now() WHERE org_id=$1', [org])
+    const eligible = () => Promise.all(queued.map(event => checkElearningEventNotificationEligibility(db,
+      { orgId: org, deliveryId: event.id, recipientUserId: a })))
+    // Only the local lease kernel is used. Never prepare or call a provider.
+    const worker = createRequire(__filename)('../../../../plugins/plugin-elearning/lib/notification-worker.cjs')
+    const claim = async () => (await client.query<{ id: string; org_id: string; attempt_count: number }>(
+      worker.CLAIM_SQL, [100, 60_000, 'synthetic'],
+    )).rows.filter(row => row.org_id === org)
+    await changeOrganizationStatus(client, org, 'suspend')
+    expect(await eligible()).toEqual([false, false])
+    expect(await claim()).toEqual([])
+    await changeOrganizationStatus(client, org, 'resume')
+    expect(await eligible()).toEqual([true, true])
+    // A suspension may also land after claim but before the worker recheck.
+    let paused = false
+    const dispatch = vi.fn()
+    const result = await worker.runNotificationDeliveryBatch({
+      database: db, isEnabled: true, workerId: 'synthetic', dispatch,
+      checkEligibility: async (row: { id: string }) => {
+        if (!paused) {
+          await changeOrganizationStatus(client, org, 'suspend')
+          paused = true
+        }
+        return checkElearningEventNotificationEligibility(db, { orgId: org, deliveryId: row.id, recipientUserId: a })
+      },
+    })
+    expect(result).toMatchObject({ claimed: 2, released: 2, failed: 0 })
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(await eligible()).toEqual([false, false])
+    expect(await claim()).toEqual([])
+    await changeOrganizationStatus(client, org, 'resume')
+    const resumed = await claim()
+    expect(resumed.map(row => row.id).sort()).toEqual(queued.map(row => row.id).sort())
+    expect(await claim()).toEqual([])
+    // Once dispatch has been claimed its outcome is uncertain. A later pause
+    // must never put it back in the queue, even with a pre-send refusal code.
+    const delivery = resumed[0]
+    await client.query(`UPDATE elearning_notification_deliveries SET dispatch_state='claimed'
+      WHERE org_id=$1 AND id=$2`, [org, delivery.id])
+    await changeOrganizationStatus(client, org, 'suspend')
+    expect(await worker.finalizeNotificationFailed(db, {
+      deliveryId: delivery.id, workerId: 'synthetic', claimAttempt: delivery.attempt_count, code: worker.NOT_ELIGIBLE,
+    })).toMatchObject({ ok: true, row: { status: 'failed' } })
+    await changeOrganizationStatus(client, org, 'resume')
+    expect(await claim()).toEqual([])
   })
 
   it('reconciles late HR entries after resume and respects revocations, inactive accounts and paused rules', async () => {
@@ -973,6 +1058,35 @@ describe('new hire training with the real administrator session and rollback-onl
       const totals = { assigned: 2, completed: 1, attempted: hidden ? 1 : 2, passed: hidden ? 0 : 1 }
       expect(await get(path + '/summary')).toMatchObject({ total: totals, departments: [{ department: '制造部', ...totals }] })
     }
+  })
+
+  it.each(['first', 'retake', 'resume'])('handles a retired onboarding exam at %s without changing manual assignments', async stage => {
+    const { input, published } = await setup(true, 2)
+    await send('', input)
+    await tick()
+    await watchVideo(published)
+    if (stage === 'retake') expect(await answer(published, 'b')).toMatchObject({ passed: false })
+    const current = stage === 'resume' ? await sit(published) : null
+    await assignElearningDirect(db, { orgId: org, actorId: admin, courseVersionId: published.courseVersionId,
+      targetUserId: b, sourceKey: randomUUID() })
+    await client.query("UPDATE elearning_exams SET status='retired' WHERE org_id=$1 AND id=$2", [org, published.examId])
+    const list = await learn<{ courses: unknown[] }>('me/courses?includeAttemptsRemaining=true')
+    const start = 'exams/items/' + published.examItemId + '/start'
+    expect(list.courses).toContainEqual(expect.objectContaining({ courseVersionId: input.courseVersionId,
+      exam: expect.objectContaining({ attemptsRemaining: 0 }) }))
+    // B's role lives in the rollback-only transaction. Verify the legacy
+    // pinned assignment using the same connection rather than a new session.
+    const manual = { orgId: org, userId: b }
+    expect(await listElearningLearnerCourses(db, { ...manual, includeAttemptsRemaining: true }, trainingEnv))
+      .toContainEqual(expect.objectContaining({ courseVersionId: input.courseVersionId,
+        exam: expect.objectContaining({ attemptsRemaining: 2 }) }))
+    await watchVideo(published, manual)
+    expect(await startElearningExam(db, { ...manual, itemId: published.examItemId }, trainingEnv)).toMatchObject({ attemptNo: 1 })
+    if (current) {
+      expect(await learn(start, {})).toMatchObject({ duplicate: true, attemptId: current.attemptId })
+      expect(await answer(published, 'a')).toMatchObject({ passed: true })
+    }
+    expect(await learn(start, {}, 409)).toMatchObject({ error: 'exam_closed' })
   })
 
   it('lets a new owner resume completion and certification after retirement without assigning again', async () => {

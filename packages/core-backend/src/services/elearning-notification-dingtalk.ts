@@ -149,6 +149,7 @@ async function lookupDestination(
             account.external_user_id AS dingtalk_user_id,
             integration.config AS integration_config
        FROM user_orgs membership
+       JOIN orgs tenant ON tenant.org_id = membership.org_id AND tenant.status = 'active'
        JOIN users local_user
          ON local_user.id = membership.user_id
         AND local_user.is_active = TRUE

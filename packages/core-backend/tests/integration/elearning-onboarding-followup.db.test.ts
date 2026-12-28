@@ -5,12 +5,13 @@ import type { ElearningBatchAssignmentDb } from '../../src/services/elearning-ba
 import { publishElearningCourse } from '../../src/services/elearning-course-publish'
 import { recordElearningHeartbeat, startElearningWatch } from '../../src/services/elearning-watch-progress'
 import { settleExpiredElearningExamAttempt, startElearningExam, submitElearningExam } from '../../src/services/elearning-exam'
-import { freezeElearningPaperSnapshot } from '../../src/services/elearning-exam-domain'
+import { elearningExamLockKey, freezeElearningPaperSnapshot } from '../../src/services/elearning-exam-domain'
 import { listMyElearningCertificates, publishElearningCertificateTemplate } from '../../src/services/elearning-certificate-surface'
 import { runDueElearningOnboarding } from '../../src/services/elearning-onboarding'
 import { readOnboardingRecords } from '../../src/services/elearning-assignment-results-source'
 import { runOnboardingFollowups } from '../../src/services/elearning-onboarding-followup'
 import { ownershipBasis } from '../org-isolation/ownership'
+import { changeOrganizationStatus } from '../../src/org/org-registry'
 
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) throw new Error('Learning follow-up tests require a migrated database; refusing skip-shaped green')
@@ -41,7 +42,7 @@ const db: ElearningBatchAssignmentDb = {
     }
   },
 }
-const run = (target = db) => runOnboardingFollowups(target, { orgId, courseVersionId: course.courseVersionId })
+const run = (target = db) => runOnboardingFollowups(target, { orgId, courseVersionId: course.courseVersionId }, undefined, env)
 const records = () => readOnboardingRecords(client, {
   orgId, actorId: owner, isGlobalAdmin: true, canExportExamResults: true, courseVersionId: course.courseVersionId, offset: 0,
 })
@@ -50,12 +51,13 @@ const inbox = async () => (await client.query(`SELECT * FROM meta_record_subscri
 const receipts = async () => (await client.query(`SELECT kind FROM elearning_onboarding_followups
   WHERE org_id = $1 ORDER BY kind`, [orgId])).rows.map(row => row.kind)
 
-function inboxOutage(target: 'learners' | 'owner' | 'all'): ElearningBatchAssignmentDb {
+function inboxOutage(target: 'learners' | 'owner' | 'all' | Set<string>): ElearningBatchAssignmentDb {
   return { ...db, transaction: fn => db.transaction(tx => fn({
     query: (sql, args) => {
       if (sql.includes('INSERT INTO meta_record_subscription_notifications')) {
         const rows = JSON.parse(String(args?.[0])) as { user_id: string }[]
-        if (rows.some(row => target === 'all' || (row.user_id === owner) === (target === 'owner'))) {
+        if (rows.some(row => target instanceof Set ? target.has(row.user_id)
+          : target === 'all' || (row.user_id === owner) === (target === 'owner'))) {
           throw new Error('synthetic failure')
         }
       }
@@ -109,16 +111,16 @@ afterEach(async () => {
 })
 afterAll(async () => pool.end())
 
-async function assign(ageDays: number, users = [a, b]) {
+async function assign(ageDays: number, users = [a, b], batchId = assignmentId) {
   await client.query(`INSERT INTO elearning_assignments
     (id,org_id,course_version_id,assigned_by,source_key,request_hash,request_hash_version,deadline)
     VALUES ($1,$2,$3,$4,$5,$6,1,now() + (5 - $7::int)*interval '24 hours')`,
-  [assignmentId, orgId, course.courseVersionId, owner, randomUUID(), 'd'.repeat(64), ageDays])
+  [batchId, orgId, course.courseVersionId, owner, randomUUID(), 'd'.repeat(64), ageDays])
   await client.query(`INSERT INTO elearning_assignment_members(org_id,assignment_id,course_version_id,user_id,source,assigned_at)
     SELECT $1,$2,$3,u,'rule',now() - $4::int*interval '24 hours' FROM unnest($5::text[]) u`,
-  [orgId, assignmentId, course.courseVersionId, ageDays, users])
+  [orgId, batchId, course.courseVersionId, ageDays, users])
   await client.query('INSERT INTO elearning_onboarding_batches(org_id,course_version_id,assignment_id) VALUES ($1,$2,$3)',
-    [orgId, course.courseVersionId, assignmentId])
+    [orgId, course.courseVersionId, batchId])
 }
 
 async function watch(userId: string) {
@@ -134,11 +136,11 @@ async function watch(userId: string) {
 async function grade(userId: string, answer: string) {
   await watch(userId)
   const learner = { orgId, userId }
-  const attempt = await startElearningExam(db, { ...learner, itemId: course.examItemId })
+  const attempt = await startElearningExam(db, { ...learner, itemId: course.examItemId }, env)
   const result = await submitElearningExam(db, {
     ...learner, attemptId: attempt.attemptId,
     answers: { [attempt.paper.questions[0].questionRevisionId]: [answer] },
-  })
+  }, { env })
   expect(result).toMatchObject({ status: 'graded', passed: answer === 'a' })
 }
 
@@ -197,8 +199,8 @@ describe('onboarding follow-up inbox', () => {
     expect(await inbox()).toEqual([])
   })
 
-  async function assignOverdueBatch(size: number) {
-    const users = Array.from({ length: size }, (_, i) => orgId + '-learner-' + i)
+  async function assignOverdueBatch(size: number, batchId = assignmentId) {
+    const users = Array.from({ length: size }, (_, i) => orgId + '-learner-' + batchId + '-' + i)
     await client.query(`INSERT INTO users(id,email,name,password_hash,role,is_active,activation_status,local_password_set,must_change_password)
       SELECT id,id || '@synthetic.invalid',id,'fixture','user',true,'activated',true,false FROM unnest($1::text[]) id`, [users])
     await client.query(`INSERT INTO user_orgs(user_id,org_id,is_active)
@@ -207,7 +209,7 @@ describe('onboarding follow-up inbox', () => {
       SELECT id,role_id FROM unnest($1::text[]) id CROSS JOIN user_roles WHERE user_id=$2`, [users, a])
     await client.query(`INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source)
       SELECT id,'elearning',true,'platform_admin' FROM unnest($1::text[]) id`, [users])
-    await assign(6, users)
+    await assign(6, users, batchId)
     return users
   }
 
@@ -224,6 +226,177 @@ describe('onboarding follow-up inbox', () => {
     ])
     expect(delivered.rows.filter(row => row.user_id !== owner).map(row => row.user_id).sort()).toEqual(users.sort())
     expect(await receipts()).toEqual(['late', ...Array(size).fill('overdue')])
+  })
+
+  it('isolates one learner inbox failure across the event limit and retries only missing receipts', async () => {
+    const learners = await assignOverdueBatch(50)
+    // The owner takes one of the first 50 slots. Pick the first learner by
+    // the same event order instead of relying on random member UUIDs.
+    const broken = (await client.query(`SELECT user_id FROM elearning_assignment_members
+      WHERE org_id=$1 AND assignment_id=$2 ORDER BY id::text LIMIT 1`, [orgId, assignmentId])).rows[0].user_id
+    const failure = inboxOutage(new Set([broken]))
+    const pending = await scan(failure)
+    expect(pending).toEqual({ id: expect.any(String), notified: true })
+    expect(await scan(failure)).toEqual(pending)
+    const recipients = async () => (await client.query(`SELECT user_id FROM meta_record_subscription_notifications
+      WHERE record_id=$1 AND user_id <> $2 ORDER BY user_id`, [assignmentId, owner])).rows.map(row => row.user_id)
+    expect(await recipients()).toEqual(learners.filter(id => id !== broken).sort())
+    expect(await receipts()).toEqual(['late', ...Array(49).fill('overdue')])
+    expect(await scan()).toEqual({ id: null, notified: false })
+    await scan()
+    expect(await recipients()).toEqual([...learners].sort())
+    expect(await receipts()).toEqual(['late', ...Array(50).fill('overdue')])
+    expect((await inbox()).filter(row => row.message.includes('发送失败'))).toHaveLength(1)
+  })
+
+  it('keeps one incident when a whole successful page rotates ahead of 50 failed recipients', async () => {
+    await assignOverdueBatch(50)
+    await assignOverdueBatch(50, randomUUID())
+    await client.query("UPDATE elearning_assignments SET deadline=now()+interval '1 day' WHERE org_id=$1", [orgId])
+    const people = (await client.query(`SELECT user_id FROM elearning_assignment_members
+      WHERE org_id=$1 ORDER BY assignment_id, id::text`, [orgId])).rows.map(row => row.user_id)
+    expect(people).toHaveLength(100)
+    const outage = inboxOutage(new Set(people.slice(0, 50)))
+    await expect(run(outage)).rejects.toThrow('synthetic failure')
+    expect(await receipts()).toEqual([])
+    // Advance the retry order by exactly 50 slots, independent of the clock.
+    await client.query('UPDATE elearning_onboarding_rules SET last_run_at=to_timestamp(600) WHERE org_id=$1', [orgId])
+    await run(outage)
+    expect(await receipts()).toEqual(Array(50).fill('due'))
+    const deliveries = async () => (await client.query(`SELECT user_id FROM meta_record_subscription_notifications
+      WHERE user_id=ANY($1::text[]) ORDER BY user_id`, [people])).rows.map(row => row.user_id)
+    expect(await deliveries()).toEqual(people.slice(50).sort())
+    await expect(run(outage)).rejects.toThrow('synthetic failure')
+    await run()
+    await run()
+    expect(await receipts()).toHaveLength(100)
+    expect(await deliveries()).toEqual([...people].sort())
+    expect((await inbox()).filter(row => row.message.includes('发送失败'))).toHaveLength(1)
+  })
+
+  it.each([false, true])('keeps earlier batches actionable when a new assignment fails (retake %s)', async retake => {
+    await assign(6, [a])
+    if (retake) await grade(a, 'b')
+    await client.query('UPDATE users SET hire_date=current_date WHERE id=$1', [b])
+    const failure = inboxOutage(new Set([b]))
+    await scan(failure)
+    await scan(failure)
+    expect(await receipts()).toEqual(['late', retake ? 'retake' : 'overdue'])
+    const messages = await inbox()
+    expect(messages.filter(row => row.user_id === a)).toMatchObject([{ message: expect.stringContaining(retake ? '补考' : '已逾期') }])
+    expect(messages.filter(row => row.user_id === owner)).toHaveLength(2)
+    expect(messages.some(row => row.message.includes('规则执行异常'))).toBe(true)
+    expect(messages.some(row => row.message.includes('逾期未完成'))).toBe(true)
+    expect(messages.some(row => row.user_id === b)).toBe(false)
+    await scan()
+    await scan()
+    expect((await inbox()).filter(row => row.user_id === b)).toMatchObject([{ message: expect.stringContaining('新的学习任务') }])
+    expect(await receipts()).toEqual(['late', retake ? 'retake' : 'overdue'])
+  })
+
+  it('does not chase learners when the required exam credit rule is missing', async () => {
+    await assign(6)
+    await grade(a, 'b')
+    const flags = { ...env, ELEARNING_INCENTIVE_ENABLED: 'true' }
+    await runDueElearningOnboarding(db, flags)
+    expect(await receipts()).toEqual([])
+    expect(await inbox()).toMatchObject([{ user_id: owner, message: expect.stringContaining('规则执行异常') }])
+    await client.query(`INSERT INTO elearning_credit_rules (org_id,id,version,behavior,points,time_zone,status)
+      VALUES ($1,'onboarding-pass',1,'pass_exam',10,'Asia/Shanghai','active')`, [orgId])
+    await client.query('UPDATE elearning_onboarding_rules SET last_run_at=NULL WHERE org_id=$1', [orgId])
+    await runDueElearningOnboarding(db, flags)
+    expect(await receipts()).toEqual(['late', 'overdue', 'retake'])
+  })
+
+  it('rechecks a suspension between the due list and the first assignment transaction', async () => {
+    await client.query('UPDATE users SET hire_date=current_date WHERE id=$1', [a])
+    let suspended = false
+    await runDueElearningOnboarding({ ...db, transaction: async fn => {
+      if (!suspended) {
+        await changeOrganizationStatus(client, orgId, 'suspend')
+        suspended = true
+      }
+      return db.transaction(fn)
+    } }, env)
+    expect(suspended).toBe(true)
+    expect((await client.query('SELECT last_run_at,last_error FROM elearning_onboarding_rules WHERE org_id=$1', [orgId])).rows)
+      .toEqual([{ last_run_at: null, last_error: null }])
+    expect((await client.query('SELECT 1 FROM elearning_onboarding_batches WHERE org_id=$1', [orgId])).rows).toEqual([])
+    expect(await receipts()).toEqual([])
+    expect(await inbox()).toEqual([])
+    await changeOrganizationStatus(client, orgId, 'resume')
+    await runDueElearningOnboarding(db, env)
+    expect(await inbox()).toMatchObject([{ user_id: a, message: expect.stringContaining('新的学习任务') }])
+  })
+
+  it('does not take the submission lock of a timed exam while reminding a different learner', async () => {
+    await assign(6)
+    await client.query(`INSERT INTO elearning_exam_attempts
+      (id,org_id,user_id,course_version_id,course_version_item_id,exam_id,attempt_no,paper_snapshot,status,started_at,deadline_at)
+      VALUES ($1,$2,$3,$4,$5,$6,1,'{"version":1}','started',now(),now()+interval '5 minutes')`,
+    [randomUUID(), orgId, a, course.courseVersionId, course.examItemId, course.examId])
+    await run()
+    // The fixture retains the scanner's transaction locks until rollback.
+    const submitting = await pool.connect()
+    try {
+      const lock = await submitting.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired',
+        [elearningExamLockKey(orgId, a, course.examItemId)])
+      expect(lock.rows[0].acquired).toBe(true)
+    } finally {
+      submitting.release()
+    }
+    expect((await inbox()).map(row => row.user_id)).toEqual([b, owner])
+    expect(await receipts()).toEqual(['late', 'overdue'])
+  })
+
+  it('defers reminders during concurrent exam submission and rechecks the grade before sending', async () => {
+    await assign(6, [a])
+    const submitting = await pool.connect()
+    try {
+      await submitting.query('BEGIN')
+      await submitting.query('SELECT pg_advisory_xact_lock(hashtext($1))', [elearningExamLockKey(orgId, a, course.examItemId)])
+      await run()
+      expect(await receipts()).toEqual([])
+      expect(await inbox()).toEqual([])
+    } finally {
+      await submitting.query('ROLLBACK')
+      submitting.release()
+    }
+    await grade(a, 'a')
+    await run()
+    await run()
+    expect(await receipts()).toEqual(['complete'])
+    expect(await inbox()).toMatchObject([{ user_id: owner, message: expect.stringContaining('完成培训') }])
+  })
+
+  it('rechecks the organization after scheduling and before each independent notice or certificate transaction', async () => {
+    await assign(6)
+    await grade(a, 'a')
+    await publishElearningCertificateTemplate(db, { orgId, actorId: owner, requestId: randomUUID(),
+      certificateId: 'safety', name: 'Safety', templateText: '#name#', backgroundImageUrl: null })
+    await client.query("UPDATE elearning_onboarding_rules SET certificate_key='safety' WHERE org_id=$1", [orgId])
+    await client.query(`INSERT INTO elearning_credit_rules (org_id,id,version,behavior,points,time_zone,status)
+      VALUES ($1,'onboarding-pass',1,'pass_exam',10,'Asia/Shanghai','active')`, [orgId])
+    const flags = { ...env, ELEARNING_INCENTIVE_ENABLED: 'true' }
+    let turn = 0
+    await runDueElearningOnboarding({ ...db, transaction: async fn => {
+      if (++turn === 2) await changeOrganizationStatus(client, orgId, 'suspend')
+      return db.transaction(fn)
+    } }, flags)
+    expect(turn).toBeGreaterThanOrEqual(2)
+    await run()
+    expect(await inbox()).toEqual([])
+    expect(await receipts()).toEqual([])
+    expect(await listMyElearningCertificates(db, orgId, a)).toEqual([])
+    await changeOrganizationStatus(client, orgId, 'resume')
+    await client.query('UPDATE elearning_onboarding_rules SET last_run_at=NULL WHERE org_id=$1', [orgId])
+    await runDueElearningOnboarding(db, flags)
+    expect(await receipts()).toEqual(['complete', 'late', 'overdue'])
+    expect(await listMyElearningCertificates(db, orgId, a)).toHaveLength(1)
+    await changeOrganizationStatus(client, orgId, 'close')
+    await scan()
+    expect((await client.query('SELECT last_run_at FROM elearning_onboarding_rules WHERE org_id=$1', [orgId])).rows)
+      .toEqual([{ last_run_at: null }])
   })
 
   it('keeps the last learner reachable when a full page of owner events keeps failing', async () => {
