@@ -10441,6 +10441,40 @@ components:
               updatedAt:
                 type: string
                 format: date-time
+    ElearningOnboardingDingTalk:
+      type: object
+      additionalProperties: false
+      description: >
+        Organization choices for new hire training. Assignment, reminder and
+
+        retake go to learners. Completion, overdue and exception go to the
+        owner.
+
+        Delivery requires learning notifications, server dispatch, an
+        organization
+
+        DingTalk app and a linked recipient. All six default to false on
+        install.
+      required:
+        - assignment
+        - reminder
+        - retake
+        - completion
+        - overdue
+        - exception
+      properties:
+        assignment:
+          type: boolean
+        reminder:
+          type: boolean
+        retake:
+          type: boolean
+        completion:
+          type: boolean
+        overdue:
+          type: boolean
+        exception:
+          type: boolean
     ElearningAppInstallation:
       type: object
       additionalProperties: false
@@ -10459,6 +10493,12 @@ components:
           type: boolean
         canManage:
           type: boolean
+        configurationVersion:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Opaque edit version for this installation.
+        onboardingDingTalk:
+          $ref: '#/components/schemas/ElearningOnboardingDingTalk'
     ElearningCapabilities:
       type: object
       additionalProperties: false
@@ -31753,6 +31793,21 @@ paths:
         once
 
         the flag is exact 'true'.
+
+        Administrators may request onboardingDingTalk using the Prefer header.
+
+        On legacy installations without a stored selection, this field is
+        omitted
+
+        and only assignments inherit an already enabled learning notification
+        setting.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       responses:
@@ -31781,6 +31836,16 @@ paths:
         permissions,
 
         enable deployment flags, provision storage, or send notifications.
+
+        The Prefer header includes stored onboardingDingTalk choices in the
+        response.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       requestBody:
@@ -31823,6 +31888,24 @@ paths:
         learning data. New business admission stops; admitted work and necessary
 
         storage cleanup may drain. No production storage is provisioned.
+
+        Omitting onboardingDingTalk preserves saved choices. Supplying it
+        replaces
+
+        all six switches and requires expectedVersion from the most recent
+
+        administrator response (configurationVersion). Stale edits return 409.
+        The Prefer header also requests those
+
+        choices when omitted from the command. Activation times are
+        server-managed.
+      parameters:
+        - in: header
+          name: Prefer
+          schema:
+            type: string
+            enum:
+              - include="onboardingDingTalk"
       security:
         - bearerAuth: []
       requestBody:
@@ -31840,6 +31923,11 @@ paths:
                   type: boolean
                 notificationsEnabled:
                   type: boolean
+                expectedVersion:
+                  type: string
+                  pattern: ^[a-f0-9]{64}$
+                onboardingDingTalk:
+                  $ref: '#/components/schemas/ElearningOnboardingDingTalk'
       responses:
         '200':
           description: Updated state; canManage true.
@@ -31859,7 +31947,7 @@ paths:
             written.
           $ref: '#/components/responses/ElearningError'
         '409':
-          description: Application not installed.
+          description: Application not installed or configuration changed since read.
         '503':
           description: Installation authority unavailable.
   /api/elearning/capabilities:

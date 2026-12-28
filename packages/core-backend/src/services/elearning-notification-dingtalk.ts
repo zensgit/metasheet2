@@ -12,10 +12,29 @@ import {
 import { normalizeDingTalkWorkNotificationAgentId } from '../integrations/dingtalk/work-notification-settings'
 import { decryptStoredSecretValue } from '../security/encrypted-secrets'
 
-export type ElearningNotificationKind =
-  | 'assignment_reminder'
-  | 'training_available'
-  | 'result_published'
+// Only fixed copy can leave the learning center. Never interpolate learner,
+// course, assessment or provider data into a work notification.
+const NOTIFICATIONS = {
+  assignment_reminder: { role: 'learner', content: '你有待完成的学习任务，请前往 MetaSheet 学习中心查看。' },
+  training_available: { role: 'learner', content: '你有新的培训任务/报名课程，请前往 MetaSheet 学习中心查看。' },
+  result_published: { role: 'learner', content: '考试成绩已公布，请登录学习中心查看成绩及通过情况。' },
+  onboarding_due: { role: 'learner', content: '你还有未完成的新人培训任务，请前往 MetaSheet 学习中心查看。' },
+  onboarding_overdue: { role: 'learner', content: '你的新人培训任务已逾期，请尽快前往 MetaSheet 学习中心完成。' },
+  onboarding_retake: { role: 'learner', content: '你有可参加的新人培训补考，请前往 MetaSheet 学习中心查看。' },
+  onboarding_complete: { role: 'owner', content: '已有学员完成新人培训，请在 MetaSheet 查看培训记录。' },
+  onboarding_late: { role: 'owner', content: '有学员逾期未完成新人培训，请在 MetaSheet 查看培训记录。' },
+  onboarding_exception: { role: 'owner', content: '有学员的新人培训考试需要跟进，请在 MetaSheet 查看培训记录。' },
+  onboarding_rule_error: { role: 'owner', content: '新人培训规则执行异常，请在 MetaSheet 检查课程和规则设置。' },
+  onboarding_delivery_error: { role: 'owner', content: '新人培训钉钉通知发送失败或结果待确认，请在 MetaSheet 检查通知配置和培训记录。' },
+} as const
+
+export type ElearningNotificationKind = keyof typeof NOTIFICATIONS
+
+export function elearningNotificationRole(kind: unknown): 'learner' | 'owner' | undefined {
+  return typeof kind === 'string' && Object.hasOwn(NOTIFICATIONS, kind)
+    ? NOTIFICATIONS[kind as ElearningNotificationKind].role
+    : undefined
+}
 
 export interface ElearningDingTalkNotificationInput {
   orgId: string
@@ -57,6 +76,9 @@ type SendWorkNotification = (
 export interface ElearningDingTalkNotificationDeps {
   fetchAccessToken?: FetchAccessToken
   sendWorkNotification?: SendWorkNotification
+  enabled?: () => boolean
+  recheckEligibility?: (lockedQuery?: ElearningDingTalkNotificationQuery) => Promise<boolean>
+  recheckLease?: (lockedQuery?: ElearningDingTalkNotificationQuery) => Promise<boolean>
 }
 
 type PreparedDestination = {
@@ -70,25 +92,7 @@ type DestinationLookup =
   | { outcome: 'failed'; code: string }
 
 const NOTIFICATION_TITLE = 'MetaSheet 学习提醒'
-const ASSIGNMENT_REMINDER_CONTENT =
-  '你有待完成的学习任务，请前往 MetaSheet 学习中心查看。'
-const TRAINING_AVAILABLE_CONTENT =
-  '你有新的培训任务/报名课程，请前往 MetaSheet 学习中心查看。'
-const RESULT_PUBLISHED_CONTENT =
-  '考试成绩已公布，请登录学习中心查看成绩及通过情况。'
-
-function notificationContent(kind: ElearningNotificationKind): string {
-  switch (kind) {
-    case 'assignment_reminder':
-      return ASSIGNMENT_REMINDER_CONTENT
-    case 'training_available':
-      return TRAINING_AVAILABLE_CONTENT
-    case 'result_published':
-      return RESULT_PUBLISHED_CONTENT
-  }
-  const unreachable: never = kind
-  return unreachable
-}
+const THROTTLE_BACKOFF_MS = 1_000
 
 function normalizeRequiredText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -189,7 +193,13 @@ async function lookupDestination(
   }
   const integrationId = normalizeRequiredText(row.integration_id)
   const dingtalkUserId = normalizeRequiredText(row.dingtalk_user_id)
+  // asyncsend_v2 accepts a comma-delimited list. A single binding must
+  // never turn one learner or owner notification into a broadcast.
+  if (/[,\r\n]/.test(dingtalkUserId)) return { outcome: 'failed', code: 'RECIPIENT_IDENTITY_UNAVAILABLE' }
   const integrationConfig = parseConfig(row.integration_config)
+  if (integrationConfig?.connectionDisabled === true) {
+    return { outcome: 'failed', code: 'DIRECTORY_CONNECTION_DISABLED' }
+  }
   let messageConfig: DingTalkMessageConfig | null = null
   try {
     messageConfig = integrationConfig
@@ -219,12 +229,34 @@ function isSameDestination(
     && expected.messageConfig.baseUrl === actual.messageConfig.baseUrl
 }
 
-function classifySendFailure(error: unknown): ElearningDingTalkSendOutcome {
-  if (error instanceof DirectoryConnectionError) return { outcome: 'failed', code: error.code }
+type SendAttempt = ElearningDingTalkSendOutcome | { outcome: 'throttled' }
+
+function classifySendFailure(error: unknown): SendAttempt {
   if (isDingTalkOutcomeUnknown(error)) {
     return {
       outcome: 'outcome_unknown',
       code: 'DINGTALK_SEND_OUTCOME_UNKNOWN',
+    }
+  }
+  if (error instanceof DirectoryConnectionError) {
+    // App lock timeout precedes HTTP. A failure to finalize an actual send
+    // is classified above and must never enter this retry path.
+    return error.code === 'DIRECTORY_CONNECTION_BUSY'
+      ? { outcome: 'throttled' } : { outcome: 'failed', code: error.code }
+  }
+  if (error instanceof DingTalkBusinessError || (error instanceof DingTalkRequestError && error.statusCode === 429)) {
+    // A bare proxy 429, contradictory response or task receipt is not proof
+    // that DingTalk rejected the work before accepting it.
+    const body = error.responseBody
+    const codes = [body?.errcode, body?.code].filter(code => code != null)
+    if (body?.task_id != null || body?.taskId != null || body?.result != null || body?.success === true) {
+      return { outcome: 'outcome_unknown', code: 'DINGTALK_SEND_OUTCOME_UNKNOWN' }
+    }
+    if (codes.length && codes.every(code => code === 90018 || code === '90018' || code === 429 || code === '429')) {
+      return { outcome: 'throttled' }
+    }
+    if (error instanceof DingTalkRequestError) {
+      return { outcome: 'outcome_unknown', code: 'DINGTALK_SEND_OUTCOME_UNKNOWN' }
     }
   }
   if (error instanceof DingTalkBusinessError) {
@@ -233,7 +265,7 @@ function classifySendFailure(error: unknown): ElearningDingTalkSendOutcome {
       code: 'DINGTALK_SEND_REJECTED',
     }
   }
-  if (error instanceof DingTalkRequestError && error.statusCode < 500) {
+  if (error instanceof DingTalkRequestError && error.statusCode < 500 && error.statusCode !== 408) {
     return {
       outcome: 'failed',
       code: 'DINGTALK_SEND_REJECTED',
@@ -252,16 +284,16 @@ export async function prepareElearningDingTalkNotification(
 ): Promise<ElearningDingTalkPreparationOutcome> {
   const orgId = normalizeRequiredText(input?.orgId)
   const recipientUserId = normalizeRequiredText(input?.recipientUserId)
-  if (
-    !orgId
-    || !recipientUserId
-    || ![
-      'assignment_reminder',
-      'training_available',
-      'result_published',
-    ].includes(input?.kind)
-  ) {
+  const kind = input?.kind
+  if (!orgId || !recipientUserId || !elearningNotificationRole(kind)) {
     return { outcome: 'failed', code: 'INVALID_INPUT' }
+  }
+  const onboarding = kind.startsWith('onboarding_')
+  const enabled = deps.enabled ?? (() => !onboarding)
+  const recheckEligibility = deps.recheckEligibility
+  const recheckLease = deps.recheckLease
+  if (!enabled() || (onboarding && (!recheckEligibility || !recheckLease))) {
+    return { outcome: 'retryable', code: 'NOTIFICATION_DISABLED' }
   }
 
   let initialLookup: DestinationLookup
@@ -277,7 +309,10 @@ export async function prepareElearningDingTalkNotification(
   }
   const destination = initialLookup.destination
 
-  const fetchAccessToken = deps.fetchAccessToken ?? fetchDingTalkAppAccessToken
+  if (!enabled()) return { outcome: 'retryable', code: 'NOTIFICATION_DISABLED' }
+  const fetchAccessToken: FetchAccessToken = deps.fetchAccessToken ?? (config => fetchDingTalkAppAccessToken(config, {
+    connectionAppKey: config.appKey, connectionIntegrationId: destination.integrationId, logUpstreamMessage: false,
+  }))
   let accessToken: string
   try {
     accessToken = await fetchAccessToken(destination.messageConfig)
@@ -304,46 +339,88 @@ export async function prepareElearningDingTalkNotification(
     return { outcome: 'failed', code: 'RECIPIENT_IDENTITY_CHANGED' }
   }
 
-  const sendWorkNotification = deps.sendWorkNotification
-    ?? sendDingTalkWorkNotification
+  const guard = async (canSend: () => boolean, lockedQuery?: ElearningDingTalkNotificationQuery):
+    Promise<ElearningDingTalkSendOutcome | null> => {
+    if (!canSend()) return { outcome: 'failed', code: 'NOTIFICATION_DISABLED' }
+    let immediateLookup: DestinationLookup
+    try {
+      immediateLookup = await lookupDestination(lockedQuery ?? query, orgId, recipientUserId)
+    } catch {
+      return { outcome: 'failed', code: 'DIRECTORY_REVALIDATION_UNAVAILABLE' }
+    }
+    if (
+      immediateLookup.outcome !== 'ready'
+      || !isSameDestination(destination, immediateLookup.destination)
+    ) {
+      return { outcome: 'failed', code: 'RECIPIENT_IDENTITY_CHANGED' }
+    }
+    try {
+      if (recheckEligibility && !await recheckEligibility(lockedQuery)) {
+        return { outcome: 'failed', code: 'NOTIFICATION_INELIGIBLE' }
+      }
+    } catch {
+      return { outcome: 'failed', code: 'NOTIFICATION_ELIGIBILITY_UNAVAILABLE' }
+    }
+    // A slow eligibility read or a throttle backoff may outlive the lease.
+    // Only its current owner can send, even if the learner is still eligible.
+    if (recheckLease && !await recheckLease(lockedQuery)) {
+      return { outcome: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' }
+    }
+    if (!canSend()) return { outcome: 'failed', code: 'NOTIFICATION_DISABLED' }
+    return null
+  }
+  const sendOnce = async (canSend: () => boolean): Promise<SendAttempt> => {
+    const denied = await guard(canSend)
+    if (denied) return denied
+    let blocked: ElearningDingTalkSendOutcome | null = null
+    const sendWorkNotification: SendWorkNotification = deps.sendWorkNotification
+      ?? ((token, message, config) => sendDingTalkWorkNotification(token, message, config, {
+        logUpstreamMessage: false,
+        // The app lock may have delayed delivery. Reuse that transaction
+        // instead of acquiring a second connection while holding the lock.
+        beforeWorkNotificationSend: async lockedQuery => {
+          if (!canSend()) throw new Error('NOTIFICATION_LEASE_EXPIRED')
+          blocked = await guard(canSend, lockedQuery)
+          if (blocked) throw new Error('NOTIFICATION_BLOCKED')
+        },
+        fetchFn: async (url, init) => {
+          if (!canSend()) throw new Error('NOTIFICATION_DISABLED')
+          return fetch(url, init)
+        },
+      }))
+    try {
+      const result = await sendWorkNotification(
+        accessToken,
+        {
+          userIds: [destination.dingtalkUserId],
+          title: NOTIFICATION_TITLE,
+          content: NOTIFICATIONS[kind].content,
+        },
+        { ...destination.messageConfig, integrationId: destination.integrationId },
+      )
+      if (!normalizeRequiredText(result?.taskId)) {
+        return { outcome: 'outcome_unknown', code: 'DINGTALK_SEND_RESPONSE_INVALID' }
+      }
+      return { outcome: 'sent' }
+    } catch (error) {
+      return blocked ?? classifySendFailure(error)
+    }
+  }
 
   return {
     outcome: 'prepared',
-    send: async (enabled = () => true) => {
-      if (!enabled()) return { outcome: 'failed', code: 'NOTIFICATION_DISABLED' }
-      let immediateLookup: DestinationLookup
-      try {
-        immediateLookup = await lookupDestination(query, orgId, recipientUserId)
-      } catch {
-        return { outcome: 'failed', code: 'DIRECTORY_REVALIDATION_UNAVAILABLE' }
+    send: async (gate) => {
+      const canSend = gate && gate !== enabled ? () => enabled() && gate() : enabled
+      let attempt = await sendOnce(canSend)
+      // Keep the same committed effect claim. Only an explicit pre-send
+      // rate refusal gets one more attempt, with all live guards repeated.
+      if (attempt.outcome === 'throttled' && recheckEligibility && recheckLease) {
+        await new Promise(resolve => setTimeout(resolve, THROTTLE_BACKOFF_MS))
+        attempt = await sendOnce(canSend)
       }
-      if (
-        immediateLookup.outcome !== 'ready'
-        || !isSameDestination(destination, immediateLookup.destination)
-      ) {
-        return { outcome: 'failed', code: 'RECIPIENT_IDENTITY_CHANGED' }
-      }
-      if (!enabled()) return { outcome: 'failed', code: 'NOTIFICATION_DISABLED' }
-      try {
-        const result = await sendWorkNotification(
-          accessToken,
-          {
-            userIds: [destination.dingtalkUserId],
-            title: NOTIFICATION_TITLE,
-            content: notificationContent(input.kind),
-          },
-          { ...destination.messageConfig, integrationId: destination.integrationId },
-        )
-        if (!normalizeRequiredText(result?.taskId)) {
-          return {
-            outcome: 'outcome_unknown',
-            code: 'DINGTALK_SEND_RESPONSE_INVALID',
-          }
-        }
-        return { outcome: 'sent' }
-      } catch (error) {
-        return classifySendFailure(error)
-      }
+      return attempt.outcome === 'throttled'
+        ? { outcome: 'failed', code: 'DINGTALK_SEND_REJECTED' }
+        : attempt
     },
   }
 }

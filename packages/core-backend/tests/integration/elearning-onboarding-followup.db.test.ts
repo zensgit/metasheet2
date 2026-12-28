@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { Pool, type PoolClient } from 'pg'
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DingTalkBusinessError } from '../../src/integrations/dingtalk/client'
+import { changeElearningAppInstallation } from '../../src/services/elearning-app-installation'
 import type { ElearningBatchAssignmentDb } from '../../src/services/elearning-batch-assignment'
 import { publishElearningCourse } from '../../src/services/elearning-course-publish'
 import { assignElearningDirect } from '../../src/services/elearning-direct-assignment'
@@ -9,9 +12,14 @@ import { recordElearningHeartbeat, startElearningWatch } from '../../src/service
 import { saveElearningExamAnswers, settleExpiredElearningExamAttempt, startElearningExam, submitElearningExam } from '../../src/services/elearning-exam'
 import { elearningExamLockKey, freezeElearningPaperSnapshot } from '../../src/services/elearning-exam-domain'
 import { listMyElearningCertificates, publishElearningCertificateTemplate } from '../../src/services/elearning-certificate-surface'
-import { runDueElearningOnboarding } from '../../src/services/elearning-onboarding'
+import { changeOnboardingState, runDueElearningOnboarding } from '../../src/services/elearning-onboarding'
 import { readOnboardingRecords } from '../../src/services/elearning-assignment-results-source'
 import { runOnboardingFollowups } from '../../src/services/elearning-onboarding-followup'
+import { prepareElearningDingTalkNotification } from '../../src/services/elearning-notification-dingtalk'
+import { dispatchElearningNotification, isElearningNotificationDispatchEnabled,
+  type ElearningNotificationDispatchInput } from '../../src/services/elearning-notification-dispatch'
+import { checkElearningEventNotificationEligibility, collectElearningNotificationEvents,
+  type CheckElearningEventNotificationEligibilityInput } from '../../src/services/elearning-notification-events'
 import { ownershipBasis } from '../org-isolation/ownership'
 import { changeOrganizationStatus } from '../../src/org/org-registry'
 
@@ -21,7 +29,7 @@ const pool = new Pool({ connectionString: DATABASE_URL })
 const orgId = 'training-' + randomUUID()
 const owner = orgId + '-owner'
 const a = orgId + '-a', b = orgId + '-b'
-const assignmentId = randomUUID()
+const assignmentId: string = randomUUID()
 const env = {
   ELEARNING_ENABLED: 'true', ELEARNING_CONTENT_ENABLED: 'true', ELEARNING_MEDIA_ENABLED: 'true',
   ELEARNING_ASSIGNMENT_ENABLED: 'true', ELEARNING_ASSESSMENT_ENABLED: 'true', ELEARNING_ONBOARDING_ENABLED: 'true',
@@ -68,9 +76,9 @@ function inboxOutage(target: 'learners' | 'owner' | 'all' | Set<string>): Elearn
   })) }
 }
 
-async function scan(target = db) {
+async function scan(target = db, flags = env) {
   await client.query('UPDATE elearning_onboarding_rules SET last_run_at=NULL WHERE org_id=$1', [orgId])
-  await runDueElearningOnboarding(target, env)
+  await runDueElearningOnboarding(target, flags)
   return (await client.query(`SELECT followup_failure_id AS id, followup_failure_notified AS notified
     FROM elearning_onboarding_rules WHERE org_id=$1`, [orgId])).rows[0]
 }
@@ -173,6 +181,401 @@ async function expire(userId: string, manual = false, historical = false) {
   expect(result.rows[0]).toMatchObject({ status: manual ? 'awaiting_manual' : 'graded', expired_at: expect.any(Date) })
   return attemptId
 }
+
+describe('onboarding DingTalk delivery through the plugin runtime', () => {
+  const { runNotificationRuntimeTick } = createRequire(__filename)('../../../../plugins/plugin-elearning/lib/notification-runtime.cjs')
+  const since = '2000-01-01T00:00:00.000Z'
+  const flags = { ...env, ELEARNING_NOTIFICATIONS_ENABLED: 'true', ELEARNING_NOTIFICATIONS_SINCE: since }
+  const all = { assignment: true, reminder: true, retake: true, completion: true, overdue: true, exception: true }
+  const integration = randomUUID()
+  const external = (id: string) => 'synthetic-' + id
+  const token = vi.fn<[], Promise<string>>()
+  const response = vi.fn<[], Promise<{ taskId: string; raw: Record<string, unknown> }>>()
+  const sent: { kind: string; userIds: string[]; integrationId?: string; content: string }[] = []
+  const collect = () => collectElearningNotificationEvents(db, { since, assignments: true }, flags)
+  const rescan = (target = db) => scan(target, flags)
+  const configure = (changes: Partial<typeof all>) => changeElearningAppInstallation(db,
+    { orgId, actorId: owner, isGlobalAdmin: true },
+    { enabled: true, notificationsEnabled: true, onboardingDingTalk: { ...all, ...changes } })
+
+  async function directory(tenant: string, id: string, users: string[]) {
+    await client.query(`INSERT INTO directory_integrations(id,org_id,name,corp_id,config)
+      VALUES ($1,$2,'Synthetic',$3,jsonb_build_object('appKey',gen_random_uuid()::text,
+        'appSecret',gen_random_uuid()::text,'workNotificationAgentId','1'))`, [id, tenant, randomUUID()])
+    for (const user of users) {
+      const account = randomUUID()
+      await client.query(`INSERT INTO directory_accounts(id,integration_id,external_user_id,external_key,name)
+        VALUES ($1,$2,$3,$4,'Synthetic')`, [account, id, tenant === orgId ? external(user) : 'other-' + user, randomUUID()])
+      await client.query(`INSERT INTO directory_account_links(directory_account_id,local_user_id,link_status)
+        VALUES ($1,$2,'linked')`, [account, user])
+    }
+  }
+
+  beforeEach(async () => {
+    sent.length = 0
+    token.mockReset().mockResolvedValue('synthetic-token')
+    response.mockReset().mockImplementation(async () => ({ taskId: randomUUID(), raw: {} }))
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('external transport forbidden')))
+    // Restrict the global scheduler, collector and claim SQL to this transaction's fixture.
+    await client.query("SELECT set_config('test.onboarding_org', $1, true)", [orgId])
+    await client.query(`CREATE TEMP VIEW platform_app_instances AS
+      SELECT * FROM platform_app_instances WHERE tenant_id = current_setting('test.onboarding_org')`)
+    await client.query(`UPDATE platform_app_instances SET config_json=$2::jsonb WHERE tenant_id=$1`, [orgId,
+      JSON.stringify({ notificationsEnabled: true, onboardingDingTalk: all,
+        onboardingDingTalkSince: Object.fromEntries(Object.keys(all).map(key => [key, since])) })])
+    await directory(orgId, integration, [owner, a, b])
+  })
+  afterEach(() => {
+    const transport = globalThis.fetch
+    vi.unstubAllGlobals()
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  async function tick() {
+    // now() is frozen at BEGIN. Expose only work that is due by wall time, preserving retry backoff.
+    await client.query(`UPDATE elearning_notification_deliveries SET next_attempt_at=now()
+      WHERE org_id=$1 AND status='pending' AND next_attempt_at <= clock_timestamp()`, [orgId])
+    return runNotificationRuntimeTick({
+      database: db, workerId: 'synthetic', isEnabled: () => isElearningNotificationDispatchEnabled(flags),
+      eligibility: { check: (input: CheckElearningEventNotificationEligibilityInput) =>
+        checkElearningEventNotificationEligibility(db, input, { signalSuspension: true, env: flags }) },
+      dispatch: { dispatch: (input: ElearningNotificationDispatchInput) => dispatchElearningNotification(db, input, {
+        env: flags,
+        prepare: (query, recipient, guards) => prepareElearningDingTalkNotification(query, recipient, {
+          ...guards,
+          fetchAccessToken: token,
+          sendWorkNotification: async (_token, message, config) => {
+            sent.push({ kind: recipient.kind, userIds: message.userIds, integrationId: config.integrationId,
+              content: message.content })
+            return response()
+          },
+        }),
+      }) },
+    })
+  }
+
+  const queue = async () => (await client.query(`SELECT kind, recipient_role, recipient_user_id, payload,
+    status, dispatch_state, attempt_count, last_error FROM elearning_notification_deliveries
+    WHERE org_id=$1 ORDER BY kind, recipient_user_id`, [orgId])).rows
+
+  async function expectDelivered(expected: [string, string, RegExp][]) {
+    const rows = await queue()
+    expect(rows).toHaveLength(expected.length)
+    expect(sent).toHaveLength(expected.length)
+    for (const [kind, user, content] of expected) {
+      expect(rows).toContainEqual(expect.objectContaining({ kind, recipient_user_id: user, payload: {},
+        recipient_role: user === owner ? 'owner' : 'learner', status: 'sent', dispatch_state: 'sent', last_error: null }))
+      expect(sent).toContainEqual({ kind, userIds: [external(user)], integrationId: integration,
+        content: expect.stringMatching(content) })
+    }
+    for (const message of sent) {
+      expect(message.content).not.toContain(orgId)
+      expect(message.content).not.toMatch(/Synthetic orientation|Pick one|@synthetic|分数|答案/)
+    }
+    expect(await tick()).toMatchObject({ claimed: 0 })
+    expect(sent).toHaveLength(expected.length)
+  }
+
+  it('assigns matching hires once and resolves only the current organization directory identity', async () => {
+    const other = orgId + '-other'
+    await client.query(`UPDATE users SET hire_date=current_date, department='Assembly', position='Operator'
+      WHERE id=ANY($1::text[])`, [[a, b]])
+    await client.query("UPDATE users SET department='Sales' WHERE id=$1", [b])
+    await client.query(`UPDATE elearning_onboarding_rules SET department='Assembly', position='Operator'
+      WHERE org_id=$1`, [orgId])
+    await rescan()
+    await client.query("UPDATE users SET department='Assembly' WHERE id=$1", [b])
+    await client.query('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES($1,$2,true)', [b, other])
+    await directory(other, randomUUID(), [a])
+    await rescan()
+    expect(await inbox()).toMatchObject([{ user_id: a }])
+    expect(await collect()).toEqual({ inserted: 1 })
+    expect(await collect()).toEqual({ inserted: 0 })
+    expect(await tick()).toMatchObject({ claimed: 1, sent: 1 })
+    await expectDelivered([['training_available', a, /新的培训任务/]])
+  })
+
+  it('retains independent published results with all six onboarding options disabled', async () => {
+    await configure({ assignment: false, reminder: false, retake: false, completion: false, overdue: false, exception: false })
+    await assign(1, [a])
+    await grade(a, 'b')
+    await rescan()
+    const sources = { since, assignments: true, enrollments: true, results: true }
+    expect(await collectElearningNotificationEvents(db, sources, flags)).toEqual({ inserted: 1 })
+    expect(await collectElearningNotificationEvents(db, sources, flags)).toEqual({ inserted: 0 })
+    expect(await tick()).toMatchObject({ sent: 1 })
+    await expectDelivered([['result_published', a, /成绩已公布/]])
+  })
+
+  it('stops both queued assignments and follow-ups if the owner loses authority', async () => {
+    await assign(2, [a])
+    await rescan()
+    expect(await collect()).toEqual({ inserted: 1 })
+    await client.query("UPDATE users SET role='user' WHERE id=$1", [owner])
+    expect(await tick()).toMatchObject({ claimed: 2, sent: 0 })
+    expect(token).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  })
+
+  it('does not backfill a terminal learner failure when the owner opts in after the failure', async () => {
+    await configure({ exception: false })
+    await assign(2, [a])
+    await rescan()
+    response.mockRejectedValueOnce(new Error('synthetic lost response'))
+    expect(await tick()).toMatchObject({ claimed: 1, outcomeUnknown: 1 })
+    await configure({})
+    await rescan()
+    await rescan()
+    expect((await inbox()).filter(row => row.user_id === owner)).toHaveLength(1)
+    expect(await tick()).toMatchObject({ claimed: 0 })
+    expect(sent.map(row => row.kind)).toEqual(['onboarding_due'])
+  })
+
+  it('sends due and overdue prompts to learners and a single late notice to the owner', async () => {
+    await assign(2, [a])
+    await assign(6, [b], randomUUID())
+    await rescan()
+    await rescan()
+    expect(await tick()).toMatchObject({ claimed: 3, sent: 3 })
+    await expectDelivered([
+      ['onboarding_due', a, /未完成/], ['onboarding_overdue', b, /已逾期/], ['onboarding_late', owner, /逾期未完成/],
+    ])
+  })
+
+  it('routes a retake to the learner and completion and exhausted attempts to the owner', async () => {
+    await assign(1)
+    await grade(a, 'a')
+    await grade(b, 'b')
+    await rescan()
+    expect(await tick()).toMatchObject({ sent: 2 })
+    const attempt = await startElearningExam(db, { orgId, userId: b, itemId: course.examItemId }, env)
+    await submitElearningExam(db, { orgId, userId: b, attemptId: attempt.attemptId,
+      answers: { [attempt.paper.questions[0].questionRevisionId]: ['b'] } }, { env })
+    await rescan()
+    await rescan()
+    expect(await tick()).toMatchObject({ sent: 1 })
+    await expectDelivered([
+      ['onboarding_complete', owner, /完成新人培训/], ['onboarding_retake', b, /补考/], ['onboarding_exception', owner, /跟进/],
+    ])
+  })
+
+  it('rolls back failed inbox prompts, alerts the owner once per issue, and recovers the missing prompt', async () => {
+    await assign(2, [a])
+    await client.query('UPDATE users SET hire_date=current_date WHERE id=$1', [b])
+    const outage = inboxOutage('learners')
+    await rescan(outage)
+    await rescan(outage)
+    expect(await receipts()).toEqual([])
+    expect(await tick()).toMatchObject({ claimed: 2, sent: 2 })
+    await rescan()
+    expect(await receipts()).toEqual(['due'])
+    expect(await tick()).toMatchObject({ claimed: 1, sent: 1 })
+    await expectDelivered([
+      ['onboarding_rule_error', owner, /规则执行异常/], ['onboarding_delivery_error', owner, /通知发送失败/],
+      ['onboarding_due', a, /未完成/],
+    ])
+  })
+
+  it('rolls the receipt and inbox back with a failed queue write so the next scan can recover both', async () => {
+    await assign(2, [a])
+    await rescan({ ...db, transaction: fn => db.transaction(tx => fn({
+      query: (sql, args) => sql.includes('INSERT INTO elearning_notification_deliveries') && args?.includes('onboarding_due')
+        ? tx.query('SELECT 1/0') : tx.query(sql, args),
+    })) })
+    expect(await receipts()).toEqual([])
+    expect(await inbox()).toMatchObject([{ user_id: owner }])
+    expect(await queue()).toMatchObject([{ kind: 'onboarding_delivery_error', recipient_user_id: owner }])
+    await rescan()
+    await rescan()
+    expect(await receipts()).toEqual(['due'])
+    expect(await inbox()).toMatchObject([{ user_id: a }, { user_id: owner }])
+    expect(await tick()).toMatchObject({ claimed: 2, sent: 2 })
+    await expectDelivered([['onboarding_delivery_error', owner, /通知发送失败/], ['onboarding_due', a, /未完成/]])
+  })
+
+  it('honors separate opt-ins and excludes earlier assignments and queued alerts after re-enabling', async () => {
+    await configure({ assignment: false, reminder: false })
+    await assign(6, [a])
+    await rescan()
+    expect(await collect()).toEqual({ inserted: 0 })
+    expect(await receipts()).toEqual(['late', 'overdue'])
+    expect(await queue()).toMatchObject([{ kind: 'onboarding_late', status: 'pending' }])
+    await configure({ overdue: false })
+    await configure({})
+    expect(await collect()).toEqual({ inserted: 0 })
+    expect(await tick()).toMatchObject({ claimed: 1, failed: 1, sent: 0 })
+    expect(token).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  })
+
+  it('disables queued onboarding assignments without suppressing direct assignments for the same course', async () => {
+    await assign(0, [a])
+    await assignElearningDirect(db, { orgId, actorId: owner, targetUserId: b, courseVersionId: course.courseVersionId,
+      sourceKey: randomUUID() })
+    expect(await collect()).toEqual({ inserted: 2 })
+    await configure({ assignment: false })
+    expect(await tick()).toMatchObject({ claimed: 2, sent: 1, failed: 1 })
+    expect(await queue()).toMatchObject([
+      { kind: 'training_available', recipient_user_id: a, status: 'failed', dispatch_state: 'idle' },
+      { kind: 'training_available', recipient_user_id: b, status: 'sent', dispatch_state: 'sent' },
+    ])
+    expect(token).toHaveBeenCalledOnce()
+    expect(sent).toMatchObject([{ userIds: [external(b)], integrationId: integration }])
+  })
+
+  it('checks the onboarding switch when collecting and dispatching automated assignments', async () => {
+    await assign(0, [a])
+    const off = { ...flags, ELEARNING_ONBOARDING_ENABLED: 'false' }
+    expect(await collectElearningNotificationEvents(db, { since, assignments: true }, off)).toEqual({ inserted: 0 })
+    expect(await collect()).toEqual({ inserted: 1 })
+    const { id } = (await client.query('SELECT id FROM elearning_notification_deliveries WHERE org_id=$1', [orgId])).rows[0]
+    expect(await checkElearningEventNotificationEligibility(db, { orgId, deliveryId: id, recipientUserId: a }, { env: off }))
+      .toBe(false)
+  })
+
+  it('keeps a grouped completion when the first learner is revoked before dispatch', async () => {
+    await assign(1)
+    await grade(a, 'a')
+    await grade(b, 'a')
+    await rescan()
+    expect(await receipts()).toEqual(['complete', 'complete'])
+    await client.query(`UPDATE elearning_assignment_members SET revoked_at=now(), revoked_by=$1, revocation_reason='fixture'
+      WHERE org_id=$2 AND id=(SELECT id FROM elearning_assignment_members WHERE org_id=$2 ORDER BY id LIMIT 1)`, [owner, orgId])
+    expect(await tick()).toMatchObject({ sent: 1 })
+    await expectDelivered([['onboarding_complete', owner, /完成新人培训/]])
+  })
+
+  it('does not backfill earlier completions or overdue notices when enabling a category before the next scan', async () => {
+    await configure({ completion: false, overdue: false })
+    await assign(6)
+    await grade(a, 'a')
+    await configure({})
+    await rescan()
+    expect(await receipts()).toEqual(['complete', 'late', 'overdue'])
+    expect(await tick()).toMatchObject({ sent: 1 })
+    await expectDelivered([['onboarding_overdue', b, /已逾期/]])
+  })
+
+  it.each(['learners', 'all'] as const)('retargets an open %s inbox outage on pause and resume, releasing it after recovery', async target => {
+    await assign(2, [a])
+    expect(await rescan(inboxOutage(target))).toMatchObject({ notified: target === 'learners' })
+    await changeOnboardingState(db, { orgId, actorId: owner }, course.courseVersionId, false, flags)
+    await client.query("UPDATE users SET role='user' WHERE id=$1", [owner])
+    await client.query("UPDATE users SET role='admin' WHERE id=$1", [b])
+    await changeOnboardingState(db, { orgId, actorId: b }, course.courseVersionId, true, flags)
+    expect(await rescan()).toEqual({ id: null, notified: false })
+    await rescan()
+    expect(await tick()).toMatchObject({ claimed: 3, failed: 1, sent: 2 })
+    expect(sent.filter(row => row.kind === 'onboarding_delivery_error').map(row => row.userIds)).toEqual([[external(b)]])
+    expect(await tick()).toMatchObject({ claimed: 0 })
+  })
+
+  it('honors opt-out while checking the current owner, even after the eligibility read', async () => {
+    await assign(1, [a])
+    await grade(a, 'a')
+    await rescan()
+    const { id } = (await client.query('SELECT id FROM elearning_notification_deliveries WHERE org_id=$1', [orgId])).rows[0]
+    let switched = false
+    const delayed = { query: async (sql: string, params?: unknown[]) => {
+      const result = await db.query(sql, params)
+      if (sql.includes('eligibility-source')) {
+        await configure({ completion: false })
+        switched = true
+      }
+      return result
+    } }
+    expect(await checkElearningEventNotificationEligibility(delayed,
+      { orgId, deliveryId: id, recipientUserId: owner }, { env: flags })).toBe(false)
+    expect(switched).toBe(true)
+    expect(await tick()).toMatchObject({ sent: 0 })
+    expect(token).not.toHaveBeenCalled()
+  })
+
+  it('alerts via DingTalk while the trainer inbox is offline, without repeating on recovery', async () => {
+    await assign(2, [a])
+    await rescan()
+    response.mockRejectedValueOnce(new Error('unknown transport result'))
+    expect(await tick()).toMatchObject({ claimed: 1 })
+    await rescan(inboxOutage('owner'))
+    await rescan(inboxOutage('owner'))
+    expect(await tick()).toMatchObject({ sent: 1 })
+    await rescan()
+    await rescan()
+    expect(await tick()).toMatchObject({ claimed: 0 })
+    expect(sent.filter(row => row.kind === 'onboarding_delivery_error')).toHaveLength(1)
+    expect((await inbox()).filter(row => row.user_id === owner)).toHaveLength(1)
+  })
+
+  it('holds the queue during organization suspension and rechecks assignment revocation after token lookup', async () => {
+    await assign(2, [a])
+    await rescan()
+    await changeOrganizationStatus(client, orgId, 'suspend')
+    expect(await tick()).toMatchObject({ claimed: 0 })
+    expect(token).not.toHaveBeenCalled()
+    await changeOrganizationStatus(client, orgId, 'resume')
+    token.mockImplementationOnce(async () => {
+      await client.query(`UPDATE elearning_assignment_members SET revoked_at=now(), revoked_by=$1, revocation_reason='fixture'
+        WHERE org_id=$2 AND user_id=$3`, [owner, orgId, a])
+      return 'synthetic-token'
+    })
+    expect(await tick()).toMatchObject({ claimed: 1, failed: 1 })
+    expect(token).toHaveBeenCalledOnce()
+    expect(sent).toEqual([])
+  })
+
+  it.each(['rule paused', 'owner demoted', 'category disabled'])('drops stale owner alerts before provider lookup: %s', async reason => {
+    await assign(1, [a])
+    await grade(a, 'a')
+    await rescan()
+    expect(await queue()).toMatchObject([{ kind: 'onboarding_complete', status: 'pending' }])
+    if (reason === 'rule paused') await client.query('UPDATE elearning_onboarding_rules SET enabled=false WHERE org_id=$1', [orgId])
+    if (reason === 'owner demoted') await client.query("UPDATE users SET role='user' WHERE id=$1", [owner])
+    if (reason === 'category disabled') await configure({ completion: false })
+    expect(await tick()).toMatchObject({ claimed: 1, failed: 1, sent: 0 })
+    expect(token).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+  })
+
+  it('backs off on token failure, then sends exactly once when retry is due', async () => {
+    await assign(2, [a])
+    await rescan()
+    token.mockRejectedValueOnce(new Error('synthetic token outage'))
+    expect(await tick()).toMatchObject({ retrying: 1 })
+    expect(await queue()).toMatchObject([{ status: 'retrying', dispatch_state: 'idle', last_error: 'DINGTALK_TOKEN_UNAVAILABLE' }])
+    expect(await tick()).toMatchObject({ claimed: 0 })
+    expect(sent).toEqual([])
+    await client.query("UPDATE elearning_notification_deliveries SET next_attempt_at=now() WHERE org_id=$1 AND status='retrying'", [orgId])
+    await rescan()
+    expect(await tick()).toMatchObject({ claimed: 1, sent: 1 })
+    expect(await queue()).toMatchObject([{ attempt_count: 2 }])
+    await expectDelivered([['onboarding_due', a, /未完成/]])
+  })
+
+  it('groups terminal and uncertain deliveries for the owner without replaying or recursively alerting', async () => {
+    await assign(2)
+    await rescan()
+    response.mockRejectedValueOnce(new DingTalkBusinessError('synthetic rejection', { errcode: 40001 }))
+    response.mockRejectedValueOnce(new Error('synthetic lost response'))
+    expect(await tick()).toMatchObject({ claimed: 2, failed: 1, outcomeUnknown: 1 })
+    expect(await queue()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'failed', dispatch_state: 'failed', attempt_count: 1 }),
+      expect.objectContaining({ status: 'outcome_unknown', dispatch_state: 'claimed', attempt_count: 1 }),
+    ]))
+    const ownerAlerts = async () => (await inbox()).filter(row => row.user_id === owner)
+    await rescan()
+    await rescan()
+    expect(await ownerAlerts()).toHaveLength(1)
+    response.mockRejectedValueOnce(new DingTalkBusinessError('synthetic owner rejection', { errcode: 40001 }))
+    expect(await tick()).toMatchObject({ claimed: 1, failed: 1 })
+    expect(sent[2]).toMatchObject({ kind: 'onboarding_delivery_error', userIds: [external(owner)] })
+    await rescan()
+    await rescan()
+    expect(await tick()).toMatchObject({ claimed: 0 })
+    expect(await ownerAlerts()).toHaveLength(2)
+    expect(await queue()).toHaveLength(3)
+    expect(sent).toHaveLength(3)
+  })
+})
 
 describe('onboarding follow-up inbox', () => {
   it('stops learner prompts during loss of learning access without consuming the reminder', async () => {

@@ -129,7 +129,9 @@ describe('new hire training in classroom administration', () => {
     expect(settings).toContain(dingTalk ? '钉钉推送 服务端已启用' : '钉钉推送 未启用')
     expect(settings).not.toContain('钉钉推送 已配置')
     expect(settings).toContain(dingTalk ? '还需配置本组织应用并绑定个人账号' : '仍可在学习中心查看培训任务')
-    expect(settings).toContain(dingTalk ? '仅发送到多维表工作台铃铛' : '请启用站内通知')
+    expect(settings).toContain(dingTalk ? '可在多维表工作台铃铛查看' : '请启用站内通知')
+    if (dingTalk) expect(settings).toContain('在「云课堂安装」中勾选新人培训钉钉通知')
+    expect(settings).not.toContain('仅推送任务指派和成绩公布')
   })
 
   it('opens the training panel from a workbench owner alert without reading a roster', async () => {

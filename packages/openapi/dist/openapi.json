@@ -13457,6 +13457,39 @@
           }
         }
       },
+      "ElearningOnboardingDingTalk": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Organization choices for new hire training. Assignment, reminder and\nretake go to learners. Completion, overdue and exception go to the owner.\nDelivery requires learning notifications, server dispatch, an organization\nDingTalk app and a linked recipient. All six default to false on install.\n",
+        "required": [
+          "assignment",
+          "reminder",
+          "retake",
+          "completion",
+          "overdue",
+          "exception"
+        ],
+        "properties": {
+          "assignment": {
+            "type": "boolean"
+          },
+          "reminder": {
+            "type": "boolean"
+          },
+          "retake": {
+            "type": "boolean"
+          },
+          "completion": {
+            "type": "boolean"
+          },
+          "overdue": {
+            "type": "boolean"
+          },
+          "exception": {
+            "type": "boolean"
+          }
+        }
+      },
       "ElearningAppInstallation": {
         "type": "object",
         "additionalProperties": false,
@@ -13479,6 +13512,14 @@
           },
           "canManage": {
             "type": "boolean"
+          },
+          "configurationVersion": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Opaque edit version for this installation."
+          },
+          "onboardingDingTalk": {
+            "$ref": "#/components/schemas/ElearningOnboardingDingTalk"
           }
         }
       },
@@ -43900,7 +43941,19 @@
       "get": {
         "operationId": "getElearningAppInstallation",
         "summary": "Read organization cloud-classroom installation",
-        "description": "Organization and actor come only from the authenticated session. Missing\ninstance means not-installed. canManage is server-derived from hydrated\nglobal elearning administrator authority and active organization membership.\nFollows the deployment master flag: while it is not exact 'true', GET, POST\nand PUT all answer 404 `{ error: feature_disabled }` right after\nauthentication, read and write nothing, and do not reveal whether an\ninstallation exists. Existing installations are kept and apply again once\nthe flag is exact 'true'.\n",
+        "description": "Organization and actor come only from the authenticated session. Missing\ninstance means not-installed. canManage is server-derived from hydrated\nglobal elearning administrator authority and active organization membership.\nFollows the deployment master flag: while it is not exact 'true', GET, POST\nand PUT all answer 404 `{ error: feature_disabled }` right after\nauthentication, read and write nothing, and do not reveal whether an\ninstallation exists. Existing installations are kept and apply again once\nthe flag is exact 'true'.\nAdministrators may request onboardingDingTalk using the Prefer header.\nOn legacy installations without a stored selection, this field is omitted\nand only assignments inherit an already enabled learning notification setting.\n",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Prefer",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "include=\"onboardingDingTalk\""
+              ]
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -43935,7 +43988,19 @@
       "post": {
         "operationId": "installElearningApp",
         "summary": "Install cloud classroom inactive, notifications OFF",
-        "description": "Requires elearning global administrator authority and active membership.\nRepeated installation preserves existing state. Does not grant permissions,\nenable deployment flags, provision storage, or send notifications.\n",
+        "description": "Requires elearning global administrator authority and active membership.\nRepeated installation preserves existing state. Does not grant permissions,\nenable deployment flags, provision storage, or send notifications.\nThe Prefer header includes stored onboardingDingTalk choices in the response.\n",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Prefer",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "include=\"onboardingDingTalk\""
+              ]
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -43985,7 +44050,19 @@
       "put": {
         "operationId": "configureElearningAppInstallation",
         "summary": "Enable or disable an installed cloud classroom",
-        "description": "Requires the same authority as installation. Deployment exact-true flags\nremain an upper bound. Disabling forces notification opt-in OFF and retains\nlearning data. New business admission stops; admitted work and necessary\nstorage cleanup may drain. No production storage is provisioned.\n",
+        "description": "Requires the same authority as installation. Deployment exact-true flags\nremain an upper bound. Disabling forces notification opt-in OFF and retains\nlearning data. New business admission stops; admitted work and necessary\nstorage cleanup may drain. No production storage is provisioned.\nOmitting onboardingDingTalk preserves saved choices. Supplying it replaces\nall six switches and requires expectedVersion from the most recent\nadministrator response (configurationVersion). Stale edits return 409. The Prefer header also requests those\nchoices when omitted from the command. Activation times are server-managed.\n",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Prefer",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "include=\"onboardingDingTalk\""
+              ]
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -44008,6 +44085,13 @@
                   },
                   "notificationsEnabled": {
                     "type": "boolean"
+                  },
+                  "expectedVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "onboardingDingTalk": {
+                    "$ref": "#/components/schemas/ElearningOnboardingDingTalk"
                   }
                 }
               }
@@ -44039,7 +44123,7 @@
             "$ref": "#/components/responses/ElearningError"
           },
           "409": {
-            "description": "Application not installed."
+            "description": "Application not installed or configuration changed since read."
           },
           "503": {
             "description": "Installation authority unavailable."

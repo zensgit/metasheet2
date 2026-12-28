@@ -227,11 +227,19 @@ describe('elearning V0.1 OpenAPI paths', () => {
     const command = path.put.requestBody?.content['application/json'].schema
     expect(command?.additionalProperties).toBe(false)
     expect(command?.required).toEqual(['enabled', 'notificationsEnabled'])
-    expect(Object.keys(command?.properties ?? {}).sort()).toEqual(['enabled', 'notificationsEnabled'])
+    expect(Object.keys(command?.properties ?? {}).sort()).toEqual(['enabled', 'expectedVersion', 'notificationsEnabled', 'onboardingDingTalk'])
     const result = doc.components.schemas.ElearningAppInstallation
     expect(result.additionalProperties).toBe(false)
     expect(result.required).toEqual(['status', 'notificationsEnabled', 'canManage'])
-    expect(Object.keys(result.properties ?? {}).sort()).toEqual(['canManage', 'notificationsEnabled', 'status'])
+    expect(Object.keys(result.properties ?? {}).sort()).toEqual(['canManage', 'configurationVersion', 'notificationsEnabled', 'onboardingDingTalk', 'status'])
+    for (const schema of [command, result]) {
+      expect(schema?.properties?.onboardingDingTalk).toEqual({ $ref: '#/components/schemas/ElearningOnboardingDingTalk' })
+    }
+    const switches = doc.components.schemas.ElearningOnboardingDingTalk
+    const events = ['assignment', 'reminder', 'retake', 'completion', 'overdue', 'exception']
+    expect(switches.additionalProperties).toBe(false)
+    expect(switches.required).toEqual(events)
+    expect(switches.properties).toEqual(Object.fromEntries(events.map(key => [key, { type: 'boolean' }])))
     expect(result.properties?.status.enum).toEqual(['not-installed', 'inactive', 'active'])
     expectTypeOf<paths['/api/elearning-app/installation']['post']>().not.toBeNever()
   })

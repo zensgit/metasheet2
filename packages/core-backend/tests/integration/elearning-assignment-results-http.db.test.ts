@@ -824,7 +824,7 @@ describe('new hire training with the real administrator session and rollback-onl
       courseVersionId: input.courseVersionId, completed: true,
     }))
     // Collect into the local outbox only. No delivery adapter is started.
-    await collectElearningNotificationEvents(db, { since: report.rows[0].assignedAt, assignments: true, results: true })
+    await collectElearningNotificationEvents(db, { since: report.rows[0].assignedAt, assignments: true, results: true }, trainingEnv)
     const events = await client.query(`SELECT kind FROM elearning_notification_deliveries
       WHERE org_id = $1 AND recipient_user_id = $2 ORDER BY kind`, [org, a])
     expect(events.rows).toEqual([{ kind: 'result_published' }, { kind: 'training_available' }])
@@ -841,7 +841,7 @@ describe('new hire training with the real administrator session and rollback-onl
     const report = await get<{ rows: { assignedAt: string }[] }>(path + '/records')
     const collect = () => collectElearningNotificationEvents(db, {
       since: report.rows[0].assignedAt, assignments: true, results: true,
-    })
+    }, trainingEnv)
     const events = async () => (await client.query(`SELECT id, kind FROM elearning_notification_deliveries
       WHERE org_id=$1 AND recipient_user_id=$2 ORDER BY kind`, [org, a])).rows
     await changeOrganizationStatus(client, org, 'suspend')
@@ -855,7 +855,7 @@ describe('new hire training with the real administrator session and rollback-onl
     // now() is frozen at the start of this rollback-only test transaction.
     await client.query('UPDATE elearning_notification_deliveries SET next_attempt_at=now() WHERE org_id=$1', [org])
     const eligible = () => Promise.all(queued.map(event => checkElearningEventNotificationEligibility(db,
-      { orgId: org, deliveryId: event.id, recipientUserId: a })))
+      { orgId: org, deliveryId: event.id, recipientUserId: a }, { env: trainingEnv })))
     // Only the local lease kernel is used. Never prepare or call a provider.
     const worker = createRequire(__filename)('../../../../plugins/plugin-elearning/lib/notification-worker.cjs')
     const claim = async () => (await client.query<{ id: string; org_id: string; attempt_count: number }>(
@@ -876,7 +876,7 @@ describe('new hire training with the real administrator session and rollback-onl
           await changeOrganizationStatus(client, org, 'suspend')
           paused = true
         }
-        return checkElearningEventNotificationEligibility(db, { orgId: org, deliveryId: row.id, recipientUserId: a })
+        return checkElearningEventNotificationEligibility(db, { orgId: org, deliveryId: row.id, recipientUserId: a }, { env: trainingEnv })
       },
     })
     expect(result).toMatchObject({ claimed: 2, released: 2, failed: 0 })
@@ -892,7 +892,7 @@ describe('new hire training with the real administrator session and rollback-onl
         await changeOrganizationStatus(client, org, 'suspend')
         try {
           return await checkElearningEventNotificationEligibility(db,
-            { orgId: org, deliveryId: row.id, recipientUserId: a }, { signalSuspension: true })
+            { orgId: org, deliveryId: row.id, recipientUserId: a }, { signalSuspension: true, env: trainingEnv })
         } finally {
           await changeOrganizationStatus(client, org, 'resume')
         }

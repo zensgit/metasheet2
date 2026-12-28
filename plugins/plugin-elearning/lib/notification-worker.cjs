@@ -22,7 +22,7 @@ const ORG_SUSPENDED = 'ELEARNING_ORG_SUSPENDED'
 const ELIGIBILITY_UNAVAILABLE = 'ELIGIBILITY_UNAVAILABLE'
 const OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
 const ATTEMPTS_EXHAUSTED = 'ATTEMPTS_EXHAUSTED'
-const CLAIM_FENCE = 'id, status sending, claim_worker_id, attempt_count'
+const CLAIM_FENCE = 'id, status sending, claim_worker_id, attempt_count, unexpired lease'
 
 const CLAIM_SQL = `
 /* elearning-notification-worker:claim */
@@ -74,6 +74,7 @@ UPDATE elearning_notification_deliveries AS delivery
            delivery.payload,
            delivery.due_at,
            delivery.status,
+           delivery.dispatch_state,
            delivery.attempt_count,
            delivery.claim_worker_id
 `
@@ -92,6 +93,7 @@ UPDATE elearning_notification_deliveries
    AND status = 'sending'
    AND claim_worker_id = $2
    AND attempt_count = $3::int
+   AND claim_expires_at > clock_timestamp()
  RETURNING id
 `
 
@@ -109,6 +111,7 @@ UPDATE elearning_notification_deliveries
    AND status = 'sending'
    AND claim_worker_id = $2
    AND attempt_count = $3::int
+   AND claim_expires_at > clock_timestamp()
  RETURNING id
 `
 
@@ -134,6 +137,7 @@ UPDATE elearning_notification_deliveries
    AND status = 'sending'
    AND claim_worker_id = $2
    AND attempt_count = $3::int
+   AND claim_expires_at > clock_timestamp()
  RETURNING id, status
 `
 
@@ -150,6 +154,7 @@ UPDATE elearning_notification_deliveries
    AND status = 'sending'
    AND claim_worker_id = $2
    AND attempt_count = $3::int
+   AND claim_expires_at > clock_timestamp()
  RETURNING id
 `
 
@@ -166,6 +171,7 @@ UPDATE elearning_notification_deliveries
    AND status = 'sending'
    AND claim_worker_id = $2
    AND attempt_count = $3::int
+   AND claim_expires_at > clock_timestamp()
  RETURNING id, attempt_count
 `
 
@@ -379,7 +385,7 @@ async function releaseClaimedNotificationDelivery(database, input) {
   ])
 }
 
-async function applyDispatchOutcome(database, row, workerId, outcome) {
+async function finalizeDispatchOutcome(database, row, workerId, outcome) {
   const deliveryId = deliveryIdOf(row)
   const claimAttempt = claimAttemptOf(row)
   if (!deliveryId || !claimAttempt) return { ok: false, lostLease: true }
@@ -409,6 +415,23 @@ async function applyDispatchOutcome(database, row, workerId, outcome) {
     claimAttempt,
     code: outcome.code,
   })
+}
+
+async function applyDispatchOutcome(database, row, workerId, outcome, result) {
+  const finalized = await finalizeDispatchOutcome(database, row, workerId, outcome)
+  if (!finalized.ok) result.lostLease += 1
+  else if (finalized.row.status === 'pending') result.released += 1
+  else if (outcome.kind === 'sent') result.sent += 1
+  else if (outcome.kind === 'retryable') result.retrying += 1
+  else if (outcome.kind === 'failed') result.failed += 1
+  else result.outcomeUnknown += 1
+}
+
+function recordedDispatchOutcome(state) {
+  if (state === 'sent') return { kind: 'sent' }
+  if (state === 'failed') return { kind: 'failed', code: 'NOTIFICATION_EFFECT_REJECTED' }
+  if (state === 'claimed') return { kind: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' }
+  return null
 }
 
 async function releaseRemaining(database, workerId, rows, fromIndex, result) {
@@ -444,13 +467,23 @@ async function runNotificationDeliveryBatch(options) {
   const result = emptyBatchResult()
   result.claimed = claimed.length
 
-  for (let index = 0; index < claimed.length; index += 1) {
+  // A previous lease can expire between committing the effect fence and
+  // finalizing the queue row. Settle these first, before eligibility changes
+  // can hide a possible send or a mid-batch stop can release it to pending.
+  const remaining = []
+  for (const row of claimed) {
+    const recorded = recordedDispatchOutcome(row.dispatch_state)
+    if (recorded) await applyDispatchOutcome(opts.database, row, workerId, recorded, result)
+    else remaining.push(row)
+  }
+
+  for (let index = 0; index < remaining.length; index += 1) {
     if (!enabled()) {
-      await releaseRemaining(opts.database, workerId, claimed, index, result)
+      await releaseRemaining(opts.database, workerId, remaining, index, result)
       break
     }
 
-    const row = claimed[index]
+    const row = remaining[index]
     let eligible = false
     try {
       eligible = await opts.checkEligibility(row) === true
@@ -495,7 +528,7 @@ async function runNotificationDeliveryBatch(options) {
     }
 
     if (!enabled()) {
-      await releaseRemaining(opts.database, workerId, claimed, index, result)
+      await releaseRemaining(opts.database, workerId, remaining, index, result)
       break
     }
 
@@ -514,16 +547,7 @@ async function runNotificationDeliveryBatch(options) {
       outcome = { kind: 'failed', code: ATTEMPTS_EXHAUSTED }
     }
 
-    const finalized = await applyDispatchOutcome(opts.database, row, workerId, outcome)
-    if (!finalized.ok) {
-      result.lostLease += 1
-      continue
-    }
-    if (finalized.row.status === 'pending') result.released += 1
-    else if (outcome.kind === 'sent') result.sent += 1
-    else if (outcome.kind === 'retryable') result.retrying += 1
-    else if (outcome.kind === 'failed') result.failed += 1
-    else result.outcomeUnknown += 1
+    await applyDispatchOutcome(opts.database, row, workerId, outcome, result)
   }
 
   return result

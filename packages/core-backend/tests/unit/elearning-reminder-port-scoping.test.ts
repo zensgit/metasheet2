@@ -86,6 +86,7 @@ describe('e-learning L2 reminder producer port scoping', () => {
     const poolGet = vi.spyOn(poolManager, 'get').mockImplementation(() => { throw new Error('database touched') })
     expect(await services.elearningNotificationDispatch!.dispatch({
       orgId: 'org', recipientUserId: 'user', kind: 'assignment_reminder',
+      workerId: 'synthetic-worker', claimAttempt: 1,
       deliveryId: '11111111-1111-4111-8111-111111111111', assignmentMemberId: '22222222-2222-4222-8222-222222222222',
       idempotencyKey: 'delivery:11111111-1111-4111-8111-111111111111', payload: {},
     })).toEqual({ outcome: 'retryable', code: 'NOTIFICATION_DISABLED' })

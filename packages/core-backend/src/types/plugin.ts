@@ -1842,15 +1842,7 @@ export interface PluginServices {
    * No unsafe adapter to the generic notification service is inferred.
    */
   elearningNotificationDispatch?: {
-    dispatch(input: {
-      assignmentMemberId: string | null
-      deliveryId: string
-      idempotencyKey: string
-      kind: 'assignment_reminder' | 'training_available' | 'result_published'
-      orgId: string
-      payload: Record<string, unknown>
-      recipientUserId: string
-    }): Promise<
+    dispatch(input: import('../services/elearning-notification-dispatch').ElearningNotificationDispatchInput): Promise<
       | { outcome: 'sent' }
       | { outcome: 'retryable'; code: string }
       | { outcome: 'failed'; code: string }

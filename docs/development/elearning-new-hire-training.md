@@ -42,8 +42,26 @@
 
 - [多维表自动化触发器](../../packages/core-backend/src/multitable/automation-triggers.ts)支持记录、计划、表单和审批等事件。现有用户资料和目录同步没有统一的「新人入职」事件。在多维表「自动化 → 从模板新建 → 新人培训」也能配置相同的组织级计划。可视化模板中的触发条件、指派、催办、补考和证书节点与学习中心共享表单和权限，不写入当前工作表，不能插入任意工作表动作。学习插件每 5 分钟扫描，覆盖未来入职、晚激活和迟补资料。规则行锁串行化同一规则的人工与定时执行。指派、冻结名单、批次关联和站内消息同事务提交。
 - 租户已有的 `notificationsEnabled` 开启时，学员在多维表工作台铃铛收到新任务提醒，点击进入学习中心。学员提醒进入 `/learn`，负责人提醒进入 `/admin/elearning`。站内消息仅含通用提示。通知跟进与发证各自独立提交，失败后下一轮重试。每条规则每轮最多认领 50 个跟进事件，学员和负责人交替取用额度，剩余额度可供另一方使用。每个计划每轮最多发 50 张证书。应用通知设置默认关闭，本页只显示状态。
-- 钉钉沿用已有的个人工作通知。还需部署侧明确启用学习通知、设置有效的 UTC 起始时间、配置组织应用和个人绑定。学习任务与已发布成绩通过现有事件收集器进入通知队列。本次新增的催办、补考和负责人通知仅进入站内铃铛。页面显示钉钉服务端开关状态，不核验组织应用和个人绑定。组织暂停时，尚未进入外发阶段的通知保留在队列中，恢复后重新核验发送资格。已进入外发阶段且结果未知的通知不会自动重发。
 - 如需接企业微信、飞书或其他平台，建议复用同一事件的幂等标识，在经过授权的接收端适配用户映射、失败重试和送达回执。首版不向第三方 webhook 发送人事资料或成绩。
+
+## 按组织配置钉钉个人工作通知
+
+标准模式下，当前组织的有效成员中具有全局管理权限的管理员可打开「应用 → 学习中心」的应用设置（`/apps/elearning`），核对当前组织，开启学习通知，选择下表中的项目并保存。考勤和 PLM 专注模式沿用现有入口限制。仅保存设置不会发出测试消息。新人培训管理页显示服务端开关状态，不能据此判断个人账号已绑定。
+
+| 收件人 | 可独立选择的项目 | 触发条件 |
+| --- | --- | --- |
+| 学员 | 培训指派 | 新人规则生成学习任务 |
+| 学员 | 催办 | 到达提醒周期或截止时间，任务仍可办理 |
+| 学员 | 补考 | 判分未通过，仍有考试机会且满足补考条件 |
+| 负责人 | 完成 | 学员完成培训 |
+| 负责人 | 逾期 | 同一批次首次发现逾期未完成的学员 |
+| 负责人 | 异常 | 考试超时或次数耗尽、规则执行异常、跟进失败或学员的钉钉发送失败或结果待确认 |
+
+- 学习通知总开关还控制普通指派、报名和成绩公布。只取消上表六项不会关闭站内铃铛或成绩公布通知。新安装默认全关。旧组织原来已开启通知且没有分项配置时，只继承新人指派。单项或总开关重新启用后，从启用时间开始处理，不批量重放停用期间的历史指派、完成和逾期事件。
+- `/api/elearning-app/installation` 的管理员请求使用 `Prefer: include="onboardingDingTalk"` 读取设置。修改六项时，PUT 传完整的 `onboardingDingTalk` 和读取时的 `configurationVersion` 作为 `expectedVersion`。版本不符返回 409，重新读取并确认后再保存。旧客户端的两字段命令保留分项选择。
+- 还需启用学习中心、内容、新人培训和 `ELEARNING_NOTIFICATIONS_ENABLED`，设置有效的 `ELEARNING_NOTIFICATIONS_SINCE` UTC 时间，并为本组织配置钉钉应用和收件人的个人账号绑定。推送只含通用提示，不含学员姓名、成绩、试题或人事资料。应用、组织、规则、负责人、收件人和业务状态均在投递前复核。
+- 同一组织和事件共用唯一投递记录。发送前的临时错误按退避策略重试，默认最多领取 8 次。等待应用连接锁超时或钉钉明确拒收且限流时，复查后最多再试一次。响应丢失、进程在发出请求后中断等情况标为结果待确认，由负责人核实，不自动重发。钉钉接受请求不等于用户已读。关闭开关不能撤回已交给服务商的请求。
+- 学员渠道失败按规则每次最多合并 100 条，负责人可收到站内告警和已开启的异常推送。负责人自己的钉钉通知失败只提醒到站内，避免递归。持续的站内催办故障只向同一负责人告警一次，移交后由新负责人接管。恢复后再次故障会产生新的告警。
 
 ## 双角色验收
 
@@ -74,7 +92,9 @@
 
 ## 迁移、自动化验证与回退
 
-在隔离环境按顺序执行 `zzzz20261225160000_elearning_onboarding`、`zzzz20261226120000_elearning_onboarding_programs`、`zzzz20261226130000_elearning_onboarding_profile_lengths`、`zzzz20261226140000_elearning_onboarding_followup_alerts`、`zzzz20261228130000_elearning_onboarding_retry_page`。第一项迁移会在既有指派成员表建立索引，大表应在维护窗口执行，或提前并发建立同名同列索引。第三项把部门和岗位的上限对齐员工资料的 100 字，工种仍为 80 字。存在超过 80 字的部门或岗位规则时，回退该迁移会被数据库拒绝，不会截短规则。
+在隔离环境按顺序执行 `zzzz20261225160000_elearning_onboarding`、`zzzz20261226120000_elearning_onboarding_programs`、`zzzz20261226130000_elearning_onboarding_profile_lengths`、`zzzz20261226140000_elearning_onboarding_followup_alerts`、`zzzz20261228130000_elearning_onboarding_retry_page`、`zzzz20261228190000_elearning_onboarding_dingtalk`。第一项迁移会在既有指派成员表建立索引，大表应在维护窗口执行，或提前并发建立同名同列索引。第三项把部门和岗位的上限对齐员工资料的 100 字，工种仍为 80 字。存在超过 80 字的部门或岗位规则时，回退该迁移会被数据库拒绝，不会截短规则。
+
+第六项为通知记录增加组织与课程版本联合外键、负责人和学员的事件约束以及告警回执。升级前暂停旧版学习通知处理进程，完成迁移并统一更新采集与投递进程后再启用。回退前关闭学习通知并停止相关进程，避免旧版本忽略分项选择。已有新人推送或告警历史时拒绝降级，保留表和历史记录。
 
 第五项新增每条规则的重试轮次，默认从零开始。先执行迁移再升级扫描进程。回退时先停止新版本扫描进程，回退第五项只清除轮次，已送达回执和告警状态仍保留。
 
@@ -90,9 +110,10 @@ pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.co
   tests/integration/elearning-assignment-results-http.db.test.ts \
   tests/integration/elearning-assignment-results-source.db.test.ts \
   tests/integration/elearning-assignment-results-snapshot.db.test.ts \
+  tests/integration/elearning-{app-installation,notification-worker,notification-delivery}.db.test.ts \
   tests/integration/elearning-online-training-loop.db.test.ts
-pnpm --filter @metasheet/web exec vitest run tests/elearning-onboarding.spec.ts tests/elearning-admin-view.spec.ts tests/automation-flow-history.spec.ts tests/elearning-learner-view.spec.ts
-node --test plugins/plugin-elearning/__tests__/onboarding-runtime.test.cjs
+pnpm --filter @metasheet/web exec vitest run tests/elearning-app-{client,installation-section}.spec.ts tests/elearning-onboarding.spec.ts tests/elearning-admin-view.spec.ts tests/automation-flow-history.spec.ts tests/elearning-learner-view.spec.ts
+node --test plugins/plugin-elearning/__tests__/{onboarding-runtime,notification-runtime,notification-worker}.test.cjs
 ```
 
 停用单条规则请在管理页暂停。整体验证回退时关闭 `ELEARNING_ONBOARDING_ENABLED` 并重启后端，保留已有规则、指派与学习记录。已有规则、工种资料或跟进回执时数据库降级脚本拒绝删除表。停用规则或功能不会撤回已入队的通知。

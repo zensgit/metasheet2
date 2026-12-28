@@ -33,11 +33,12 @@
             {{ overview.notifications.dingTalk ? tr('DingTalk dispatch enabled on server', '钉钉推送 服务端已启用') : tr('DingTalk off', '钉钉推送 未启用') }}
           </span>
           <span class="hint">{{ overview.notifications.dingTalk
-            ? tr('Assignments and released grades also require a configured organization app and linked accounts.', '钉钉仅推送任务指派和成绩公布，还需配置本组织应用并绑定个人账号。')
+            ? tr('An administrator can select DingTalk alerts in Cloud classroom installation. Delivery also requires a configured organization app and linked accounts.',
+              '请管理员在「云课堂安装」中勾选新人培训钉钉通知。实际发送还需配置本组织应用并绑定个人账号。')
             : tr('Learners can still find assignments in the Learning Center.', '学员仍可在学习中心查看培训任务。') }}</span>
           <span class="hint">{{ overview.notifications.inbox
-            ? tr('Reminders, retake alerts and owner updates appear only in the workbench inbox.',
-              '催办、补考和负责人通知仅发送到多维表工作台铃铛。')
+            ? tr('Reminders, retake alerts and owner updates appear in the workbench inbox.',
+              '催办、补考和负责人通知可在多维表工作台铃铛查看。')
             : tr('Enable in-app notifications to receive reminders, retake alerts and owner updates.',
               '请启用站内通知，以接收催办、补考和负责人通知。') }}</span>
         </div>

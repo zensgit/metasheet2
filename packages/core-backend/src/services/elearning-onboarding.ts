@@ -217,6 +217,8 @@ export async function changeOnboardingState(tx: Tx, actor: Actor, courseVersionI
   }
   // Explicit resume delegates future batches to the current administrator.
   const changed = await tx.query(`UPDATE elearning_onboarding_rules SET enabled = $3,
+      followup_failure_notified = CASE WHEN $3 AND owner_id IS DISTINCT FROM $4
+        THEN false ELSE followup_failure_notified END,
       owner_id = CASE WHEN $3 THEN $4 ELSE owner_id END, updated_at = clock_timestamp(),
       last_error = NULL
     WHERE org_id = $1 AND course_version_id = $2 AND enabled <> $3`, [orgId, courseVersionId, enabled, actorId])
@@ -347,15 +349,15 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
     if (row.certificate_key) {
       try { await issueOnboardingCertificates(db, key, env) } catch { certificateFailureRevision = String(row.revision) }
     }
-    try { await runOnboardingFollowups(db, key, certificateFailureRevision, env) } catch {
-      // Follow-up incidents have their own durable alert and retry path. Keep
-      // the ordinary rule error independent so other rules continue running.
-      logger.warn('elearning_onboarding_followup_failed')
-    }
     if (certificateFailureRevision) {
       await db.query(`UPDATE elearning_onboarding_rules SET last_error = 'unavailable'
         WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $3::timestamptz
           AND enabled AND last_error IS NULL AND ${ACTIVE_ORG_LOCK}`, [key.orgId, key.courseVersionId, row.revision])
+    }
+    try { await runOnboardingFollowups(db, key, certificateFailureRevision, env) } catch {
+      // Follow-up incidents have their own durable alert and retry path. Keep
+      // the ordinary rule error independent so other rules continue running.
+      logger.warn('elearning_onboarding_followup_failed')
     }
   }
 }

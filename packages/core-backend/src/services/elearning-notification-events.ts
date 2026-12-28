@@ -4,6 +4,10 @@ import {
   ElearningCourseAccessError,
   resolveElearningCourseAccess,
 } from './elearning-course-access'
+import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
+import { checkOnboardingFollowup, verifyOnboardingOwner } from './elearning-onboarding-followup'
+import { acceptsOnboardingDingTalk, ASSIGNMENT_OPT_IN } from './elearning-onboarding-dingtalk'
+import { CAN_OPEN_LEARNING } from './elearning-onboarding-access'
 import { normalizeElearningNotificationTimestamp } from './elearning-notification-delivery'
 
 const EVENT_HASH_DOMAIN = 'elearning.notification.event.v1'
@@ -134,6 +138,7 @@ function hashEvent(candidate: EventCandidate): string {
 export async function collectElearningNotificationEvents(
   db: ElearningNotificationEventDb,
   input: CollectElearningNotificationEventsInput,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<CollectElearningNotificationEventsResult> {
   const since = normalizeElearningNotificationTimestamp(input?.since)
   const limit = readLimit(input?.limit)
@@ -170,6 +175,16 @@ export async function collectElearningNotificationEvents(
         WHERE member.revoked_at IS NULL
           AND $3::boolean
           AND member.assigned_at >= $1::timestamptz
+          AND (NOT EXISTS (
+            SELECT 1 FROM elearning_onboarding_batches b
+             WHERE b.org_id = member.org_id AND b.assignment_id = member.assignment_id
+          ) OR ($6::boolean AND EXISTS (
+            SELECT 1 FROM elearning_onboarding_rules rule
+            JOIN platform_app_instances app ON app.tenant_id = rule.org_id AND app.workspace_id = rule.org_id
+              AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning' AND app.instance_key = 'primary'
+             WHERE rule.org_id = member.org_id AND rule.course_version_id = member.course_version_id
+               AND rule.enabled AND ${ASSIGNMENT_OPT_IN}
+          )))
           AND course.status <> 'withdrawn'
        UNION ALL
        SELECT enrollment.org_id,
@@ -250,7 +265,7 @@ export async function collectElearningNotificationEvents(
                candidate.org_id ASC,
                candidate.source_key ASC
       LIMIT $2`,
-      [since, limit, assignments, enrollments, results],
+      [since, limit, assignments, enrollments, results, isElearningOnboardingEnabled(env)],
     )
   } catch {
     throw new ElearningNotificationEventsError('unavailable')
@@ -333,10 +348,30 @@ export class ElearningNotificationSuspendedError extends Error {
   readonly code = 'ELEARNING_ORG_SUSPENDED'
 }
 
+// Permission and roster checks can block. Read the current policy again
+// after them so an opt-out or owner handover during that wait wins.
+async function stillAuthorized(
+  db: ElearningNotificationEventDb, orgId: string, row: Record<string, unknown>, signalSuspension?: boolean,
+): Promise<boolean> {
+  if (typeof row.owner_id !== 'string' || !await verifyOnboardingOwner(db, orgId, row.owner_id)) return false
+  const state = (await db.query(`/* elearning-notification-events:onboarding-policy */
+    SELECT tenant.status AS org_status, app.config_json
+      FROM elearning_onboarding_rules rule
+      JOIN orgs tenant ON tenant.org_id = rule.org_id
+      JOIN platform_app_instances app ON app.tenant_id = rule.org_id AND app.workspace_id = rule.org_id
+       AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning'
+       AND app.instance_key = 'primary' AND app.status = 'active'
+     WHERE rule.org_id = $1 AND rule.course_version_id = $2 AND rule.enabled
+       AND rule.owner_id = $3 AND rule.updated_at = $4::timestamptz`,
+  [orgId, row.course_version_id, row.owner_id, row.rule_revision])).rows[0]
+  if (state?.org_status === 'suspended' && signalSuspension) throw new ElearningNotificationSuspendedError()
+  return state?.org_status === 'active' && acceptsOnboardingDingTalk(state.config_json, String(row.kind), row.due_at)
+}
+
 export async function checkElearningEventNotificationEligibility(
   db: ElearningNotificationEventDb,
   input: CheckElearningEventNotificationEligibilityInput,
-  options: { signalSuspension?: boolean } = {},
+  options: { signalSuspension?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<boolean> {
   let orgId: string
   let deliveryId: string
@@ -350,21 +385,34 @@ export async function checkElearningEventNotificationEligibility(
     throw new ElearningNotificationEventsError('invalid_input')
   }
 
+  let onboarding: Record<string, unknown> | undefined
   let source: { kind: ElearningEventNotificationKind; courseVersionId: string }
   try {
     const result = await db.query(
       `/* elearning-notification-events:eligibility-source */
-       SELECT delivery.kind, tenant.status AS org_status,
-              COALESCE(member.course_version_id, enrollment.course_version_id, attempt.course_version_id) AS course_version_id
+       SELECT delivery.kind, tenant.status AS org_status, delivery.recipient_role,
+              delivery.assignment_member_id, delivery.source_key,
+              to_char((CASE WHEN delivery.kind = 'training_available' THEN member.assigned_at ELSE delivery.due_at END)
+                AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS due_at, member.user_id AS member_user,
+              app.config_json, batch.assignment_id AS onboarding_assignment_id,
+              rule.enabled AS rule_enabled, rule.owner_id, rule.updated_at::text AS rule_revision, rule.last_error AS rule_error,
+              rule.updated_at <= delivery.due_at AS same_revision,
+              (u.activation_status = 'activated' AND u.deleted_at IS NULL AND u.purged_at IS NULL
+                AND u.role <> 'disabled' AND ${CAN_OPEN_LEARNING}
+                AND NOT EXISTS (SELECT 1 FROM user_orgs other WHERE other.user_id = u.id
+                  AND other.is_active AND other.org_id <> delivery.org_id)) AS eligible_learner,
+              COALESCE(delivery.onboarding_course_version_id, member.course_version_id, enrollment.course_version_id, attempt.course_version_id) AS course_version_id
          FROM elearning_notification_deliveries delivery
          JOIN orgs tenant ON tenant.org_id = delivery.org_id AND tenant.status IN ('active', 'suspended')
          JOIN user_orgs membership
            ON membership.user_id = delivery.recipient_user_id
           AND membership.org_id = delivery.org_id
           AND membership.is_active = TRUE
-         JOIN users local_user
-           ON local_user.id = membership.user_id
-          AND local_user.is_active = TRUE
+         JOIN users u ON u.id = membership.user_id AND u.is_active = TRUE
+         JOIN platform_app_instances app ON app.tenant_id = delivery.org_id AND app.workspace_id = delivery.org_id
+          AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning'
+          AND app.instance_key = 'primary' AND app.status = 'active'
+          AND app.config_json->'notificationsEnabled' = 'true'::jsonb
          LEFT JOIN elearning_assignment_members member
            ON member.org_id = delivery.org_id
           AND member.id = delivery.assignment_member_id
@@ -382,15 +430,18 @@ export async function checkElearningEventNotificationEligibility(
           AND attempt.graded_at IS NOT NULL
          JOIN elearning_course_versions version
            ON version.org_id = delivery.org_id
-          AND version.id = COALESCE(member.course_version_id, enrollment.course_version_id, attempt.course_version_id)
+          AND version.id = COALESCE(delivery.onboarding_course_version_id, member.course_version_id, enrollment.course_version_id, attempt.course_version_id)
          JOIN elearning_courses course
            ON course.org_id = version.org_id
           AND course.id = version.course_id
-          AND course.status <> 'withdrawn'
+          AND (course.status <> 'withdrawn' OR delivery.kind IN ('onboarding_rule_error','onboarding_delivery_error'))
+         LEFT JOIN elearning_onboarding_batches batch ON batch.org_id = delivery.org_id
+          AND batch.assignment_id = member.assignment_id AND batch.course_version_id = version.id
+         LEFT JOIN elearning_onboarding_rules rule ON rule.org_id = delivery.org_id AND rule.course_version_id = version.id
         WHERE delivery.org_id = $1
           AND delivery.id = $2
           AND delivery.recipient_user_id = $3
-          AND delivery.kind IN ('training_available', 'result_published')
+          AND (delivery.kind IN ('training_available', 'result_published') OR delivery.onboarding_course_version_id IS NOT NULL)
         LIMIT 1`,
       [orgId, deliveryId, recipientUserId],
     )
@@ -398,6 +449,17 @@ export async function checkElearningEventNotificationEligibility(
     if (result.rows[0].org_status === 'suspended') {
       if (options.signalSuspension) throw new ElearningNotificationSuspendedError()
       return false
+    }
+    const row = result.rows[0]
+    if (typeof row.kind === 'string' && row.kind.startsWith('onboarding_')) {
+      return acceptsOnboardingDingTalk(row.config_json, row.kind, row.due_at)
+        && await checkOnboardingFollowup(db, row, orgId, recipientUserId, options.env ?? process.env)
+        && await stillAuthorized(db, orgId, row, options.signalSuspension)
+    }
+    if (row.kind === 'training_available' && row.onboarding_assignment_id != null) {
+      if (!isElearningOnboardingEnabled(options.env) || !row.rule_enabled || !row.eligible_learner
+          || !acceptsOnboardingDingTalk(row.config_json, row.kind, row.due_at)) return false
+      onboarding = row
     }
     source = {
       kind: readKind(result.rows[0].kind),
@@ -414,7 +476,9 @@ export async function checkElearningEventNotificationEligibility(
       userId: recipientUserId,
       courseVersionId: source.courseVersionId,
     })
+    if (onboarding) return await stillAuthorized(db, orgId, onboarding, options.signalSuspension)
   } catch (error) {
+    if (error instanceof ElearningNotificationSuspendedError) throw error
     if (error instanceof ElearningCourseAccessError && error.code !== 'unavailable') {
       return false
     }

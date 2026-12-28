@@ -19,6 +19,11 @@ paths:
         authentication, read and write nothing, and do not reveal whether an
         installation exists. Existing installations are kept and apply again once
         the flag is exact 'true'.
+        Administrators may request onboardingDingTalk using the Prefer header.
+        On legacy installations without a stored selection, this field is omitted
+        and only assignments inherit an already enabled learning notification setting.
+      parameters:
+        - { in: header, name: Prefer, schema: { type: string, enum: ['include="onboardingDingTalk"'] } }
       security: [ { bearerAuth: [] } ]
       responses:
         '200':
@@ -43,6 +48,9 @@ paths:
         Requires elearning global administrator authority and active membership.
         Repeated installation preserves existing state. Does not grant permissions,
         enable deployment flags, provision storage, or send notifications.
+        The Prefer header includes stored onboardingDingTalk choices in the response.
+      parameters:
+        - { in: header, name: Prefer, schema: { type: string, enum: ['include="onboardingDingTalk"'] } }
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true
@@ -75,6 +83,12 @@ paths:
         remain an upper bound. Disabling forces notification opt-in OFF and retains
         learning data. New business admission stops; admitted work and necessary
         storage cleanup may drain. No production storage is provisioned.
+        Omitting onboardingDingTalk preserves saved choices. Supplying it replaces
+        all six switches and requires expectedVersion from the most recent
+        administrator response (configurationVersion). Stale edits return 409. The Prefer header also requests those
+        choices when omitted from the command. Activation times are server-managed.
+      parameters:
+        - { in: header, name: Prefer, schema: { type: string, enum: ['include="onboardingDingTalk"'] } }
       security: [ { bearerAuth: [] } ]
       requestBody:
         required: true
@@ -87,6 +101,9 @@ paths:
               properties:
                 enabled: { type: boolean }
                 notificationsEnabled: { type: boolean }
+                expectedVersion: { type: string, pattern: '^[a-f0-9]{64}$' }
+                onboardingDingTalk:
+                  $ref: '#/components/schemas/ElearningOnboardingDingTalk'
       responses:
         '200':
           description: Updated state; canManage true.
@@ -104,7 +121,7 @@ paths:
           description: Master flag is not exact 'true' (`feature_disabled`); nothing written.
           $ref: '#/components/responses/ElearningError'
         '409':
-          description: Application not installed.
+          description: Application not installed or configuration changed since read.
         '503':
           description: Installation authority unavailable.
   /api/elearning/capabilities:
