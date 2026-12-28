@@ -58,7 +58,7 @@
       : bi(`正在逐张应用（${progress}），完成前请不要离开。`, `Applying one sheet at a time (${progress}). Stay on this page until it finishes.`) }}</p>
     <template v-else>
       <p v-if="stopped" role="alert">{{ bi('已停止。', 'Stopped. ') }}{{ tr(stopped) }}</p>
-      <p v-if="results.size" role="status" data-testid="stock-prep-rule-plan-apply-summary">
+      <p v-if="currentResults.length" role="status" data-testid="stock-prep-rule-plan-apply-summary">
         {{ bi(`已应用 ${counts.applied} 张，未应用 ${counts.failed} 张，未知 ${counts.unknown} 张`,
           `${counts.applied} applied, ${counts.failed} not applied, ${counts.unknown} unknown`) }}{{ counts.earlier
           ? bi(`；另有 ${counts.earlier} 张是较早版本`, `; ${counts.earlier} more have an earlier version`) : '' }}
@@ -108,8 +108,8 @@ const props = defineProps<{
   lockedReason: (row: MaterialRulesUsageRow) => string
 }>()
 const emit = defineEmits<{
-  /** A run has ended. The list of sheets and the library may both be out of date. */
-  done: []
+  /** Both lists may be stale, or the check may have found that they are no longer readable. */
+  done: [readError?: unknown]
   close: []
 }>()
 
@@ -185,10 +185,15 @@ const retryable = computed(() => props.rows.filter(row => {
   return (state === 'refused' || state === 'unwritten' || state === 'unsent') && ready(row)
 }))
 const overwriting = computed(() => confirming.value?.jobs.filter(job => job.replace).map(job => job.projectNo) ?? [])
-const unread = computed(() => [...results.values()].some(result => result.state === 'unknown'))
+// Search only filters the rows on screen. The summary and recheck cover all current registrations.
+const currentResults = computed(() => props.rows.flatMap(row => {
+  const result = resultOf(row)
+  return result ? [result] : []
+}))
+const unread = computed(() => currentResults.value.some(result => result.state === 'unknown'))
 const counts = computed(() => {
   const count = { applied: 0, earlier: 0, failed: 0, unknown: 0 }
-  for (const result of results.values()) {
+  for (const result of currentResults.value) {
     const { state } = result
     if (state === 'applied' || state === 'already') count[outdated(result) ? 'earlier' : 'applied']++
     else if (state === 'unknown' || state === 'unclear') count.unknown++
@@ -251,16 +256,17 @@ async function start() {
   stopped.value = undefined
   running.value = true
   for (const job of jobs) results.set(job.projectNo, { job, state: 'unsent' })
+  let readError: unknown
   try {
     for (const [index, job] of jobs.entries()) {
       progress.value = `${index + 1} / ${jobs.length}`
       if (!await send(job)) break
     }
-    if (current() && unread.value) await verify()
+    if (current() && unread.value) readError = await verify()
   } finally {
     running.value = false
   }
-  if (current()) emit('done')
+  if (current()) emit('done', readError)
 }
 /** Returns whether the next sheet may be sent. */
 async function send(job: Job): Promise<boolean> {
@@ -291,16 +297,18 @@ async function verify() {
   checking.value = true
   try {
     const usage = await listMaterialRulesUsage({ ...props.scope }, current)
-    for (const [projectNo, { job, state }] of [...results]) {
+    for (const { job, state } of currentResults.value) {
       if (state !== 'unknown') continue
+      const { projectNo } = job
       const row = usage.find(entry => entry.projectNo === projectNo && entry.targetId === job.targetId)
       const holds = row?.origin?.planId === job.planId && row.origin.planVersion === job.planVersion && !row.origin.sheetChanged
       const next = row?.version === job.version ? 'unwritten'
         : row && row.version !== null && row.version > job.version && holds ? 'applied' : 'unclear'
       results.set(projectNo, { job, state: next, checked: true })
     }
-  } catch {
-    // Still unknown. The user can check again. Nothing is sent.
+  } catch (error) {
+    // Still unknown. Let the page distinguish a read refusal from a temporary failure.
+    return error
   } finally {
     checking.value = false
   }
@@ -309,8 +317,9 @@ async function recheck() {
   if (running.value || !current()) return
   heading.value?.focus()
   running.value = true
-  try { await verify() } finally { running.value = false }
-  if (current()) emit('done')
+  let readError: unknown
+  try { readError = await verify() } finally { running.value = false }
+  if (current()) emit('done', readError)
 }
 
 /** Leaving while a sheet is being written would lose its result. */
