@@ -3,7 +3,8 @@
  * One row per course version. Public values and errors are values-free.
  */
 import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
-import { onboardingRetakeSql, onboardingRosterSql } from './elearning-onboarding-retake'
+import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
+import { onboardingRetakeSql, onboardingStartBlockedSql } from './elearning-onboarding-retake'
 import { ELEARNING_MEDIA_MIME } from './elearning-media-validation'
 import {
   ELEARNING_COURSE_PROGRESS_POLICY_VERSION,
@@ -146,7 +147,9 @@ export type ElearningLearnerCourse =
   | ElearningLearnerAssessmentCourse
   | ElearningLearnerContentCourse
 
-function assessmentDetailsSql(includeGradedScore: boolean, remaining: boolean, onboarding: boolean): string {
+function assessmentDetailsSql(includeGradedScore: boolean, remaining: boolean, env: NodeJS.ProcessEnv): string {
+  const onboarding = isElearningOnboardingEnabled(env)
+  const creditRequired = isElearningCreditSurfaceEnabled(env)
   return `/* elearning-learner-courses:details */
 WITH access_input AS (
   SELECT
@@ -175,7 +178,7 @@ SELECT
   exam.item_id AS exam_item_id,
   ${remaining ? `CASE
     WHEN exam.window_ends_at IS NOT NULL AND exam.window_ends_at <= statement_timestamp() THEN 0
-    ${onboarding ? `WHEN exam.status = 'retired' AND EXISTS (${onboardingRosterSql('list')}) THEN 0` : ''}
+    ${onboarding ? `WHEN EXISTS (${onboardingStartBlockedSql('list', creditRequired)}) THEN 0` : ''}
     WHEN coalesce(attempt.used, 0) < exam.max_attempts THEN exam.max_attempts - coalesce(attempt.used, 0)
     WHEN attempt.status = 'graded' AND attempt.passed IS FALSE AND attempt.graded_at IS NOT NULL
       AND NOT attempt.any_pass AND NOT attempt.pending
@@ -856,7 +859,7 @@ async function readLearnerCourses(
       ]
       const contentResult = await tx.query(CONTENT_DETAILS_SQL, queryParams)
       const result = await tx.query(assessmentDetailsSql(
-        includeGradedScore, input.includeAttemptsRemaining === true, isElearningOnboardingEnabled(env),
+        includeGradedScore, input.includeAttemptsRemaining === true, env,
       ), queryParams)
       if (!Array.isArray(result.rows) || !Array.isArray(contentResult.rows)) {
         fail('unavailable')

@@ -30,10 +30,10 @@
             {{ overview.notifications.inbox ? tr('In-app notifications enabled', '站内通知 已启用') : tr('In-app notifications off', '站内通知 未启用') }}
           </span>
           <span :class="{ configured: overview.notifications.dingTalk }">
-            {{ overview.notifications.dingTalk ? tr('DingTalk configured', '钉钉推送 已配置') : tr('DingTalk off', '钉钉推送 未启用') }}
+            {{ overview.notifications.dingTalk ? tr('DingTalk dispatch enabled on server', '钉钉推送 服务端已启用') : tr('DingTalk off', '钉钉推送 未启用') }}
           </span>
           <span class="hint">{{ overview.notifications.dingTalk
-            ? tr('DingTalk covers assignments and released grades for linked accounts.', '钉钉仅推送任务指派和成绩公布，实际送达取决于个人绑定。')
+            ? tr('Assignments and released grades also require a configured organization app and linked accounts.', '钉钉仅推送任务指派和成绩公布，还需配置本组织应用并绑定个人账号。')
             : tr('Learners can still find assignments in the Learning Center.', '学员仍可在学习中心查看培训任务。') }}</span>
           <span class="hint">{{ overview.notifications.inbox
             ? tr('Reminders, retake alerts and owner updates appear only in the workbench inbox.',
@@ -230,7 +230,10 @@
                   <tbody>
                     <tr v-for="(row, index) in records.rows" :key="index">
                       <th scope="row">
-                        {{ row.learnerName }}
+                        <bdi>{{ row.learnerName }}</bdi>
+                        <span v-if="row.userId && row.userId !== row.learnerName" class="learner-id">
+                          {{ tr('User ID', '用户 ID') }} <bdi>{{ row.userId }}</bdi>
+                        </span>
                         <span v-if="row.assignmentStatus === 'revoked'">{{ tr('Revoked', '已撤销') }}</span>
                       </th>
                       <td>{{ progressLabels[row.courseProgress] }}</td>
@@ -689,6 +692,7 @@ caption { text-align: left; padding: 4px 0 8px; }
 th, td { padding: 9px 8px; border-block: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 thead th { background: var(--ms-bg-page); }
 th span { display: block; font-weight: 400; color: var(--muted); }
+.learner-id { max-width: 22ch; white-space: normal; overflow-wrap: anywhere; font-size: .85em; }
 @media (max-width: 640px) {
   .fields { grid-template-columns: minmax(0, 1fr); }
   .scroll-hint { display: block; }

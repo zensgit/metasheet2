@@ -327,9 +327,16 @@ export async function collectElearningNotificationEvents(
   return { inserted }
 }
 
+// Preserve the reason observed by the eligibility query even if the organization
+// resumes before the worker finalizes its lease. Plain boolean callers still get false.
+export class ElearningNotificationSuspendedError extends Error {
+  readonly code = 'ELEARNING_ORG_SUSPENDED'
+}
+
 export async function checkElearningEventNotificationEligibility(
   db: ElearningNotificationEventDb,
   input: CheckElearningEventNotificationEligibilityInput,
+  options: { signalSuspension?: boolean } = {},
 ): Promise<boolean> {
   let orgId: string
   let deliveryId: string
@@ -347,10 +354,10 @@ export async function checkElearningEventNotificationEligibility(
   try {
     const result = await db.query(
       `/* elearning-notification-events:eligibility-source */
-       SELECT delivery.kind,
+       SELECT delivery.kind, tenant.status AS org_status,
               COALESCE(member.course_version_id, enrollment.course_version_id, attempt.course_version_id) AS course_version_id
          FROM elearning_notification_deliveries delivery
-         JOIN orgs tenant ON tenant.org_id = delivery.org_id AND tenant.status = 'active'
+         JOIN orgs tenant ON tenant.org_id = delivery.org_id AND tenant.status IN ('active', 'suspended')
          JOIN user_orgs membership
            ON membership.user_id = delivery.recipient_user_id
           AND membership.org_id = delivery.org_id
@@ -388,11 +395,16 @@ export async function checkElearningEventNotificationEligibility(
       [orgId, deliveryId, recipientUserId],
     )
     if (!result.rows[0]) return false
+    if (result.rows[0].org_status === 'suspended') {
+      if (options.signalSuspension) throw new ElearningNotificationSuspendedError()
+      return false
+    }
     source = {
       kind: readKind(result.rows[0].kind),
       courseVersionId: requiredUuid(result.rows[0].course_version_id),
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ElearningNotificationSuspendedError) throw error
     throw new ElearningNotificationEventsError('unavailable')
   }
 

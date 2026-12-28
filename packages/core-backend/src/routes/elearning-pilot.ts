@@ -1440,7 +1440,7 @@ export function createElearningPilotRouter(
           userId: ctx.actorId,
           attemptId,
           answers: body.answers,
-        })
+        }, envOf(deps))
         res.status(200).json(result)
       } catch (error) {
         if (error instanceof ElearningExamError) {

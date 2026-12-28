@@ -18,6 +18,7 @@ const DEFAULT_BATCH_SIZE = 16
 const DEFAULT_MAX_ATTEMPTS = 8
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/
 const NOT_ELIGIBLE = 'NOT_ELIGIBLE'
+const ORG_SUSPENDED = 'ELEARNING_ORG_SUSPENDED'
 const ELIGIBILITY_UNAVAILABLE = 'ELIGIBILITY_UNAVAILABLE'
 const OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
 const ATTEMPTS_EXHAUSTED = 'ATTEMPTS_EXHAUSTED'
@@ -112,11 +113,14 @@ UPDATE elearning_notification_deliveries
 `
 
 // A pause may land after claim but before a provider is reached. Only a
-// pre-send refusal is reversible. Never reopen a claimed or uncertain effect.
+// pre-send refusal is reversible. A known suspension can already have ended.
+// Never reopen a claimed or uncertain effect, or a closed organization.
 const HELD_FOR_SUSPENSION = `dispatch_state = 'idle'
-       AND $4 IN ('NOT_ELIGIBLE', 'NOTIFICATION_INELIGIBLE', 'RECIPIENT_IDENTITY_UNAVAILABLE', 'RECIPIENT_IDENTITY_CHANGED')
        AND EXISTS (SELECT 1 FROM orgs tenant
-         WHERE tenant.org_id = elearning_notification_deliveries.org_id AND tenant.status = 'suspended')`
+         WHERE tenant.org_id = elearning_notification_deliveries.org_id
+           AND (($4 = '${ORG_SUSPENDED}' AND tenant.status IN ('active', 'suspended'))
+             OR ($4 IN ('NOT_ELIGIBLE', 'NOTIFICATION_INELIGIBLE', 'RECIPIENT_IDENTITY_UNAVAILABLE', 'RECIPIENT_IDENTITY_CHANGED')
+                 AND tenant.status = 'suspended')))`
 const FINALIZE_FAILED_SQL = `
 /* elearning-notification-worker:finalize-failed */
 UPDATE elearning_notification_deliveries
@@ -450,15 +454,16 @@ async function runNotificationDeliveryBatch(options) {
     let eligible = false
     try {
       eligible = await opts.checkEligibility(row) === true
-    } catch {
+    } catch (error) {
       const claimAttempt = claimAttemptOf(row)
+      const suspended = error?.code === ORG_SUSPENDED
       const atCeiling = claimAttempt != null && claimAttempt >= maxAttempts
-      const finalized = atCeiling
+      const finalized = suspended || atCeiling
         ? await finalizeNotificationFailed(opts.database, {
             deliveryId: deliveryIdOf(row),
             workerId,
             claimAttempt,
-            code: ATTEMPTS_EXHAUSTED,
+            code: suspended ? ORG_SUSPENDED : ATTEMPTS_EXHAUSTED,
           })
         : await finalizeNotificationRetrying(opts.database, {
             deliveryId: deliveryIdOf(row),
@@ -468,7 +473,8 @@ async function runNotificationDeliveryBatch(options) {
             backoffMs: computeNotificationBackoffMs(claimAttempt ?? 1),
           })
       if (finalized.ok) {
-        if (atCeiling) result.failed += 1
+        if (finalized.row.status === 'pending') result.released += 1
+        else if (suspended || atCeiling) result.failed += 1
         else result.retrying += 1
       } else {
         result.lostLease += 1

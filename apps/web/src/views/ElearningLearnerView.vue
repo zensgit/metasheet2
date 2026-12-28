@@ -174,7 +174,7 @@
         >
           <dt>{{ sessionOrgText('Attempts remaining', '剩余考试次数') }}</dt>
           <dd data-testid="elearning-attempts-remaining">
-            {{ noAttemptsLeft(course) ? sessionOrgText('No attempts left', '考试次数已用完') : course.exam.attemptsRemaining }}
+            {{ noAttemptsLeft(course) ? sessionOrgText('No exam attempts currently available', '当前无可用考试次数') : course.exam.attemptsRemaining }}
           </dd>
         </div>
         <div v-if="enrollmentEnabled && course.access.kind === 'visibility'">
@@ -1000,7 +1000,7 @@ async function changeCoursePage(direction: -1 | 1) {
   startErrorVersion.value = null
   writeStatus('', 'info')
   try {
-    await refreshCourses(courseOffset.value + direction * coursePageSize)
+    await refreshCourses({ offset: courseOffset.value + direction * coursePageSize })
   } catch (error) {
     if (draftSession.isCurrent()) writeStatus(formatError(error), 'error')
   } finally {
@@ -1008,29 +1008,42 @@ async function changeCoursePage(direction: -1 | 1) {
   }
 }
 
-async function refreshCourses(offset = courseOffset.value, locateBookmark = false): Promise<void> {
+async function refreshCourses({
+  offset = courseOffset.value, bookmark = false, examVersion = pageCourse.value?.courseVersionId,
+}: { offset?: number; bookmark?: boolean; examVersion?: string } = {}): Promise<void> {
   if (!ready.value || !draftSession.isCurrent()) return
   const epoch = ++courseReadEpoch
+  const originalRoute = destination.value?.version
   let result = await listMyElearningCourses(draftSession.fetch, offset)
-  // A bookmarked exam/result may belong to a later page. Looking it up
-  // never starts an exam, and never fetches more than one page at a time.
-  const target = locateBookmark && assessmentReady.value ? destination.value?.version : undefined
+  // Assignment changes can move an open exam or result across a page boundary.
+  // Check adjacent pages first and only use courses from the fresh catalog.
+  const route = bookmark ? destination.value?.version : originalRoute
+  const target = assessmentReady.value && (bookmark ? route : examVersion)
   if (target && !result.courses.some(item => item.courseVersionId === target)) {
+    const current = () => draftSession.isCurrent() && epoch === courseReadEpoch && destination.value?.version === route
     try {
-      for (let next = 0; ; next += coursePageSize) {
-        if (!draftSession.isCurrent() || epoch !== courseReadEpoch || destination.value?.version !== target) break
-        const candidate = next === offset ? result : await listMyElearningCourses(draftSession.fetch, next)
-        if (destination.value?.version !== target) break
+      let before = offset
+      let after = offset
+      let more = result.hasMore
+      while (before > 0 || more) {
+        if (!current()) break
+        const backwards = before > 0 && (!more || offset - before <= after - offset)
+        if (backwards) before -= coursePageSize
+        else after += coursePageSize
+        const next = backwards ? before : after
+        const candidate = await listMyElearningCourses(draftSession.fetch, next)
+        if (!current()) break
         if (candidate.courses.some(item => isElearningAssessmentCourse(item) && item.courseVersionId === target)) {
           offset = next
           result = candidate
           break
         }
-        if (!candidate.hasMore) break
+        if (!backwards) more = candidate.hasMore
       }
     } catch (error) {
-      // Keep the successfully loaded page and its navigation available for retry.
-      if (draftSession.isCurrent() && epoch === courseReadEpoch && destination.value?.version === target) {
+      // Keep the receipt on a failed refresh. A bookmark still needs its first page.
+      if (current()) {
+        if (!bookmark) throw error
         writeStatus(formatError(error), 'error')
       }
     }
@@ -1528,7 +1541,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
       : !destination.value && paper.value && !examLocked.value && examCourseVersionId.value === course.courseVersionId
         ? attemptId.value : null
     if (resume) {
-      await refreshCourses()
+      await refreshCourses({ examVersion: course.courseVersionId })
       if (!draftSession.isCurrent()) return
       const fresh = courses.value.find(c => c.courseVersionId === course.courseVersionId)
       if (!fresh || !isElearningAssessmentCourse(fresh)) return
@@ -1570,7 +1583,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
     if (error instanceof ElearningApiError && error.code === 'max_attempts') {
       exhausted.value.add(course.courseVersionId)
       try {
-        await refreshCourses()
+        await refreshCourses({ examVersion: course.courseVersionId })
       } catch {
         // Keep the attempt limit visible even if the result is temporarily unavailable.
       }
@@ -1644,7 +1657,7 @@ watch(() => destination.value?.version, async version => {
   if (!version || pageCourse.value || !viewMounted || loading.value || busy.value || !assessmentReady.value
     || (!moreCourses.value && !courseOffset.value)) return
   try {
-    await refreshCourses(courseOffset.value, true)
+    await refreshCourses({ bookmark: true })
   } catch (error) {
     if (draftSession.isCurrent() && destination.value?.version === version) writeStatus(formatError(error), 'error')
   }
@@ -1654,7 +1667,7 @@ onMounted(() => {
   viewMounted = true
   loading.value = true
   void ensureV01Ready()
-    .then(() => refreshCourses(0, true))
+    .then(() => refreshCourses({ bookmark: true }))
     .catch((error) => {
       if (!draftSession.isCurrent()) return
       writeStatus(formatError(error), 'error')

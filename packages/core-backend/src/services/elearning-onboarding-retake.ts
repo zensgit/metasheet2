@@ -1,12 +1,28 @@
-// Retiring a paper closes new starts for its automatic training roster only.
-// Pinned manual assignments keep their existing policy. In-flight attempts
-// are handled by the exam service before this check.
-export function onboardingRosterSql(mode: 'start' | 'list'): string {
+// A separate active assignment preserves ordinary attempts on a retired
+// paper. It cannot make a passing submission possible without a credit rule.
+// At start, lock any supporting assignment and pass credit rule through commit.
+export function onboardingStartBlockedSql(mode: 'start' | 'list', creditRequired: boolean): string {
+  const start = mode === 'start'
+  const retired = start ? '$4::boolean' : "exam.status = 'retired'"
+  const extra = start ? '$5::boolean' : 'coalesce(attempt.used, 0) >= exam.max_attempts'
+  const missingCredit = creditRequired ? `OR NOT EXISTS (
+      SELECT 1 FROM elearning_credit_rules credit
+      WHERE credit.org_id = $1 AND credit.behavior = 'pass_exam' AND credit.status = 'active'
+      ${start ? 'FOR SHARE OF credit' : ''})` : ''
   return `SELECT 1 FROM elearning_onboarding_batches b
     JOIN elearning_assignment_members m ON m.org_id = b.org_id AND m.assignment_id = b.assignment_id
       AND m.course_version_id = b.course_version_id
     WHERE b.org_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL
-      AND b.course_version_id = ${mode === 'start' ? '$3 FOR SHARE OF m' : 'v.id'}`
+      AND b.course_version_id = ${start ? '$3' : 'v.id'}
+      AND ((${retired} AND (${extra} OR NOT EXISTS (
+        SELECT 1 FROM elearning_assignment_members other
+        WHERE other.org_id = m.org_id AND other.user_id = m.user_id
+          AND other.course_version_id = m.course_version_id AND other.revoked_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM elearning_onboarding_batches batch
+            WHERE batch.org_id = other.org_id AND batch.course_version_id = other.course_version_id
+              AND batch.assignment_id = other.assignment_id)
+        ${start ? 'FOR SHARE OF other' : ''}))) ${missingCredit})
+      ${start ? 'FOR SHARE OF m' : ''}`
 }
 
 // Both queries bind $1 to the authenticated organization and $2 to the

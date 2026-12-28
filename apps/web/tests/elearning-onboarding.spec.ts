@@ -126,8 +126,9 @@ describe('new hire training in classroom administration', () => {
     await click('toggle')
     const settings = find('notifications')!.textContent
     expect(settings).toContain(dingTalk ? '站内通知 已启用' : '站内通知 未启用')
-    expect(settings).toContain(dingTalk ? '钉钉推送 已配置' : '钉钉推送 未启用')
-    expect(settings).toContain(dingTalk ? '实际送达取决于个人绑定' : '仍可在学习中心查看培训任务')
+    expect(settings).toContain(dingTalk ? '钉钉推送 服务端已启用' : '钉钉推送 未启用')
+    expect(settings).not.toContain('钉钉推送 已配置')
+    expect(settings).toContain(dingTalk ? '还需配置本组织应用并绑定个人账号' : '仍可在学习中心查看培训任务')
     expect(settings).toContain(dingTalk ? '仅发送到多维表工作台铃铛' : '请启用站内通知')
   })
 
@@ -327,6 +328,20 @@ describe('new hire training in classroom administration', () => {
     expect(find('more')).toBeNull()
     await click('records')
     expect(root.textContent).not.toContain('学员甲')
+  })
+
+  it('distinguishes learners with the same name across record pages', async () => {
+    api.mockReturnValueOnce(json(initial))
+    await mount()
+    await click('toggle')
+    api.mockReturnValueOnce(json({ rows: [{ ...row, userId: 'worker-a' }], hasMore: true }))
+    await click('records')
+    api.mockReturnValueOnce(json({ rows: [{ ...row, userId: 'worker-b', examStatus: 'failed', score: 0 }], hasMore: false }))
+    await click('more')
+    const learners = root.querySelectorAll('[data-testid=onboarding] tbody th')
+    expect(learners).toHaveLength(2)
+    expect(learners[0]!.textContent).toMatch(/学员甲.*worker-a/)
+    expect(learners[1]!.textContent).toMatch(/学员甲.*worker-b/)
   })
 
   it('shows earlier exam timeouts separately from the current result, only for positive counts', async () => {

@@ -286,6 +286,7 @@ export async function readOnboardingRecords(
   return {
     hasMore: rows.length > 50,
     rows: rows.slice(0, 50).map(row => ({
+      userId: textValue(row.user_id),
       learnerName: textValue(row.learner_name),
       assignedAt: timestamp(row.assigned_at),
       deadline: timestamp(row.deadline),

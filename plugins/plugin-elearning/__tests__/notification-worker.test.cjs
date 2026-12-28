@@ -120,7 +120,8 @@ async function main() {
   assert.match(FINALIZE_SENT_SQL, /status = 'sent'/)
   assert.match(FINALIZE_RETRYING_SQL, /status = 'retrying'/)
   assert.match(FINALIZE_FAILED_SQL, /status = CASE WHEN dispatch_state = 'idle'/)
-  assert.match(FINALIZE_FAILED_SQL, /tenant.status = 'suspended'\) THEN 'pending' ELSE 'failed' END/)
+  assert.match(FINALIZE_FAILED_SQL, /\$4 = 'ELEARNING_ORG_SUSPENDED' AND tenant.status IN \('active', 'suspended'\)/)
+  assert.match(FINALIZE_FAILED_SQL, /tenant.status = 'suspended'\)\)\) THEN 'pending' ELSE 'failed' END/)
   assert.match(FINALIZE_FAILED_SQL, /THEN NULL ELSE \$4 END/)
   assert.match(FINALIZE_OUTCOME_UNKNOWN_SQL, /status = 'outcome_unknown'/)
   assert.match(RELEASE_PENDING_SQL, /status = 'pending'/)
@@ -250,6 +251,33 @@ async function main() {
       )),
       true,
     )
+  }
+
+  {
+    let dispatched = 0
+    const database = createFakeDatabase((sql, params) => {
+      if (sql === CLAIM_SQL) return [claimedRow({ attempt_count: 8 }), claimedRow({ id: DELIVERY_B })]
+      assert.equal(sql, FINALIZE_FAILED_SQL)
+      assert.equal(params[3], 'ELEARNING_ORG_SUSPENDED')
+      return [{ id: params[0], status: 'pending' }]
+    })
+    const result = await runNotificationDeliveryBatch({
+      isEnabled: true,
+      database,
+      workerId: 'worker-a',
+      checkEligibility: async row => {
+        if (row.id === DELIVERY_A) throw Object.assign(new Error(), { code: 'ELEARNING_ORG_SUSPENDED' })
+        return true
+      },
+      dispatch: async () => {
+        dispatched += 1
+        return { outcome: 'failed', code: 'ELEARNING_ORG_SUSPENDED' }
+      },
+    })
+    assert.equal(dispatched, 1)
+    assert.equal(result.released, 2)
+    assert.equal(result.failed, 0)
+    assert.equal(result.retrying, 0)
   }
 
   {

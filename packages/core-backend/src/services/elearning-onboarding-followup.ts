@@ -28,7 +28,7 @@ const MESSAGES = {
 } as const
 
 const ACTIVE_RULE = `SELECT r.owner_id, r.last_error, r.updated_at::text AS revision,
-    r.followup_failure_id, r.followup_failure_notified,
+    r.followup_failure_id, r.followup_failure_notified, r.followup_retry_page,
     (r.rule_alerted_at >= r.updated_at AND (r.rule_alerted_at AT TIME ZONE 'Asia/Shanghai')::date
       = (now() AT TIME ZONE 'Asia/Shanghai')::date) AS alerted,
     (now() AT TIME ZONE 'Asia/Shanghai')::date::text AS today
@@ -44,13 +44,11 @@ const ACTIVE_RULE = `SELECT r.owner_id, r.last_error, r.updated_at::text AS revi
 // Only the published onboarding video + exam pair is eligible. Attainment follows
 // the pinned version across assignments, including an earlier successful attempt.
 function pendingEvents(lock: boolean) {
-  return `
+  const eligible = `
 WITH roster AS (
   SELECT m.org_id, m.id AS member_id, m.assignment_id, m.user_id, m.assigned_at,
          m.course_version_id, a.deadline,
-         CASE WHEN r.followup_failure_id IS NOT NULL THEN
-           floor(extract(epoch FROM coalesce(r.last_run_at, statement_timestamp())) / 300)::bigint
-           ELSE 0 END AS retry_tick,
+         r.followup_retry_page,
          ${CAN_OPEN_LEARNING} AS can_open_learning,
          p.video_item_id, p.exam_item_id, p.exam_id, e.max_attempts, r.extra_attempts, r.reminder_days,
          -- A failed NEW batch must not suppress earlier rosters. Test the
@@ -117,7 +115,7 @@ WITH roster AS (
   -- reminders span several pages. Exhaustion and timeout can describe the
   -- same attempt. Collapse both cases before applying the event budget.
   SELECT DISTINCT ON (p.assignment_id, event.kind, event.event_key)
-         p.org_id, p.assignment_id, p.user_id, p.exam_item_id, p.retry_tick, event.kind, event.event_key
+         p.org_id, p.assignment_id, p.user_id, p.exam_item_id, p.followup_retry_page, event.kind, event.event_key
     FROM policy p
     CROSS JOIN LATERAL (VALUES
       ('complete', p.member_id::text, complete),
@@ -143,18 +141,28 @@ WITH roster AS (
         -- Earlier versions recorded late alerts against each member.
         AND sent.kind = event.kind AND (event.kind = 'late' OR sent.event_key = event.event_key))
    ORDER BY p.assignment_id, event.kind, event.event_key, p.member_id
-), ranked AS (
+)`
+  // Recheck the exact events we planned. Re-ranking only the locked users
+  // lets an owner's alert pull that same user's unplanned reminder back
+  // onto the page, displacing the next group of healthy recipients.
+  if (lock) return eligible + `, events AS (
+    SELECT d.* FROM distinct_events d
+    JOIN jsonb_to_recordset($5::jsonb) AS chosen(assignment_id uuid, user_id text, kind text, event_key text)
+      USING (assignment_id, user_id, kind, event_key)
+  )`
+  return eligible + `, ranked AS (
   SELECT *, row_number() OVER (side ORDER BY assignment_id, kind, event_key) - 1 AS ordinal,
-         count(*) OVER side AS side_count
+         count(*) OVER side AS side_count, count(*) OVER () AS event_count
     FROM distinct_events
   WINDOW side AS (PARTITION BY kind IN ('due', 'overdue', 'retake'))
 ), events AS (
   -- Interleave recipients so an unavailable owner inbox cannot monopolize
   -- all 50 slots on every retry. Either side can use the other's free slots.
-  -- During an incident rotate by half a page per five-minute tick so even
-  -- 50 permanently failing recipients cannot keep a later batch off the page.
+  -- Advance once per actual retry, even if a rule runs only every fourth
+  -- scheduler tick. A single side gets the whole page, otherwise split it.
   SELECT * FROM ranked
-   ORDER BY mod(ordinal + retry_tick * 25, side_count), assignment_id, kind, event_key
+   ORDER BY mod(ordinal + followup_retry_page * CASE WHEN side_count = event_count THEN 50 ELSE 25 END, side_count),
+            assignment_id, kind, event_key
    LIMIT 50
 )`
 }
@@ -196,9 +204,10 @@ export async function runOnboardingFollowups(
       const owner = initial.owner_id
       const needsRuleAlert = (row: Record<string, unknown>) => !row.alerted && (row.last_error
         || (certificateFailureRevision !== undefined && row.revision === certificateFailureRevision))
-      const candidates = alertOnly ? [] : (await tx.query(
-        pendingEvents(false) + ' SELECT DISTINCT user_id, exam_item_id FROM events', [...params, creditRequired],
+      const page = alertOnly ? [] : (await tx.query(
+        pendingEvents(false) + ' SELECT assignment_id, user_id, exam_item_id, kind, event_key FROM events', [...params, creditRequired],
       )).rows.filter(row => typeof row.user_id === 'string' && row.user_id && row.user_id === row.user_id.trim())
+      const candidates = [...new Map(page.map(row => [row.user_id, row])).values()]
       const planned = candidates.map(row => String(row.user_id))
       if (!initial.followup_failure_id && !needsRuleAlert(initial) && !planned.length) return
       await declareUserAccess(tx, { shared: [owner, ...planned] })
@@ -222,7 +231,8 @@ export async function runOnboardingFollowups(
       // successful older scan cannot clear a newer worker's failure afterwards.
       const rule = (await tx.query(ACTIVE_RULE + ' FOR NO KEY UPDATE OF r FOR SHARE OF app, tenant', params)).rows[0]
       if (!rule || rule.owner_id !== owner || rule.revision !== initial.revision
-          || rule.followup_failure_id !== initial.followup_failure_id) return
+          || rule.followup_failure_id !== initial.followup_failure_id
+          || rule.followup_retry_page !== initial.followup_retry_page) return
 
       let failed: Error | null = null
       if (!alertOnly && needsRuleAlert(rule)) {
@@ -240,7 +250,8 @@ export async function runOnboardingFollowups(
         const groups = await tx.query(pendingEvents(true) + `
           SELECT assignment_id, kind, array_agg(user_id ORDER BY event_key) AS users,
                  array_agg(event_key ORDER BY event_key) AS keys
-            FROM events GROUP BY assignment_id, kind ORDER BY assignment_id, kind`, [...params, ready, creditRequired])
+            FROM events GROUP BY assignment_id, kind ORDER BY assignment_id, kind`,
+        [...params, ready, creditRequired, JSON.stringify(page)])
         for (const row of groups.rows) {
           const kind = row.kind as keyof typeof MESSAGES
           const assignmentId = String(row.assignment_id)
@@ -278,7 +289,8 @@ export async function runOnboardingFollowups(
       let incident = rule.followup_failure_id
       if (failed && !incident) incident = (await tx.query(RECORD_FAILURE, params)).rows[0].followup_failure_id
       if (!incident) return failed
-      if (!rule.followup_failure_notified) {
+      let notified = rule.followup_failure_notified === true
+      if (!notified) {
         const alertError = await deliver(tx, async () => {
           await insertRecordSubscriptionNotifications(tx.query.bind(tx), {
             idempotencyKey: JSON.stringify(['onboarding-delivery-failure', orgId, courseVersionId, incident]),
@@ -286,18 +298,21 @@ export async function runOnboardingFollowups(
             message: '新人培训催办或跟进通知发送失败，系统会自动重试，请检查培训记录。\n/admin/elearning',
           })
         })
-        if (alertError) return failed ?? alertError
+        notified = !alertError
+        failed ??= alertError
       }
       // A successful rotated page can leave a different page in the same
       // outage. Rearm only after the rule has drained its pending receipts.
       const keepOpen = alertOnly || !!failed || ready.length < planned.length
         || (await tx.query(pendingEvents(false) + ' SELECT 1 FROM events LIMIT 1', [...params, creditRequired])).rows.length > 0
-      if (!keepOpen || !rule.followup_failure_notified) {
-        await tx.query(`UPDATE elearning_onboarding_rules
-          SET followup_failure_id = CASE WHEN $3 THEN followup_failure_id ELSE NULL END,
-              followup_failure_notified = $3
-          WHERE org_id = $1 AND course_version_id = $2`, [...params, keepOpen])
-      }
+      // A broken owner inbox must not pin the learner page either. An
+      // alert-only recovery did not scan a page, so it cannot advance one.
+      await tx.query(`UPDATE elearning_onboarding_rules
+        SET followup_failure_id = CASE WHEN $3 THEN followup_failure_id ELSE NULL END,
+            followup_failure_notified = $3 AND $4,
+            followup_retry_page = CASE WHEN NOT $3 THEN 0
+              WHEN $5 THEN followup_retry_page + 1 ELSE followup_retry_page END
+        WHERE org_id = $1 AND course_version_id = $2`, [...params, keepOpen, notified, planned.length > 0])
       return failed
     })
   let failure: Error | null | undefined

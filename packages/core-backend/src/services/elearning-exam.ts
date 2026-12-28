@@ -9,7 +9,7 @@ import {
   ElearningCourseAccessError,
   resolveElearningCourseAccess,
 } from './elearning-course-access'
-import { onboardingRetakeSql, onboardingRosterSql } from './elearning-onboarding-retake'
+import { onboardingRetakeSql, onboardingStartBlockedSql } from './elearning-onboarding-retake'
 import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
 import { isElearningCreditSurfaceEnabled } from './elearning-credit-ledger'
 import {
@@ -629,6 +629,7 @@ export async function startElearningExam(
             tx,
             orgId,
             started,
+            { env },
           )
           if (settled === 'settled') return { kind: 'expired' as const }
         }
@@ -649,15 +650,19 @@ export async function startElearningExam(
       if (attempts.some((row) => row.status === 'awaiting_manual')) {
         fail('conflict')
       }
-      if (item.retired && isElearningOnboardingEnabled(env)) {
-        const roster = await tx.query(onboardingRosterSql('start'), [orgId, userId, item.versionId])
-        if (roster.rows.length) fail('exam_closed')
+      const onboarding = isElearningOnboardingEnabled(env)
+      const creditRequired = isElearningCreditSurfaceEnabled(env)
+      const needsExtraAttempt = attempts.length >= item.maxAttempts
+      if (onboarding && (item.retired || creditRequired)) {
+        const blocked = await tx.query(onboardingStartBlockedSql('start', creditRequired),
+          [orgId, userId, item.versionId, item.retired, needsExtraAttempt])
+        if (blocked.rows.length) fail(item.retired ? 'exam_closed' : 'unavailable')
       }
-      if (attempts.length >= item.maxAttempts) {
+      if (needsExtraAttempt) {
         // The immutable paper still governs ordinary attempts. Only a graded,
         // unsuccessful result can unlock one more start on this exact roster.
         const last = attempts.at(-1)
-        if (!isElearningOnboardingEnabled(env) || last?.status !== 'graded' || last.passed !== false
+        if (!onboarding || last?.status !== 'graded' || last.passed !== false
             || attempts.some(a => a.passed || a.status === 'submitted')) fail('max_attempts')
         const eligibility = await tx.query(
           onboardingRetakeSql('start'),
@@ -1030,6 +1035,7 @@ export async function submitElearningExam(
 export async function saveElearningExamAnswers(
   db: ElearningExamDb,
   input: SaveElearningExamAnswersInput,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<ElearningExamStartResult> {
   const orgId = requireActor(input.orgId)
   const userId = requireActor(input.userId)
@@ -1045,7 +1051,7 @@ export async function saveElearningExamAnswers(
       const snapshot = parseStoredSnapshot(attempt.paperSnapshot)
       if (attempt.expiredAt !== null) {
         if (attempt.status === 'expired') {
-          await settleExpiredElearningExamAttemptInTransaction(tx, orgId, attempt)
+          await settleExpiredElearningExamAttemptInTransaction(tx, orgId, attempt, { env })
         }
         return { kind: 'expired' as const }
       }
@@ -1076,6 +1082,7 @@ export async function saveElearningExamAnswers(
           tx,
           orgId,
           attempt,
+          { env },
         )
         if (settled === 'settled') return { kind: 'expired' as const }
         fail('unavailable')

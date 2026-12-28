@@ -147,7 +147,8 @@ async function lookupDestination(
     `/* elearning-notification-dingtalk:recipient-config */
      SELECT integration.id AS integration_id,
             account.external_user_id AS dingtalk_user_id,
-            integration.config AS integration_config
+            integration.config AS integration_config,
+            false AS org_suspended
        FROM user_orgs membership
        JOIN orgs tenant ON tenant.org_id = membership.org_id AND tenant.status = 'active'
        JOIN users local_user
@@ -168,6 +169,10 @@ async function lookupDestination(
       WHERE membership.org_id = $1
         AND membership.user_id = $2
         AND membership.is_active = TRUE
+     -- Distinguish a pause in this snapshot without loading a suspended
+     -- organization's destination or configuration.
+     UNION ALL
+     SELECT NULL, NULL, NULL, true FROM orgs WHERE org_id = $1 AND status = 'suspended'
       LIMIT 2`,
     [orgId, recipientUserId],
   )
@@ -179,6 +184,9 @@ async function lookupDestination(
   }
 
   const row = result.rows[0]
+  if (row.org_suspended === true) {
+    return { outcome: 'failed', code: 'ELEARNING_ORG_SUSPENDED' }
+  }
   const integrationId = normalizeRequiredText(row.integration_id)
   const dingtalkUserId = normalizeRequiredText(row.dingtalk_user_id)
   const integrationConfig = parseConfig(row.integration_config)
@@ -285,6 +293,9 @@ export async function prepareElearningDingTalkNotification(
     postTokenLookup = await lookupDestination(query, orgId, recipientUserId)
   } catch {
     return { outcome: 'retryable', code: 'DIRECTORY_UNAVAILABLE' }
+  }
+  if (postTokenLookup.outcome === 'failed' && postTokenLookup.code === 'ELEARNING_ORG_SUSPENDED') {
+    return postTokenLookup
   }
   if (
     postTokenLookup.outcome !== 'ready'

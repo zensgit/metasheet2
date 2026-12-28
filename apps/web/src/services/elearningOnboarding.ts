@@ -82,6 +82,7 @@ export interface OnboardingPreview {
 }
 
 export interface OnboardingRecord {
+  userId?: string
   learnerName: string
   assignedAt: string
   deadline: string
@@ -138,6 +139,7 @@ function rule(value: unknown): value is OnboardingRule {
 
 function record(value: unknown): value is OnboardingRecord {
   if (!object(value) || !text(value.learnerName) || !date(value.assignedAt) || !date(value.deadline)
+    || (value.userId !== undefined && !text(value.userId))
     || (value.completedAt !== null && !date(value.completedAt))
     || (value.assignmentStatus !== 'assigned' && value.assignmentStatus !== 'revoked')
     || (value.timedOutAttempts !== undefined && !count(value.timedOutAttempts))

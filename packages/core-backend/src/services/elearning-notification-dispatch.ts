@@ -2,7 +2,7 @@ import type { ElearningNotificationDeliveryDb } from './elearning-notification-d
 import { normalizeElearningNotificationTimestamp } from './elearning-notification-delivery'
 import { checkElearningAssignmentReminderEligibility } from './elearning-assignment-reminder'
 import { prepareElearningDingTalkNotification } from './elearning-notification-dingtalk'
-import { checkElearningEventNotificationEligibility } from './elearning-notification-events'
+import { checkElearningEventNotificationEligibility, ElearningNotificationSuspendedError } from './elearning-notification-events'
 
 export interface ElearningNotificationDispatchInput {
   orgId: string
@@ -83,7 +83,7 @@ export async function dispatchElearningNotification(
     }
     const eligible = options.eligible ?? (async (target, value) => value.kind === 'assignment_reminder'
       ? checkElearningAssignmentReminderEligibility(target, { ...value, assignmentMemberId: value.assignmentMemberId! })
-      : checkElearningEventNotificationEligibility(target, value))
+      : checkElearningEventNotificationEligibility(target, value, { signalSuspension: true }))
     if (!await eligible(db, input)) return { outcome: 'failed', code: 'NOTIFICATION_INELIGIBLE' }
     const prepared = await (options.prepare ?? prepareElearningDingTalkNotification)(db.query.bind(db), input)
     if (prepared.outcome !== 'prepared') return prepared
@@ -111,7 +111,10 @@ export async function dispatchElearningNotification(
     [input.orgId, input.deliveryId, outcome.outcome === 'sent' ? 'sent' : 'failed'])
     if (finalized.rows.length !== 1) return { outcome: 'outcome_unknown', code: 'NOTIFICATION_EFFECT_UNKNOWN' }
     return outcome
-  } catch {
+  } catch (error) {
+    if (!effectStarted && error instanceof ElearningNotificationSuspendedError) {
+      return { outcome: 'failed', code: error.code }
+    }
     // This includes an unknown COMMIT outcome. Never reinterpret it as safe to resend.
     return { outcome: effectStarted ? 'outcome_unknown' : 'retryable', code: 'NOTIFICATION_DISPATCH_UNAVAILABLE' }
   }

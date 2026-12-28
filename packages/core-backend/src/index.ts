@@ -3316,7 +3316,7 @@ export class MetaSheetServer {
                 ) => {
                   if ('deliveryId' in input) {
                     if (!isElearningNotificationDispatchEnabled()) return false
-                    return checkElearningEventNotificationEligibility(poolManager.get(), input)
+                    return checkElearningEventNotificationEligibility(poolManager.get(), input, { signalSuspension: true })
                   }
                   if (!isElearningAssignmentSurfaceEnabled()) {
                     throw new ElearningAssignmentReminderError('unavailable')

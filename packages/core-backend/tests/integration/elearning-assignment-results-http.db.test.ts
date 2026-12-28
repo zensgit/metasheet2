@@ -598,6 +598,10 @@ describe('new hire training with the real administrator session and rollback-onl
       VALUES($1,'elearning',true,'platform_admin')`, [b])
     await tick()
     expect(await get(path + '/records')).toMatchObject({ rows: [{ learnerName: a }, { learnerName: b }] })
+    await client.query("UPDATE users SET name='同名学员' WHERE id=ANY($1::text[])", [[a, b]])
+    expect(await get(path + '/records')).toMatchObject({
+      rows: [{ learnerName: '同名学员', userId: a }, { learnerName: '同名学员', userId: b }],
+    })
   })
 
   it('checks the required exam award before assignment and recovers after configuration', async () => {
@@ -880,6 +884,22 @@ describe('new hire training with the real administrator session and rollback-onl
     expect(await eligible()).toEqual([false, false])
     expect(await claim()).toEqual([])
     await changeOrganizationStatus(client, org, 'resume')
+    // Resume after each eligibility read but before the worker finalizes the
+    // refusal. Both idle deliveries must still be available on the next tick.
+    const raced = await worker.runNotificationDeliveryBatch({
+      database: db, isEnabled: true, workerId: 'synthetic', dispatch,
+      checkEligibility: async (row: { id: string }) => {
+        await changeOrganizationStatus(client, org, 'suspend')
+        try {
+          return await checkElearningEventNotificationEligibility(db,
+            { orgId: org, deliveryId: row.id, recipientUserId: a }, { signalSuspension: true })
+        } finally {
+          await changeOrganizationStatus(client, org, 'resume')
+        }
+      },
+    })
+    expect(raced).toMatchObject({ claimed: 2, released: 2, failed: 0, retrying: 0 })
+    expect(dispatch).not.toHaveBeenCalled()
     const resumed = await claim()
     expect(resumed.map(row => row.id).sort()).toEqual(queued.map(row => row.id).sort())
     expect(await claim()).toEqual([])
@@ -1087,6 +1107,20 @@ describe('new hire training with the real administrator session and rollback-onl
       expect(await answer(published, 'a')).toMatchObject({ passed: true })
     }
     expect(await learn(start, {}, 409)).toMatchObject({ error: 'exam_closed' })
+    if (stage === 'retake') {
+      // One normal start remains. An overlapping manual assignment grants
+      // that start on a retired paper, but cannot unlock a training extra.
+      await assignElearningDirect(db, { orgId: org, actorId: admin, courseVersionId: published.courseVersionId,
+        targetUserId: a, sourceKey: randomUUID() })
+      const available = async () => (await learn<{ courses: unknown[] }>('me/courses?includeAttemptsRemaining=true')).courses
+      expect(await available()).toContainEqual(expect.objectContaining({ courseVersionId: input.courseVersionId,
+        exam: expect.objectContaining({ attemptsRemaining: 1 }) }))
+      expect(await learn(start, {})).toMatchObject({ attemptNo: 2, duplicate: false })
+      expect(await answer(published, 'b')).toMatchObject({ passed: false })
+      expect(await available()).toContainEqual(expect.objectContaining({ courseVersionId: input.courseVersionId,
+        exam: expect.objectContaining({ attemptsRemaining: 0 }) }))
+      expect(await learn(start, {}, 409)).toMatchObject({ error: 'exam_closed' })
+    }
   })
 
   it('lets a new owner resume completion and certification after retirement without assigning again', async () => {

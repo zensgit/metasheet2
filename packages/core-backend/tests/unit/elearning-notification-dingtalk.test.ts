@@ -60,6 +60,7 @@ describe('e-learning DingTalk notification adapter', () => {
       expect(sql).toContain('membership.user_id = $2')
       expect(sql).toContain('membership.is_active = TRUE')
       expect(sql).toContain("tenant.org_id = membership.org_id AND tenant.status = 'active'")
+      expect(sql).toContain("SELECT NULL, NULL, NULL, true FROM orgs WHERE org_id = $1 AND status = 'suspended'")
       expect(sql).toContain('local_user.is_active = TRUE')
       expect(sql).toContain("link.link_status = 'linked'")
       expect(sql).toContain("account.provider = 'dingtalk'")
@@ -92,6 +93,24 @@ describe('e-learning DingTalk notification adapter', () => {
 
     expect(prepared.outcome).toBe('prepared')
     expect(order).toEqual(['query', 'token', 'query'])
+    expect(sendWorkNotification).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 2, 3])('preserves a suspension only before dispatch (destination lookup %i)', async pausedAt => {
+    let reads = 0
+    const query = vi.fn(async () => dbResult([++reads === pausedAt ? { org_suspended: true } : recipientRow()]))
+    const fetchAccessToken = vi.fn(async () => 'synthetic')
+    const sendWorkNotification = vi.fn()
+    const prepared = await prepareElearningDingTalkNotification(query, validInput(), {
+      fetchAccessToken, sendWorkNotification,
+    })
+    if (pausedAt < 3) {
+      expect(prepared).toEqual({ outcome: 'failed', code: 'ELEARNING_ORG_SUSPENDED' })
+    } else {
+      if (prepared.outcome !== 'prepared') throw new Error('expected prepared')
+      await expect(prepared.send()).resolves.toEqual({ outcome: 'failed', code: 'RECIPIENT_IDENTITY_CHANGED' })
+    }
+    expect(fetchAccessToken).toHaveBeenCalledTimes(pausedAt === 1 ? 0 : 1)
     expect(sendWorkNotification).not.toHaveBeenCalled()
   })
 

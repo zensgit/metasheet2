@@ -18,7 +18,7 @@
       <p v-if="attemptsRemaining !== undefined" class="attempt" data-testid="elearning-result-attempts">
         {{ attemptsRemaining
           ? (isZh ? `还可考试 ${attemptsRemaining} 次。点击「参加补考」后开始考试。` : `${attemptsRemaining} attempt(s) left. The retake starts when you open it.`)
-          : (isZh ? '考试次数已用完' : 'No attempts left') }}
+          : (isZh ? '当前无可用考试次数' : 'No exam attempts currently available') }}
       </p>
       <button
         v-if="attemptsRemaining" class="primary" type="button" :disabled="busy"
