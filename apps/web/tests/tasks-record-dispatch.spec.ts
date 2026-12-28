@@ -981,12 +981,15 @@ describe('派发任务 dialog: due date and request bodies', () => {
 
   it('rejects a date phrase with a time, then dispatches the corrected next Monday seven days later', async () => {
     serveTasks()
-    const { container } = mountInspector()
-    await flushUi()
-    await openDialog(container)
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(new Date('2026-12-21T12:00:00'))
+      const { container } = mountInspector()
+      await flushUi()
+      // The menu and Enter must cross the millisecond of Vue's bound listeners.
+      const opening = openDialog(container)
+      vi.setSystemTime(Date.now() + 1)
+      await opening
       setInput('title', '下周一 17:30')
       const date = q<HTMLInputElement>('due-date')!
       date.click()
@@ -1003,6 +1006,7 @@ describe('派发任务 dialog: due date and request bodies', () => {
       await flushUi()
       expect(date.value).toBe(' 下周一 ')
       const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      vi.setSystemTime(Date.now() + 1)
       date.dispatchEvent(enter)
       await flushUi()
       expect(enter.defaultPrevented).toBe(true)

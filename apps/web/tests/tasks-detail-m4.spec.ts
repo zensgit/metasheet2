@@ -3287,6 +3287,69 @@ describe('FE-4 lists section', () => {
     expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 4, title: 'Mine' }])
   })
 
+  it.each(['today', 'numeric', 'escape'] as const)('handles %s after a same-task reload with a pending date', async (recovery) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-21T03:00:00Z'))
+      const original = '2026-12-21'
+      const latest = '2026-12-22'
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        const dueDate = reads === 2 ? latest : original
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueAt: `${dueDate}T02:00:00.000Z`,
+          dueDate,
+          listIds: reads === 1 ? ['tl_a'] : ['tl_a', 'tl_b'],
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      const draftText = recovery === 'numeric' ? '2026-12-' : '明天'
+      await typeInto(el, 'due-date', draftText)
+      expect(control(el, 'due-date').value).toBe(draftText)
+      await pick(el, 'tl_b')
+      await click(el, 'tasks-detail-lists-add-submit')
+      expect(detailReads()).toBe(2)
+      expect(control(el, 'due-date').value).toBe(draftText)
+
+      if (recovery === 'today') {
+        await typeInto(el, 'due-date', '今天')
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'due-date').dispatchEvent(enter)
+        await flush()
+        expect(enter.defaultPrevented).toBe(true)
+      } else if (recovery === 'numeric') {
+        await typeInto(el, 'due-date', '20261221')
+      } else {
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        vi.setSystemTime(Date.now() + 1)
+        control(el, 'due-date').dispatchEvent(escape)
+        await flush()
+        expect(escape.defaultPrevented).toBe(true)
+      }
+
+      expect(control(el, 'due-date').value).toBe(recovery === 'escape' ? latest : original)
+      expect(disabled(el, 'tasks-detail-editor-submit')).toBe(recovery === 'escape')
+      await save(el)
+      if (recovery === 'escape') {
+        expect(patchBodies()).toEqual([])
+        expect(detailReads()).toBe(2)
+      } else {
+        expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{
+          expectedVersion: 4,
+          dueDate: original,
+          timeZone: 'Asia/Shanghai',
+        }])
+        expect(detailReads()).toBe(3)
+        expect(control(el, 'due-date').value).toBe(original)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['no reminder', 'escape'] as const)('keeps a directly invalidated reminder through a list refresh that clears it: %s restores saving', async (recovery) => {
     let reads = 0
     h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : {
@@ -3447,6 +3510,64 @@ describe('FE-4 lists section', () => {
         timeZone: 'Asia/Shanghai',
       }])
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['word', 'button'] as const)('uses the padded task zone for quick-date %ss when the browser is still Sunday', async (channel) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const localDate = [
+      vi.spyOn(Date.prototype, 'getFullYear').mockReturnValue(2026),
+      vi.spyOn(Date.prototype, 'getMonth').mockReturnValue(11),
+      vi.spyOn(Date.prototype, 'getDate').mockReturnValue(20),
+    ]
+    try {
+      vi.setSystemTime(new Date('2026-12-20T16:01:00Z'))
+      h_.resolveViewerTimeZone.mockReturnValue('America/Los_Angeles')
+      let reads = 0
+      h_.detailReply.mockImplementation(() => {
+        reads += 1
+        const dueDate = reads === 1 ? '2031-03-15' : reads === 2 ? '2026-12-21' : '2026-12-28'
+        return jsonResponse(200, detailBody({
+          version: reads + 2,
+          dueAt: `${dueDate}T02:00:00.000Z`,
+          dueDate,
+          timeZone: ' Asia/Shanghai ',
+        }))
+      })
+      const el = await mountAt('/tasks/t1')
+      expect(control(el, 'time-zone').value).toBe(' Asia/Shanghai ')
+
+      const choose = async (word: string, quick: string) => {
+        if (channel === 'word') {
+          await typeInto(el, 'due-date', word)
+          const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+          vi.setSystemTime(Date.now() + 1)
+          control(el, 'due-date').dispatchEvent(enter)
+          await flush()
+          expect(enter.defaultPrevented).toBe(true)
+        } else {
+          control(el, 'due-date').click()
+          await flush()
+          el.querySelector<HTMLButtonElement>(`[data-ms-date-quick="${quick}"]`)!.click()
+          await flush()
+        }
+      }
+
+      await choose('今天', 'today')
+      expect(control(el, 'due-date').value).toBe('2026-12-21')
+      await save(el)
+      expect(control(el, 'due-date').value).toBe('2026-12-21')
+      await choose('下周一', 'next-monday')
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      await save(el)
+      expect(control(el, 'due-date').value).toBe('2026-12-28')
+      expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+        { expectedVersion: 3, dueDate: '2026-12-21', timeZone: ' Asia/Shanghai ' },
+        { expectedVersion: 4, dueDate: '2026-12-28', timeZone: ' Asia/Shanghai ' },
+      ])
+    } finally {
+      for (const spy of localDate) spy.mockRestore()
       vi.useRealTimers()
     }
   })

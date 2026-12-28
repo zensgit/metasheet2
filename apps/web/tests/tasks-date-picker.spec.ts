@@ -116,6 +116,15 @@ function pressEscape(input: HTMLInputElement): KeyboardEvent {
   return event
 }
 
+function stampKey(input: HTMLInputElement, type: 'keydown' | 'keyup', key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  // createInvoker drops a key stamped in the same millisecond as the listener attach.
+  vi.setSystemTime(Date.now() + 1)
+  const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...init })
+  if (init.keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: init.keyCode })
+  input.dispatchEvent(event)
+  return event
+}
+
 describe('civil dates', () => {
   it('keeps a civil day without UTC conversion', () => {
     expect(localTodayIso(new Date(2026, 11, 31, 23, 30))).toBe('2026-12-31')
@@ -1070,6 +1079,169 @@ describe('date words', () => {
       expect(mounted.updates).toEqual(['2026-12-25', '2026-12-26', '2026-12-27'])
       expect(input.value).toBe('2026-12-27')
       expect(input.checkValidity()).toBe(true)
+    })
+  })
+
+  it('contextKey takeover reports validity without a pending word', async () => {
+    vi.setSystemTime(new Date(2026, 4, 1, 12, 0, 0))
+    await using({
+      modelValue: '2026-04-01',
+      contextKey: 'task-a',
+      dateWords: true,
+      today: '2026-05-01',
+      commitOnChange: true,
+    }, async (mounted) => {
+      const input = mounted.input()
+      const assign = (patch: Record<string, unknown>) => { Object.assign(mounted.state, patch) }
+
+      assign({ contextKey: 'task-b' })
+      await flush()
+      expect(mounted.updates).toEqual([])
+      expect(input.value).toBe('2026-04-01')
+      expect(input.getAttribute('aria-invalid')).not.toBe('true')
+      expect(mounted.invalids).toEqual([false])
+
+      await inputOnly(input, '今天')
+      expect(mounted.updates).toEqual([])
+      expect(mounted.invalids).toEqual([false, true])
+      assign({ modelValue: '2026-06-01' })
+      await flush()
+      expect(input.value).toBe('2026-06-01')
+      expect(mounted.updates).toEqual([])
+      expect(mounted.invalids.at(-1)).toBe(false)
+
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      input.value = '明天'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+      assign({ contextKey: 'task-c' })
+      await flush()
+      expect(input.value).toBe('2026-06-01')
+      expect(mounted.invalids.at(-1)).toBe(false)
+      expect(mounted.updates).toEqual([])
+      const afterCompose = pressEnter(input)
+      await flush()
+      expect(afterCompose.defaultPrevented).toBe(true)
+      expect(input.value).toBe('2026-06-01')
+
+      let escapeUps = 0
+      mounted.container.addEventListener('keyup', (event) => {
+        if (event.key === 'Escape') escapeUps += 1
+      })
+      await inputOnly(input, '明天')
+      vi.setSystemTime(Date.now() + 1)
+      const cancel = pressEscape(input)
+      expect(cancel.defaultPrevented).toBe(true)
+      await flush()
+      expect(input.value).toBe('2026-06-01')
+      assign({ contextKey: 'task-d' })
+      await flush()
+      expect(mounted.invalids.at(-1)).toBe(false)
+      const escapeUp = stampKey(input, 'keyup', 'Escape')
+      expect(escapeUp.defaultPrevented).toBe(false)
+      expect(escapeUps).toBe(1)
+
+      await inputOnly(input, '20270229')
+      await inputOnly(input, '今天')
+      expect(input.value).toBe('今天')
+      expect(mounted.updates).toEqual([])
+      expect(mounted.invalids.at(-1)).toBe(true)
+      await inputOnly(input, '20260502')
+      expect(mounted.updates).toEqual([])
+      const confirm = pressEnter(input)
+      await flush()
+      expect(confirm.defaultPrevented).toBe(true)
+      expect(mounted.updates).toEqual(['2026-05-02'])
+      expect(input.value).toBe('2026-05-02')
+    })
+  })
+
+  it.each(['Enter', 'Escape'] as const)('keyCode 229 %s after compositionend does not commit or cancel', async (key) => {
+    vi.setSystemTime(new Date(2026, 4, 1, 12, 0, 0))
+    await using({ modelValue: '2026-04-01', dateWords: true, today: '2026-05-01' }, async (mounted) => {
+      const input = mounted.input()
+      const seen: string[] = []
+      mounted.container.addEventListener('keydown', (event) => {
+        if (event.key === key) seen.push('down')
+      })
+      mounted.container.addEventListener('keyup', (event) => {
+        if (event.key === key) seen.push('up')
+      })
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      input.value = '明天'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      await flush()
+      expect(input.value).toBe('明天')
+      expect(mounted.updates).toEqual([])
+      expect(mounted.invalids).toEqual([true])
+
+      const down = stampKey(input, 'keydown', key, { keyCode: 229, isComposing: false })
+      const up = stampKey(input, 'keyup', key, { keyCode: 229, isComposing: false })
+      await flush()
+      expect(down.keyCode).toBe(229)
+      expect(down.isComposing).toBe(false)
+      expect(up.keyCode).toBe(229)
+      expect(down.defaultPrevented).toBe(false)
+      expect(up.defaultPrevented).toBe(false)
+      expect(input.value).toBe('明天')
+      expect(mounted.updates).toEqual([])
+      expect(seen).toEqual(['down', 'up'])
+
+      if (key === 'Escape') {
+        const cancel = stampKey(input, 'keydown', 'Escape')
+        expect(cancel.defaultPrevented).toBe(true)
+        await flush()
+        expect(input.value).toBe('2026-04-01')
+        expect(mounted.updates).toEqual([])
+        const ups: string[] = []
+        mounted.container.addEventListener('keyup', (event) => {
+          if (event.key === 'Escape') ups.push(event.keyCode === 229 ? '229' : 'plain')
+        })
+        const held = stampKey(input, 'keydown', 'Escape', { keyCode: 229, isComposing: false })
+        const released = stampKey(input, 'keyup', 'Escape')
+        expect(held.keyCode).toBe(229)
+        expect(held.defaultPrevented).toBe(false)
+        expect(released.defaultPrevented).toBe(false)
+        expect(ups).toEqual(['plain'])
+        expect(input.value).toBe('2026-04-01')
+
+        await inputOnly(input, '明天')
+        const again = stampKey(input, 'keydown', 'Escape')
+        expect(again.defaultPrevented).toBe(true)
+        await flush()
+        expect(input.value).toBe('2026-04-01')
+        const imeUp = stampKey(input, 'keyup', 'Escape', { keyCode: 229, isComposing: false })
+        const nextUp = stampKey(input, 'keyup', 'Escape')
+        expect(imeUp.keyCode).toBe(229)
+        expect(imeUp.defaultPrevented).toBe(false)
+        expect(nextUp.defaultPrevented).toBe(false)
+        expect(ups).toEqual(['plain', '229', 'plain'])
+        expect(mounted.updates).toEqual([])
+        return
+      }
+      const confirm = pressEnter(input)
+      await flush()
+      expect(confirm.defaultPrevented).toBe(true)
+      expect(mounted.updates).toEqual(['2026-05-02'])
+      expect(input.value).toBe('2026-05-02')
+    })
+  })
+
+  it('midnight shortcut uses the new business day', async () => {
+    vi.setSystemTime(new Date(2026, 4, 1, 23, 50, 0))
+    await using({ modelValue: '', quick: true }, async (mounted) => {
+      mounted.input().click()
+      await flush()
+      const today = mounted.container.querySelector<HTMLButtonElement>('[data-ms-date-quick="today"]')!
+      expect(mounted.container.querySelector('[data-ms-date-popup]')).not.toBeNull()
+      expect(today.disabled).toBe(false)
+      vi.setSystemTime(new Date(2026, 4, 2, 0, 10, 0))
+      expect(mounted.container.querySelector('[data-ms-date-popup]')).not.toBeNull()
+      today.click()
+      await flush()
+      expect(mounted.updates).toEqual(['2026-05-02'])
+      expect(mounted.input().value).toBe('2026-05-02')
     })
   })
 })
