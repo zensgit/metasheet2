@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -154,7 +155,7 @@ function analyzeMigrationFile(filePath) {
   }
   const source = readFileSync(filePath, 'utf8')
   const upSource = extractUpSource(source)
-  const scanSource = stripComments(upSource)
+  const scanSource = stripComments(`${upSource}\n${referencedRawSql(filePath, upSource)}`)
   return {
     filePath: path.relative(REPO_ROOT, filePath),
     fileKind: path.extname(filePath).replace(/^\./, '') || 'unknown',
@@ -166,6 +167,32 @@ function analyzeMigrationFile(filePath) {
     hasCheckTableExistsGuard: /checkTableExists|to_regclass\s*\(/i.test(scanSource),
     schemaTargets: extractSchemaTargets(scanSource),
   }
+}
+
+// Follow literal constants bound to sql.raw(NAME) in up without loading the migration.
+function referencedRawSql(filePath, upSource) {
+  if (!/\bsql\.raw\s*\(\s*[\w$]+\s*\)/.test(upSource)) return ''
+  const ts = createRequire(import.meta.url)('typescript')
+  const program = ts.createProgram([filePath], { allowJs: true, noLib: true, noResolve: true, types: [] })
+  const file = program.getSourceFile(filePath)
+  const up = file?.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'up')
+  if (!up?.body) return ''
+
+  const checker = program.getTypeChecker()
+  const literals = new Set()
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(file) === 'sql.raw' && node.arguments.length === 1) {
+      const [arg] = node.arguments
+      const decl = ts.isIdentifier(arg) && checker.getSymbolAtLocation(arg)?.valueDeclaration
+      if (decl && ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent)
+        && (decl.parent.flags & ts.NodeFlags.Const) && decl.initializer && ts.isStringLiteralLike(decl.initializer)) {
+        literals.add(decl.initializer.text)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(up.body)
+  return [...literals].join('\n')
 }
 
 function extractUpSource(source) {

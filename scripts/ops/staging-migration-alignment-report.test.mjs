@@ -177,6 +177,76 @@ No pending migrations — schema is up to date.
   }
 })
 
+test('flags unguarded CREATE TABLE in the SQL constant used by the Yida reanchor up path', () => {
+  const tmp = makeTmp()
+  try {
+    const name = 'zzzz20261227210000_create_integration_yida_target_reanchors'
+    const table = 'integration_yida_target_reanchors'
+    const columns = [
+      'actor_id', 'command_id', 'created_at', 'credential_ref', 'evidence_encrypted', 'new_generation',
+      'old_generation', 'owner_id', 'target_ref', 'tenant_id', 'workspace_id',
+    ]
+    const input = `Applied: 568\nPending: 1\n\nPending migrations (in load order):\n  - ${name}\n`
+    const result = run(['--out-dir', tmp], input)
+    assert.equal(result.status, 0, result.stderr)
+
+    const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
+    const [item] = report.items
+    assert.equal(item.risk, 'high')
+    assert.equal(item.hasCreateTableWithoutIfNotExists, true)
+    assert.equal(item.hasDropStatement, false)
+    assert.equal(report.recommendation.decision, 'do_not_run_full_migrate')
+    assert.equal(report.recommendation.fullMigrateRecommended, false)
+    assert.deepEqual(report.schemaProbeSqlCounts, { tables: 1, columns: 11, indexes: 0 })
+    assert.deepEqual(report.schemaProbePlan[0].tablesToCheck, [table])
+    assert.deepEqual(report.schemaProbePlan[0].columnsToCheck, columns.map(column => `${table}.${column}`))
+    const probes = readFileSync(path.join(tmp, 'schema-probes.sql'), 'utf8')
+    assert.match(probes, /BEGIN READ ONLY/)
+    assert.doesNotMatch(probes, /\b(?:CREATE|ALTER|DROP)\s+TABLE\b/i)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('follows only the literal bound to sql.raw in up without executing the module', () => {
+  const tmp = makeTmp()
+  try {
+    const name = 'zzzz20261201000000_raw_sql_fixture'
+    const script = path.join(tmp, 'scripts/ops/staging-migration-alignment-report.mjs')
+    const db = path.join(tmp, 'packages/core-backend/src/db')
+    mkdirSync(path.dirname(script), { recursive: true })
+    mkdirSync(path.join(db, 'migrations'), { recursive: true })
+    copyFileSync(SCRIPT, script)
+    writeFileSync(path.join(db, 'migration-provider.ts'), 'const SUPERSEDED_LEGACY_SQL_MIGRATIONS = []')
+    writeFileSync(path.join(db, 'migrations', `${name}.ts`), `
+      throw new Error('never run migration code')
+      const CREATE = 'CREATE TABLE IF NOT EXISTS allowed_table (id int)'
+      const UNUSED = 'CREATE TABLE unrelated_table (id int)'
+      const ROLLBACK = 'DROP TABLE allowed_table'
+      export async function up(db) {
+        // await sql.raw(UNUSED).execute(db)
+        await sql.raw(CREATE).execute(db)
+      }
+      export async function down(db) {
+        await sql.raw(ROLLBACK).execute(db)
+      }
+    `)
+    const result = spawnSync(process.execPath, [script, '--out-dir', tmp], {
+      env: { ...process.env, NODE_PATH: path.join(REPO_ROOT, 'node_modules') },
+      input: `Applied: 0\nPending: 1\nPending migrations (in load order):\n  - ${name}\n`,
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const report = JSON.parse(readFileSync(path.join(tmp, 'report.json'), 'utf8'))
+    assert.equal(report.items[0].risk, 'low')
+    assert.deepEqual(report.items[0].schemaTargets.createTables, ['allowed_table'])
+    assert.equal(report.items[0].hasDropStatement, false)
+    assert.equal(report.recommendation.decision, 'rehearse_before_migrate')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
 test('ignores down-path drops when scanning replay risk', () => {
   const tmp = makeTmp()
   try {
